@@ -24,8 +24,20 @@ How the control loop plays cues through their effects (AUD-16). Sources: `contro
   - A voice that takes over from one that sounds (seek, rate, plan, device) is not started before its chain is there (`Rack::is_due`): the old one plays on, as for a stream not filled yet, with the same limits.
 - **Admitted** in `place_chains`, as the commands go out: with the `StartVoice` it is for, or as `Replace`. A hand-over does not count the chain it takes over from.
   - Refused: `effects_over_budget`; a start plays dry, an edit leaves what played. Not tried again until the list changes or the cue starts again (`Rack::dry`). Not built (memory), or for a rate the device no longer has: `effects_failed`.
-- **A device with shorter blocks than before** (`fit_effects`, each wake): once `LOOKS` looks in a row, the device playing on, find what plays over `effects_budget`, the voices started last go dry until the rest fit, with `effects_over_budget`. Several looks, as a host may ask for one short callback.
+- **A device with shorter blocks than before**: one rule for the chains of cues and of outputs (`fit_effects_on`). Over `effects_budget`, the voices started last go dry until the rest fit, then the outputs, the last put in first, with `effects_over_budget`.
+  - At once as a device opens or reopens (`refit`, on `Opened`, `Restored` and `Reconfigured`): the mixer is told the stream's block (`expect_blocks`), so what was admitted at 512 frames is judged at 16 before the control loop's next wake.
+  - Each wake too (`fit_effects`), for a device whose callbacks are shorter than it said: after `LOOKS` looks in a row, the device playing on, as a host may ask for one short callback.
 - **A fault** (`EffectEvent::Faulted`): `effect_fault`, the cue plays on dry, its next start tries again. `health` logs the mixer's count, also when the event was lost.
+
+## Outputs of patches (`control/output_chains.rs`)
+The effects on a patch's cue outputs and device outputs: one chain each, or one a pair, on the mixer of the slot's device. The mixer's half: skill `audio-mixer`, "Effects on outputs"; the split of a device output's level: reference `patch-slots`.
+- **Everything follows from `sync_output_chains`**, at the end of every `sync_patches`: it compares what each slot's outputs should have (`wanted`) with the entries it holds, keyed by device output, slot, side and pairing. So an edit, undo, paste, resize or device change needs nothing of its own. A show with none returns at once.
+- An entry holds a `Rack`, as a voice does: values and ticks go to the chain that plays, another order or list is a new chain, built on `openlab-effects` ahead of those built for primes. Until it is there what played plays on, its values untouched (`is_ordered`).
+- **Another pairing** is another place: the old entry is `leaving` and goes on the sample the new one comes in (`overlap`), its budget counted as free.
+- **Slots:** a retired slot follows its patch's effects too; one whose patch is gone, or whose device is away, keeps what it has. A slot whose outputs sound is in use (`busy_slots`), so a removed or resized patch rings out before its slot is freed. A freed slot's chains go; a slot handed out is cleared (`ClearOutputs`).
+- **Not heard** (`Trouble`): no room, not built, a fault. Told once and kept in `warnings` with the patch (`output_chain_warnings`). No room is tried again at each sync and `refit`; the others when the effects are edited.
+- **Silenced:** `silence_with`, after `feed` carried out a Panic (over its fade), a second one, Hard Stop All or Reset All. The cue engine knows nothing of these chains. `cut_output_chains` on a device's loss and as it is parked, or it would come back ringing.
+- Tests: `tests/control/output_effects.rs`.
 
 ## Values a Fade moves
 The mixer takes 50 ms to a value, so `step_effects` sends each moving one where it is to be 50 ms on (`REACH`), every 20 ms (`STEP`), all voices on the same samples; it arrives at most a step late. A pause sends where it found them. A Fade does not wait for it: on the resume the cue engine gives each value a Fade moved meanwhile (`regive_levels`), at once if the voice and its effects had gone silent.

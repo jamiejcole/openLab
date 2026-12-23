@@ -468,8 +468,10 @@ impl DocCx<'_> {
                 })
             })
             .collect();
-        let live =
-            self.doc.voices.has_playing() || self.doc.auditions.has_playing() || !cues.is_empty();
+        let live = self.doc.voices.has_playing()
+            || self.doc.auditions.has_playing()
+            || !cues.is_empty()
+            || self.outputs_sound();
         // Only while audio plays, plus one message after, so meters fall back to silence.
         if live || self.doc.meters_live {
             self.doc.meters_live = live;
@@ -602,6 +604,7 @@ impl DocCx<'_> {
             ));
         }
         self.device_warnings(&mut list);
+        self.output_chain_warnings(&mut list);
         self.input_warnings(&mut list);
         if self.eng.observe.sound.disk_behind {
             list.push(notice(

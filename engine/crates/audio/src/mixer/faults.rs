@@ -129,6 +129,7 @@ impl Stage {
         let kind = match kind {
             AnyCommand::Mixer(kind) => kind,
             AnyCommand::Effects(cmd) => return on(cmd.voice(), cmd.voice(), false),
+            AnyCommand::Outputs(cmd) => return Stage::Patch(usize::from(cmd.output().patch)),
         };
         match kind {
             CommandKind::StartVoice(s) => on(s.voice, s.voice, true),
@@ -142,9 +143,11 @@ impl Stage {
             | CommandKind::PauseVoice { voice } => on(*voice, *voice, false),
             CommandKind::ShapedRamp(r) => on(r.voice, r.voice, false),
             CommandKind::ResumeVoice { voice, new_id } => on(*voice, *new_id, false),
-            CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
-                Stage::Patch(usize::from(*patch))
-            }
+            CommandKind::SetPatchRouting { patch, .. }
+            | CommandKind::SnapPatch { patch }
+            | CommandKind::SplitOutput { patch, .. }
+            | CommandKind::ClearOutputs { patch } => Stage::Patch(usize::from(*patch)),
+            CommandKind::SilenceOutputs { .. } => Stage::Idle,
             CommandKind::RampPatch(r) => Stage::Patch(usize::from(r.patch)),
             CommandKind::SetMaster { .. } => Stage::Master,
         }
@@ -347,7 +350,9 @@ impl Mixer {
                 };
                 p.reset();
                 let stage = FaultStage::Patch(u16::try_from(k).unwrap_or(u16::MAX));
-                (stage, p.health.fault(block))
+                let disabled = p.health.fault(block);
+                self.reset_outputs(k);
+                (stage, disabled)
             }
             Stage::Output(o) => {
                 let Some(h) = self.out_health.get_mut(o) else {
@@ -447,6 +452,7 @@ impl Mixer {
             p.reset();
             p.health = Health::OK;
         }
+        (0..self.patches.len()).for_each(|k| self.reset_outputs(k));
         self.out_health.fill(Health::OK);
         self.master.set(1.0);
         self.master_health = Health::OK;
@@ -1080,6 +1086,55 @@ mod tests {
             assert!(!ctl.is_ringing(voice));
             assert_eq!((ctl.faults(), ctl.faulted_voices()), (0, 0));
             assert_eq!(ctl.faulted_effects(), 1);
+        }
+    }
+
+    /// Checklist 13: a fault in the effects of one output takes out those alone; another output's
+    /// ring on, and a patch that is reset leaves none ringing.
+    #[test]
+    fn effects_of_an_output_that_fault_are_taken_out_alone() {
+        use crate::effects::{EffectKind, EffectSpec, Sabotage};
+        use crate::mixer::{EffectEvent, OutputCommand, OutputPlace, OutputSide, VoiceEffects};
+        let mut eq = EffectSpec::new(EffectKind::Eq);
+        assert!(eq.set(EffectKind::Eq.param("high_pass.on").unwrap(), 1.0));
+        let on = |patch, side| OutputPlace {
+            patch,
+            side,
+            pair: false,
+        };
+        for side in [OutputSide::Cue(0), OutputSide::Device(0)] {
+            for how in [Sabotage::Panic, Sabotage::NotFinite] {
+                let (mut ctl, mut r) = two_voices_on([0, 1]);
+                let healthy = on(1, OutputSide::Cue(1));
+                for output in [on(0, side), healthy] {
+                    let fx = VoiceEffects::new(48_000, 1, &[eq]).unwrap();
+                    let effects = Some(ctl.admit_effects(fx, 0).unwrap());
+                    ctl.send_outputs(64, OutputCommand::Replace { output, effects });
+                }
+                play(&mut r, 10);
+                let m = r.mixer_mut();
+                (m.output_mut(on(0, side)).unwrap()).sabotage(how);
+                let mut out = vec![0.0; 2 * 1024];
+                for part in out.chunks_mut(128) {
+                    assert!(r.mixer_mut().process_guarded(part, 64));
+                }
+                assert!(out.iter().all(|x| x.is_finite()));
+                assert!(out.chunks(2).skip(320).all(|f| f[0] == 0.5), "dry");
+                assert!(out.chunks(2).all(|f| f[1] < 0.4), "still through its own");
+                let told: Vec<_> = std::iter::from_fn(|| ctl.poll_effect_event()).collect();
+                let output = on(0, side);
+                assert_eq!(told, [EffectEvent::OutputFaulted { output, at: 704 }]);
+                assert_eq!((ctl.faults(), ctl.faulted_effects()), (0, 1));
+
+                // A fault of the patch itself: its gains are sent again, its effects stay.
+                r.mixer_mut().stage.panic_at = Some(Stage::Patch(1));
+                fault(&mut r);
+                r.mixer_mut().stage.panic_at = None;
+                assert!(r.mixer_mut().output_mut(healthy).is_some());
+                route(&mut ctl, 1, 1, 1.0);
+                assert_eq!(play(&mut r, 8)[0], 0.5);
+                assert!(play(&mut r, 1)[1] > 0.0);
+            }
         }
     }
 }

@@ -46,6 +46,7 @@ mod netout;
 mod network;
 mod observe;
 pub mod offline;
+mod output_chains;
 mod outputs;
 mod patches;
 mod picture_sound;
@@ -587,6 +588,8 @@ struct Engine {
     chains: chain_builder::ChainBuilder,
     /// The last chain asked for (each has its own number, whichever doc's).
     chain_ticket: u64,
+    /// The effects on patches' outputs, every doc's.
+    output_chains: output_chains::OutputChains,
     /// The voices the mixers list as only ringing, as of this wake.
     ringing: std::collections::HashSet<VoiceId>,
     /// Looks in a row, while it played on, that found an output's effects over what its blocks
@@ -1019,6 +1022,7 @@ impl Control {
             chains: chain_builder::ChainBuilder::start(inbox.clone())?,
             chain_ticket: 0,
             ringing: std::collections::HashSet::new(),
+            output_chains: Default::default(),
             over_budget: std::collections::BTreeMap::new(),
             inbox,
             stages: stages::Stages::default(),

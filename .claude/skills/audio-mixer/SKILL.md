@@ -32,7 +32,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 | commands | control to audio | `COMMAND_CAPACITY` 1024 (+ `GUEST_COMMANDS`, kept for guests) | `Command { at, kind }` |
 | effect events | audio to control | `EVENT_CAPACITY` 1280 | `EffectEvent` (`poll_effect_event`), kept apart from `Event` so that only who gives voices effects has to know them |
 | events | audio to control | `EVENT_CAPACITY` 1280 | small `Copy` `Event` with exact sample `at`; when full, dropped and counted. Not sorted by `at` within a block |
-| returns | audio to control | commands + `PENDING_CAPACITY` + `GUEST_COMMANDS` (theirs pending) + 4 x voices, `GUEST_VOICES` among them, + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
+| returns | audio to control | commands + `PENDING_CAPACITY` + `GUEST_COMMANDS` (theirs pending) + 4 x voices, `GUEST_VOICES` among them, + 3 x places for effects on outputs, + 1 | `Box<VoiceStart>`, effect chains and `RampSet` lists the mixer is finished with |
 
 ## `MixerConfig` limits (validated in `Mixer::new`)
 | Field | Default | Limit |
@@ -59,6 +59,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 |---|---|---|
 | a voice's render (pool index) | nothing more; the window resets when the slot plays another voice | finished with `FinishReason::Faulted` (start goes back, meters flush, `faulted_voices` counts it) |
 | a voice's effect chain (a panic caught around the chain alone, or a sample that is not a number) | the chain is taken out for good, the voice plays on dry (one that only rang is over), no block is lost: `EffectEvent::Faulted`, `faulted_effects` | none |
+| the effects of an output (as a voice's) | they are taken out for good, what plays through the output goes on dry: `EffectEvent::OutputFaulted`, `faulted_effects` | none |
 | applying a command to a voice | the command is gone; the voice, in whatever state, is finished `Faulted` at once | none |
 | a patch matrix (mixing its bus, `SetPatchRouting`, `RampPatch`, `SnapPatch`) | every gain 0, bus cleared; `StageFaulted { Patch(k) }` | disabled: not mixed (its voices play on unheard), routing commands ignored |
 | a device output (master applied, meter peak) | nothing to reset; `StageFaulted { Output(o) }` | disabled: silent |
@@ -189,6 +190,18 @@ A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` f
   - Below 48 frames a block the budget shrinks in proportion (two thirds at 32, a third at 16), or as many voices starting on one sample over a full budget of tails make that block late. It follows the longer of the last two callbacks, so a device opened again with another block size has its budget at once (`effects_budget`).
   - Above it `admit_effects` answers `EffectsRefused::Budget`: the cue plays dry and the control thread says so. Admit when the voice starts, not when a cue is primed: an admitted chain holds its share, played or not.
   - Tails do not count: the mixer fades the oldest ones when new effects need their share, so for 5 ms it runs up to twice the budget. `cpu_budget.rs` gates the worst block of both.
+
+## Effects on outputs (`mixer/outputs.rs`)
+A patch's cue output or device output, or a pair of neighbours, has one chain for all that plays through it (`OutputPlace`: patch, side, pair). Same `Inserts` as a voice's, so crossfades, faults, bypass, following compressors and hand-back are the ones above. Tests: `tests/mixer.rs` from "Effects on outputs", `mixer/faults.rs`, `tests/rt_safety.rs`, `tests/cpu_budget.rs`.
+- **Place.** A cue output's: the patch's bus → chain → meter → matrix, so its level, mute and polarity come after. A device output's: what the matrix sends there → chain → its own gain → `dev`. A patch with neither chains nor split outputs (`Patch::is_dressed`) takes the path it always took, bit for bit.
+- **Split device outputs.** Muting must silence the tail, so the level, mute and solo of a device output with effects leave the matrix: `SplitOutput` divides the matrix's gains by `gain` and makes that the output's own, on one sample, heard as before. The own gains are the matrix's row after the last cue output (`cue_output == cue_outputs`) for `SetPatchRouting` and `RampPatch`. Split stays until `ClearOutputs`, sent as a slot goes to another patch.
+- **Asleep.** The chain goes by its input, not by voices: from the first sample that is not 0 it runs; quiet for as long as it can hold sound, or 60 s after the last sound (faded from 59 s), it sleeps, empty and at no cost. Asked on its own ticks only, so output never depends on the block size. `sounding_patches` tells which patches' chains sound.
+- **`SilenceOutputs`** (a Panic, a lost device): what sounds fades with its gain and the chain is emptied at the end, or cut at once with no fade. A voice that starts on the patch meanwhile shortens the fade to the de-zipper, so it is not faded with the old sound (its first 10 ms are).
+- **`OutputCommand`** (`send_outputs`): `Replace`, `Set`, `SetOn`, as for a voice. A pair made or undone is another place: take the old one out and put the new one in on the same sample. One past the last output, or of the wrong width, is refused as `EffectEvent::OutputFaulted`.
+- **Cost:** admitted with `admit_effects`, from the same budget as the voices', held while the chain is there, played through or not; it never makes way for a voice (`make_way` counts it as taken). At most `MAX_OUTPUT_CHAINS` (128) a mixer.
+- A non-finite sample from the cues is silenced before the chain, which would be blamed for it.
+- A patch reset after a fault keeps its chains, emptied.
+- **Gate:** 8 pairs of outputs through all four effects, every value moving, on the worst block at 64 and 32 frames. In blocks of 16 the budget has room for 6.
 
 ## Effects (`effects/`)
 `Chain` runs up to 8 effects (EQ, compressor with limiter, delay, reverb) in place on a voice's planar channels, with no added delay. `EffectKind::params` lists every parameter's name, range and default. `Chain::new` allocates everything (delay lines up to `MAX_LINE_BYTES`) and reports missing memory; the rest is for the audio thread. Tests: `tests/effects.rs`.

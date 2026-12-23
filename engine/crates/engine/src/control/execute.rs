@@ -14,7 +14,7 @@ use openlab_core::{
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
-use super::{DocCx, MAX_CARRIES, ProbeAnswer};
+use super::{DocCx, MAX_CARRIES, ProbeAnswer, output_chains};
 
 /// A runtime notice from the binary.
 fn notice_change(
@@ -187,6 +187,7 @@ impl DocCx<'_> {
                 continue;
             }
             *count += 1;
+            let silences = output_chains::silences(&input);
             let actions = self.doc.model.handle(input, now);
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
@@ -204,6 +205,7 @@ impl DocCx<'_> {
                 self.doc.primes_dirty = true;
             }
             queue.extend(self.execute(&actions, now));
+            self.silence_with(silences, now);
         }
         if !rest.is_empty() {
             self.carry(rest);

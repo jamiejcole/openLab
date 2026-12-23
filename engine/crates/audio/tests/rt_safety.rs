@@ -10,8 +10,8 @@ use openlab_audio::effects::{EffectKind, EffectSpec, MAX_EFFECTS};
 use openlab_audio::{
     CommandKind, Curve, EVENT_CAPACITY, EffectCommand, EffectParam, Event, Fade, FadeEnvelope,
     FadeShape, FinishReason, GainTarget, MAX_RAMP_SET, MixerConfig, MixerController,
-    OfflineRenderer, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind, ShapeSide,
-    ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
+    OfflineRenderer, OutputCommand, OutputPlace, OutputSide, PENDING_CAPACITY, Plays, RejectReason,
+    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -1188,4 +1188,78 @@ fn no_allocation_on_any_path_of_the_effects() {
     // All of the budget is there again.
     ctl.collect_returns();
     assert_eq!(ctl.effects_cost(), 0, "after {sent} chains");
+}
+
+/// The same for the effects of outputs: put on, split off the matrix, changed, paired, silenced,
+/// cleared, on two patches at a time.
+#[test]
+fn no_allocation_on_any_path_of_the_effects_of_outputs() {
+    let (mut ctl, mut r) = setup(config(4));
+    let all = EffectKind::ALL.map(EffectSpec::new);
+    let mut out = vec![0.0; 4 * 500];
+    let mut sounded = 0;
+    for round in 0..60u64 {
+        let at = round * 500;
+        let patch = (round % 2) as u16;
+        let mut v = common::voice(&ctl, round, source(&[0.2; 2 * 700]), 2);
+        v.patch = patch;
+        send_start(&mut ctl, at + 10, v);
+        let first = (round % 3) as u16;
+        for side in [OutputSide::Cue(first), OutputSide::Device(first)] {
+            for pair in [false, true] {
+                let output = OutputPlace { patch, side, pair };
+                let effects = (round % 5 != 4 && (round % 2 == 0) == pair)
+                    .then(|| admit(&mut ctl, output.channels(), &all[..2 + first as usize]))
+                    .and_then(Result::ok);
+                let replace = OutputCommand::Replace { output, effects };
+                ctl.send_outputs(at + 50, replace);
+                let param = EffectParam {
+                    effect: 0,
+                    param: 1,
+                    value: 3.0,
+                };
+                let values = vec![param; 9].into();
+                ctl.send_outputs(at + 100, OutputCommand::Set { output, values });
+                let (effect, on) = (1, false);
+                let off = OutputCommand::SetOn { output, effect, on };
+                ctl.send_outputs(at + 200, off);
+            }
+        }
+        ctl.send(
+            at + 20,
+            CommandKind::SplitOutput {
+                patch,
+                device_output: first,
+                gain: 0.5,
+            },
+        );
+        let own = CommandKind::SetPatchRouting {
+            patch,
+            cue_output: 4,
+            device_output: first,
+            gain: 0.7,
+        };
+        ctl.send(at + 30, own);
+        if round % 7 == 3 {
+            let fade = Fade::new(if round % 2 == 0 { 0 } else { 200 }, Curve::Linear);
+            let patch = (round % 3 == 0).then_some(patch);
+            ctl.send(at + 300, CommandKind::SilenceOutputs { patch, fade });
+        }
+        if round % 11 == 10 {
+            ctl.send(at + 400, CommandKind::ClearOutputs { patch });
+        }
+        ctl.pump();
+        no_alloc(|| r.render_into(&mut out, &[256, 7, 64]));
+        assert!(out.iter().all(|x| x.is_finite()));
+        sounded += u32::from(ctl.sounding_patches() != 0);
+        assert!(ctl.poll_effect_event().is_none());
+    }
+    assert!(sounded > 40, "{sounded}");
+    for patch in [0, 1] {
+        ctl.send(30_000, CommandKind::ClearOutputs { patch });
+    }
+    no_alloc(|| r.render_into(&mut out, &[]));
+    ctl.collect_returns();
+    assert_eq!((ctl.faults(), ctl.leaked_returns()), (0, 0));
+    assert_eq!((ctl.effects_cost(), ctl.sounding_patches()), (0, 0));
 }

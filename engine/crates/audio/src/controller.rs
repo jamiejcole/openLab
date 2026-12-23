@@ -25,8 +25,8 @@ use crate::guests::GUEST_COMMANDS;
 use crate::meter::MeterReader;
 use crate::mixer::{
     AdmittedEffects, AnyCommand, COMMAND_CAPACITY, Command, CommandKind, EffectCommand,
-    EffectEvent, EffectsRefused, Event, GainTarget, Returned, SampleTime, Shared, VoiceEffects,
-    VoiceId,
+    EffectEvent, EffectsRefused, Event, GainTarget, OutputCommand, Returned, SampleTime, Shared,
+    VoiceEffects, VoiceId,
 };
 
 /// A batch larger than the command queue can never be delivered atomically.
@@ -191,6 +191,27 @@ impl MixerController {
     pub fn send_effects(&mut self, at: SampleTime, cmd: EffectCommand) {
         self.hold(vec![(at, AnyCommand::Effects(cmd))]);
         self.pump();
+    }
+
+    /// [`Self::send_effects`] for the effects of an output. Their chains are admitted as a voice's
+    /// ([`Self::admit_effects`]), but make way for none: they hold their share while they are there,
+    /// also when nothing plays through them.
+    pub fn send_outputs(&mut self, at: SampleTime, cmd: OutputCommand) {
+        self.hold(vec![(at, AnyCommand::Outputs(cmd))]);
+        self.pump();
+    }
+
+    /// Bit `k`: effects on outputs of patch `k` sound, or did as the last block ended.
+    pub fn sounding_patches(&self) -> u64 {
+        self.shared.effects.sounding_patches()
+    }
+
+    /// The device's stream was opened again with blocks of `frames` (0: not known): the budget goes
+    /// by them at once ([`Self::effects_budget`]).
+    pub fn expect_blocks(&mut self, frames: u32) {
+        if frames > 0 {
+            self.shared.effects.expect(frames);
+        }
     }
 
     /// What happened to effects. Take [`Self::poll_event`]'s events first: a tail's end comes after
@@ -510,7 +531,7 @@ impl MixerController {
     }
 
     /// Peak of each cue output of patch matrix `patch` since the last read: its bus as the cues
-    /// send it, before the matrix (its levels, crosspoints and device outputs). Fills `out[o]`
+    /// send it and its effects leave it, before the matrix (its levels, crosspoints and device outputs). Fills `out[o]`
     /// for cue output `o` up to the most rows the patch has ever mixed and returns how many it
     /// filled; the rest of `out` is left alone. Unknown patch: 0. Never blocks the audio thread;
     /// allocates nothing.

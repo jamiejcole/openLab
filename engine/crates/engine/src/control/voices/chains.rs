@@ -235,7 +235,7 @@ struct Playing {
     state: ChainState,
 }
 
-pub(super) struct Rack {
+pub(in crate::control) struct Rack {
     units: Vec<Unit>,
     /// The rate and channels its voice plays at, once known.
     format: Option<(u32, u16)>,
@@ -253,7 +253,7 @@ pub(super) struct Rack {
 
 impl Rack {
     /// The rack of a cue holding `list`; `None` when nothing of it is heard.
-    pub(super) fn of(list: &openlab_core::Effects) -> Option<Box<Self>> {
+    pub(in crate::control) fn of(list: &openlab_core::Effects) -> Option<Box<Self>> {
         let units: Vec<Unit> = list.iter().filter_map(Unit::of).collect();
         (!units.is_empty()).then(|| Box::new(Self::with(units)))
     }
@@ -279,7 +279,7 @@ impl Rack {
     }
 
     /// The list is now `list`, at the values given there.
-    fn relist(&mut self, list: &openlab_core::Effects) {
+    pub(in crate::control) fn relist(&mut self, list: &openlab_core::Effects) {
         self.units = list.iter().filter_map(Unit::of).collect();
         self.dry = false;
         let keeps = match &self.next {
@@ -292,7 +292,7 @@ impl Rack {
     }
 
     /// Its voice plays at `format`: a chain made for another is of no use.
-    fn play_at(&mut self, format: (u32, u16)) {
+    pub(in crate::control) fn play_at(&mut self, format: (u32, u16)) {
         self.format = Some(format);
         if let Next::Ordered { format: made, .. } | Next::Ready(_, _, made) = &self.next
             && *made != format
@@ -318,11 +318,11 @@ impl Rack {
         self.playing.is_some() || matches!(self.next, Next::Sent(_))
     }
 
-    fn cost(&self) -> u64 {
+    pub(in crate::control) fn cost(&self) -> u64 {
         self.playing.as_ref().map_or(0, |p| p.cost)
     }
 
-    fn wants_chain(&self) -> bool {
+    pub(in crate::control) fn wants_chain(&self) -> bool {
         !self.dry
             && !self.units.is_empty()
             && matches!(self.next, Next::None)
@@ -330,7 +330,12 @@ impl Rack {
     }
 
     /// Asks for the chain of the list, its values as they are on sample `at`.
-    fn order(&mut self, ticket: u64, at: SampleTime, urgent: bool) -> Option<ChainJob> {
+    pub(in crate::control) fn order(
+        &mut self,
+        ticket: u64,
+        at: SampleTime,
+        urgent: bool,
+    ) -> Option<ChainJob> {
         let (rate, channels) = self.format?;
         let mut effects = Vec::with_capacity(self.units.len());
         let mut fit = Vec::with_capacity(self.units.len());
@@ -376,12 +381,15 @@ impl Rack {
         }
     }
 
-    fn waits_for(&self, ticket: u64) -> bool {
+    pub(in crate::control) fn waits_for(&self, ticket: u64) -> bool {
         matches!(&self.next, Next::Ordered { ticket: t, .. } if *t == ticket)
     }
 
     /// The chain asked for arrived. Whether it could be built.
-    fn built(&mut self, chain: Result<Box<VoiceEffects>, String>) -> Result<(), String> {
+    pub(in crate::control) fn built(
+        &mut self,
+        chain: Result<Box<VoiceEffects>, String>,
+    ) -> Result<(), String> {
         let Next::Ordered { fit, format, .. } = std::mem::replace(&mut self.next, Next::None)
         else {
             return Ok(());
@@ -415,6 +423,44 @@ impl Rack {
                 None
             }
         }
+    }
+
+    /// [`Self::take_ready`] for effects of an output, in place of those `before` plays through.
+    pub(in crate::control) fn take_over(
+        &mut self,
+        format: (u32, u16),
+        before: Option<&Rack>,
+    ) -> Option<Box<VoiceEffects>> {
+        let before = before.and_then(|b| b.playing.as_ref());
+        self.take_ready(format, before.map(|p| (&p.fit, p.state.clone())))
+    }
+
+    /// Whether its chain is being built.
+    pub(in crate::control) fn is_ordered(&self) -> bool {
+        matches!(self.next, Next::Ordered { .. })
+    }
+
+    /// The chain sent is in, or was refused: then what played plays on, and no other is asked for
+    /// until [`Self::retry`] or a change of the list.
+    pub(in crate::control) fn installed(&mut self, chain: Option<(u64, ChainState)>) {
+        if let Next::Sent(fit) = std::mem::replace(&mut self.next, Next::None)
+            && let Some((cost, state)) = chain
+        {
+            self.playing = Some(Playing { fit, cost, state });
+        } else {
+            self.dry = true;
+        }
+    }
+
+    /// Its chain is out, and no other is asked for as [`Self::installed`] says.
+    pub(in crate::control) fn taken_out(&mut self) {
+        self.playing = None;
+        self.next = Next::None;
+        self.dry = true;
+    }
+
+    pub(in crate::control) fn retry(&mut self) {
+        self.dry = false;
     }
 
     /// A Fade cue or an edit moves a value from sample `at` on. Whether the list has it.
@@ -488,7 +534,10 @@ impl Rack {
     }
 
     /// What the chain that plays has not been told: values where they are on `at`, and ticks.
-    fn unsettled(&mut self, at: SampleTime) -> (Vec<EffectParam>, Vec<(u8, bool)>) {
+    pub(in crate::control) fn unsettled(
+        &mut self,
+        at: SampleTime,
+    ) -> (Vec<EffectParam>, Vec<(u8, bool)>) {
         let (mut values, mut ticks) = (Vec::new(), Vec::new());
         let Some(playing) = &mut self.playing else {
             return (values, ticks);

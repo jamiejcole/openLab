@@ -1,0 +1,744 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Effects on the outputs of an audio patch (AUD-16): what plays through a cue output or a device
+//! output goes through one chain, alone or as a pair, through the control loop and rendered
+//! offline or on the stand-in devices.
+
+use std::time::Duration;
+
+use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction, WireWarning};
+use openlab_core::{Command, DeviceInfo, PatchId, PatchMapping, Workspace, load_show, save_show};
+use openlab_engine::control::offline::OfflineShow;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::devices::{
+    DEV, DEV_NAME, DEV2, DEV2_NAME, device_show, map_patch, set_buffer, two_device_show_of, unplug,
+};
+use crate::show::device::{DeviceShow, listed};
+use crate::show::*;
+
+/// The mixer's de-zipper at [`RATE`] (5 ms).
+const DEZIP: usize = 40;
+
+/// What an offline show and one on the stand-in devices are both sent.
+trait Client {
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage>;
+    fn next_id(&mut self) -> openlab_core::protocol::RequestId;
+}
+
+impl Client for OfflineShow {
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage> {
+        self.send(message)
+    }
+    fn next_id(&mut self) -> openlab_core::protocol::RequestId {
+        self.request_id()
+    }
+}
+
+impl Client for DeviceShow {
+    fn say(&mut self, message: ClientMessage) -> Vec<ServerMessage> {
+        self.send(message)
+    }
+    fn next_id(&mut self) -> openlab_core::protocol::RequestId {
+        self.request_id()
+    }
+}
+
+fn accepted(replies: &[ServerMessage]) -> bool {
+    let ok = |m: &ServerMessage| {
+        matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )
+    };
+    replies.iter().any(ok)
+}
+
+/// Sends a property of patch `patch` as a client does; whether it was accepted.
+fn try_set(s: &mut impl Client, patch: PatchId, property: Value) -> bool {
+    let command = json!({ "type": "set_patch_property", "id": patch, "property": property });
+    let command: Command = serde_json::from_value(command).unwrap();
+    let id = s.next_id();
+    let replies = s.say(ClientMessage::Command {
+        id,
+        command: Box::new(command),
+        coalesce: None,
+    });
+    accepted(&replies)
+}
+
+#[track_caller]
+fn set(s: &mut impl Client, property: Value) {
+    assert!(try_set(s, patch_id(), property.clone()), "{property}");
+}
+
+fn cue_output(n: usize) -> Value {
+    json!({ "type": "output", "output": n })
+}
+
+fn device_output(n: usize) -> Value {
+    json!({ "type": "device_output", "device_output": n })
+}
+
+fn effects(at: &Value, list: &[Value]) -> Value {
+    json!({ "type": "effects", "at": at, "value": list })
+}
+
+fn channels(at: &Value, count: u8) -> Value {
+    json!({ "type": "channels", "at": at, "value": count })
+}
+
+fn change(at: &Value, edit: Value) -> Value {
+    json!({ "type": "edit_effects", "at": at, "edit": edit })
+}
+
+fn uid(n: u128) -> Value {
+    json!(Uuid::from_u128(n))
+}
+
+/// The notices in force about the effects of a patch's outputs.
+fn in_force(warnings: &[WireWarning]) -> Vec<(String, PatchId)> {
+    (warnings.iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice {
+                code,
+                patch: Some(patch),
+                ..
+            } if code.starts_with("effect") => Some((code.clone(), *patch)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt()
+}
+
+/// Two seconds of noise, the same every time.
+fn noise() -> Vec<f32> {
+    let mut x = 1u32;
+    let next = || {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        (x as f32 / u32::MAX as f32 - 0.5) * 0.4
+    };
+    std::iter::repeat_with(next).take(16_000).collect()
+}
+
+/// Checklist 13: reverb on cue output 1, two cues through it share it; both stop, it rings on; the
+/// output muted, it is silent at once.
+#[test]
+fn flow_13_output_effect_is_shared_rings_on_and_is_silent_when_muted() {
+    for at in [cue_output(0), device_output(0)] {
+        let sound = wav(&noise());
+        let mut s = show(workspace(vec![audio(1, &sound, 0), audio(2, &sound, 0)]));
+        let reverb = effect(9, "reverb", json!({ "decay": 3.0, "mix": 60.0 }));
+        set(&mut s, effects(&at, &[reverb]));
+        s.run(200);
+        let one_chain = s.control().mixer().effects_cost();
+        assert!(one_chain > 0);
+        start(&mut s, 1);
+        start(&mut s, 2);
+        s.run(4000);
+        let mixer = s.control().mixer();
+        assert_eq!(mixer.effects_cost(), one_chain, "shared, not one a cue");
+        for n in [1, 2] {
+            s.transport(TransportAction::Stop {
+                cue: id(n),
+                fade_out: None,
+            });
+        }
+        s.run(BLOCK * 4);
+        assert!(s.control().is_idle(), "the cues are over: {at}");
+        s.take_outbound();
+        let from = s.channel(0).len();
+        s.run(2000);
+        let x = s.channel(0);
+        assert!(rms(&x[from..]) > 0.005, "{at} rings: {}", rms(&x[from..]));
+        let meters = s.take_outbound().iter().any(
+            |m| matches!(m, ServerMessage::Meters { outputs, .. } if outputs[0].peaks[0] > 0.0),
+        );
+        assert!(meters, "its meter shows it: {at}");
+        // Muted, on the sample the edit is heard from and over the de-zipper.
+        let muted = s.now() as usize;
+        let mute = if at == cue_output(0) {
+            json!({ "type": "output_mute", "output": 0, "value": true })
+        } else {
+            json!({ "type": "device_output_mute", "device_output": 0, "value": true })
+        };
+        set(&mut s, mute);
+        s.run(2000);
+        let x = s.channel(0);
+        assert!(x[muted + DEZIP..].iter().all(|v| *v == 0.0), "{at}");
+        assert!(largest_step(&x[muted - 50..]) < 0.2);
+    }
+}
+
+/// Checklist 14: output 1 set to two channels, outputs 1 and 2 go through its effects together; the
+/// last output cannot be paired.
+#[test]
+fn flow_14_a_pair_is_processed_together_and_the_last_output_has_none() {
+    for at in [cue_output, device_output] {
+        let mut s = show(workspace(vec![audio(1, &wav(&noise()), 0)]));
+        let reverb = effect(9, "reverb", json!({ "mix": 50.0 }));
+        set(&mut s, effects(&at(0), &[reverb]));
+        // The second output's own are kept, and not used while it is the second of a pair.
+        set(&mut s, effects(&at(1), &[trim(8, -24.0)]));
+        start(&mut s, 1);
+        s.run(4000);
+        assert!(s.channel(1).iter().all(|x| *x == 0.0), "each on its own");
+        set(&mut s, channels(&at(0), 2));
+        s.run(4000);
+        let x = s.channel(1);
+        assert!(rms(&x[6000..]) > 0.005, "{}", rms(&x[6000..]));
+        assert!(largest_step(&s.channel(0)[..]) < 0.9);
+        set(&mut s, channels(&at(0), 1));
+        s.run(BLOCK * 4);
+        let from = s.channel(1).len();
+        s.run(1000);
+        assert!(s.channel(1)[from..].iter().all(|x| x.abs() < 1e-3));
+        assert_eq!(in_force(&s.control().snapshot().warnings), []);
+    }
+    let mut s = show(workspace(vec![]));
+    assert!(!try_set(&mut s, patch_id(), channels(&cue_output(1), 2)));
+    assert!(!try_set(
+        &mut s,
+        patch_id(),
+        channels(&device_output(63), 2)
+    ));
+    // A pair the show may have but the device here has no second output for: alone.
+    set(&mut s, channels(&device_output(1), 2));
+    set(&mut s, effects(&device_output(1), &[trim(9, -6.0)]));
+    s.run(200);
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+}
+
+/// Values, bypass, order, undo and redo while cues play: heard at once, without a click or a gap.
+#[test]
+fn an_outputs_effects_are_edited_while_cues_play() {
+    for at in [cue_output(0), device_output(0)] {
+        let steady = wav(&dc(80_000, 0.25));
+        let mut s = show(workspace(vec![audio(1, &steady, 0)]));
+        start(&mut s, 1);
+        s.run(1000);
+        let heard = |s: &mut OfflineShow, want: f32, what: &str| {
+            s.run(1200);
+            let x = s.channel(0);
+            assert_level(&x[x.len() - 200..], want, 2e-3, what);
+        };
+        heard(&mut s, 0.25, "dry");
+        set(&mut s, effects(&at, &[trim(1, -6.02), echo(2, 100, 0.0)]));
+        heard(&mut s, 0.25, "a half, twice");
+        let built = s.control().mixer().effects_cost();
+        let value =
+            |v: f64| json!({ "type": "set_param", "id": uid(1), "param": "output", "value": v });
+        set(&mut s, change(&at, value(0.0)));
+        heard(&mut s, 0.5, "a value");
+        let tick = json!({ "type": "set_on", "id": uid(2), "value": false });
+        set(&mut s, change(&at, tick));
+        heard(&mut s, 0.25, "bypassed");
+        assert_eq!(s.control().mixer().effects_cost(), built, "the same chain");
+        let order = json!({ "type": "move", "id": uid(2), "index": 0 });
+        set(&mut s, change(&at, order));
+        heard(&mut s, 0.25, "another order");
+        for (redo, want) in [(false, 0.25), (false, 0.5), (false, 0.25), (true, 0.5)] {
+            let id = s.request_id();
+            let replies = s.send(match redo {
+                false => ClientMessage::Undo { id },
+                true => ClientMessage::Redo { id },
+            });
+            assert!(accepted(&replies));
+            heard(&mut s, want, "undone or redone");
+        }
+        set(&mut s, effects(&at, &[]));
+        heard(&mut s, 0.25, "dry again");
+        assert_eq!(s.control().mixer().effects_cost(), 0);
+        let x = s.channel(0);
+        assert!(
+            largest_step(&x[200..]) < 0.02,
+            "{}",
+            largest_step(&x[200..])
+        );
+        // A chain put in place of another has no echo yet: half the sound for its first 100 frames.
+        assert!(x[200..].iter().all(|v| *v > 0.12), "a gap");
+    }
+}
+
+/// An echo that goes on, on cue output 1.
+fn endless() -> Value {
+    echo(9, 400, 95.0)
+}
+
+/// A show with [`endless`] on cue output 1, cue 1 through it, stopped and ringing.
+fn ringing() -> OfflineShow {
+    let sound = wav(&dc(800, 0.25));
+    let long = wav(&dc(40_000, 0.25));
+    let mut ws = workspace(vec![audio(1, &sound, 0), audio(2, &long, 0)]);
+    ws.settings.panic_duration = secs(2000);
+    let mut s = show(ws);
+    set(&mut s, effects(&cue_output(0), &[endless()]));
+    start(&mut s, 1);
+    s.run(2000);
+    assert!(s.control().is_idle());
+    assert!(rms(&s.channel(0)[1500..]) > 0.1);
+    s
+}
+
+/// Panic fades what an output's effects sound, with nothing of a cue left, and nothing rings after
+/// it; a second press cuts it. Hard Stop All and Reset All cut it, Stop All lets it ring.
+#[test]
+fn a_panic_leaves_nothing_ringing_in_an_output() {
+    let mut s = ringing();
+    let from = s.now() as usize;
+    s.transport(TransportAction::Panic);
+    s.run(4000);
+    let x = s.channel(0);
+    let (early, late) = (rms(&x[from..from + 400]), rms(&x[from + 1200..from + 1600]));
+    assert!(late > 0.005 && late < 0.6 * early, "{early} {late}");
+    assert!(x[from + 2000..].iter().all(|v| *v == 0.0));
+
+    // A cue started within the fade is heard whole a moment later, and rings.
+    let mut s = ringing();
+    s.transport(TransportAction::Panic);
+    s.run(400);
+    let from = start(&mut s, 2) as usize;
+    s.run(4000);
+    let x = s.channel(0);
+    assert_level(
+        &x[from + 2 * DEZIP + 10..from + 390],
+        0.25,
+        0.01,
+        "its start",
+    );
+    assert!(
+        x[from + 1000] > 0.4,
+        "through the effects: {}",
+        x[from + 1000]
+    );
+
+    for (what, silent) in [
+        (vec![TransportAction::Panic, TransportAction::Panic], true),
+        (vec![TransportAction::HardStopAll], true),
+        (vec![TransportAction::ResetAll], true),
+        (vec![TransportAction::StopAll], false),
+    ] {
+        let mut s = ringing();
+        let mut from = 0;
+        for action in &what {
+            from = s.now() as usize;
+            s.transport(action.clone());
+            s.run(300);
+        }
+        s.run(700);
+        let x = s.channel(0);
+        assert!(rms(&x[from - 300..from]) > 0.01, "{what:?}");
+        let quiet = x[from + 1..].iter().all(|v| *v == 0.0);
+        assert_eq!(quiet, silent, "{what:?}");
+    }
+}
+
+fn phones() -> PatchId {
+    PatchId(Uuid::from_u128(77))
+}
+
+/// An audition on a patch of its own touches nothing of the show's effects; on the show's patch
+/// it goes through them as any cue does.
+#[test]
+fn auditions_go_through_the_effects_of_the_patch_they_play_on() {
+    let render = |audition: Option<bool>| {
+        let sound = wav(&noise());
+        let mut ws = workspace(vec![audio(1, &sound, 0), audio(2, &sound, 0)]);
+        let mut patch = ws.patches[0].clone();
+        patch.id = phones();
+        ws.patches.push(patch);
+        let reverb = effect(9, "reverb", json!({ "mix": 50.0 }));
+        let chain = serde_json::from_value(json!({ "effects": [reverb], "channels": 2 })).unwrap();
+        ws.patches[0].outputs[0].chain = chain;
+        if audition == Some(true) {
+            let on = openlab_core::AuditionOutput::Patch(phones());
+            ws.settings.audition.audio = on;
+        }
+        let mut c = config(&ws);
+        c.devices = vec![DeviceInfo {
+            name: "Offline".into(),
+            output_channels: 4,
+        }];
+        for (patch, on) in [(patch_id(), vec![0, 1]), (phones(), vec![2, 3])] {
+            let on = PatchMapping {
+                device: "Offline".into(),
+                channels: on,
+                system: false,
+            };
+            c.machine.set_patch_mapping(ws.id, patch, on).unwrap();
+        }
+        let mut m = mixer_config();
+        m.output_channels = 4;
+        let mut s = OfflineShow::new(ws, m, c).unwrap();
+        s.settle_media();
+        s.run(BLOCK * 4);
+        start(&mut s, 1);
+        s.run(1000);
+        if audition.is_some() {
+            s.transport(TransportAction::Start {
+                cue: id(2),
+                audition: true,
+            });
+        }
+        s.run(5000);
+        let all: Vec<Vec<f32>> = (0..4).map(|k| s.channel(k)).collect();
+        all
+    };
+    let alone = render(None);
+    let apart = render(Some(true));
+    assert!(alone[..2] == apart[..2], "the house is what it was");
+    assert!(rms(&apart[2]) > 0.01);
+    assert!(
+        apart[3].iter().all(|x| *x == 0.0),
+        "dry: {}",
+        rms(&apart[3])
+    );
+    let same = render(Some(false));
+    // Only through the pair's effects is it heard on the second output.
+    assert!(rms(&same[1][3000..]) > 1.2 * rms(&alone[1][3000..]));
+}
+
+/// A patch resized, or removed, while its outputs ring: the sound goes on to its end, and the slot
+/// is free after it.
+#[test]
+fn a_patch_changed_while_its_outputs_ring_rings_out() {
+    let mut s = ringing();
+    let from = s.channel(0).len();
+    set(&mut s, json!({ "type": "channel_count", "value": 4 }));
+    s.run(2000);
+    let x = s.channel(0);
+    assert!(rms(&x[from + 1000..]) > 0.05);
+    assert!(largest_step(&x[from - 10..from + 200]) < 0.3);
+    // The patch in its new size has the effects too.
+    let from = start(&mut s, 2) as usize;
+    s.transport(TransportAction::HardStopAll);
+    let from = from.max(start(&mut s, 2) as usize);
+    s.run(1200);
+    let x = s.channel(0);
+    assert_level(&x[from + 20..from + 380], 0.25, 0.01, "the cue");
+    assert!(x[from + 700] > 0.45, "its echo: {}", x[from + 700]);
+
+    let mut s = ringing();
+    let command = Command::RemovePatch {
+        id: patch_id(),
+        even_if_used: true,
+    };
+    let from = s.channel(0).len();
+    let request = s.request_id();
+    assert!(accepted(&s.send(ClientMessage::Command {
+        id: request,
+        command: Box::new(command),
+        coalesce: None,
+    })));
+    s.run(2000);
+    assert!(rms(&s.channel(0)[from + 1000..]) > 0.05, "it rings on");
+    let id = s.request_id();
+    assert!(accepted(&s.send(ClientMessage::Undo { id })));
+    s.run(200);
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+}
+
+/// The settings are in the show file, and a show opened with them has them from the first cue.
+#[test]
+fn an_outputs_effects_are_saved_with_the_show() {
+    let mut s = show(workspace(vec![audio(1, &wav(&dc(8000, 0.5)), 0)]));
+    set(&mut s, effects(&cue_output(0), &[trim(1, -6.02)]));
+    set(&mut s, channels(&cue_output(0), 2));
+    set(&mut s, effects(&device_output(0), &[trim(2, -6.02)]));
+    let saved = save_show(s.control().workspace()).unwrap();
+    let loaded = load_show(&saved).unwrap();
+    assert_eq!(loaded.warnings, []);
+    assert_eq!(&loaded.workspace, s.control().workspace());
+    let mut s = show(loaded.workspace);
+    let from = start(&mut s, 1) as usize;
+    s.run(2000);
+    assert_level(&s.channel(0)[from + 10..], 0.125, 1e-3, "a quarter");
+}
+
+/// Reverbs that only cost, `count` of them on each of the patch's outputs.
+fn heavy(ws: &mut Workspace, outputs: usize) {
+    let list: Vec<Value> = (1..=4)
+        .map(|k| effect(k, "reverb", json!({ "mix": 0.0 })))
+        .collect();
+    let patch = &mut ws.patches[0];
+    let first = patch.outputs[0].clone();
+    patch.outputs = vec![first; outputs];
+    for o in &mut patch.outputs {
+        o.chain = serde_json::from_value(json!({ "effects": list })).unwrap();
+    }
+}
+
+fn notice_codes(msgs: &[ServerMessage]) -> Vec<(String, PatchId)> {
+    in_force(&warnings(msgs))
+}
+
+/// Effects there is no room for are not put in: the output plays dry, the warning says which patch,
+/// and goes when they fit.
+#[test]
+fn effects_over_the_budget_are_refused_with_a_warning_that_goes_with_them() {
+    let mut ws = workspace(vec![audio(1, &wav(&dc(40_000, 0.5)), 0)]);
+    // At 48 kHz 48 reverbs fill the budget: twelve outputs of four.
+    heavy(&mut ws, 14);
+    let c = config_at(&ws, 48_000, 512);
+    let mut s = OfflineShow::new(ws, mixer_config_at(48_000, 512), c).unwrap();
+    s.settle_media();
+    s.run(2048);
+    let over = ("effects_over_budget".to_owned(), patch_id());
+    let list = in_force(&s.control().snapshot().warnings);
+    assert_eq!(list, [over.clone(), over.clone()]);
+    assert_eq!(notice_codes(&s.take_outbound()).len() % 2, 0);
+    let mixer = s.control().mixer();
+    assert!(mixer.effects_cost() <= mixer.effects_budget());
+    // One output gives its share up.
+    set(&mut s, effects(&cue_output(0), &[]));
+    s.run(4096);
+    set(&mut s, json!({ "type": "master_db", "value": -1.0 }));
+    s.run(2048);
+    assert_eq!(in_force(&s.control().snapshot().warnings), [over]);
+    // The show that has none left has no warning.
+    for o in 1..14 {
+        set(&mut s, effects(&cue_output(o), &[]));
+    }
+    s.run(2048);
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+    assert_eq!(s.control().mixer().effects_cost(), 0);
+}
+
+/// The lost device back: nothing of what rang is heard, and the next cue has the effects.
+#[test]
+fn a_device_lost_while_an_output_rings_comes_back_silent() {
+    let sound = wav(&dc(800, 0.25));
+    let mut ws = workspace(vec![audio(1, &sound, 0)]);
+    let chain = json!({ "effects": [endless()] });
+    ws.patches[0].outputs[0].chain = serde_json::from_value(chain).unwrap();
+    let mut s = device_show(ws);
+    s.run(BLOCK * 4);
+    let go = |s: &mut DeviceShow| {
+        s.transport(TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        });
+    };
+    go(&mut s);
+    s.run(2000);
+    assert!(rms(&s.channel(0)[1500..]) > 0.05);
+    unplug(&mut s, DEV);
+    s.wait_wall(Duration::from_secs(3), 3);
+    let from = s.channel(0).len();
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(!s.control().device_down());
+    s.run(4000);
+    let x = s.channel(0);
+    assert!(x.len() > from + 3000);
+    assert!(x[from..].iter().all(|v| *v == 0.0), "a stale tail");
+    go(&mut s);
+    s.run(2000);
+    assert!(rms(&s.channel(0)[x.len() + 1400..]) > 0.05, "its echo");
+}
+
+/// A patch mapped to another device takes its effects there, at that device's rate; what rang on the
+/// first rings out there, and a panic reaches both.
+#[test]
+fn an_outputs_effects_go_with_the_patch_to_another_device() {
+    let mut ws = workspace(vec![audio(1, &wav(&dc(60_000, 0.25)), 0)]);
+    let chain = json!({ "effects": [echo(9, 1600, 50.0)] });
+    ws.patches[0].outputs[0].chain = serde_json::from_value(chain.clone()).unwrap();
+    ws.settings.panic_duration = secs(800);
+    let mut s = two_device_show_of(ws, |_| {});
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.run(6000);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(2500);
+    let last = |s: &DeviceShow, dev: &str| *s.device_channel(dev, 0).last().unwrap();
+    assert!(last(&s, DEV2) > 0.4, "through them: {}", last(&s, DEV2));
+    assert!(last(&s, DEV) > 0.05, "rings out: {}", last(&s, DEV));
+    s.transport(TransportAction::Panic);
+    s.run(1200);
+    let silent = |s: &DeviceShow, dev: &str| {
+        let x = s.device_channel(dev, 0);
+        x[x.len() - 200..].iter().all(|v| *v == 0.0)
+    };
+    assert!(silent(&s, DEV) && silent(&s, DEV2));
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+}
+
+/// One rule at a reopen with shorter blocks: on the wake that sees the device open, the cues
+/// started last lose their effects, then the outputs, until the rest fit; with longer ones the
+/// outputs have theirs again.
+#[test]
+fn a_device_opened_again_with_shorter_blocks_is_fitted_at_once() {
+    let reverbs = |n: u128| {
+        let list: Vec<Value> = (1..=8)
+            .map(|k| effect(k, "reverb", json!({ "mix": 0.0 })))
+            .collect();
+        with_effects(audio(n, &wav(&dc(120_000, 0.02)), 0), &list)
+    };
+    // At 8 kHz a whole budget is 288 reverbs, a third of it 96: 26 outputs of four and ten cues of
+    // eight are 184.
+    let mut ws = workspace((1..=10).map(reverbs).collect());
+    heavy(&mut ws, 26);
+    let mut s = device_show(ws);
+    s.run(BLOCK * 8);
+    for n in 1..=10 {
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
+    }
+    s.run(2000);
+    assert!(warnings(&s.take_outbound()).is_empty());
+    let full = s.control().mixer().effects_cost();
+    s.fake.set_block(16);
+    assert_eq!(set_buffer(&mut s, DEV_NAME, 16), Ok(()));
+    s.settle_devices();
+    // Not one block later: the chains are on their way out before the new blocks are counted.
+    let msgs = s.take_outbound();
+    let dry = (1..=10).filter(|&n| notices(&msgs, id(n)) == ["effects_over_budget"]);
+    assert_eq!(dry.count(), 10, "all the cues first");
+    let outputs = notice_codes(&msgs).len();
+    assert!(outputs > 0, "then outputs");
+    s.run(400);
+    let mixer = s.control().mixer();
+    assert!(mixer.effects_cost() <= mixer.effects_budget());
+    assert!(
+        mixer.effects_cost() > mixer.effects_budget() * 9 / 10,
+        "no more"
+    );
+    let left = in_force(&s.control().snapshot().warnings).len();
+    assert_eq!(left, 2);
+    s.fake.set_block(64);
+    assert_eq!(set_buffer(&mut s, DEV_NAME, 64), Ok(()));
+    s.settle_devices();
+    s.run(2000);
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+    let now = s.control().mixer().effects_cost();
+    assert!(
+        now > full / 2 && now < full,
+        "the outputs': {now} of {full}"
+    );
+}
+
+/// A Fade cue that moves a device output's level moves it after its effects.
+#[test]
+fn a_fade_of_a_device_outputs_level_reaches_what_rings_in_it() {
+    let curve = openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear);
+    let fade = json!({
+        "type": "fade", "target": null, "target_type": "patch", "target_patch": patch_id(),
+        "duration": secs(800), "curve": curve, "stop_target_when_done": false, "mode": "absolute",
+        "levels": { "master_db": null, "output_db": [], "crosspoints": [] },
+        "patch_levels": { "device_output_db": [-120.0] },
+    });
+    let kind = serde_json::from_value(fade).unwrap();
+    let sound = wav(&dc(800, 0.25));
+    let mut s = show(workspace(vec![audio(1, &sound, 0), cue(2, kind)]));
+    set(&mut s, effects(&device_output(0), &[endless()]));
+    start(&mut s, 1);
+    s.run(2000);
+    let from = start(&mut s, 2) as usize;
+    s.run(2000);
+    let x = s.channel(0);
+    assert!(rms(&x[from - 400..from]) > 0.1);
+    assert!(rms(&x[from + 300..from + 500]) > 0.02);
+    assert!(x[from + 820..].iter().all(|v| *v == 0.0), "the tail too");
+}
+
+/// Effects that fault are out, the cue plays on dry, and the patch's warning says so until they are
+/// edited; those of the other output play on.
+#[test]
+fn effects_of_an_output_that_fault_are_reported_and_leave_the_others() {
+    let steady = wav(&dc(80_000, 0.25));
+    let mut s = show(workspace(vec![audio(1, &steady, 0), audio(2, &steady, 1)]));
+    for n in 0..2 {
+        set(&mut s, effects(&cue_output(n), &[trim(1, -6.02)]));
+    }
+    start(&mut s, 1);
+    start(&mut s, 2);
+    s.run(1000);
+    s.take_outbound();
+    let from = s.channel(0).len();
+    s.control_mut().break_output_effects(patch_id());
+    s.run(1000);
+    let x = s.channel(0);
+    assert_level(&x[from + 200..], 0.25, 1e-3, "dry");
+    assert_level(&s.channel(1)[from..], 0.125, 1e-3, "the other");
+    assert!(largest_step(&x[from - 10..]) < 0.01);
+    let fault = [("effect_fault".to_owned(), patch_id())];
+    assert_eq!(in_force(&s.control().snapshot().warnings), fault);
+    assert!(notice_codes(&s.take_outbound()).contains(&fault[0]));
+    set(&mut s, effects(&cue_output(0), &[trim(1, -12.04)]));
+    s.run(1000);
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+    assert_level(&s.channel(0)[from + 1500..], 0.0625, 1e-3, "tried again");
+}
+
+/// Outputs paired, or given other effects, while those are still being built: what played plays on
+/// until they are there.
+#[test]
+fn an_outputs_effects_play_on_until_what_replaces_them_is_built() {
+    let mut s = show(workspace(vec![audio(1, &wav(&dc(80_000, 0.25)), 0)]));
+    set(&mut s, effects(&cue_output(0), &[trim(1, -6.02)]));
+    start(&mut s, 1);
+    s.run(1000);
+    for property in [
+        channels(&cue_output(0), 2),
+        effects(&cue_output(0), &[trim(2, -6.02), trim(1, 0.0)]),
+        channels(&cue_output(0), 1),
+    ] {
+        s.control_mut().hold_chains(true);
+        set(&mut s, property.clone());
+        let from = s.channel(0).len();
+        s.run(500);
+        s.control_mut().hold_chains(false);
+        s.run(500);
+        assert_level(&s.channel(0)[from..], 0.125, 0.04, &property.to_string());
+        let x = s.channel(0);
+        assert_level(&x[from..from + 500], 0.125, 1e-3, "until then");
+        assert_level(&x[from + 700..], 0.125, 1e-3, "and after");
+    }
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+}
+
+/// A patch on a device this computer lacks takes nothing of the effects of the one that plays; an
+/// output set to go nowhere gives its share back.
+#[test]
+fn a_patch_that_plays_nowhere_holds_no_effects() {
+    let mut ws = workspace(vec![]);
+    let chain = json!({ "effects": [endless()] });
+    ws.patches[0].outputs[0].chain = serde_json::from_value(chain).unwrap();
+    let mapped = |device: &str| PatchMapping {
+        device: device.into(),
+        channels: vec![0, 1],
+        system: false,
+    };
+    let cost = |device: &str| {
+        let mut c = config(&ws);
+        let on = mapped(device);
+        c.machine.set_patch_mapping(ws.id, patch_id(), on).unwrap();
+        let mut s = show_with(ws.clone(), c);
+        s.run(BLOCK * 4);
+        assert_eq!(in_force(&s.control().snapshot().warnings), []);
+        s.control().mixer().effects_cost()
+    };
+    assert!(cost("Offline") > 0);
+    assert_eq!(cost("Not here"), 0);
+}
