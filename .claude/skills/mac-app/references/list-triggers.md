@@ -8,7 +8,7 @@
 - The list stays shown while the selection follows its playhead (`setSelection(byFollow:)`, Q1802); any cue the operator chooses leaves it (`leaveCueList`), what is typed going to the list first.
 
 - A cart's own Triggers tab has a cart's words (`nameOthers`, string keys ending in `.cart`), and tooltips saying that starting it only loads its cues (Q1882).
-- The release box (`InspectorEdit.releases`, Q1883) is off, with the reason as its tooltip, while the cue, list or cart has nothing to let go of: no hotkey, no note-on trigger switched on, no tile in a cart.
+- The release box (`InspectorEdit.releases`, Q1883) is off, with the reason as its tooltip, while the cue, list or cart has nothing to let go of: no hotkey or note-on trigger switched on (a key kept but switched off is none, as for the engine), no tile in a cart.
 - The tab's columns are in a `TriggersPage`: rows higher than the tab take its margins, then scroll, with a scroller that stands there while there is more, whatever the system's setting (Q1884).
 
 ## Keys

@@ -1170,10 +1170,11 @@ fn second_items(chosen: Chosen<'_>) -> Vec<(SecondTrigger, String)> {
 }
 
 /// Whether the engine can hear a trigger of the cue, or of the list or cart it stands in for, let go
-/// of: its hotkey, the note of a note-on trigger, or the start button of its tile in a cart.
+/// of: its hotkey or the note of a note-on trigger, each while it is switched on, or the start button
+/// of its tile in a cart.
 fn releases(cue: &Cue) -> bool {
     let midi = &cue.triggers.midi;
-    cue.triggers.hotkey.is_some()
+    cue.triggers.active_hotkey().is_some()
         || midi.enabled && midi.command == MidiCommand::NoteOn
         || cue.cart_position.is_some()
 }

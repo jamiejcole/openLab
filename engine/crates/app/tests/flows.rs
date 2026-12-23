@@ -11093,6 +11093,11 @@ fn a_carts_triggers_speak_of_the_cart_and_its_release_box_follows_what_can_be_le
     assert!(off(&s));
     record_hotkey(&mut s, Key::F6);
     assert!(!off(&s), "a hotkey");
+    s.click(strings::HOTKEY_ON);
+    s.settle();
+    assert!(off(&s), "the key kept but switched off starts nothing");
+    s.click(strings::HOTKEY_ON);
+    s.settle();
     s.click(strings::SECOND_ON_RELEASE);
     s.settle();
     assert!(settings_of(&s, cart).second_trigger_on_release);
@@ -11159,4 +11164,31 @@ fn a_carts_triggers_cut_at_the_foot_show_a_scroll_bar() {
     };
     assert_eq!(bar(&mut s, DEFAULT_SIZE), 0);
     assert_eq!(bar(&mut s, MIN_SIZE), 1);
+}
+
+/// A cue on a cart's tile has the tile's start button to let go of: its release box is on with no key
+/// or note, and ticked, the button held plays the cue and let go stops it.
+#[test]
+fn a_tiles_cue_has_its_release_box_on_with_no_key_and_the_button_let_go_stops_it() {
+    let mut s = with_cart();
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    s.click_at(tile(&s, 1, 1).center(), NONE);
+    s.settle();
+    tab(&mut s, "Triggers");
+    let cue = tile_cue(&s, 1, 1).unwrap();
+    assert!(cue.triggers.hotkey.is_none() && !cue.triggers.midi.enabled);
+    let stop = strings::second_trigger(openlab_core::SecondTrigger::HardStop);
+    choose_in(&mut s, strings::SECOND, &[stop]);
+    s.click(strings::SECOND_ON_RELEASE);
+    s.settle();
+    assert!(checked(&s, strings::SECOND_ON_RELEASE));
+    let start = s.at(&strings::start_tile(&tile_title(&s, 1, 1))).center();
+    s.button(start, true);
+    s.settle();
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Running);
+    s.button(start, false);
+    s.settle();
+    s.advance(0.1);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
 }

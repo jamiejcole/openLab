@@ -29,10 +29,13 @@ enum OthersLevel {
 
 extension InspectorEdit {
     /// Whether the engine can hear a trigger of the cue, or of the list or cart it stands in for, let go of:
-    /// its hotkey, the note of a note-on trigger, or the start button of its tile in a cart.
+    /// its hotkey or the note of a note-on trigger, each while it is switched on, or the start button of its
+    /// tile in a cart.
     static func releases(_ cue: Cue) -> Bool {
         let triggers = cue.raw["triggers"]
-        if let hotkey = triggers?["hotkey"], hotkey != .null { return true }
+        if let hotkey = triggers?["hotkey"], hotkey != .null, triggers?["hotkey_enabled"] != .bool(false) {
+            return true
+        }
         let midi = MidiTriggerSpec(json: triggers?["midi"])
         return (midi.enabled && midi.command == .noteOn) || cue.cartPosition != nil
     }

@@ -217,7 +217,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             let go = id != view.win.list && store.go_from(view.win.list) == id;
             if go {
                 let colour = cue_list::pointer_colour(look.dark);
-                cue_list::pointer(ui.painter(), rect, colour, Stroke::NONE);
+                cue_list::pointer(ui.painter(), rect, colour, view.doc.link_down());
             }
             let open = view.win.sidebar_open.contains(&id);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &name));

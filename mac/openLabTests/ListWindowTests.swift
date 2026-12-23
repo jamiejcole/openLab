@@ -1355,6 +1355,32 @@ final class CartTests: ListWindowHarness {
         XCTAssertEqual(state(c11), .running)
     }
 
+    /// A cue on a tile has the tile's start button to let go of: its release box is on with no key or note, and
+    /// ticked, the button let go stops the cue.
+    func testATilesCueHasItsReleaseBoxOnWithNoKeyAndTheButtonLetGoStopsIt() async throws {
+        try await showCart()
+        let inspector = wc.inspector
+        wc.cueList.cartPressed(at(1, 1), [])
+        await assertEventually { inspector.cueForEdit?.id == self.c11 }
+        XCTAssertFalse(inspector.hotkeyClear.isEnabled, "no key")
+        XCTAssertFalse(MidiTriggerSpec(json: store.model?.cue(c11)?.raw["triggers"]?["midi"]).enabled)
+        XCTAssertTrue(inspector.onReleaseCheck.isEnabled)
+        XCTAssertNil(inspector.onReleaseCheck.toolTip)
+        inspector.secondTriggerPopup.selectItem(at: 2)
+        _ = inspector.secondTriggerPopup.target?.perform(
+            inspector.secondTriggerPopup.action, with: inspector.secondTriggerPopup)
+        await assertEventually { self.store.model?.cue(self.c11)?.raw["second_trigger"] == .string("stop") }
+        inspector.onReleaseCheck.performClick(nil)
+        await assertEventually { self.store.model?.cue(self.c11)?.raw["second_trigger_on_release"] == .bool(true) }
+        let button = try tile(1, 1).startButton
+        button.onPress?()
+        try await advance(0.2)
+        await assertEventually { self.state(self.c11) == .running }
+        button.onRelease?()
+        try await advance(0.2)
+        await assertEventually { self.state(self.c11) == .idle }
+    }
+
     func testMoveCopyPasteAndDeleteTiles() async throws {
         try await showCart()
         // A tile dragged to an empty tile moves there; one dragged onto a cue is refused (no swap, no loss).

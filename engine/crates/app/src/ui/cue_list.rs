@@ -1032,13 +1032,7 @@ fn draw_row(
         } else {
             colour
         };
-        // With the link to the show computer down, where it last was known to be: its outline.
-        let (fill, edge) = if doc.link_down() {
-            (Color32::TRANSPARENT, Stroke::new(1.0, colour))
-        } else {
-            (colour, Stroke::NONE)
-        };
-        pointer(&painter, rect, fill, edge);
+        pointer(&painter, rect, colour, doc.link_down());
     }
     let boxes = boxes(store, view.win.rows.all(), parts.at, row);
     let name_cell = Columns::cell(columns.name, rect);
@@ -1552,8 +1546,14 @@ pub(super) fn pointer_colour(on_dark: bool) -> Color32 {
     }
 }
 
-/// The playhead's pointer at the left edge of a row.
-pub(super) fn pointer(painter: &Painter, rect: Rect, fill: Color32, edge: Stroke) {
+/// The playhead's pointer at the left edge of a row. With the link to the show computer down it is where
+/// it last was known to be: its outline.
+pub(super) fn pointer(painter: &Painter, rect: Rect, colour: Color32, link_down: bool) {
+    let (fill, edge) = if link_down {
+        (Color32::TRANSPARENT, Stroke::new(1.0, colour))
+    } else {
+        (colour, Stroke::NONE)
+    };
     painter.add(Shape::convex_polygon(
         vec![
             pos2(rect.left(), rect.top()),

@@ -492,7 +492,7 @@
 "inspector.secondTrigger.play_next" = "Play next (playlist)";
 "inspector.secondTrigger.play_previous" = "Play previous (playlist)";
 "inspector.onRelease" = "Second trigger on release";
-"inspector.onRelease.off" = "Set a hotkey or a MIDI note-on trigger first: only a key or note can be let go of.";
+"inspector.onRelease.off" = "Switch on a hotkey or a MIDI note-on trigger first: only a key or note can be let go of.";
 "inspector.notes" = "Notes";
 "inspector.colour" = "Color";
 "inspector.continue" = "Continue";

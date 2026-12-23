@@ -637,6 +637,10 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         await assertEventually { !self.inspector.onReleaseCheck.isEnabled }
         try recordKey("k", code: 40)
         await assertEventually("a hotkey") { self.inspector.onReleaseCheck.isEnabled }
+        inspector.hotkeyEnableCheck.performClick(nil)
+        await assertEventually("the key kept but switched off") { !self.inspector.onReleaseCheck.isEnabled }
+        inspector.hotkeyEnableCheck.performClick(nil)
+        await assertEventually { self.inspector.onReleaseCheck.isEnabled }
         inspector.onReleaseCheck.performClick(nil)
         await assertEventually { self.settings(cart)?["second_trigger_on_release"] == .bool(true) }
     }

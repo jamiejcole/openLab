@@ -622,7 +622,7 @@ pub const SECOND: &str = "When triggered a second time while playing";
 pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
 /// Why that box is off.
 pub const NOTHING_RELEASED: &str =
-    "Set a hotkey or a MIDI note-on trigger first: only a key or note can be let go of.";
+    "Switch on a hotkey or a MIDI note-on trigger first: only a key or note can be let go of.";
 
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
