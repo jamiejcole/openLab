@@ -7688,6 +7688,37 @@ fn a_device_found_after_a_start_with_none_is_lost_and_reopened_like_any_primary(
     assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
 }
 
+/// On a device found after a start with none, the driver waits for a playing stream's frames
+/// before each block as on any device: the show's clock is then ahead of the device's counter.
+#[test]
+fn a_device_found_after_a_start_with_none_plays_no_block_before_its_stream_is_fed() {
+    let path = wav(&dc(40_000, 0.5));
+    let mut s = no_device_show(vec![audio(1, &path, 0)]);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(s.control().rendered() > s.rendered());
+    go(&mut s);
+    s.run(BLOCK * 4);
+    // Started a block after GO: three blocks played, and the next one.
+    let needs: Vec<u64> = s.needs(BLOCK).iter().map(|(_, n)| *n).collect();
+    assert_eq!(needs, vec![BLOCK * 4]);
+}
+
+/// While the primary is away the driver goes on waiting for what the other device's voices
+/// read: their time runs on, the primary's counter stands.
+#[test]
+fn a_voice_on_another_device_is_waited_for_while_the_primary_is_away() {
+    let path = wav(&dc(40_000, 0.5));
+    let mut s = two_device_show(vec![audio_b(2, &path, 0)]);
+    start(&mut s, 2);
+    s.run(BLOCK * 4);
+    lose(&mut s);
+    s.play(BLOCK * 8);
+    // Started a block after GO: eleven blocks played, and the next one.
+    let needs: Vec<u64> = s.needs(BLOCK).iter().map(|(_, n)| *n).collect();
+    assert_eq!(needs, vec![BLOCK * 12]);
+}
+
 /// A device found after a start with none that refuses to open (in use by another program) is
 /// tried again with the reopen backoff, not on every tick; its patch says why it cannot play,
 /// and once it can be opened it plays.

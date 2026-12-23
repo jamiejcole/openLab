@@ -474,12 +474,22 @@ impl Control {
     }
 
     /// Playing streams of every doc and the frames each must have written before rendered
-    /// sample `t` can be rendered without an underrun (offline driver).
+    /// sample `t` of the master clock ([`Self::rendered`]) can be rendered without an underrun
+    /// (offline driver). While the primary is away and the clock runs without it, a voice on it
+    /// is counted on from the primary's own last sample: it reads nothing until that plays.
     pub fn stream_needs(&self, t: SampleTime) -> Vec<(&openlab_audio::StreamHandle, u64)> {
+        let outputs = &self.eng.outputs;
+        let ahead = t.saturating_sub(outputs.rendered());
+        let local = outputs.primary().mixer.samples_rendered();
+        let on_primary = outputs.master_date(0, local.saturating_add(ahead));
+        let until = move |v| match outputs.output_of(v) {
+            0 => on_primary,
+            _ => t,
+        };
         self.docs
             .iter()
             .flat_map(|d| [&d.voices, &d.auditions])
-            .flat_map(|v| v.stream_needs(t))
+            .flat_map(move |v| v.stream_needs(until))
             .collect()
     }
 
