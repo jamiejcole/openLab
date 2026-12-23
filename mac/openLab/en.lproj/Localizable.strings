@@ -2304,8 +2304,20 @@
 "cue.audition.paused" = "Auditioning, paused";
 "cue.audition.previewing" = "Previewing on the audition outputs";
 "masthead.go.auditions" = "%@, auditioning";
-"masthead.go.auditions.tip" = "Always audition is on: this plays on the audition outputs, not in the show. Turn it off in the Tools menu.";
+"masthead.go.auditions.tip" = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu.";
+/* The GO button's word while always audition is on. */
+"masthead.go.try" = "TRY";
 "footer.audition" = "Always audition · audio: %@";
+/* The kinds of cue that go out in the show, then where sound goes. */
+"footer.audition.inShow" = "Always audition · in show: %1$@ · audio: %2$@";
+"footer.audition.allInShow" = "Always audition · in show: %@";
+"footer.audition.unavailable" = "%@ (unavailable)";
+"footer.audition.kind.audio" = "audio";
+"footer.audition.kind.video" = "video";
+"footer.audition.kind.midi" = "MIDI";
+"footer.audition.kind.timecode" = "timecode";
+"footer.audition.kind.network" = "network";
+"footer.audition.kind.patch_cues" = "patches";
 "footer.audition.showOutputs" = "show outputs";
 "footer.audition.noOutput" = "no output";
 "footer.audition.tooltip" = "GO and Preview in this window audition. Cue hotkeys, cart tiles, MIDI and OSC still play in the show.";
@@ -2338,10 +2350,12 @@
 "settings.audition.patchCues.none" = "Change nothing";
 "settings.audition.note" = "A chosen output that is missing or disconnected is never replaced by the show’s: its cues are skipped, and Warnings says so.";
 "settings.transfer.keysLeft" = "Actions whose usual key is a cue’s hotkey here were left without a key (%ld).";
-"warning.notice.always_audition" = "Always audition is on: GO and Preview in this app play on the audition outputs, not in the show. Turn it off in the Tools menu before a performance.";
+"warning.notice.always_audition" = "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off in the Tools menu before a performance.";
 "warning.notice.audition_in_show" = "It is playing in the show, so the audition left it as it is.";
 "warning.notice.audition_output_unusable" = "Not auditioned, and not played in the show instead: the audition output “{patch}” cannot be used. Check that its device is connected, or choose another in Workspace Settings > Audition.";
 "warning.notice.audition_output_unusable.noPatch" = "Not auditioned, and not played in the show instead: its audition output cannot be used. Check Workspace Settings > Audition.";
+"warning.notice.audition_output_missing" = "The audition output “{patch}” cannot be used now, so what is auditioned there is skipped. Check that its device is connected, or choose another in Workspace Settings > Audition.";
+"warning.notice.audition_output_missing.noPatch" = "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition.";
 "warning.notice.audition_failed" = "Its audition did not start or ended early. The show was not touched.";
 
 /* Audio effects: the tab, the window of one effect, a Fade cue's tab */

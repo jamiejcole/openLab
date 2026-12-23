@@ -9,8 +9,10 @@ use crate::ui::theme::semibold;
 use std::time::Duration;
 
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Ui, UiBuilder, pos2, vec2};
-use openlab_core::AuditionOutput;
-use openlab_core::protocol::{DeviceState, MediaCopyReport, OutputState, SystemStatus};
+use openlab_core::protocol::{
+    DeviceState, MediaCopyReport, OutputState, SystemStatus, WireWarning,
+};
+use openlab_core::{AuditionOutput, AuditionRow};
 
 use super::actions::Action;
 use super::controls::{self, Bezel, Button, Segment, Size};
@@ -350,16 +352,34 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     parts
 }
 
-/// The most of a patch's name the words show: at the least window they stand whole.
+/// The most of a patch's name the words show, alone and beside the kinds that go out in the show:
+/// at the least window they stand whole.
 const AUDITION_NAME: usize = 24;
+const AUDITION_NAME_BESIDE_KINDS: usize = 12;
 
-/// While always audition is on: that it is, and where the sound of an audition goes.
+/// While always audition is on: that it is, which kinds of cue go out in the show all the same, and
+/// where the sound of an audition goes, with what the engine says of that patch.
 pub(super) fn audition_text(store: &crate::store::Store) -> Option<String> {
     if !store.always_audition() {
         return None;
     }
     let workspace = store.workspace();
-    let place = match workspace.settings.audition.audio {
+    let outputs = workspace.settings.audition;
+    let kinds: Vec<AuditionRow> = (outputs.rows().into_iter())
+        .filter(|row| row.in_show())
+        .collect();
+    // Sound alone in the show is the first choice of a new workspace: said as where it goes.
+    let others = kinds
+        .iter()
+        .any(|r| !matches!(r, AuditionRow::Audio { .. }));
+    let in_show = || {
+        let words: Vec<&str> = kinds.iter().map(|r| strings::audition_kind(*r)).collect();
+        words.join(", ")
+    };
+    let place = match outputs.audio {
+        AuditionOutput::Unchanged if others => {
+            return Some(strings::footer_audition_in_show(&in_show(), None));
+        }
         AuditionOutput::Unchanged => strings::FOOTER_AUDITION_SHOW.to_owned(),
         AuditionOutput::None => strings::FOOTER_AUDITION_NONE.to_owned(),
         AuditionOutput::Patch(id) => {
@@ -370,10 +390,28 @@ pub(super) fn audition_text(store: &crate::store::Store) -> Option<String> {
             } else {
                 name
             };
-            super::warnings::middle_cut(name, AUDITION_NAME)
+            let most = if others {
+                AUDITION_NAME_BESIDE_KINDS
+            } else {
+                AUDITION_NAME
+            };
+            let name = super::warnings::middle_cut(name, most);
+            let away = store.warnings.iter().any(|w| {
+                matches!(w, WireWarning::Notice { code, patch, .. }
+                    if code == "audition_output_missing" && *patch == Some(id))
+            });
+            if away {
+                strings::footer_audition_away(&name)
+            } else {
+                name
+            }
         }
     };
-    Some(strings::footer_audition(&place))
+    Some(if others {
+        strings::footer_audition_in_show(&in_show(), Some(&place))
+    } else {
+        strings::footer_audition(&place)
+    })
 }
 
 /// The newest notice still up: the workspace's own or the window's, whichever came last.

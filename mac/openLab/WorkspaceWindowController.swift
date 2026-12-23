@@ -389,6 +389,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 case .notices:
                     self?.syncMasthead()
                     self?.syncFooterWarnings()
+                    // An audition patch's device came or went.
+                    if let self { self.showAlwaysAudition(self.store.alwaysAudition) }
                 case .progress, .waits: self?.syncMasthead()
                 }
             }
@@ -858,11 +860,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         refreshFind()
     }
 
-    /// Always audition is on or off (PB-09): the GO button's colour and the footer's words, here and in the
-    /// workspace's list windows.
+    /// Always audition is on or off (PB-09): the GO button's colour and word and the footer's words, here and in
+    /// the workspace's list windows.
     func showAlwaysAudition(_ on: Bool) {
         masthead.alwaysAudition = on
-        let text = on ? FooterBar.auditionText(store.model) : nil
+        let text = on ? FooterBar.auditionText(store.model, warnings: store.warnings) : nil
         footer.showAudition(text)
         for open in listWindows { open.showAudition(text) }
     }

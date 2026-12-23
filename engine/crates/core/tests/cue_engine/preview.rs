@@ -1000,12 +1000,30 @@ fn panic_stop_all_and_pause_all_take_the_auditions_with_the_show() {
     let tried = audition_voices(&first);
     assert_eq!(voice_stops(&tried), vec![(id(2), 100, fades)]);
     assert_eq!(stops(&tried)[0].3, fades);
+    // Both fade as long, so both keep their marks as long.
+    assert_eq!(rig.auditioning(), vec![id(2), id(3)]);
     let second = rig.at(200, Input::Panic);
+    assert_eq!(rig.auditioning(), vec![]);
     assert_eq!(voice_stops(&second), vec![(id(1), 200, None)]);
     let tried = audition_voices(&second);
     assert_eq!(voice_stops(&tried), vec![(id(2), 200, None)]);
     assert_eq!(stops(&tried)[0].3, None);
     assert_eq!(rig.engine.next_deadline(), None);
+    // Left to fade, the preview's mark goes when its sound does, beside a run of its cue in the show.
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.start(0, 1);
+    rig.at(0, Input::AuditionPreview { cue: id(1) });
+    rig.at(100, Input::Panic);
+    rig.tick(1000);
+    assert_eq!(rig.auditioning(), vec![id(1)]);
+    let over = rig.tick(1100);
+    assert_eq!(rig.auditioning(), vec![]);
+    let (cue, at) = (id(1), 1100);
+    assert!(over.contains(&Action::AuditionChanged {
+        cue,
+        active: false,
+        at
+    }));
     // The first press came before anything auditioned: the next is the second all the same.
     let mut rig = stage_and_phones(vec![sound(1), sound(2)]);
     rig.start(0, 1);

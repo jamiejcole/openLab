@@ -175,7 +175,7 @@ impl CueEngine {
     /// started there.
     pub fn is_auditioning(&self, cue: CueId) -> bool {
         self.awake()
-            .is_some_and(|a| a.state(cue).is_active() || a.own_preview(cue))
+            .is_some_and(|a| a.state(cue).is_active() || a.shows_preview(cue))
     }
 
     /// Every cue that runs or is previewed as an audition, in id order.
@@ -187,7 +187,7 @@ impl CueEngine {
         let running = (self.slots.iter())
             .filter(|(_, slot)| slot.state().is_active())
             .map(|(cue, _)| *cue);
-        running.chain(self.own_previews()).collect()
+        running.chain(self.shown_previews()).collect()
     }
 
     /// Every run and preview of the auditions with the outputs it plays on, waiting, loaded and
@@ -724,7 +724,7 @@ impl CueEngine {
         };
         let mut out = Vec::with_capacity(shown.len().saturating_add(heard.len()));
         out.extend(shown.into_iter().filter(|action| match action {
-            Action::PreviewChanged { cue, .. } => !side.own_preview(*cue),
+            Action::PreviewChanged { cue, .. } => !side.shows_preview(*cue),
             Action::TailChanged { cue, .. } => !side.own_tailing(*cue),
             _ => true,
         }));
@@ -745,7 +745,7 @@ impl CueEngine {
                 Action::StateChanged { cue, state, at } => {
                     out.push(Action::AuditionStateChanged { cue, state, at });
                 }
-                Action::PreviewChanged { cue, .. } if self.own_preview(cue) => {}
+                Action::PreviewChanged { cue, .. } if self.shows_preview(cue) => {}
                 Action::TailChanged { cue, .. } if self.own_tailing(cue) => {}
                 Action::LoadVoice { cue, run, .. }
                 | Action::LoadVoiceAt { cue, run, .. }

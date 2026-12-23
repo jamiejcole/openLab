@@ -91,10 +91,10 @@ enum MarkColour {
 
 /// Where a cue's audition mark goes (PB-09): one per cue, so it never reads as playing in the house.
 enum AuditionMark: Equatable {
-    /// In place of the running mark: the cue's own run is the audition.
+    /// In the state mark's place for as long as it lasts: the cue's own run is the audition. Paused or on its
+    /// way out, that state's mark stands beside it.
     case run
-    /// Beside the state mark: a preview, whose cue may be playing in the show meanwhile, or an audition
-    /// paused or on its way out.
+    /// Beside the state mark: a preview, whose cue may be playing in the show meanwhile.
     case beside
 }
 
@@ -121,11 +121,7 @@ extension WorkspaceStore {
     /// audition's only while it does not play in the show; one it also previews may be the show's.
     func auditionMark(_ id: ModelID) -> AuditionMark? {
         guard auditioning.contains(id) else { return nil }
-        if previewing.contains(id) { return .beside }
-        switch cueStates[id]?.state {
-        case .running?, .fading?, .preWaiting?, .postWaiting?: return .run
-        default: return .beside
-        }
+        return previewing.contains(id) || cueStates[id]?.state.isActive != true ? .beside : .run
     }
 
     /// The state a cue shows, in the cue list and the sidebar alike: its run state, else broken when it has

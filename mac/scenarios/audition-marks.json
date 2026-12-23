@@ -1,5 +1,5 @@
 {
-  "about": "Audition (#692): row marks in the cue list and the sidebar. Cue 1 running in the show beside cue 4 auditioning (headphones with a running mark); both paused; cue 1's Audition Preview beside its running mark; both panicking; the playlist group auditioning.",
+  "about": "Audition (#692): row marks in the cue list and the sidebar. Cue 1 running in the show beside cue 4 auditioning (headphones with a running mark); both paused, the headphones where they were and the paused mark beside them; cue 1's Audition Preview beside its running mark; all three panicking, each still marked; the playlist group auditioning.",
   "show": "Audition",
   "media": {
     "media/a.wav": 30,

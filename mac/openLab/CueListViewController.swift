@@ -323,7 +323,8 @@ final class CueCell: NSTableCellView {
     private var trailing: NSLayoutConstraint?
 
     let images = [NSImageView(), NSImageView(), NSImageView(), NSImageView(), NSImageView()]
-    /// A fading cue's state mark: a turning cluster of dots over the state slot (image 1 keeps the label and tooltip).
+    /// The state mark of a cue on its way out: a turning cluster of dots over the state's image, which keeps the
+    /// label and tooltip.
     let fadingDots = PulsingDots()
     /// The first column's slots, left to right, as (image, x from the cell's left edge, width). Each mark
     /// has its own place whether or not the others are shown, so every row's marks line up down the list:
@@ -395,13 +396,7 @@ final class CueCell: NSTableCellView {
             fadingDots.isHidden = true
             fadingDots.translatesAutoresizingMaskIntoConstraints = false
             addSubview(fadingDots)
-            let slot = images[1]
-            NSLayoutConstraint.activate([
-                fadingDots.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
-                fadingDots.widthAnchor.constraint(equalTo: slot.widthAnchor),
-                fadingDots.heightAnchor.constraint(equalTo: slot.heightAnchor),
-                fadingDots.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
-            ])
+            placeDots()
         } else {
             let views: [NSView] = [images[0], label, images[1], images[2], images[3]]
             let stack = NSStackView(views: views)
@@ -500,25 +495,45 @@ final class CueCell: NSTableCellView {
         view.toolTip = tooltip ?? label
     }
 
-    /// Shows the moving dots of a cue on its way out in place of state image 1's picture (on) or the picture again (off). The
+    /// Shows the moving dots of a cue on its way out in place of the picture of its state mark (on) or the
+    /// picture again (off): image `i`, 1 but for an audition, whose state stands beside its own mark (2). The
     /// image view keeps its label and tooltip either way.
-    func showStopping(_ on: Bool) {
+    func showStopping(_ on: Bool, in i: Int = 1) {
         showsDots = on
         fadingDots.isHidden = !on
+        if on, i != dotsSlot {
+            dotsSlot = i
+            placeDots()
+        }
         // The still picture is taken out of the image view, not faded to nothing: an image view that only
         // had its alpha lowered still holds the old mark, and anything that sets its image again (a
         // selection's tint) drew it back under the dots.
         if on {
-            images[1].image = nil
-        } else if let mark = tints[1] {
-            images[1].image = tinted(mark.image, mark.tint, mark.label)
+            images[i].image = nil
+        } else if let mark = tints[i] {
+            images[i].image = tinted(mark.image, mark.tint, mark.label)
         }
-        images[1].alphaValue = 1
-        if on, let mark = tints[1] { fadingDots.colour = drawnColour(mark.tint) }
+        images[i].alphaValue = 1
+        if on, let mark = tints[i] { fadingDots.colour = drawnColour(mark.tint) }
     }
 
-    /// The dots stand in for state image 1's picture.
+    /// The dots stand in for the picture of image `dotsSlot`.
     private(set) var showsDots = false
+    private(set) var dotsSlot = 1
+    private var dotsPlace: [NSLayoutConstraint] = []
+
+    /// Lays the dots over image `dotsSlot`.
+    private func placeDots() {
+        let slot = images[dotsSlot]
+        NSLayoutConstraint.deactivate(dotsPlace)
+        dotsPlace = [
+            fadingDots.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
+            fadingDots.widthAnchor.constraint(equalTo: slot.widthAnchor),
+            fadingDots.heightAnchor.constraint(equalTo: slot.heightAnchor),
+            fadingDots.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
+        ]
+        NSLayoutConstraint.activate(dotsPlace)
+    }
 
     private func tinted(_ image: NSImage, _ tint: NSColor, _ label: String) -> NSImage {
         TimeHeaderCell.tinted(image, drawnColour(tint), size: image.size, description: label)
@@ -540,10 +555,10 @@ final class CueCell: NSTableCellView {
     override var backgroundStyle: NSView.BackgroundStyle {
         didSet {
             guard backgroundStyle != oldValue else { return }
-            for (i, mark) in tints where !(i == 1 && showsDots) {
+            for (i, mark) in tints where !(i == dotsSlot && showsDots) {
                 images[i].image = tinted(mark.image, mark.tint, mark.label)
             }
-            if let mark = tints[1] { fadingDots.colour = drawnColour(mark.tint) }
+            if let mark = tints[dotsSlot] { fadingDots.colour = drawnColour(mark.tint) }
         }
     }
 }
@@ -2432,18 +2447,24 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 cell.setImage(0, icon: .playhead, label: loc("cue.playhead"), tint: .clear)
             }
             let (style, state, detail) = store.stateMark(node.id)
-            if let icon = style.icon {
+            let audition = store.auditionMark(node.id)
+            // An audition paused or on its way out keeps its mark where it was, with the state's own beside it.
+            let held = audition == .run && (state == .paused || state == .stopping)
+            if held {
+                cell.setImage(1, icon: .audition, label: loc("cue.auditioning"), tint: MarkColour.audition)
+            } else if let icon = style.icon {
                 cell.setImage(
                     1, icon: icon, label: style.label, tint: style.tint,
                     tooltip: detail.map {
                         "\(WarningRows.cueLabel(cue, name: store.model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)))\n\(style.label): \($0)"
                     })
             }
-            cell.showStopping(state == .stopping)
             // A preview is outside the show, so it has its own mark next to the cue's state.
             cell.images[2].setAccessibilityIdentifier("cue-preview")
-            if store.auditionMark(node.id) == .beside {
-                // An audition's preview, or one paused or stopping: its running mark is in the state's place.
+            if held, let icon = style.icon {
+                cell.images[2].setAccessibilityIdentifier("cue-audition-state")
+                cell.setImage(2, icon: icon, label: style.label, tint: style.tint)
+            } else if audition == .beside {
                 cell.images[2].setAccessibilityIdentifier("cue-audition")
                 let preview = store.previewing.contains(node.id)
                 cell.setImage(
@@ -2478,6 +2499,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 mark.toolTip = label
             case nil: break
             }
+            cell.showStopping(state == .stopping, in: held ? 2 : 1)
             if let style = CueKindStyle.typeStyle(kind: cue.raw["kind"]) {
                 cell.setImage(4, icon: style.icon, label: style.label)
             }

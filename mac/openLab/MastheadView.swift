@@ -156,10 +156,11 @@ final class MastheadView: NSView, NSTextViewDelegate {
         needsLayout = true
     }
 
-    /// Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger. A cart's GO reads
-    /// Preview, and is gone in Show Mode.
+    /// Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger. GO reads another word
+    /// while always audition is on; a cart's reads Preview, and is gone in Show Mode.
     private func applyGoTitle() {
-        let title = loc(showsCart ? "masthead.preview" : "masthead.go")
+        // A word of its own while its GO auditions, as its colour is: a cart's Preview is one either way.
+        let title = loc(showsCart ? "masthead.preview" : alwaysAudition ? "masthead.go.try" : "masthead.go")
         // A longer word than GO is set smaller until it fits inside the button's edge.
         var size = metrics.goFontSize
         let room = metrics.goSize.width - 16

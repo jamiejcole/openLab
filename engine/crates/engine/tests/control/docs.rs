@@ -3053,6 +3053,19 @@ fn always_audition_is_seen_by_all_unsaved_and_off_at_open() {
     ok_result(&request(&mut r.s, Request::SetShowMode { on: true }));
     r.s.take_outbound();
     ok_result(&request(&mut r.s, Request::SetAlwaysAudition { on: true }));
+    // What it says is true of the outputs chosen: a new show's sound goes out in the show.
+    let told = |s: &OfflineShow| {
+        let said = |w: &WireWarning| match w {
+            WireWarning::Notice { code, message, .. } if code == "always_audition" => {
+                Some(message.clone())
+            }
+            _ => None,
+        };
+        s.control().snapshot().warnings.iter().find_map(said)
+    };
+    r.s.run(100);
+    let audio = "still going out in the show: audio";
+    assert_eq!(told(&r.s).as_deref(), Some(audio));
     ok_result(&request(&mut r.s, Request::SetAlwaysAudition { on: true }));
     r.s.run(100);
     assert_eq!(says(&r.s.take_outbound()), vec![true]);

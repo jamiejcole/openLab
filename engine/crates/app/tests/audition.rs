@@ -10,7 +10,8 @@
 //! Audition (PB-09), as the operator uses it: what is pressed, then what the window shows and what
 //! each device plays, over the real engine. A test per flow, on the macOS app's `Audition` test
 //! show, whose second patch, Headphones, plays on the second virtual device. The flows about
-//! pictures wait for an engine that auditions them.
+//! pictures in their windows are the engine's (`tests/control/audition_pictures.rs`): this app asks
+//! for the windows and draws none.
 
 mod common;
 
@@ -658,6 +659,9 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     assert!(!go_hint(&s));
     always(&mut s, true);
     assert!(go_hint(&s), "the button says it auditions");
+    let word = |s: &Screen, word: &str| s.drawn_words().iter().any(|w| w.0 == word);
+    let go = strings::action(Action::Go);
+    assert!(word(&s, strings::GO_TRY) && !word(&s, go), "another word");
     assert!(footer(&s, strings::FOOTER_AUDITION_SHOW));
     in_headphones(&mut s);
     assert!(footer(&s, "Headphones"));
@@ -716,6 +720,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     open(&mut s, file);
     assert!(!s.store().document.always_audition);
     assert!(!go_hint(&s));
+    assert!(word(&s, go) && !word(&s, strings::GO_TRY));
     assert!(!footer(&s, "Headphones"));
     let kept = s.store().workspace().settings.audition.audio;
     assert_eq!(kept, AuditionOutput::Patch(phones()));
@@ -882,6 +887,112 @@ fn flow_17_panic_fades_and_cuts_show_and_audition_together_and_always_audition_s
     assert_eq!(heard(&mut s), (0.0, 0.0));
     assert!(s.store().document.always_audition);
     assert!(footer(&s, "Headphones"));
+}
+
+/// A panic fades an Audition Preview as it does the rest: its mark stays until its sound has ended.
+/// Beside it another audition and a cue of the show, whose own preview is no row of Active Cues: the
+/// count over the list is the rows under it.
+#[test]
+fn a_panic_keeps_an_audition_previews_mark_until_its_sound_has_ended() {
+    let mut s = show();
+    in_headphones(&mut s);
+    click(&mut s, RAIN);
+    s.key(NONE, Key::Space);
+    in_time(&mut s, "it plays", |s| plays(s, RAIN));
+    click(&mut s, RAIN);
+    s.key(ALT, Key::V);
+    in_time(&mut s, "its preview", |s| auditions(s, RAIN));
+    click(&mut s, RADIO);
+    s.key(ALT, Key::Space);
+    in_time(&mut s, "the audition", |s| auditions(s, RADIO));
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(&strings::active_count_tab(2));
+    let words = s.drawn_words();
+    let rows = |name: &str| words.iter().filter(|w| w.0 == name).count();
+    assert_eq!((rows("1  Rain"), rows("4  Radio")), (1, 1));
+
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.settle();
+    let both = [cue(201), cue(204)];
+    assert!(both.iter().all(|c| s.store().auditioning.contains(c)));
+    assert!(s.store().previewing.contains(&cue(201)), "still heard");
+    assert!(auditions(&s, RAIN) && auditions(&s, RADIO));
+    in_time(&mut s, "gone with its sound", |s| {
+        s.store().auditioning.is_empty() && s.store().previewing.is_empty()
+    });
+    assert_eq!(heard(&mut s), (0.0, 0.0));
+}
+
+/// The footer, a list window's too, and Warnings say which kinds go out in the show, with the kinds
+/// whole in the least window, and name an audition patch whose device is not there.
+#[test]
+fn the_footer_and_warnings_name_what_goes_out_in_the_show_and_an_audition_patch_with_no_device() {
+    let mut s = show();
+    always(&mut s, true);
+    let said = |s: &Screen| {
+        let rows = warned(s, "Always audition is on");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows[0].split_once('\n').unwrap().1.to_owned()
+    };
+    assert_eq!(said(&s), "Still going out in the show: audio.");
+    in_headphones(&mut s);
+    assert_eq!(
+        said(&s),
+        "Nothing auditioned goes to the cues' own outputs."
+    );
+    choose(&mut s, words::AUDITION_MIDI, words::AUDITION_OWN_PATCH);
+    let network = words::AUDITION_NETWORK;
+    choose(&mut s, network, words::AUDITION_OWN_DESTINATION);
+    assert!(s.shows(&strings::footer_audition_in_show(
+        "MIDI, network",
+        Some("Headphones")
+    )));
+    assert_eq!(said(&s), "Still going out in the show: MIDI, network.");
+
+    // Everything in the show, in the least window.
+    choose(&mut s, words::AUDITION_AUDIO, words::AUDITION_OWN_PATCH);
+    choose(&mut s, words::AUDITION_VIDEO, words::AUDITION_OWN_STAGE);
+    choose(&mut s, words::AUDITION_TIMECODE, words::AUDITION_OWN_PATCH);
+    choose(
+        &mut s,
+        words::AUDITION_PATCH_CUES,
+        words::AUDITION_PATCH_ACT,
+    );
+    s.h.set_size(openlab_app::ui::window::MIN_SIZE);
+    s.frame();
+    s.frame();
+    let all = "audio, video, MIDI, timecode, network, patches";
+    let all = strings::footer_audition_in_show(all, None);
+    let drawn: Vec<String> = s.drawn().into_iter().map(|(t, _)| t).collect();
+    assert!(drawn.contains(&all), "{drawn:?}");
+    tall(&mut s);
+
+    let none = words::AUDITION_NONE;
+    choose(&mut s, words::AUDITION_VIDEO, none);
+    for row in [
+        words::AUDITION_MIDI,
+        words::AUDITION_TIMECODE,
+        words::AUDITION_NETWORK,
+    ] {
+        choose(&mut s, row, none);
+    }
+    choose(
+        &mut s,
+        words::AUDITION_PATCH_CUES,
+        words::AUDITION_PATCH_NOTHING,
+    );
+    in_headphones(&mut s);
+    let device = || Some(SECOND.to_owned());
+    s.request(Request::LoseDevice { device: device() }).unwrap();
+    let away = strings::footer_audition_away("Headphones");
+    in_time(&mut s, "the footer says so", |s| footer(s, &away));
+    let rows = warned(&s, "\u{201c}Headphones\u{201d} cannot be used now");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].contains(SECOND_NAME), "{rows:?}");
+    s.request(Request::RestoreDevice { device: device() })
+        .unwrap();
+    in_time(&mut s, "and back", |s| footer(s, "Headphones"));
 }
 
 /// In a new show a cue with a picture auditions in a window for its stage, which opens by itself;

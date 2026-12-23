@@ -128,15 +128,23 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     let look = view.look;
     let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
     let on = view.bound;
+    // Blue, and with a word of its own, while it auditions: what it plays is a try. A cart's Preview
+    // is one either way.
+    let auditions = view.doc.store.always_audition();
     let title = if cart {
         strings::PREVIEW
+    } else if auditions {
+        strings::GO_TRY
     } else {
         strings::action(Action::Go)
     };
-    // Blue while it auditions: what it plays is not heard in the house.
-    let auditions = view.doc.store.always_audition();
+    let said = if cart {
+        title
+    } else {
+        strings::action(Action::Go)
+    };
     response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::Button, on, title);
+        let mut info = WidgetInfo::labeled(Role::Button, on, said);
         info.current_text_value = auditions.then(|| strings::AUDITIONING.to_owned());
         info
     });

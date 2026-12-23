@@ -731,21 +731,20 @@ fn panic_fades_a_playing_preview_and_a_second_panic_cuts_it() {
         preview_stops(&panic),
         vec![(id(1), one, 300, fade), (id(2), two, 300, fade)]
     );
-    assert_eq!(
-        preview_changes(&panic),
-        vec![(id(1), false), (id(2), false)]
-    );
-    assert_eq!(rig.engine.previewing().count(), 0);
+    // Heard until the fade is over, they show it until then.
+    assert_eq!(preview_changes(&panic), vec![]);
+    assert_eq!(rig.engine.previewing().count(), 2);
     // A second Panic during the fade cuts the fading voices at once.
     let second = rig.at(800, Input::Panic);
     assert_eq!(
         preview_stops(&second),
         vec![(id(1), one, 800, None), (id(2), two, 800, None)]
     );
-    assert!(
-        preview_changes(&second).is_empty(),
-        "already reported ended"
+    assert_eq!(
+        preview_changes(&second),
+        vec![(id(1), false), (id(2), false)]
     );
+    assert_eq!(rig.engine.previewing().count(), 0);
     // And a third has nothing left to cut.
     assert!(preview_stops(&rig.at(900, Input::Panic)).is_empty());
 }
@@ -768,16 +767,27 @@ fn a_panicked_preview_is_forgotten_after_the_fade_or_its_end() {
     let (_, one) = preview_starts(&rig.preview(0, 1))[0];
     rig.preview(0, 2);
     rig.at(100, Input::Panic);
-    // Voice 1's end report comes in: it has nothing more to cut.
+    // Voice 1 ends by itself during the fade, and its mark with it: it has nothing more to cut.
     let out = rig.at(
-        1100,
+        900,
         Input::ActionEnded {
             cue: id(1),
             run: one,
-            at: 1100,
+            at: 900,
         },
     );
-    assert!(out.is_empty(), "{out:?}");
+    assert!(matches!(
+        out[..],
+        [Action::PreviewChanged {
+            active: false,
+            at: 900,
+            ..
+        }]
+    ));
+    assert_eq!(rig.engine.next_deadline(), Some(1100));
+    let out = rig.at(1100, Input::Tick);
+    assert_eq!(preview_changes(&out), vec![(id(2), false)]);
+    assert_eq!(rig.engine.next_deadline(), None);
     // A Panic after the fade's end is a new panic: nothing of the old one is cut.
     let out = rig.at(1200, Input::Panic);
     assert!(preview_stops(&out).is_empty(), "{out:?}");
@@ -787,6 +797,44 @@ fn a_panicked_preview_is_forgotten_after_the_fade_or_its_end() {
     rig.at(2400, Input::Panic);
     let out = rig.at(2500, Input::StopAll);
     assert_eq!(preview_stops(&out), vec![(id(1), fresh, 2500, None)]);
+}
+
+/// The device lost during the fade takes the sound, and the mark with it.
+#[test]
+fn a_panicked_previews_mark_goes_with_its_device() {
+    let mut rig = Rig::panicking(vec![sound(1)]);
+    rig.preview(0, 1);
+    rig.at(100, Input::Panic);
+    let lost = rig.at(300, Input::DeviceLost);
+    assert_eq!(preview_changes(&lost), vec![(id(1), false)]);
+    assert_eq!(rig.engine.next_deadline(), None);
+}
+
+/// A group's preview shows until the last of its cues is silent. One previewed afresh during the
+/// fade keeps its mark past the end of the old voice, and stopped during it is cut.
+#[test]
+fn a_groups_mark_and_a_fresh_previews_outlast_the_panics_fade() {
+    let mut rig = Rig::panicking(vec![cue(10, group(vec![sound(1), sound(2)])), sound(3)]);
+    rig.preview(0, 10);
+    rig.preview(0, 3);
+    let panic = rig.at(100, Input::Panic);
+    assert_eq!(preview_changes(&panic), vec![]);
+    let shown: Vec<_> = rig.engine.previewing().collect();
+    assert_eq!(shown, vec![id(1), id(2), id(3), id(10)]);
+    assert!(
+        !rig.engine.is_previewing(id(1)),
+        "it can be previewed again"
+    );
+    let again = rig.preview(300, 1);
+    assert_eq!(preview_starts(&again).len(), 1);
+    let cut = rig.at(500, Input::StopPreview { cue: Some(id(3)) });
+    assert!(matches!(preview_stops(&cut)[..], [(c, _, 500, None)] if c == id(3)));
+    assert_eq!(preview_changes(&cut), vec![(id(3), false)]);
+    let over = rig.at(1100, Input::Tick);
+    let mut over = preview_changes(&over);
+    over.sort_unstable();
+    assert_eq!(over, vec![(id(2), false), (id(10), false)]);
+    assert_eq!(rig.engine.previewing().collect::<Vec<_>>(), vec![id(1)]);
 }
 
 // ----- K1b: a cue hotkey the workspace uses is a warning; the workspace action wins -----

@@ -507,6 +507,57 @@ fn an_audition_whose_patch_plays_nowhere_never_falls_back_to_the_house() {
     assert!(same(&s.channel(0), &alone.channel(0)[..s.channel(0).len()]));
 }
 
+/// While always audition is on, a patch auditions are sent to that plays nowhere is named in the
+/// warnings, once for all that goes there and with its id, until it plays again. The notice of
+/// always audition itself says which kinds go out in the show.
+#[test]
+fn always_audition_warns_of_an_audition_patch_that_cannot_play() {
+    let mut s = rig(vec![]);
+    let told = |s: &OfflineShow| -> Vec<(String, Option<PatchId>)> {
+        let of = |w: &WireWarning| match w {
+            WireWarning::Notice {
+                code,
+                message,
+                patch,
+                ..
+            } if code.contains("audition") => Some((message.clone(), *patch)),
+            _ => None,
+        };
+        s.control()
+            .snapshot()
+            .warnings
+            .iter()
+            .filter_map(of)
+            .collect()
+    };
+    map(&mut s, patch_b(), None);
+    s.run(100);
+    assert_eq!(told(&s), vec![], "nothing is auditioned");
+    request(&mut s, Request::SetAlwaysAudition { on: true });
+    s.run(100);
+    let none = "nothing auditioned goes to the cues' own outputs";
+    let away = "audio and timecode go to \"Phones\": it has no device on this computer";
+    let on = (none.to_owned(), None);
+    assert_eq!(told(&s), vec![on.clone(), (away.into(), Some(patch_b()))]);
+    map(&mut s, patch_b(), mapping([2, 3]));
+    s.run(100);
+    assert_eq!(told(&s), vec![on]);
+    for row in [
+        AuditionRow::Midi {
+            value: AuditionOutput::Unchanged,
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Unchanged,
+        },
+    ] {
+        let setting = WorkspaceSetting::Audition { row };
+        command(&mut s, Command::SetWorkspaceSetting { setting });
+    }
+    s.run(100);
+    let some = "still going out in the show: MIDI, network";
+    assert_eq!(told(&s), vec![(some.to_owned(), None)]);
+}
+
 /// Its cue's own patch mapped elsewhere and cleared, a seek, its slices, levels and end edited:
 /// an audition stays on the headphones through each. One whose own patch has no device plays there
 /// all the same, and its row is broken as before afterwards.

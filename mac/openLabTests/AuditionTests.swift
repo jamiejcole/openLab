@@ -210,6 +210,12 @@ final class AuditionTests: XCTestCase {
         return (cell.drawnMark(1)?.icon, cell.images[1].accessibilityLabel())
     }
 
+    /// The mark beside the number, as `mark`.
+    private func beside(_ id: ModelID) -> (icon: Icon?, words: String?)? {
+        guard let cell = cell(id), !cell.images[2].isHidden else { return nil }
+        return (cell.drawnMark(2)?.icon, cell.images[2].accessibilityLabel())
+    }
+
     private func auditions(_ id: ModelID) -> Bool { mark(id)?.icon == .audition }
     private func plays(_ id: ModelID) -> Bool { mark(id)?.icon == .stateRunning }
 
@@ -308,9 +314,10 @@ final class AuditionTests: XCTestCase {
             self.store.cueStates[self.rain]?.state == .paused && self.store.cueStates[self.radio]?.state == .paused
         }
         XCTAssertEqual(mark(rain)?.words, loc("cue.state.paused"))
-        XCTAssertEqual(mark(radio)?.words, loc("cue.audition.paused"))
+        XCTAssertTrue(auditions(radio), "the audition's mark stays where it was")
         XCTAssertEqual(cell(rain)?.images[2].isHidden, true)
-        XCTAssertEqual(cell(radio)?.images[2].accessibilityIdentifier(), "cue-audition")
+        XCTAssertEqual(beside(radio)?.icon, .statePaused, "and paused stands beside it")
+        XCTAssertEqual(beside(radio)?.words, loc("cue.audition.paused"))
     }
 
     /// 4. Audition Preview (Option-V) of a cue with a pre-wait and an auto-continue: heard at once on the
@@ -536,6 +543,7 @@ final class AuditionTests: XCTestCase {
         XCTAssertTrue(wc.masthead.alwaysAudition)
         wc.masthead.layoutSubtreeIfNeeded()
         XCTAssertEqual(wc.masthead.goButton.layer?.backgroundColor, MastheadView.auditionFill.cgColor, "blue")
+        XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.go.try"), "and its word changes")
         let label = wc.footer.auditionLabel
         XCTAssertFalse(label.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(
@@ -611,6 +619,7 @@ final class AuditionTests: XCTestCase {
         try await openFile(URL(fileURLWithPath: path))
         XCTAssertFalse(store.alwaysAudition)
         XCTAssertFalse(wc.masthead.alwaysAudition)
+        XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.go"))
         XCTAssertTrue(wc.footer.auditionLabel.isHidden)
         XCTAssertFalse(wc.footer.countLabel.isHidden)
         XCTAssertEqual(store.model?.audition[.audio], .patch(phones), "the page's choice is the show's")
@@ -708,6 +717,10 @@ final class AuditionTests: XCTestCase {
         await soon("both on their way out") {
             self.store.cueStates[self.rain]?.state == .stopping && self.store.cueStates[self.radio]?.state == .stopping
         }
+        XCTAssertTrue(auditions(radio), "the audition's mark stays where it was")
+        XCTAssertEqual(cell(radio)?.showsDots, true)
+        XCTAssertEqual(cell(radio)?.dotsSlot, 2, "the dots beside it")
+        XCTAssertEqual(cell(rain)?.dotsSlot, 1)
         try escape()
         await inTime("both cut") { self.mark(self.rain) == nil && self.mark(self.radio) == nil }
         let now = try await heard()
@@ -748,6 +761,79 @@ final class AuditionTests: XCTestCase {
         pane.windowsButton.performClick(nil)
         await soon("the button opens it") { shown() }
         XCTAssertEqual(pane.messageLabel.stringValue, "")
+    }
+
+    /// A panic fades an Audition Preview as it does the rest: its mark stays until its sound has ended.
+    func testAPanicKeepsAnAuditionPreviewsMarkUntilItsSoundHasEnded() async throws {
+        try await open()
+        try await choose(.audio, .patch(phones))
+        await click(rain)
+        try press(" ", code: 49)
+        await inTime { self.plays(self.rain) }
+        try auditionPreview()
+        await inTime("previewing beside its run") { self.beside(self.rain)?.icon == .audition }
+        try escape()
+        try await play(0.1)
+        await soon { self.store.cueStates[self.rain]?.state == .stopping }
+        XCTAssertEqual(beside(rain)?.icon, .audition, "still heard, still marked")
+        XCTAssertTrue(store.auditioning.contains(rain))
+        await inTime("gone with its sound") { self.beside(self.rain) == nil && self.store.auditioning.isEmpty }
+        let now = try await heard()
+        XCTAssertEqual(now.phones, 0)
+    }
+
+    /// The footer and Warnings name what still goes out in the show, and an audition patch that cannot play.
+    func testTheFooterAndWarningsNameWhatGoesOutInTheShowAndAnAuditionPatchWithNoDevice() async throws {
+        try await open()
+        try await alwaysAudition(true)
+        let label = wc.footer.auditionLabel
+        func row(_ words: String) -> WarningRow? {
+            WarningRows.make(store: store).first { $0.title.contains(words) || $0.detail.contains(words) }
+        }
+        XCTAssertEqual(
+            row(loc("warning.notice.always_audition"))?.detail.contains("audio"), true, "sound goes to the show")
+        try await choose(.audio, .patch(phones))
+        try await choose(.midi, .unchanged)
+        try await choose(.network, .unchanged)
+        let kinds = "\(loc("footer.audition.kind.midi")), \(loc("footer.audition.kind.network"))"
+        await soon("the footer names them") {
+            label.stringValue == String(format: loc("footer.audition.inShow"), kinds, "Headphones")
+        }
+        await soon("so does the warning") {
+            row(loc("warning.notice.always_audition"))?.detail.contains("MIDI, network") == true
+        }
+        try await choose(.midi, AuditionValue.none)
+        try await choose(.network, AuditionValue.none)
+        guard case .success = await engine.request(.loseDevice(device: TestEngine.deviceIDs[1])) else {
+            return XCTFail("unplug")
+        }
+        let away = String(format: loc("footer.audition.unavailable"), "Headphones")
+        await inTime("the footer says so") {
+            label.stringValue == String(format: loc("footer.audition"), away)
+        }
+        await soon("Warnings names it") { row("“Headphones” cannot be used now") != nil }
+        guard case .success = await engine.request(.restoreDevice(device: TestEngine.deviceIDs[1])) else {
+            return XCTFail("plug in")
+        }
+        await inTime("and back") { label.stringValue == String(format: loc("footer.audition"), "Headphones") }
+    }
+
+    /// The count over Active Cues is the number of rows under it: a cue of the show that is previewed too is one.
+    func testTheActiveCuesCountIsTheRowsShown() async throws {
+        try await open()
+        try await choose(.audio, .patch(phones))
+        await click(rain)
+        try press(" ", code: 49)
+        await inTime { self.plays(self.rain) }
+        try auditionPreview()
+        await click(radio)
+        try auditionGo()
+        await inTime { self.auditions(self.radio) && self.store.auditioning.contains(self.rain) }
+        let sidebar = wc.sidebar
+        await soon { sidebar.activeCues.count == 2 }
+        XCTAssertEqual(sidebar.activeTable.numberOfRows, 2)
+        XCTAssertEqual(
+            sidebar.tabs.label(forSegment: 1), String(format: loc("sidebar.tab.activeCues.count"), 2))
     }
 
     /// The Tools items show the key map's keys and act; they leave a key typed into a field alone, and the menu

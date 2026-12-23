@@ -236,13 +236,43 @@ pub const HELD_BACK: &str =
 pub const ROW_AUDITIONING: &str = ", auditioning";
 pub const AUDITIONING: &str = "Auditioning";
 pub const AUDITIONING_PAUSED: &str = "Auditioning, paused";
-pub const GO_AUDITIONS: &str = "Always audition is on: this plays on the audition outputs, not in the show. Turn it off in the Tools menu.";
+pub const GO_AUDITIONS: &str = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu.";
+/// The GO button's word while always audition is on.
+pub const GO_TRY: &str = "TRY";
 pub const FOOTER_AUDITION_SHOW: &str = "show outputs";
 pub const FOOTER_AUDITION_NONE: &str = "no output";
 pub const FOOTER_AUDITION_TIP: &str = "GO and Preview in this window audition. Cue hotkeys, cart tiles, MIDI and OSC still play in the show.";
 
 pub fn footer_audition(place: &str) -> String {
     format!("Always audition \u{b7} audio: {place}")
+}
+
+/// The kinds of cue that go out in the show all the same, then where sound goes unless it is one
+/// of them.
+pub fn footer_audition_in_show(kinds: &str, place: Option<&str>) -> String {
+    let words = format!("Always audition \u{b7} in show: {kinds}");
+    match place {
+        Some(place) => format!("{words} \u{b7} audio: {place}"),
+        None => words,
+    }
+}
+
+/// An audition patch nothing can be heard through now.
+pub fn footer_audition_away(patch: &str) -> String {
+    format!("{patch} (unavailable)")
+}
+
+/// A kind of cue in the footer's list of those that go out in the show.
+pub fn audition_kind(row: openlab_core::AuditionRow) -> &'static str {
+    use openlab_core::AuditionRow as Row;
+    match row {
+        Row::Audio { .. } => "audio",
+        Row::Video { .. } => "video",
+        Row::Midi { .. } => "MIDI",
+        Row::Timecode { .. } => "timecode",
+        Row::Network { .. } => "network",
+        Row::PatchCues { .. } => "patches",
+    }
 }
 
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";

@@ -728,18 +728,38 @@ pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32
 /// The audition mark: headphones round a play mark.
 const AUDITION: Icon = Icon::Drawing("audition");
 
-/// Whether the audition mark stands beside the state's: for a preview, whose cue may be playing in the
-/// show, and for an audition paused or on its way out.
-fn audition_beside(store: &Store, cue: CueId) -> bool {
-    store.auditioning.contains(&cue)
-        && (store.previewing.contains(&cue)
-            || !matches!(
-                store.state(cue).state,
-                WireCueState::PreWaiting
-                    | WireCueState::Running
-                    | WireCueState::PostWaiting
-                    | WireCueState::Fading
-            ))
+/// A mark of a row's status column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mark {
+    Still(Icon, Color32),
+    /// The turning dots of a cue on its way out.
+    Turning(Color32),
+}
+
+/// A row's marks: its state's, and the one beside it that says it is previewed or auditions. An
+/// audition's own run keeps the audition mark in the state's place for as long as it lasts, with
+/// paused or stopping beside it; a preview's stands beside the state, as its cue may be playing in
+/// the show meanwhile.
+fn row_marks(store: &Store, cue: CueId, look: &Look) -> (Option<Mark>, Option<Mark>) {
+    let audition = Mark::Still(AUDITION, look.blue);
+    let state = match store.state(cue).state {
+        WireCueState::Stopping => Some(Mark::Turning(look.text)),
+        _ => cue_mark(store, cue, look).map(|(icon, colour)| Mark::Still(icon, colour)),
+    };
+    if store.previewing.contains(&cue) {
+        let preview = Mark::Still(Icon::Preview, look.blue);
+        let auditions = store.auditioning.contains(&cue);
+        return (state, Some(if auditions { audition } else { preview }));
+    }
+    let held = matches!(
+        store.state(cue).state,
+        WireCueState::Paused | WireCueState::Stopping
+    );
+    if held && store.runs_as_audition(cue) {
+        (Some(audition), state)
+    } else {
+        (state, None)
+    }
 }
 
 /// What a cue's row or tile is read out as.
@@ -981,7 +1001,6 @@ fn draw_row(
     let columns = &parts.columns;
     let size = columns.size;
     let selected = view.win.selection.contains(cue.id);
-    let run = store.state(cue.id);
     let playhead = store.playhead(view.win.list) == Some(cue.id);
     let name = cues::name(store, cue);
 
@@ -1076,13 +1095,18 @@ fn draw_row(
             vec2(side.min(w), side),
         )
     };
-    if run.state == WireCueState::Stopping {
-        let time = ui.input(|i| i.time);
-        icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
-    } else if let Some((icon, colour)) = cue_mark(store, cue.id, &look) {
-        icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
+    let (state, beside) = row_marks(store, cue.id, &look);
+    let draw = |at: Rect, mark: Mark| match mark {
+        Mark::Still(icon, colour) => icons::draw(&painter, at, icon, ink.mark(colour)),
+        Mark::Turning(colour) => {
+            let time = ui.input(|i| i.time);
+            icons::turning_dots(&painter, at, ink.mark(colour), time);
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(33));
+        }
+    };
+    if let Some(mark) = state {
+        draw(slot(10.0, 16.0), mark);
     } else if store.has_broken_child(cue.id) {
         icons::draw(
             &painter,
@@ -1093,14 +1117,8 @@ fn draw_row(
     }
     icons::draw(&painter, slot(28.0, 16.0), kind_icon(cue), ink.dim);
     let flag = flag_mark(cue, row);
-    let beside = audition_beside(store, cue.id);
-    if beside || store.previewing.contains(&cue.id) {
-        icons::draw(
-            &painter,
-            slot(46.0, 16.0),
-            if beside { AUDITION } else { Icon::Preview },
-            ink.mark(look.blue),
-        );
+    if let Some(mark) = beside {
+        draw(slot(46.0, 16.0), mark);
     } else if held_back {
         icons::draw(
             &painter,
@@ -1947,6 +1965,63 @@ pub fn pause_resume(store: &Store, ids: &[CueId]) -> Vec<TransportAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The audition mark stays in the state's place from start to end of an audition, with paused
+    /// and stopping beside it; a preview's is beside whatever the cue does in the show.
+    #[test]
+    fn an_auditions_mark_stays_in_its_place_while_it_is_paused_or_stops() {
+        use crate::ui::window::head_tests::{store, workspace};
+        use openlab_core::protocol::{RuntimeChange, ServerMessage};
+        let id = uuid::Uuid::from_u128;
+        let mut store = store(workspace(openlab_core::CueListId(id(2))));
+        let look = Look::of(true);
+        let cue = CueId(id(9));
+        let mut seq = 0;
+        let mut told = |store: &mut Store, change| {
+            seq += 1;
+            let changes = vec![change];
+            store.apply(ServerMessage::Runtime { seq, changes });
+        };
+        let state = |state| RuntimeChange::CueState {
+            cue,
+            state,
+            reason: None,
+            tailing: false,
+        };
+        let audition = Mark::Still(AUDITION, look.blue);
+        told(&mut store, RuntimeChange::Auditioning { cue, active: true });
+        for (now, beside) in [
+            (WireCueState::PreWaiting, None),
+            (WireCueState::Running, None),
+            (
+                WireCueState::Paused,
+                Some(Mark::Still(Icon::Paused, look.blue)),
+            ),
+            (WireCueState::Stopping, Some(Mark::Turning(look.text))),
+        ] {
+            told(&mut store, state(now));
+            assert_eq!(
+                row_marks(&store, cue, &look),
+                (Some(audition), beside),
+                "{now:?}"
+            );
+        }
+        // The same cue in the show, previewed as an audition.
+        told(&mut store, RuntimeChange::Preview { cue, active: true });
+        let running = Mark::Still(Icon::Running, look.green);
+        for (now, mark) in [
+            (WireCueState::Running, running),
+            (WireCueState::Stopping, Mark::Turning(look.text)),
+        ] {
+            told(&mut store, state(now));
+            // What the show's run looks like is asked without the audition.
+            assert_eq!(
+                row_marks(&store, cue, &look),
+                (Some(mark), Some(audition)),
+                "{now:?}"
+            );
+        }
+    }
 
     /// The Target column's width is worked out once per change of the show, not each frame: a
     /// width kept for the store's edit count is used as it is; one kept for an older count is

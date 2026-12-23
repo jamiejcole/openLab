@@ -71,4 +71,7 @@ struct AuditionOutputs: Hashable, Sendable {
     }
 
     subscript(row: AuditionRow) -> AuditionValue { values[row] ?? row.fallback }
+
+    /// The rows left on the cues' own outputs: what an audition of these does goes out in the show.
+    var inShow: [AuditionRow] { AuditionRow.allCases.filter { self[$0] == .unchanged } }
 }

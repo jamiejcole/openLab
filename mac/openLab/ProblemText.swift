@@ -169,7 +169,7 @@ enum ProblemText {
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
-        "effects_failed", "audition_failed",
+        "effects_failed", "audition_failed", "always_audition", "audition_output_missing",
     ]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text

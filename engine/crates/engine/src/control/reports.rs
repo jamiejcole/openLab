@@ -10,7 +10,10 @@ use openlab_core::protocol::{
     CueMeter, OutputMeter, PatchLiveLevel, PatchLiveLevels, ProgressItem, RuntimeChange,
     ServerMessage, WaitProgress, WireWait, WireWarning, WorkspaceInfo,
 };
-use openlab_core::{CueId, Input, MAX_NOTICES_OF_A_KIND, SampleTime, Timer, db_to_gain};
+use openlab_core::{
+    AuditionOutputs, AuditionRow, CueId, CueProblem, Input, MAX_NOTICES_OF_A_KIND, PatchId,
+    PatchResolution, SampleTime, Timer, db_to_gain,
+};
 
 use super::voices::Effects;
 use super::{Control, DocCx, DocId, Engine, Listed, LoadedPoint, MeterRound, REPORT_HZ, notice};
@@ -536,6 +539,48 @@ impl DocCx<'_> {
         }
     }
 
+    /// While always audition is on: the patches auditions are sent to that nothing can go through
+    /// now, one notice each, so the operator knows before a GO that is skipped.
+    fn audition_output_warnings(&self, outputs: &AuditionOutputs, list: &mut Vec<WireWarning>) {
+        let ws = self.doc.model.ws();
+        let mut told: Vec<(PatchId, Vec<&str>, String)> = Vec::new();
+        for (row, problem) in self.doc.model.engine().audition_output_problems(outputs) {
+            let (kind, why) = (row.words(), why_unusable(&problem));
+            let sound = match row {
+                AuditionRow::Audio { value } | AuditionRow::Timecode { value } => value.patch(),
+                _ => None,
+            };
+            if let Some(patch) = sound {
+                match told.iter_mut().find(|(p, ..)| *p == patch) {
+                    Some((_, kinds, _)) => kinds.push(kind),
+                    None => told.push((patch, vec![kind], why)),
+                }
+                continue;
+            }
+            let name = match row {
+                AuditionRow::Midi { value } => (ws.midi_patches.iter())
+                    .find(|p| Some(p.id) == value.patch())
+                    .map(|p| p.name.as_str()),
+                AuditionRow::Network { value } => (ws.network_patches.iter())
+                    .find(|p| Some(p.id) == value.patch())
+                    .map(|p| p.name.as_str()),
+                _ => None,
+            };
+            let text = format!("{kind} goes to \"{}\": {why}", name.unwrap_or_default());
+            list.push(notice("audition_output_missing", text, None));
+        }
+        for (patch, kinds, why) in told {
+            let name = (ws.patches.iter().find(|p| p.id == patch)).map_or("", |p| p.name.as_str());
+            let go = if kinds.len() == 1 { "goes" } else { "go" };
+            let text = format!("{} {go} to \"{name}\": {why}", kinds.join(" and "));
+            let mut said = notice("audition_output_missing", text, None);
+            if let WireWarning::Notice { patch: of, .. } = &mut said {
+                *of = Some(patch);
+            }
+            list.push(said);
+        }
+    }
+
     /// The workspace-level notices in force: damaged media, preloads over budget, audio-thread
     /// allocations. Sent when the list changes. Also checks the cues' slice plans and tells the
     /// cue engine and clients what they changed.
@@ -600,13 +645,9 @@ impl DocCx<'_> {
         }
         if self.doc.always_audition {
             // So no one runs a show in it unaware: it is in the pre-show check too.
-            list.push(notice(
-                "always_audition",
-                "always audition is on: GO and Preview in the app play on the audition outputs, \
-                 not in the show"
-                    .to_owned(),
-                None,
-            ));
+            let outputs = self.doc.model.ws().settings.audition;
+            list.push(notice("always_audition", always_audition(&outputs), None));
+            self.audition_output_warnings(&outputs, &mut list);
         }
         self.device_warnings(&mut list);
         self.input_warnings(&mut list);
@@ -685,5 +726,34 @@ impl DocCx<'_> {
 fn more_files(list: &mut Vec<WireWarning>, code: &str, more: usize, what: &str) {
     if more > 0 {
         list.push(notice(code, format!("{more} more file(s) {what}"), None));
+    }
+}
+
+/// The words of the always audition notice: which kinds of cue go out in the show all the same.
+fn always_audition(outputs: &AuditionOutputs) -> String {
+    let kinds: Vec<&str> = (outputs.rows().into_iter())
+        .filter(|row| row.in_show())
+        .map(AuditionRow::words)
+        .collect();
+    if kinds.is_empty() {
+        return "nothing auditioned goes to the cues' own outputs".to_owned();
+    }
+    format!("still going out in the show: {}", kinds.join(", "))
+}
+
+/// Why nothing goes through an audition patch, in a few words that name no id.
+fn why_unusable(problem: &CueProblem) -> String {
+    let gone = |device: &str| format!("its device \"{device}\" is not connected");
+    match problem {
+        CueProblem::DeviceUnavailable { resolution, .. } => match resolution {
+            PatchResolution::DeviceMissing { device } => gone(device),
+            PatchResolution::Unmapped => "it has no device on this computer".to_owned(),
+            _ => "its device does not have the outputs it needs".to_owned(),
+        },
+        CueProblem::MidiDeviceMissing { device, .. } => match device {
+            Some(device) => gone(device),
+            None => "it has no device".to_owned(),
+        },
+        _ => "it cannot be used".to_owned(),
     }
 }

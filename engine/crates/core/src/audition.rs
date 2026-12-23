@@ -184,6 +184,27 @@ impl AuditionRow {
         }
     }
 
+    /// The row leaves its cues on their own output: what is auditioned of them goes out in the
+    /// show.
+    pub fn in_show(self) -> bool {
+        match self {
+            Self::Audio { value } | Self::Timecode { value } => value == AuditionOutput::Unchanged,
+            Self::Video { value } => value == AuditionVideo::Unchanged,
+            Self::Midi { value } => value == AuditionOutput::Unchanged,
+            Self::Network { value } => value == AuditionOutput::Unchanged,
+            Self::PatchCues { value } => value == AuditionPatchCues::Unchanged,
+        }
+    }
+
+    /// What the row is about, in the words of a sentence.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Midi { .. } => "MIDI",
+            Self::PatchCues { .. } => "patch changes",
+            _ => self.name(),
+        }
+    }
+
     /// The row's name in the show file.
     pub fn name(self) -> &'static str {
         match self {

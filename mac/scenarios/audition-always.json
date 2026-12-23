@@ -1,5 +1,5 @@
 {
-  "about": "Audition (#692): Always Audition. The GO button blue and the footer's words with where sound goes (show outputs, then Headphones), GO auditioning, the least window in Edit and Show Mode, a list window's footer, the Warnings row, and off again.",
+  "about": "Audition (#692): Always Audition. The GO button blue with its other word and the footer's words with where sound goes (show outputs, then Headphones) and, with MIDI and network on the cues' own, that they go out in the show, GO auditioning, the least window in Edit and Show Mode, a list window's footer, the Warnings row, the Headphones patch's device unplugged in Warnings and the footer, and off again.",
   "show": "Audition",
   "media": {
     "media/a.wav": 30,
@@ -8,6 +8,8 @@
     "media/d.wav": 30
   },
   "steps": [
+    {"device": "restore", "output": 2},
+    {"advance": 2},
     {"tool": "always_audition"},
     {"shot": "on-show-outputs"},
     {"select": "4"},
@@ -19,6 +21,11 @@
     {"choose": "settings-audition-audio", "item": "Headphones"},
     {"focus": "workspace"},
     {"shot": "headphones"},
+    {"focus": "settings"},
+    {"choose": "settings-audition-midi", "item": "Each cue’s own patch"},
+    {"choose": "settings-audition-network", "item": "Each cue’s own destination"},
+    {"focus": "workspace"},
+    {"shot": "midi-and-network-in-show"},
     {"resize": [100, 100]},
     {"shot": "least"},
     {"click": "mode-switch", "at": [0.75, 0.5]},
@@ -31,6 +38,11 @@
     {"focus": "status"},
     {"tab": "warnings"},
     {"shot": "warnings"},
+    {"device": "lose", "output": 2},
+    {"advance": 1},
+    {"shot": "warnings-headphones-away"},
+    {"focus": "workspace"},
+    {"shot": "headphones-away"},
     {"focus": "workspace"},
     {"tool": "always_audition"},
     {"shot": "off-again"}

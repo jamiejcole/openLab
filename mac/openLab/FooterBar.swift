@@ -169,22 +169,40 @@ final class FooterBar: NSView {
         countLabel.isHidden = text != nil
     }
 
-    /// The most of a patch's name the words show: at the least window they stand whole.
+    /// The most of a patch's name the words show, alone and beside the kinds that go out in the show: at the
+    /// least window they stand whole.
     static let auditionNameLength = 24
+    static let auditionNameLengthBesideKinds = 12
 
-    /// The footer's words while always audition is on in `store`'s workspace: that it is, and where the sound
-    /// of an audition goes.
-    static func auditionText(_ model: WorkspaceModel?) -> String {
+    /// The footer's words while always audition is on in `model`'s workspace: that it is, which kinds of cue go
+    /// out in the show all the same, and where the sound of an audition goes, with what the engine says of that
+    /// patch (`warnings`).
+    static func auditionText(_ model: WorkspaceModel?, warnings: [WireWarning]) -> String {
+        let outputs = model?.audition ?? AuditionOutputs(json: nil)
+        let kinds = outputs.inShow
+        let inShow = kinds.map { loc("footer.audition.kind.\($0.rawValue)") }.joined(separator: ", ")
+        // Sound alone in the show is the first choice of a new workspace: said as where it goes.
+        let others = kinds.contains { $0 != .audio }
         let place: String
-        switch model?.audition[.audio] ?? .unchanged {
+        switch outputs[.audio] {
         case .patch(let id):
             let name = model?.patches.first { $0.id == id }?.raw["name"]?.stringValue ?? ""
-            place = WorkspaceSettingsModel.middleCut(
-                name.isEmpty ? loc("settings.audio.untitledPatch") : name, limit: auditionNameLength)
+            let cut = WorkspaceSettingsModel.middleCut(
+                name.isEmpty ? loc("settings.audio.untitledPatch") : name,
+                limit: others ? auditionNameLengthBesideKinds : auditionNameLength)
+            let away = warnings.contains {
+                $0.type == "notice" && $0.json["code"]?.stringValue == "audition_output_missing"
+                    && $0.json["patch"]?.stringValue == id.raw
+            }
+            place = away ? String(format: loc("footer.audition.unavailable"), cut) : cut
         case .none: place = loc("footer.audition.noOutput")
-        case .unchanged, .window, .stage: place = loc("footer.audition.showOutputs")
+        case .unchanged, .window, .stage:
+            if others { return String(format: loc("footer.audition.allInShow"), inShow) }
+            place = loc("footer.audition.showOutputs")
         }
-        return String(format: loc("footer.audition"), place)
+        return others
+            ? String(format: loc("footer.audition.inShow"), inShow, place)
+            : String(format: loc("footer.audition"), place)
     }
 
     /// Shows the warnings button with `count` (a broken cue or a warning each count once), or hides it at 0.

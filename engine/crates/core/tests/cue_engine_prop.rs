@@ -1717,6 +1717,8 @@ struct Run {
     lost: Vec<&'static str>,
     /// The cues whose effects sound on after them, as the reports tell it.
     tailing: BTreeSet<CueId>,
+    /// Cues shown as previewing, as the engine told.
+    previewing: BTreeSet<CueId>,
     /// The last `GroupWarningChanged` of each group (absent: none reported, so no warning).
     group_warnings: BTreeMap<CueId, bool>,
     /// The playhead of `list` as the reports tell it.
@@ -1803,6 +1805,7 @@ impl Run {
             shown: Vec::new(),
             lost: Vec::new(),
             tailing: BTreeSet::new(),
+            previewing: BTreeSet::new(),
             group_warnings: BTreeMap::new(),
             ph: None,
             since_entry: BTreeSet::new(),
@@ -1960,6 +1963,13 @@ impl Run {
                     let from = self.ph;
                     self.enter(new, from, &active_now);
                     self.ph = *cue;
+                }
+                Action::PreviewChanged { cue, active, .. } => {
+                    if *active {
+                        self.previewing.insert(*cue);
+                    } else {
+                        self.previewing.remove(cue);
+                    }
                 }
                 Action::TailChanged { cue, tailing, at } => {
                     prop_assert!(*at <= horizon);
@@ -2425,8 +2435,11 @@ impl Run {
         }
         if is_panic {
             self.panic_horizon = horizon;
-            // Previews go with a panic (Preview).
-            prop_assert!(self.engine.previewing().next().is_none());
+            // Previews go with a panic (Preview), marked until they are silent.
+            let fades = self.engine.panic_end().is_some();
+            for cue in self.engine.previewing() {
+                prop_assert!(fades && !self.engine.is_previewing(cue));
+            }
             match self.engine.panic_end() {
                 Some(end) => {
                     prop_assert!(end > now);
@@ -2809,7 +2822,8 @@ impl Run {
                 prop_assert_eq!(self.group_warnings.get(group), Some(&true));
             }
         }
-        // A pending deadline belongs to a cue that reports it (not idle, loaded or paused).
+        // A pending deadline belongs to a cue that reports it (not idle, loaded or paused), or to a
+        // preview a panic is fading out.
         if self.engine.next_deadline().is_some() {
             let owner = self.engine.cue_states().any(|(_, s)| {
                 matches!(
@@ -2822,8 +2836,10 @@ impl Run {
                         | CueState::Broken
                 )
             });
+            let mut previewed = self.engine.previewing();
+            let fading = previewed.any(|cue| !self.engine.is_previewing(cue));
             prop_assert!(
-                owner || self.lets_ring(false) || self.lets_ring(true),
+                owner || fading || self.lets_ring(false) || self.lets_ring(true),
                 "a deadline with no cue to own it"
             );
         }
@@ -2866,7 +2882,18 @@ impl Run {
         }
         prop_assert!(self.engine.tailing().eq(self.tailing.iter().copied()));
         // Previews and their voices exist together (Preview).
+        prop_assert!((self.engine.previewing()).eq(self.previewing.iter().copied()));
         for cue in self.engine.previewing() {
+            // One that a panic is fading out shows its mark until it is silent, no longer.
+            if !self.engine.is_previewing(cue) {
+                let end = self.engine.panic_end();
+                prop_assert!(
+                    end.is_some_and(|end| end > horizon),
+                    "{cue} is marked past the panic's end {end:?}"
+                );
+                self.reached.insert("preview fading in a panic");
+                continue;
+            }
             // A group's preview is its audio cues' (QLab check V1).
             if let Some(Cue {
                 kind: CueKind::Group { .. },
@@ -5318,6 +5345,7 @@ fn the_generator_reaches_what_the_rules_are_about() {
         "own panic",
         "own panic in a batch",
         "own panic faded out",
+        "preview fading in a panic",
         "held picture checked",
         "held picture stopped",
         "devamp of a picture",
