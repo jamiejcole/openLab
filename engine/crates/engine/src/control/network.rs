@@ -6,7 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
-use openlab_core::{CueId, CueKind, NetworkPatchId, OscArg};
+use openlab_core::{CueId, CueKind, NetworkFadeType, NetworkPatchId, OscArg};
 
 use crate::osc::log_text_of;
 
@@ -156,12 +156,12 @@ impl DocCx<'_> {
 
     /// `Some(n)` when a send problem of `cue` is to be reported now, `n` of its problems having
     /// gone unreported before it. A Network cue that resends or fades sends up to 120 messages
-    /// a second, so its problems are reported at most once a second; a cue that sends once has
-    /// every one reported.
+    /// a second, as does the live preview of a 2D fade whatever its duration, so its problems are
+    /// reported at most once a second; a cue that sends once has every one reported.
     fn reportable(&mut self, cue: CueId) -> Option<u32> {
         let repeats =
             self.doc.model.ws().find_cue(cue).is_some_and(
-                |c| matches!(&c.kind, CueKind::Network { send, .. } if send.is_timed()),
+                |c| matches!(&c.kind, CueKind::Network { send, .. } if send.is_timed() || send.fade_type == NetworkFadeType::Fade2d),
             );
         if !repeats {
             return Some(0);

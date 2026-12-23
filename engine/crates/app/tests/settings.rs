@@ -26,7 +26,8 @@ use openlab_core::protocol::{
     PatchMappingEntry, Request, ResultData, TransportAction, WireCueState, WireResolution,
 };
 use openlab_core::{
-    Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights, Position,
+    Command, CueKind, CueProperty, MediaRef, NetworkPatchProperty, OscControlAction, OscRights,
+    Position,
 };
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -277,7 +278,8 @@ fn a_workspace_key_is_set_by_pressing_it_and_a_taken_key_is_refused() {
 fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
     // Where a console is to be pointed.
-    let own = words::addresses(&openlab_app::addresses::ipv4());
+    let adapters = openlab_adapters::adapters().unwrap();
+    let own = words::addresses(&openlab_app::addresses::ipv4(&adapters));
     s.until("this computer's addresses", |s| s.shows(&own));
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
@@ -473,6 +475,62 @@ fn a_network_destination_is_added_and_edited() {
     let row = patches(&s).iter().position(|p| p.id == patch.id).unwrap();
     click_nth(&mut s, words::REMOVE, row);
     assert_eq!(patches(&s).len(), count + 1);
+}
+
+/// A show from a Mac names an interface this computer lacks: its pop-up says so, and offers
+/// the system's choice.
+#[test]
+fn an_interface_this_computer_lacks_is_said_on_the_destination() {
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let row = s.store().workspace().network_patches.len() - 1;
+    let id = s.store().workspace().network_patches[row].id;
+    s.edit(Command::SetNetworkPatchProperty {
+        id,
+        property: NetworkPatchProperty::Interface {
+            value: Some("en7".to_owned()),
+        },
+    });
+    let interface = words::row_field(words::COL_INTERFACE, row);
+    let missing = words::interface_missing("en7");
+    s.until("the interface said to be missing", |s| {
+        popup_text(s, &interface) == missing
+    });
+    pick(&mut s, &interface, words::INTERFACE_AUTOMATIC);
+    assert_eq!(s.store().workspace().network_patches[row].interface, None);
+}
+
+/// The pop-up lists this computer's adapters by the names Windows shows, and one chosen is
+/// the destination's.
+#[cfg(windows)]
+#[test]
+fn an_adapter_of_this_computer_is_chosen_for_a_destination() {
+    let adapters = openlab_adapters::adapters().unwrap();
+    let (name, address) = openlab_adapters::listed(&adapters)[0];
+    let item = words::interface_item(name, address);
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let row = s.store().workspace().network_patches.len() - 1;
+    let interface = words::row_field(words::COL_INTERFACE, row);
+    let at =
+        s.h.get_by_role_and_label(Role::ComboBox, &interface)
+            .rect()
+            .center();
+    s.click_at(at, NONE);
+    s.until("the adapters listed", |s| {
+        s.h.query_by_role_and_label(Role::Button, &item).is_some()
+    });
+    let at =
+        s.h.get_by_role_and_label(Role::Button, &item)
+            .rect()
+            .center();
+    s.click_at(at, NONE);
+    s.settle();
+    let stored = s.store().workspace().network_patches[row].interface.clone();
+    assert_eq!(stored.as_deref(), Some(name));
+    assert_eq!(popup_text(&s, &interface), item);
 }
 
 #[test]
@@ -2602,6 +2660,7 @@ fn an_imported_patch_whose_device_is_missing_plays_on_nothing() {
     s.click(words::QLAB_CREATE);
     s.until("the notes", |s| s.shows(words::QLAB_NOTES_DONE));
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let patch = first_patch(&mut s);
     assert_eq!(
@@ -3420,4 +3479,148 @@ fn about_opens_from_the_tools_menu_and_esc_closes_it() {
     s.key(NONE, Key::Escape);
     s.settle();
     assert!(!s.window().about_open);
+}
+
+/// Types in a field and leaves the typing unfinished.
+fn left_typing(s: &mut Screen, field: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+}
+
+/// The workspace window's close button, which takes the keys from no field of another window.
+fn close_workspace(s: &mut Screen) {
+    let root = egui::ViewportId::ROOT;
+    let input = s.h.input_mut();
+    let info = input.viewports.get_mut(&root).unwrap();
+    info.events.push(egui::ViewportEvent::Close);
+    s.frame();
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_the_settings_and_stops_once_at_what_is_refused() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    left_typing(&mut s, "GO", "not an address");
+    close_workspace(&mut s);
+    s.settle();
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1, "refused: it stays");
+    assert!(s.window().settings.problem.is_some());
+    assert!(!s.shows(strings::UNSAVED_TEXT));
+
+    // Asked again with nothing typed, nothing holds it.
+    go_to(&mut s, strings::PAGE_GENERAL);
+    go_to(&mut s, words::PAGE_OSC_CONTROLS);
+    left_typing(&mut s, "GO", "/show/go");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_stage_editor() {
+    let mut s = stage_editor();
+    left_typing(&mut s, words::COL_LAYER, "3");
+    assert_ne!(s.store().workspace().stages[0].layer, 3);
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(s.store().workspace().stages[0].layer, 3);
+}
+
+#[test]
+fn show_mode_comes_on_at_the_first_ask_and_leaves_an_editors_typing() {
+    let mut s = stage_editor();
+    s.key(CTRL, Key::Comma);
+    while s.window().settings_open {
+        s.click(words::DONE);
+        s.settle();
+    }
+    left_typing(&mut s, words::COL_LAYER, "3");
+    let layer = s.store().workspace().stages[0].layer;
+    s.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::CloseBracket,
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert_eq!(s.store().workspace().stages[0].layer, layer);
+}
+
+#[test]
+fn show_mode_leaves_a_patch_editors_typing_too() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let name = s.store().workspace().patches[0].name.clone();
+    s.until("the devices", |s| s.window().settings.devices.is_some());
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_CUE_OUTPUTS);
+    s.settle();
+    s.key(CTRL, Key::Comma);
+    // Both windows have a Done: the settings window's is the one that closes it.
+    let done = s.h.query_all_by_label(words::DONE);
+    for at in done.map(|n| n.rect().center()).collect::<Vec<_>>() {
+        if s.window().settings_open {
+            s.click_at(at, NONE);
+            s.settle();
+        }
+    }
+    assert!(!s.window().settings_open);
+    left_typing(&mut s, &words::output_name(0), "Sub");
+    s.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::CloseBracket,
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert_ne!(s.store().workspace().patches[0].outputs[0].name, "Sub");
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_list_windows_cell() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 6.0, 7.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    let names = |s: &Screen| [1, 2, 3].map(|i| s.store().cue(cue_id(i)).unwrap().name.clone());
+    let before = names(&s);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(2)).unwrap());
+    // The list window's row is the lower of the two drawn.
+    let mut at: Vec<_> = (s.h.query_all_by_label(&title)).map(|n| n.rect()).collect();
+    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    s.click_at(at.last().unwrap().center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Q);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("typed here");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    let mut expected = before;
+    expected[1] = "typed here".to_owned();
+    assert_eq!(names(&s), expected);
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_cue_lists_field() {
+    let mut s = Screen::workspace();
+    s.click(strings::action(Action::ToggleSidebar));
+    let list = s.store().workspace().cue_lists[0].name.clone();
+    s.settle();
+    // The sidebar's row for the list, which shows it in the inspector.
+    let row = (s.drawn().into_iter())
+        .filter(|(words, _)| *words == list)
+        .map(|(_, rect)| rect)
+        .next_back();
+    s.click_at(row.unwrap().center(), NONE);
+    s.settle();
+    left_typing(&mut s, "Name", "Act two");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(s.store().workspace().cue_lists[0].name, "Act two");
 }

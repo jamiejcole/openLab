@@ -242,7 +242,7 @@ final class CueListTimecodePane: NSView, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return control.endTyping(by: selector) }
         lookbackField.stringValue = TimecodeSyncSettings.secondsText(settings.lookback)
         freewheelField.stringValue = TimecodeSyncSettings.secondsText(settings.freewheel)
         window?.makeFirstResponder(nil)

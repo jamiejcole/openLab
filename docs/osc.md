@@ -261,7 +261,7 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/cropBottom` | pixels, 0 to 16384 | |
 | `/cue/{number}/cropLeft` | pixels, 0 to 16384 | |
 | `/cue/{number}/cropRight` | pixels, 0 to 16384 | |
-| `/cue/{number}/pathSmooth` | flag | A Fade cue's path: smooth (a curve through its points) or straight; Fade cues only |
+| `/cue/{number}/pathSmooth` | flag | The path of a Fade cue or of a Network cue's 2D fade: smooth (a curve through its points) or straight. Fade and Network cues only |
 | `/cue/{number}/targetMode` | int | What a Fade or Reset cue acts on: `0` its cue target, `1` an output patch (`patchTargetID`). Another value is an error. Fade and Reset cues only |
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
 | `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |

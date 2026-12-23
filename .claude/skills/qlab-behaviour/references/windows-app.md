@@ -6,7 +6,7 @@ Q1310 | Ctrl stands for Command in menus, keys and stored hotkeys, so a show's `
 Q1311 | Files dropped on the window go where a new cue would: after the selected cue, or at the end of the list with none selected (not at the row under the pointer, which the system does not report while files are dragged) | assumed 2026-12-17
 Q1312 | File > Close of the last workspace shows the launcher; closing the last window by its title bar ends the app, as Windows apps do. Both ask first while cues play and about unsaved changes | assumed 2026-12-17
 Q1313 | Redo is Ctrl-Shift-Z, as on the Mac, and Ctrl-Y, as Windows apps have it | assumed 2026-12-17
-Q1314 | The continue cell steps through the three modes at a click (the Mac app opens a menu of them); the key and the inspector's menu are the same on both | assumed 2026-12-17
+Q1314 | The continue cell opens a menu of the three modes at a click, on both apps; the C key steps through them | the Mac app's cell, 2026-12-23
 Q1315 | A workspace file opened from Explorer while the app runs opens in the running app, which comes to the front; a second app never runs beside it | assumed 2026-12-17
 Q1399 | Workspace Settings is one window with a list of its pages under category headings (no second row of tabs), Export and Import under the list, and closing it with its X; the patch and stage editors open over it and close with it | assumed 2026-12-17 (searched: settings window pages tabs done; shots settings.*)
 Q1400 | The Mac's File and Window items for Find Missing Files, Copy Media, Pre-Show Check (Ctrl+Shift+W, as Q31) and Output Overrides sit in a Tools menu; Preferences sits in File, as Windows apps put it | assumed 2026-12-17 (searched: preferences menu, find missing files menu)

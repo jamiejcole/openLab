@@ -199,6 +199,15 @@ impl Voices {
         })
     }
 
+    /// Which file `cue`'s primed stream has open, if it is known and [`Self::take_prime`] would
+    /// take it.
+    pub fn primed_file(&self, cue: CueId, env: &Env<'_>) -> Option<FileId> {
+        let p = self.primes.get(&cue)?;
+        let usable = sig_of(env, cue).as_ref() == Some(&p.sig)
+            && p.ready.scale.local_rate() == rate_for(env, cue);
+        usable.then(|| p.ready.file_open())?
+    }
+
     /// Lets go of `cue`'s primed stream.
     pub fn drop_prime(&mut self, cue: CueId) {
         self.primes.remove(&cue);

@@ -78,6 +78,8 @@ pub const TIMECODE_STATUS: &str = "Timecode Status";
 pub const BRING_ALL: &str = "Bring All to Front";
 
 pub const ABOUT: &str = "About openLab";
+pub const CRASH_REPORTS: &str = "Show Crash Reports in Explorer";
+pub const LICENCES: &str = "Licences...";
 
 /// "New Audio Cue".
 pub fn new_cue(kind: &str) -> String {

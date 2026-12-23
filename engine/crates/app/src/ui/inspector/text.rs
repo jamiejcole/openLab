@@ -412,51 +412,45 @@ fn font_button(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .bezel(ctl::Bezel::Textured)
         .show(ui)
         .on_hover_text(strings::FONT_CHOOSER);
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                let look = Look::from(&*ui);
-                small_label(ui, &look, strings::FONT);
-                entry(
-                    ui,
-                    view,
-                    chosen,
-                    strings::FONT,
-                    |c| style(c).map(|s| s.font.clone()).unwrap_or_default(),
-                    |_, cue, text| {
-                        let text = text.trim().to_owned();
-                        if let Some(why) = openlab_core::font_name_problem(&text) {
-                            return Err(why);
-                        }
-                        Ok(restyle(cue, |s| s.font.clone_from(&text)))
-                    },
-                    Entry::new(160.0).small(),
-                );
-                entry(
-                    ui,
-                    view,
-                    chosen,
-                    strings::FONT_SIZE,
-                    |c| {
-                        style(c)
-                            .map(|s| geometry::number(s.font_size))
-                            .unwrap_or_default()
-                    },
-                    |_, cue, text| {
-                        let v = number_in(
-                            text,
-                            MIN_FONT_SIZE,
-                            MAX_FONT_SIZE,
-                            strings::RANGE_FONT_SIZE,
-                        )?;
-                        Ok(restyle(cue, |s| s.font_size = v))
-                    },
-                    Entry::new(50.0).small().centred(),
-                );
-            });
+    ctl::popover(&response).show(|ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let look = Look::from(&*ui);
+            small_label(ui, &look, strings::FONT);
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::FONT,
+                |c| style(c).map(|s| s.font.clone()).unwrap_or_default(),
+                |_, cue, text| {
+                    let text = text.trim().to_owned();
+                    if let Some(why) = openlab_core::font_name_problem(&text) {
+                        return Err(why);
+                    }
+                    Ok(restyle(cue, |s| s.font.clone_from(&text)))
+                },
+                Entry::new(160.0).small(),
+            );
+            entry(
+                ui,
+                view,
+                chosen,
+                strings::FONT_SIZE,
+                |c| {
+                    style(c)
+                        .map(|s| geometry::number(s.font_size))
+                        .unwrap_or_default()
+                },
+                |_, cue, text| {
+                    let v =
+                        number_in(text, MIN_FONT_SIZE, MAX_FONT_SIZE, strings::RANGE_FONT_SIZE)?;
+                    Ok(restyle(cue, |s| s.font_size = v))
+                },
+                Entry::new(50.0).small().centred(),
+            );
         });
+    });
 }
 
 /// The text and background colour wells and the background's clear button.
@@ -501,8 +495,7 @@ fn wells(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle) 
 /// A colour well whose click opens a colour picker under it: the colour picked, if one was.
 fn well(ui: &mut Ui, now: Color32, name: &str) -> Option<Color32> {
     let response = ctl::colour_well(ui, now, name).on_hover_text(name);
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+    ctl::popover(&response)
         .show(|ui| {
             let mut picked = now;
             egui::color_picker::color_picker_color32(

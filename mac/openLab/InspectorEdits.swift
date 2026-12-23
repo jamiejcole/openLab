@@ -9,6 +9,8 @@ enum InspectorField: Hashable, CaseIterable {
     case fadeOthersTime, duckDb, duckTime, wallClock
     /// A Network cue's duration on its Settings tab, beside the fade and rate it governs.
     case networkDuration
+    /// Where a Network cue's 1D fade starts and ends.
+    case networkFrom, networkTo
 
     /// The fields that hold a time, shown as stored (`90` becomes `01:30.00`) once committed.
     static let times: Set<InspectorField> = [
@@ -46,6 +48,8 @@ enum InspectorEdit {
         case newTargetIsTarget
         /// Not a time of day: hours, minutes and seconds (0 to 23, or 1 to 12 with AM or PM).
         case invalidWallClock
+        /// Not a number a 1D fade can run from or to.
+        case invalidFadeValue
 
         /// The `Localizable.strings` key of the message shown for it.
         var messageKey: String {
@@ -66,6 +70,7 @@ enum InspectorEdit {
             case .noNewTarget: return "inspector.invalid.noNewTarget"
             case .newTargetIsTarget: return "inspector.invalid.newTargetIsTarget"
             case .invalidWallClock: return "inspector.invalid.wallClock"
+            case .invalidFadeValue: return "inspector.invalid.fadeValue"
             }
         }
     }
@@ -151,6 +156,9 @@ enum InspectorEdit {
         case .networkDuration:
             guard cue.kindType == "network" else { return "" }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
+        case .networkFrom, .networkTo:
+            guard cue.kindType == "network" else { return "" }
+            return NetworkFadeValue.text(NetworkFadeValue.stored(field, in: cue))
         case .loadTime:
             guard cue.kindType == "load" else { return "" }
             let time = cue.raw["kind"]?["load_to_time"]?.doubleValue ?? 0
@@ -227,6 +235,7 @@ enum InspectorEdit {
         case .networkDuration:
             guard cue.kindType == "network" else { return .failure(.noEditableDuration) }
             return durationCommand(text: text, cue: cue, media: media)
+        case .networkFrom, .networkTo: return NetworkFadeValue.command(field, text: text, cue: cue)
         case .loadTime:
             guard cue.kindType == "load" else { return .failure(.noLoadTime) }
             // A leading minus counts back from the target's end (QLab 5, manual pp. 680-681).
@@ -444,5 +453,36 @@ extension WorkspaceModel {
         }
         for l in cueLists { if let hit = find(l.cues) { return hit } }
         return nil
+    }
+}
+
+/// Where a Network cue's 1D fade starts (`networkFrom`) and ends (`networkTo`), as typed and shown.
+enum NetworkFadeValue {
+    /// The largest value either way (core `MAX_FADE_VALUE`).
+    static let largest = 1.0e9
+
+    static func key(_ field: InspectorField) -> String { field == .networkFrom ? "fade_from" : "fade_to" }
+
+    static func stored(_ field: InspectorField, in cue: Cue) -> Double {
+        cue.raw["kind"]?[key(field)]?.doubleValue ?? (field == .networkFrom ? 0 : 1)
+    }
+
+    /// As few digits as read back as the same number.
+    static func text(_ v: Double) -> String {
+        guard v.isFinite else { return "" }
+        return v == v.rounded() && abs(v) < 1e15 ? String(Int64(v)) : "\(v)"
+    }
+
+    static func command(
+        _ field: InspectorField, text: String, cue: Cue
+    ) -> Result<Command?, InspectorEdit.Rejection> {
+        guard cue.kindType == "network" else { return .failure(.notApplicable) }
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard let v = Double(t), v.isFinite, abs(v) <= largest else {
+            let comma = t.contains(",") && Double(t.replacingOccurrences(of: ",", with: ".")) != nil
+            return .failure(comma ? .decimalComma : .invalidFadeValue)
+        }
+        if v == stored(field, in: cue) { return .success(nil) }
+        return .success(.setProperty(cue.id, .kindFields([key(field): .double(v)])))
     }
 }

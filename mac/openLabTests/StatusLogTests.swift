@@ -498,7 +498,9 @@ final class StatusLogTests: XCTestCase {
         rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot))  // a new run's first frame
         XCTAssertTrue(log.rows.isEmpty, "the old run's records are gone")
         push(rig.store, logEntry(1, "first after restart"))
-        await assertEventually { log.rows.contains { $0.message == "first after restart" } }
+        // Looked at before anything suspends: this engine never restarted, so the re-read the window
+        // has asked for answers with the old run's tail, which rightly replaces the made-up record.
+        XCTAssertTrue(log.rows.contains { $0.message == "first after restart" })
     }
 
     /// #312: a same-run resync keeps the record number (a gap after it still shows); a new

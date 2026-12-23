@@ -431,8 +431,14 @@ impl<'a> Button<'a> {
         if self.crossed {
             let edge = Stroke::new(1.5, look.red);
             painter.rect_stroke(rect, rounded(5.0), edge, StrokeKind::Inside);
+            // The cross and the title are centred together, 4 points apart.
             let arm = 3.5;
-            let at = pos2(rect.left() + 15.0, rect.center().y);
+            let title = match self.content {
+                Content::Text(text) => text_width(ui, text, self.size),
+                Content::Icon(..) => 0.0,
+            };
+            let left = (rect.width() - title - 13.0) / 2.0;
+            let at = pos2(rect.left() + left.max(4.0) + 4.5, rect.center().y);
             for way in [vec2(arm, arm), vec2(arm, -arm)] {
                 painter.line_segment([at - way, at + way], Stroke::new(1.25, colour));
             }
@@ -794,9 +800,63 @@ pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
     let text = text.into();
     let item = (mark_atom(Some(on)), text.clone());
     let response = ui.add(eframe::egui::Button::new(item));
+    // Chosen by a key too, which closes no menu of itself.
+    if response.clicked() {
+        ui.close();
+    }
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
     response
+}
+
+/// A small window under the button that opened it, with fields or a picture in it: a pop-up, but
+/// no menu, so the panic and GO keys go past it.
+pub fn popover(button: &Response) -> eframe::egui::Popup<'_> {
+    let id = eframe::egui::Popup::default_response_id(button);
+    button.ctx.data_mut(|data| {
+        let known: &mut Vec<eframe::egui::Id> = data.get_temp_mut_or_default(popovers());
+        if !known.contains(&id) {
+            known.push(id);
+        }
+    });
+    let popup = eframe::egui::Popup::from_toggle_button_response(button);
+    popup.close_behavior(eframe::egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+fn popovers() -> eframe::egui::Id {
+    eframe::egui::Id::unique("popovers")
+}
+
+/// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
+/// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
+/// reaches the app. One whose window was left for another closes, as on the Mac: still open on
+/// the way back it would hold the GO key. The pass that brings the leaving may bring the menu's
+/// last keys too, so it closes in the next one.
+pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
+    use eframe::egui::{Event, Id, Popup};
+    if !Popup::is_any_open(ctx) {
+        return false;
+    }
+    let known = ctx.data(|data| data.get_temp::<Vec<Id>>(popovers()));
+    if known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id))) {
+        return false;
+    }
+    let (leaving, left) = ctx.input(|i| {
+        let told = |focused| i.events.contains(&Event::WindowFocused(focused));
+        (told(false), !i.focused || told(true))
+    });
+    if leaving {
+        ctx.request_repaint();
+        return true;
+    }
+    if left {
+        // `Popup::close_all` closes those of the other windows too: this one's only, by opening
+        // none in its place.
+        let none = Id::unique("no-menu");
+        Popup::open_id(ctx, none);
+        Popup::close_id(ctx, none);
+    }
+    !left
 }
 
 /// The line between two groups of a menu's items.
@@ -991,7 +1051,22 @@ pub fn segments(
         .iter()
         .map(|part| width.unwrap_or_else(|| segment_fit(ui, part, size)))
         .collect();
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
+}
+
+/// [`segments`] whose buttons can also be picked up: the pressed one, and each button's response,
+/// which senses a drag.
+pub fn segments_dragging(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    parts: &[Segment<'_>],
+    size: Size,
+    width: f32,
+) -> (Option<usize>, Vec<Response>) {
+    let widths = vec![width; parts.len()];
+    let mut responses = Vec::new();
+    let clicked = segments_at(ui, salt, parts, None, size, &widths, Some(&mut responses));
+    (clicked, responses)
 }
 
 /// A segment's fitting width: its title or icon and the room each side.
@@ -1011,6 +1086,7 @@ fn segments_at(
     chosen: Option<usize>,
     size: Size,
     widths: &[f32],
+    mut drags: Option<&mut Vec<Response>>,
 ) -> Option<usize> {
     let id = ui.make_persistent_id(salt);
     let total = widths.iter().sum::<f32>() + parts.len().saturating_sub(1) as f32;
@@ -1025,11 +1101,15 @@ fn segments_at(
     for (i, (part, w)) in parts.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         let live = enabled && part.enabled;
-        let response = ui.interact(
-            cell,
-            id.with(i),
-            if live { Sense::click() } else { Sense::hover() },
-        );
+        let sense = match (live, drags.is_some()) {
+            (false, _) => Sense::hover(),
+            (true, false) => Sense::click(),
+            (true, true) => Sense::click_and_drag(),
+        };
+        let response = ui.interact(cell, id.with(i), sense);
+        if let Some(all) = drags.as_deref_mut() {
+            all.push(response.clone());
+        }
         let name = part.name.unwrap_or(match part.content {
             Content::Text(text) | Content::Icon(_, text) => text,
         });
@@ -1041,8 +1121,12 @@ fn segments_at(
                 WidgetInfo::labeled(Role::Button, live, name)
             }
         });
+        // A button picked up is let go of its pressed face, as the Mac's is.
+        let carried = drags.is_some() && ui.input(|i| i.pointer.is_decidedly_dragging());
         let state = if !live {
             State::Disabled
+        } else if carried {
+            State::Normal
         } else {
             State::of(ui, &response)
         };
@@ -1110,6 +1194,8 @@ fn segments_at(
 pub struct Tab<'a> {
     pub title: &'a str,
     pub marked: bool,
+    /// It cannot be chosen now: its title is drawn faint.
+    pub off: bool,
 }
 
 /// The inspector's tab strip, as the macOS app draws it: 24 points high, each tab its title in
@@ -1128,7 +1214,13 @@ pub fn tab_strip(
     for (i, tab) in tabs.iter().enumerate() {
         let width = text_width(ui, tab.title, Size::Small).ceil() + 2.0 * TAB_PAD;
         let (rect, _) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::hover());
-        let response = ui.interact(rect, id.with(i), Sense::click());
+        let enabled = enabled && !tab.off;
+        let sense = if tab.off {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let response = ui.interact(rect, id.with(i), sense);
         let is_chosen = chosen == Some(i);
         response.widget_info(|| WidgetInfo::selected(Role::Tab, enabled, is_chosen, tab.title));
         let painter = &crisp(ui);
@@ -1926,7 +2018,7 @@ pub fn segments_filling(
 ) -> Option<usize> {
     let fits: Vec<f32> = parts.iter().map(|p| segment_fit(ui, p, size)).collect();
     let widths = filling(&fits, total);
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
 }
 
 /// Each segment's width over `total` (one point between segments): its fitting width and an

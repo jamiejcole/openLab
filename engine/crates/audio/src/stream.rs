@@ -211,8 +211,9 @@ struct Status {
     primed: bool,
     finished: bool,
     error: Option<MediaError>,
-    /// After `error`: the worker has let go of the ring, so a voice reading it ends once the
-    /// ring is empty (until then it waits for more, as on a slow disk).
+    /// The worker has let go of the ring (the stream failed, or its voice or handle let go),
+    /// so nothing more comes: a voice still reading it ends once the ring is empty (until then
+    /// it waits for more, as on a slow disk), and a wait for more frames is over.
     released: bool,
     written: u64,
     /// Devamp cuts made: the loop's stale frames are cut off and the continuation is queued.
@@ -338,12 +339,15 @@ impl StreamHandle {
     /// waiting for the write cursor to reach its boundary); at once if there is none. The
     /// worker notices a cut on its next poll, in real time, so a driver that renders faster than
     /// real time (the offline render) must wait for it before rendering on: live, the loop exit
-    /// buffer covers that latency, but it is measured in rendered frames.
+    /// buffer covers that latency, but it is measured in rendered frames. Over once the worker
+    /// has let go of the ring.
     pub fn wait_cut_seen(&self, timeout: Duration) -> Result<bool, MediaError> {
         self.wait(timeout, |s| {
-            self.link
-                .cut_requested()
-                .is_none_or(|(d, _)| s.cut_seen == Some(d))
+            s.released
+                || self
+                    .link
+                    .cut_requested()
+                    .is_none_or(|(d, _)| s.cut_seen == Some(d))
         })
     }
 
@@ -357,15 +361,17 @@ impl StreamHandle {
         self.wait(timeout, |s| s.primed)
     }
 
-    /// Blocks until at least `frames` are written (or the stream finished).
+    /// Blocks until at least `frames` are written (or the stream finished, or its worker let go
+    /// of the ring).
     pub fn wait_written(&self, frames: u64, timeout: Duration) -> Result<bool, MediaError> {
         self.wait(timeout, |s| {
-            s.written >= frames || (s.finished && s.end.is_none())
+            s.written >= frames || s.released || (s.finished && s.end.is_none())
         })
     }
 
     /// Blocks until the voice can play its first `frames` voice frames (frames of the plan
-    /// played since it started) without waiting for the disk, or the stream finished. After a
+    /// played since it started) without waiting for the disk, the stream finished, or its
+    /// worker let go of the ring. After a
     /// devamp cut the ring also holds the stale loop frames the voice skips, so the count of
     /// frames written runs ahead of the voice by those: a driver that renders faster than real
     /// time waits with this, not [`Self::wait_written`].
@@ -377,6 +383,7 @@ impl StreamHandle {
             timeout,
             |s| {
                 i64::try_from(s.written).unwrap_or(i64::MAX) >= frames.saturating_add(s.offset)
+                    || s.released
                     || (s.finished && s.end.is_none())
             },
             |s| s.released,
@@ -1376,10 +1383,13 @@ struct Task {
 impl Task {
     fn step(&mut self) -> Progress {
         if self.shared.cancelled.load(Ordering::Acquire) || self.producer.is_abandoned() {
-            // A new end not taken yet will never be: nothing is to come.
-            if self.shared.end_asked.swap(false, Ordering::AcqRel) {
-                self.shared.update(|s| s.end = None);
-            }
+            // A new end not taken yet will never be: nothing is to come, and a driver waiting
+            // for more (the voice may end before the step that marks the stream finished) must
+            // not wait out its timeout.
+            self.shared.update(|s| {
+                s.end = None;
+                s.released = true;
+            });
             return Progress::Done;
         }
         contain(|| self.fill()).unwrap_or_else(Progress::Failed)

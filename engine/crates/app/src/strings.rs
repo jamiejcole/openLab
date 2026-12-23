@@ -333,6 +333,9 @@ pub fn action(action: Action) -> &'static str {
         Action::Overrides => "Output Overrides",
         Action::TimecodeStatus => menu::TIMECODE_STATUS,
         Action::About => "About openLab",
+        Action::Help => HELP_ITEM,
+        Action::CrashReports => menu::CRASH_REPORTS,
+        Action::Licences => menu::LICENCES,
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",
         Action::Save => "Save",
@@ -1104,6 +1107,91 @@ pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
     }
 }
 
+// A Fade's path
+pub const FADE_CURVE: &str = "Curve";
+pub const FADE_PATH: &str = "Path";
+pub const FADE_ALONG_CURVE: &str = "Fade along the curve";
+pub const FADE_ALONG_PATH: &str = "Fade along a path";
+pub const PATH_MOVES: &str = "Moves";
+pub const PATH_CHOSEN: &str = "Chosen values:";
+pub const PATH_X_AXIS: &str = "X axis:";
+pub const PATH_Y_AXIS: &str = "Y axis:";
+pub const PATH_ORIGIN: &str = "Where the axes cross";
+pub const PATH_CANVAS: &str = "The path's canvas";
+pub const PATH_WIDTH: &str = "Width:";
+pub const PATH_HEIGHT: &str = "Height:";
+pub const PATH_MERGE: &str = "Merge:";
+/// The merge of a path with no length to come onto yet.
+pub const PATH_NO_MERGE: &str = "---";
+pub const PATH_SMOOTH: &str = "Rounded path";
+pub const PATH_LOOP: &str = "Repeat path";
+pub const PATH_ZOOM_OUT: &str = "Zoom the canvas out";
+pub const PATH_ZOOM_IN: &str = "Zoom the canvas in";
+pub const PATH_RESET: &str = "Remove every point of the path";
+pub const PATH_POINT_X: &str = "The selected point's x";
+pub const PATH_POINT_Y: &str = "The selected point's y";
+pub const PATH_MIXED: &str = "(mixed)";
+pub const PATH_TOO_MANY: &str = "A path holds at most 1000 points; no point was added.";
+pub const PATH_BAD_SIZE: &str = "A side of the canvas is a number from 1 to 10000000.";
+pub const PATH_BAD_MERGE: &str = "Merge is a number from 0 to 100 percent.";
+pub const PATH_BAD_POINT: &str = "A point's value is a number between -10000000 and 10000000.";
+pub const PATH_SELECT: &str = "Select: click a point, or drag a box round several";
+pub const PATH_DRAW: &str =
+    "Draw: click to add points, double-click to finish, Alt-click to add a point on the path";
+pub const PATH_CIRCLE: &str = "Circle: drag to set its diameter, with Alt from its centre";
+pub const PATH_FLIP_VERTICAL: &str = "Flip the selected points (all if none) top to bottom";
+pub const PATH_FLIP_HORIZONTAL: &str = "Flip the selected points (all if none) left to right";
+pub const PATH_TURN: &str = "Turn the selected points (all if none) a quarter turn clockwise, \
+     with Alt the other way";
+pub const PATH_REVERSE: &str = "Reverse the order of the selected points (all if none)";
+pub const PATH_HELP: &str = "Keys and tools of the path's canvas";
+pub const PATH_HELP_TITLE: &str = "Path canvas keys";
+pub const PATH_HELP_TEXT: &str = "Select tool: click a point, Shift-click to add or drop one, \
+     drag an empty place to select the points in a box, drag a point to move it with the others \
+     selected, Shift-drag to keep to one direction.\n\
+     Left and Right: the previous or next point. Up and Down: nudge the selected points by 1 \
+     (Shift: 10); with Alt, Left and Right nudge too.\n\
+     Delete: remove the selected points. Ctrl+A: select every point. Escape: select none, and \
+     panic, as everywhere.\n\
+     Draw tool: click to add a point at the end, double-click to finish and go back to the \
+     select tool, Alt-click to add a point on the path.\n\
+     Circle tool: drag to draw a ring of points; with Alt the press is its centre.\n\
+     Scroll pans the canvas; Alt-scroll or the zoom buttons zoom.";
+
+pub fn path_moves(moves: crate::fade_path::Moves) -> &'static str {
+    use crate::fade_path::Moves;
+    match moves {
+        Moves::Nothing => "Nothing",
+        Moves::Position => "Position",
+        Moves::Chosen => "Chosen values",
+    }
+}
+
+pub fn path_axis(axis: openlab_core::PathAxis) -> &'static str {
+    use openlab_core::{PathAxis, RotationType};
+    match axis {
+        PathAxis::None => "Nothing",
+        PathAxis::TranslationX => "Position x",
+        PathAxis::TranslationY => "Position y",
+        PathAxis::RotationX => rotation_type(RotationType::X),
+        PathAxis::RotationY => rotation_type(RotationType::Y),
+        PathAxis::RotationZ => rotation_type(RotationType::Z),
+        PathAxis::ScaleX => "Scale x",
+        PathAxis::ScaleY => "Scale y",
+    }
+}
+
+pub fn path_origin(origin: openlab_core::PathOrigin) -> &'static str {
+    use openlab_core::PathOrigin;
+    match origin {
+        PathOrigin::Centre => "Centre",
+        PathOrigin::TopLeft => "Top left",
+        PathOrigin::TopRight => "Top right",
+        PathOrigin::BottomLeft => "Bottom left",
+        PathOrigin::BottomRight => "Bottom right",
+    }
+}
+
 // Paste Properties
 pub const NOTHING_SELECTED: &str = "Select the cues to paste the properties onto.";
 pub const NO_PROPERTIES: &str = "The selected cues can take none of the copied cue's properties.";
@@ -1237,8 +1325,46 @@ pub const MESSAGE: &str = "Message";
 pub const MESSAGE_HINT: &str = r#"/address 1 2.5 "some words" \T"#;
 pub const BAD_MESSAGE: &str =
     r#"Put words with spaces in double quotes, and write \T or \F for true or false."#;
-pub const TOKEN_1D: &str = "Put #v# in the message where the fade's value goes.";
-pub const TOKEN_2D: &str = "Put #x# and #y# in the message where the fade's two values go.";
+pub const NET_HINT: &str = r#"Type an address and its arguments: /lights/go 5 2.5 "two words""#;
+pub const NET_HINT_1D: &str =
+    "Type an address and its arguments, with #v# where the fade's value goes: /lights/3/level #v#";
+pub const NET_HINT_2D: &str = "Type an address and its arguments, with #x# and #y# where the path's two values go: /source/1/position #x# #y#";
+pub const NET_AS: &str = "as";
+pub const NET_NUMBERS: &str = "How the values are sent";
+/// The fields' names, and the words drawn beside them.
+pub const NET_FROM: &str = "From";
+pub const NET_TO: &str = "To";
+pub const NET_FROM_LABEL: &str = "From:";
+pub const NET_TO_LABEL: &str = "To:";
+pub const NET_SHAPE: &str = "The fade's shape";
+pub const NET_REMOVE_POINTS: &str = "Remove points";
+pub const NET_GRAPH: &str = "Graph of the value over the fade";
+pub const NET_CURVES_DIFFER: &str = "The selected cues' curves differ.";
+pub const NET_PATHS_DIFFER: &str = "The selected cues' paths differ.";
+pub const NET_BAD_VALUE: &str = "From and To are numbers from -1000000000 to 1000000000.";
+pub const NET_DECIMAL_COMMA: &str = "Use a full stop for decimals, as in 1.5.";
+pub const NET_PREVIEW_ON: &str = "Live fade preview is on: a point drawn or moved on the path is sent at once. Click to turn it off.";
+pub const NET_PREVIEW_OFF: &str =
+    "Live fade preview is off: the path is sent only when the cue runs. Click to turn it on.";
+
+pub fn network_numbers(numbers: openlab_core::NetworkNumberType) -> &'static str {
+    match numbers {
+        openlab_core::NetworkNumberType::Floats => "decimals",
+        openlab_core::NetworkNumberType::Integers => "whole numbers",
+    }
+}
+
+pub fn network_shape(shape: CurveType) -> &'static str {
+    match shape {
+        CurveType::Custom => "Custom shape",
+        CurveType::Linear => "Straight line",
+        CurveType::SCurve | CurveType::Parametric => curve_type(shape),
+    }
+}
+
+pub fn network_readout(value: f64, at: &str) -> String {
+    format!("{value:.3} at {at}")
+}
 
 pub fn network_fade(fade: NetworkFadeType, timed: bool) -> &'static str {
     match fade {
@@ -1958,3 +2084,10 @@ pub fn missing_found(found: usize, missing: usize) -> String {
         format!("Found {found} of {missing} missing files.")
     }
 }
+
+pub const NO_CRASH_REPORTS: &str = "There are no crash reports on this computer.";
+pub const NO_LICENCES: &str = "This copy of openLab does not contain its licence texts. They are \
+    in the source repository, in LICENSE and THIRD-PARTY-NOTICES.txt.";
+/// The help item and what it says: openLab has no help pages yet.
+pub const HELP_ITEM: &str = "openLab Help";
+pub const NO_HELP: &str = "There is no help for openLab yet.";

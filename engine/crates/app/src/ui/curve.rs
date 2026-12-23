@@ -107,6 +107,12 @@ pub fn mirrored(points: &[CurvePoint]) -> Vec<CurvePoint> {
     points.iter().rev().map(flip).collect()
 }
 
+/// Which point stands at time `at`.
+fn place(at: Option<f64>, points: &[CurvePoint]) -> Option<usize> {
+    let at = at?;
+    points.iter().position(|p| (p.t - at).abs() < 1e-9)
+}
+
 /// What a graph keeps while it is pressed.
 #[derive(Clone, Debug, Default)]
 struct Held {
@@ -122,6 +128,63 @@ pub struct Graph<'a> {
     pub editable: bool,
     pub name: &'a str,
     pub dark: bool,
+    /// Words for the height `v` at `t`. Given, they stand at the graph's foot while a point is
+    /// chosen, with a dot on the curve above it, in place of a drag's own readout.
+    pub readout: Option<&'a dyn Fn(f64, f64) -> String>,
+}
+
+fn home() -> egui::Id {
+    egui::Id::unique("where a press keeps a choice")
+}
+
+/// The inspector is here: a press in it leaves the keys with what has something chosen.
+pub fn set_home(ui: &Ui) {
+    let rect = ui.max_rect();
+    ui.data_mut(|d| d.insert_temp(home(), rect));
+}
+
+/// Whether `id`, which draws a point as chosen, still has the keys that Delete goes to, taking them
+/// back where nothing else has them (a menu, a button, a finished field): as the Mac's, whose first
+/// responder those do not move. False once they went elsewhere (a press outside the inspector,
+/// another widget), so that nothing is drawn as chosen which Delete would not remove.
+pub fn keeps_keys(ui: &Ui, id: egui::Id) -> bool {
+    let ctx = ui.ctx();
+    let press = ctx.input(|i| i.pointer.any_pressed().then(|| i.pointer.interact_pos()));
+    if let Some(Some(at)) = press {
+        let kept: Option<Rect> = ctx.data(|d| d.get_temp(home()));
+        let menu = at.y < super::window::MENU_BAR
+            || ctx
+                .layer_id_at(at)
+                .is_some_and(|l| l.order >= egui::Order::Foreground);
+        if !menu && !kept.is_some_and(|r| r.contains(at)) {
+            return false;
+        }
+    }
+    // A field typed in has Delete for its text.
+    if ctx.text_edit_focused() {
+        return true;
+    }
+    match ctx.memory(|m| m.focused()) {
+        Some(focused) => focused == id,
+        None => {
+            ctx.memory_mut(|m| m.request_focus(id));
+            true
+        }
+    }
+}
+
+/// What a widget with points says each time it is drawn, `chosen` being whether one is drawn as
+/// chosen. While it has the keys the arrows are its own (`escape` too), and with a point chosen
+/// Tab, so none of them carries the keys off and leaves the point to lose them. With none chosen
+/// it keeps Delete and does nothing with it, as on the Mac: a second Delete never costs the cue.
+pub fn holds_keys(ui: &Ui, id: egui::Id, chosen: bool, escape: bool) {
+    let filter = egui::EventFilter {
+        tab: chosen,
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        escape,
+    };
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
 }
 
 impl Graph<'_> {
@@ -131,7 +194,27 @@ impl Graph<'_> {
         response.widget_info(|| WidgetInfo::labeled(Role::Image, self.editable, self.name));
         let editable = self.editable && has_points(self.shape.kind);
         let held_id = self.id.with("held");
+        // The chosen point by its time, so that an undo or another's edit never leaves Delete
+        // on whichever point now has its old place in the list.
         let chosen_id = self.id.with("chosen");
+        // Not drawn in the last pass (another cue, another tab), or locked: the drag is over and
+        // nothing is chosen. Its release may never come.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let drawn_id = self.id.with("drawn");
+        let last: Option<u64> = ui.data(|d| d.get_temp(drawn_id));
+        ui.data_mut(|d| {
+            d.insert_temp(drawn_id, pass);
+            if last.is_none_or(|last| last + 1 < pass) || !editable {
+                d.remove::<Held>(held_id);
+                d.remove::<f64>(chosen_id);
+            }
+        });
+        if ui.data(|d| d.get_temp::<f64>(chosen_id)).is_some() && !keeps_keys(ui, self.id) {
+            ui.data_mut(|d| d.remove::<f64>(chosen_id));
+        }
+        if !ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
+            ui.data_mut(|d| d.remove::<Held>(held_id));
+        }
         let held: Option<Held> = ui.data(|d| d.get_temp(held_id));
         let shown = held
             .as_ref()
@@ -158,8 +241,11 @@ impl Graph<'_> {
                     None => adding(from(pos), shown),
                 };
                 if let Some((points, i)) = taken {
+                    let at = points.get(i).map(|p| p.t);
                     ui.data_mut(|d| {
-                        d.insert_temp(chosen_id, i);
+                        if let Some(at) = at {
+                            d.insert_temp(chosen_id, at);
+                        }
                         d.insert_temp(
                             held_id,
                             Held {
@@ -180,21 +266,27 @@ impl Graph<'_> {
                     && let Some(points) = moving(i, from(pos), &held.points)
                 {
                     held.points.clone_from(&points);
-                    ui.data_mut(|d| d.insert_temp(held_id, held));
+                    let at = points.get(i).map(|p| p.t);
+                    ui.data_mut(|d| {
+                        if let Some(at) = at {
+                            d.insert_temp(chosen_id, at);
+                        }
+                        d.insert_temp(held_id, held);
+                    });
                     edit = Some((points, Phase::Moved));
                 }
             }
             if response.has_focus()
+                && !super::controls::menu_open(ui.ctx())
                 && ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::NONE, Key::Delete)
                         || i.consume_key(egui::Modifiers::NONE, Key::Backspace)
                 })
-                && let Some(i) = ui.data(|d| d.get_temp::<usize>(chosen_id))
-                && i < self.shape.points.len()
+                && let Some(i) = place(ui.data(|d| d.get_temp(chosen_id)), &self.shape.points)
             {
                 let mut points = self.shape.points.clone();
                 points.remove(i);
-                ui.data_mut(|d| d.remove::<usize>(chosen_id));
+                ui.data_mut(|d| d.remove::<f64>(chosen_id));
                 edit = Some((points, Phase::Once));
             }
         }
@@ -203,9 +295,8 @@ impl Graph<'_> {
             points: points.to_vec(),
             ..self.shape.clone()
         };
-        let chosen = ui
-            .data(|d| d.get_temp::<usize>(chosen_id))
-            .filter(|_| editable);
+        let chosen = place(ui.data(|d| d.get_temp(chosen_id)), &shape.points).filter(|_| editable);
+        holds_keys(ui, self.id, chosen.is_some(), false);
         let dragging = ui
             .data(|d| d.get_temp::<Held>(held_id))
             .and_then(|h| h.dragging);
@@ -246,7 +337,7 @@ impl Graph<'_> {
             let y = (rect.top() + rect.height() * r as f32 / rows as f32).round() + 0.5;
             painter.hline(rect.x_range(), y, stroke);
         }
-        if rect.width() / columns as f32 >= 28.0 {
+        if self.duration > 0.0 && rect.width() / columns as f32 >= 28.0 {
             for c in 0..columns {
                 let seconds = self.duration * f64::from(c) / f64::from(columns);
                 let x = rect.left() + rect.width() * c as f32 / columns as f32 + 3.0;
@@ -299,6 +390,27 @@ impl Graph<'_> {
             if big {
                 painter.circle_stroke(centre, 4.5, Stroke::new(1.0, Color32::WHITE));
             }
+        }
+        if let Some(readout) = self.readout {
+            if let Some(p) = chosen.and_then(|i| shape.points.get(i)) {
+                let v = eval.drawn(self.rising, p.t);
+                painter.circle_filled(at(p.t, v), 3.5, YELLOW);
+                let words = painter.layout_no_wrap(
+                    readout(p.t, v),
+                    crate::ui::theme::semibold(10.0),
+                    YELLOW,
+                );
+                let size = words.size();
+                let x = (rect.center().x - size.x / 2.0).max(rect.left() + 2.0);
+                let room = egui::Rect::from_min_size(pos2(x, rect.bottom() - 2.0 - size.y), size);
+                painter.rect_filled(
+                    room.expand2(egui::vec2(2.0, 0.0)),
+                    0,
+                    Color32::from_black_alpha(191),
+                );
+                painter.galley(room.min, words, YELLOW);
+            }
+            return;
         }
         // While a point is dragged: how far through the change it is, and when.
         if let Some(p) = dragging.and_then(|i| shape.points.get(i)) {

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Network cue with a duration (CT-30; QLab 5 manual pp. 366-368): in its action it sends its
+//! A Network cue with a duration (CT-30; QLab 5 manual pp. 366-369): in its action it sends its
 //! message at its rate, each message dated on the sample clock, as it is (resend) or with its
 //! fade's values put in. A MIDI cue fading a value over its duration (CT-31; manual p. 373) is
 //! the same run sending MIDI at [`MIDI_FADE_RATE`], each value once. The messages are deadlines
 //! of its run, so a pause stops them and the countdown together, a resume carries on from the
-//! same message, and a stop or panic ends them.
+//! same message, and a stop or panic ends them. A 2D fade round a looping path has no last
+//! message: it goes round until it is stopped.
 
 use crate::cue::{CueKind, OscArg};
 use crate::fade_curve::ShapeEval;
 use crate::midi::{MIDI_FADE_RATE, MidiCue};
 use crate::model::{CueId, MidiPatchId, NetworkPatchId};
-use crate::network_send::{NetworkSend, send_curve};
+use crate::network_send::{NetworkSend, SendTrack};
 
 use super::run::{Phase, Slot};
 use super::time::SampleTime;
@@ -26,10 +27,12 @@ enum Payload {
         address: String,
         args: Vec<OscArg>,
         send: NetworkSend,
+        track: SendTrack,
     },
     Midi {
         patch: MidiPatchId,
         message: MidiCue,
+        curve: ShapeEval,
         /// The value last sent: one that has not changed is not sent again (but the last).
         sent: Option<u16>,
     },
@@ -42,14 +45,16 @@ pub(super) struct NetRun {
     payload: Payload,
     /// Messages a second.
     fps: u32,
-    curve: ShapeEval,
-    /// The action's length, samples.
+    /// The action's length (one time round, when it loops), samples.
     length: SampleTime,
+    /// It goes round again each `length` until it is stopped.
+    looped: bool,
     /// Samples a second.
     rate: u64,
     /// The next message's number (0: on the action's start); past `last` every one is sent.
     pub frame: u64,
     /// The last message's number: it goes out on the action's end, with the fade's end values.
+    /// A looping one has none (the largest number).
     last: u64,
 }
 
@@ -57,7 +62,7 @@ impl NetRun {
     /// The run of `kind` (a Network cue) over an action `length` samples long at `rate`, its
     /// first message the first one at or after `offset` samples into the action (a load to time).
     pub fn new(kind: &CueKind, length: SampleTime, rate: u64, offset: SampleTime) -> Option<Self> {
-        let (payload, per_second, curve) = match kind {
+        let (payload, per_second, looped) = match kind {
             CueKind::Network {
                 destination,
                 address,
@@ -69,9 +74,11 @@ impl NetRun {
                     address: address.clone(),
                     args: args.clone(),
                     send: (**send).clone(),
+                    track: send.track(),
                 },
                 send.fps,
-                send_curve(&send.fade_curve),
+                // No length to go round (under a sample): once.
+                send.loops() && length > 0,
             ),
             CueKind::Midi {
                 patch: Some(patch),
@@ -80,22 +87,27 @@ impl NetRun {
                 Payload::Midi {
                     patch: *patch,
                     message: (**message).clone(),
+                    curve: message.curve(),
                     sent: None,
                 },
                 MIDI_FADE_RATE,
-                message.curve(),
+                false,
             ),
             _ => return None,
         };
         let fps = u128::from(per_second.max(1));
         let rate = rate.max(1);
         // The first message at or past the end: ceil(length · fps / rate).
-        let last = (u128::from(length) * fps).div_ceil(u128::from(rate));
+        let last = if looped {
+            u128::from(u64::MAX)
+        } else {
+            (u128::from(length) * fps).div_ceil(u128::from(rate))
+        };
         let mut run = Self {
             payload,
             fps: per_second.max(1),
-            curve,
             length,
+            looped,
             rate,
             frame: 0,
             last: u64::try_from(last).unwrap_or(u64::MAX),
@@ -116,7 +128,27 @@ impl NetRun {
     fn offset(&self, k: u64) -> SampleTime {
         let fps = u128::from(self.fps);
         let at = (u128::from(k) * u128::from(self.rate) * 2 + fps) / (2 * fps);
-        u64::try_from(at).unwrap_or(u64::MAX).min(self.length)
+        let at = u64::try_from(at).unwrap_or(u64::MAX);
+        if self.looped { at } else { at.min(self.length) }
+    }
+
+    /// Whether it goes round until it is stopped, so its action has no end of its own.
+    pub fn is_looped(&self) -> bool {
+        self.looped
+    }
+
+    /// How far through the fade (0 to 1) message `k` is. A looping one is at the end, not the
+    /// start, on the sample one time round ends, as a Fade cue's looping path is.
+    fn share(&self, k: u64) -> f64 {
+        if self.length == 0 {
+            return 1.0;
+        }
+        let at = self.offset(k);
+        let into = match at % self.length {
+            0 if at > 0 => self.length,
+            into => into,
+        };
+        into as f64 / self.length as f64
     }
 
     /// The sample message `k` is due on, for an action started on `start` that began `skipped`
@@ -162,11 +194,7 @@ impl CueEngine {
             return;
         };
         net.frame = k.saturating_add(1);
-        let share = if net.length == 0 {
-            1.0
-        } else {
-            net.offset(k) as f64 / net.length as f64
-        };
+        let share = net.share(k);
         let final_message = k >= net.last;
         match &mut net.payload {
             Payload::Osc {
@@ -174,8 +202,9 @@ impl CueEngine {
                 address,
                 args,
                 send,
+                track,
             } => {
-                let (address, args) = send.message_at(address, args, &net.curve, share);
+                let (address, args) = send.message_at(address, args, track, share);
                 cx.out.push(Action::SendOsc {
                     cue,
                     at,
@@ -187,9 +216,10 @@ impl CueEngine {
             Payload::Midi {
                 patch,
                 message,
+                curve,
                 sent,
             } => {
-                let value = message.value_at(&net.curve, share);
+                let value = message.value_at(curve, share);
                 if *sent == Some(value) && !final_message {
                     return;
                 }

@@ -637,7 +637,8 @@ fn left(
             let below = Size::Small.mark() + Size::Small.height() + 8.0;
             let used = ui.min_rect().bottom() - top;
             ui.add_space((height - used - below - 8.0).max(0.0));
-            foot(ui, view, chosen);
+            let half = (SIDE - 6.0) / 2.0;
+            foot(ui, view, chosen, (half, half), 6.0);
         }
     }
 }
@@ -663,12 +664,17 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
 
 /// A Fade's own settings at the foot of its tabs: whether its target stops when it is done, then
 /// how its levels are read beside Preview.
-pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+pub fn foot(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    (mode_width, preview_width): (f32, f32),
+    apart: f32,
+) {
     let free = !view.doc.show_mode();
     stop_tick(ui, view, chosen);
-    let half = (SIDE - 6.0) / 2.0;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().item_spacing.x = apart;
         let modes =
             [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
         let mode = |c: &Cue| match c.kind {
@@ -677,7 +683,7 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         };
         let now = chosen.same(mode);
         ui.add_enabled_ui(free, |ui| {
-            if let Some(to) = pick(ui, strings::FADE_MODE, half, now.as_ref(), &modes) {
+            if let Some(to) = pick(ui, strings::FADE_MODE, mode_width, now.as_ref(), &modes) {
                 change(view, chosen, None, |kind| {
                     if let CueKind::Fade { mode, .. } = kind {
                         *mode = to;
@@ -685,7 +691,7 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 });
             }
         });
-        preview(ui, view, half);
+        preview(ui, view, preview_width);
     });
 }
 
@@ -720,16 +726,18 @@ pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// A Fade's Preview button, `width` wide: the workspace's live fade preview, on or off. It runs
 /// nothing.
 pub fn preview(ui: &mut Ui, view: &mut View<'_>, width: f32) {
+    let tips = (strings::LIVE_PREVIEW_ON, strings::LIVE_PREVIEW_OFF);
+    preview_told(ui, view, width, tips);
+}
+
+/// [`preview`] with its own words for what it does while on and off.
+pub fn preview_told(ui: &mut Ui, view: &mut View<'_>, width: f32, tips: (&str, &str)) {
     let on = view.doc.store.document.live_fade_preview;
     let button = ctl::Button::new(strings::PREVIEW)
         .size(Size::Small)
         .width(width)
         .crossed(!on);
-    let tip = if on {
-        strings::LIVE_PREVIEW_ON
-    } else {
-        strings::LIVE_PREVIEW_OFF
-    };
+    let tip = if on { tips.0 } else { tips.1 };
     let shown = ui.add_enabled_ui(view.bound, |ui| button.show(ui)).inner;
     if shown.on_hover_text(tip).clicked() {
         view.act(Action::LiveFadePreview);

@@ -15,6 +15,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Look, Screen, cue_id, wav};
+use eframe::egui;
 use eframe::egui::{Event, Key, Modifiers, Rect, Role, pos2};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::cues::Field;
@@ -504,15 +505,11 @@ fn every_cell_is_edited_in_the_list() {
     assert!(s.shows(strings::BAD_TIME));
     assert_eq!(s.store().cue(cue_id(1)).unwrap().pre_wait, 62.5);
 
-    // The continue mode's cell, and its key, step through the modes.
+    // The key steps through the modes.
     s.click_at(s.row(title).center(), NONE);
     s.key(NONE, Key::C);
     let mode = s.store().cue(cue_id(1)).unwrap().continue_mode;
-    assert_ne!(mode, ContinueMode::DoNotContinue);
-    let row = s.row(title);
-    s.click_at(pos2(row.right() - 17.0, row.center().y), NONE);
-    s.settle();
-    assert_ne!(s.store().cue(cue_id(1)).unwrap().continue_mode, mode);
+    assert_eq!(mode, ContinueMode::AutoContinue);
 }
 
 #[test]
@@ -1210,7 +1207,8 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
 fn self_check(s: &mut Screen, folder: &std::path::Path) -> Result<String, String> {
     use openlab_app::ui::self_check::{Outcome, SelfCheck};
     let outcome: Outcome = std::sync::Arc::default();
-    let mut check = SelfCheck::new(folder.to_owned(), outcome);
+    // The harness draws without the system: there is no window whose icon could be looked at.
+    let mut check = SelfCheck::new(folder.to_owned(), outcome, || None);
     s.until("the self-check ends", |s| {
         let ctx = s.h.ctx.clone();
         check.step(s.h.state_mut(), &ctx);
@@ -2403,7 +2401,10 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::BRING_ALL,
             ],
         ),
-        (m::HELP, vec![m::ABOUT]),
+        (
+            m::HELP,
+            vec![strings::HELP_ITEM, m::CRASH_REPORTS, m::LICENCES, m::ABOUT],
+        ),
     ];
     for (menu, items) in &menus {
         let found = menu_items(&mut s, menu, items);
@@ -6424,5 +6425,1235 @@ fn at_the_least_window_a_wide_cart_shows_its_next_row_and_basics_whole() {
             drawn <= foot,
             "{size:?}: Continue ends at {drawn} of {foot}"
         );
+    }
+}
+
+/// Esc in the notes beside GO panics and keeps what was typed there, as the macOS app's does.
+#[test]
+fn escape_in_the_notes_beside_go_keeps_them_and_panics() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.settle();
+    s.click("Notes of the cue standing by");
+    s.type_text("lights first");
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    s.settle();
+    assert_eq!(s.store().cue(cue_id(2)).unwrap().notes, "lights first");
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Idle);
+}
+
+// Network cues' fades
+
+/// A workspace with a destination that sends to the returned socket, and a Network cue on it
+/// with its Settings tab open.
+fn network_cue() -> (Screen, std::net::UdpSocket) {
+    let mut s = Screen::workspace();
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .set_read_timeout(Some(std::time::Duration::from_millis(20)))
+        .unwrap();
+    let patch = openlab_core::NetworkPatch {
+        id: openlab_core::NetworkPatchId(cue_id(900).0),
+        name: "Rig".into(),
+        host: "127.0.0.1".into(),
+        port: socket.local_addr().unwrap().port(),
+        protocol: openlab_core::NetworkProtocol::Udp,
+        interface: None,
+    };
+    s.edit(Command::AddNetworkPatch { index: 0, patch });
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    choose_in(&mut s, strings::DESTINATION, &["Rig"]);
+    (s, socket)
+}
+
+/// Gives the cue `message`, `seconds` and the fade `title`, sent ten times a second.
+fn make_fade(s: &mut Screen, message: &str, title: &str, seconds: &str) {
+    type_in(s, strings::MESSAGE, message);
+    type_in(s, strings::DURATION, seconds);
+    choose_in(s, strings::NET_RATE, &["10 fps"]);
+    choose_in(s, strings::NET_FADE, &[title]);
+}
+
+fn network(s: &Screen) -> &openlab_core::NetworkSend {
+    let id = s.window().selection.one().expect("one cue is selected");
+    match &s.store().cue(id).unwrap().kind {
+        CueKind::Network { send, .. } => send,
+        _ => panic!("not a network cue"),
+    }
+}
+
+fn selected_broken(s: &Screen) -> bool {
+    let id = s.window().selection.one().unwrap();
+    s.store().state(id).state == WireCueState::Broken
+}
+
+/// The numbers of one OSC message, as floats and whole numbers were sent.
+fn arguments(packet: &[u8]) -> Vec<String> {
+    let text_end = |from: usize| from + packet[from..].iter().position(|b| *b == 0).unwrap();
+    let past = |end: usize| (end / 4 + 1) * 4;
+    let tags_at = past(text_end(0));
+    let tags_end = text_end(tags_at);
+    let address = String::from_utf8_lossy(&packet[..text_end(0)]).into_owned();
+    let mut at = past(tags_end);
+    let mut out = vec![address];
+    for tag in &packet[tags_at + 1..tags_end] {
+        let four: [u8; 4] = packet[at..at + 4].try_into().unwrap();
+        out.push(match tag {
+            b'f' => format!("f:{:.3}", f32::from_be_bytes(four)),
+            b'i' => format!("i:{}", i32::from_be_bytes(four)),
+            other => panic!("an argument of type {other}"),
+        });
+        at += 4;
+    }
+    out
+}
+
+fn received(socket: &std::net::UdpSocket) -> Vec<String> {
+    let mut got = Vec::new();
+    let mut buffer = [0; 1024];
+    while let Ok(n) = socket.recv(&mut buffer) {
+        got.push(arguments(&buffer[..n]).join(" "));
+    }
+    got
+}
+
+/// Fires the standing-by cue (the selected one) and gives back all it sends over its second.
+fn fire(s: &mut Screen, socket: &std::net::UdpSocket) -> Vec<String> {
+    let id = s.window().selection.one().unwrap();
+    received(socket);
+    let list = s.window().list;
+    let key = s.window().key;
+    let action = openlab_core::protocol::TransportAction::SetPlayhead {
+        list,
+        cue: Some(id),
+    };
+    s.h.state_mut().client.transport(key, action);
+    s.settle();
+    s.key(NONE, Key::Space);
+    let mut got = Vec::new();
+    for _ in 0..15 {
+        s.advance(0.1);
+        got.extend(received(socket));
+    }
+    let title = s.row_names()[0].clone();
+    s.click_at(s.row(&title).center(), NONE);
+    s.settle();
+    got
+}
+
+fn graph(s: &Screen) -> Rect {
+    s.h.get_by_role_and_label(Role::Image, strings::NET_GRAPH)
+        .rect()
+}
+
+fn graph_at(s: &Screen, t: f32, v: f32) -> egui::Pos2 {
+    let g = graph(s);
+    pos2(g.left() + g.width() * t, g.bottom() - g.height() * v)
+}
+
+fn says(s: &Screen, words: &str) -> bool {
+    s.drawn().iter().any(|(w, _)| w == words)
+}
+
+/// A 1D fade From 0 To 1 sends floats that rise evenly to To; whole numbers sends whole ones.
+#[test]
+fn a_1d_network_fade_sends_evenly_rising_values_and_whole_numbers_when_chosen() {
+    let (mut s, socket) = network_cue();
+    assert_eq!(
+        numbers_offered(&mut s, strings::NET_RATE),
+        Vec::<u16>::new()
+    );
+    make_fade(&mut s, "/x #v#", "1D fade", "1");
+    assert_eq!(field_text(&s, strings::NET_FROM), "0");
+    assert_eq!(field_text(&s, strings::NET_TO), "1");
+    let sent = fire(&mut s, &socket);
+    let want: Vec<String> = (0..=10)
+        .map(|i| format!("/x f:{:.3}", f64::from(i) / 10.0))
+        .collect();
+    assert_eq!(sent, want);
+    choose_in(&mut s, strings::NET_NUMBERS, &["whole numbers"]);
+    type_in(&mut s, strings::NET_TO, "5");
+    let sent = fire(&mut s, &socket);
+    assert_eq!(sent.first().map(String::as_str), Some("/x i:0"));
+    assert_eq!(sent.last().map(String::as_str), Some("/x i:5"));
+}
+
+/// A custom curve takes a dragged point as one undo step, says the value at its time, Delete
+/// removes the point (not the cue), and Straight line and Remove points take them away.
+#[test]
+fn a_network_fades_curve_is_drawn_with_undo_steps_of_its_own() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "10");
+    let at = graph_at(&s, 0.3, 0.9);
+    s.click_at(at, NONE);
+    s.settle();
+    assert!(network(&s).fade_curve.points.is_empty(), "a straight line");
+    choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+    let (from, to) = (graph_at(&s, 0.5, 0.5), graph_at(&s, 0.5, 0.75));
+    s.drag(from, to);
+    let points = network(&s).fade_curve.points.clone();
+    assert_eq!(points.len(), 1);
+    assert!((points[0].v - 0.75).abs() < 0.02, "{points:?}");
+    assert!(
+        s.drawn().iter().any(|(w, _)| w.ends_with(" at 00:05.00")),
+        "{:?}",
+        s.drawn_words()
+    );
+    let at = graph_at(&s, 0.8, 0.2);
+    s.click_at(at, NONE);
+    s.settle();
+    assert_eq!(network(&s).fade_curve.points.len(), 2);
+    let rows = s.row_names().len();
+    s.key(NONE, Key::Delete);
+    assert_eq!(network(&s).fade_curve.points.len(), 1);
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    for count in [2, 1, 0] {
+        s.key(CTRL, Key::Z);
+        assert_eq!(network(&s).fade_curve.points.len(), count);
+    }
+    s.key(CTRL, Key::Y);
+    assert_eq!(network(&s).fade_curve.points.len(), 1);
+    choose_in(&mut s, strings::NET_SHAPE, &["Remove points"]);
+    assert!(network(&s).fade_curve.points.is_empty());
+    s.key(CTRL, Key::Z);
+    type_in(&mut s, strings::NET_TO, "100");
+    assert!(network(&s).fade_curve.points.is_empty(), "a new end");
+    choose_in(&mut s, strings::NET_SHAPE, &["Straight line"]);
+    assert_eq!(network(&s).fade_curve.kind, openlab_core::CurveType::Linear);
+}
+
+/// A message with no place for the value is said at the foot and the cue is broken; a From or To
+/// that is no number is refused and said; a billion is shown whole.
+#[test]
+fn a_network_fade_with_no_place_for_its_value_or_a_bad_number_says_so() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x 1", "1D fade", "1");
+    assert!(selected_broken(&s));
+    assert!(says(&s, strings::NET_HINT_1D));
+    for (text, why) in [
+        ("ten", strings::NET_BAD_VALUE),
+        ("", strings::NET_BAD_VALUE),
+        ("2e9", strings::NET_BAD_VALUE),
+        ("0,5", strings::NET_DECIMAL_COMMA),
+    ] {
+        for name in [strings::NET_FROM, strings::NET_TO] {
+            let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+            s.click_at(at.center(), NONE);
+            s.key(CTRL, Key::A);
+            if text.is_empty() {
+                s.key(NONE, Key::Backspace);
+            } else {
+                s.type_text(text);
+            }
+            s.key(NONE, Key::Enter);
+            assert!(s.shows(why), "{text:?}");
+        }
+    }
+    assert_eq!((network(&s).fade_from, network(&s).fade_to), (0.0, 1.0));
+    type_in(&mut s, strings::NET_TO, "1000000000");
+    assert!(says(&s, "1000000000"), "{:?}", s.drawn_words());
+    type_in(&mut s, strings::MESSAGE, "/x #v#");
+    assert!(!selected_broken(&s));
+}
+
+/// A path drawn on the tab is what GO sends, both values together; until then the cue is broken.
+#[test]
+fn a_2d_network_fade_is_drawn_on_its_canvas_and_sent() {
+    let (mut s, socket) = network_cue();
+    make_fade(&mut s, "/x #x# #y#", "2D fade", "1");
+    assert!(selected_broken(&s));
+    assert!(says(&s, strings::NET_HINT_2D));
+    assert!(
+        s.h.query_by_role_and_label(Role::TextInput, strings::PATH_MERGE)
+            .is_none()
+    );
+    s.click(strings::PATH_DRAW);
+    let canvas =
+        s.h.get_by_role_and_label(Role::Image, strings::PATH_CANVAS)
+            .rect();
+    for (x, y) in [(0.4, 0.6), (0.5, 0.3)] {
+        s.click_at(canvas.min + canvas.size() * egui::vec2(x, y), NONE);
+        s.settle();
+    }
+    let end = canvas.min + canvas.size() * egui::vec2(0.6, 0.6);
+    s.double_click_at(end);
+    s.settle();
+    let points = network(&s).path.points.clone();
+    assert_eq!(points.len(), 3);
+    assert!(!selected_broken(&s));
+    let sent = fire(&mut s, &socket);
+    assert_eq!(sent.len(), 11, "{sent:?}");
+    let ends = [(0, points[0]), (10, points[2])];
+    for (i, p) in ends {
+        let want = format!("/x f:{:.3} f:{:.3}", p.x, p.y);
+        assert_eq!(sent[i], want);
+    }
+    s.key(CTRL, Key::Z);
+    assert_eq!(network(&s).path.points.len(), 2, "a point is a step");
+
+    // With the preview off a point moved is not sent; on, it is sent as it moves.
+    assert!(!s.store().document.live_fade_preview);
+    received(&socket);
+    s.click(strings::PATH_SELECT);
+    s.click_at(canvas.min + canvas.size() * egui::vec2(0.4, 0.6), NONE);
+    s.key(NONE, Key::ArrowUp);
+    s.advance(0.2);
+    assert_eq!(received(&socket), Vec::<String>::new());
+    s.click(strings::PREVIEW);
+    s.until("preview on", |s| s.store().document.live_fade_preview);
+    s.click_at(canvas.min + canvas.size() * egui::vec2(0.5, 0.3), NONE);
+    s.key(NONE, Key::ArrowUp);
+    s.advance(0.2);
+    assert!(!received(&socket).is_empty());
+}
+
+/// A value typed in a path's box and not left is kept by Show Mode; a refused one is said and
+/// Show Mode stays off.
+#[test]
+fn a_typed_path_box_of_a_network_fade_is_kept_or_refused_before_show_mode() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #x# #y#", "2D fade", "1");
+    let type_only = |s: &mut Screen, text: &str| {
+        let at =
+            s.h.get_by_role_and_label(Role::TextInput, strings::PATH_WIDTH);
+        let at = at.rect().center();
+        s.click_at(at, NONE);
+        s.key(CTRL, Key::A);
+        s.type_text(text);
+    };
+    let show_mode = |s: &mut Screen| {
+        let chord = Modifiers {
+            shift: true,
+            ..CTRL
+        };
+        s.key(chord, Key::CloseBracket);
+    };
+    type_only(&mut s, "wide");
+    show_mode(&mut s);
+    assert!(!s.store().document.show_mode, "it stays in Edit Mode");
+    assert!(s.shows(strings::PATH_BAD_SIZE));
+    type_only(&mut s, "250");
+    show_mode(&mut s);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    assert_eq!(network(&s).path.width, 250.0);
+}
+
+/// A drag of a curve point cut off by Show Mode, by another tab or by GO moving the selection
+/// writes into no other cue and leaves nothing held.
+#[test]
+fn a_cut_off_curve_drag_never_writes_into_another_cue() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "1");
+    choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+    let first = s.window().selection.one().unwrap();
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    make_fade(&mut s, "/y #v#", "1D fade", "1");
+    choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+    let second = s.window().selection.one().unwrap();
+    let points = |s: &Screen, id: CueId| match &s.store().cue(id).unwrap().kind {
+        CueKind::Network { send, .. } => send.fade_curve.points.clone(),
+        _ => panic!("not a network cue"),
+    };
+    let rows = s.row_names();
+    let row = |s: &Screen, at: usize| s.row(&rows[at]).center();
+    let to_first = row(&s, 0);
+    s.click_at(to_first, NONE);
+    s.settle();
+    assert_eq!(s.window().selection.one(), Some(first));
+    tab(&mut s, "Settings");
+
+    // GO while a point is held: the selection stays for the drag, which stays with its cue.
+    let from = graph_at(&s, 0.4, 0.5);
+    s.h.drag_at(from);
+    s.frame();
+    s.h.hover_at(graph_at(&s, 0.4, 0.7));
+    s.frame();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.window().selection.one(), Some(first));
+    s.h.hover_at(graph_at(&s, 0.4, 0.9));
+    s.frame();
+    s.h.drop_at(graph_at(&s, 0.4, 0.9));
+    s.frame();
+    s.settle();
+    assert_eq!(points(&s, second), vec![], "the other cue is untouched");
+    assert_eq!(points(&s, first).len(), 1);
+    assert!((points(&s, first)[0].v - 0.9).abs() < 0.02);
+    s.click_at(row(&s, 1), NONE);
+    s.settle();
+    tab(&mut s, "Settings");
+
+    // Show Mode comes on mid-drag and the release never comes.
+    let at = graph_at(&s, 0.6, 0.5);
+    s.h.drag_at(at);
+    s.frame();
+    let key = s.window().key;
+    s.h.state_mut()
+        .client
+        .tell(key, Request::SetShowMode { on: true });
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.h.state_mut()
+        .client
+        .tell(key, Request::SetShowMode { on: false });
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
+    s.h.drop_at(at);
+    s.frame();
+    s.settle();
+    let held = points(&s, second);
+    s.h.hover_at(graph_at(&s, 0.9, 0.1));
+    s.frame();
+    s.settle();
+    assert_eq!(points(&s, second), held);
+
+    // Another tab mid-drag: back on the tab the graph shows the cue's own curve.
+    s.click_at(to_first, NONE);
+    s.settle();
+    tab(&mut s, "Settings");
+    let before = points(&s, first);
+    let at = graph_at(&s, 0.8, 0.3);
+    s.h.drag_at(at);
+    s.frame();
+    s.click_at(row(&s, 1), NONE);
+    s.settle();
+    tab(&mut s, "Settings");
+    let others = points(&s, second);
+    s.click_at(graph_at(&s, 0.2, 0.2), NONE);
+    s.settle();
+    assert_eq!(points(&s, second).len(), others.len() + 1);
+    assert!(points(&s, first).len() <= before.len() + 1);
+}
+
+/// Several cues: where their curves or paths differ a line says so, and an edit goes to each in
+/// one undo step.
+#[test]
+fn several_network_fades_are_edited_together_or_say_they_differ() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "1");
+    choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+    s.click_at(graph_at(&s, 0.5, 0.8), NONE);
+    s.settle();
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    make_fade(&mut s, "/x #v#", "1D fade", "1");
+    let first = s.row_names()[0].clone();
+    let at = s.row(&first).center();
+    s.click_at(at, CTRL);
+    s.settle();
+    tab(&mut s, "Settings");
+    assert!(
+        says(&s, strings::NET_CURVES_DIFFER),
+        "{:?}",
+        s.drawn_words()
+    );
+    choose_in(&mut s, strings::NET_SHAPE, &["Straight line"]);
+    assert!(!says(&s, strings::NET_CURVES_DIFFER));
+    s.key(CTRL, Key::Z);
+    assert!(says(&s, strings::NET_CURVES_DIFFER), "one step");
+    choose_in(&mut s, strings::NET_FADE, &["2D fade"]);
+    assert!(
+        s.h.query_by_role_and_label(Role::Image, strings::PATH_CANVAS)
+            .is_some()
+    );
+    s.click(strings::PATH_CIRCLE);
+    let canvas =
+        s.h.get_by_role_and_label(Role::Image, strings::PATH_CANVAS)
+            .rect();
+    s.drag(canvas.center(), canvas.center() + egui::vec2(40.0, 0.0));
+    let paths: Vec<usize> = s.store().workspace().cue_lists[0]
+        .cues
+        .iter()
+        .filter_map(|c| match &c.kind {
+            CueKind::Network { send, .. } => Some(send.path.points.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(paths.len(), 2);
+    assert!(paths[0] > 2 && paths[0] == paths[1], "{paths:?}");
+}
+
+/// The tab's pieces stay inside the least window, whatever the fade.
+#[test]
+fn the_network_fade_tab_fits_the_least_window() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "1");
+    s.h.set_size(egui::vec2(800.0, 545.0));
+    s.settle();
+    for (title, drawn) in [
+        ("1D fade", vec![(Role::TextInput, strings::NET_TO)]),
+        (
+            "2D fade",
+            vec![
+                (Role::TextInput, strings::PATH_WIDTH),
+                (Role::Button, strings::PREVIEW),
+            ],
+        ),
+    ] {
+        choose_in(&mut s, strings::NET_FADE, &[title]);
+        let send =
+            s.h.get_by_role_and_label(Role::Button, strings::SEND)
+                .rect();
+        assert!(send.right() <= 800.0, "{send:?}");
+        let row = [
+            strings::DESTINATION,
+            strings::NET_FADE,
+            strings::NET_RATE,
+            strings::NET_NUMBERS,
+        ]
+        .map(|n| s.h.get_by_role_and_label(Role::ComboBox, n).rect());
+        let duration =
+            s.h.get_by_role_and_label(Role::TextInput, strings::DURATION)
+                .rect();
+        for pair in row.windows(2) {
+            assert!(pair[0].right() <= pair[1].left(), "{pair:?}");
+        }
+        assert!(row[3].right() < duration.left(), "{row:?} {duration:?}");
+        for (role, name) in drawn {
+            let at = s.h.get_by_role_and_label(role, name).rect();
+            assert!(at.right() <= 800.0 && at.left() > 500.0, "{name}: {at:?}");
+        }
+    }
+}
+
+/// Where the path box's corner is written, which shows how far the canvas is zoomed and panned.
+fn corner(s: &Screen) -> egui::Pos2 {
+    let drawn = s.drawn();
+    let found = drawn.iter().find(|(w, _)| w == "(50.0, 50.0)");
+    found
+        .unwrap_or_else(|| panic!("no corner: {:?}", s.drawn_words()))
+        .1
+        .min
+}
+
+fn path_canvas(s: &Screen) -> Rect {
+    s.h.get_by_role_and_label(Role::Image, strings::PATH_CANVAS)
+        .rect()
+}
+
+/// Draws a path of two points on a new 2D fade cue and leaves the draw tool.
+fn draw_two(s: &mut Screen) {
+    make_fade(s, "/x #x# #y#", "2D fade", "1");
+    s.click(strings::PATH_DRAW);
+    let canvas = path_canvas(s);
+    s.click_at(canvas.min + canvas.size() * egui::vec2(0.45, 0.5), NONE);
+    s.settle();
+    s.double_click_at(canvas.min + canvas.size() * egui::vec2(0.55, 0.5));
+    s.settle();
+    s.click(strings::PATH_SELECT);
+}
+
+fn choose_all_points(s: &mut Screen) {
+    s.click_at(path_canvas(s).center(), NONE);
+    s.settle();
+    // The harness's typing leaves its Ctrl+A down, so the first here may only let it go.
+    s.key(CTRL, Key::A);
+    s.key(CTRL, Key::A);
+    s.settle();
+}
+
+/// Chooses the first cue again, which GO left.
+fn reselect(s: &mut Screen) {
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), NONE);
+    s.settle();
+    tab(s, "Settings");
+}
+
+/// Return in a path's box keeps the number and gives the keys back: Space is GO.
+#[test]
+fn return_in_a_path_box_keeps_the_number_and_gives_the_keys_back() {
+    let (mut s, socket) = network_cue();
+    draw_two(&mut s);
+    for name in [strings::PATH_WIDTH, strings::PATH_HEIGHT] {
+        type_in(&mut s, name, "250");
+        received(&socket);
+        s.key(NONE, Key::Space);
+        s.advance(0.3);
+        assert!(!received(&socket).is_empty(), "{name}: GO fired");
+        s.advance(2.0);
+        reselect(&mut s);
+        assert_eq!(field_text(&s, name), "250", "{name}");
+    }
+    choose_all_points(&mut s);
+    for name in [strings::PATH_POINT_X, strings::PATH_POINT_Y] {
+        choose_all_points(&mut s);
+        type_in(&mut s, name, "7");
+        received(&socket);
+        s.key(NONE, Key::Space);
+        s.advance(0.3);
+        assert!(!received(&socket).is_empty(), "{name}: GO fired");
+        s.advance(2.0);
+        reselect(&mut s);
+    }
+}
+
+/// A pinch and Ctrl with the wheel zoom the canvas; the zoom stays for the cue and is not carried
+/// to another, which opens showing its whole path.
+#[test]
+fn a_path_canvas_zooms_by_pinch_and_opens_showing_its_own_whole_path() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #x# #y#", "2D fade", "1");
+    let fitted = corner(&s);
+    let at = path_canvas(&s).center();
+    s.h.hover_at(at);
+    s.frame();
+    s.h.event(Event::Zoom(1.5));
+    s.frame();
+    s.settle();
+    let pinched = corner(&s);
+    assert!(pinched.x > fitted.x + 5.0, "{pinched:?} {fitted:?}");
+    s.h.event_modifiers(
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            source: egui::MouseWheelSource::Wheel,
+            delta: egui::vec2(0.0, -3.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: CTRL,
+        },
+        CTRL,
+    );
+    for _ in 0..30 {
+        s.frame();
+    }
+    let wheeled = corner(&s);
+    assert!(wheeled.x < pinched.x - 1.0, "{wheeled:?} {pinched:?}");
+    tab(&mut s, "Basics");
+    tab(&mut s, "Settings");
+    assert_eq!(corner(&s), wheeled, "the same cue keeps its view");
+
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    draw_two(&mut s);
+    assert!((corner(&s).x - fitted.x).abs() < 1.0, "not carried over");
+    // A point far outside the box.
+    let canvas = path_canvas(&s);
+    s.click_at(canvas.min + canvas.size() * egui::vec2(0.55, 0.5), NONE);
+    s.settle();
+    type_in(&mut s, strings::PATH_POINT_X, "600");
+    let rows = s.row_names();
+    for title in [&rows[0], &rows[1]] {
+        s.click_at(s.row(title).center(), NONE);
+        s.settle();
+    }
+    let middle = path_canvas(&s).center().x;
+    assert!(
+        corner(&s).x - middle < (fitted.x - middle) / 2.0,
+        "zoomed out to show the far point"
+    );
+}
+
+/// The pointer's coordinates stand clear of the chosen points' X and Y boxes.
+#[test]
+fn the_pointers_coordinates_never_cover_the_point_boxes() {
+    let (mut s, _socket) = network_cue();
+    draw_two(&mut s);
+    choose_all_points(&mut s);
+    let boxes = [strings::PATH_POINT_X, strings::PATH_POINT_Y]
+        .map(|n| s.h.get_by_role_and_label(Role::TextInput, n).rect());
+    let over = boxes[0].union(boxes[1]);
+    for at in [over.center(), over.left_top() + egui::vec2(-10.0, 4.0)] {
+        s.h.hover_at(at);
+        s.frame();
+        s.frame();
+        let mut told = 0;
+        for (words, label) in s.drawn() {
+            if words.starts_with('(') && words.contains(", ") {
+                told += 1;
+                assert!(!label.intersects(over), "{words} {label:?} {over:?}");
+            }
+        }
+        assert!(told > 0);
+    }
+}
+
+/// The 1D graph's ruler gives no times without a duration, or when the cues' durations differ.
+#[test]
+fn a_network_curves_ruler_has_no_times_without_one_duration() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "10");
+    assert!(says(&s, "5.0"), "{:?}", s.drawn_words());
+    type_in(&mut s, strings::DURATION, "0");
+    assert!(!says(&s, "0.0"), "{:?}", s.drawn_words());
+    type_in(&mut s, strings::DURATION, "10");
+    s.menu(strings::menu::CUES, "Network");
+    tab(&mut s, "Settings");
+    make_fade(&mut s, "/x #v#", "1D fade", "4");
+    let first = s.row_names()[0].clone();
+    let at = s.row(&first).center();
+    s.click_at(at, CTRL);
+    s.settle();
+    tab(&mut s, "Settings");
+    assert!(
+        s.h.query_by_role_and_label(Role::Image, strings::NET_GRAPH)
+            .is_some()
+    );
+    assert!(!says(&s, "0.0"), "{:?}", s.drawn_words());
+}
+
+/// Opens the pop-up named `name` and closes it with Escape.
+fn open_and_close(s: &mut Screen, name: &str) {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, name).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Escape);
+    s.settle();
+}
+
+/// A point of a Network fade's curve or path keeps the keys over a menu opened and closed:
+/// Delete takes the point, not the cue. A press in the list takes the choice away with the keys.
+#[test]
+fn a_chosen_point_keeps_delete_over_a_menu_on_a_network_fade() {
+    let (mut s, _socket) = network_cue();
+    make_fade(&mut s, "/x #v#", "1D fade", "10");
+    choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+    s.click_at(graph_at(&s, 0.5, 0.8), NONE);
+    s.settle();
+    let rows = s.row_names().len();
+    open_and_close(&mut s, strings::NET_SHAPE);
+    s.key(NONE, Key::Delete);
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    assert!(network(&s).fade_curve.points.is_empty());
+
+    make_fade(&mut s, "/x #x# #y#", "2D fade", "1");
+    draw_two(&mut s);
+    choose_all_points(&mut s);
+    open_and_close(&mut s, strings::NET_RATE);
+    s.key(NONE, Key::Delete);
+    assert_eq!(s.row_names().len(), rows, "the cue stays");
+    assert!(network(&s).path.points.is_empty());
+}
+
+/// The continue cell opens the three modes at a click, the cue's ticked, and the one chosen is
+/// its mode, in one undo step; in Show Mode the cell opens nothing.
+#[test]
+fn the_continue_cell_opens_a_menu_of_the_modes() {
+    use openlab_core::ContinueMode;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let title = "1 \u{b7} cue 1";
+    let mode = |s: &Screen| s.store().cue(cue_id(1)).unwrap().continue_mode;
+    let cell = |s: &Screen| {
+        let row = s.row(title);
+        pos2(row.right() - 27.0, row.center().y)
+    };
+    let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    s.click_at(cell(&s), NONE);
+    s.settle();
+    assert_eq!(mode(&s), ContinueMode::DoNotContinue, "nothing chosen yet");
+    let still = strings::continue_mode(ContinueMode::DoNotContinue);
+    let ticked = s.h.get_by_label(still).accesskit_node().toggled();
+    assert_eq!(ticked, Some(eframe::egui::accesskit::Toggled::True));
+    s.click(follow);
+    s.settle();
+    assert_eq!(mode(&s), ContinueMode::AutoFollow);
+    assert!(!s.shows(follow), "the menu closes");
+    s.key(CTRL, Key::Z);
+    assert_eq!(mode(&s), ContinueMode::DoNotContinue);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    s.click_at(cell(&s), NONE);
+    s.settle();
+    assert!(!s.shows(follow));
+}
+
+/// Where the toolbar's button of a type is.
+fn button(s: &Screen, kind: &str) -> eframe::egui::Pos2 {
+    all_at(s, strings::kind(kind))[0].center()
+}
+
+/// The names of the shown list's cues' types and their depths, top to bottom.
+fn kinds_shown(s: &Screen) -> Vec<(&'static str, u16)> {
+    let rows = s.window().rows.all().iter();
+    rows.map(|r| {
+        let cue = s.store().cue(r.cue).unwrap();
+        let kind = match cue.kind {
+            openlab_core::CueKind::Memo => "memo",
+            openlab_core::CueKind::Wait { .. } => "wait",
+            openlab_core::CueKind::Group { .. } => "group",
+            openlab_core::CueKind::Audio { .. } => "audio",
+            _ => "other",
+        };
+        (kind, r.depth)
+    })
+    .collect()
+}
+
+/// A cue type dragged from the toolbar lands between the rows where it is let go, after the last
+/// below them, and in a group dropped on it; one undo takes it back. A click still adds one.
+#[test]
+fn a_cue_type_is_dragged_from_the_toolbar_into_the_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let row = |n: usize| format!("{n} \u{b7} cue {n}");
+    let above = s.row(&row(2)).center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(button(&s, "memo"), above);
+    s.until("the memo", |s| s.window().rows.all().len() == 3);
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("memo", 0), ("wait", 0)]);
+    assert_eq!(s.selected().len(), 1, "the new cue is chosen");
+    s.key(CTRL, Key::Z);
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("wait", 0)]);
+
+    // Below the last row: at the end.
+    let below = s.row(&row(2)).center_bottom() + eframe::egui::vec2(0.0, 60.0);
+    s.drag(button(&s, "memo"), below);
+    s.until("the memo", |s| s.window().rows.all().len() == 3);
+    assert_eq!(kinds_shown(&s)[2], ("memo", 0));
+    s.key(CTRL, Key::Z);
+
+    // Into a group, dropped on its row.
+    s.drag(button(&s, "group"), below);
+    s.until("the group", |s| s.window().rows.all().len() == 3);
+    let group = s.selected()[0].clone();
+    let into = s.row(&group).center();
+    s.drag(button(&s, "memo"), into);
+    s.until("the memo", |s| s.window().rows.all().len() == 4);
+    assert_eq!(kinds_shown(&s)[3], ("memo", 1));
+
+    // A click that does not move is still a click.
+    let bar = button(&s, "memo").y;
+    let wait = all_at(&s, strings::kind("wait"));
+    let wait = wait.iter().map(|r| r.center()).find(|p| p.y == bar);
+    s.click_at(wait.unwrap(), NONE);
+    s.until("the wait", |s| s.window().rows.all().len() == 5);
+}
+
+/// A drag ends with nothing made: with Esc, let go outside the list, and in Show Mode none
+/// begins.
+#[test]
+fn a_dragged_cue_type_is_dropped_nowhere() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let row = s.row("1 \u{b7} cue 1").center();
+    let from = button(&s, "memo");
+    s.drag(from, from + eframe::egui::vec2(0.0, -40.0));
+    assert_eq!(kinds_shown(&s), [("wait", 0)]);
+    // Esc, the button still held.
+    s.h.event(eframe::egui::Event::PointerMoved(from));
+    s.h.drag_at(from);
+    s.frame();
+    s.h.hover_at(row);
+    s.frame();
+    assert_eq!(s.window().new_drag, Some("memo"));
+    s.key(NONE, Key::Escape);
+    assert_eq!(s.window().new_drag, None);
+    s.h.drop_at(row);
+    s.frame();
+    s.settle();
+    assert_eq!(kinds_shown(&s), [("wait", 0)]);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    s.drag(from, row);
+    assert_eq!(kinds_shown(&s), [("wait", 0)]);
+}
+
+/// A type dragged out of the toolbox into the list makes a cue there and leaves the toolbox's
+/// order alone.
+#[test]
+fn a_cue_type_is_dragged_from_the_toolbox_into_the_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    s.key(CTRL, Key::K);
+    s.settle();
+    let memo = all_at(&s, strings::kind("audio"));
+    let from = memo.iter().map(|r| r.center()).find(|p| p.x < 164.0);
+    let above = s.row("2 \u{b7} cue 2").center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(from.unwrap(), above);
+    s.until("the cue", |s| s.window().rows.all().len() == 3);
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("audio", 0), ("wait", 0)]);
+    let order = &s.store().workspace().settings.toolbox_order;
+    assert!(order.is_empty(), "{order:?}");
+}
+
+/// A cue type dragged onto an empty tile makes a cue on it; a tile that holds a cue takes
+/// nothing, and a cart takes no Group.
+#[test]
+fn a_cue_type_is_dragged_onto_a_cart_tile() {
+    let mut s = with_cart();
+    let to = tile(&s, 2, 3).center();
+    s.drag(button(&s, "memo"), to);
+    s.until("the tile's cue", |s| tile_cue(s, 2, 3).is_some());
+    assert!(matches!(
+        tile_cue(&s, 2, 3).unwrap().kind,
+        openlab_core::CueKind::Memo
+    ));
+    let to = tile(&s, 2, 3).center();
+    s.drag(button(&s, "wait"), to);
+    assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), 1);
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| tile_cue(s, 2, 3).is_none());
+
+    // The toolbox's Group, which the toolbar offers no button for here.
+    s.key(CTRL, Key::K);
+    s.settle();
+    let bar = button(&s, "group").y;
+    let group = all_at(&s, strings::kind("group"));
+    let from = group.iter().map(|r| r.center()).find(|p| p.y > bar + 20.0);
+    let to = tile(&s, 1, 2).center();
+    s.drag(from.unwrap(), to);
+    assert!(s.store().list(s.window().list).unwrap().cues.is_empty());
+    assert!(s.shows(strings::GROUP_IN_CART));
+}
+
+/// The empty tile's menu holds Paste and the help item, which says there is no help yet.
+#[test]
+fn an_empty_tiles_menu_holds_help() {
+    let mut s = with_cart();
+    s.right_click_at(tile(&s, 1, 2).center());
+    s.click(strings::HELP_ITEM);
+    s.settle();
+    assert!(s.shows(strings::NO_HELP));
+}
+
+/// The Rate field of Time & Loops dragged up and down changes the rate as it goes, the whole
+/// drag one undo step; a press that does not move types in it.
+#[test]
+fn the_rate_is_dragged_up_and_down() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 10.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    tab(
+        &mut s,
+        strings::tab(openlab_app::ui::inspector::Tab::TimeLoops),
+    );
+    let rate = |s: &Screen| {
+        let cue = &s.store().list(s.window().list).unwrap().cues[0];
+        openlab_app::slices::seen(&cue.kind).unwrap().rate
+    };
+    let field = |s: &Screen| {
+        s.h.get_by_role_and_label(Role::TextInput, strings::PLAYBACK_RATE)
+            .rect()
+            .center()
+    };
+    let from = field(&s);
+    s.drag(from, from + eframe::egui::vec2(0.0, -50.0));
+    s.until("faster", |s| (rate(s) - 1.5).abs() < 1e-9);
+    s.drag(from, from + eframe::egui::vec2(0.0, 30.0));
+    s.until("slower", |s| (rate(s) - 1.2).abs() < 1e-9);
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| (rate(s) - 1.5).abs() < 1e-9);
+    type_in(&mut s, strings::PLAYBACK_RATE, "2");
+    s.until("typed", |s| (rate(s) - 2.0).abs() < 1e-9);
+}
+
+/// Picks a cue type up from the toolbar and holds it.
+fn pick_up(s: &mut Screen, kind: &str) -> eframe::egui::Pos2 {
+    let from = button(s, kind);
+    s.h.event(Event::PointerMoved(from));
+    s.h.drag_at(from);
+    s.frame();
+    s.h.hover_at(from + eframe::egui::vec2(12.0, 0.0));
+    s.frame();
+    from
+}
+
+/// While a menu is open its keys are its own, as on the Mac: the arrows move in it and leave the
+/// standby cue, Return chooses and closes it, the GO key starts nothing, and Esc closes it
+/// without a panic.
+#[test]
+fn an_open_menu_has_the_keys_to_itself() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let row = s.row("1 \u{b7} cue 1");
+    let cell = pos2(row.right() - 27.0, row.center().y);
+    let standby = s.standby();
+    let selected = s.selected();
+    let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    s.click_at(cell, NONE);
+    s.settle();
+    assert!(s.shows(follow), "the continue menu is open");
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!((s.standby(), s.selected()), (standby.clone(), selected));
+    s.key(NONE, Key::Enter);
+    let mode = s.store().cue(cue_id(1)).unwrap().continue_mode;
+    assert_eq!(mode, ContinueMode::AutoContinue);
+    assert!(!s.shows(follow), "Return closes the menu");
+
+    // The row's menu over a playing cue.
+    s.key(NONE, Key::Space);
+    s.until("cue 1 plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+    let standby = s.standby();
+    s.right_click_at(s.row("3 \u{b7} cue 3").center());
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Space);
+    assert_eq!(s.standby(), standby, "the GO key is the menu's");
+    s.right_click_at(s.row("3 \u{b7} cue 3").center());
+    s.settle();
+    s.key(NONE, Key::Escape);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
+    // With the menu gone Esc is the panic again.
+    s.key(NONE, Key::Escape);
+    s.until("the panic", |s| {
+        s.store().state(cue_id(1)).state != WireCueState::Running
+    });
+}
+
+/// A menu left open while another program comes to the front is closed on the way back, as on the
+/// Mac, so the GO key starts the show.
+#[test]
+fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let row = s.row("1 \u{b7} cue 1");
+    let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    s.click_at(pos2(row.right() - 27.0, row.center().y), NONE);
+    s.settle();
+    assert!(s.shows(follow), "the continue menu is open");
+    for front in [false, true] {
+        s.h.input_mut().focused = front;
+        s.h.event(Event::WindowFocused(front));
+        s.settle();
+        assert!(!s.shows(follow), "the menu is gone");
+    }
+    s.key(NONE, Key::Space);
+    s.until("cue 1 plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+
+    // A slow frame brings the menu's Esc and the leaving together: the Esc is no panic.
+    s.click_at(pos2(row.right() - 27.0, row.center().y), NONE);
+    s.settle();
+    assert!(s.shows(follow), "the menu is open again");
+    // Pushed as one frame's input: the harness gives each `event` a frame of its own.
+    s.h.input_mut().events.extend([
+        Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: NONE,
+        },
+        Event::WindowFocused(false),
+    ]);
+    s.h.input_mut().focused = false;
+    s.settle();
+    assert!(!s.shows(follow));
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+}
+
+/// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it
+/// leaves it where it is.
+#[test]
+fn a_drag_scrolls_the_list_only_near_an_edge_inside_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 60]);
+    for _ in 0..40 {
+        s.key(NONE, Key::ArrowDown);
+    }
+    let before = s.window().scrolled;
+    assert!(before > 0.0, "scrolled down");
+    pick_up(&mut s, "memo");
+    for _ in 0..30 {
+        s.frame();
+    }
+    assert_eq!(s.window().scrolled, before, "held at the toolbar");
+    let toolbar = button(&s, "memo").y;
+    s.h.hover_at(pos2(500.0, toolbar + 52.0));
+    for _ in 0..10 {
+        s.frame();
+    }
+    assert!(s.window().scrolled < before, "held at its top edge");
+    s.key(NONE, Key::Escape);
+}
+
+/// A right click while a cue type is carried drops nothing: only letting the button that
+/// carries it go does.
+#[test]
+fn only_the_carrying_button_drops_a_dragged_type() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    pick_up(&mut s, "memo");
+    let at = s.row("2 \u{b7} cue 2").center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.h.hover_at(at);
+    s.frame();
+    for pressed in [true, false] {
+        s.h.event(Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Secondary,
+            pressed,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("wait", 0)]);
+    s.h.drop_at(at);
+    s.frame();
+    s.settle();
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("memo", 0), ("wait", 0)]);
+}
+
+/// A cue type dragged onto a list window makes the cue in that window's list, not in the list
+/// the workspace window shows under it.
+#[test]
+fn a_cue_type_is_dragged_into_a_list_window() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let first = s.window().list;
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    s.click(strings::NEW_LIST);
+    s.until("the new list", |s| s.window().list != first);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.settle();
+    let at = all_at(&s, "2 \u{b7} cue 2")[0].center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(button(&s, "memo"), at);
+    let cues = |s: &Screen, list| s.store().list(list).unwrap().cues.len();
+    s.until("the memo", |s| cues(s, first) == 3);
+    assert_eq!(cues(&s, s.window().list), 0);
+    let theirs = s.window().list_windows[0].selection();
+    let made = theirs.one().expect("chosen there");
+    let cue = s.store().cue(made).unwrap();
+    assert!(matches!(cue.kind, CueKind::Memo));
+}
+
+/// A drop on the Timecode Status window lands nowhere, not in the list under it.
+#[test]
+fn a_drop_on_a_window_over_the_list_lands_nowhere() {
+    use openlab_app::strings::timecode as tc;
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 8]);
+    s.menu(
+        openlab_app::strings::menu::WINDOW,
+        strings::action(Action::TimecodeStatus),
+    );
+    let float = s.h.get_by_role_and_label(Role::CheckBox, tc::FLOAT).rect();
+    let over = float.center() + eframe::egui::vec2(0.0, 120.0);
+    s.drag(button(&s, "memo"), over);
+    s.settle();
+    assert_eq!(s.window().rows.all().len(), 8);
+}
+
+/// The Help menu has openLab's help, the crash reports and the licences, and each says so where
+/// there is nothing to show.
+#[test]
+fn the_help_menu_says_what_it_has_nothing_to_show_for() {
+    use openlab_app::strings::menu as m;
+    let mut s = Screen::workspace();
+    for (item, says) in [
+        (strings::HELP_ITEM, strings::NO_HELP),
+        (m::CRASH_REPORTS, strings::NO_CRASH_REPORTS),
+        (m::LICENCES, strings::NO_LICENCES),
+    ] {
+        s.menu(m::HELP, item);
+        s.until(says, |s| s.shows(says));
+        s.click(strings::OK);
+        s.settle();
+        assert!(!s.shows(says));
+    }
+}
+
+/// How a Network cue's 1D graph and 2D canvas are left with a point chosen, and the points they
+/// hold.
+type Chosen = (fn() -> Screen, fn(&Screen) -> usize);
+
+fn chosen_on_network() -> [(&'static str, Chosen); 2] {
+    fn graph() -> Screen {
+        let (mut s, _socket) = network_cue();
+        make_fade(&mut s, "/x #v#", "1D fade", "10");
+        choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+        s.click_at(graph_at(&s, 0.5, 0.8), NONE);
+        s.settle();
+        s
+    }
+    fn canvas() -> Screen {
+        let (mut s, _socket) = network_cue();
+        draw_two(&mut s);
+        choose_all_points(&mut s);
+        s
+    }
+    [
+        ("1D", (graph, |s| network(s).fade_curve.points.len())),
+        ("2D", (canvas, |s| network(s).path.points.len())),
+    ]
+}
+
+/// Delete removes the point drawn chosen, whatever key or menu came before, and a second one
+/// never the cue.
+#[test]
+fn delete_takes_the_chosen_point_and_never_the_cue_on_a_network_fade() {
+    let keys = [
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::Tab,
+        Key::Delete,
+        Key::Backspace,
+    ];
+    for (name, (chosen, points)) in chosen_on_network() {
+        for (key, menu) in keys.iter().flat_map(|k| [(*k, false), (*k, true)]) {
+            let told = format!("{name} {key:?} menu={menu}");
+            let mut s = chosen();
+            let rows = s.row_names().len();
+            if menu {
+                open_and_close(&mut s, strings::NET_RATE);
+            }
+            let mut had = points(&s);
+            s.key(NONE, key);
+            if !matches!(key, Key::Delete | Key::Backspace) {
+                had = points(&s);
+                s.key(NONE, Key::Delete);
+            }
+            assert_eq!(s.row_names().len(), rows, "{told}: the cue stays");
+            assert!(points(&s) < had, "{told}: a point goes");
+            if matches!(key, Key::Delete | Key::Backspace) {
+                s.key(NONE, Key::Delete);
+                assert_eq!(s.row_names().len(), rows, "{told}: the cue stays again");
+            }
+        }
+    }
+}
+
+/// No key acts on a chosen point while a menu is open over it.
+#[test]
+fn an_open_menu_keeps_the_keys_from_a_network_fades_chosen_points() {
+    for (name, (chosen, points)) in chosen_on_network() {
+        for key in [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Tab,
+            Key::Delete,
+            Key::Backspace,
+        ] {
+            let mut s = chosen();
+            let rows = s.row_names().len();
+            let before = (points(&s), network(&s).clone());
+            let at =
+                s.h.get_by_role_and_label(Role::ComboBox, strings::NET_RATE)
+                    .rect();
+            s.click_at(at.center(), NONE);
+            s.settle();
+            s.key(NONE, key);
+            assert_eq!(s.row_names().len(), rows, "{name} {key:?}: the cue stays");
+            assert_eq!((points(&s), network(&s).clone()), before, "{name} {key:?}");
+        }
+    }
+}
+
+/// Once an undo took the chosen point, Delete still never removes the cue.
+#[test]
+fn delete_leaves_the_cue_once_undo_took_the_chosen_point() {
+    for (name, (chosen, points)) in chosen_on_network() {
+        let mut s = chosen();
+        let rows = s.row_names().len();
+        while points(&s) > 0 {
+            s.key(CTRL, Key::Z);
+        }
+        s.key(NONE, Key::Delete);
+        assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }

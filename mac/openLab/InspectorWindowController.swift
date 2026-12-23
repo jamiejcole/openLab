@@ -88,6 +88,14 @@ final class InspectorWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// Puts the window on screen with no box holding the caret: ordering it in gives the first one the caret,
+    /// which would take GO's key from the cue list.
+    func show() {
+        guard let window, !window.isVisible else { return }
+        window.orderFront(nil)
+        window.makeFirstResponder(nil)
+    }
+
     /// Takes the inspector's view out of this window (it is going back into the workspace window).
     func releaseInspector() {
         inspector.view.removeFromSuperview()

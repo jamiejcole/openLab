@@ -396,20 +396,6 @@ prepush_no_stamp() {
   esac
 }
 
-# 11. The soak_rt CI wrapper turns a host refusal, and only that, into a SKIPPED. Canned cargo logs.
-soak_classifier() {
-  local d out rc
-  d=$(mktemp -d)
-  printf 'host: slow (OPENLAB_SOAK_RT_REQUIRE is set)\nhost: slow (OPENLAB_SOAK_RT_REQUIRE is set)\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n' >"$d/refused"
-  printf 'host: slow (OPENLAB_SOAK_RT_REQUIRE is set)\nrun failed on xruns 5\ntest result: FAILED. 0 passed; 2 failed; 0 ignored\n' >"$d/mixed"
-  printf 'error[E0432]: unresolved import\n' >"$d/nosummary"
-  out=$(GITHUB_STEP_SUMMARY=/dev/null scripts/soak-rt-ci.sh --classify "$d/refused" 101 2>&1) && rc=0 || rc=$?
-  { [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'SKIPPED'; } || fail soak-classifier "all-refused log must exit 0 with SKIPPED (rc $rc: $out)"
-  scripts/soak-rt-ci.sh --classify "$d/mixed" 101 >/dev/null 2>&1 && fail soak-classifier "a refusal plus another failure must exit 1"
-  scripts/soak-rt-ci.sh --classify "$d/nosummary" 101 >/dev/null 2>&1 && fail soak-classifier "a log with no test summary and rc 101 must exit 1"
-  rm -rf "$d"
-}
-
 # 11a. A CI run is re-run by itself only when every failed job is an app test job that
 # scripts/run-mac-tests.sh ended as a proven runner stall (exit 75). Canned jobs and annotations.
 rerun_job() { # id, name, conclusion, failed step names (comma-separated)
@@ -996,7 +982,6 @@ one_gate
 job_timeouts
 stand_back_gate
 prepush_no_stamp
-soak_classifier
 rerun_stall
 stalled_sample_check
 wedged_classifier

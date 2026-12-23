@@ -500,6 +500,9 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
                         chosen = Some(NewStage::OnRoute(route.id));
                     }
                 }
+                if chosen.is_some() {
+                    ui.close();
+                }
                 chosen
             },
         );
@@ -759,6 +762,9 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
                 }
                 if ui.button(words::ADD_ROUTE_NONE).clicked() {
                     chosen = Some(NewRoute::Nowhere);
+                }
+                if chosen.is_some() {
+                    ui.close();
                 }
                 chosen
             },
@@ -1156,20 +1162,18 @@ fn guides_cell(
     }
     painter.circle_stroke(swatch.center(), radius, Stroke::new(1.0, look.label_dim));
     let response = response.on_hover_text(words::GUIDE_COLOUR_TIP);
-    egui::Popup::from_toggle_button_response(&response)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            let mut picked = colour.unwrap_or(Color32::WHITE);
-            if egui::color_picker::color_picker_color32(
-                ui,
-                &mut picked,
-                egui::color_picker::Alpha::Opaque,
-            ) {
-                let value = Some(GuideColour([picked.r(), picked.g(), picked.b()]));
-                put(view, route.id, RouteProperty::GuideColour { value });
-                super::route_displays(view);
-            }
-        });
+    controls::popover(&response).show(|ui| {
+        let mut picked = colour.unwrap_or(Color32::WHITE);
+        if egui::color_picker::color_picker_color32(
+            ui,
+            &mut picked,
+            egui::color_picker::Alpha::Opaque,
+        ) {
+            let value = Some(GuideColour([picked.r(), picked.g(), picked.b()]));
+            put(view, route.id, RouteProperty::GuideColour { value });
+            super::route_displays(view);
+        }
+    });
 }
 
 // MARK: Output Devices
