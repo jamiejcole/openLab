@@ -1268,10 +1268,9 @@ fn open_recovery(
     };
     let mut notices = load_notices(&shown);
     let path = named_show_path(&text, entry).filter(|path| {
-        match {
-            let _ = resolved.set(file_key(path));
-            why_not_bound(path, entry, others)
-        } {
+        // Said before it is bound: a template change waits for it.
+        let _ = resolved.set(file_key(path));
+        match why_not_bound(path, entry, others) {
             None => true,
             Some(why) => {
                 notices.push(notice(
@@ -3148,11 +3147,9 @@ impl Control {
             return;
         }
         // Another doc may have been saved to this path while it was read.
-        // A change still waiting for this doc finds it installed, and is refused itself.
-        let mut held = self.holdings(None);
-        if self.eng.templates.not_gone_ahead() {
-            held = held.without(Holder::TemplateChange);
-        }
+        // Not against a template change: one that could cross this open waited for its key, or
+        // will find the doc, and is refused itself.
+        let held = self.holdings(None).without(Holder::TemplateChange);
         if let Some(path) = &parts.path
             && let Some(by) = held.holder(path, &lexical_key(path))
         {
