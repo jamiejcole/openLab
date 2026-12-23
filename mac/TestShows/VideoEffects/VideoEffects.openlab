@@ -1,0 +1,737 @@
+{
+  "format_version": 9,
+  "workspace": {
+    "id": "00000000-0000-0000-0000-0000000000f0",
+    "name": "VideoEffects",
+    "settings": {
+      "copy_media_on_add": false,
+      "min_go_interval": 0.5,
+      "panic_duration": 3.0,
+      "autosave_interval": 30.0,
+      "osc_access": {
+        "no_passcode": {
+          "view": false,
+          "edit": false,
+          "control": false
+        },
+        "passcodes": [
+          {
+            "passcode": "1234",
+            "rights": {
+              "view": true,
+              "edit": true,
+              "control": true
+            }
+          }
+        ]
+      },
+      "output_max_db": 12.0,
+      "output_min_db": -60.0,
+      "hotkeys": {
+        "go": {
+          "key": "space",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "stop_all": null,
+        "pause_all": null,
+        "resume_all": {
+          "key": "]",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "load_selected": {
+          "key": "l",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "pause_resume_selected": {
+          "key": "p",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "start_selected": null,
+        "stop_selected": null,
+        "reset_selected": null,
+        "preview_selected": {
+          "key": "v",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "panic_selected": {
+          "key": "s",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_number": {
+          "key": "n",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_name": {
+          "key": "q",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_notes": {
+          "key": "o",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_target": {
+          "key": "t",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_pre_wait": {
+          "key": "e",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_duration": {
+          "key": "d",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_post_wait": {
+          "key": "w",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "cycle_continue": {
+          "key": "c",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "toggle_flag": {
+          "key": "f",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        }
+      },
+      "auto_number_increment": 0.5,
+      "new_cues_auto_load": false
+    },
+    "patches": [
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Main PA",
+        "master_db": 0.0,
+        "outputs": [
+          {
+            "level_db": 0.0,
+            "mute": false,
+            "polarity_inverted": false
+          },
+          {
+            "level_db": -1.5,
+            "mute": false,
+            "polarity_inverted": true
+          }
+        ]
+      }
+    ],
+    "network_patches": [],
+    "routes": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000f1",
+        "name": "Output 1",
+        "width": 1920,
+        "height": 1080,
+        "rotation": 0,
+        "scaling": "fill"
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000f2",
+        "name": "Output 2",
+        "width": 1280,
+        "height": 720,
+        "rotation": 0,
+        "scaling": "fill"
+      }
+    ],
+    "stages": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000f1",
+        "name": "Stage 1",
+        "width": 1920,
+        "height": 1080,
+        "keep_black": false,
+        "layer": 1,
+        "regions": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000f1",
+            "route": "00000000-0000-0000-0000-0000000000f1",
+            "x": 0,
+            "y": 0,
+            "width": 1920,
+            "height": 1080
+          }
+        ]
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000f2",
+        "name": "Side screen",
+        "width": 1280,
+        "height": 720,
+        "keep_black": false,
+        "layer": 1,
+        "regions": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000f2",
+            "route": "00000000-0000-0000-0000-0000000000f2",
+            "x": 0,
+            "y": 0,
+            "width": 1280,
+            "height": 720
+          }
+        ]
+      }
+    ],
+    "cue_lists": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000f3",
+        "name": "Main",
+        "cues": [
+          {
+            "id": "00000000-0000-0000-0000-0000000fc001",
+            "number": "1",
+            "name": "Backdrop",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "video",
+              "media": "media/still.png",
+              "stage": "00000000-0000-0000-0000-0000000000f1",
+              "duration": null
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000fc002",
+            "number": "2",
+            "name": "Ghost over the backdrop",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "video",
+              "media": "media/clip.mov",
+              "stage": "00000000-0000-0000-0000-0000000000f1",
+              "duration": null,
+              "blend_mode": "screen",
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe001",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": 0.25,
+                    "contrast": 1.5,
+                    "hue": 0.0,
+                    "saturation": 0.5
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe002",
+                  "on": true,
+                  "kind": "tint",
+                  "params": {
+                    "mode": 1.0,
+                    "red": 1.0,
+                    "green": 0.5,
+                    "blue": 0.0,
+                    "amount": 0.8
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe003",
+                  "on": false,
+                  "kind": "key",
+                  "params": {
+                    "screen": 0.0,
+                    "threshold": 0.3,
+                    "softness": 0.1,
+                    "spill": 0.5
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe004",
+                  "on": true,
+                  "kind": "plugin",
+                  "params": {
+                    "format": "xx",
+                    "identifier": "a.b",
+                    "name": "A plug-in with a long name from another computer",
+                    "state": ""
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000fc003",
+            "number": "3",
+            "name": "Ghost turns grey",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "fade",
+              "target": "00000000-0000-0000-0000-0000000fc002",
+              "duration": 3.0,
+              "mode": "absolute",
+              "curve": {
+                "audio_domain": "linear",
+                "rising": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                },
+                "falling": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                }
+              },
+              "levels": {
+                "master_db": null,
+                "output_db": [],
+                "crosspoints": []
+              },
+              "stop_target_when_done": false
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000fc004",
+            "number": "4",
+            "name": "Backdrop fades",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "fade",
+              "target": "00000000-0000-0000-0000-0000000fc001",
+              "duration": 3.0,
+              "mode": "absolute",
+              "curve": {
+                "audio_domain": "linear",
+                "rising": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                },
+                "falling": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                }
+              },
+              "levels": {
+                "master_db": null,
+                "output_db": [],
+                "crosspoints": []
+              },
+              "stop_target_when_done": false
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000fc005",
+            "number": "5",
+            "name": "Title",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "text",
+              "stage": "00000000-0000-0000-0000-0000000000f1",
+              "fill_stage": true,
+              "fill_style": "fit",
+              "translation": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "scale_locked": true,
+              "orientation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "crop": {
+                "top": 0.0,
+                "bottom": 0.0,
+                "left": 0.0,
+                "right": 0.0
+              },
+              "anchor": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "opacity": 1.0,
+              "layer": 1000,
+              "smooth": true,
+              "text": "Text",
+              "font": "Helvetica-Bold",
+              "font_size": 72.0,
+              "text_colour": "#ffffff",
+              "background": null,
+              "align": "centre",
+              "width": null,
+              "line_spacing": 1.0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000fc006",
+            "number": "6",
+            "name": "Ghost, entries to look at",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "fade",
+              "target": "00000000-0000-0000-0000-0000000fc002",
+              "duration": 3.0,
+              "mode": "absolute",
+              "curve": {
+                "audio_domain": "linear",
+                "rising": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                },
+                "falling": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                }
+              },
+              "levels": {
+                "master_db": null,
+                "output_db": [],
+                "crosspoints": []
+              },
+              "stop_target_when_done": false,
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe001",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": -0.5,
+                    "contrast": -0.5,
+                    "hue": 0.0,
+                    "saturation": 0.0
+                  },
+                  "fade": [
+                    "contrast"
+                  ]
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe002",
+                  "on": false,
+                  "kind": "tint",
+                  "params": {
+                    "mode": 1.0,
+                    "red": 1.0,
+                    "green": 0.5,
+                    "blue": 0.0,
+                    "amount": 0.8
+                  },
+                  "fade": [
+                    "amount"
+                  ]
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe009",
+                  "on": true,
+                  "kind": "gamma",
+                  "params": {
+                    "power": 2.0
+                  },
+                  "fade": [
+                    "power"
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-0000000fc007",
+            "number": "7",
+            "name": "Ghost, a little brighter",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "fade",
+              "target": "00000000-0000-0000-0000-0000000fc002",
+              "duration": 3.0,
+              "mode": "relative",
+              "curve": {
+                "audio_domain": "linear",
+                "rising": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                },
+                "falling": {
+                  "type": "parametric",
+                  "parameter": 1.0,
+                  "points": []
+                }
+              },
+              "levels": {
+                "master_db": null,
+                "output_db": [],
+                "crosspoints": []
+              },
+              "stop_target_when_done": false,
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000fe001",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": -0.25,
+                    "contrast": 0.0,
+                    "hue": 0.0,
+                    "saturation": 0.0
+                  },
+                  "fade": [
+                    "brightness"
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

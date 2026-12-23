@@ -2173,14 +2173,14 @@ final class InspectorLevelsTests: XCTestCase {
         await assertEventually("the box in the engine") { self.modelKind(Self.fade)?["rate"]?["on"] == .bool(true) }
         XCTAssertEqual(p.rateCheck.state, .on, "and after")
         p.rateField.stringValue = "2"
-        endEditing(p.rateField, p)
+        endEditing(p.rateField, p.rate)
         await assertEventually("the rate to fade to") { self.modelKind(Self.fade)?["rate"]?["to"]?.doubleValue == 2 }
         XCTAssertEqual(modelKind(Self.fade)?["rate"]?["on"], .bool(true), "the box kept")
         let sentBefore = sent.count
         for bad in ["0", "-1", "abc"] {
             vc.messageLabel.stringValue = ""
             p.rateField.stringValue = bad
-            endEditing(p.rateField, p)
+            endEditing(p.rateField, p.rate)
             XCTAssertEqual(vc.messageLabel.stringValue, loc("timeLoops.invalid.rate"), bad)
             XCTAssertEqual(p.rateField.stringValue, "2", "put back after '\(bad)'")
         }
@@ -3639,6 +3639,8 @@ final class AudioEffectsTests: XCTestCase {
         wc.window?.setContentSize(NSSize(width: 800, height: 500))
         await show(Self.full)
         let long = rows[4]
+        long.name.stringValue += " " + long.name.stringValue
+        long.needsLayout = true
         long.layoutSubtreeIfNeeded()
         XCTAssertLessThan(long.name.frame.width, long.name.attributedStringValue.size().width, "the name is cut")
         for button in [long.check, long.edit, long.remove] {
@@ -3779,7 +3781,7 @@ final class AudioEffectsTests: XCTestCase {
         }
         XCTAssertTrue(vc.effectWindows.open.isEmpty)
         let gone = try XCTUnwrap(fadeRows.last)
-        XCTAssertTrue(gone.name.stringValue.contains(loc("fade.effects.gone")))
+        XCTAssertTrue(gone.trouble.stringValue == loc("fade.effects.gone"))
         XCTAssertFalse(gone.remove.isHidden, "it can be taken off the Fade")
         gone.remove.performClick(nil)
         await assertEventually { !self.effects(Self.fade).contains { $0.id == target[0].id } }

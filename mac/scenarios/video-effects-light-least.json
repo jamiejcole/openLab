@@ -1,0 +1,43 @@
+{
+  "about": "Video FX tabs (#1006), light, at the least window with the sidebar shown: the names shorten, the buttons stay whole, the controls scroll; the same for a Fade with a value out of range; then Show Mode, read only.",
+  "show": "VideoEffects",
+  "displays": "V1:1920x1080",
+  "media": {
+    "media/clip.mov": 20,
+    "media/still.png": 1
+  },
+  "window": {
+    "width": 800,
+    "height": 500
+  },
+  "appearance": "light",
+  "steps": [
+    {"advance": 0.3},
+    {"select": "2"},
+    {"tab": "videoFx"},
+    {"shot": "colour"},
+    {"click": "effect-row-2"},
+    {"shot": "tint"},
+    {"scroll": "effect-controls-scroll", "dy": -60},
+    {"shot": "controls-scrolled"},
+    {"select": "6"},
+    {"tab": "fadeVideoFx"},
+    {"shot": "fade-out-of-range"},
+    {"scroll": "effect-controls-scroll", "dy": -60},
+    {"shot": "fade-scrolled"},
+    {"resize": [1200, 800]},
+    {"select": "2"},
+    {"focus": "inspector-window"},
+    {"resize": [1100, 400]},
+    {"focus": "workspace"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"focus": "inspector-window"},
+    {"shot": "show-mode"},
+    {"click": "effect-row-2"},
+    {"shot": "show-mode-another-read"},
+    {"focus": "workspace"},
+    {"select": "6"},
+    {"focus": "inspector-window"},
+    {"shot": "show-mode-fade"}
+  ]
+}

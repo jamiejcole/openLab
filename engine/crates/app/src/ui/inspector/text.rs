@@ -515,7 +515,7 @@ fn wells(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &TextStyle) 
 }
 
 /// A colour well whose click opens a colour picker under it: the colour picked, if one was.
-fn well(ui: &mut Ui, now: Color32, name: &str) -> Option<Color32> {
+pub fn well(ui: &mut Ui, now: Color32, name: &str) -> Option<Color32> {
     let response = ctl::colour_well(ui, now, name).on_hover_text(name);
     ctl::popover(&response)
         .show(|ui| {

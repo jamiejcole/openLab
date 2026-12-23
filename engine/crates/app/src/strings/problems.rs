@@ -43,6 +43,17 @@ fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// Of a Fade that moves nothing; `tabs`: those of its tabs that have something to tick.
+pub fn nothing_to_fade(tabs: &[&str]) -> String {
+    let words = "Nothing is ticked to fade.";
+    let named = match tabs {
+        [] => return words.to_owned(),
+        [one] => (*one).to_owned(),
+        [most @ .., last] => format!("{} or {last}", most.join(", ")),
+    };
+    format!("{words} Tick what it is to change on its {named} tab.")
+}
+
 /// What is wrong with a cue and what to do. `kind`: the wire kind of the cue (`timecode`, `fade`,
 /// `reset`...), for the problems whose fix is on another tab for it.
 pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
@@ -59,9 +70,7 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
             "{} is a kind of cue this cue cannot act on. Choose another target on the Basics tab.",
             cue(*target)
         ),
-        WireProblem::NothingToFade => {
-            "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.".into()
-        }
+        WireProblem::NothingToFade => nothing_to_fade(&[]),
         WireProblem::EffectMissing { list, .. } => match list {
             Medium::Sound => {
                 "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()

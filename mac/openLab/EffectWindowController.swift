@@ -156,23 +156,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
 
     private func send(_ values: [(key: String, value: JSONValue)], gesture: String?) {
         guard let shown = Self.shown(effectID, of: cue, in: edits) else { return }
-        let new = values.filter { value in
-            guard let param = editor.spec.param(value.key) else { return false }
-            if case .bool(let on) = value.value { return shown.entry.isTicked(param) != on }
-            return value.value.doubleValue != shown.entry.number(param)
-        }
-        guard !new.isEmpty else { return }
-        say("")
-        // Several values of one change share a key too, so they are one undo step.
-        let key = gesture ?? (new.count > 1 ? EffectEdits.gesture(cue, effectID) : nil)
-        if shown.isStored {
-            edits.send(new.map { .setParam(effectID, key: $0.key, $0.value) }, to: cue, gesture: key)
-        } else {
-            // The Fade has no entry for this effect yet: its first one carries the change.
-            var entry = shown.entry
-            for value in new { entry.set(value.key, value.value) }
-            edits.send([.add(entry, at: edits.effects(of: cue).count)], to: cue, gesture: key)
-        }
+        if edits.set(values, of: shown, cue: cue, gesture: gesture) { say("") }
     }
 
     @objc private func onClicked() {
@@ -203,12 +187,22 @@ extension EffectEdits {
         FadeEffect.list(fade: effects(of: fade), target: targetEffects(of: fade), catalogue: store.effects)
     }
 
+    /// The same for the picture of its target (`FadeEffect.pictures`).
+    func fadePictureEffects(of fade: ModelID) -> [FadeEffect] {
+        FadeEffect.pictures(
+            fade: effects(of: fade, .picture), target: targetEffects(of: fade, .picture), catalogue: store.effects,
+            relative: isRelative(fade))
+    }
+
+    /// Whether the Fade `fade` adds its values to its target's.
+    func isRelative(_ fade: ModelID) -> Bool { cue(fade)?.raw["kind"]?["mode"]?.stringValue == "relative" }
+
     /// The effects of the cue the Fade `fade` aims at.
-    func targetEffects(of fade: ModelID) -> [CueEffect] {
+    func targetEffects(of fade: ModelID, _ medium: EffectMedium = .sound) -> [CueEffect] {
         guard let kind = cue(fade)?.raw["kind"], kind["target_type"]?.stringValue != "patch",
             let target = kind["target"]?.stringValue
         else { return [] }
-        return effects(of: ModelID(target))
+        return effects(of: ModelID(target), medium)
     }
 
     /// Ticks or unticks an effect of `cue`; on a Fade with no entry for it yet, that adds one at the defaults.
@@ -221,6 +215,24 @@ extension EffectEdits {
             entry.raw.set("on", .bool(on))
             send([.add(entry, at: effects(of: cue).count)], to: cue)
         }
+    }
+}
+
+extension EffectEdits {
+    /// Ticks or unticks one number of a picture's effect in the Fade `cue`. A tick also switches on an entry
+    /// that is off, which would move nothing.
+    func setTick(_ shown: FadeEffect, _ key: String, _ on: Bool, of cue: ModelID) {
+        guard shown.isStored else {
+            guard on else { return }
+            var entry = shown.entry
+            entry.setTick(key, true)
+            return send([.add(entry, at: effects(of: cue, .picture).count)], to: cue, in: .picture)
+        }
+        var edits: [EffectEdit] = []
+        if on, !shown.entry.isOn { edits.append(.setOn(shown.entry.id, true)) }
+        if shown.entry.ticks.contains(key) != on { edits.append(.setFade(shown.entry.id, key: key, on)) }
+        send(
+            edits, to: cue, in: .picture, gesture: edits.count > 1 ? Self.gesture(cue, shown.entry.id) : nil)
     }
 }
 

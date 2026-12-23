@@ -22,7 +22,9 @@ pub mod problems;
 pub mod settings;
 pub mod timecode;
 
-pub use problems::{Item, Label, named_detail, problem, reason, warning, warning_detail};
+pub use problems::{
+    Item, Label, named_detail, nothing_to_fade, problem, reason, warning, warning_detail,
+};
 
 pub const APP_NAME: &str = "openLab";
 
@@ -592,7 +594,6 @@ pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
 pub const POP_IN: &str = "Pop In Inspector Window";
-pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
 
 pub const INSPECTOR_COLOUR: &str = "Color";
 pub const TAKES_NO_TARGET: &str = "(takes no target)";
@@ -1255,6 +1256,7 @@ pub fn paste_category(category: crate::paste::Category) -> &'static str {
         Category::Devamp => "Devamp",
         Category::Network => "Network message",
         Category::AudioEffects => effects::PASTE_CATEGORY,
+        Category::VideoEffects => effects::PASTE_VIDEO_CATEGORY,
     }
 }
 
@@ -1297,7 +1299,8 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::DevampStopTarget => "Stop target when its slice ends",
         Prop::NetworkDestination => "Destination",
         Prop::NetworkMessage => "Address and arguments",
-        Prop::AudioEffects => effects::PASTE_PROPERTY,
+        Prop::AudioEffects | Prop::VideoEffects => effects::PASTE_PROPERTY,
+        Prop::BlendMode => effects::PASTE_BLEND,
     }
 }
 

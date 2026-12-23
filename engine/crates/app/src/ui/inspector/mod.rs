@@ -25,6 +25,7 @@ mod text;
 mod time_loops;
 mod timecode;
 pub mod triggers;
+pub mod video_fx;
 
 use std::collections::HashMap;
 
@@ -32,6 +33,8 @@ use eframe::egui::{
     self, Align, Frame, Id, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
 use openlab_core::{Command, Cue, CueId, CueKind};
+
+pub use text::well;
 
 use super::controls::{self as ctl, Size};
 use super::keys;
@@ -83,6 +86,7 @@ impl Tab {
                 | Self::Network
                 | Self::FadeGeometry
                 | Self::AudioFx
+                | Self::VideoFx
         )
     }
 }
@@ -187,6 +191,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             if chosen.iter().all(|c| fade_rate::shown(store, c)) {
                 tabs.push(Tab::AudioFx);
             }
+            if chosen.iter().all(|c| video_fx::shown(store, c)) {
+                tabs.push(Tab::VideoFx);
+            }
         }
         CueKind::Video { .. } => {
             tabs.push(Tab::Io);
@@ -200,6 +207,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 if !chosen.many() {
                     tabs.extend([Tab::Trim, Tab::AudioFx]);
                 }
+            }
+            if !chosen.many() {
+                tabs.push(Tab::VideoFx);
             }
         }
         CueKind::Text { .. } if !chosen.many() => {
@@ -1148,7 +1158,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.set_clip_rect(room.intersect(ui.clip_rect()));
-        tab(ui, view, chosen);
+        // Show Mode reads the tabs. Those of effects lock their own parts, so that another
+        // effect can be read.
+        let reads = matches!(view.win.inspector.tab, Tab::AudioFx | Tab::VideoFx);
+        let enabled = reads || !view.doc.show_mode();
+        ui.add_enabled_ui(enabled, |ui| tab(ui, view, chosen));
     });
     ui.advance_cursor_after_rect(whole);
 }
@@ -1260,6 +1274,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     fade_rate::show(ui, view, chosen);
                 }
                 Tab::AudioFx => effects::show(ui, view, chosen),
+                Tab::VideoFx => video_fx::show(ui, view, chosen),
                 _ => {
                     let side = levels::fade_side(chosen.first());
                     levels::show(ui, view, chosen, side);
@@ -1299,7 +1314,6 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::VideoFx => controls::video_fx(ui),
             Tab::Levels
             | Tab::Trim
             | Tab::FadeLevels
@@ -1309,7 +1323,8 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             | Tab::Text
             | Tab::Network
             | Tab::FadeGeometry
-            | Tab::AudioFx => {}
+            | Tab::AudioFx
+            | Tab::VideoFx => {}
         });
 }
 
@@ -1341,7 +1356,6 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         size: view.win.inspector.popped_size,
         ..Tool::Inspector.spec()
     };
-    let locked = view.doc.show_mode();
     let mut open = true;
     let mut frames = std::mem::take(&mut view.win.tools);
     let shown = tool_window::show_in(
@@ -1389,7 +1403,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             // Drawn in children that do not count toward the window's size: the edge-to-edge
             // parts reach past its inside, and counting them would widen the window each frame.
             let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(body));
-            inside.add_enabled_ui(!locked, |ui| show(ui, view));
+            show(&mut inside, view);
             let mut footer = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(foot.shrink2(egui::vec2(12.0, 0.0)))
