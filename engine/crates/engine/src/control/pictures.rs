@@ -1688,19 +1688,15 @@ impl DocCx<'_> {
                     self.start_if_open(id, fx);
                     return;
                 }
-                let paused = self.resume_glide((run, paused), at, fx);
+                // Without sound there is no stream to read: at the fade's rate to the sample.
+                if !self.run_has_sound(cue, run) {
+                    self.take_up_glide(run, at, 0.001, fx);
+                }
                 self.play_picture(cue, run, at, offset, 0, false, fx);
                 // Its sound resumes on the same sample (a picture that could not play on has
                 // failed or waits, and its cue's end takes the sound).
                 if self.eng.pictures.find(doc, run).is_some() {
-                    let resume = Action::ResumeVoice {
-                        cue,
-                        run,
-                        paused,
-                        at,
-                        offset,
-                    };
-                    self.sound_action(&resume, fx);
+                    self.sound_action(action, fx);
                 }
             }
             Action::PauseVoice {
@@ -3283,8 +3279,7 @@ impl DocCx<'_> {
     /// sound has swapped, never apart from it; a stream late for it plans both again a lead later
     /// (`ask`), and one given up leaves both at the rate they play. Without a sound to wait for
     /// the picture takes it at once; paused, it is planned from where the picture froze for its
-    /// resume, its sound with it, and again on the resume from the rate the fade has come to by
-    /// then ([`Self::resume_glide`]).
+    /// resume, its sound with it, and again as the fade goes on ([`Self::take_up_glide`]).
     ///
     /// Its tables go to frames at 1 and its own time is turned into theirs by the glide, so a
     /// devamp, an edit, a pause, a seek, a late sound and its length all go on from there; one
@@ -3293,14 +3288,13 @@ impl DocCx<'_> {
     /// (`play_from`). A run whose picture is not up and playing a movie's plan otherwise (a
     /// still, a stopping picture) keeps its rate.
     fn glide_picture(&mut self, run: RunId, ask: RateAsk, fresh: bool, fx: &mut Effects) {
-        self.glide_from((run, run), ask, None, fresh, fx);
+        self.glide_from(run, ask, None, fresh, fx);
     }
 
-    /// [`Self::glide_picture`] from the rate `from` (`None`: the one the run has), its sound
-    /// still under run `sounds`.
+    /// [`Self::glide_picture`] from the rate `from` (`None`: the one the run has).
     fn glide_from(
         &mut self,
-        (run, sounds): (RunId, RunId),
+        run: RunId,
         ask: RateAsk,
         from: Option<f64>,
         fresh: bool,
@@ -3383,6 +3377,7 @@ impl DocCx<'_> {
         };
         // Paused, an earlier fade has gone on meanwhile.
         let gone_on = l.fading.as_ref().filter(|_| paused).map(|w| w.rate(swap));
+        let taken_up = from.is_some();
         let from = from.or(gone_on).unwrap_or_else(|| plan.rate_at(own));
         let glide = Glide {
             own,
@@ -3398,13 +3393,16 @@ impl DocCx<'_> {
         if !glide.ok() {
             return;
         }
-        l.fading = Some(Wish {
-            from,
-            to: glide.to,
-            start: ask.at.max(swap),
-            frames: ask.frames,
-            curve: ask.curve.clone(),
-        });
+        // A fade taken up again (`take_up_glide`) stays the one it was.
+        if !taken_up {
+            l.fading = Some(Wish {
+                from,
+                to: glide.to,
+                start: ask.at.max(swap),
+                frames: ask.frames,
+                curve: ask.curve.clone(),
+            });
+        }
         let warp = glide.warp();
         let point = frames_of(glide.plan, rate.get());
         // Its sound goes on from the point, at 1 along the line from there.
@@ -3513,29 +3511,24 @@ impl DocCx<'_> {
                 line,
                 hand_over: None,
             };
-            self.sound_seek(cue, (run, sounds), swap, to, fx);
+            self.sound_seek(cue, (run, run), swap, to, fx);
         }
     }
 
-    /// Before run `run`, paused as `paused`, plays on from sample `at`: a rate fade that went on
-    /// while it was held is taken up where it is by then, the picture and its sound gliding on
-    /// from the rate it has, over the time it has left. The run its sound is under after it.
-    fn resume_glide(
-        &mut self,
-        (run, paused): (RunId, RunId),
-        at: SampleTime,
-        fx: &mut Effects,
-    ) -> RunId {
+    /// Paused run `run` takes a rate fade that goes on while it is held up where it is on sample
+    /// `at`, to glide from the rate the fade has then over the time it has left; `close`: not if
+    /// it is as close as that to it already.
+    fn take_up_glide(&mut self, run: RunId, at: SampleTime, close: f64, fx: &mut Effects) {
         let live = (self.eng.pictures.find(self.doc.id, run))
             .and_then(|id| self.eng.pictures.live.get(&id));
         let Some(l) = live.filter(|l| l.ends.is_none()) else {
-            return paused;
+            return;
         };
         let (Some(w), Some(plan), Some((None, held))) = (&l.fading, &l.plan, l.motion) else {
-            return paused;
+            return;
         };
-        let Some((from, frames)) = w.left(at, plan.rate_at(held)) else {
-            return paused;
+        let Some((from, frames)) = w.left(at, plan.rate_at(held), close) else {
+            return;
         };
         let ask = RateAsk {
             at,
@@ -3543,11 +3536,23 @@ impl DocCx<'_> {
             frames,
             curve: w.curve.clone(),
         };
-        self.glide_from((run, paused), ask, Some(from), false, fx);
-        if self.doc.voices.has_run(run) {
-            run
-        } else {
-            paused
+        self.glide_from(run, ask, Some(from), false, fx);
+    }
+
+    /// Each paused run with sound whose rate a fade moves on meanwhile is made ready for its
+    /// resume as an Audio cue's voice is (`Voices::follow_rates`), each tick: its sound's stream
+    /// is read ahead, no faster than a cue's seeks, so picture and sound resume at once.
+    pub(super) fn follow_held_glides(&mut self, now: SampleTime, fx: &mut Effects) {
+        let doc = self.doc.id;
+        let held: Vec<(CueId, RunId)> = (self.eng.pictures.live.values())
+            .filter(|l| l.doc == doc && l.fading.is_some())
+            .filter(|l| matches!(l.motion, Some((None, _))) && l.wait.is_none())
+            .map(|l| (l.cue, l.run))
+            .collect();
+        for (cue, run) in held {
+            if self.run_has_sound(cue, run) && self.doc.voices.seek_gate_open(cue, now) {
+                self.take_up_glide(run, now, 0.02, fx);
+            }
         }
     }
 

@@ -5349,6 +5349,9 @@ fn a_rate_fade_of_a_paused_video_cue_is_there_on_the_resume() {
         let end = (fade + samples(1.0 + if begun { MOVE_LEAD_S } else { 0.0 })).max(resumed);
         run_to(&mut s, resumed + samples(0.15));
         together_gliding(&mut s, &what);
+        // At once, with no wait for a stream: a stem beside it stays in step.
+        let soon = sound_at(&s, resumed + samples(0.02));
+        assert!(soon.is_some_and(|at| at < 0.85), "{what}: {soon:?}");
         gliding_at(&mut s, end + samples(0.15), 2.0, &what);
         expect_state(&s, 1, CueState::Running, &what);
         assert_eq!(s.stalls(), 0, "{what}");

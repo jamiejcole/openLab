@@ -56,11 +56,8 @@ impl Voices {
                 run,
                 paused,
                 at,
-                offset,
-            } => {
-                self.resume_at_its_rate((cue, paused), at, offset, env, fx);
-                self.resume(cue, run, paused, at, env, fx);
-            }
+                ..
+            } => self.resume(cue, run, paused, at, env, fx),
             Action::Ramp {
                 run,
                 at,
@@ -197,7 +194,7 @@ impl Voices {
     }
 
     /// Whether a seek of `cue` may prepare a stream on sample `now`.
-    pub(super) fn seek_gate_open(&self, cue: CueId, now: SampleTime) -> bool {
+    pub(in crate::control) fn seek_gate_open(&self, cue: CueId, now: SampleTime) -> bool {
         self.seek_gate.get(&cue).is_none_or(|&t| now >= t)
     }
 
@@ -443,7 +440,7 @@ impl Voices {
     /// (a start or seek waiting for its stream) starts on the new device anyway: it only takes
     /// the fresh run. One that will have ended by the swap ends where it is.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn relocate(
+    fn relocate(
         &mut self,
         cue: CueId,
         run: RunId,
