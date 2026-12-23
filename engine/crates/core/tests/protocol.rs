@@ -4253,7 +4253,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 36;
+const ENGINE_PROBLEM_COUNT: usize = 37;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -4292,6 +4292,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InputPatchMissing { .. } => 33,
         CueProblem::InputUnavailable { .. } => 34,
         CueProblem::InputChannelsMissing { .. } => 35,
+        CueProblem::EffectMissing { .. } => 36,
     }
 }
 
@@ -4333,6 +4334,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InputPatchMissing { .. } => 33,
         WireProblem::InputUnavailable { .. } => 34,
         WireProblem::InputChannelsMissing { .. } => 35,
+        WireProblem::EffectMissing { .. } => 36,
     }
 }
 
@@ -4608,6 +4610,7 @@ fn resolution_table() -> Vec<(PatchResolution, WireResolution)> {
 
 fn problem_table() -> Vec<(CueProblem, WireProblem)> {
     let (_, t, _) = ids();
+    let effect = EffectId(uuid::Uuid::from_u128(7));
     let media = || MediaRef::new("audio/storm.wav");
     let resolution = PatchResolution::OutputCountMismatch {
         mapped: 2,
@@ -4625,6 +4628,10 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             WireProblem::TargetWrongKind { target: t },
         ),
         (CueProblem::NothingToFade, WireProblem::NothingToFade),
+        (
+            CueProblem::EffectMissing { effect },
+            WireProblem::EffectMissing { effect },
+        ),
         (CueProblem::PathTooShort, WireProblem::PathTooShort),
         (
             CueProblem::MissingFont {
@@ -6805,6 +6812,12 @@ fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
             vec![
                 CueProblem::TargetWrongKind { target },
                 CueProblem::NothingToFade,
+                CueProblem::PathTooShort,
+            ],
+            vec![
+                CueProblem::EffectMissing {
+                    effect: EffectId(uuid::Uuid::from_u128(u128::MAX)),
+                },
                 CueProblem::PathTooShort,
             ],
             vec![

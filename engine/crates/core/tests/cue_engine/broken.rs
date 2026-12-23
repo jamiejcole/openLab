@@ -1294,7 +1294,7 @@ fn a_fade_that_sets_no_level_is_broken_and_go_skips_it_even_with_stop_target() {
     assert_eq!(rig.state(2), CueState::Broken);
     assert_eq!(
         CueProblem::NothingToFade.to_string(),
-        "no levels, rate or picture values set to fade"
+        "no levels, rate, effects or picture values set to fade"
     );
     // Cue 1 plays; GO on the broken Fade does not stop it, even with "stop target when done".
     rig.go(0);
@@ -2026,4 +2026,73 @@ fn a_timecode_cue_is_broken_until_it_has_an_output_its_patch_has() {
         rig.problems(3),
         vec![CueProblem::PatchMissing { patch: patch_id(9) }]
     );
+}
+
+/// Flow 8: a Fade of effects is broken with nothing ticked, or with one ticked its target does not
+/// have, and says which; taking the effect away or giving it back shows at once.
+#[test]
+fn a_fade_of_effects_its_target_lacks_is_broken_and_says_so() {
+    let nothing = || vec![CueProblem::NothingToFade];
+    let missing = |n| {
+        vec![CueProblem::EffectMissing {
+            effect: effect_id(n),
+        }]
+    };
+    let fade_of = |list| {
+        let mut c = fade_with_no_levels(2, 1);
+        set_effects(&mut c.kind, effects(list));
+        c
+    };
+    let set = |rig: &mut Rig, now, n, list| {
+        set_effects(&mut rig.find_mut(n).kind, effects(list));
+        rig.tick(now)
+    };
+    let mut rig = Rig::checked(vec![
+        echoing(1),
+        fade_of(serde_json::json!([delay(1, 700.0)])),
+    ]);
+    assert!(rig.problems(2).is_empty());
+    let mut unticked = delay(1, 700.0);
+    unticked["on"] = false.into();
+    set(&mut rig, 1, 2, serde_json::json!([unticked]));
+    assert_eq!(rig.problems(2), nothing());
+    set(&mut rig, 2, 2, serde_json::json!([delay(1, 700.0)]));
+    assert!(rig.problems(2).is_empty());
+    let a = set(&mut rig, 3, 1, serde_json::json!([]));
+    assert_eq!(rig.problems(2), missing(1));
+    assert!(a.contains(&Action::StateChanged {
+        cue: id(2),
+        state: CueState::Broken,
+        at: 3
+    }));
+    // Another kind under the same id is another effect; and a level ticked too mends nothing.
+    set(
+        &mut rig,
+        4,
+        1,
+        serde_json::json!([{ "id": effect_id(1), "kind": "eq" }]),
+    );
+    if let CueKind::Fade { levels, .. } = &mut rig.find_mut(2).kind {
+        levels.master_db = Some(-6.0);
+    }
+    rig.tick(5);
+    assert_eq!(rig.problems(2), missing(1));
+    set(&mut rig, 6, 1, serde_json::json!([delay(1, 350.0)]));
+    assert!(rig.problems(2).is_empty());
+    // A Group has no effects: the ticks count for nothing.
+    if let CueKind::Fade { levels, target, .. } = &mut rig.find_mut(2).kind {
+        levels.master_db = None;
+        *target = Some(id(3));
+    }
+    rig.cues_mut().push(cue(3, group(vec![])));
+    rig.tick(7);
+    assert_eq!(rig.problems(2), nothing());
+}
+
+fn fade_with_no_levels(n: u128, target: u128) -> Cue {
+    let mut c = cue(n, fade(target));
+    if let CueKind::Fade { levels, .. } = &mut c.kind {
+        levels.master_db = None;
+    }
+    c
 }

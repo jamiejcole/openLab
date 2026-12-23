@@ -29,7 +29,8 @@ use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
 use crate::mic::InputResolution;
 use crate::midi::MidiPatch;
 use crate::model::{
-    CueId, InputPatchId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace,
+    CueId, EffectId, InputPatchId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId,
+    Workspace,
 };
 use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
@@ -69,6 +70,8 @@ struct Facts {
     patch_target: Option<PatchTargetFacts>,
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
+    /// Fade cues: the first ticked effect its target, which could have it, does not have.
+    effect_missing: Option<EffectId>,
     /// Fade cues in Path mode whose path has fewer than two points.
     path_too_short: bool,
 }
@@ -1171,6 +1174,9 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if f.nothing_to_fade {
         found.push(CueProblem::NothingToFade);
     }
+    if let Some(effect) = f.effect_missing {
+        found.push(CueProblem::EffectMissing { effect });
+    }
     if f.path_too_short {
         found.push(CueProblem::PathTooShort);
     }
@@ -1762,6 +1768,10 @@ fn facts_of<'w>(
         };
         own.into_iter().flat_map(|e| e.iter()).filter(|e| e.on)
     };
+    let effect_missing = (cue.kind.target().and_then(&cue_of))
+        .and_then(|t| t.kind.effects())
+        .and_then(|held| ticked().find(|e| held.get(e.id).is_none_or(|h| h.kind() != e.kind())))
+        .map(|e| e.id);
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
         _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
@@ -1771,6 +1781,7 @@ fn facts_of<'w>(
             && !(levels.input_db.iter().any(Option::is_some) && inputs_moved(target))
             && !((geometry.any() || path.on) && pictured(target))
             && !(rate.on && has_rate(target))
+            && effect_missing.is_none()
             && ticked().all(|e| e.kind().is_none())),
     };
     let path_too_short = !aimed_at_patch
@@ -1787,6 +1798,7 @@ fn facts_of<'w>(
         || mic.is_some()
         || patch_target.is_some()
         || nothing_to_fade
+        || effect_missing.is_some()
         || path_too_short)
         .then_some(Facts {
             target,
@@ -1800,6 +1812,7 @@ fn facts_of<'w>(
             mic,
             patch_target,
             nothing_to_fade,
+            effect_missing,
             path_too_short,
         })
 }

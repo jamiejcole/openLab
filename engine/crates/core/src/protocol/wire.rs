@@ -13,7 +13,7 @@ use crate::cue_engine::{
     Action, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning, GoIgnoredReason,
     PreviewIgnoredReason, SampleTime,
 };
-use crate::model::{CueId, CueListId, NetworkPatchId, PatchId, StageId};
+use crate::model::{CueId, CueListId, EffectId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
 
 /// The most a reason, device name or font name in a cue's problem takes as JSON (escapes
@@ -205,6 +205,10 @@ pub enum WireProblem {
         target: CueId,
     },
     NothingToFade,
+    /// A Fade cue has an effect ticked that its target does not have: `effect` is its id.
+    EffectMissing {
+        effect: EffectId,
+    },
     PathTooShort,
     NoMedia,
     MediaMissing {
@@ -323,6 +327,7 @@ impl From<&CueProblem> for WireProblem {
                 Self::NewTargetUnnumbered { target: *target }
             }
             CueProblem::NothingToFade => Self::NothingToFade,
+            CueProblem::EffectMissing { effect } => Self::EffectMissing { effect: *effect },
             CueProblem::PathTooShort => Self::PathTooShort,
             CueProblem::NoMedia => Self::NoMedia,
             CueProblem::MediaMissing { media } => Self::MediaMissing {

@@ -443,6 +443,11 @@ pub enum CueProblem {
     },
     /// A Fade cue that sets no level to fade (QLab: "No parameters set to fade").
     NothingToFade,
+    /// A Fade cue has an effect ticked that its target does not have (any more): `effect` is the
+    /// first such one, by its id in the target and the Fade.
+    EffectMissing {
+        effect: crate::model::EffectId,
+    },
     /// A Fade cue in Path mode whose path has fewer than two points (VID-05).
     PathTooShort,
     /// An Audio or Video cue with no media file.
@@ -588,7 +593,14 @@ impl fmt::Display for CueProblem {
                 write!(f, "new target {target} has no number")
             }
             Self::NothingToFade => {
-                write!(f, "no levels, rate or picture values set to fade")
+                write!(f, "no levels, rate, effects or picture values set to fade")
+            }
+            Self::EffectMissing { effect } => {
+                write!(
+                    f,
+                    "its target does not have effect {}, which it fades",
+                    effect.0
+                )
             }
             Self::PathTooShort => write!(f, "its path needs at least two points"),
             Self::NoMedia => write!(f, "no media file"),

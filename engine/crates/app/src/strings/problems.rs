@@ -62,6 +62,9 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
         WireProblem::NothingToFade => {
             "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.".into()
         }
+        WireProblem::EffectMissing { .. } => {
+            "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
+        }
         WireProblem::PathTooShort => {
             "Its path has fewer than two points. Draw at least two on the Geometry tab.".into()
         }
