@@ -32,6 +32,10 @@ struct CueStateStyle: Equatable {
         }
     }
 
+    /// A cue that has ended while its effects still sound: echoes growing smaller.
+    static let tailing = CueStateStyle(
+        icon: .stateTailing, labelKey: "cue.state.tailing", tint: MarkColour.caution)
+
     /// Why a cue is broken, for the tooltip: a run-time reason, else its static problems, else a
     /// group's warning about a descendant.
     /// Problems read as the Warnings list words them, fields filled in (`label` names ids).
@@ -124,13 +128,6 @@ extension WorkspaceStore {
         }
     }
 
-    /// The state mark a cue shows, in the cue list, the sidebar and a cart's tile alike, with its detail.
-    func displayStyle(_ id: ModelID) -> (style: CueStateStyle, detail: String?) {
-        let (state, detail) = displayState(id)
-        let own = auditioning.contains(id) && !previewing.contains(id)
-        return (own ? CueStateStyle.auditioning(state) : CueStateStyle.style(for: state), detail)
-    }
-
     /// The state a cue shows, in the cue list and the sidebar alike: its run state, else broken when it has
     /// static problems. A cue its lost device stopped reads paused, with the loss as its detail.
     func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) {
@@ -143,6 +140,22 @@ extension WorkspaceStore {
             reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
             label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType)
         return (state, detail)
+    }
+
+    /// The cue has ended and its effects still sound. One started again meanwhile runs, and one that has
+    /// become broken says so.
+    func isRingingOut(_ id: ModelID) -> Bool {
+        guard tailing.contains(id) else { return false }
+        let state = displayState(id).state
+        return state == .idle || state == .loaded
+    }
+
+    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds.
+    func stateMark(_ id: ModelID) -> (style: CueStateStyle, state: WireCueState, detail: String?) {
+        let (state, detail) = displayState(id)
+        if isRingingOut(id) { return (.tailing, state, detail) }
+        let own = auditioning.contains(id) && !previewing.contains(id)
+        return (own ? .auditioning(state) : .style(for: state), state, detail)
     }
 }
 

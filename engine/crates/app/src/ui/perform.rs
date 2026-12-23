@@ -32,6 +32,12 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
     ctx.send_viewport_cmd_to(id, command);
 }
 
+/// How long the clipboard's text may take after it was asked for: a frame, or for a list window,
+/// whose own drawing passes the request on, two, however long another program holds the clipboard;
+/// and this many seconds, however many frames are drawn.
+const PASTE_FRAMES: u64 = 2;
+const PASTE_WAIT: f64 = 3.0;
+
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
         let mut refused = false;
@@ -48,6 +54,18 @@ impl App {
                 Do::Edit(command, coalesce) => {
                     self.forget_refusals(key, refused);
                     self.edit(key, command, coalesce);
+                }
+                Do::Notes(command, cue, text) => {
+                    self.forget_refusals(key, refused);
+                    let call = self.client.edit_call(key, command);
+                    self.then(call, move |app, answer| {
+                        if let Err(why) = answer {
+                            app.notes_refused(key, cue, text, &why);
+                        }
+                    });
+                }
+                Do::NotesLost(text) => {
+                    self.notes_lost(Some(key), strings::NOTES_CUE_GONE.to_owned(), text);
                 }
                 Do::Relink(command, owners) => self.relink_found(key, command, owners),
                 Do::CartGrid(list, grid) => {
@@ -99,6 +117,7 @@ impl App {
                     self.refuse(key, text);
                 }
                 Do::Reveal(cue) => self.reveal(key, cue),
+                Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
@@ -118,6 +137,9 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::FilesIn(id, files) => self.in_list_window(ctx, key, id, |app, _, key| {
+                    app.files(key, &files);
+                }),
                 Do::AddAtIn(id, kind, at, tile) => {
                     self.in_list_window(ctx, key, id, |app, _, key| {
                         if !app.locked(key) {
@@ -273,10 +295,13 @@ impl App {
                 self.playhead(key, to);
             }
             Press::Paste(text) => {
-                let properties = self
-                    .window_mut(key)
-                    .is_some_and(|w| std::mem::take(&mut w.paste_properties));
-                if properties {
+                // An empty clipboard sends no text: what was asked of it is not of the next paste.
+                let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                let now = self.now();
+                let asked = self.window_mut(key).and_then(|w| w.paste_properties.take());
+                if asked.is_some_and(|(at, since)| {
+                    frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT
+                }) {
                     self.paste_properties(key, &text);
                 } else {
                     self.paste(key, &text);
@@ -284,7 +309,7 @@ impl App {
             }
             Press::PasteProperties(text) => {
                 if let Some(window) = self.window_mut(key) {
-                    window.paste_properties = false;
+                    window.paste_properties = None;
                 }
                 self.paste_properties(key, &text);
             }
@@ -452,6 +477,10 @@ impl App {
             window.select(doc, &[cue]);
             Some(())
         });
+    }
+
+    fn choose_cue(&mut self, key: DocKey, cue: CueId) {
+        self.reveal(key, cue);
         self.choose(key);
     }
 
@@ -632,6 +661,10 @@ impl App {
         if let Some(text) = text {
             ctx.copy_text(text);
             self.copied = true;
+            // A paste from now on is of these cues, not the one asked for before.
+            if let Some(window) = self.window_mut(key) {
+                window.paste_properties = None;
+            }
         }
         copied
     }
@@ -812,7 +845,7 @@ impl App {
             self.client.doc(key),
             self.windows.iter_mut().find(|w| w.key == key),
         ) {
-            inspector::commit_now(&mut View {
+            let mut view = View {
                 doc,
                 win: window,
                 out: &mut out,
@@ -821,7 +854,9 @@ impl App {
                 recent: &[],
                 copied: self.copied,
                 now: 0.0,
-            });
+            };
+            inspector::commit_now(&mut view);
+            super::effect_window::commit_now(&mut view);
         }
         let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
@@ -958,8 +993,10 @@ impl App {
                 );
             }
             Action::PasteProperties => {
+                let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                let now = self.now();
                 if let Some(window) = self.window_mut(key) {
-                    window.paste_properties = true;
+                    window.paste_properties = Some((frame, now));
                 }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
@@ -1134,6 +1171,7 @@ impl App {
         let mut jump = None;
         let mut live = None;
         let mut audition = None;
+        let mut file_of = None;
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
@@ -1183,7 +1221,14 @@ impl App {
                 }
                 Action::Edit(field) => {
                     let cue = window.selection.lead()?;
-                    window.edit_cell(doc, cue, field);
+                    let cart = doc.store.list(window.list)?.is_cart();
+                    let has_media = doc.store.cue(cue)?.kind.has_media();
+                    // A file cue's target is chosen, not typed.
+                    if field == cues::Field::Target && has_media {
+                        file_of = (!cart).then_some(cue);
+                    } else {
+                        window.edit_cell(doc, cue, field);
+                    }
                 }
                 Action::EditNotes => {
                     // The inspector shows the workspace window's cues, not a list window's.
@@ -1202,7 +1247,10 @@ impl App {
             Some(())
         });
         if let Some(target) = jump {
-            self.reveal(key, target);
+            self.choose_cue(key, target);
+        }
+        if let Some(cue) = file_of {
+            self.choose_file(key, cue);
         }
         if let Some(on) = live {
             self.client.tell(key, Request::SetLiveFadePreview { on });
@@ -1281,7 +1329,7 @@ impl App {
                 if let Some(key) = doc
                     && let Some(cue) = self.with(key, |doc, window| doc.store.playhead(window.list))
                 {
-                    self.reveal(key, cue);
+                    self.choose_cue(key, cue);
                 }
             }
             // What the pop-up chose stays for the next sheets, whether this one pastes or not.
@@ -1311,8 +1359,8 @@ impl App {
                                 ids,
                                 start,
                                 increment,
-                                prefix: String::new(),
-                                suffix: String::new(),
+                                prefix: question.prefix.clone(),
+                                suffix: question.suffix.clone(),
                             };
                             self.edit(key, command, None);
                         }
@@ -1324,14 +1372,17 @@ impl App {
             Kind::SelectCue { .. } | Kind::MovePlayhead => {
                 let text = question.text.trim();
                 if let Some(key) = doc {
-                    let found = self.doc(key).and_then(|d| cues::find(&d.store, text));
+                    let found = self.with(key, |doc, window| {
+                        let shown = doc.store.list(window.list)?;
+                        cues::numbered(&shown.cues, text).map(|c| c.id)
+                    });
                     match found {
                         _ if text.is_empty() => self.say(key, strings::PROMPT_EMPTY),
                         None => self.say(key, strings::no_cue_numbered(text)),
                         Some(cue) if question.kind == Kind::MovePlayhead => {
                             self.playhead(key, Some(cue));
                         }
-                        Some(cue) => self.reveal(key, cue),
+                        Some(cue) => self.choose_cue(key, cue),
                     }
                 }
             }

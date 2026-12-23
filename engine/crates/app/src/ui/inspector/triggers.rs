@@ -1009,7 +1009,12 @@ fn duck_level(db: f64) -> String {
 /// A duck level as typed, "dB" after it or not.
 fn typed_level(text: &str) -> Option<f64> {
     let text = text.trim().to_ascii_lowercase();
-    let number = text.trim_end_matches("db").trim().replace('\u{2212}', "-");
+    let number = text.trim_end_matches("db").trim();
+    let number = number.replace('\u{2212}', "-").replace(',', ".");
+    // Silence as the field itself shows it.
+    if number == "-inf" || number == "-\u{221e}" {
+        return Some(openlab_core::SILENCE_DB);
+    }
     number.parse::<f64>().ok().filter(|db| db.is_finite())
 }
 

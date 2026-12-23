@@ -14,6 +14,7 @@ enum AX {
     static let inspectorPopOut = "inspector-pop-out"
     static let inspectorPopIn = "inspector-pop-in"
     static let inspectorWindow = "inspector-window"
+    static let effectWindow = "effect-window"
     static let inspectorWindowCount = "inspector-window-count"
     static let listWindow = "list-window"
     static let listWindowPicker = "list-window-picker"

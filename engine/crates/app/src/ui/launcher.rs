@@ -74,15 +74,15 @@ pub struct Notice<'a> {
 /// The most recents listed, as the macOS app lists.
 pub(super) const MOST: usize = 10;
 
-/// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the listed recent
+/// `ready`: an engine answers. `busy`: a workspace is being opened. `keys`: the arrows and Return
+/// are the list's. `row`: the listed recent
 /// that is selected, the first one until another is chosen; a click selects it, a double click or
 /// Return opens it. `notice`: a line under the list, with a button that forgets a recent.
 pub fn show(
     ui: &mut Ui,
     recent: &[Recent<'_>],
     notice: Option<Notice<'_>>,
-    ready: bool,
-    busy: bool,
+    (ready, busy, keys): (bool, bool, bool),
     row: &mut Option<usize>,
 ) -> Option<Action> {
     let look = Look::from(ui);
@@ -191,7 +191,7 @@ pub fn show(
         );
         let shown = recent.len().min(MOST);
         let mut at = row.filter(|at| *at < shown).unwrap_or(0);
-        if enabled && !ui.ctx().text_edit_focused() {
+        if enabled && keys && !ui.ctx().text_edit_focused() {
             let step = ui.input_mut(|i| {
                 let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
                 let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
@@ -475,7 +475,9 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool, gone: bool) 
         folder
     };
     let folder = folder_text;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    // By its file: a row above it goes when a late look finds its file gone.
+    let response = ui.interact(rect, ui.scope_id().with(("recent", path)), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(egui::Role::ListItem, enabled, selected, name));
     let front = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));

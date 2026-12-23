@@ -9,9 +9,9 @@ enum InspectorTabs {
     static func ids(forKind kind: String) -> [String] {
         let common = ["basics", "triggers"]
         switch kind {
-        case "audio": return common + ["io", "timeLoops", "levels", "trim"]
-        // QLab's Objects (spatial audio) and Audio FX tabs are left out, as for an Audio cue.
-        case "mic": return common + ["io", "levels", "trim"]
+        case "audio": return common + ["io", "timeLoops", "levels", "trim", "audioFx"]
+        // QLab's Objects (spatial audio) tab is left out, as for an Audio cue.
+        case "mic": return common + ["io", "levels", "trim", "audioFx"]
         case "fade": return common + ["curve", "fadeLevels"]
         case "group": return common + ["mode"]
         case "load": return common + ["loadTime"]
@@ -26,14 +26,14 @@ enum InspectorTabs {
         }
     }
 
-    /// The tabs of `cue` as it is now. A Video cue has Levels and Trim tabs, where an Audio cue has them, only
-    /// while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
+    /// The tabs of `cue` as it is now. A Video cue has Levels, Trim and effects tabs, where an Audio cue has
+    /// them, only while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
     /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242).
     static func ids(for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
         var ids = ids(forKind: cue.kindType)
         switch cue.kindType {
         case "video":
-            if cue.sounds(media[cue.id]) { ids += ["levels", "trim"] }
+            if cue.sounds(media[cue.id]) { ids += ["levels", "trim", "audioFx"] }
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
@@ -44,9 +44,11 @@ enum InspectorTabs {
             // A picture's values for a Video target, or for none yet: QLab shows a Fade every tab it
             // can have until it has a target, then only the target's (p. 241).
             if target == nil || target?.hasPicture == true { ids.append("fadeGeometry") }
-            // The Audio FX tab, with its rate fade, for an Audio or a Video target or none yet (QLab 5
+            // The effects tab, with its rate fade, for a target that can hold effects or none yet (QLab 5
             // p. 203, as `fadeGeometry`); after Geometry, as QLab orders them.
-            if target == nil || FadeRatePanel.fadesRate(of: target) { ids.append("fadeAudioFx") }
+            if target == nil || target?.kindType == "mic" || FadeRatePanel.fadesRate(of: target) {
+                ids.append("fadeAudioFx")
+            }
         default: break
         }
         return ids

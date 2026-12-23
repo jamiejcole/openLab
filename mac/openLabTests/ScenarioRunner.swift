@@ -549,11 +549,11 @@ final class ScenarioRunner {
             let known = [
                 "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
                 "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                "inspector-window", "timecode-status",
+                "inspector-window", "effect-window", "timecode-status",
             ]
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"timecode-status\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\" or \"sheet\""
                 )
             }
             guard which == "launcher" else {
@@ -677,6 +677,10 @@ final class ScenarioRunner {
             tool.choiceSheet?.window !== f
         {
             return tool.window!
+        }
+        // An effect's window goes with the effect: the steps are back on the workspace.
+        if let f = focused, f.identifier?.rawValue == AX.effectWindow, !wc.inspector.effectWindows.owns(f) {
+            return wc.window!
         }
         return focused ?? wc.window!
     }
@@ -829,6 +833,7 @@ final class ScenarioRunner {
         // The sheet is never put on screen, and copies stay off the user's pasteboard and settings.
         wc.presentSheet = { _ in }
         wc.settingsWindow.presentsEditors = false
+        wc.inspector.effectWindows.presents = false
         let board = NSPasteboard.withUniqueName()
         wc.cuePasteboard = board
         wc.pasteDefaults = UserDefaults(suiteName: "openlab-scenario-\(UUID().uuidString)") ?? .standard
@@ -1468,6 +1473,14 @@ final class ScenarioRunner {
                 w.appearance = wc.window?.appearance
                 w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
+            } else if which == "effect-window" {
+                // The window of the effect opened last (by an add or a row's button), drawn off screen.
+                guard let w = wc.inspector.effectWindows.open.last?.window else {
+                    throw Failure("no effect window is open")
+                }
+                w.appearance = wc.window?.appearance
+                w.contentView?.layoutSubtreeIfNeeded()
+                focused = w
             } else if which == "about" {
                 // The About window, drawn off screen
                 let about = AboutWindowController()
@@ -1518,6 +1531,7 @@ final class ScenarioRunner {
                 wc = WorkspaceWindowController(store: rig.store)
                 wc.presentSheet = { _ in }
                 wc.settingsWindow.presentsEditors = false
+        wc.inspector.effectWindows.presents = false
                 wireApp()
                 wc.window?.appearance = appearance
                 wc.window?.setContentSize(scenario.size)

@@ -202,6 +202,11 @@ pub fn install(ctx: &egui::Context) -> bool {
     fonts
         .families
         .insert(FontFamily::Name(DISPLAY.into()), display);
+    // Where typing ends, first: it can hold a press back, and the rule after it works on the input
+    // as the window takes it.
+    super::typing::install(ctx);
+    // How long and how far a press may go and still act, for every control.
+    ctx.add_plugin(super::press::Presses::default());
     super::cue_fonts::set_base(ctx, &fonts);
     ctx.set_fonts(fonts);
     for theme in [Theme::Dark, Theme::Light] {

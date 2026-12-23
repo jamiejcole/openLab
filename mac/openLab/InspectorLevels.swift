@@ -83,26 +83,26 @@ extension InspectorViewController {
 
         let levels = NSTabViewItem(identifier: "levels")
         levels.label = loc("inspector.tab.levels")
-        levels.view = padded(audioLevels.view)
+        levels.view = Self.padded(audioLevels.view)
         levelsItem = levels
         // After Levels, as in QLab (manual p. 183).
         let trim = NSTabViewItem(identifier: "trim")
         trim.label = loc("inspector.tab.trim")
-        trim.view = padded(trimLevels.view)
+        trim.view = Self.padded(trimLevels.view)
         trimItem = trim
 
         // The curve comes before the levels, as in QLab (Basics, Triggers, Curve, Levels).
         let curve = NSTabViewItem(identifier: "curve")
         curve.label = loc("inspector.tab.curve")
-        curve.view = padded(fadeSettings.view)
+        curve.view = Self.padded(fadeSettings.view)
         curveItem = curve
         let fadeLevelsTab = NSTabViewItem(identifier: "fadeLevels")
         fadeLevelsTab.label = loc("inspector.tab.levels")
-        fadeLevelsTab.view = padded(fadeLevels.view)
+        fadeLevelsTab.view = Self.padded(fadeLevels.view)
         fadeLevelsItem = fadeLevelsTab
     }
 
-    private func padded(_ content: NSView) -> NSView {
+    static func padded(_ content: NSView) -> NSView {
         let box = NSView()
         content.translatesAutoresizingMaskIntoConstraints = false
         box.addSubview(content)

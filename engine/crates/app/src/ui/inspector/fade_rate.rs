@@ -1,33 +1,46 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Fade cue's Audio FX tab: a column with the box that fades its target's playback rate and the
-//! rate to fade to, the stop tick and Preview at its foot; beside it, the outlined area where
-//! effects would be, saying there are none. Only an Audio or a Video cue plays at a rate.
+//! A Fade cue's Audio FX tab, as the macOS app's: a column that takes the target's settings and
+//! fades its playback rate, with the stop tick and Preview at its foot; beside it the effects the
+//! Fade can move. Only an Audio or a Video cue plays at a rate.
 
-use eframe::egui::{self, Align2, Sense, Stroke, StrokeKind, Ui, vec2};
-use openlab_core::{Command, Cue, CueKind, FadeRate};
+use eframe::egui::{self, Align2, Ui, vec2};
+use openlab_core::{Command, Cue, CueKind, CueProperty, Effect, EffectEdit, FadeRate, Medium};
 
+use super::effects::{self as list, Act, Row};
 use super::levels::{self, SIDE};
 use super::{Chosen, change, short, tick, typed};
 use crate::store::Store;
-use crate::ui::controls::{self as ctl, Size};
+use crate::strings::effects as words;
+use crate::ui::controls::{Button, Size};
+use crate::ui::effect_window;
 use crate::ui::window::View;
-use crate::{cues, slices, strings};
+use crate::{cues, effects, slices, strings};
 
-/// Whether a Fade shows the tab: it aims at an Audio or a Video cue, or at none yet. A Fade aimed
-/// at an output patch has no rate to change.
+/// The cue a Fade aims at; `None` while it aims at none.
+fn target<'s>(store: &'s Store, cue: &Cue) -> Option<&'s Cue> {
+    effects::fade_target(cue).and_then(|id| store.cue(id))
+}
+
+/// Whether a Fade shows the tab: it aims at an Audio, Video or Mic cue, or at none yet. A Fade
+/// aimed at an output patch has none of it.
 pub fn shown(store: &Store, cue: &Cue) -> bool {
-    match &cue.kind {
-        CueKind::Fade { target, .. } => {
-            cue.kind.target_type().is_cue()
-                && target.is_none_or(|id| {
-                    store.cue(id).is_none_or(|t| {
-                        matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. })
-                    })
-                })
-        }
-        _ => false,
-    }
+    matches!(cue.kind, CueKind::Fade { .. })
+        && cue.kind.target_type().is_cue()
+        && target(store, cue).is_none_or(|t| {
+            matches!(
+                t.kind,
+                CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Mic { .. }
+            )
+        })
+}
+
+/// What the tab and the Fade's effect windows list: the Fade's effects beside its target's, with
+/// the edits not answered yet.
+pub fn entries(view: &View<'_>, cue: &Cue) -> Vec<effects::FadeEffect> {
+    let fade = list::current(view, cue);
+    let target = target(&view.doc.store, cue).map_or_else(Vec::new, |t| list::current(view, t));
+    effects::fade_list(&fade, &target)
 }
 
 fn fade_rate(cue: &Cue) -> FadeRate {
@@ -49,6 +62,10 @@ fn set_to(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
     let height = ui.available_height();
+    let cue = chosen.first();
+    let entries = entries(view, cue);
+    let has_rate = target(&view.doc.store, cue)
+        .is_some_and(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }));
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         let column = egui::Layout::top_down(egui::Align::Min);
@@ -56,27 +73,31 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             ui.set_width(SIDE);
             ui.spacing_mut().item_spacing.y = 10.0;
             let top = ui.min_rect().top();
-            ui.add_enabled_ui(free, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if let Some(on) = tick(ui, chosen, strings::FADE_RATE, |c| fade_rate(c).on) {
-                        change(view, chosen, None, |kind| {
-                            if let CueKind::Fade { rate, .. } = kind {
-                                rate.on = on;
-                            }
-                        });
-                    }
-                    typed(
-                        ui,
-                        view,
-                        chosen,
-                        strings::FADE_RATE_TO,
-                        |c| slices::rate_text(fade_rate(c).to),
-                        set_to,
-                        |text| short(text).desired_width(50.0).align(Align2::CENTER_CENTER),
-                    );
+            take(ui, view, cue, &entries, free);
+            if has_rate {
+                ui.add_enabled_ui(free, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if let Some(on) = tick(ui, chosen, strings::FADE_RATE, |c| fade_rate(c).on)
+                        {
+                            change(view, chosen, None, |kind| {
+                                if let CueKind::Fade { rate, .. } = kind {
+                                    rate.on = on;
+                                }
+                            });
+                        }
+                        typed(
+                            ui,
+                            view,
+                            chosen,
+                            strings::FADE_RATE_TO,
+                            |c| slices::rate_text(fade_rate(c).to),
+                            set_to,
+                            |text| short(text).desired_width(50.0).align(Align2::CENTER_CENTER),
+                        );
+                    });
                 });
-            });
+            }
             // The stop tick and Preview at the foot of the column.
             let below = Size::Small.mark() + Size::Small.height() + 10.0;
             let used = ui.min_rect().bottom() - top;
@@ -84,23 +105,88 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             levels::stop_tick(ui, view, chosen);
             levels::preview(ui, view, SIDE);
         });
-        // Where effects would be, saying there are none.
-        let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        let look = view.look;
-        ui.painter().rect_stroke(
-            area.shrink(0.5),
-            4,
-            Stroke::new(1.0, look.line),
-            StrokeKind::Middle,
-        );
-        let note = ctl::truncated(
-            ui,
-            strings::NO_EFFECTS,
-            Size::Regular,
-            (area.width() - 16.0).max(0.0),
-            look.label_dim,
-        );
-        let at = area.center() - note.size() / 2.0;
-        ui.painter().galley(at.round(), note, look.label_dim);
+        effect_rows(ui, view, cue, &entries, !free, height);
     });
+}
+
+/// The button that sets every effect to what the target's has now.
+fn take(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, entries: &[effects::FadeEffect], free: bool) {
+    let any = entries
+        .iter()
+        .any(|e| e.on_target && e.entry.kind().is_some());
+    let button = ui
+        .add_enabled_ui(free && any, |ui| {
+            Button::new(words::TAKE)
+                .size(Size::Small)
+                .width(SIDE)
+                .show(ui)
+        })
+        .inner;
+    if !button.on_hover_text(words::TAKE_TIP).clicked() {
+        return;
+    }
+    let Some(target) = target(&view.doc.store, cue) else {
+        return;
+    };
+    let fade = list::current(view, cue);
+    let taken = effects::from_target(&fade, &list::current(view, target));
+    if taken != fade {
+        view.edit(cues::set(
+            cue.id,
+            CueProperty::Effects {
+                list: Medium::Sound,
+                value: taken.into(),
+            },
+        ));
+    }
+}
+
+fn effect_rows(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    cue: &Cue,
+    entries: &[effects::FadeEffect],
+    locked: bool,
+    height: f32,
+) {
+    let rows: Vec<Row<'_>> = entries
+        .iter()
+        .map(|e| {
+            let known = e.entry.kind().is_some();
+            Row {
+                id: e.entry.id,
+                title: effects::title(&e.entry),
+                on: e.entry.on,
+                can_edit: known && e.on_target,
+                can_tick: known || e.entry.on,
+                can_remove: !e.on_target,
+                trouble: if !e.on_target {
+                    Some(words::GONE)
+                } else {
+                    (!known).then_some(words::MISSING)
+                },
+            }
+        })
+        .collect();
+    let act = list::rows_area(ui, view, &rows, locked, false, words::NONE_TO_FADE, height);
+    match act {
+        Some(Act::Open(id)) => effect_window::open(view, cue.id, id),
+        Some(Act::Tick(id, value)) => {
+            if let Some(e) = entries.iter().find(|e| e.entry.id == id) {
+                let edit = if e.stored {
+                    EffectEdit::SetOn { id, value }
+                } else {
+                    let mut effect: Effect = e.entry.clone();
+                    effect.on = value;
+                    EffectEdit::Add {
+                        index: list::current(view, cue).len(),
+                        effect,
+                    }
+                };
+                view.edit(list::edit(cue, edit));
+            }
+        }
+        Some(Act::Remove(id)) => view.edit(list::edit(cue, EffectEdit::Remove { id })),
+        Some(Act::Move(..)) | None => {}
+    }
 }

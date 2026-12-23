@@ -65,6 +65,9 @@ pub struct Shared {
     host: Option<DocKey>,
     /// What it shows and what is being typed in it.
     pub state: State,
+    /// When the devices were last read, and whether an answer is awaited.
+    read: Option<f64>,
+    reading: bool,
     pub tab: Tab,
     /// This computer's launch choice and open-cue question, kept by the app: copied in before
     /// the window is drawn and taken back after it.
@@ -104,6 +107,7 @@ impl Shared {
 pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
     if !shared.open {
         shared.state = State::default();
+        shared.read = None;
         return;
     }
     shared.host = Some(view.win.key);
@@ -112,6 +116,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
         ask(view, Request::Preferences, store);
         devices(view);
     }
+    follow_devices(ctx, view, shared);
     let mut open = true;
     let which = Which::of(Tool::Preferences);
     let shown = tool_window::show_in(
@@ -172,6 +177,33 @@ fn devices(view: &mut View<'_>) {
             state.devices = Some(devices);
         }
     });
+}
+
+/// How often the devices are read again while the window is open: nothing tells the app of one that
+/// was unplugged or came back but is not playing (PreferencesWindowController.swift:92).
+const FOLLOW: f64 = 2.0;
+
+fn follow_devices(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
+    let now = ctx.input(|i| i.time);
+    let since = *shared.read.get_or_insert(now);
+    if shared.reading || now - since < FOLLOW {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(FOLLOW));
+        return;
+    }
+    shared.reading = true;
+    shared.read = Some(now);
+    // An engine away now is no refusal to tell of: it is asked again.
+    view.out.push(Do::Ask(
+        Request::ListDevices,
+        Box::new(|app, _key, answer| {
+            app.preferences.reading = false;
+            if let Ok(body) = answer
+                && let Some(ResultData::Devices { devices, .. }) = body.data
+            {
+                app.preferences.state.devices = Some(devices);
+            }
+        }),
+    ));
 }
 
 fn store(state: &mut State, data: ResultData) {
@@ -692,6 +724,7 @@ fn device_list(
             let popup_h = Size::Regular.height();
             let popup_w = BUFFER_POPUP;
             for device in devices {
+                let ui = &mut controls::keyed(ui, &device.name);
                 let name_room = (room.width() - popup_w - 12.0).max(20.0);
                 let line = Size::Regular.line();
                 let mut cell = settings::part(

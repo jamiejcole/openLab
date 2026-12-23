@@ -24,6 +24,8 @@ use crate::{cues, strings};
 /// How long a close cue is waited for to end before the workspace closes anyway (the Mac's
 /// bound): a cue that runs on must not hold the close up.
 const CLOSE_CUE_WAIT: f64 = 5.0;
+/// How long a quit waits for the engine to close the workspaces whose changes are dropped.
+const QUIT_WAIT: f64 = 5.0;
 
 /// A workspace's close cue that can be offered, and the number the question names.
 #[derive(Clone)]
@@ -52,8 +54,9 @@ pub(super) struct Leaving {
     stop_playing: bool,
     /// Asked about, and whether to drop their changes.
     settled: Vec<(DocKey, bool)>,
-    /// Being closed.
+    /// Being closed, and since when.
     closing: usize,
+    closing_since: f64,
     /// Close cues still to be asked about, next last.
     offers: Vec<CloseCue>,
     /// Close cues to run once nothing can cancel, next last, and the one running.
@@ -158,6 +161,7 @@ impl App {
             stop_playing: !asking,
             settled: Vec::new(),
             closing: 0,
+            closing_since: 0.0,
             offers,
             to_run: Vec::new(),
             running: None,
@@ -400,6 +404,18 @@ impl App {
         let Some(leave) = &mut self.leaving else {
             return;
         };
+        let now = ctx.input(|i| i.time);
+        if leave.quit && leave.closing > 0 {
+            // An engine that does not answer keeps no quit: it still sees the app go, and saves
+            // what was to be dropped as an autosave.
+            let left = QUIT_WAIT - (now - leave.closing_since);
+            if left > 0.0 {
+                ctx.request_repaint_after(Duration::from_secs_f64(left));
+            } else {
+                crate::applog::log("the engine did not close a workspace in time at quit");
+                leave.closing = 0;
+            }
+        }
         if leave.waiting || !leave.stop_playing || leave.closing > 0 {
             return;
         }
@@ -458,6 +474,7 @@ impl App {
             return;
         }
         leave.closing = close.len();
+        leave.closing_since = now;
         for (key, discard) in close {
             let call = self.client.close(key, discard);
             self.then(call, move |app, answer| app.closed(key, answer.err()));
@@ -484,6 +501,11 @@ impl App {
             self.questions.push_back((Some(key), question));
             return;
         }
+        if self.leaving.as_ref().is_some_and(|l| l.quit) {
+            let why = strings::failure(&failure);
+            crate::applog::log(&format!("a workspace was not closed at quit: {why}"));
+            return;
+        }
         self.leaving = None;
         self.problem(Some(key), strings::NOT_CLOSED, strings::failure(&failure));
     }
@@ -502,6 +524,7 @@ mod tests {
             stop_playing: true,
             settled: Vec::new(),
             closing: 0,
+            closing_since: 0.0,
             offers: Vec::new(),
             to_run: Vec::new(),
             running: None,

@@ -2179,8 +2179,8 @@ fn a_list_opened_in_a_new_window_keeps_its_own_selection_and_follows_the_playhea
             .to_owned();
     assert!(s.shows(&strings::list_window_title(&name, &list, false)));
     assert!(
-        s.window().list_windows[0].selection().is_empty(),
-        "it opens with nothing chosen"
+        s.window().list_windows[0].selection().contains(ids[0]),
+        "it opens on the cue standing by"
     );
     let in_window = |s: &Screen, i: usize| {
         let rows = all_at(s, &names[i]);
@@ -3546,13 +3546,12 @@ fn add_a_mic_cue() {
     tab(&mut s, "Basics");
     assert!(enabled(&s, Role::TextInput, strings::DURATION));
     assert_eq!(field_text(&s, strings::DURATION), "00:00.000");
-    for name in ["Basics", "Triggers", "I/O", "Levels", "Trim"] {
+    for name in ["Basics", "Triggers", "I/O", "Levels", "Trim", "Audio FX"] {
         assert!(
             s.h.query_by_role_and_label(Role::Tab, name).is_some(),
             "{name}"
         );
     }
-    assert!(s.h.query_by_role_and_label(Role::Tab, "Audio FX").is_none());
 
     // Ctrl+2, the toolbar's second button of its first group and a double click in the toolbox
     // each add another after the one selected.
@@ -6474,6 +6473,1168 @@ fn at_the_least_window_a_wide_cart_shows_its_next_row_and_basics_whole() {
     }
 }
 
+// Audio effects (AUD-16).
+
+use openlab_core::{Effect, EffectKind, ParamValue};
+
+/// A workspace with a long sound for each name, the first selected and its Audio FX tab shown.
+fn with_effects(names: &[&str], seconds: f64) -> Screen {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, names, seconds);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == names.len());
+    choose(&mut s, 0);
+    audio_fx(&mut s);
+    s
+}
+
+fn choose(s: &mut Screen, row: usize) {
+    let title = s.row_names()[row].clone();
+    let at = s.row(&title).center();
+    s.click_at(at, NONE);
+    s.settle();
+}
+
+fn audio_fx(s: &mut Screen) {
+    let tab = s.h.get_by_role_and_label(Role::Tab, "Audio FX").rect();
+    s.click_at(tab.center(), NONE);
+    s.settle();
+}
+
+fn cue_at(s: &Screen, row: usize) -> openlab_core::CueId {
+    s.window().rows.all()[row].cue
+}
+
+fn effects_of(s: &Screen, row: usize) -> Vec<Effect> {
+    let cue = s.store().cue(cue_at(s, row)).unwrap();
+    cue.kind.effects().map(|e| e.to_vec()).unwrap_or_default()
+}
+
+fn kinds_of(s: &Screen, row: usize) -> Vec<Option<EffectKind>> {
+    effects_of(s, row).iter().map(Effect::kind).collect()
+}
+
+fn add_effect(s: &mut Screen, kind: &str) {
+    s.click("Add an Effect");
+    s.settle();
+    s.click(kind);
+    s.settle();
+}
+
+/// Closes the open effect window titled for `kind` by its close button.
+fn close_effect(s: &mut Screen, kind: &str) {
+    let title = s
+        .drawn()
+        .into_iter()
+        .find(|(words, _)| words.ends_with(&format!("\u{2013} {kind}")))
+        .unwrap_or_else(|| panic!("no window for {kind}"))
+        .1;
+    let button = s.h.get_by_label("Close window").rect();
+    assert!((button.center().y - title.center().y).abs() < 12.0);
+    s.click_at(button.center(), NONE);
+    s.settle();
+}
+
+fn window_open(s: &Screen, kind: &str) -> bool {
+    let end = format!("\u{2013} {kind}");
+    s.drawn().iter().any(|(words, _)| words.ends_with(&end))
+}
+
+fn number_of(s: &Screen, row: usize, effect: usize, key: &str) -> f64 {
+    match effects_of(s, row)[effect].param(key) {
+        Some(ParamValue::Number(v)) => v,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// Types `text` into the box named `name` and ends with `key`.
+fn type_value(s: &mut Screen, name: &str, text: &str, key: Key) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    s.click_at(at.center(), NONE);
+    s.type_text(text);
+    s.key(NONE, key);
+    s.settle();
+}
+
+fn box_shows(s: &Screen, name: &str) -> String {
+    let node = s.h.get_by_role_and_label(Role::TextInput, name);
+    node.accesskit_node().value().unwrap_or_default()
+}
+
+fn run_of(s: &Screen, row: usize) -> WireCueState {
+    s.store().state(cue_at(s, row)).state
+}
+
+#[test]
+fn flow_1_adding_an_effect_shows_a_ticked_row_and_its_window_and_undo_takes_both_back() {
+    let mut s = with_effects(&["a", "b"], 30.0);
+    assert!(s.shows("This cue has no effects."));
+    add_effect(&mut s, "Equaliser");
+    assert_eq!(kinds_of(&s, 0), [Some(EffectKind::Eq)]);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, "Equaliser on");
+    assert_eq!(
+        tick.accesskit_node().toggled(),
+        Some(eframe::egui::accesskit::Toggled::True)
+    );
+    assert!(s.shows("Open Equaliser"));
+    assert!(window_open(&s, "Equaliser"));
+
+    // The window has no caret of its own: GO is not swallowed by a box.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert_eq!(effects_of(&s, 0).len(), 1);
+
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| effects_of(s, 0).is_empty());
+    s.settle();
+    assert!(!window_open(&s, "Equaliser"));
+    assert!(s.shows("This cue has no effects."));
+}
+
+#[test]
+fn the_audio_effects_menu_offers_no_effect_of_pictures() {
+    let mut s = with_effects(&["a"], 5.0);
+    s.click("Add an Effect");
+    s.settle();
+    for spec in s.store().effects.as_ref().unwrap().kinds.clone() {
+        let name = openlab_app::strings::effects::kind(spec.kind);
+        let sound = spec.medium == openlab_core::Medium::Sound;
+        assert_eq!(s.shows(name), sound, "{name}");
+    }
+}
+
+#[test]
+fn flow_1_at_the_least_window_a_long_name_is_cut_and_the_rows_buttons_stay() {
+    let mut s = workspace_at(openlab_app::ui::window::MIN_SIZE);
+    let files = sounds(&s, &["a"], 5.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    choose(&mut s, 0);
+    audio_fx(&mut s);
+    add_effect(&mut s, "Compressor and Limiter");
+    close_effect(&mut s, "Compressor and Limiter");
+    let right = s.h.ctx.content_rect().right();
+    let open = s.h.get_by_label("Open Compressor and Limiter").rect();
+    let remove = s.h.get_by_label("Take Compressor and Limiter off").rect();
+    assert!(open.right() < remove.left(), "{open:?} {remove:?}");
+    assert!(remove.right() <= right, "{remove:?} in {right}");
+}
+
+#[test]
+fn flow_2_a_value_changed_while_the_cue_plays_is_heard_without_stopping_it() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Equaliser");
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    type_value(&mut s, "Band 1 gain", "-12", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -12.0);
+    assert_eq!(box_shows(&s, "Band 1 gain"), "-12.0");
+    let was = s.store().progress[&cue_at(&s, 0)].elapsed;
+    s.advance(1.0);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert!(s.store().progress[&cue_at(&s, 0)].elapsed > was + 0.5);
+
+    // Esc leaves the stored value on show, and ends the typing: Space is GO again.
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, "Band 1 gain")
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.type_text("7");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(box_shows(&s, "Band 1 gain"), "-12.0");
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -12.0);
+
+    // A word is said and not taken; a value past the most is held at it.
+    type_value(&mut s, "Band 1 gain", "loud", Key::Enter);
+    assert!(s.shows("Band 1 gain: that is not a number."));
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -12.0);
+    type_value(&mut s, "Band 1 gain", "99", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), 24.0);
+
+    // A drag of a handle is one undo step.
+    let graph =
+        s.h.get_by_label("What the equaliser does to each frequency")
+            .rect();
+    let x = graph.left()
+        + graph.width() * openlab_app::effects::place(number_of(&s, 0, 0, "band_2.freq")) as f32;
+    let from = pos2(x, graph.center().y);
+    s.drag(from, pos2(x + 40.0, graph.center().y + 30.0));
+    s.settle();
+    assert!(number_of(&s, 0, 0, "band_2.gain") < -1.0);
+    assert!(number_of(&s, 0, 0, "band_2.freq") > 800.0);
+    assert_eq!(
+        effects_of(&s, 0)[0].param("band_2.on"),
+        Some(ParamValue::Switch(true))
+    );
+    s.key(CTRL, Key::Z);
+    s.until("the drag is undone", |s| {
+        number_of(s, 0, 0, "band_2.gain") == 0.0
+    });
+    assert_eq!(number_of(&s, 0, 0, "band_2.freq"), 800.0);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), 24.0);
+}
+
+#[test]
+fn flow_2_the_compressors_ceiling_is_off_with_its_limiter_and_a_release_of_1_500_is_not_1_5() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    type_value(&mut s, "Release", "1,500", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "release"), 1500.0);
+    let limited = effects_of(&s, 0)[0].param("limiter_on") == Some(ParamValue::Switch(true));
+    let off = |s: &Screen| {
+        let ceiling =
+            s.h.get_by_role_and_label(Role::TextInput, "Limiter ceiling");
+        ceiling.accesskit_node().is_disabled()
+    };
+    assert_eq!(off(&s), !limited);
+    s.click("Limiter");
+    s.settle();
+    assert_eq!(off(&s), limited);
+}
+
+#[test]
+fn flow_3_an_effect_unticked_and_one_dragged_above_it_keep_their_order_in_the_saved_show() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    add_effect(&mut s, "Reverb");
+    close_effect(&mut s, "Reverb");
+    s.click("GO");
+    s.advance(1.0);
+    choose(&mut s, 0);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, "Delay on").rect();
+    s.click_at(tick.center(), NONE);
+    s.settle();
+    assert!(!effects_of(&s, 0)[0].on);
+    let reverb = s.h.get_by_label("Open Reverb").rect();
+    let delay = s.h.get_by_label("Open Delay").rect();
+    // By the row's name, which is no button.
+    let from = pos2(reverb.right() + 60.0, reverb.center().y);
+    s.drag(from, pos2(from.x, delay.top() - 6.0));
+    s.settle();
+    assert_eq!(
+        kinds_of(&s, 0),
+        [Some(EffectKind::Reverb), Some(EffectKind::Delay)]
+    );
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+
+    let file = s.dir.path().join("order.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| {
+        s.store().document.path.is_some() && !s.store().document.dirty
+    });
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.settle();
+    s.key(CTRL, Key::W);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.hand_over(vec![file]);
+    s.until("open again", |s| {
+        !s.h.state().windows().is_empty() && !s.row_names().is_empty()
+    });
+    let saved = effects_of(&s, 0);
+    assert_eq!(
+        kinds_of(&s, 0),
+        [Some(EffectKind::Reverb), Some(EffectKind::Delay)]
+    );
+    assert_eq!([saved[0].on, saved[1].on], [true, false]);
+}
+
+/// A sound with a reverb and a Stop cue aimed at it next in the list: GO plays it, the next GO
+/// stops it.
+fn with_stop(seconds: f64) -> Screen {
+    let mut s = with_effects(&["a"], seconds);
+    add_effect(&mut s, "Reverb");
+    close_effect(&mut s, "Reverb");
+    s.click(strings::kind("stop"));
+    s.settle();
+    choose(&mut s, 0);
+    s
+}
+
+/// Plays the first cue for `seconds`, then stops it by its Stop cue.
+fn play_and_stop(s: &mut Screen, seconds: f64) {
+    s.right_click_at(s.row(&s.row_names()[0].clone()).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(seconds);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+}
+
+/// Advances until the first cue's tail has stopped, a second at a time.
+fn ring_out(s: &mut Screen) {
+    for _ in 0..40 {
+        if !s.store().any_tail() {
+            break;
+        }
+        s.advance(1.0);
+    }
+    assert!(!s.store().any_tail(), "the tail never ended");
+}
+
+#[test]
+fn flow_4_a_stopped_cue_with_a_reverb_shows_the_tail_mark_until_it_has_rung_out() {
+    let mut s = with_stop(60.0);
+    play_and_stop(&mut s, 2.0);
+    assert_eq!(run_of(&s, 0), WireCueState::Idle);
+    let rung = "1 \u{b7} a.wav, Ringing on";
+    assert!(s.shows(rung));
+    // The Duration cell stands where the cue was stopped.
+    let stood = s.cell_words("1 \u{b7} a.wav", Field::Duration);
+    assert!(stood.starts_with("00:0") && stood != "00:00.00", "{stood}");
+    s.advance(0.5);
+    assert_eq!(s.cell_words("1 \u{b7} a.wav", Field::Duration), stood);
+
+    // GO during the tail starts the cue afresh.
+    choose(&mut s, 0);
+    s.right_click_at(s.row("1 \u{b7} a.wav").center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert!(s.shows("1 \u{b7} a.wav, playing"));
+
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    ring_out(&mut s);
+    assert!(!s.shows(rung));
+}
+
+#[test]
+fn flow_5_the_next_cue_starts_at_the_files_end_while_the_echoes_go_on() {
+    let mut s = with_effects(&["a", "b"], 2.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    let key = s.window().key;
+    let first = cue_at(&s, 0);
+    s.h.state_mut().client.edit(
+        key,
+        openlab_app::cues::set(
+            first,
+            openlab_core::CueProperty::ContinueMode {
+                value: ContinueMode::AutoFollow,
+            },
+        ),
+        None,
+    );
+    s.settle();
+    s.click("GO");
+    s.advance(2.3);
+    assert_eq!(run_of(&s, 1), WireCueState::Running);
+    assert!(s.shows("1 \u{b7} a.wav, Ringing on"));
+}
+
+#[test]
+fn flow_6_hard_stop_and_panic_leave_nothing_ringing() {
+    let mut s = with_stop(60.0);
+    // A panic of a playing cue: nothing rings after its fade.
+    s.click("GO");
+    s.advance(2.0);
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    assert!(!s.store().any_tail());
+
+    // Only a tail left: the row's Panic is on and silences it.
+    play_and_stop(&mut s, 2.0);
+    let rung = "1 \u{b7} a.wav, Ringing on";
+    assert!(s.shows(rung));
+    choose(&mut s, 0);
+    s.right_click_at(s.row("1 \u{b7} a.wav").center());
+    assert!(
+        !s.menu_item(strings::ROW_PANIC)
+            .accesskit_node()
+            .is_disabled()
+    );
+    s.click(strings::ROW_PANIC);
+    s.advance(6.0);
+    assert!(!s.store().any_tail());
+
+    // A second Esc is a hard stop: silent at once.
+    play_and_stop(&mut s, 2.0);
+    assert!(s.shows(rung));
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.advance(0.2);
+    assert!(!s.store().any_tail(), "a hard stop is silent at once");
+}
+
+#[test]
+fn flow_7_a_paused_cue_stands_still_and_plays_on_from_there() {
+    let mut s = with_effects(&["a"], 30.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    s.click("GO");
+    s.advance(2.0);
+    choose(&mut s, 0);
+    s.key(NONE, Key::P);
+    s.advance(0.5);
+    assert!(s.shows("1 \u{b7} a.wav, paused"));
+    let stood = s.cell_words("1 \u{b7} a.wav, paused", Field::Duration);
+    s.advance(3.0);
+    assert_eq!(
+        s.cell_words("1 \u{b7} a.wav, paused", Field::Duration),
+        stood
+    );
+    s.key(NONE, Key::P);
+    s.advance(1.0);
+    assert!(s.shows("1 \u{b7} a.wav, playing"));
+    assert!(s.store().progress[&cue_at(&s, 0)].elapsed > 2.5);
+}
+
+#[test]
+fn flow_8_a_fade_moves_the_ticked_effects_of_its_target_and_is_broken_by_one_taken_off() {
+    let mut s = with_effects(&["a"], 60.0);
+    s.click("Fade");
+    s.settle();
+    audio_fx(&mut s);
+    assert!(s.shows("There are no audio effects to fade."));
+    choose(&mut s, 0);
+    add_effect(&mut s, "Equaliser");
+    type_value(&mut s, "Band 1 gain", "-6", Key::Enter);
+    close_effect(&mut s, "Equaliser");
+
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    let tick =
+        s.h.get_by_role_and_label(Role::CheckBox, "Equaliser on")
+            .rect();
+    s.click_at(tick.center(), NONE);
+    s.settle();
+    s.click("Take Settings from Target");
+    s.settle();
+    assert_eq!(number_of(&s, 1, 0, "band_1.gain"), -6.0);
+    assert!(effects_of(&s, 1)[0].on);
+    s.click("Open Equaliser");
+    s.settle();
+    assert!(s.shows("Fade to these settings"));
+    type_value(&mut s, "Band 1 gain", "-18", Key::Enter);
+    assert_eq!(number_of(&s, 1, 0, "band_1.gain"), -18.0);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -6.0);
+    close_effect(&mut s, "Equaliser");
+
+    s.right_click_at(s.row(&s.row_names()[0]).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert_eq!(run_of(&s, 1), WireCueState::Running);
+    s.advance(10.0);
+
+    choose(&mut s, 0);
+    audio_fx(&mut s);
+    s.click("Take Equaliser off");
+    s.settle();
+    let fade = cue_at(&s, 1);
+    s.until("the fade is broken", |s| {
+        !s.store().problems(fade).is_empty()
+    });
+    let why = strings::problem(&s.store().problems(fade)[0], "fade", &|_| String::new());
+    assert!(why.contains("its target no longer has"), "{why}");
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    assert!(
+        s.drawn()
+            .iter()
+            .any(|(words, _)| words.contains("no longer on the target"))
+    );
+    s.click("Take Equaliser off");
+    s.settle();
+    // Its entry gone, the Fade has nothing left to fade and says so instead.
+    let missing = |s: &Screen| {
+        let words = strings::problem(&s.store().problems(fade)[0], "fade", &|_| String::new());
+        words.contains("its target no longer has")
+    };
+    s.until("mended", |s| !missing(s));
+    assert!(s.shows("There are no audio effects to fade."));
+}
+
+#[test]
+fn flow_9_a_mic_cue_has_the_same_tab_and_window() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, "Mic");
+    s.settle();
+    audio_fx(&mut s);
+    add_effect(&mut s, "Compressor and Limiter");
+    assert_eq!(kinds_of(&s, 0), [Some(EffectKind::Compressor)]);
+    assert!(window_open(&s, "Compressor and Limiter"));
+    type_value(&mut s, "Threshold", "-30", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -30.0);
+}
+
+#[test]
+fn flow_10_several_cues_have_no_tab_and_show_mode_only_reads() {
+    let mut s = with_effects(&["a", "b"], 30.0);
+    add_effect(&mut s, "Reverb");
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.settle();
+    assert!(s.h.state().client.docs()[0].show_mode());
+    // The open window is read only: a tick, a box and a slider send nothing.
+    let before = effects_of(&s, 0);
+    let slider = s.h.get_by_label("Decay, slider").rect();
+    s.drag(slider.center(), slider.right_center());
+    let at = s.h.get_by_role_and_label(Role::TextInput, "Decay").rect();
+    s.drag(at.center(), pos2(at.center().x, at.center().y - 40.0));
+    s.click("On");
+    s.settle();
+    assert_eq!(effects_of(&s, 0), before);
+    // GO works in Show Mode with the window open.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    close_effect(&mut s, "Reverb");
+
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.settle();
+    choose(&mut s, 0);
+    let second = s.row_names()[1].clone();
+    let at = s.row(&second).center();
+    s.click_at(at, CTRL);
+    s.settle();
+    assert_eq!(s.selected().len(), 2);
+    assert!(s.h.query_by_role_and_label(Role::Tab, "Audio FX").is_none());
+}
+
+#[test]
+fn flow_10_a_drag_is_let_go_when_show_mode_comes_on() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Reverb");
+    let slider = s.h.get_by_label("Mix, slider").rect();
+    let from = slider.center();
+    s.h.event(Event::PointerMoved(from));
+    s.frame();
+    s.h.event(Event::PointerButton {
+        pos: from,
+        button: eframe::egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: NONE,
+    });
+    s.frame();
+    s.h.event(Event::PointerMoved(pos2(from.x + 40.0, from.y)));
+    s.frame();
+    s.settle();
+    let held = number_of(&s, 0, 0, "mix");
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.settle();
+    s.h.event(Event::PointerMoved(pos2(from.x - 60.0, from.y)));
+    s.frame();
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "mix"), held);
+}
+
+#[test]
+fn flow_11_a_show_saved_on_the_mac_opens_with_the_same_effects_order_and_values() {
+    let mut s = Screen::new();
+    let file = s.dir.path().join("Effects.openlab");
+    let saved = include_str!("../../../../mac/TestShows/Effects/Effects.openlab");
+    std::fs::write(&file, saved).unwrap();
+    std::fs::create_dir(s.dir.path().join("media")).unwrap();
+    wav(&s.dir.path().join("media/a.wav"), 30.0);
+    wav(&s.dir.path().join("media/short.wav"), 2.0);
+    s.hand_over(vec![file]);
+    s.until("it is open", |s| {
+        !s.h.state().windows().is_empty() && !s.row_names().is_empty()
+    });
+    let row = s
+        .row_names()
+        .iter()
+        .position(|n| n.contains("Voice from the well"))
+        .unwrap();
+    choose(&mut s, row);
+    audio_fx(&mut s);
+    let title = "Chamber of the old library, second floor";
+    let rows: Vec<String> = [
+        "Equaliser",
+        "Compressor and Limiter",
+        "Delay",
+        "Reverb",
+        title,
+    ]
+    .map(|n| format!("Open {n}"))
+    .into();
+    let tops: Vec<f32> = rows
+        .iter()
+        .map(|n| s.h.get_by_label(n).rect().top())
+        .collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    assert!(s.h.get_by_label(&rows[4]).accesskit_node().is_disabled());
+    assert!(s.drawn().iter().any(|(w, _)| w.contains("does nothing")));
+    assert_eq!(number_of(&s, row, 0, "band_1.gain"), -7.5);
+    s.click("Open Equaliser");
+    s.settle();
+    assert_eq!(box_shows(&s, "Band 1 gain"), "-7.5");
+    assert_eq!(box_shows(&s, "Band 3 frequency"), "2800");
+    assert_eq!(box_shows(&s, "Low cut frequency"), "70.0");
+}
+
+#[test]
+fn flow_12_a_tail_ends_when_its_device_is_lost_and_nothing_sounds_on_its_return() {
+    let mut s = with_stop(60.0);
+    play_and_stop(&mut s, 2.0);
+    assert!(s.shows("1 \u{b7} a.wav, Ringing on"));
+    s.request(openlab_core::protocol::Request::LoseDevice { device: None })
+        .unwrap();
+    s.advance(0.5);
+    assert!(!s.store().any_tail());
+    assert!(!s.shows("1 \u{b7} a.wav, Ringing on"));
+    s.request(openlab_core::protocol::Request::RestoreDevice { device: None })
+        .unwrap();
+    s.advance(1.0);
+    assert!(!s.store().any_tail());
+    assert!(!s.store().is_playing());
+}
+
+/// Paste Properties puts a copied cue's effects on another in place of its own, and a copied cue
+/// with none clears them.
+#[test]
+fn pasted_effects_replace_a_cues_own_and_none_clears_them() {
+    let mut s = with_effects(&["a", "b"], 60.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    let paste = |s: &mut Screen, from: usize, to: usize| {
+        choose(s, from);
+        s.copy();
+        choose(s, to);
+        s.menu(
+            strings::menu::EDIT,
+            strings::action(openlab_app::ui::actions::Action::PasteProperties),
+        );
+        s.paste();
+        // The last category of an Audio cue's sheet is below the list's foot.
+        let basics = s.h.get_by_role_and_label(Role::CheckBox, "Basics").rect();
+        s.h.hover_at(basics.center());
+        s.h.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, -2000.0),
+            modifiers: NONE,
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Wheel,
+        });
+        s.settle();
+        let tick =
+            s.h.get_by_role_and_label(Role::CheckBox, "Audio effects")
+                .rect();
+        s.click_at(tick.center(), NONE);
+        s.click(strings::PASTE_APPLY);
+        s.settle();
+    };
+    paste(&mut s, 0, 1);
+    assert_eq!(kinds_of(&s, 1), [Some(EffectKind::Delay)]);
+    paste(&mut s, 1, 0);
+    assert_eq!(kinds_of(&s, 0), [Some(EffectKind::Delay)]);
+
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    s.click("Take Delay off");
+    s.settle();
+    assert!(kinds_of(&s, 1).is_empty());
+    paste(&mut s, 1, 0);
+    assert!(kinds_of(&s, 0).is_empty());
+}
+
+/// An effect window takes no key for itself until a box is clicked: GO and Esc work as it opens,
+/// after a typed value and after a drag.
+#[test]
+fn go_and_panic_work_with_an_effect_window_open() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Equaliser");
+    assert!(window_open(&s, "Equaliser"));
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    assert_eq!(run_of(&s, 0), WireCueState::Idle);
+
+    type_value(&mut s, "Band 1 gain", "-3", Key::Enter);
+    choose(&mut s, 0);
+    s.right_click_at(s.row(&s.row_names()[0].clone()).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -3.0);
+
+    // A value typed and not yet entered is taken as the window closes.
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, "Band 1 gain")
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.type_text("-5");
+    close_effect(&mut s, "Equaliser");
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -5.0);
+}
+
+// Typing ends as the main button goes down outside its field, whatever is pressed (every window).
+
+/// Puts the main button down at `at`, or lets it go there.
+fn main_button(s: &mut Screen, at: eframe::egui::Pos2, pressed: bool) {
+    s.h.event(Event::PointerButton {
+        pos: at,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    });
+    s.frame();
+    s.frame();
+    s.frame();
+}
+
+fn move_to(s: &mut Screen, at: eframe::egui::Pos2) {
+    s.h.event(Event::PointerMoved(at));
+    s.frame();
+}
+
+fn typing(s: &Screen) -> bool {
+    s.h.ctx.text_edit_focused()
+}
+
+/// Types `text` in the box named `name` and leaves the caret there.
+fn leave_typed(s: &mut Screen, name: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    s.click_at(at.center(), NONE);
+    assert!(typing(s), "{name}");
+    s.key(CTRL, Key::A);
+    s.type_text(text);
+}
+
+/// Space is GO at once: nothing is typed in.
+fn space_is_go(s: &mut Screen) {
+    assert!(!typing(s));
+    assert_eq!(run_of(s, 0), WireCueState::Idle);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(s, 0), WireCueState::Running);
+}
+
+#[test]
+fn a_value_typed_is_taken_before_its_effect_slider_moves_and_never_comes_back() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    let was = number_of(&s, 0, 0, "threshold");
+    leave_typed(&mut s, "Threshold", "-40");
+    let slider = s.h.get_by_label("Threshold, slider").rect();
+    s.drag(
+        pos2(slider.left() + 20.0, slider.center().y),
+        pos2(slider.right() - 20.0, slider.center().y),
+    );
+    let dragged = number_of(&s, 0, 0, "threshold");
+    assert!(dragged > -20.0, "{dragged}");
+    space_is_go(&mut s);
+    s.click("Level out for level in");
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "threshold"), dragged);
+    // Two steps of undo: the drag, then what was typed before it.
+    s.key(CTRL, Key::Z);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -40.0);
+    s.key(CTRL, Key::Z);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+}
+
+/// A field that refuses its text goes back to its value, and the drag goes on.
+#[test]
+fn a_value_refused_as_a_slider_is_dragged_is_dropped() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    let (was, ratio) = (
+        number_of(&s, 0, 0, "threshold"),
+        number_of(&s, 0, 0, "ratio"),
+    );
+    leave_typed(&mut s, "Threshold", "loud");
+    let slider = s.h.get_by_label("Ratio, slider").rect();
+    s.drag(
+        slider.center(),
+        pos2(slider.right() - 10.0, slider.center().y),
+    );
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+    assert!(number_of(&s, 0, 0, "ratio") > ratio);
+    space_is_go(&mut s);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+}
+
+#[test]
+fn a_value_typed_is_taken_as_a_graph_handle_is_dragged() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Equaliser");
+    leave_typed(&mut s, "Band 1 gain", "-7");
+    let from = handle(&s, "band_2");
+    s.drag(from, from + eframe::egui::vec2(0.0, -30.0));
+    assert!(number_of(&s, 0, 0, "band_2.gain") > 5.0);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -7.0);
+    space_is_go(&mut s);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -7.0);
+}
+
+#[test]
+fn a_level_typed_is_taken_before_a_fader_or_a_crosspoint_is_dragged() {
+    let level = |s: &Screen, input: Option<u32>| {
+        let cue = s.store().cue(cue_at(s, 0)).unwrap();
+        let levels = cue.kind.levels().unwrap();
+        input.map_or(levels.master_db, |i| {
+            let mut cross = levels.crosspoints.iter();
+            cross
+                .find(|c| c.input == i && c.output == i)
+                .map_or(0.0, |c| c.db)
+        })
+    };
+    let open = |s: &mut Screen, name: &str, text: &str| {
+        let at = s.h.get_by_role_and_label(Role::SpinButton, name).rect();
+        s.double_click_at(at.center());
+        assert!(typing(s), "{name}");
+        s.type_text(text);
+        at.center()
+    };
+    let route = strings::level_route(1, 1);
+
+    let mut s = with_effects(&["a"], 60.0);
+    tab(&mut s, "Levels");
+    // The level typed, then its own fader.
+    open(&mut s, "Main level", "-20");
+    let fader =
+        s.h.get_by_role_and_label(Role::Slider, &strings::fader("Main level"))
+            .rect();
+    s.drag(
+        fader.center(),
+        fader.center() + eframe::egui::vec2(0.0, 30.0),
+    );
+    let dragged = level(&s, None);
+    assert!(dragged < -20.0, "{dragged}");
+    space_is_go(&mut s);
+    choose(&mut s, 0);
+    assert_eq!(level(&s, None), dragged);
+    // Two steps of undo: the drag, then what was typed before it.
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(level(&s, None), -20.0);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(level(&s, None), 0.0);
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    s.settle();
+
+    // A crosspoint typed, then the fader; the level typed, then the crosspoint's box.
+    let cross = open(&mut s, &route, "-9");
+    s.drag(
+        fader.center(),
+        fader.center() + eframe::egui::vec2(0.0, 30.0),
+    );
+    assert_eq!(level(&s, Some(0)), -9.0);
+    assert!(!typing(&s));
+    open(&mut s, "Main level", "-12");
+    s.drag(cross, cross + eframe::egui::vec2(0.0, 20.0));
+    assert_eq!(level(&s, None), -12.0);
+    assert_ne!(level(&s, Some(0)), -9.0);
+    assert!(!typing(&s));
+}
+
+/// The levels go to the engine whole: the fader's hold the crosspoint typed before the drag,
+/// though the engine has answered neither.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn levels_typed_then_a_fader_dragged_before_a_slow_engine_answers_are_both_kept() {
+    let mut s = with_effects(&["a"], 60.0);
+    tab(&mut s, "Levels");
+    let paused = s.pause_engine();
+    for (name, text) in [
+        (strings::level_route(1, 1).as_str(), "-9"),
+        ("Main level", "-20"),
+    ] {
+        let at = s.h.get_by_role_and_label(Role::SpinButton, name).rect();
+        s.double_click_at(at.center());
+        assert!(typing(&s), "{name}");
+        s.type_text(text);
+    }
+    let fader =
+        s.h.get_by_role_and_label(Role::Slider, &strings::fader("Main level"))
+            .rect();
+    main_button(&mut s, fader.center(), true);
+    for down in [10.0, 20.0, 30.0] {
+        move_to(&mut s, fader.center() + eframe::egui::vec2(0.0, down));
+    }
+    main_button(
+        &mut s,
+        fader.center() + eframe::egui::vec2(0.0, 30.0),
+        false,
+    );
+    drop(paused);
+    s.settle();
+    let cue = s.store().cue(cue_at(&s, 0)).unwrap();
+    let levels = cue.kind.levels().unwrap();
+    assert!(levels.master_db < -20.0, "{}", levels.master_db);
+    let mut cross = levels.crosspoints.iter();
+    let cross = cross.find(|c| c.input == 0 && c.output == 0).unwrap();
+    assert_eq!(cross.db, -9.0);
+}
+
+/// The slices go whole too: a marker dragged before the engine has answered is drawn where it was
+/// let go, and is dragged on from there.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_slice_marker_dragged_twice_before_a_slow_engine_answers_ends_where_it_was_let_go() {
+    let mut s = with_effects(&["a"], 4.0);
+    tab(&mut s, "Timing & Loops");
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    let at = |t: f32| pos2(wave.left() + t / 4.0 * wave.width(), wave.center().y + 20.0);
+    s.click_at(at(1.0), NONE);
+    s.settle();
+    s.click("New Slice");
+    s.settle();
+    let paused = s.pause_engine();
+    for (from, to) in [(1.0, 1.5), (1.5, 2.5)] {
+        move_to(&mut s, at(from));
+        main_button(&mut s, at(from), true);
+        for part in [0.3, 0.6, 1.0] {
+            move_to(&mut s, at(from + (to - from) * part));
+        }
+        main_button(&mut s, at(to), false);
+    }
+    drop(paused);
+    s.settle();
+    let cue = s.store().cue(cue_at(&s, 0)).unwrap();
+    let slices = openlab_app::slices::seen(&cue.kind).unwrap().slices;
+    let times: Vec<f64> = slices.iter().map(|m| m.time).collect();
+    assert_eq!(times.len(), 1, "{times:?}");
+    assert!((times[0] - 2.5).abs() < 0.02, "{times:?}");
+}
+
+#[test]
+fn a_time_typed_is_taken_as_a_waveform_handle_is_dragged() {
+    let mut s = with_effects(&["a"], 4.0);
+    tab(&mut s, "Timing & Loops");
+    leave_typed(&mut s, "Start time", "1");
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    let at = |t: f32| pos2(wave.left() + t / 4.0 * wave.width(), wave.center().y + 20.0);
+    // The end's handle, at the end of the file.
+    s.drag(at(4.0) - eframe::egui::vec2(1.0, 0.0), at(3.0));
+    let shown = |s: &Screen, name: &str| {
+        let node = s.h.get_by_role_and_label(Role::TextInput, name);
+        node.accesskit_node().value().unwrap_or_default()
+    };
+    assert_eq!(shown(&s, "Start time"), "00:01.000");
+    assert!(
+        shown(&s, "End time").starts_with("00:0") && shown(&s, "End time") != "00:04.000",
+        "{}",
+        shown(&s, "End time")
+    );
+    space_is_go(&mut s);
+    choose(&mut s, 0);
+    assert_eq!(shown(&s, "Start time"), "00:01.000");
+}
+
+/// Presses that end nothing: in the field itself, and of the right button anywhere, whose menu
+/// has the keys while it is open.
+#[test]
+fn a_press_in_the_field_and_the_right_button_keep_the_typing() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    let was = number_of(&s, 0, 0, "threshold");
+    leave_typed(&mut s, "Threshold", "-40");
+    let field =
+        s.h.get_by_role_and_label(Role::TextInput, "Threshold")
+            .rect();
+    // A drag over the text selects in it: what is typed next replaces it.
+    s.drag(
+        pos2(field.right() - 5.0, field.center().y),
+        pos2(field.left() + 2.0, field.center().y),
+    );
+    assert!(typing(&s));
+    s.type_text("-30");
+    assert_eq!(box_shows(&s, "Threshold"), "-30");
+    let row = s.row(&s.row_names()[0].clone()).center();
+    s.right_click_at(row);
+    assert!(s.shows(strings::ROW_MOVE_PLAYHEAD));
+    assert!(typing(&s));
+    s.type_text("9");
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(strings::ROW_MOVE_PLAYHEAD));
+    assert!(typing(&s), "Esc closed the menu alone");
+    assert_eq!(box_shows(&s, "Threshold"), "-30");
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+    s.key(NONE, Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -30.0);
+}
+
+/// Long notes are scrolled by their bar with the caret still in them, as a Mac text view's.
+#[test]
+fn the_scroll_bar_of_notes_typed_in_keeps_the_typing() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let notes = |s: &Screen| {
+        let name = "Notes of the cue standing by";
+        s.h.get_by_role_and_label(Role::TextInput, name).rect()
+    };
+    s.click("Notes of the cue standing by");
+    for _ in 0..30 {
+        s.key(Modifiers::SHIFT, Key::Enter);
+    }
+    let at = notes(&s);
+    let bar = pos2(at.right() - 4.0, s.at("GO").center().y);
+    s.drag(bar, bar - eframe::egui::vec2(0.0, 25.0));
+    assert!(notes(&s).top() > at.top(), "scrolled");
+    assert!(typing(&s));
+}
+
+/// A click, the text of another box, all in one late frame, go where they would have
+/// gone one after the other.
+#[test]
+fn a_press_and_the_keys_after_it_in_one_frame_keep_their_order() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    leave_typed(&mut s, "Threshold", "-4");
+    let ratio =
+        s.h.get_by_role_and_label(Role::TextInput, "Ratio")
+            .rect()
+            .center();
+    let mut late = vec![Event::Text("0".to_owned()), Event::PointerMoved(ratio)];
+    late.extend([true, false].map(|pressed| Event::PointerButton {
+        pos: ratio,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    }));
+    late.push(Event::Text("7".to_owned()));
+    s.h.input_mut().events.extend(late);
+    for _ in 0..6 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -40.0);
+    assert!(typing(&s));
+    assert_eq!(box_shows(&s, "Ratio"), "7");
+}
+
+/// Where a filter's handle is drawn in the equaliser's graph.
+fn handle(s: &Screen, filter: &str) -> eframe::egui::Pos2 {
+    let graph =
+        s.h.get_by_label("What the equaliser does to each frequency")
+            .rect();
+    let place = openlab_app::effects::place(number_of(s, 0, 0, &format!("{filter}.freq")));
+    let gain = number_of(s, 0, 0, &format!("{filter}.gain"));
+    pos2(
+        graph.left() + graph.width() * place as f32,
+        graph.center().y - graph.height() * (gain / 54.0) as f32,
+    )
+}
+
+#[test]
+fn an_equaliser_handle_keeps_its_grip_and_held_still_changes_nothing() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Equaliser");
+    let on = |s: &Screen| effects_of(s, 0)[0].param("band_2.on");
+    // A filter that is off: a press alone does not switch it on.
+    let off = on(&s);
+    assert_eq!(off, Some(ParamValue::Switch(false)));
+    let from = handle(&s, "band_2") + eframe::egui::vec2(5.0, 7.0);
+    let freq = number_of(&s, 0, 0, "band_2.freq");
+    move_to(&mut s, from);
+    main_button(&mut s, from, true);
+    for _ in 0..80 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(on(&s), off);
+    assert_eq!(number_of(&s, 0, 0, "band_2.freq"), freq);
+    // Sideways: only its frequency moves, by as much as the pointer did.
+    let wide =
+        s.h.get_by_label("What the equaliser does to each frequency")
+            .rect()
+            .width();
+    move_to(&mut s, from + eframe::egui::vec2(12.0, 0.0));
+    s.settle();
+    assert_eq!(on(&s), Some(ParamValue::Switch(true)));
+    assert_eq!(number_of(&s, 0, 0, "band_2.gain"), 0.0);
+    let place = |f: f64| openlab_app::effects::place(f) * f64::from(wide);
+    let moved = place(number_of(&s, 0, 0, "band_2.freq")) - place(freq);
+    assert!((moved - 12.0).abs() < 1.0, "{moved}");
+    // Undone while it is held, it stays undone until the pointer moves again.
+    s.key(CTRL, Key::Z);
+    for _ in 0..5 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "band_2.freq"), freq);
+    main_button(&mut s, from, false);
+    s.settle();
+}
+
+#[test]
+fn an_undo_while_a_slider_is_held_stays_until_the_pointer_moves() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Reverb");
+    let was = number_of(&s, 0, 0, "mix");
+    let from = s.h.get_by_label("Mix, slider").rect().center();
+    move_to(&mut s, from);
+    main_button(&mut s, from, true);
+    move_to(&mut s, from + eframe::egui::vec2(40.0, 0.0));
+    s.settle();
+    let held = number_of(&s, 0, 0, "mix");
+    assert_ne!(held, was);
+    s.key(CTRL, Key::Z);
+    for _ in 0..5 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "mix"), was);
+    move_to(&mut s, from + eframe::egui::vec2(41.0, 0.0));
+    s.settle();
+    assert!(number_of(&s, 0, 0, "mix") >= held);
+    main_button(&mut s, from, false);
+}
+
+#[test]
+fn a_fades_effect_window_closes_when_its_target_loses_the_effect() {
+    let mut s = with_effects(&["a"], 60.0);
+    s.click("Fade");
+    s.settle();
+    choose(&mut s, 0);
+    add_effect(&mut s, "Equaliser");
+    close_effect(&mut s, "Equaliser");
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, "Equaliser on");
+    let tick = tick.rect().center();
+    s.click_at(tick, NONE);
+    s.settle();
+    s.click("Open Equaliser");
+    s.settle();
+    assert!(window_open(&s, "Equaliser"));
+    let id = effects_of(&s, 0)[0].id;
+    s.edit(openlab_app::cues::set(
+        cue_at(&s, 0),
+        openlab_core::CueProperty::EditEffects {
+            list: openlab_core::Medium::Sound,
+            edit: openlab_core::EffectEdit::Remove { id },
+        },
+    ));
+    s.settle();
+    assert!(effects_of(&s, 0).is_empty());
+    assert!(!window_open(&s, "Equaliser"));
+}
+
+/// Only an Audio or a Video cue plays at a rate, so a Fade aimed at none has no rate to set.
+#[test]
+fn a_fade_with_no_target_has_no_rate_box() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, "Fade");
+    s.settle();
+    audio_fx(&mut s);
+    assert!(s.shows(openlab_app::strings::effects::TAKE));
+    assert!(!s.shows(strings::FADE_RATE));
+}
+
 /// Esc in the notes beside GO panics and keeps what was typed there, as the macOS app's does.
 #[test]
 fn escape_in_the_notes_beside_go_keeps_them_and_panics() {
@@ -7702,4 +8863,772 @@ fn delete_leaves_the_cue_once_undo_took_the_chosen_point() {
         s.key(NONE, Key::Delete);
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
+}
+
+/// A button acts when it is let go inside it, however long it was held and however far the pointer
+/// slid there, as on the Mac; let go outside it, it does nothing.
+#[test]
+fn a_firm_or_sliding_press_on_panic_all_panics_and_one_let_go_outside_does_not() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let panic = s.at(strings::PANIC_ALL);
+    let (left, middle) = (panic.left_center() + egui::vec2(8.0, 0.0), panic.center());
+    let start = |s: &mut Screen| {
+        select_row(s, cue_id(1));
+        s.key(NONE, Key::Space);
+        assert!(playing(s, cue_id(1)));
+    };
+
+    start(&mut s);
+    s.button(middle, true);
+    // Off the button, then let go: nothing.
+    s.point(panic.center_top() - egui::vec2(0.0, 30.0));
+    s.button(panic.center_top() - egui::vec2(0.0, 30.0), false);
+    s.advance(10.0);
+    assert!(playing(&s, cue_id(1)), "let go outside the button");
+
+    // Held for a second and a half: a frame is a sixtieth.
+    s.button(middle, true);
+    for _ in 0..90 {
+        s.frame();
+    }
+    s.button(middle, false);
+    s.advance(10.0);
+    assert!(!playing(&s, cue_id(1)), "a press held 1.5 seconds");
+
+    start(&mut s);
+    s.button(left, true);
+    s.point(left + egui::vec2(9.0, 0.0));
+    s.button(left + egui::vec2(9.0, 0.0), false);
+    s.advance(10.0);
+    assert!(!playing(&s, cue_id(1)), "a press that slid 9 points");
+}
+
+/// Two clicks close in time are a double click only near each other: one on each of two recents
+/// opens neither.
+#[test]
+fn a_quick_click_on_each_of_two_recents_opens_neither() {
+    let mut s = Screen::new();
+    saved_recents(&mut s, &["One", "Two"]);
+    let [one, two] = ["One", "Two"].map(|n| s.at(n).center());
+    for at in [one, two] {
+        s.button(at, true);
+        s.button(at, false);
+    }
+    s.settle();
+    s.settle();
+    assert!(s.h.state().windows().is_empty(), "a workspace was opened");
+}
+
+/// The panic button of a cue's Active Cues row is that cue's from the press on: a cue above it
+/// that ends while the button is down moves the rows, and never makes it another's.
+#[test]
+fn an_active_cues_panic_stops_the_cue_it_was_pressed_on_though_the_rows_move() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[4.0, 60.0, 60.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let ids = [1, 2, 3].map(cue_id);
+    for id in ids {
+        select_row(&mut s, id);
+        s.key(NONE, Key::Space);
+        s.advance(0.1);
+    }
+    s.click(&strings::active_count_tab(3));
+    let panic = |s: &Screen, n: u8| {
+        s.at(&format!("{}: {n} \u{b7} cue {n}", strings::PANIC_CUE))
+            .center()
+    };
+    // On cue 1's: it ends, cue 2's row takes its place, and cue 2 plays on.
+    s.advance(3.5);
+    let at = panic(&s, 1);
+    s.button(at, true);
+    s.advance(0.4);
+    assert!(!playing(&s, ids[0]), "cue 1 has ended");
+    s.button(at, false);
+    s.advance(10.0);
+    assert!(playing(&s, ids[1]), "cue 2 was stopped by a press on cue 1");
+    assert!(playing(&s, ids[2]));
+}
+
+/// A press on a cue's file cell is that cue's, though a cue removed above it moves the rows
+/// before the button comes up.
+#[test]
+fn a_press_on_a_cues_file_cell_is_that_cues_though_the_rows_move() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c", "other"], 1.0);
+    s.drop_files(&files[..3]);
+    let ids: Vec<_> = list_cues(&s);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(ids[1]).unwrap());
+    let at = s.cell(&title, Field::Target);
+    s.picks.borrow_mut().push_back(files[3].clone());
+    s.button(at, true);
+    s.edit(Command::RemoveCue { id: ids[0] });
+    s.button(at, false);
+    s.settle();
+    s.settle();
+    let file = |s: &Screen, id| match &s.store().cue(id).unwrap().kind {
+        CueKind::Audio { media, .. } => format!("{media:?}"),
+        _ => panic!("not an Audio cue"),
+    };
+    assert!(file(&s, ids[1]).contains("other"), "{}", file(&s, ids[1]));
+    assert!(!file(&s, ids[2]).contains("other"), "{}", file(&s, ids[2]));
+}
+
+/// A row chosen in Warnings, and a click on an Active Cues row, never change what GO fires next:
+/// the warning's cue is shown and selected, the playhead stays.
+#[test]
+fn choosing_a_warning_or_clicking_an_active_cue_leaves_the_playhead() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0, 60.0]);
+    // A Fade with no target is broken.
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.settle();
+    s.menu(strings::menu::CUES, "Fade");
+    let broken = s.window().selection.one().unwrap();
+    select_row(&mut s, cue_id(2));
+    s.key(NONE, Key::Space);
+    select_row(&mut s, cue_id(1));
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(&strings::active_count_tab(1));
+    let row = s.at(&format!("{}: 2 \u{b7} cue 2", strings::PANIC_CUE));
+    s.click_at(row.left_center() - egui::vec2(60.0, 0.0), NONE);
+    s.settle();
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "an active cue's row");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let warning = (s.h.get_all_by_role(Role::Row).next())
+        .expect("a warning")
+        .rect()
+        .center();
+    s.click_at(warning, NONE);
+    s.settle();
+    assert_eq!(s.window().selection.one(), Some(broken));
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+}
+
+/// Move Playhead to Cue and Select Cue take a cue's number in the shown list: never part of a
+/// name, nor another list's cue.
+#[test]
+fn a_cue_asked_for_by_number_is_never_found_by_its_name_or_in_another_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0]);
+    let named = openlab_core::CueProperty::Name {
+        value: "Track 12 storm".into(),
+    };
+    s.edit(Command::SetCueProperty {
+        id: cue_id(2),
+        property: named,
+    });
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    s.edit(Command::AddCueList {
+        id: other,
+        name: "Other".into(),
+        index: 1,
+    });
+    let mut there = common::cue(9, CueKind::Wait { duration: 1.0 });
+    there.number = Some("40".into());
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 0,
+        },
+        cue: there,
+        auto_number: false,
+    });
+    select_row(&mut s, cue_id(1));
+    let list = s.window().list;
+    let both = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    for (keys, answer) in [(both, strings::PROMPT_MOVE), (CTRL, strings::PROMPT_SELECT)] {
+        for number in ["12", "40"] {
+            s.key(keys, Key::J);
+            s.type_text(number);
+            s.click(answer);
+            s.settle();
+            assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"), "{number}");
+            assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "{number}");
+            assert_eq!(s.window().list, list, "{number}");
+            assert!(s.shows(&strings::no_cue_numbered(number)));
+        }
+    }
+}
+
+/// A cell typed in keeps the keys while its row is scrolled out of view: a space is text there and
+/// never GO, and Return keeps what was typed.
+#[test]
+fn a_cell_scrolled_out_of_view_while_it_is_typed_in_keeps_the_keys() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0; 80]);
+    select_row(&mut s, cue_id(1));
+    let over = s.row("5 \u{b7} cue 5").center();
+    s.key(NONE, Key::Q);
+    s.type_text("rain");
+    s.point(over);
+    for phase in [egui::TouchPhase::Move, egui::TouchPhase::End] {
+        let far = if phase == egui::TouchPhase::Move {
+            -1200.0
+        } else {
+            0.0
+        };
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, far),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    for _ in 0..60 {
+        s.frame();
+    }
+    assert!(!s.shows("cue 5, "), "the rows at the top are out of view");
+    // As the system sends it: the key, and the text it types.
+    s.h.event(Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: NONE,
+    });
+    s.type_text(" on");
+    s.settle();
+    assert!(!s.store().is_playing(), "a space typed was GO");
+    s.key(NONE, Key::Enter);
+    let name = s.store().cue(cue_id(1)).unwrap().name.clone();
+    assert_eq!(name, "rain on");
+}
+
+/// With the playhead not locked to the selection, a press in a row's status column moves it to that
+/// cue; one elsewhere on the row does not.
+#[test]
+fn a_press_in_the_status_column_moves_an_unlocked_playhead() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    select_row(&mut s, cue_id(1));
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LockPlayhead { value: false },
+    });
+    select_row(&mut s, cue_id(2));
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    let status = s.row("3 \u{b7} cue 3").left_center() + egui::vec2(20.0, 0.0);
+    s.click_at(status, NONE);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("3 \u{b7} cue 3"));
+    assert_eq!(s.selected(), ["3 \u{b7} cue 3"]);
+}
+
+/// T on an Audio cue opens the file chooser, since its target is a file and not a number to type;
+/// in Show Mode it opens nothing.
+#[test]
+fn t_on_an_audio_cue_opens_the_file_chooser() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "other"], 1.0);
+    s.drop_files(&files[..1]);
+    let id = list_cues(&s)[0];
+    select_row(&mut s, id);
+    s.picks.borrow_mut().push_back(files[1].clone());
+    s.key(NONE, Key::T);
+    s.settle();
+    assert!(s.picks.borrow().is_empty(), "no file dialog came up");
+    assert!(s.window().editing.is_none());
+    let kind = format!("{:?}", s.store().cue(id).unwrap().kind);
+    assert!(kind.contains("other"), "{kind}");
+    s.key(CTRL.plus(SHIFT), Key::CloseBracket);
+    s.picks.borrow_mut().push_back(files[0].clone());
+    s.key(NONE, Key::T);
+    assert_eq!(s.picks.borrow().len(), 1, "a dialog in Show Mode");
+}
+
+/// Ctrl+D while a cell is typed in is not Delete Numbers, which is off then on the Mac.
+#[test]
+fn ctrl_d_while_typing_leaves_the_cues_number() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    select_row(&mut s, cue_id(1));
+    s.key(NONE, Key::Q);
+    s.type_text("rain");
+    s.key(CTRL, Key::D);
+    let number = |s: &Screen| s.store().cue(cue_id(1)).unwrap().number.clone();
+    assert_eq!(number(&s).as_deref(), Some("1"));
+    assert!(s.window().editing.is_some());
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::D);
+    assert_eq!(number(&s), None);
+}
+
+/// An effect's remove button is that effect's from the press on, though the one above it goes
+/// before the button comes up.
+#[test]
+fn a_press_on_an_effects_remove_button_is_that_ones_though_the_rows_move() {
+    let mut s = with_effects(&["a"], 30.0);
+    for kind in ["Equaliser", "Compressor and Limiter", "Reverb"] {
+        add_effect(&mut s, kind);
+        close_effect(&mut s, kind);
+    }
+    let ids = |s: &Screen| -> Vec<_> { effects_of(s, 0).iter().map(|e| e.id).collect() };
+    let before = ids(&s);
+    let at = s
+        .at(&strings::effects::row_remove("Compressor and Limiter"))
+        .center();
+    s.button(at, true);
+    s.edit(openlab_app::cues::set(
+        cue_at(&s, 0),
+        openlab_core::CueProperty::EditEffects {
+            list: openlab_core::Medium::Sound,
+            edit: openlab_core::EffectEdit::Remove { id: before[0] },
+        },
+    ));
+    s.button(at, false);
+    s.settle();
+    assert_eq!(ids(&s), before[2..]);
+}
+
+/// The words of a row's title.
+fn title_at(s: &Screen, at: usize) -> String {
+    let id = s.window().rows.all()[at].cue;
+    openlab_app::cues::title(s.store(), s.store().cue(id).unwrap())
+}
+
+/// The kind of the row's cue as the show file writes it.
+fn kind_at(s: &Screen, at: usize) -> serde_json::Value {
+    let id = s.window().rows.all()[at].cue;
+    serde_json::to_value(&s.store().cue(id).unwrap().kind).unwrap()
+}
+
+/// Sets one field of the levels of the row's cue.
+fn set_level(s: &mut Screen, at: usize, field: &str, to: serde_json::Value) {
+    let id = s.window().rows.all()[at].cue;
+    let mut levels = kind_at(s, at)["levels"].clone();
+    levels[field] = to;
+    let mut value = serde_json::Map::new();
+    value.insert("levels".into(), levels);
+    let property = openlab_core::CueProperty::KindFields { value };
+    s.edit(openlab_app::cues::set(id, property));
+}
+
+/// Copies a row's cue and pastes its levels alone onto another's, by the sheet's own key for them.
+fn paste_levels(s: &mut Screen, from: usize, to: usize) {
+    let at = s.row(&title_at(s, from)).center();
+    s.click_at(at, NONE);
+    s.copy();
+    let at = s.row(&title_at(s, to)).center();
+    s.click_at(at, NONE);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::V);
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY), "the sheet is up");
+    s.key(NONE, Key::C);
+    s.key(NONE, Key::Num4);
+    s.click(strings::PASTE_APPLY);
+    s.settle();
+}
+
+/// Trims stay outside every change to the levels, a paste of them too.
+#[test]
+fn pasted_levels_leave_the_cues_own_trims() {
+    let mut s = Screen::workspace();
+    let files: Vec<_> = ["a", "b"]
+        .iter()
+        .map(|n| s.dir.path().join(format!("{n}.wav")))
+        .collect();
+    files.iter().for_each(|f| common::wav(f, 1.0));
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 2);
+    set_level(&mut s, 0, "master_db", (-3.0).into());
+    set_level(&mut s, 1, "trim_db", (-20.0).into());
+    assert_eq!(kind_at(&s, 1)["levels"]["trim_db"], -20.0);
+    paste_levels(&mut s, 0, 1);
+    assert_eq!(kind_at(&s, 1)["levels"]["master_db"], -3.0, "pasted");
+    assert_eq!(kind_at(&s, 1)["levels"]["trim_db"], -20.0, "its own trim");
+}
+
+#[test]
+fn an_audio_cues_levels_are_pasted_on_a_fade_as_what_it_fades_to() {
+    let mut s = Screen::workspace();
+    let file = s.dir.path().join("a.wav");
+    common::wav(&file, 1.0);
+    s.drop_files(&[file]);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    set_level(&mut s, 0, "master_db", (-3.0).into());
+    s.menu(strings::menu::CUES, "Fade");
+    s.settle();
+    assert_eq!(s.row_names().len(), 2);
+    paste_levels(&mut s, 0, 1);
+    assert_eq!(kind_at(&s, 1)["levels"]["master_db"], -3.0);
+}
+
+/// The notes of the cue shown are typed, and the typing is not ended.
+fn notes_being_typed(s: &mut Screen, text: &str) {
+    let first = s.row(&title_at(s, 0)).center();
+    s.click_at(first, NONE);
+    s.settle();
+    s.key(NONE, Key::O);
+    s.settle();
+    s.type_text(text);
+    s.frame();
+}
+
+fn kept_notes(s: &Screen) -> String {
+    let file = s.dir.path().join("openLab").join("unsaved-notes.txt");
+    std::fs::read_to_string(file).unwrap_or_default()
+}
+
+/// Notes whose cue goes as they are typed cannot be stored: their text goes in a file, and a notice
+/// that holds up nothing says so and copies it (Q79).
+#[test]
+fn typed_notes_whose_cue_is_gone_are_kept_and_said() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0]);
+    let id = s.window().rows.all()[0].cue;
+    notes_being_typed(&mut s, "Wait for the soprano");
+    s.edit(openlab_core::Command::RemoveCue { id });
+    s.settle();
+    assert!(s.store().cue(id).is_none());
+    assert!(kept_notes(&s).contains("Wait for the soprano"));
+    assert!(s.shows(strings::NOTES_NOT_SAVED), "it is said");
+    // GO works under it.
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(s.store().is_playing());
+    s.click(strings::NOTES_COPY);
+    s.frame();
+    assert!(!s.shows(strings::NOTES_NOT_SAVED), "put away");
+    assert_eq!(s.clipboard, "Wait for the soprano");
+}
+
+/// The notice never lies over a question: it waits until that is answered, and is there after.
+#[test]
+fn the_notice_of_lost_notes_waits_under_the_save_question() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0]);
+    let id = s.window().rows.all()[0].cue;
+    notes_being_typed(&mut s, "Wait for the soprano");
+    s.edit(openlab_core::Command::RemoveCue { id });
+    s.settle();
+    assert!(s.shows(strings::NOTES_NOT_SAVED));
+    s.key(CTRL, Key::W);
+    assert!(s.shows(strings::UNSAVED_TEXT));
+    assert!(!s.shows(strings::NOTES_NOT_SAVED), "over the question");
+    s.click(strings::CANCEL);
+    s.frame();
+    assert!(!s.shows(strings::UNSAVED_TEXT));
+    assert!(s.shows(strings::NOTES_NOT_SAVED), "gone with the question");
+}
+
+/// Notes whose file cannot be written in Show Mode are held: the footer says so, the file is tried
+/// again until it takes them, and out of Show Mode they have their notice.
+#[test]
+fn notes_no_file_takes_in_show_mode_are_held_said_and_written_once_it_can_be() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    // A folder in the file's place.
+    let file = s.dir.path().join("openLab").join("unsaved-notes.txt");
+    std::fs::create_dir_all(&file).unwrap();
+    notes_being_typed(&mut s, "Wait for the soprano");
+    let key = s.window().key;
+    let show_mode = |s: &mut Screen, on: bool| {
+        let client = &mut s.h.state_mut().client;
+        client.tell(key, Request::SetShowMode { on });
+        s.until("the mode", |s| s.store().document.show_mode == on);
+        s.settle();
+    };
+    show_mode(&mut s, true);
+    s.key(NONE, Key::Tab);
+    s.settle();
+    assert!(s.shows("openLab holds them"), "{:?}", s.drawn());
+    assert!(!s.shows(strings::NOTES_COPY), "no notice in Show Mode");
+    let later = |s: &mut Screen| {
+        let now = s.h.ctx.input(|i| i.time);
+        s.h.input_mut().time = Some(now + 6.0);
+        s.frame();
+        s.h.input_mut().time = None;
+        s.frame();
+    };
+    later(&mut s);
+    assert!(file.is_dir());
+    show_mode(&mut s, false);
+    assert!(
+        s.shows(strings::NOTES_COPY),
+        "the notice, once no show runs"
+    );
+    show_mode(&mut s, true);
+    std::fs::remove_dir(&file).unwrap();
+    later(&mut s);
+    assert_eq!(kept_notes(&s).matches("Wait for the soprano").count(), 1);
+    assert!(s.shows("their text is in"));
+    later(&mut s);
+    assert_eq!(kept_notes(&s).matches("Wait for the soprano").count(), 1);
+}
+
+/// Notes ended while the engine is away are kept and said too.
+#[test]
+fn notes_typed_while_the_engine_is_gone_are_kept_and_said() {
+    use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    notes_being_typed(&mut s, "blackout late");
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let key = s.window().key;
+    s.until("the engine is gone", |s| !s.h.state().client.is_bound(key));
+    s.key(NONE, Key::Tab);
+    s.until("it is said", |s| s.shows(strings::NOTES_NOT_SAVED));
+    assert!(kept_notes(&s).contains("blackout late"));
+}
+
+/// The rows of a cue in every list drawn, the list windows' last.
+fn rows_at(s: &Screen, title: &str) -> Vec<Rect> {
+    s.h.query_all_by_label_contains(title)
+        .filter(|n| n.accesskit_node().role() == eframe::egui::accesskit::Role::ListItem)
+        .map(|n| n.rect())
+        .collect()
+}
+
+/// Which row stands by.
+fn stands_by(s: &Screen) -> Option<usize> {
+    let head = s.store().playhead(s.window().list)?;
+    s.window().rows.all().iter().position(|r| r.cue == head)
+}
+
+fn open_list_window(s: &mut Screen) {
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+}
+
+/// A list window opens on the cue standing by, as the Mac's: its first Down goes on from there.
+#[test]
+fn down_in_a_new_list_window_goes_on_from_the_cue_standing_by() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0, 5.0, 5.0]);
+    let third = s.row(&title_at(&s, 2)).center();
+    s.click_at(third, NONE);
+    s.settle();
+    assert_eq!(stands_by(&s), Some(2));
+    open_list_window(&mut s);
+    // The keys go to it as its foot, which chooses nothing, is pressed.
+    let last = rows_at(&s, &title_at(&s, 3))[1];
+    let foot =
+        s.h.query_all_by_label_contains(&s.store().workspace().cue_lists[0].name)
+            .map(|n| n.rect())
+            .rfind(|r| r.top() > last.bottom());
+    let foot = foot.expect("the list window's foot");
+    s.click_at(pos2(foot.right() + 120.0, foot.center().y), NONE);
+    s.settle();
+    assert!(s.window().keys_in.is_some(), "the list window has the keys");
+    assert_eq!(stands_by(&s), Some(2));
+    s.key(NONE, Key::ArrowDown);
+    s.settle();
+    assert_eq!(stands_by(&s), Some(3), "the cue after the one standing by");
+}
+
+/// Open in New Window on a list that has one brings that to the front.
+#[test]
+fn a_list_open_in_a_window_is_not_opened_in_a_second() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    open_list_window(&mut s);
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+}
+
+/// Return is the question's, not the list's under it.
+#[test]
+fn return_answers_the_question_over_the_launcher() {
+    let mut s = Screen::new();
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    let file = s.dir.path().join("alpha.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    std::fs::write(&file, b"this is no show").unwrap();
+    s.open_recent("alpha");
+    s.until("it is refused", |s| s.h.state().question().is_some());
+    assert!(s.shows(strings::NOT_OPENED));
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.settle();
+    assert!(s.h.state().question().is_none(), "Return is its OK");
+}
+
+/// Show Mode leaves no sheet up that could change the show.
+#[test]
+fn show_mode_puts_the_paste_sheet_away_and_space_is_go() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    let first = s.row(&title_at(&s, 0)).center();
+    s.click_at(first, NONE);
+    s.copy();
+    s.key(CTRL | Modifiers::SHIFT, Key::V);
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY), "the sheet is up");
+    let key = s.window().key;
+    let on = Request::SetShowMode { on: true };
+    s.h.state_mut().client.request(key, on);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(s.store().is_playing(), "Space is GO in Show Mode");
+    assert!(!s.shows(strings::PASTE_APPLY), "the sheet is gone");
+}
+
+/// Ctrl+Shift+V with nothing on the clipboard is over with: the next Ctrl+V pastes cues.
+#[test]
+fn a_paste_properties_with_an_empty_clipboard_is_not_kept_for_the_next_paste() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    let first = s.row(&title_at(&s, 0)).center();
+    s.click_at(first, NONE);
+    // The system sends no paste for an empty clipboard.
+    s.key(CTRL | Modifiers::SHIFT, Key::V);
+    s.settle();
+    s.copy();
+    s.paste();
+    assert!(!s.shows(strings::PASTE_APPLY), "no sheet was asked for");
+    assert_eq!(s.row_names().len(), 2, "the cue is pasted");
+}
+
+#[test]
+fn files_dropped_on_a_list_window_go_into_its_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    let row = title_at(&s, 0);
+    let first = s.window().list;
+    open_list_window(&mut s);
+    // The workspace window goes on to another list; the list window keeps the first.
+    let key = s.window().key;
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    let add = openlab_core::Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
+    };
+    s.h.state_mut().client.edit(key, add, None);
+    s.settle();
+    s.h.state_mut().window_mut(key).unwrap().show_list(other);
+    s.settle();
+    let over = rows_at(&s, &row);
+    let over = over.last().expect("the row in the list window").center();
+    let file = s.dir.path().join("a.wav");
+    common::wav(&file, 1.0);
+    s.drop_files_at(over, &[file]);
+    let count = |s: &Screen, id| s.store().list(id).unwrap().cues.len();
+    assert_eq!((count(&s, first), count(&s, other)), (2, 0));
+}
+
+/// An open pop-up's menu has Return; the sheet's default button does not.
+#[test]
+fn return_in_a_pop_up_of_the_qlab_sheet_only_chooses_its_item() {
+    use openlab_app::strings::settings as words;
+    let mut s = Screen::new();
+    let file = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qlab-synthetic/outputs-and-notes.qlab5");
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the sheet", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    let pop_up =
+        s.h.query_all_by_role(eframe::egui::Role::ComboBox)
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+    s.click_at(pop_up, NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.settle();
+    let value =
+        s.h.query_all_by_role(eframe::egui::Role::ComboBox)
+            .next()
+            .and_then(|n| n.accesskit_node().value());
+    assert!(
+        s.shows(words::QLAB_OUTPUTS_HEADING),
+        "the sheet stays: {value:?}"
+    );
+    assert_ne!(value.as_deref(), Some(words::QLAB_NOT_MAPPED), "chosen");
+}
+
+/// An engine that has stopped answering keeps no quit, as the Mac's.
+#[test]
+#[cfg(unix)]
+fn the_app_quits_with_an_engine_that_does_not_answer() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    assert!(s.store().document.dirty);
+    let paused = s.pause_engine();
+    for _ in 0..2 {
+        s.key_unanswered(CTRL, Key::Q);
+        s.until("asked about the changes", |s| {
+            s.h.state().has_ended() || s.shows(strings::UNSAVED_TEXT)
+        });
+        if s.h.state().has_ended() {
+            break;
+        }
+        s.click(strings::DONT_SAVE);
+        s.until("the app ends or gives up", |s| {
+            s.h.state().has_ended() || s.shows(strings::NOT_CLOSED)
+        });
+        if s.h.state().has_ended() {
+            break;
+        }
+        s.click(strings::OK);
+    }
+    let ended = s.h.state().has_ended();
+    drop(paused);
+    assert!(
+        ended,
+        "the app stayed: its close failed and the quit was dropped"
+    );
+}
+
+/// Renumber puts a prefix and a suffix round the numbers, as the Mac's sheet does.
+#[test]
+fn cues_are_renumbered_with_a_prefix_and_a_suffix() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0]);
+    let (first, last) = (title_at(&s, 0), title_at(&s, 1));
+    s.click_at(s.row(&first).center(), NONE);
+    s.click_at(s.row(&last).center(), Modifiers::SHIFT);
+    s.key(CTRL, Key::R);
+    let typed = |s: &mut Screen, name: &str, text: &str| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(at.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text(text);
+    };
+    typed(&mut s, strings::RENUMBER_START, "10");
+    typed(&mut s, strings::RENUMBER_STEP, "5");
+    typed(&mut s, strings::RENUMBER_PREFIX, "A");
+    typed(&mut s, strings::RENUMBER_SUFFIX, "b");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    let numbers: Vec<_> = (s.window().rows.all().iter())
+        .map(|r| s.store().cue(r.cue).unwrap().number.clone().unwrap())
+        .collect();
+    assert_eq!(numbers, ["A10b", "A15b"]);
 }

@@ -990,7 +990,7 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
         if !commands.is_empty() {
             let command = Command::Transaction { commands };
             if left > 0 {
-                // Said once the edit is taken: the page is asked for anew first, which clears the line.
+                // Said once the edit is taken.
                 let then = Box::new(move |app: &mut App, key, answer: Answer| {
                     if let Some(window) = app.window_mut(key) {
                         window.settings.say(match answer {
@@ -1007,7 +1007,10 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
         for request in after {
             super::tell(view, request);
         }
-        view.win.settings.refresh();
+        // At once, not as the page is next drawn: that clears its line, and an answer to the edit may
+        // have written there by then.
+        view.win.settings.clear_line();
+        super::ask_for(view, view.win.settings_page);
         return;
     }
     if cancel {

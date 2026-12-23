@@ -100,7 +100,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     let response = ui.interact(
         rect,
         ui.scope_id().with(("active", cue.id.0)),
-        Sense::click(),
+        Sense::hover(),
     );
     let title = cues::title(store, cue);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &title));
@@ -215,6 +215,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
             TransportAction::Pause { cue: cue.id },
         )
     };
+    // By its cue: one that ends takes its row from under a press on the next one's button.
+    let ui = &mut controls::keyed(ui, cue.id.0);
     let press = |ui: &mut Ui, at: Rect, drawing: &'static str, name: &str, enabled: bool| {
         let said = format!("{name}: {title}");
         ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
@@ -240,8 +242,5 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         view.out.push(Do::Transport(vec![TransportAction::PanicCue {
             cue: cue.id,
         }]));
-    }
-    if response.clicked() {
-        view.out.push(Do::Reveal(cue.id));
     }
 }
