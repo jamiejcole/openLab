@@ -586,6 +586,7 @@ impl App {
             recent: &recent,
             notice,
             templates: &templates,
+            known: self.templates.listing.known,
             covered: self.templates.takes_return(),
         };
         let mut selected = self.launcher_chosen.clone();

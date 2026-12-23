@@ -359,15 +359,18 @@ fn file_note(store: &Store, cue: &Cue) -> Option<(&'static str, String)> {
 
 /// Shows the file selected in this computer's file browser, or its folder when the file is gone.
 pub fn reveal_file(path: String) {
-    with_file(path, "showing it in the file browser", |file| {
-        if file.is_file() {
-            crate::ui::settings::reveal(file, false)
-        } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
-            crate::ui::settings::reveal(folder, true)
-        } else {
-            Ok(())
-        }
-    });
+    with_file(path, "showing it in the file browser", show_file);
+}
+
+/// [`reveal_file`] on the caller's own thread.
+pub fn show_file(file: &std::path::Path) -> std::io::Result<()> {
+    if file.is_file() {
+        crate::ui::settings::reveal(file, false)
+    } else if let Some(folder) = file.parent().filter(|f| f.is_dir()) {
+        crate::ui::settings::reveal(folder, true)
+    } else {
+        Ok(())
+    }
 }
 
 /// Opens the file in the app this computer has for it.

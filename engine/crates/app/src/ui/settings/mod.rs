@@ -818,12 +818,18 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
 }
 
-/// Saved Templates, as the Mac's: what they are for, and the button that manages them.
+/// Saved Templates, as the Mac's: what they are for, which is the default, and the button that
+/// manages them.
 fn saved_templates(ui: &mut Ui, view: &mut View<'_>) {
     use crate::strings::templates::{PAGE_MANAGE, PAGE_NOTE};
     ui.spacing_mut().item_spacing.y = 12.0;
     let font = controls::font(controls::Size::Regular);
-    controls::label(ui, PAGE_NOTE, font, view.look.label, None);
+    controls::label(ui, PAGE_NOTE, font.clone(), view.look.label, None);
+    if let Some(name) = &view.win.templates.default {
+        let whole = crate::strings::templates::default_is(name);
+        let shown = controls::middle_cut(ui.painter(), &whole, ui.available_width(), &font);
+        controls::label(ui, &shown, font, view.look.label, None).on_hover_text(whole);
+    }
     if Button::new(PAGE_MANAGE).show(ui).clicked() {
         view.act(super::actions::Action::ManageTemplates);
     }
@@ -875,6 +881,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
             ));
         }
         Page::General => general::read_backups_size(view),
+        Page::SavedTemplates => view.act(super::actions::Action::ListTemplates),
         Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {
                 if let ResultData::Displays { displays, .. } = data {

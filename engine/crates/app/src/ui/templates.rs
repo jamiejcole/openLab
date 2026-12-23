@@ -3,7 +3,7 @@
 //! Workspace templates (WS-05), as the macOS app's TemplateCenter and TemplateWindows: the
 //! chooser that opens a copy of one, the manager (default, rename, delete), the sheet that saves
 //! the workspace as one, and the requests they make. Listing, reading and changing templates is
-//! the engine's work; nothing here touches a file.
+//! the engine's work; here a template's file is only shown in the file browser or copied out.
 //!
 //! None of it takes the show's keys. The chooser and the manager are windows of the app's that
 //! open without the system's keys, and a key pressed in one does what it would do in the
@@ -11,19 +11,24 @@
 //! panic. The rename box takes what is typed only while its field has the caret, which with a
 //! show in Show Mode it gets by a click; the save sheet is not there in Show Mode.
 
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+
 use eframe::egui::{
     self, Align, Color32, Context, FontId, Key, Pos2, Rect, Role, ScrollArea, Sense, Stroke, Ui,
     UiBuilder, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{ErrorCode, Request, ResultData, TemplateEntry, WireWarning};
+use openlab_core::template_key;
 
-use super::App;
 use super::actions::Action;
 use super::controls::{self, Button, Size};
+use super::files::{self, Wanted};
 use super::keys::Press;
 use super::questions::{self, Kind, Question, Reply};
 use super::theme::Look;
 use super::tool_window::{self, Doing, Frames, Front, Tool, Which};
+use super::{App, Purpose};
 use crate::client::{Answer, Doc, DocKey, Failure};
 use crate::strings::{self, templates as words};
 
@@ -37,6 +42,25 @@ pub struct Listing {
     /// The one New copies; none is blank. It may name a template that is gone.
     pub default: Option<String>,
     pub warning: Option<String>,
+    /// Where their files are.
+    pub folder: String,
+    /// The engine has listed them: until then nothing is called the default.
+    pub known: bool,
+}
+
+impl Listing {
+    /// The default as the settings page names it, with what keeps it from being used.
+    fn default_shown(&self) -> Option<String> {
+        let name = self.known.then_some(self.default.as_ref())?;
+        let Some(name) = name else {
+            return Some(words::BLANK.to_owned());
+        };
+        Some(match self.entries.iter().find(|e| e.name == *name) {
+            Some(entry) if entry.valid => name.clone(),
+            Some(_) => format!("{name} {}", words::MARK_INVALID),
+            None => format!("{name} {}", words::MARK_GONE),
+        })
+    }
 }
 
 /// Which template a row or tile stands for.
@@ -98,7 +122,7 @@ impl Item {
 pub fn items(listing: &Listing) -> Vec<Item> {
     let blank = Item {
         choice: Choice::Blank,
-        default: listing.default.is_none(),
+        default: listing.known && listing.default.is_none(),
         valid: true,
     };
     let saved = listing.entries.iter().map(|e| Item {
@@ -115,6 +139,8 @@ pub struct Menu {
     pub items: Vec<Item>,
     /// An engine answers.
     pub ready: bool,
+    /// The default, for the settings page; none until the engine has said.
+    pub default: Option<String>,
 }
 
 /// Why something was not done. One for want of an engine goes when it is back.
@@ -196,6 +222,8 @@ pub struct State {
     showing: Vec<DocKey>,
     /// The launcher was drawn in the last pass, so its lists are followed.
     launcher: bool,
+    /// The copies being written, and the window each was asked for in.
+    exports: Vec<(Mode, mpsc::Receiver<std::io::Result<()>>)>,
     frames: Frames,
     /// Where the windows float on the screen, in pixels: what is under them takes no drop.
     pub(super) floats: Vec<Rect>,
@@ -215,13 +243,17 @@ enum Asked {
     /// Create, Save, or a double click in the chooser.
     Accept,
     Cancel,
-    Default,
-    Delete,
-    Rename,
+    Default(Choice),
+    Delete(String),
+    Rename(String),
     Pick(Choice),
+    /// From a tile's menu.
+    Open(Choice),
+    Reveal(String),
+    Export(String),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     New,
     Manage,
@@ -259,10 +291,17 @@ impl App {
             }
             match answer.map(|body| body.data) {
                 Ok(Some(ResultData::Templates(list))) => {
+                    // Another default is what the launcher selects, whatever was picked before.
+                    let old = &app.templates.listing;
+                    if old.known && old.default != list.default {
+                        app.launcher_chosen.template = None;
+                    }
                     app.templates.listing = Listing {
                         entries: list.templates,
                         default: list.default,
                         warning: list.warning,
+                        folder: list.folder,
+                        known: true,
                     };
                     // What went is selected no more.
                     let all = items(&app.templates.listing);
@@ -283,6 +322,7 @@ impl App {
     /// Follows the engine's coming and going and Show Mode, before anything is drawn.
     pub(super) fn follow_templates(&mut self) {
         self.store_answered();
+        self.take_exports();
         let connected = self.client.is_connected();
         let came = connected && !self.templates.connected;
         self.templates.connected = connected;
@@ -308,7 +348,10 @@ impl App {
                     saving = true;
                 }
             }
-            if came && (saving || self.templates.shown()) {
+            // The settings page names the default.
+            let page = super::settings::Page::SavedTemplates;
+            let named = |w: &super::window::Window| w.settings_open && w.settings_page == page;
+            if came && (saving || self.templates.shown() || self.windows.iter().any(named)) {
                 self.list_templates();
             }
         }
@@ -321,6 +364,7 @@ impl App {
         self.templates.showing = showing;
         let (all, ready) = (self.template_items(), connected && !self.templates.busy);
         let warning = self.templates.listing.warning.clone();
+        let default = self.templates.listing.default_shown();
         for (_, question) in &mut self.questions {
             if let Kind::SaveTemplate(saver) = &mut question.kind {
                 saver.items.clone_from(&all);
@@ -331,6 +375,7 @@ impl App {
         for window in &mut self.windows {
             window.templates.ready = connected;
             window.templates.items.clone_from(&all);
+            window.templates.default.clone_from(&default);
         }
         self.tell_template_fallback();
     }
@@ -397,6 +442,91 @@ impl App {
         let question = Question::new(Kind::SaveTemplate(Box::new(saver)));
         self.questions.push_back((Some(key), question));
         self.list_templates();
+    }
+
+    // Files
+
+    /// Shows a template's file in the file browser; its folder when the file is gone.
+    fn reveal_template(&self, name: String) {
+        let folder = PathBuf::from(&self.templates.listing.folder);
+        // On a thread of its own: a stalled disk never holds the window.
+        let spawned = (std::thread::Builder::new().name("template file".to_owned())).spawn(
+            move || -> std::io::Result<()> {
+                super::inspector::basics::show_file(&file_of(&folder, &name)).inspect_err(|why| {
+                    crate::applog::log(&format!("template {name} was not shown: {why}"));
+                })
+            },
+        );
+        if let Err(why) = spawned {
+            crate::applog::log(&format!("a template's file was not shown: {why}"));
+        }
+    }
+
+    /// Asks where a copy of a template's file goes, and writes it there.
+    fn export_template(&mut self, mode: Mode, name: String) {
+        let wanted = Wanted::SaveAs {
+            name: name.clone(),
+            folder: None,
+        };
+        let then = Box::new(move |app: &mut App, to: PathBuf| app.copy_template(mode, &name, to));
+        self.pick(wanted, Purpose::Then(then));
+    }
+
+    fn copy_template(&mut self, mode: Mode, name: &str, to: PathBuf) {
+        // Its window would go on over a file that is another show's.
+        let key = |path: &Path| template_key(&path.to_string_lossy());
+        let docs = self.client.docs().iter();
+        let mut open = docs.filter_map(|d| d.store.document.path.as_deref());
+        if open.any(|path| key(Path::new(path)) == key(&to)) {
+            return self.export_failed(mode, words::EXPORT_OPEN.to_owned());
+        }
+        let folder = PathBuf::from(&self.templates.listing.folder);
+        let (name, wake) = (name.to_owned(), self.wake.clone());
+        let (send, receive) = mpsc::channel();
+        // A thread that could not be started drops the sender, which is said as a failure.
+        let _ = (std::thread::Builder::new().name("template copy".to_owned())).spawn(move || {
+            let _ = send.send(copy_out(&file_of(&folder, &name), &to));
+            wake();
+        });
+        self.templates.exports.push((mode, receive));
+    }
+
+    /// Takes in what became of the copies being written.
+    fn take_exports(&mut self) {
+        let mut done = Vec::new();
+        self.templates.exports.retain(|(mode, copy)| {
+            let answer = match copy.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return true,
+                Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("not started")),
+                Ok(answer) => answer,
+            };
+            done.push((*mode, answer));
+            false
+        });
+        for (mode, answer) in done {
+            if let Err(why) = answer {
+                self.export_failed(mode, words::export_failed(&why.to_string()));
+            }
+            // It may have been put among the templates.
+            self.list_templates();
+        }
+    }
+
+    /// Said in the window the copy was asked for in, or by a dialog when that has gone.
+    fn export_failed(&mut self, mode: Mode, text: String) {
+        let pane = match mode {
+            Mode::New => &mut self.templates.chooser,
+            _ => &mut self.templates.manager,
+        };
+        match pane {
+            Some(pane) => {
+                pane.said = Some(Said {
+                    text,
+                    until_connected: false,
+                });
+            }
+            None => self.problem(None, words::EXPORT_TITLE, text),
+        }
     }
 
     fn close_manager(&mut self) {
@@ -621,6 +751,7 @@ impl App {
             };
             let all = self.template_items();
             let ready = self.client.is_connected() && !self.templates.busy;
+            let exports = self.templates.showing.is_empty() && self.dialog.is_none();
             let doc = keys_for.and_then(|(k, f, d)| self.client.doc(k).map(|doc| (doc, f, d)));
             let state = &mut self.templates;
             let deleting = state.deleting.clone().filter(|_| mode == Mode::Manage);
@@ -654,6 +785,7 @@ impl App {
                         selection: pane.selection.as_ref(),
                         message,
                         ready,
+                        exports,
                     };
                     let inner = whole.shrink2(vec2(20.0, 16.0));
                     enabled(ui, inner, deleting.is_none(), |ui| {
@@ -701,8 +833,6 @@ impl App {
             Mode::New => &mut self.templates.chooser,
             _ => &mut self.templates.manager,
         };
-        let picked = pane.as_ref().and_then(|p| p.selection.clone());
-        let name = picked.as_ref().and_then(Choice::name).map(str::to_owned);
         match asked {
             Asked::Pick(choice) => {
                 if let Some(pane) = pane {
@@ -716,10 +846,13 @@ impl App {
                     self.open_template(choice);
                 }
             }
-            Asked::Default => self.change_template(Request::SetDefaultTemplate { name }),
-            Asked::Delete => self.templates.deleting = name,
-            Asked::Rename => {
-                self.templates.renamer = name.map(|name| Renamer {
+            Asked::Default(choice) => {
+                let name = choice.name().map(str::to_owned);
+                self.change_template(Request::SetDefaultTemplate { name });
+            }
+            Asked::Delete(name) => self.templates.deleting = Some(name),
+            Asked::Rename(name) => {
+                self.templates.renamer = Some(Renamer {
                     text: name.clone(),
                     name,
                     said: None,
@@ -728,8 +861,36 @@ impl App {
                     typing: false,
                 });
             }
+            Asked::Open(choice) => self.open_template(choice),
+            Asked::Reveal(name) => self.reveal_template(name),
+            Asked::Export(name) => self.export_template(mode, name),
         }
     }
+}
+
+/// Where template `name` is: the file named so, else the one the engine lists by that name (its
+/// name in another case or Unicode form).
+fn file_of(folder: &Path, name: &str) -> PathBuf {
+    let file = folder.join(format!("{name}.{}", files::EXTENSION));
+    if file.symlink_metadata().is_ok() {
+        return file;
+    }
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut all = entries.map(|e| e.path()).filter(|path| {
+        let show = |e: &std::ffi::OsStr| e.eq_ignore_ascii_case(files::EXTENSION);
+        let named = |s: &std::ffi::OsStr| template_key(&s.to_string_lossy()) == template_key(name);
+        path.extension().is_some_and(show) && path.file_stem().is_some_and(named)
+    });
+    all.next().unwrap_or(file)
+}
+
+/// Copies a template's file to `to`, which the operator has agreed to replace. A copy onto the
+/// template itself, or one that fails, leaves what is there whole.
+fn copy_out(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.symlink_metadata()?.is_file() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    files::write_whole(to, |part| std::fs::copy(from, part).map(drop))
 }
 
 /// The workspace's keys pressed in this window, when it is a window of its own and in front.
@@ -908,6 +1069,42 @@ struct Contents<'a> {
     message: Option<&'a str>,
     /// An engine answers and nothing is on its way.
     ready: bool,
+    /// A copy can be asked for: a file dialog takes the keys, which in a show are the show's.
+    exports: bool,
+}
+
+impl Contents<'_> {
+    /// What a tile's menu holds: the words, whether it can be done now, and what it asks for.
+    /// Lines part what opens, changes and looks at the file.
+    fn menu(&self, item: &Item) -> Vec<Vec<(&'static str, bool, Asked)>> {
+        let name = || item.choice.name().unwrap_or_default().to_owned();
+        let named = item.choice != Choice::Blank;
+        let open = Asked::Open(item.choice.clone());
+        let mut parts = vec![vec![(
+            words::LAUNCHER_CREATE,
+            self.ready && item.valid,
+            open,
+        )]];
+        if self.mode == Mode::Manage {
+            let default = Asked::Default(item.choice.clone());
+            let delete = strings::action(Action::Delete);
+            parts.push(vec![
+                (words::SET_DEFAULT, self.can_be_default(item), default),
+                (words::RENAME, self.ready && named, Asked::Rename(name())),
+                (delete, self.ready && named, Asked::Delete(name())),
+            ]);
+        }
+        let copies = self.exports && named && item.valid;
+        parts.push(vec![
+            (words::REVEAL, named, Asked::Reveal(name())),
+            (words::EXPORT, copies, Asked::Export(name())),
+        ]);
+        parts
+    }
+
+    fn can_be_default(&self, item: &Item) -> bool {
+        self.ready && item.valid && !item.default
+    }
 }
 
 /// The room between the parts of a template window, one under the other.
@@ -953,15 +1150,11 @@ fn contents(
         foot -= high + GAP;
     }
     let tiles = Rect::from_min_max(pos2(inner.left(), top), pos2(inner.right(), foot.max(top)));
-    if let Some((choice, double)) = grid(ui, tiles, what) {
-        asked = Some(if double && what.mode == Mode::New {
-            Asked::Accept
-        } else {
-            Asked::Pick(choice)
-        });
+    if let Some(one) = grid(ui, tiles, what) {
+        asked = Some(one);
     }
     let item = (what.items.iter()).find(|i| Some(&i.choice) == what.selection);
-    let named = what.ready && item.is_some_and(|i| i.choice != Choice::Blank);
+    let named = (item.and_then(|i| i.choice.name())).filter(|_| what.ready);
     let mut right = inner.right();
     match what.mode {
         Mode::New => {
@@ -975,10 +1168,11 @@ fn contents(
         }
         Mode::Manage => {
             let delete = strings::action(Action::Delete);
+            let name = named.unwrap_or_default().to_owned();
             for (text, on, what) in [
                 (words::DONE, true, Asked::Cancel),
-                (words::RENAME, named, Asked::Rename),
-                (delete, named, Asked::Delete),
+                (words::RENAME, named.is_some(), Asked::Rename(name.clone())),
+                (delete, named.is_some(), Asked::Delete(name)),
             ] {
                 if from_right(ui, &mut right, row, Button::new(text), on) {
                     asked = Some(what);
@@ -986,9 +1180,9 @@ fn contents(
             }
             let button = Button::new(words::SET_DEFAULT);
             let at = Rect::from_min_size(pos2(inner.left(), row), button.fitting(ui));
-            let can = what.ready && item.is_some_and(|i| i.valid && !i.default);
-            if put(ui, at, button, can) {
-                asked = Some(Asked::Default);
+            let can = item.filter(|i| what.can_be_default(i));
+            if put(ui, at, button, can.is_some()) {
+                asked = can.map(|i| Asked::Default(i.choice.clone()));
             }
         }
         Mode::Save => {
@@ -1049,6 +1243,7 @@ pub(super) fn save_sheet(
         selection: selection.as_ref(),
         message: said.or(saver.warning.as_deref()),
         ready: saver.ready,
+        exports: false,
     };
     let caret = std::mem::take(new);
     let asked = enabled(ui, inner, asking.is_none(), |ui| {
@@ -1107,9 +1302,9 @@ const SAVE_HEIGHT: f32 = 440.0;
 const TILE: egui::Vec2 = vec2(92.0, 124.0);
 const SPACING: f32 = 12.0;
 
-/// The tiles in a bordered box, wrapped to its width and scrolled when they do not fit; the one
-/// pressed, and whether by the second click of two.
-fn grid(ui: &mut Ui, at: Rect, what: &Contents<'_>) -> Option<(Choice, bool)> {
+/// The tiles in a bordered box, wrapped to its width; when they do not fit they scroll, with a bar
+/// that says so. What was asked for by a press on one, or in its menu.
+fn grid(ui: &mut Ui, at: Rect, what: &Contents<'_>) -> Option<Asked> {
     let look = Look::from(ui);
     let inside = at.shrink(1.0);
     ui.painter().rect(
@@ -1121,11 +1316,13 @@ fn grid(ui: &mut Ui, at: Rect, what: &Contents<'_>) -> Option<(Choice, bool)> {
     );
     let mut pressed = None;
     placed(ui, inside, |ui| {
+        always_barred(ui);
+        // The bar's room is kept free of tiles without it too, so its coming moves none.
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
         ScrollArea::vertical()
             .id_salt("templates")
             .auto_shrink(false)
             .show(ui, |ui| {
-                let width = ui.available_width();
                 let step = TILE + vec2(SPACING, SPACING);
                 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
                 let columns = (((width - SPACING) / step.x).floor() as usize).max(1);
@@ -1146,8 +1343,8 @@ fn grid(ui: &mut Ui, at: Rect, what: &Contents<'_>) -> Option<(Choice, bool)> {
                     };
                     let on = Some(&item.choice) == what.selection;
                     let rect = Rect::from_min_size(corner, TILE);
-                    if let Some(double) = tile(ui, &look, rect, item, on, usable) {
-                        pressed = Some((item.choice.clone(), double));
+                    if let Some(one) = tile(ui, &look, rect, item, on, usable, what) {
+                        pressed = Some(one);
                     }
                 }
             });
@@ -1155,8 +1352,57 @@ fn grid(ui: &mut Ui, at: Rect, what: &Contents<'_>) -> Option<(Choice, bool)> {
     pressed
 }
 
+/// Scroll bars here are seen for as long as there is more than fits, not only under the pointer.
+pub(super) fn always_barred(ui: &mut Ui) {
+    let scroll = &mut ui.spacing_mut().scroll;
+    *scroll = egui::style::ScrollStyle {
+        fade: scroll.fade,
+        ..egui::style::ScrollStyle::solid()
+    };
+    // The handle's own colour is nearly the ground's in light.
+    let handle = Look::from(ui).faint;
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+    ] {
+        state.bg_fill = handle;
+    }
+}
+
+/// `name` on two lines of what `fits`, broken after a space, `-` or `_`, or where a line is full.
+/// What is too long loses its middle, so that its end tells it from others that start alike.
+fn two_lines(name: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    if fits(name) {
+        return vec![name.to_owned()];
+    }
+    let after = |(i, c): (usize, char)| i + c.len_utf8();
+    let anywhere: Vec<usize> = name.char_indices().map(after).collect();
+    let between = name.char_indices().filter(|(_, c)| " -_".contains(*c));
+    let breaks: Vec<usize> = between.map(after).collect();
+    let head = |at: &&usize| fits(name.get(..**at).unwrap_or_default().trim_end());
+    let cut = (breaks.iter().rev().find(head)).or_else(|| anywhere.iter().rev().find(head));
+    let (first, rest) = name
+        .split_at_checked(cut.copied().unwrap_or(0))
+        .unwrap_or(("", name));
+    let mut second = rest.trim_start().to_owned();
+    if !fits(&second) {
+        let from = |at: &usize| {
+            let end = name.get(*at..).filter(|end| end.len() < rest.len())?;
+            let end = format!("\u{2026}{}", end.trim_start());
+            (end.len() > '\u{2026}'.len_utf8() && fits(&end)).then_some(end)
+        };
+        second = (breaks.iter().find_map(from))
+            .or_else(|| anywhere.iter().find_map(from))
+            .unwrap_or_else(|| "\u{2026}".to_owned());
+    }
+    vec![first.trim_end().to_owned(), second]
+}
+
 /// One template: its picture over its name, and its marks on lines of their own that a long name
-/// never takes. `None` unless it was pressed; `Some(true)`: the second press of a double click.
+/// never takes. What was asked for by a press on it, or in its menu.
+#[allow(clippy::too_many_arguments)]
 fn tile(
     ui: &mut Ui,
     look: &Look,
@@ -1164,15 +1410,12 @@ fn tile(
     item: &Item,
     selected: bool,
     usable: bool,
-) -> Option<bool> {
+    what: &Contents<'_>,
+) -> Option<Asked> {
     let name = item.marked();
-    let sense = if usable {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
     let id = ui.scope_id().with(("template", item.choice.name()));
-    let response = ui.interact(rect, id, sense);
+    // One that cannot be used has its menu still.
+    let response = ui.interact(rect, id, Sense::click());
     let enabled = usable && ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, &name));
     if ui.is_rect_visible(rect) {
@@ -1204,17 +1447,21 @@ fn tile(
         }
         let marks = item.marks();
         let mut top = rect.top() + 68.0;
-        let lines = [(item.title().to_owned(), 3 - marks.len(), true)];
-        let marked = marks.into_iter().map(|m| (m.to_owned(), 1, false));
-        for (text, rows, cut) in lines.into_iter().chain(marked) {
-            let font = FontId::proportional(12.0);
-            let mut job = egui::text::LayoutJob::simple(text, font, ink, TILE.x - 4.0);
+        let font = FontId::proportional(12.0);
+        let room = TILE.x - 4.0;
+        // Two marks leave it one line.
+        let title = if marks.len() < 2 {
+            let wide = |s: &str| painter.layout_no_wrap(s.to_owned(), font.clone(), ink);
+            two_lines(item.title(), |s| wide(s).size().x <= room).join("\n")
+        } else {
+            controls::middle_cut(&painter, item.title(), room, &font)
+        };
+        let marked = marks.into_iter().map(str::to_owned);
+        for text in std::iter::once(title).chain(marked) {
+            let mut job = egui::text::LayoutJob::simple(text, font.clone(), ink, f32::INFINITY);
             job.halign = Align::Center;
             if let Some(section) = job.sections.first_mut() {
                 section.format.line_height = Some(15.0);
-            }
-            if cut {
-                job.wrap.max_rows = rows;
             }
             let galley = painter.layout_job(job);
             let high = galley.size().y;
@@ -1222,10 +1469,31 @@ fn tile(
             top += high;
         }
     }
-    let double = response.double_clicked();
-    let clicked = double || response.clicked();
+    let mut asked = None;
+    if usable && (response.clicked() || response.secondary_clicked()) {
+        asked = Some(Asked::Pick(item.choice.clone()));
+    }
+    if usable && response.double_clicked() && what.mode == Mode::New {
+        asked = Some(Asked::Accept);
+    }
+    if what.mode != Mode::Save {
+        response.context_menu(|ui| {
+            controls::menu_rows(ui);
+            for (at, part) in what.menu(item).into_iter().enumerate() {
+                if at > 0 {
+                    ui.add(egui::Separator::default().spacing(9.0));
+                }
+                for (text, on, one) in part {
+                    if ui.add_enabled(on, egui::Button::new(text)).clicked() {
+                        asked = Some(one);
+                        ui.close();
+                    }
+                }
+            }
+        });
+    }
     response.on_hover_text(name);
-    clicked.then_some(double)
+    asked
 }
 
 /// A page with a turned corner and lines of writing: a saved template.
@@ -1371,5 +1639,40 @@ mod tests {
             let said = words::failure(&refused(code));
             assert!(said.contains("template"), "{said}");
         }
+    }
+
+    /// Lines break between words and a cut name keeps its end; one long word is cut inside.
+    #[test]
+    fn a_name_is_broken_at_words_and_cut_before_its_end() {
+        let lines = |name: &str| two_lines(name, |s| s.chars().count() <= 14);
+        for (name, shown) in [
+            ("House", vec!["House"]),
+            ("Main House Stage", vec!["Main House", "Stage"]),
+            (
+                "Regional Touring Production of the Season 2026",
+                vec!["Regional", "\u{2026}Season 2026"],
+            ),
+            ("tour_final_v2_2026_b", vec!["tour_final_v2_", "2026_b"]),
+            (
+                "Weihnachtsm\u{e4}rchenproduktion2026",
+                vec!["Weihnachtsm\u{e4}rc", "\u{2026}roduktion2026"],
+            ),
+        ] {
+            assert_eq!(lines(name), shown);
+        }
+        // Nothing fits: no panic, and no endless line.
+        assert_eq!(two_lines("House", |_| false).len(), 2);
+    }
+
+    /// A template is found by the name the engine lists, however its file spells it.
+    #[test]
+    fn a_templates_file_is_the_one_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Cafe\u{301}.OPENLAB");
+        std::fs::write(&file, "").unwrap();
+        let found = file_of(dir.path(), "Caf\u{e9}");
+        assert_eq!(found.canonicalize().unwrap(), file.canonicalize().unwrap());
+        let none = dir.path().join("House.openlab");
+        assert_eq!(file_of(dir.path(), "House"), none);
     }
 }

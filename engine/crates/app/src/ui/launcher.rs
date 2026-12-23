@@ -76,6 +76,8 @@ pub struct Lists<'a> {
     pub recent: &'a [Recent<'a>],
     pub notice: Option<Notice<'a>>,
     pub templates: &'a [Item],
+    /// The engine has listed them: until then none is said to be the default.
+    pub known: bool,
     /// A template window stands over the launcher: its Return is that window's.
     pub covered: bool,
 }
@@ -87,7 +89,8 @@ pub struct Chosen {
     pub templates: bool,
     /// The recent, by its place in the list; the first one until another is chosen.
     pub recent: Option<usize>,
-    pub template: Choice,
+    /// The template picked; the default one until then.
+    pub template: Option<Choice>,
 }
 
 /// What the line under the list says, and the recent its button forgets.
@@ -112,6 +115,7 @@ pub fn show(
         recent,
         notice,
         templates,
+        known,
         covered,
     } = lists;
     let look = Look::from(ui);
@@ -157,11 +161,18 @@ pub fn show(
     let mut top = icon.bottom() + ACTIONS_GAP;
     // What New starts from: the default template, or nothing.
     let default = templates.iter().find(|t| t.default);
-    let copied = default.and_then(|t| t.choice.name()).map(words_of::copy_of);
+    let copied = (default.filter(|t| t.valid))
+        .and_then(|t| t.choice.name())
+        .map(words_of::copy_of);
+    let started = if known {
+        strings::LAUNCHER_NEW_DETAIL
+    } else {
+        words_of::LAUNCHER_NEW_UNKNOWN
+    };
     for (title, detail, picture, action) in [
         (
             strings::LAUNCH_NEW,
-            copied.as_deref().unwrap_or(strings::LAUNCHER_NEW_DETAIL),
+            copied.as_deref().unwrap_or(started),
             Picture::New,
             Action::New,
         ),
@@ -233,9 +244,15 @@ pub fn show(
         .recent
         .filter(|at| *at < recent.len().min(MOST))
         .unwrap_or(0);
-    let picked = (templates.iter().position(|t| t.choice == selected.template)).unwrap_or(0);
+    let place = |of: &dyn Fn(&Item) -> bool| templates.iter().position(of);
+    let picked = (selected.template.as_ref())
+        .and_then(|choice| place(&|t| t.choice == *choice))
+        .or_else(|| place(&|t| t.default))
+        // The default is gone: New opens the first, too.
+        .or(known.then_some(0));
     let open = if selected.templates {
-        (templates.get(picked).filter(|t| t.valid)).map(|_| Action::FromTemplate(picked))
+        let picked = picked.and_then(|at| templates.get(at).map(|t| (at, t.valid)));
+        picked.and_then(|(at, valid)| valid.then_some(Action::FromTemplate(at)))
     } else {
         recent.get(row).map(|r| Action::OpenRecent(r.at))
     };
@@ -286,8 +303,8 @@ pub fn show(
             picked,
             &mut chosen,
         );
-        if let Some(item) = templates.get(at) {
-            selected.template = item.choice.clone();
+        if let Some(item) = at.and_then(|at| templates.get(at)) {
+            selected.template = Some(item.choice.clone());
         }
     } else if recent.is_empty() {
         selected.recent = None;
@@ -347,21 +364,27 @@ fn stepped(ui: &Ui, at: usize, count: usize) -> usize {
     }
 }
 
-/// The templates, a row each; the row selected after what was pressed.
+/// The templates, a row each; the row picked by a press or the arrows, if one was.
 fn template_rows(
     ui: &mut Ui,
     look: &Look,
     list: Rect,
     templates: &[Item],
     (enabled, keys): (bool, bool),
-    selected: usize,
+    selected: Option<usize>,
     chosen: &mut Option<Action>,
-) -> usize {
-    let mut at = selected;
+) -> Option<usize> {
+    let mut at = None;
     if enabled && keys && !ui.ctx().text_edit_focused() {
-        at = stepped(ui, at, templates.len());
+        let from = selected.unwrap_or(0);
+        at = Some(stepped(ui, from, templates.len())).filter(|at| *at != from);
     }
+    let now = at.or(selected);
+    // The row selected is seen as it becomes that, by the arrows or as the default one.
+    let id = ui.scope_id().with("launcher template shown");
+    let before = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default(id), now));
     let mut rows = ui.new_child(egui::UiBuilder::new().max_rect(list));
+    templates::always_barred(&mut rows);
     if !enabled {
         rows.disable();
     }
@@ -371,12 +394,12 @@ fn template_rows(
         .show(&mut rows, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, item) in templates.iter().enumerate() {
-                let response = template_row(ui, look, item, i == at);
-                if at != selected && i == at {
+                let response = template_row(ui, look, item, Some(i) == now);
+                if now == Some(i) && before != now {
                     response.scroll_to_me(None);
                 }
                 if response.clicked() {
-                    at = i;
+                    at = Some(i);
                 }
                 if response.double_clicked() && item.valid {
                     *chosen = Some(Action::FromTemplate(i));
@@ -420,7 +443,9 @@ fn template_row(ui: &mut Ui, look: &Look, item: &Item, selected: bool) -> Respon
     let left = rect.left() + CELL_IN + ROW_IN;
     let beside = if item.marks().is_empty() { 0.0 } else { 2.0 };
     let room = rect.right() - CELL_IN - ROW_IN - mark.size().x - beside - left;
-    let name = clipped(painter, item.title(), font, ink, room.max(0.0));
+    // Cut in the middle: its end tells it from others that start alike.
+    let name = controls::middle_cut(painter, item.title(), room.max(0.0), &font);
+    let name = painter.layout_no_wrap(name, font, ink);
     let y = rect.center().y;
     let after = left + name.size().x + beside;
     painter.galley(pos2(left, y - name.size().y / 2.0), name, ink);
@@ -541,13 +566,10 @@ fn action_button(
         fade(main),
         width,
     );
-    let detail = clipped(
-        painter,
-        detail,
-        FontId::proportional(11.0),
-        fade(sub),
-        width,
-    );
+    // Cut in the middle: a template's name is told from others by its end.
+    let small = FontId::proportional(11.0);
+    let detail = controls::middle_cut(painter, detail, width, &small);
+    let detail = painter.layout_no_wrap(detail, small, fade(sub));
     let height = title.size().y + detail.size().y;
     let y = rect.center().y - height / 2.0;
     painter.galley(pos2(x, y), title.clone(), fade(main));
@@ -872,11 +894,57 @@ fn decode_icon() -> Option<ColorImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
 
     /// The app's picture is read whole.
     #[test]
     fn the_apps_picture_is_read() {
         let image = decode_icon().unwrap();
         assert_eq!(image.resolution(), [128, 128]);
+    }
+
+    /// While the engine starts no template is called the default or selected, and New does not
+    /// say that it starts empty.
+    #[test]
+    fn nothing_is_the_default_before_the_engine_has_listed_the_templates() {
+        let items = templates::items(&templates::Listing::default());
+        let mut chosen = Chosen {
+            templates: true,
+            ..Chosen::default()
+        };
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(640.0, 400.0))
+            .build_ui(move |ui| {
+                // The fonts are there from the pass after the first.
+                if ui.ctx().cumulative_pass_nr() == 0 {
+                    assert!(crate::ui::theme::install(ui.ctx()));
+                    return;
+                }
+                let lists = Lists {
+                    recent: &[],
+                    notice: None,
+                    templates: &items,
+                    known: false,
+                    covered: false,
+                };
+                show(ui, lists, (false, false, true), &mut chosen);
+            });
+        h.step();
+        h.step();
+        let row = h.get_by_role(egui::Role::ListItem);
+        assert_eq!(
+            row.accesskit_node().toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
+        assert_eq!(
+            row.accesskit_node().label().as_deref(),
+            Some(words_of::BLANK)
+        );
+        let says = |words: &str| {
+            let mut all = h.output().shapes.iter();
+            all.any(|c| matches!(&c.shape, egui::Shape::Text(t) if t.galley.text() == words))
+        };
+        assert!(says(words_of::LAUNCHER_NEW_UNKNOWN));
+        assert!(!says(strings::LAUNCHER_NEW_DETAIL));
     }
 }

@@ -9,6 +9,8 @@ use crate::client::Failure;
 pub const BLANK: &str = "Empty Workspace";
 pub const MARK_DEFAULT: &str = "(Default)";
 pub const MARK_INVALID: &str = "(Unusable)";
+/// The default's file is gone, on the settings page.
+pub const MARK_GONE: &str = "(Not Found)";
 pub const NEW_TITLE: &str = "New Copy of a Template";
 pub const MANAGE_TITLE: &str = "Organize Templates";
 pub const SAVE_TITLE: &str = "Save Workspace as Template";
@@ -31,6 +33,18 @@ pub const LAUNCHER_MANAGE: &str = "Organize\u{2026}";
 pub const LAUNCHER_CREATE: &str = "Open a New Copy";
 pub const LAUNCHER_OPEN: &str = "Open Selected";
 
+pub const REVEAL: &str = if cfg!(target_os = "macos") {
+    "Show in Finder"
+} else {
+    "Show in Explorer"
+};
+pub const EXPORT: &str = "Export a Copy\u{2026}";
+pub const EXPORT_TITLE: &str = "The template was not copied";
+pub const EXPORT_OPEN: &str = "That file is open in openLab. Choose another name for the copy.";
+
+/// What New says it does before the templates are known.
+pub const LAUNCHER_NEW_UNKNOWN: &str = "Start a new show";
+
 pub const PAGE: &str = "Saved Templates";
 pub const PAGE_NOTE: &str = "A new workspace can start as a copy of a saved template.";
 pub const PAGE_MANAGE: &str = "Organize Saved Templates\u{2026}";
@@ -38,6 +52,15 @@ pub const PAGE_MANAGE: &str = "Organize Saved Templates\u{2026}";
 /// What New starts from, in the launcher.
 pub fn copy_of(name: &str) -> String {
     format!("A copy of \u{201c}{name}\u{201d}")
+}
+
+/// The settings page's line that names the default.
+pub fn default_is(name: &str) -> String {
+    format!("Default template: {name}")
+}
+
+pub fn export_failed(why: &str) -> String {
+    format!("The copy was not saved: {why}")
 }
 
 pub fn rename_title(name: &str) -> String {

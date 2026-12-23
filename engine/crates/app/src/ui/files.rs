@@ -3,7 +3,7 @@
 //! The system's file dialogs. They run beside the window, so it goes on drawing and the engine's
 //! messages go on coming in.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 use crate::session::Waker;
@@ -138,4 +138,20 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
     name.push(".");
     name.push(EXTENSION);
     name.into()
+}
+
+/// Has `write` write a file beside `path` and then puts it in its place, so one that fails leaves
+/// no half file, and what was there as it was.
+pub fn write_whole(
+    path: &Path,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".part");
+    let part = PathBuf::from(name);
+    let written = write(&part).and_then(|()| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }

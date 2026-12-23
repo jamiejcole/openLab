@@ -37,6 +37,8 @@ const CTRL_SHIFT: Modifiers = Modifiers {
     ..CTRL
 };
 const LONG: &str = "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026";
+/// Told from [`LONG`] by its end only.
+const ALIKE: &str = "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027";
 
 fn folder(s: &Screen) -> PathBuf {
     openlab_engine::persist::AppDirs::new(s.dir.path()).templates_dir()
@@ -741,6 +743,257 @@ fn return_in_the_launcher_is_the_template_windows_over_it() {
     opening(&mut s, |s| s.key(NONE, Key::Enter));
 }
 
+/// At the least window's width the footer still says what opened, though not all of the rest.
+#[test]
+fn a_narrow_footer_says_that_the_workspace_opened_empty() {
+    let look = Look {
+        size: MIN_SIZE.into(),
+        ..Look::default()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let support = dir.path().join("openLab");
+    std::fs::create_dir_all(&support).unwrap();
+    let settings = r#"{ "settings_version": 1, "default_template": "House" }"#;
+    std::fs::write(support.join("settings.json"), settings).unwrap();
+    let mut s = Screen::with(look, dir);
+    opening(&mut s, |s| s.click(strings::LAUNCH_NEW));
+    let opened = format!("{} opened", words::BLANK);
+    let notice = |s: &Screen| s.drawn().into_iter().find(|(w, _)| w.starts_with(&opened));
+    s.until("the notice", |s| notice(s).is_some());
+    let shown = notice(&s).unwrap().1;
+    let font = egui::FontId::proportional(13.0);
+    let white = egui::Color32::WHITE;
+    let need = (s.h.ctx).fonts_mut(|f| f.layout_no_wrap(format!("{opened}\u{2026}"), font, white));
+    assert!(shown.width() >= need.size().x, "{shown:?}");
+}
+
+/// Two long names that start alike read apart in the tiles of each window and in the launcher.
+#[test]
+fn names_that_start_alike_are_told_apart_by_their_ends() {
+    let mut s = Screen::workspace();
+    save_as(&mut s, LONG);
+    save_as(&mut s, ALIKE);
+    let ends = |s: &mut Screen| {
+        for (name, end) in [(LONG, "2026"), (ALIKE, "2027")] {
+            let area = tile(s, name);
+            let drawn = s.drawn();
+            let name = (drawn.iter()).find(|(w, r)| !w.is_empty() && area.contains_rect(*r));
+            let name = &name.expect("the name is inside").0;
+            let (first, second) = name.split_once('\n').expect("two lines");
+            assert!(
+                LONG.starts_with(&format!("{first} ")),
+                "whole words: {name}"
+            );
+            let second = second.strip_prefix('\u{2026}').expect("a cut");
+            assert!(LONG.contains(&format!(" {}", &second[..second.len() - 4])));
+            assert!(second.ends_with(end), "{name}");
+        }
+    };
+    manage(&mut s);
+    ends(&mut s);
+    press(&mut s, words::DONE);
+    s.key(CTRL_SHIFT, Key::N);
+    ends(&mut s);
+    press(&mut s, strings::CANCEL);
+    s.menu(menu::FILE, menu::SAVE_AS_TEMPLATE);
+    s.until("the sheet", saving);
+    ends(&mut s);
+    press(&mut s, strings::CANCEL);
+
+    set_default(&mut s, ALIKE);
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| count(s) == 0);
+    s.h.set_size(LAUNCHER_LEAST);
+    s.frame();
+    templates_tab(&mut s);
+    let whole = format!("{ALIKE} {}", words::MARK_DEFAULT);
+    s.until("the rows", |s| s.shows(&whole));
+    let drawn = s.drawn_words();
+    for end in ["2026", "2027", "2027\u{201d}"] {
+        let cut = |w: &str| w.contains('\u{2026}') && w.ends_with(end);
+        assert!(drawn.iter().any(|(w, ..)| cut(w)), "{end}: {drawn:?}");
+    }
+}
+
+/// The launcher selects the default until another is picked, and again once the default changes.
+#[test]
+fn the_launcher_selects_the_default_template() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    save_as(&mut s, "House");
+    save_as(&mut s, "Studio");
+    set_default(&mut s, "Studio");
+    close_unsaved(&mut s);
+    templates_tab(&mut s);
+    let selected = |s: &Screen| {
+        let all = s.h.query_all_by_role(Role::ListItem);
+        let mut all =
+            all.filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+        all.next().and_then(|n| n.accesskit_node().label())
+    };
+    let studio = format!("Studio {}", words::MARK_DEFAULT);
+    s.until("the default", |s| selected(s).as_ref() == Some(&studio));
+    s.click("House");
+    assert_eq!(selected(&s).as_deref(), Some("House"));
+    s.click(words::LAUNCHER_MANAGE);
+    s.until("the manager", |s| s.shows(words::SET_DEFAULT));
+    pick(&mut s, words::BLANK);
+    press(&mut s, words::SET_DEFAULT);
+    let blank = format!("{} {}", words::BLANK, words::MARK_DEFAULT);
+    s.until("the new default", |s| selected(s).as_ref() == Some(&blank));
+}
+
+/// At the least sizes more templates than fit have a bar, which a drag takes to the last ones,
+/// their names whole.
+#[test]
+fn a_bar_takes_the_tiles_to_the_last_at_the_least_size() {
+    let look = Look {
+        size: MIN_SIZE.into(),
+        ..Look::default()
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    opening(&mut s, |s| s.click(strings::LAUNCH_NEW));
+    save_as(&mut s, "House");
+    for n in 10..30 {
+        std::fs::copy(file(&s, "House"), file(&s, &format!("Spare {n}"))).unwrap();
+    }
+    for sheet in [false, true] {
+        if sheet {
+            s.menu(menu::FILE, menu::SAVE_AS_TEMPLATE);
+        } else {
+            s.menu_path(&[menu::FILE, menu::TEMPLATES, menu::MANAGE_TEMPLATES]);
+        }
+        let first = tile(&mut s, &format!("{} {}", words::BLANK, words::MARK_DEFAULT));
+        tile(&mut s, "Spare 10");
+        // The bar stands right of the tiles, in room of its own.
+        let bars = s.h.output().shapes.iter().filter_map(|c| match &c.shape {
+            egui::Shape::Rect(r) if (5.0..=11.0).contains(&r.rect.width()) => Some(r),
+            _ => None,
+        });
+        let bar = bars
+            .filter(|r| r.fill.a() > 0 && r.rect.height() > 20.0 && r.rect.left() > first.right())
+            .min_by(|a, b| a.rect.height().total_cmp(&b.rect.height()));
+        let bar = bar.expect("a bar is drawn with no pointer near").rect;
+        s.drag(bar.center(), bar.center() + vec2(0.0, 600.0));
+        let last = tile(&mut s, "Spare 29");
+        let foot = on_top(&s, Role::Button, strings::CANCEL)
+            .filter(|_| sheet)
+            .or_else(|| on_top(&s, Role::Button, words::DONE));
+        assert!(last.bottom() < foot.unwrap().top(), "{last:?}");
+        let drawn = s.drawn();
+        assert!(
+            drawn
+                .iter()
+                .any(|(w, r)| w == "Spare 29" && last.contains_rect(*r))
+        );
+        press(&mut s, if sheet { strings::CANCEL } else { words::DONE });
+    }
+}
+
+/// Shows a tile's menu.
+fn menu_of(s: &mut Screen, title: &str) {
+    let at = tile(s, title);
+    s.right_click_at(at.center());
+    s.settle();
+}
+
+fn in_tile_menu(s: &Screen, item: &str) -> bool {
+    !s.menu_item(item).accesskit_node().is_disabled()
+}
+
+/// The menu of a tile has what the window can do with it, off where the buttons are, and does it.
+#[test]
+fn a_tiles_menu_acts_on_that_tile() {
+    let delete = strings::action(Action::Delete);
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    save_as(&mut s, "House");
+    save_as(&mut s, "Other");
+    std::fs::write(file(&s, "Broken"), "not a show").unwrap();
+    manage(&mut s);
+    let all = [
+        words::LAUNCHER_CREATE,
+        words::SET_DEFAULT,
+        words::RENAME,
+        delete,
+        words::REVEAL,
+        words::EXPORT,
+    ];
+    let blank = format!("{} {}", words::BLANK, words::MARK_DEFAULT);
+    let broken = format!("Broken {}", words::MARK_INVALID);
+    for (title, on) in [
+        (blank.as_str(), [true, false, false, false, false, false]),
+        (broken.as_str(), [false, false, true, true, true, false]),
+        ("House", [true; 6]),
+    ] {
+        menu_of(&mut s, title);
+        assert_eq!(all.map(|item| in_tile_menu(&s, item)), on, "{title}");
+        s.key(NONE, Key::Escape);
+    }
+    pick(&mut s, "Other");
+    menu_of(&mut s, "House");
+    s.choose_in_menu(&[words::SET_DEFAULT]);
+    tile(&mut s, &format!("House {}", words::MARK_DEFAULT));
+    menu_of(&mut s, "Other");
+    s.choose_in_menu(&[words::RENAME]);
+    s.until("the box", |s| s.shows(&words::rename_title("Other")));
+    s.type_text("Studio");
+    s.key(NONE, Key::Enter);
+    tile(&mut s, "Studio");
+    menu_of(&mut s, "Studio");
+    s.choose_in_menu(&[delete]);
+    assert!(s.shows(words::DELETE_TITLE), "Delete asks first");
+    press(&mut s, delete);
+    s.until("it is gone", |s| !s.shows("Studio"));
+    assert!(file(&s, "House").exists());
+    menu_of(&mut s, &format!("House {}", words::MARK_DEFAULT));
+    let copy = opening(&mut s, |s| s.choose_in_menu(&[words::LAUNCHER_CREATE]));
+    assert_eq!(cues(store(&s, copy)).len(), 1);
+}
+
+/// A template's file is copied where the operator says, whole, and never over the file of a show
+/// that is open. In a show the file dialog, which would take the keys, is not offered.
+#[test]
+fn export_copies_the_file_and_leaves_an_open_shows_alone() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let show = s.dir.path().join("Tonight.openlab");
+    s.picks.borrow_mut().push_back(show.clone());
+    s.key(CTRL_SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+    save_as(&mut s, "House");
+    let template = std::fs::read(file(&s, "House")).unwrap();
+    let tonight = std::fs::read(&show).unwrap();
+    s.key(CTRL_SHIFT, Key::N);
+    let export = |s: &mut Screen, to: PathBuf| {
+        s.picks.borrow_mut().push_back(to);
+        menu_of(s, "House");
+        s.choose_in_menu(&[words::EXPORT]);
+    };
+    export(&mut s, show.clone());
+    s.until("the reason", |s| s.shows(words::EXPORT_OPEN));
+    assert_eq!(std::fs::read(&show).unwrap(), tonight);
+
+    let copy = s.dir.path().join("For Sam.openlab");
+    export(&mut s, copy.clone());
+    s.until("the copy", |_| copy.exists());
+    assert_eq!(std::fs::read(&copy).unwrap(), template);
+    let itself = file(&s, "House");
+    export(&mut s, itself.clone());
+    s.settle();
+    assert_eq!(std::fs::read(itself).unwrap(), template);
+    let nowhere = s.dir.path().join("no folder").join("House.openlab");
+    export(&mut s, nowhere);
+    s.until("why not", |s| {
+        let said = s.h.query_all_by_label_contains("The copy was not saved");
+        said.count() > 0
+    });
+
+    show_mode(&mut s);
+    menu_of(&mut s, "House");
+    assert!(!in_tile_menu(&s, words::EXPORT));
+}
+
 /// A name too long is cut and the mark beside or under it is whole; the whole is its tip's.
 #[test]
 fn a_long_name_is_cut_and_its_mark_is_not() {
@@ -759,7 +1012,7 @@ fn a_long_name_is_cut_and_its_mark_is_not() {
     };
     let drawn = inside(&s, tile);
     let mark = drawn.iter().find(|(w, _)| w == words::MARK_DEFAULT);
-    let name = drawn.iter().find(|(w, _)| w.ends_with('\u{2026}'));
+    let name = drawn.iter().find(|(w, _)| w.contains('\u{2026}'));
     let (mark, name) = (mark.expect("the mark").1, name.expect("the cut name").1);
     assert!(tile.contains_rect(mark) && tile.contains_rect(name));
     assert!(name.bottom() <= mark.top() + 2.0, "{name:?} {mark:?}");
@@ -774,7 +1027,7 @@ fn a_long_name_is_cut_and_its_mark_is_not() {
     let row = s.at(&whole);
     let drawn = inside(&s, row);
     let mark = drawn.iter().find(|(w, _)| w == words::MARK_DEFAULT);
-    let name = drawn.iter().find(|(w, _)| w.ends_with('\u{2026}'));
+    let name = drawn.iter().find(|(w, _)| w.contains('\u{2026}'));
     let (mark, name) = (mark.expect("the mark").1, name.expect("the cut name").1);
     assert!(row.contains_rect(mark) && name.right() <= mark.left() + 1.0);
 }
@@ -841,10 +1094,11 @@ fn an_unreadable_folder_is_said_only_while_it_is_unreadable() {
     assert!(!red(&s));
 }
 
-/// The settings page has a line and the button that opens the manager.
+/// The settings page has a line, the default's name and the button that opens the manager.
 #[test]
-fn the_saved_templates_page_opens_the_manager() {
+fn the_saved_templates_page_names_the_default_and_opens_the_manager() {
     let mut s = Screen::workspace();
+    save_as(&mut s, "House");
     s.key(CTRL, Key::Comma);
     for (role, name) in [
         (Role::ListItem, pages::GROUP_TEMPLATES),
@@ -855,8 +1109,18 @@ fn the_saved_templates_page_opens_the_manager() {
         s.settle();
     }
     s.until("the page", |s| s.shows(words::PAGE_NOTE));
+    // It says which is the default, as it changes, and that one is gone.
+    s.until("the default", |s| s.shows(&words::default_is(words::BLANK)));
     press(&mut s, words::PAGE_MANAGE);
     s.until("the manager", |s| s.shows(words::SET_DEFAULT));
+    pick(&mut s, "House");
+    press(&mut s, words::SET_DEFAULT);
+    s.until("the default", |s| s.shows(&words::default_is("House")));
+    std::fs::remove_file(file(&s, "House")).unwrap();
+    press(&mut s, words::DONE);
+    press(&mut s, words::PAGE_MANAGE);
+    let gone = format!("House {}", words::MARK_GONE);
+    s.until("it is gone", |s| s.shows(&words::default_is(&gone)));
 }
 
 /// The save sheet, its message and the replace question are whole in the least window, and the

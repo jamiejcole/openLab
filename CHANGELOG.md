@@ -7,7 +7,8 @@ format may change between releases, and openLab is not yet meant for production 
 ## Unreleased
 
 - Templates for whole workspaces: save a workspace as a template, open a new copy of one, choose the
-  default, rename and delete (File menu and the launcher's Templates tab). An untouched copy survives an engine crash.
+  default, rename and delete (File menu and the launcher's Templates tab). A right click on a template also shows its
+  file in Finder or Explorer and exports a copy. An untouched copy survives an engine crash.
 - Windows packages: an installer for the current user (Start menu entry, `.openlab` show files open in openLab, an
   uninstaller; no administrator) and a portable zip. Neither needs anything else installed.
 - On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app
