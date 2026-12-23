@@ -437,6 +437,8 @@ enum DocJob {
     Discard(Box<dyn Send>),
     OpenRecovery {
         ticket: u64,
+        /// Filled with the key of the show file the autosave names, before it is bound.
+        resolved: Key,
         workspace: WorkspaceId,
         path_hash: Option<String>,
         modified_ms: Option<i64>,
@@ -967,13 +969,14 @@ fn work(
                 modified_ms,
                 config,
                 others,
+                resolved,
             } => built(
                 open_recovery(
                     ticket,
                     workspace,
                     path_hash.as_deref(),
                     modified_ms,
-                    &others,
+                    (&others, &resolved),
                     dirs,
                 ),
                 config,
@@ -1225,7 +1228,7 @@ fn open_recovery(
     workspace: WorkspaceId,
     path_hash: Option<&str>,
     modified_ms: Option<i64>,
-    others: &Holdings,
+    (others, resolved): (&Holdings, &Key),
     dirs: Option<&AppDirs>,
 ) -> DocAnswer {
     let Some(dirs) = dirs else {
@@ -1264,8 +1267,11 @@ fn open_recovery(
         Err((code, message)) => return failed(ticket, code, message),
     };
     let mut notices = load_notices(&shown);
-    let path =
-        named_show_path(&text, entry).filter(|path| match why_not_bound(path, entry, others) {
+    let path = named_show_path(&text, entry).filter(|path| {
+        match {
+            let _ = resolved.set(file_key(path));
+            why_not_bound(path, entry, others)
+        } {
             None => true,
             Some(why) => {
                 notices.push(notice(
@@ -1275,7 +1281,8 @@ fn open_recovery(
                 ));
                 false
             }
-        });
+        }
+    });
     DocAnswer::Loaded {
         ticket,
         loaded: Box::new(Loaded {
@@ -2731,7 +2738,15 @@ impl Control {
                 modified_ms,
             } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
+                // It may bind to any show file, known only once the autosave is read: held with
+                // no path, and a template change waits for its key.
+                let mut resolved = Key::default();
+                if let Some(pending) = &mut self.eng.docs.pending {
+                    pending.path = Some(PathBuf::new());
+                    resolved = Key::clone(&pending.key);
+                }
                 DocJob::OpenRecovery {
+                    resolved,
                     ticket,
                     workspace: workspace_id,
                     path_hash,
@@ -3133,8 +3148,13 @@ impl Control {
             return;
         }
         // Another doc may have been saved to this path while it was read.
+        // A change still waiting for this doc finds it installed, and is refused itself.
+        let mut held = self.holdings(None);
+        if self.eng.templates.not_gone_ahead() {
+            held = held.without(Holder::TemplateChange);
+        }
         if let Some(path) = &parts.path
-            && let Some(by) = self.holdings(None).holder(path, &lexical_key(path))
+            && let Some(by) = held.holder(path, &lexical_key(path))
         {
             fail(
                 to,

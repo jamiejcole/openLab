@@ -1425,3 +1425,46 @@ fn a_save_and_a_template_change_that_cross_do_not_both_go_through() {
         }
     }
 }
+
+/// An autosave being recovered may bind to a template: a change to it waits and is refused.
+#[test]
+fn a_template_is_not_replaced_under_a_recovery_that_is_still_reading() {
+    let reader = Gate::default();
+    let hook = reader.hook();
+    let mut r = rig_tweak(memos(&[1]), env(), |c| c.doc_hook = Some(hook));
+    let _release = Release(vec![reader.clone()]);
+    let mut theirs = memos(&[5]);
+    theirs.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(5));
+    put(&r, "Tour", &theirs);
+    let tour = file(&r, "Tour");
+    let bytes = fs::read(&tour).unwrap();
+    openlab_engine::persist::write_recovery(&r.env.dirs, &theirs, Some(&tour)).unwrap();
+    crate::common::set_mtime(&tour, 1000);
+
+    reader.armed.store(true, Ordering::SeqCst);
+    let mut recovered = post(
+        &mut r,
+        Request::OpenRecovery {
+            workspace_id: theirs.id,
+            path_hash: None,
+            modified_ms: None,
+        },
+    );
+    assert!(r.s.wait_for(|_| reader.entered.load(Ordering::SeqCst)));
+    let mut replaced = post(
+        &mut r,
+        Request::SaveTemplate {
+            name: "Tour".into(),
+            replace: true,
+        },
+    );
+    assert!(r.s.wait_for(|c| c.template_awaits_holders()));
+    assert!(replaced.try_recv().is_err());
+    reader.release();
+    assert!(r.s.wait_for(|c| c.docs_busy() == 0));
+    assert_eq!(code(answer(&mut replaced)), ErrorCode::AlreadyOpen);
+    let doc = opened(answer(&mut recovered));
+    let view = r.s.control().doc(doc).unwrap().snapshot();
+    assert_eq!(view.document.path.as_deref(), tour.to_str());
+    assert_eq!(fs::read(&tour).unwrap(), bytes);
+}

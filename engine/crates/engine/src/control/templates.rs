@@ -446,6 +446,11 @@ impl Templates {
         self.stuck.all.load(Ordering::SeqCst)
     }
 
+    /// A change that has not been told to go ahead: it will still see who holds files.
+    pub(super) fn not_gone_ahead(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.go.is_some())
+    }
+
     pub(super) fn awaits_holders(&self) -> bool {
         self.running
             .as_ref()
