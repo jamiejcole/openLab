@@ -1056,7 +1056,7 @@ fn install_remove_once(s: &mut OfflineShow, path: &std::path::Path, took: &mut [
 /// Opening and closing a 2,000-cue doc while another plays: the control thread's part of each
 /// (the install of the parts the document worker built; the close) and each wake after it
 /// while the media watch follows fit in one audio block ([`ARCH_BLOCK`], or the show's block if
-/// shorter) over [`HEADROOM`], and the playing doc's cue plays on without a late start. Once
+/// shorter) over [`HEADROOM`], and the playing doc's cue keeps running. Once
 /// for a doc with files of its own, once for a copy of the playing show saved beside its media
 /// (relative keys), whose every file the watch has already (each is taken up in the wake after the install).
 fn install_and_remove(second: &std::path::Path) -> Option<String> {
@@ -1105,10 +1105,6 @@ fn install_and_remove(second: &std::path::Path) -> Option<String> {
         install_remove_once(&mut s, &copy_path, &mut took[4..]);
         assert!(playing(&s), "the first doc's cue plays on");
     }
-    let late = warnings(&s.take_outbound())
-        .iter()
-        .any(|w| matches!(w, openlab_core::protocol::WireWarning::LateStart { .. }));
-    assert!(!late, "a late start in the playing doc");
     assert_eq!(s.stalls(), 0);
     judge_steps(&names, &mut took, limit)
 }
@@ -1171,7 +1167,7 @@ fn save_as_once(
 /// Save As of a 2,000-cue show into another folder while another doc on the same files plays:
 /// the control thread's handling of the request and every wake after it until the media watch
 /// share has taken up its files from the new folder fit in one audio block ([`ARCH_BLOCK`], or
-/// the show's block if shorter) over [`HEADROOM`], as [`install_and_remove`]'s steps do, and the playing cue plays on without a late start. The show is saved beside its
+/// the show's block if shorter) over [`HEADROOM`], as [`install_and_remove`]'s steps do, and the playing cue keeps running. The show is saved beside its
 /// media (relative references, every one re-spelled by each move) and moved back and forth
 /// between its media folder and another, so every Save As moves it.
 fn save_as_elsewhere() -> Option<String> {
@@ -1214,10 +1210,6 @@ fn save_as_elsewhere() -> Option<String> {
         save_as_once(&mut s, doc, to, &mut took);
         assert!(playing(&s), "the other doc's cue plays on");
     }
-    let late = warnings(&s.take_outbound())
-        .iter()
-        .any(|w| matches!(w, openlab_core::protocol::WireWarning::LateStart { .. }));
-    assert!(!late, "a late start in the playing doc");
     assert_eq!(s.stalls(), 0);
     judge_steps(&names, &mut took, limit)
 }

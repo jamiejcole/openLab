@@ -783,7 +783,11 @@ fn a_stalled_device_fails_the_run() {
         .map(String::as_str)
         .or_else(|| e.downcast_ref::<&str>().copied())
         .unwrap_or("");
-    assert!(what.contains("xruns"), "failed, but not on xruns: {what}");
+    // The engine's own warning of the xruns, which the run meets before it compares the count.
+    assert!(
+        what.contains("dropped out"),
+        "failed, but not on xruns: {what}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
