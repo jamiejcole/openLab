@@ -110,7 +110,7 @@ final class TemplateGrid: NSView {
     nonisolated override var isFlipped: Bool { true }
 
     func set(_ new: [TemplateTile]) {
-        tiles.forEach { $0.removeFromSuperview() }
+        for tile in tiles { tile.removeFromSuperview() }
         tiles = new
         for tile in new { addSubview(tile) }
         arrange()
@@ -136,9 +136,9 @@ final class TemplateGrid: NSView {
     }
 }
 
-/// New From Template, Manage Templates and Save As Template. The first two have no text field, so
-/// their windows never take the keys: GO, Space and Esc go on reaching the workspace. Save As
-/// Template is a sheet with a name field.
+/// The windows that open a copy of a template, manage the templates and save one. The first two have
+/// no text field, so they never take the keys: GO, Space and Esc go on reaching the workspace. The
+/// last is a sheet with a name field.
 @MainActor
 final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
     enum Mode { case new, manage, save }

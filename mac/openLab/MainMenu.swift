@@ -129,7 +129,7 @@ enum MainMenu {
         return top
     }
 
-    /// File > Workspace Templates: a new workspace from one, and the window that manages them.
+    /// The File menu's workspace templates: a new workspace from one, and the window that manages them.
     /// The list is filled when it opens (`AppDelegate.menuNeedsUpdate`).
     private static func templatesItem() -> NSMenuItem {
         let submenu = NSMenu(title: localized("menu.file.templates"))

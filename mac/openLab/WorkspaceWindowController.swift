@@ -61,11 +61,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var onResumeAll: (() -> Void)?
     var onPanic: (() -> Void)?
     var onResetAll: (() -> Void)?
-    /// A transport command from the cue row menu, for this window.
     /// Show Mode came on: the app puts away what it has up over this window.
     var onShowModeStarted: (() -> Void)?
-    /// The settings' Manage Workspace Templates button.
+    /// The settings' button that opens the window managing the templates.
     var onManageTemplates: (() -> Void)?
+    /// A transport command from the cue row menu, for this window.
     var onCommand: ((TransportCommand, [ModelID]) -> Void)? {
         didSet { cueList.onCommand = onCommand }
     }

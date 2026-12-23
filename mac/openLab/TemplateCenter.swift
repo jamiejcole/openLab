@@ -69,9 +69,9 @@ extension AX {
     static let templateDeleteCancel = "template-delete-cancel"
 }
 
-/// The app's side of workspace templates: the listing, the New From Template, Manage Templates and
-/// Save As Template windows, and the requests they make. Everything that lists or changes a
-/// template is the engine's work; nothing here reads a file.
+/// The app's side of workspace templates: the listing, the windows that open, manage and save them,
+/// and the requests they make. Everything that lists or changes a template is the engine's work;
+/// nothing here reads a file.
 @MainActor
 final class TemplateCenter {
     private unowned let app: AppController
@@ -81,7 +81,7 @@ final class TemplateCenter {
     private(set) var saver: TemplateWindowController?
     private(set) var renamer: TemplateRenameController?
     private(set) var deleteQuestion: FloatingAlert?
-    /// The workspace window Save As Template was asked from.
+    /// The workspace window the save sheet was asked from.
     private weak var saveFrom: WorkspaceWindowController?
     /// A request that opens or changes something is on its way: a second click adds nothing.
     private(set) var busy = false
@@ -100,8 +100,9 @@ final class TemplateCenter {
         window.makeKeyAndOrderFront(nil)
     }
     var presentSheet: @MainActor (NSWindow, NSWindow) -> Void = { StandBack.beginSheet($0, on: $1) }
-    var presentAlert: @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void =
-        { StandBack.beginSheet($0, for: $1, completion: $2) }
+    var presentAlert:
+        @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void =
+            { StandBack.beginSheet($0, for: $1, completion: $2) }
 
     init(app: AppController) { self.app = app }
 
@@ -182,8 +183,8 @@ final class TemplateCenter {
         Task { await self.refresh() }
     }
 
-    /// Save As Template, a sheet on the workspace's window. Not in Show Mode, where no sheet may
-    /// hold the keys.
+    /// The sheet that saves the workspace as a template. Not in Show Mode, where no sheet may hold
+    /// the keys.
     func showSaveAs(for wc: WorkspaceWindowController) {
         guard available, !wc.isShowMode, saver == nil, let parent = wc.window, parent.attachedSheet == nil else {
             app.beep()

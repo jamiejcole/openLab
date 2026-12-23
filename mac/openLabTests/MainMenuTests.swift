@@ -47,7 +47,7 @@ final class MainMenuTests: XCTestCase {
     func testFileAndToolsFollowQLabsOrderAndTheAppMenuHasServices() throws {
         let menus = MainMenu.make()
         let file = try XCTUnwrap(menus.bar.items[1].submenu).items.map { $0.isSeparatorItem ? "-" : $0.title }
-        // New From Template (Shift-Command-N) and New Workspace from QLab File sit under New Workspace.
+        // A new copy of a template (Shift-Command-N) and New Workspace from QLab File sit under New Workspace.
         let fileNew = try XCTUnwrap(file.firstIndex(of: loc("menu.file.new")))
         XCTAssertEqual(
             Array(file[(fileNew + 1)...(fileNew + 2)]),

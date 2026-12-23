@@ -6,7 +6,8 @@ import Foundation
 /// they are listed under, as in QLab 5's settings window: a list of categories on the left and the
 /// pages of the chosen one on the right (UI map `settings.*`).
 enum SettingsPage: String, CaseIterable {
-    case general, keys, oscControls, midiControls, cueTemplates, workspaceTemplates, audio, audioInputs, video, videoRouting, videoDevices
+    case general, keys, oscControls, midiControls, cueTemplates, workspaceTemplates, audio, audioInputs
+    case video, videoRouting, videoDevices
     case midi, network
     case osc
 

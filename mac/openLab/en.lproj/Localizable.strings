@@ -34,11 +34,11 @@
 "menu.file.openRecent.clear" = "Clear Recent Workspaces";
 "menu.file.save" = "Save";
 "menu.file.saveAs" = "Save As…";
-"menu.file.saveAsTemplate" = "Save As Template…";
-"menu.file.newFromTemplate" = "New From Template…";
-"menu.file.templates" = "Workspace Templates";
-"menu.file.templates.new" = "New Workspace From";
-"menu.file.templates.manage" = "Manage Templates…";
+"menu.file.saveAsTemplate" = "Save a Copy as Template…";
+"menu.file.newFromTemplate" = "New Copy of a Template…";
+"menu.file.templates" = "Saved Templates";
+"menu.file.templates.new" = "Start From";
+"menu.file.templates.manage" = "Organize Templates…";
 
 "menu.edit" = "Edit";
 "menu.edit.undo" = "Undo";
@@ -178,8 +178,8 @@
 "launcher.recent.open" = "Open Selected";
 "launcher.new.detail.template" = "A copy of “%@”";
 "launcher.templates" = "Templates";
-"launcher.templates.manage" = "Manage";
-"launcher.templates.create" = "New From This Template";
+"launcher.templates.manage" = "Organize…";
+"launcher.templates.create" = "Open a New Copy";
 "launcher.recent.none" = "No recent workspaces";
 "launcher.recent.none.detail" = "Workspaces you open or save will be listed here.";
 "launcher.recent.unreachable" = "Not reachable: %@";
@@ -903,9 +903,9 @@
 "settings.page.general" = "General";
 "settings.page.keys" = "Keyboard";
 "settings.page.cueTemplates" = "Cue Templates";
-"settings.page.workspaceTemplates" = "Workspace Templates";
+"settings.page.workspaceTemplates" = "Saved Templates";
 "settings.workspaceTemplates.note" = "A new workspace can start as a copy of a saved template.";
-"settings.workspaceTemplates.manage" = "Manage Workspace Templates";
+"settings.workspaceTemplates.manage" = "Organize Saved Templates…";
 "settings.templates.intro" = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
 "settings.templates.reset" = "Reset Template";
 "settings.templates.reset.tip" = "Give this type its built-in settings again.";
@@ -2294,11 +2294,11 @@
 "settings.general.cartTileSize" = "Cart tile size";
 
 /* Workspace templates */
-"template.blank" = "Blank Workspace";
+"template.blank" = "Empty Workspace";
 "template.mark.default" = "(Default)";
 "template.mark.invalid" = "(Unusable)";
-"template.new.title" = "New From Template";
-"template.manage.title" = "Manage Templates";
+"template.new.title" = "New Copy of a Template";
+"template.manage.title" = "Organize Templates";
 "template.save.title" = "Save Workspace as Template";
 "template.save.replaceLabel" = "Pick a template to replace:";
 "template.save.nameLabel" = "Or type a new name:";

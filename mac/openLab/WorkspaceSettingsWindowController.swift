@@ -187,7 +187,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// Carries a refusal's reason to the workspace's footer and show log while a show runs, when this
     /// window must not come in front of it.
     var onQuietRefusal: (String) -> Void = { _ in }
-    /// Templates > Workspace Templates: the button that opens Manage Templates.
+    /// The workspace templates page's button: opens the window that manages them.
     var onManageTemplates: (() -> Void)?
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")

@@ -559,11 +559,12 @@ final class ScenarioRunner {
             return .findMissingFiles(files, folder: folder)
         case "focus":
             let which = try string("focus")
-            let known = [
-                "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
-                "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                "inspector-window", "timecode-status",
-            ] + Self.templateFocus
+            let known =
+                [
+                    "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
+                    "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
+                    "inspector-window", "timecode-status",
+                ] + Self.templateFocus
             guard known.contains(which) else {
                 throw Failure(
                     "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"timecode-status\" or \"sheet\""

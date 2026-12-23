@@ -8,7 +8,7 @@
     "House",
     "Studio",
     "Broken!",
-    "A template with a very long name that wraps"
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
    ],
    "default": "House",
    "recents": [
@@ -28,7 +28,7 @@
     "House",
     "Studio",
     "Broken!",
-    "A template with a very long name that wraps"
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
    ],
    "default": "House"
   },
@@ -74,6 +74,24 @@
   },
   {
    "focus": "launcher",
+   "templates": [
+    "House",
+    "Studio",
+    "Broken!",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+   ],
+   "default": "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+   "size": [
+    560,
+    380
+   ],
+   "list_tab": "templates"
+  },
+  {
+   "shot": "launcher-long-default"
+  },
+  {
+   "focus": "launcher",
    "state": "starting",
    "list_tab": "templates"
   },
@@ -93,7 +111,7 @@
     "House",
     "Studio",
     "Broken!",
-    "A template with a very long name that wraps"
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
    ],
    "default": "House"
   },
@@ -109,7 +127,7 @@
     "House",
     "Studio",
     "Broken!",
-    "A template with a very long name that wraps"
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
    ]
   },
   {
@@ -117,6 +135,22 @@
   },
   {
    "shot": "manage-unusable"
+  },
+  {
+   "focus": "template-manage",
+   "templates": [
+    "House",
+    "Studio",
+    "Broken!",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+   ],
+   "default": "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+  },
+  {
+   "click": "template-tile-4"
+  },
+  {
+   "shot": "manage-long-default"
   },
   {
    "focus": "template-manage",
@@ -160,7 +194,7 @@
     "House",
     "Studio",
     "Broken!",
-    "A template with a very long name that wraps"
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
    ]
   },
   {
@@ -171,6 +205,12 @@
   },
   {
    "shot": "save-picked"
+  },
+  {
+   "click": "template-tile-4"
+  },
+  {
+   "shot": "save-long-name"
   },
   {
    "focus": "template-save",
