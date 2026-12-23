@@ -2743,7 +2743,8 @@ final class UserTestFlowTests: XCTestCase {
             for item in cell.pathComponentCells {
                 let drawn = cell.rect(of: item, withFrame: control.bounds, in: control).width
                 XCTAssertGreaterThanOrEqual(
-                    drawn, item.cellSize.width - 1, "\(item.stringValue) at \(width): \(control.pathItems.map(\.title))")
+                    drawn, item.cellSize.width - 1, "\(item.stringValue) at \(width): \(control.pathItems.map(\.title))"
+                )
             }
         }
     }
