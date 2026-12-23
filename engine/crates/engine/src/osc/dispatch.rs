@@ -81,6 +81,10 @@ pub trait OscShow {
     fn list_number(&self, _list: CueListId) -> Option<String> {
         None
     }
+    /// The value `field` of a list or cart named itself reports; `None` when a list has none.
+    fn list_property(&self, _list: CueListId, _field: CueField) -> Option<Value> {
+        None
+    }
     /// The grid of the cart `list`; `None` for a cue list (or no such list).
     fn cart_grid(&self, _list: CueListId) -> Option<openlab_core::CartGrid> {
         None
@@ -1019,13 +1023,23 @@ fn cue_message(
     let rewrite = !matches!(cue, CueRef::Number(_) | CueRef::Id(_));
     for target in targets {
         let before = out.replies.len();
+        let sent = out.inputs.len();
         match target {
             Target::Cue(id) => cue_verb(show, id, verb, args, &mut out),
             Target::List(list) => {
-                list_verb(show, list, verb, args, &mut out);
-                // Named by its id or number, a list that has nothing to say is told so; one a
-                // pattern reached is skipped.
-                if matches!(cue, CueRef::Id(_) | CueRef::Number(_)) && out.replies.len() == before {
+                // Named by its id or number, a list also starts and answers for its own settings,
+                // and is told when it has nothing to say; one a pattern reached is skipped, so
+                // `/cue/*/start` does not start lists.
+                let named = matches!(cue, CueRef::Id(_) | CueRef::Number(_));
+                if named {
+                    named_list_verb(show, list, verb, args, &mut out);
+                }
+                let quiet =
+                    |out: &Resolved| out.replies.len() == before && out.inputs.len() == sent;
+                if quiet(&out) {
+                    list_verb(show, list, verb, args, &mut out);
+                }
+                if named && quiet(&out) {
                     out.replies.push(Reply::error());
                 }
             }
@@ -1117,6 +1131,39 @@ fn list_verb(
         Verb::Field(CueField::CartColumns) => {
             if let Some(grid) = show.cart_grid(list) {
                 out.replies.push(Reply::ok(json!(grid.columns)));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// What a cue list or cart named by its own number or id does besides answering for its name
+/// and number: `start` starts it as its triggers do (QLab 5 manual p. 134), and its notes, armed
+/// state and flag are read and written as a cue's.
+fn named_list_verb(
+    show: &dyn OscShow,
+    list: CueListId,
+    verb: Verb,
+    args: &[OscType],
+    out: &mut Resolved,
+) {
+    match (verb, args) {
+        (Verb::Start, []) => {
+            let action = TransportAction::StartList { list };
+            out.inputs.push(OscInput::Transport(action));
+        }
+        (Verb::Field(field), []) => {
+            if let Some(value) = show.list_property(list, field) {
+                out.replies.push(Reply::ok(value));
+            }
+        }
+        (Verb::Field(field @ (CueField::Notes | CueField::Armed | CueField::Flagged)), _) => {
+            // Read as a cue's; only what the value is set on differs.
+            if let Some(Command::SetCueProperty { property, .. }) =
+                set_field(CueId(list.0), field, args)
+            {
+                let command = Command::SetCueListProperty { id: list, property };
+                out.inputs.push(OscInput::Command(Box::new(command)));
             }
         }
         _ => {}

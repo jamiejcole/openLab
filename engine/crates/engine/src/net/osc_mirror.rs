@@ -848,6 +848,17 @@ impl OscShow for MirrorShow<'_> {
             .clone()
     }
 
+    fn list_property(&self, list: CueListId, field: CueField) -> Option<Value> {
+        let lists = &self.0.workspace.cue_lists;
+        let settings = &lists.iter().find(|l| l.id == list)?.settings;
+        Some(match field {
+            CueField::Notes => json!(settings.notes),
+            CueField::Armed => json!(settings.armed),
+            CueField::Flagged => json!(settings.flagged),
+            _ => return None,
+        })
+    }
+
     fn cart_grid(&self, list: CueListId) -> Option<openlab_core::CartGrid> {
         self.0
             .workspace
@@ -898,13 +909,13 @@ impl OscShow for MirrorShow<'_> {
                         "number": list.number.as_deref().unwrap_or(""),
                         "uniqueID": upper(list.id),
                         "cues": list.cues.iter().map(|c| self.cue_json(c, 1)).collect::<Vec<_>>(),
-                        "colorName/live": "none",
-                        "flagged": false,
+                        "colorName/live": list.settings.color,
+                        "flagged": list.settings.flagged,
                         "listName": list.name,
                         "type": if list.is_cart() { "Cart" } else { "Cue List" },
-                        "colorName": "none",
+                        "colorName": list.settings.color,
                         "name": list.name,
-                        "armed": true,
+                        "armed": list.settings.armed,
                     })
                 })
                 .collect(),
