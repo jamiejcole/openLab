@@ -467,6 +467,76 @@ final class ListWindowTests: ListWindowHarness {
         XCTAssertTrue(saved.contains("Typed for the close"))
     }
 
+    /// Another list is chosen in the window's menu while a name is being typed: the name goes to its cue, and
+    /// nothing says that the cue is gone.
+    func testChoosingAnotherListWhileTypingACellKeepsWhatWasTyped() async throws {
+        let other = try await addList("Pre-show")
+        let opened = try await openFromSidebar(list)
+        let window = try XCTUnwrap(opened.window)
+        opened.cueList.select([intro])
+        window.makeFirstResponder(opened.cueList.outlineView)
+        XCTAssertTrue(opened.cueList.beginEditFromKey("name"))
+        let editor = try XCTUnwrap(opened.cueList.cellEditor.currentEditor() as? NSTextView)
+        editor.insertText(
+            "House open", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        opened.picker.selectItem(withTitle: "Pre-show")
+        opened.picker.sendAction(opened.picker.action, to: opened.picker.target)
+        XCTAssertEqual(opened.cueList.listID, other)
+        await assertEventually("the cue has the name") { self.store.model?.cue(self.intro)?.name == "House open" }
+        XCTAssertNotEqual(wc.footer.noticeLabel.stringValue, loc("cuelist.edit.cueGone"))
+        opened.cueList.showList(list)
+        XCTAssertEqual(try nameText(opened.cueList, intro), "House open")
+    }
+
+    // MARK: Closing groups
+
+    private let firstChild: ModelID = "00000000-0000-0000-0000-000000000021"
+
+    /// The group open with its first child selected and standing by, in the workspace window.
+    private func childStandsBy() async throws {
+        keyWindowOverride = wc.window
+        wc.cueList.outlineView.expandItem(wc.cueList.node(group))
+        wc.cueList.selectAsUser([firstChild])
+        await assertEventually { self.store.engineHeads[self.list] == self.firstChild }
+        XCTAssertEqual(wc.inspector.selection, [firstChild])
+    }
+
+    /// The inspector shows what is highlighted; the playhead is still on the child, and GO starts that child
+    /// alone.
+    private func assertOnlyTheViewChanged() async throws {
+        XCTAssertEqual(wc.inspector.selection, wc.cueList.selectedIDs(), "the inspector shows the highlighted cue")
+        await settle()
+        XCTAssertEqual(store.playheads[list], firstChild)
+        XCTAssertEqual(store.engineHeads[list], firstChild, "the playhead stays on the child")
+        await app.perform(.go)
+        await assertEventually { self.store.cueStates[self.firstChild]?.state.isActive == true }
+        XCTAssertNotEqual(
+            store.cueStates["00000000-0000-0000-0000-000000000022"]?.state.isActive, true, "not the whole group")
+    }
+
+    /// Closing a group is a way of viewing it (QLab: a group acts alike open or closed): the triangle does not
+    /// move the playhead off the child inside that stands by.
+    func testClosingAGroupByItsTriangleLeavesThePlayheadOnTheChildStandingBy() async throws {
+        try await childStandsBy()
+        let list = wc.cueList
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let row = list.outlineView.row(forItem: try XCTUnwrap(list.node(group)))
+        let rowView = try XCTUnwrap(list.outlineView.rowView(atRow: row, makeIfNecessary: true))
+        let triangle = try XCTUnwrap(
+            rowView.subviews.first { $0.identifier == NSOutlineView.disclosureButtonIdentifier } as? NSButton)
+        triangle.performClick(nil)
+        XCTAssertFalse(list.outlineView.isItemExpanded(list.node(group)))
+        try await assertOnlyTheViewChanged()
+    }
+
+    /// The `<` key too, and the inspector follows the highlight to the group.
+    func testClosingEveryGroupByKeyShowsTheHighlightedGroupInTheInspector() async throws {
+        try await childStandsBy()
+        wc.cueList.setAllGroups(open: false)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [group], "the highlight is on the closed group")
+        try await assertOnlyTheViewChanged()
+    }
+
     // MARK: Menu commands with a list window key
 
     /// Chooses the menu-bar item of `action` as the user does: nothing when it is off. Whether it was on.

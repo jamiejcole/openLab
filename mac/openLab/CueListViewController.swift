@@ -1087,9 +1087,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         return lists.first { $0.id == chosenList } ?? lists.first { !$0.isCart } ?? lists.first
     }
 
-    /// Shows another cue list (the sidebar's selection). Unknown ids are ignored.
+    /// Shows another cue list (the sidebar's selection). Unknown ids are ignored. What is typed in a cell goes
+    /// to its cue first: the cue is only out of view.
     func showList(_ id: ModelID) {
         guard id != listID, store.model?.cueLists.contains(where: { $0.id == id }) == true else { return }
+        if let typed = takeCellEdit() { send(typed) }
         chosenList = id
         rebuild()
         followAfterLoad()
