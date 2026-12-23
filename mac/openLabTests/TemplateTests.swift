@@ -475,17 +475,108 @@ final class TemplateTests: XCTestCase {
         for window in [templates.chooser?.window, templates.manager?.window] {
             XCTAssertEqual(window?.canBecomeKey, false, "the workspace keeps the keys")
         }
+
+        // The delete question and the rename box could take the keys; in a show neither is given them.
+        var typing: [NSWindow] = []
+        templates.presentForTyping = { typing.append($0) }
+        app.keyWindow = { typing.last ?? wc.window }
+        let manager = try manager()
+        try click(try await tile("House", in: manager))
+        manager.renameButton?.performClick(nil)
+        XCTAssertNotNil(templates.renamer)
+        manager.deleteButton?.performClick(nil)
+        let question = try XCTUnwrap(templates.deleteQuestion).window
+        XCTAssertTrue(question.isVisible)
+        XCTAssertEqual((question as? NSPanel)?.becomesKeyOnlyIfNeeded, true)
+        XCTAssertFalse(question.isKeyWindow)
+        XCTAssertTrue(typing.isEmpty)
+        let head = wc.store.engineHeads
+        try await engine!.advance(frames: 48_000)
+        XCTAssertNil(app.handleKeyDown(try key(" ", 49)), "Space is GO")
+        await assertEventually("the playhead moves on") { wc.store.engineHeads != head }
+        _ = app.handleKeyDown(try key("\r", 36))
+        XCTAssertNotNil(templates.deleteQuestion, "Return answers nothing")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file("House").path))
         for _ in 0..<2 {
-            let esc = try XCTUnwrap(
-                NSEvent.keyEvent(
-                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
-            _ = app.handleKeyDown(esc)
+            _ = app.handleKeyDown(try key("\u{1b}", 53))
         }
         await assertEventually("the panic stops the cue") {
             try? await self.engine!.advance(frames: 48_000)
             return !self.running(wc, cue)
         }
         XCTAssertNotNil(templates.chooser, "Esc is the panic's, not the chooser's")
+    }
+
+    private func key(_ text: String, _ code: UInt16) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+    }
+
+    /// A panel that could take the keys, and says when it is asked to.
+    private final class KeyedPanel: NSPanel {
+        var askedForKeys = false
+        override func makeKey() { askedForKeys = true }
+        override func makeKeyAndOrderFront(_ sender: Any?) { askedForKeys = true }
+    }
+
+    func testATemplateWindowOrQuestionIsShownWithoutTheKeysAndTheRenameBoxOnlyOutsideAShow() async throws {
+        _ = try await startApp()
+        let panel = KeyedPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.orderOut(nil) }
+        templates.present(panel)
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.askedForKeys)
+
+        let (wc, _) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        var typing: [NSWindow] = []
+        templates.presentForTyping = { typing.append($0) }
+        let manager = try manager()
+        try click(try await tile("House", in: manager))
+        manager.renameButton?.performClick(nil)
+        XCTAssertTrue(typing.last === templates.renamer?.window, "in Edit Mode the name can be typed at once")
+        await wc.requestShowMode(true)
+        await assertEventually { wc.isShowMode }
+        XCTAssertNil(templates.renamer, "Show Mode takes the box away")
+    }
+
+    func testReturnInTheLauncherIsTheTemplateWindowsOverIt() async throws {
+        let app = try await startApp()
+        let (wc, show) = try await openShow("Demo")
+        try await saveAsTemplate(wc, "House")
+        let launcher = app.launcher
+        app.showLauncher()
+        launcher.reload(recents: [show.appendingPathComponent("Demo.openlab")])
+        var recents = 0
+        launcher.onOpenRecent = { _ in recents += 1 }
+        let list = launcher.recentsTable
+        XCTAssertEqual(launcher.selectedRow, 0)
+
+        templates.showNew()
+        let chooser = try XCTUnwrap(templates.chooser)
+        let tile = try await tile("House", in: chooser)
+        list.keyDown(with: try key("\r", 36))
+        XCTAssertNotNil(templates.chooser, "nothing is picked, so nothing opens")
+        try click(tile)
+        let copy = try await opening { list.keyDown(with: try! key("\r", 36)) }
+        XCTAssertEqual(copy.store.model?.cueCount, wc.store.model?.cueCount)
+        XCTAssertNil(copy.store.document?.path)
+        await assertEventually { self.templates.chooser == nil }
+
+        let manager = try manager()
+        try click(try await self.tile("House", in: manager))
+        list.keyDown(with: try key("\r", 36))
+        manager.deleteButton?.performClick(nil)
+        list.keyDown(with: try key("\r", 36))
+        XCTAssertNotNil(templates.deleteQuestion)
+        manager.window?.close()
+        XCTAssertEqual(recents, 0, "never the workspace selected behind them")
+        list.keyDown(with: try key("\r", 36))
+        XCTAssertEqual(recents, 1, "with none up, Return is the list's again")
     }
 }

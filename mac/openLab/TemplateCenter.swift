@@ -89,14 +89,15 @@ final class TemplateCenter {
     private var asked = 0
     /// Draws the File menu's templates again when a listing arrives while it is open.
     var menuRefill: (@MainActor () -> Void)?
-    /// Shows a window of the app's own; tests keep it off the screen.
+    /// Shows a window without giving it the keys: GO, Space and Esc go on reaching the workspace.
     var present: @MainActor (NSWindow) -> Void = { window in
         window.center()
-        if window.canBecomeKey {
-            window.makeKeyAndOrderFront(nil)
-        } else {
-            window.orderFrontRegardless()
-        }
+        window.orderFrontRegardless()
+    }
+    /// Shows a window to type in.
+    var presentForTyping: @MainActor (NSWindow) -> Void = { window in
+        window.center()
+        window.makeKeyAndOrderFront(nil)
     }
     var presentSheet: @MainActor (NSWindow, NSWindow) -> Void = { StandBack.beginSheet($0, on: $1) }
     var presentAlert: @MainActor (NSAlert, NSWindow, @escaping @MainActor (NSApplication.ModalResponse) -> Void) -> Void =
@@ -109,6 +110,9 @@ final class TemplateCenter {
     // MARK: Listing
 
     func refresh() async {
+        // Nobody waits for a listing, so it can be answered after its app has gone.
+        let app = app
+        defer { withExtendedLifetime(app) {} }
         guard available else { return }
         asked += 1
         let mine = asked
@@ -194,9 +198,10 @@ final class TemplateCenter {
         Task { await self.refresh() }
     }
 
-    /// Show Mode came on in `wc`: its Save As Template sheet is cancelled.
+    /// Show Mode came on in `wc`: what holds the keys is cancelled.
     func showModeStarted(in wc: WorkspaceWindowController) {
         if saveFrom === wc { closeSaver() }
+        closeRename()
     }
 
     func workspaceClosed(_ wc: WorkspaceWindowController) {
@@ -224,6 +229,17 @@ final class TemplateCenter {
     private func closeDeleteQuestion() {
         deleteQuestion?.window.close()
         deleteQuestion = nil
+    }
+
+    /// A Return pressed in the launcher while a template window, which takes no keys, stands over it:
+    /// it opens the template picked there and never what is selected behind it. False: none is up.
+    func takesReturn() -> Bool {
+        if deleteQuestion != nil { return true }
+        if let chooser {
+            chooser.acceptButton?.performClick(nil)
+            return true
+        }
+        return manager != nil
     }
 
     func closeAll() {
@@ -321,7 +337,9 @@ final class TemplateCenter {
         controller.onCancel = { [weak self] in self?.closeRename() }
         controller.onRename = { [weak self] new in Task { await self?.rename(name, to: new) } }
         controller.onClosed = { [weak self] in self?.renamer = nil }
-        if let window = controller.window { present(window) }
+        // In Show Mode the box waits for a click in its field before it takes the keys.
+        let inShow = app.allWindows.contains { $0.isShowMode }
+        if let window = controller.window { inShow ? present(window) : presentForTyping(window) }
     }
 
     /// A refused name keeps the box open with the reason under it.

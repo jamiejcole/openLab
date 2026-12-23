@@ -202,6 +202,8 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     var onForgetRecent: ((URL) -> Void)?
     var onNewFromTemplate: ((TemplateChoice) -> Void)?
     var onManageTemplates: (() -> Void)?
+    /// Whether a window over this one, which takes no keys, has used a Return pressed on a list.
+    var returnTaken: (() -> Bool)?
     /// The Templates tab was chosen: the app reads the list again.
     var onShowTemplates: (() -> Void)?
 
@@ -423,7 +425,9 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         templatesTable.delegate = self
         templatesTable.target = self
         templatesTable.doubleAction = #selector(templateActivated)
-        templatesTable.onReturn = { [weak self] in self?.openSelectedTemplate() }
+        templatesTable.onReturn = { [weak self] in
+            if self?.returnTaken?() != true { self?.openSelectedTemplate() }
+        }
         templatesTable.setAX(AX.launcherTemplates)
         templatesScroll.documentView = templatesTable
         templatesScroll.hasVerticalScroller = true
@@ -446,7 +450,9 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         table.delegate = self
         table.target = self
         table.doubleAction = #selector(rowActivated)
-        table.onReturn = { [weak self] in self?.openSelected() }
+        table.onReturn = { [weak self] in
+            if self?.returnTaken?() != true { self?.openSelected() }
+        }
         table.menuForRow = { [weak self] row in self?.menu(forRow: row) }
         table.setAX(AX.launcherRecents)
         scroll.documentView = table

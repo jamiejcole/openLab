@@ -291,6 +291,7 @@ final class AppController {
         }
         launcher.onForgetRecent = { [weak self] url in self?.forgetRecent(url) }
         launcher.onNewFromTemplate = { [weak self] choice in Task { await self?.templates.open(choice) } }
+        launcher.returnTaken = { [weak self] in self?.templates.takesReturn() == true }
         launcher.onManageTemplates = { [weak self] in self?.templates.showManage() }
         launcher.onShowTemplates = { [weak self] in Task { await self?.templates.refresh() } }
         subs.append(

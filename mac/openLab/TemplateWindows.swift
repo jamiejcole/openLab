@@ -386,6 +386,7 @@ final class TemplateRenameController: NSWindowController, NSWindowDelegate, NSTe
             contentRect: NSRect(x: 0, y: 0, width: 390, height: 90), styleMask: [.titled, .closable],
             backing: .buffered, defer: false)
         window.isFloatingPanel = true
+        window.becomesKeyOnlyIfNeeded = true
         window.hidesOnDeactivate = false
         window.isReleasedWhenClosed = false
         window.title = String(format: loc("template.rename.title"), name)
