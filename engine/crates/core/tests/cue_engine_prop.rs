@@ -532,7 +532,9 @@ fn give_effects(cues: &mut [Cue]) {
                 CueKind::Group { children, .. } => {
                     children.iter_mut().for_each(|c| give(c, holds));
                 }
-                kind if own => set_effects(kind, delays(&[(1, 200.0)])),
+                kind @ (CueKind::Audio { .. } | CueKind::Video { .. }) if own => {
+                    set_effects(kind, delays(&[(1, 200.0)]));
+                }
                 _ => {}
             }
         }
@@ -544,23 +546,7 @@ fn give_effects(cues: &mut [Cue]) {
 
 /// Delays with these ids and times.
 fn delays(list: &[(u128, f64)]) -> Effects {
-    let list: Vec<serde_json::Value> = (list.iter())
-        .map(|(id, time)| {
-            serde_json::json!({
-                "id": uuid::Uuid::from_u128(*id), "on": true, "kind": "delay",
-                "params": { "time": time },
-            })
-        })
-        .collect();
-    serde_json::from_value(list.into()).unwrap()
-}
-
-fn set_effects(kind: &mut CueKind, new: Effects) {
-    match kind {
-        CueKind::Audio { effects, .. } => *effects = new,
-        CueKind::Video { sound, .. } => sound.effects = new,
-        _ => {}
-    }
+    effects(list.iter().map(|(n, time)| delay(*n, *time)).collect())
 }
 
 /// The timing a generated Video cue has besides holding at its end.
@@ -1260,6 +1246,26 @@ enum Nat {
     Fail,
 }
 
+/// An effect value under way in a voice.
+#[derive(Clone, Debug)]
+struct Glide {
+    from: f32,
+    to: f32,
+    at: SampleTime,
+    frames: SampleTime,
+    curve: RampCurve,
+}
+
+impl Glide {
+    fn value(&self, at: SampleTime) -> f32 {
+        let pos = at.saturating_sub(self.at);
+        if pos >= self.frames {
+            return self.to;
+        }
+        self.curve.gain(self.from, self.to, pos, self.frames)
+    }
+}
+
 /// The mixer as the engine binary sees it.
 #[derive(Default)]
 struct Sim {
@@ -1287,6 +1293,8 @@ struct Sim {
     effects: BTreeSet<CueId>,
     /// By the id the engine addresses, as `voices`.
     rings: BTreeMap<RunId, Ring>,
+    /// The effect values a voice was sent, as they move there from the ramps alone.
+    values: BTreeMap<(RunId, LevelParam), Glide>,
 }
 
 impl Sim {
@@ -1294,6 +1302,10 @@ impl Sim {
     fn rekey_ring(&mut self, from: RunId, run: RunId) {
         if let Some(ring) = self.rings.remove(&from) {
             self.rings.insert(run, ring);
+        }
+        for ((of, param), glide) in std::mem::take(&mut self.values) {
+            let of = if of == from { run } else { of };
+            self.values.insert((of, param), glide);
         }
     }
 
@@ -1454,6 +1466,27 @@ impl Sim {
                 }
                 Action::DevampVoice { run, at, stop, .. } => {
                     self.queue(*run, *at, Cmd::Devamp { stop: *stop });
+                }
+                Action::Ramp {
+                    run,
+                    at,
+                    param: param @ LevelParam::Effect { .. },
+                    gain,
+                    frames,
+                    curve,
+                    ..
+                } => {
+                    let key = (*run, *param);
+                    // (The first starts where the cue has it, which the simulation is not told.)
+                    let from = self.values.get(&key).map_or(f32::NAN, |g| g.value(*at));
+                    let glide = Glide {
+                        from,
+                        to: *gain,
+                        at: *at,
+                        frames: *frames,
+                        curve: curve.clone(),
+                    };
+                    self.values.insert(key, glide);
                 }
                 Action::SetEffects { run, effects, .. } => {
                     if let Some(v) = self.voices.get_mut(run) {
@@ -2181,6 +2214,15 @@ impl Run {
         if is_stop_all {
             self.reached.insert("Stop All");
             // (All that may go on is what effects still sound, and that only after Stop All.)
+            // (Fading out already or not; a stopped preview has its 50 ms.)
+            let soon = horizon.max(now + 50);
+            for (run, r) in &self.sim.rings {
+                prop_assert!(
+                    r.stopped.is_none_or(|s| s <= soon)
+                        && (r.stopped.is_some() || !is_hard_stop_all),
+                    "{run:?} {r:?} after Stop All"
+                );
+            }
             if is_hard_stop_all {
                 self.reached.insert("Hard Stop All");
                 prop_assert!(!self.lets_ring(false) && !self.lets_ring(true));
@@ -2348,6 +2390,13 @@ impl Run {
                 }
                 None => {
                     // An immediate panic (or a second press): nothing left at once.
+                    let soon = horizon.max(now + 50);
+                    for (run, r) in &self.sim.rings {
+                        prop_assert!(
+                            r.stopped.is_some_and(|s| s <= soon),
+                            "{run:?} {r:?} after a second panic"
+                        );
+                    }
                     self.watch = None;
                     prop_assert!(self.engine.next_deadline().is_none());
                     for (id, state) in self.engine.cue_states() {
@@ -2733,6 +2782,23 @@ impl Run {
                 owner || self.lets_ring(false) || self.lets_ring(true),
                 "a deadline with no cue to own it"
             );
+        }
+        // An effect value is where the ramps sent have put it: nothing jumps when one is held.
+        for ((run, param), glide) in &self.sim.values {
+            let Some(voice) = self.sim.voices.get(run) else {
+                continue;
+            };
+            let at = glide.at.max(horizon);
+            if self.engine.run_of(voice.cue) == Some(*run)
+                && let Some(engine) = self.engine.fade_level(voice.cue, *param, at)
+                && !glide.value(at).is_nan()
+            {
+                self.reached.insert("effect value followed");
+                prop_assert!(
+                    (engine - glide.value(at)).abs() < 0.01,
+                    "{param:?} of {run:?} at {at}: {engine}, and the voice at {glide:?}"
+                );
+            }
         }
         // Whatever sounds on after its voice's end is known to the engine, heard of or not, so a
         // panic reaches it; and it was let ring, not left behind by a hard stop.
@@ -3407,7 +3473,9 @@ impl Run {
                             3 => &[(2, 90.0), (1, 400.0)],
                             _ => &[(1, 50.0)],
                         };
-                        set_effects(&mut c.kind, delays(new));
+                        if matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. }) {
+                            set_effects(&mut c.kind, delays(new));
+                        }
                     }
                 }
                 Input::Tick
@@ -4894,6 +4962,7 @@ fn the_generator_reaches_what_the_rules_are_about() {
         "Stop All",
         "Hard Stop All",
         "tail heard",
+        "effect value followed",
         "own panic",
         "own panic in a batch",
         "own panic faded out",

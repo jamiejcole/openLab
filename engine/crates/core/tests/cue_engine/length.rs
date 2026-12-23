@@ -396,4 +396,12 @@ fn a_lost_report_neither_holds_the_show_nor_leaves_a_cue_ringing() {
     assert_eq!(rings(&a), vec![(run, limit, None, false)]);
     assert_eq!(tail_changes(&a), vec![(cue_id(1), false, limit)]);
     assert_eq!(r.engine.next_deadline(), None);
+    // Both the end and the tail's beginning lost: the tail's end tells of them.
+    r.at(100_000, Input::Reset { cue: cue_id(2) });
+    r.start(100_000, 1);
+    let run = r.run(1);
+    let a = r.tail_ended(100_900, 1, run);
+    assert_eq!(starts(&a), vec![(cue_id(2), 100_900)]);
+    assert_eq!(r.state(1), CueState::Idle);
+    assert!(!r.engine.lets_ring(run));
 }
