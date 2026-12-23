@@ -463,6 +463,12 @@ impl MixerController {
         self.shared.faults.load(Ordering::Relaxed)
     }
 
+    /// Voices a [`CommandKind::StopShow`] cut that nothing had stopped before: the control thread
+    /// had lost track of them. Non-zero = engine fault.
+    pub fn stray_voices(&self) -> u64 {
+        self.shared.stray_voices.load(Ordering::Relaxed)
+    }
+
     /// Voices dropped because their render faulted [`FAULT_LIMIT`] blocks within
     /// [`FAULT_WINDOW`].
     ///

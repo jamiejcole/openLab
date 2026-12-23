@@ -19,6 +19,16 @@ pub fn kill(pid: u32) {
     assert!(killed.unwrap().success());
 }
 
+/// Ends process `pid` as an abort of its own does. (A Rust program takes the first bad memory
+/// access it is only told of for nothing.)
+#[cfg(unix)]
+pub fn abort(pid: u32) {
+    let killed = Command::new("kill")
+        .args(["-ABRT", &pid.to_string()])
+        .status();
+    assert!(killed.unwrap().success());
+}
+
 pub fn alive(pid: u32) -> bool {
     if cfg!(windows) {
         let only = format!("PID eq {pid}");

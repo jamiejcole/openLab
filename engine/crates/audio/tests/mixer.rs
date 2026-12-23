@@ -3216,3 +3216,91 @@ fn effects_on_outputs_take_their_share_of_the_budget_for_good() {
     r.render(1000, &[]);
     assert_eq!(ctl.sounding_patches(), 1);
 }
+
+/// The sweep that ends a hard stop of a show: it cuts every voice of that show started before it
+/// on its sample (one playing, one fading out, one paused), and counts those nothing had stopped.
+/// Another show's voices, this show's guests, and a voice whose start was sent after it play on.
+#[test]
+fn a_sweep_cuts_what_is_left_of_its_show_and_counts_what_nobody_stopped() {
+    let (mut ctl, mut r) = setup(config(8));
+    let begin = |ctl: &mut MixerController, at, id: u64, show, guest| {
+        let mut v = VoiceStart::new(VoiceId(id), mono_dc(9000), 1, 8);
+        v.set_crosspoint(0, id as usize, 1.0);
+        (v.show, v.guest) = (show, guest);
+        let start = CommandKind::StartVoice(Box::new(v));
+        if guest {
+            ctl.send_guest_batch(vec![(at, start)]);
+        } else {
+            ctl.send(at, start);
+        }
+    };
+    for id in 0..4 {
+        begin(&mut ctl, 0, id, 7, false);
+    }
+    begin(&mut ctl, 0, 4, 8, false);
+    begin(&mut ctl, 0, 5, 7, true);
+    ctl.send(500, stop(1, Fade::new(5000, Curve::Linear)));
+    ctl.send(500, CommandKind::PauseVoice { voice: VoiceId(2) });
+    ctl.send(1000, stop(3, Fade::NONE));
+    let sweep = |guest| CommandKind::StopShow { show: 7, guest };
+    ctl.send(1000, sweep(false));
+    // Sent after it, though it starts on the same sample.
+    begin(&mut ctl, 1000, 6, 7, false);
+    let out = r.render(2000, &[64]);
+    for (ch, plays_on) in [
+        (0, false),
+        (1, false),
+        (2, false),
+        (3, false),
+        (4, true),
+        (5, true),
+        (6, true),
+    ] {
+        let after = &channel(&out, 8, ch)[1000..];
+        let on = after.iter().all(|&x| x == 1.0);
+        assert_eq!(on, plays_on, "voice {ch}");
+        assert!(on || after.iter().all(|&x| x == 0.0), "voice {ch}");
+    }
+    assert_eq!(ctl.stray_voices(), 2, "the playing and the paused one");
+    ctl.send_guest_batch(vec![(2000, sweep(true))]);
+    let out = r.render(500, &[64]);
+    assert!(channel(&out, 8, 5).iter().all(|&x| x == 0.0), "the guest");
+    assert!(channel(&out, 8, 6).iter().all(|&x| x == 1.0));
+}
+
+/// A stop on the sample a voice starts on, or resumes on from silence, lets nothing of it be heard,
+/// through effects too: a release leaves nothing to ring.
+#[test]
+fn a_stop_on_the_sample_a_voice_starts_or_resumes_on_is_silence() {
+    for resumed in [false, true] {
+        for ring in [false, true] {
+            let (mut ctl, mut r) = setup(config(1));
+            let mut v = VoiceStart::new(VoiceId(1), mono_dc(9000), 1, 1);
+            v.set_crosspoint(0, 0, 1.0);
+            let delay = [EffectSpec::new(EffectKind::Delay)];
+            let fx = VoiceEffects::new(ctl.sample_rate(), 1, &delay).unwrap();
+            v.effects = Some(ctl.admit_effects(fx, 0).unwrap());
+            let at = if resumed { 90_000 } else { 100 };
+            send_start(&mut ctl, 100, v);
+            let mut id = 1;
+            if resumed {
+                // Paused as it starts, so nothing is in its effects.
+                ctl.send(100, CommandKind::PauseVoice { voice: VoiceId(1) });
+                let (voice, new_id) = (VoiceId(1), VoiceId(2));
+                ctl.send(at, CommandKind::ResumeVoice { voice, new_id });
+                id = 2;
+            }
+            if ring {
+                ctl.send_effects(at, release(id, 0));
+            } else {
+                ctl.send(at, stop(id, Fade::NONE));
+            }
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                out.extend(r.render(9000, &[64]));
+            }
+            assert!(out.iter().all(|&x| x == 0.0), "{resumed} {ring}");
+            assert!(!ctl.is_ringing(VoiceId(id)), "{resumed} {ring}");
+        }
+    }
+}

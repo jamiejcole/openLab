@@ -313,7 +313,7 @@ impl Voices {
                 continue;
             }
             r.stream_failed = true;
-            let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+            let at = now.max(r.began());
             // A resume still on its way: the mixer may know the voice by its old id.
             for voice in std::iter::once(id).chain(r.prev_id) {
                 let fade = Fade::NONE;

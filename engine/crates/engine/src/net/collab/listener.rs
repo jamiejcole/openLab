@@ -294,10 +294,14 @@ impl Desk {
         session: &Session,
         proof: &Proof,
     ) -> Result<CodeKey, Refusal> {
-        // Refused unread, so a guess during a lockout learns nothing, right or wrong.
+        // Refused unread, so a guess during a lockout learns nothing, right or wrong. The limits
+        // for a network and for everybody hold for whoever has guessed: others' guesses must not
+        // keep the operator's own computer out. A guesser with ever new addresses gains one
+        // guess for each, and no more than the door lets in: some 18 000 while a code lives, of
+        // its 2^50.
+        let guessed = self.lockouts.has_failed(from, now);
         if self.lockouts.own_locked(from, now)
-            || self.nets.locked(from, now)
-            || self.lockouts.global_locked(now)
+            || guessed && (self.nets.locked(from, now) || self.lockouts.global_locked(now))
         {
             return Err(Refusal::Locked);
         }
@@ -1232,8 +1236,9 @@ mod tests {
         }
     }
 
-    /// Guesses from many addresses run into the limit for all of them together, and a code read
-    /// by two computers at once lets in one.
+    /// Guesses from many addresses run into the limit for all of them together, which keeps out
+    /// nobody who has not guessed: the operator's own new computer gets in with the right code
+    /// whoever guesses. A code read by two computers at once lets in one.
     #[test]
     fn guesses_are_limited_in_all_and_a_code_is_taken_once() {
         let code = stretch(&new_code().unwrap());
@@ -1250,11 +1255,24 @@ mod tests {
             let guess = desk.redeem(from(n), now, &session, &Proof([0; 32]));
             assert_eq!(guess.err(), Some(Refusal::WrongCode));
         }
+        let blocked = desk.redeem(from(1), now, &session, &right);
+        assert_eq!(blocked.err(), Some(Refusal::Locked), "it has guessed");
+        // Those of one IPv6 network, too, for everybody else in it.
+        let near = |n: u128| IpAddr::V6(Ipv6Addr::from((0xfe80 << 112) + n));
+        for n in 0..super::super::door::MAX_GUESSES_PER_NET {
+            let _ = desk.redeem(near(n.into()), now, &session, &Proof([0; 32]));
+        }
+        let blocked = desk.redeem(near(1), now, &session, &right);
+        assert_eq!(blocked.err(), Some(Refusal::Locked), "it has guessed");
+        let code = desk.code.take();
+        for fresh in [from(1000), near(1000)] {
+            desk.code = Some(OpenCode {
+                key: code.as_ref().unwrap().key.clone(),
+                until,
+            });
+            assert!(desk.redeem(fresh, now, &session, &right).is_ok());
+        }
         let fresh = from(1000);
-        let blocked = desk.redeem(fresh, now, &session, &right);
-        assert_eq!(blocked.err(), Some(Refusal::Locked));
-        let now = now + crate::osc::GLOBAL_WINDOW;
-        assert!(desk.redeem(fresh, now, &session, &right).is_ok());
         let second = desk.redeem(fresh, now, &session, &right);
         assert_eq!(second.err(), Some(Refusal::WrongCode));
     }

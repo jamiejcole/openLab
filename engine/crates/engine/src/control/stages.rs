@@ -916,8 +916,7 @@ impl Control {
                 s.states.clear();
                 // Its windows are gone with it: nothing of it is over the app's black now.
                 self.eng.stood_back(None);
-                // A crash put down to drawing effects is no picture's doing.
-                self.eng.pictures_host_stopped(crashed && !effects_off);
+                self.eng.pictures_host_stopped(crashed);
                 self.reprime();
                 let reason = if effects_off {
                     format!(

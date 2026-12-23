@@ -318,6 +318,21 @@ impl Control {
                 format!("audio engine fault: {faulted} voice(s) dropped after repeated faults"),
             );
         }
+        let strays = eng
+            .outputs
+            .iter()
+            .map(|(_, o)| o.mixer.stray_voices())
+            .sum();
+        if strays > eng.seen.stray_voices {
+            eng.seen.stray_voices = strays;
+            eng.log(
+                LogLevel::Error,
+                format!(
+                    "audio engine fault: {strays} voice(s) no cue owned any more were still \
+                     playing at a hard stop; they were stopped"
+                ),
+            );
+        }
         // Reports counted at the previous check have been drained by now (the mixer counts a
         // fault just before it queues the report). Each report is logged as it is handled.
         let counted_before = std::mem::replace(&mut eng.seen.faulted_stages, stages);

@@ -476,7 +476,7 @@ impl Voices {
         if stop {
             let voice = sounding;
             fx.commands.push((
-                at.max(o.start_at).max(o.resumed_at.unwrap_or(0)),
+                at.max(o.began()),
                 CommandKind::EndAt {
                     voice,
                     entry: 0,

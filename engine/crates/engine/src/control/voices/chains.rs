@@ -618,9 +618,7 @@ impl VoiceRec {
     /// The earliest sample a command to its effects sent now may be dated.
     fn reached_from(&self, now: SampleTime) -> SampleTime {
         let sent = self.rack.as_ref().map_or(0, |k| k.sent_until);
-        now.max(self.start_at)
-            .max(self.resumed_at.unwrap_or(0))
-            .max(sent)
+        now.max(self.began()).max(sent)
     }
 
     /// Paused on `date`: its moving values wait where that finds them, though the mixer is on its
@@ -644,6 +642,9 @@ impl Voices {
     /// Run `from` goes on as run `to`: what rings of it does too.
     pub(super) fn rekey_rings(&mut self, from: RunId, to: RunId) {
         for run in self.trails.values_mut().filter(|r| **r == from) {
+            *run = to;
+        }
+        for (run, _) in (self.outgoing.values_mut()).filter(|(run, _)| *run == from) {
             *run = to;
         }
         for ring in self.rings.values_mut().filter(|r| r.run == from) {
@@ -683,6 +684,8 @@ impl Voices {
             let release = ChainCommand::Release { voice: old, fade };
             fx.chains.push((at, release));
         } else {
+            let gone = at.saturating_add(fade.frames);
+            self.outgoing.insert(old, (run, gone));
             let stop = CommandKind::StopVoice { voice: old, fade };
             fx.commands.push((at, stop));
         }

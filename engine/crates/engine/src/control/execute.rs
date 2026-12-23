@@ -273,6 +273,7 @@ impl DocCx<'_> {
                 window: self.eng.block,
                 floor,
             };
+            self.doc.voices.hold_together(actions.iter());
             for ((action, picture), held) in actions.iter().zip(&pictures).zip(&hold) {
                 if let Some(mut change) =
                     RuntimeChange::from_action(action, self.doc.model.engine())

@@ -150,6 +150,7 @@ impl Stage {
             CommandKind::SilenceOutputs { .. } => Stage::Idle,
             CommandKind::RampPatch(r) => Stage::Patch(usize::from(r.patch)),
             CommandKind::SetMaster { .. } => Stage::Master,
+            CommandKind::StopShow { .. } => Stage::Idle,
         }
     }
 }
