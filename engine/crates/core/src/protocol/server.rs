@@ -1117,6 +1117,10 @@ pub struct Snapshot {
     /// Groups with a broken descendant.
     pub group_warnings: Vec<CueId>,
     pub playheads: Vec<PlayheadEntry>,
+    /// The list a console's GO acts on; later changes come as `playhead` runtime changes with
+    /// `active`. Absent: the first that is not a cart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_list: Option<CueListId>,
     pub previewing: Vec<CueId>,
     /// Cues started since they were last reset (their rows show a second colour if they have
     /// one); later changes come as `played` runtime changes. Absent: none.

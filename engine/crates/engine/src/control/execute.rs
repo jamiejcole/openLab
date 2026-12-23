@@ -8,7 +8,8 @@ use std::collections::VecDeque;
 use openlab_audio::Curve;
 use openlab_core::protocol::{LogLevel, RuntimeChange, WireWarning};
 use openlab_core::{
-    Action, CueId, Footprint, Input, PatchId, PatchParam, RampCurve, SampleTime, Workspace,
+    Action, CueEngine, CueId, CueListId, Footprint, Input, PatchId, PatchParam, PlayheadMove,
+    RampCurve, SampleTime, Workspace,
 };
 
 use super::patches::LiveRamp;
@@ -181,6 +182,8 @@ impl DocCx<'_> {
         let mut changes = Vec::new();
         let mut armed = Vec::new();
         let mut fx = Effects::default();
+        // The active list may be gone since: GO is on the main list then, and stays there.
+        self.doc.active_list = self.active_list();
         self.log_playback(actions);
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
@@ -207,8 +210,12 @@ impl DocCx<'_> {
                 if let Some(mut change) =
                     RuntimeChange::from_action(action, self.doc.model.engine())
                 {
-                    if let RuntimeChange::Playhead { by_trigger, .. } = &mut change {
-                        *by_trigger = self.doc.list_triggered;
+                    if let RuntimeChange::Playhead { active, .. } = &mut change {
+                        *active = follow_active(
+                            &mut self.doc.active_list,
+                            self.doc.model.engine(),
+                            action,
+                        );
                     }
                     changes.push(change);
                 }
@@ -262,15 +269,12 @@ impl DocCx<'_> {
                 Action::SendMidi {
                     cue, patch, bytes, ..
                 } => self.send_midi(*cue, *patch, bytes.clone()),
-                // The first report of a list (the show opened, the list added) says where its
-                // playhead stands: nobody moved it.
-                Action::PlayheadChanged { list, .. }
-                    if !self.doc.playhead_lists.insert(*list) && !self.doc.list_triggered =>
-                {
-                    self.doc.active_list = Some(*list);
-                }
                 _ => {}
             }
+        }
+        if (changes.iter()).any(|c| matches!(c, RuntimeChange::CueState { .. })) {
+            let loaded = self.doc.model.engine().loaded_count();
+            self.eng.loaded.insert(self.doc.id, loaded);
         }
         if !changes.is_empty() {
             self.observe_changes(&changes);
@@ -441,4 +445,22 @@ impl DocCx<'_> {
 fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
     ws.find_cue_mut(cue)
         .is_some_and(|c| std::mem::replace(&mut c.armed, armed) != armed)
+}
+
+/// Whether a playhead's move makes its list the one GO acts on, and makes it so: only a move the
+/// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
+/// or the first report of a list never takes GO away from it.
+fn follow_active(active: &mut Option<CueListId>, engine: &CueEngine, action: &Action) -> bool {
+    let Action::PlayheadChanged { list, .. } = action else {
+        return false;
+    };
+    let follows = match engine.playhead_move(*list) {
+        Some(PlayheadMove::Operator) => true,
+        Some(PlayheadMove::GoTo(from)) => from.is_some() && from == *active,
+        None => false,
+    };
+    if follows {
+        *active = Some(*list);
+    }
+    follows
 }

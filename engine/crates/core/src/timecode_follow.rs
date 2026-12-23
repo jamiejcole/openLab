@@ -58,6 +58,10 @@ pub const STALL_SECONDS: f64 = 0.25;
 pub const RESUME_FRAMES: f64 = 2.0;
 /// How far a reading may be from the clock and still agree, frames.
 const AGREE_FRAMES: f64 = 1.5;
+/// A trigger, a cue's or the list's own, coming up again this soon is the code stuttering over its
+/// frame, or dropping out and back at it, not a new run up to it: a GO or a message already sent
+/// is not sent twice.
+const REPEAT_SECONDS: f64 = 2.0;
 /// How much of its difference from the clock each agreeing reading pulls the clock by.
 const PULL: f64 = 0.1;
 
@@ -209,6 +213,9 @@ pub struct TimecodeFollower {
     paused: BTreeMap<CueId, (f64, f64)>,
     /// The labels the stream last said it has.
     stream: Option<(u32, bool)>,
+    /// When each trigger last came up, the list's own as `None`, while that was less than
+    /// [`REPEAT_SECONDS`] ago.
+    due: BTreeMap<Option<CueId>, SampleTime>,
 }
 
 impl TimecodeFollower {
@@ -221,6 +228,7 @@ impl TimecodeFollower {
             pass: None,
             paused: BTreeMap::new(),
             stream: None,
+            due: BTreeMap::new(),
         }
     }
 
@@ -273,6 +281,32 @@ impl TimecodeFollower {
     /// audio clock's sample up to which the source has delivered what it carries (an input
     /// comes a callback at a time; `now` for MIDI), so a frame still on its way is no dropout.
     pub fn step(
+        &mut self,
+        list: &CueList,
+        readings: &[TimecodeReading],
+        now: SampleTime,
+        heard: SampleTime,
+        sample_rate: u32,
+        cues: &impl FollowCues,
+    ) -> Vec<FollowAction> {
+        let mut out = self.decide(list, readings, now, heard, sample_rate, cues);
+        let wait = REPEAT_SECONDS * f64::from(sample_rate.max(1));
+        self.due
+            .retain(|_, at| *at <= now && ((now - *at) as f64) < wait);
+        out.retain(|a| match a {
+            FollowAction::Start { cue, .. } => self.due.insert(Some(*cue), now).is_none(),
+            FollowAction::StartList { .. } => self.due.insert(None, now).is_none(),
+            // Stopped by the code, it is the code's to start again.
+            FollowAction::Stop { cue } => {
+                self.due.remove(&Some(*cue));
+                true
+            }
+            _ => true,
+        });
+        out
+    }
+
+    fn decide(
         &mut self,
         list: &CueList,
         readings: &[TimecodeReading],

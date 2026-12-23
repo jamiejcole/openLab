@@ -7,24 +7,26 @@
 
 use std::collections::HashSet;
 
-use crate::cue::{CueKind, GroupMode, SecondTrigger};
-use crate::model::{CueId, CueList, CueListId, Workspace};
+use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
+use crate::model::{CueId, CueList, CueListId};
 use crate::tree;
 
 use super::control::DevampOrder;
+use super::operations::StartPath;
 use super::others::Duck;
 use super::run::Slot;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
 use super::{Ctx, CueEngine};
 use crate::cue::DevampMode;
 
-/// Most cues of the workspace that stand loaded after a start of a cart. A loaded cue holds an
+/// Most cues that stand loaded, in all open shows together, after a start of a cart. A loaded cue holds an
 /// open stream (or picture), of which the engine has a fixed number, and a GO that finds none
 /// fails: a cart of 225 cues must not take them all.
 pub const MAX_CART_LOADS: usize = 64;
 
 impl CueEngine {
-    pub(super) fn start_list(&mut self, list: CueListId, cx: &mut Ctx) {
+    pub(super) fn start_list(&mut self, list: CueListId, room: usize, cx: &mut Ctx) {
+        self.cart_left = 0;
         let ws = cx.ws;
         let Some(model) = ws.cue_lists.iter().find(|l| l.id == list) else {
             return cx.warn(EngineWarning::UnknownList { list });
@@ -46,31 +48,29 @@ impl CueEngine {
         if !settings.armed {
             return;
         }
+        // A load plays nothing, so it has no others to stop or duck.
         if model.is_cart() {
+            return self.load_cart(model, room, cx);
+        }
+        if self.list_double_go(list, cx) {
+            return ignored(GoIgnoredReason::DoubleGo, cx);
+        }
+        // Nothing else is touched for a start that starts nothing.
+        let plays = self
+            .standing_by(ws, list)
+            .is_some_and(|c| self.go_plays(c.id, cx))
+            && self.budget_left(cx);
+        if plays {
             self.stop_other_lists(model, cx);
-            self.load_cart(model, cx);
-        } else {
-            if self.list_double_go(list, cx) {
-                return ignored(GoIgnoredReason::DoubleGo, cx);
-            }
-            // Nothing else is touched for a start that starts nothing. (A GO on a skipped cue only
-            // moves the playhead.)
-            if self
-                .standing_by(ws, list)
-                .is_some_and(|c| !self.is_skipped(c))
-                && self.budget_left(cx)
-            {
-                self.stop_other_lists(model, cx);
-            }
-            if let Err(reason) = self.go_on(list, cx.now, cx) {
-                return ignored(reason, cx);
-            }
-            if let Some(playhead) = self.playheads.get_mut(&list) {
-                playhead.last_go = Some(cx.now);
-            }
+        }
+        if let Err(reason) = self.go_on(list, cx.now, cx) {
+            return ignored(reason, cx);
+        }
+        if let Some(playhead) = self.playheads.get_mut(&list) {
+            playhead.last_go = Some(cx.now);
         }
         let duck = settings.duck_others;
-        if duck.enabled && self.list_active(model, true) {
+        if duck.enabled && plays && self.list_active(model, true) {
             let frames = cx.secs(duck.duration, &self.config);
             self.list_ducks.insert(list, Duck::new(duck.db, frames));
             self.apply_ducks(cx.now, frames, cx);
@@ -103,6 +103,36 @@ impl CueEngine {
             return;
         }
         self.list_second_trigger(model, option, cx);
+    }
+
+    /// Whether a GO on `cue` starts or resumes an action: its own, or one of the cues its continues
+    /// lead to. Not so for a skipped, disarmed or broken cue, a group with none inside that would
+    /// play, or a cue under way whose second trigger only stops it or does nothing.
+    fn go_plays(&self, cue: CueId, cx: &Ctx) -> bool {
+        self.sequence(cue, cx).cues.iter().any(|(id, _)| {
+            cx.ws.find_cue(*id).is_some_and(|c| {
+                self.starts_action(c)
+                    && (c.children().is_empty() && !matches!(c.kind, CueKind::Group { .. })
+                        || tree::descendants(c.children()).any(|child| {
+                            !matches!(child.kind, CueKind::Group { .. })
+                                && self.starts_action(child)
+                        }))
+            })
+        })
+    }
+
+    fn starts_action(&self, cue: &Cue) -> bool {
+        let goes = match self.start_path(cue) {
+            StartPath::Fresh | StartPath::Resume => true,
+            StartPath::Trigger(option) => matches!(
+                option,
+                SecondTrigger::HardStopAndRestart
+                    | SecondTrigger::PlayNext
+                    | SecondTrigger::PlayPrevious
+            ),
+            StartPath::Refused | StartPath::Skipped => false,
+        };
+        goes && self.is_armed(cue) && !self.has_problems(cue.id)
     }
 
     /// Whether a GO on `list` came less than `min_go_interval` ago. Only GOs on the list itself
@@ -180,24 +210,30 @@ impl CueEngine {
         let targets = self
             .slots
             .iter()
-            .filter(|(id, slot)| !mine.contains(*id) && super::others::can_be_stopped(slot))
+            .filter(|(id, slot)| {
+                // Another list the same key or second has just started plays on.
+                !mine.contains(*id)
+                    && !self.event_touched(**id)
+                    && super::others::can_be_stopped(slot)
+            })
             .map(|(id, _)| (super::group::ancestors(ws, *id).len(), *id))
             .collect();
         self.fade_out_and_stop(targets, others.duration, cx);
     }
 
-    /// Loads each cue of a cart that is idle, armed and has no problem, row by row, while fewer than
-    /// [`MAX_CART_LOADS`] stand loaded in the workspace.
-    fn load_cart(&mut self, cart: &CueList, cx: &mut Ctx) {
+    /// Loads each cue of a cart that is idle, armed and has no problem, row by row, at
+    /// most `room`.
+    fn load_cart(&mut self, cart: &CueList, room: usize, cx: &mut Ctx) {
         let mut left: Vec<_> = self.loadable(cart).collect();
         left.sort_by_key(|(tile, _)| *tile);
-        let room = MAX_CART_LOADS.saturating_sub(self.loaded_count());
+        self.cart_left = left.len().saturating_sub(room);
         for (_, cue) in left.into_iter().take(room) {
             self.load_tree(cue, 0.0, false, cx);
         }
     }
 
-    fn loaded_count(&self) -> usize {
+    /// How many cues stand loaded.
+    pub fn loaded_count(&self) -> usize {
         self.slots
             .values()
             .filter(|s| matches!(s, Slot::Loaded(_)))
@@ -216,13 +252,8 @@ impl CueEngine {
             .map(|c| (c.cart_position, c.id))
     }
 
-    /// How many cues a start of cart `list` just made left unloaded because
-    /// [`MAX_CART_LOADS`] stood loaded.
-    pub fn cart_cues_not_loaded(&self, ws: &Workspace, list: CueListId) -> usize {
-        ws.cue_lists
-            .iter()
-            .find(|l| l.id == list && l.is_cart())
-            .filter(|_| self.loaded_count() >= MAX_CART_LOADS)
-            .map_or(0, |cart| self.loadable(cart).count())
+    /// How many cues the last start of a cart left unloaded for want of room.
+    pub fn cart_cues_not_loaded(&self) -> usize {
+        self.cart_left
     }
 }

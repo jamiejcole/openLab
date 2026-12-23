@@ -1196,3 +1196,128 @@ fn midi_go_fires_the_main_list_after_opening_a_show_with_two_and_adding_a_third(
     play(&mut s, &midi, &[0x90, 60, 100]);
     assert_eq!(state(&s, 2), CueState::Running);
 }
+
+/// A show of a main list and a second list of 20, 21 whose own trigger is note 72; note 60 is GO.
+fn noted_list_show(midi: &VirtualMidi, go: u8) -> (OfflineShow, CueListId) {
+    let second = CueListId(Uuid::from_u128(901));
+    let s = midi_show(vec![wait(1), wait(2), wait(3)], midi, |ws| {
+        let mut list = ws.cue_lists.first().unwrap().clone();
+        list.id = second;
+        list.cues = vec![wait(20), wait(21)];
+        list.settings.triggers.midi.enabled = true;
+        list.settings.triggers.midi.command = MidiCommand::NoteOn;
+        list.settings.triggers.midi.byte1 = ByteMatch::Is(72);
+        ws.cue_lists.push(list);
+        ws.settings.midi_controls.musical = true;
+        ws.settings.midi_controls.controls =
+            vec![control(OscControlAction::Go, MidiCommand::NoteOn, go)];
+    });
+    (s, second)
+}
+
+/// Neither Reset All after a list was started by its trigger, nor a paste into an empty list, takes
+/// GO from the list the operator is on.
+#[test]
+fn a_reset_or_a_paste_leaves_midi_go_on_the_operators_list() {
+    let midi = devices();
+    let (mut s, second) = noted_list_show(&midi, 60);
+    play(&mut s, &midi, &[0x90, 72, 100]);
+    s.transport(TransportAction::ResetAll);
+    assert_eq!(state(&s, 20), CueState::Idle);
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(state(&s, 1), CueState::Running);
+    assert_eq!(state(&s, 20), CueState::Idle);
+    for n in [20, 21] {
+        let rid = s.request_id();
+        s.send(ClientMessage::Command {
+            id: rid,
+            command: Box::new(openlab_core::Command::RemoveCue { id: id(n) }),
+            coalesce: None,
+        });
+    }
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::Paste {
+            at: openlab_core::Position {
+                list: second,
+                parent: None,
+                index: 0,
+            },
+            cues: vec![wait(30)],
+        }),
+        coalesce: None,
+    });
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    assert_eq!(state(&s, 30), CueState::Idle);
+}
+
+/// One note that is the workspace's GO and the active list's own trigger makes one GO, and says
+/// that the two clash.
+#[test]
+fn a_note_shared_by_midi_go_and_the_active_list_makes_one_go_and_warns() {
+    let midi = devices();
+    let (mut s, second) = noted_list_show(&midi, 72);
+    s.transport(TransportAction::SetPlayhead {
+        list: second,
+        cue: Some(id(21)),
+    });
+    s.transport(TransportAction::SetPlayhead {
+        list: second,
+        cue: Some(id(20)),
+    });
+    s.take_outbound();
+    play(&mut s, &midi, &[0x90, 72, 100]);
+    assert_eq!(state(&s, 20), CueState::Running);
+    assert_eq!(state(&s, 21), CueState::Idle);
+    let told = changes(&s.take_outbound()).into_iter().any(|c| {
+        serde_json::to_string(&c)
+            .unwrap()
+            .contains("list_trigger_clash")
+    });
+    assert!(told);
+}
+
+/// A list started by its trigger that sends its own playhead back with a GoTo cue does not take GO;
+/// a GoTo cue of the list the operator is on takes GO to its target's list.
+#[test]
+fn a_goto_moves_midi_go_only_from_the_operators_list() {
+    let midi = devices();
+    let goto = |n, target| {
+        let target = Some(id(target));
+        openlab_core::Cue {
+            kind: openlab_core::CueKind::GoTo { target },
+            ..wait(n)
+        }
+    };
+    let (mut s, second) = noted_list_show(&midi, 60);
+    for (list, index, cue) in [(second, 0, goto(22, 21)), (list_id(), 1, goto(9, 20))] {
+        let rid = s.request_id();
+        s.send(ClientMessage::Command {
+            id: rid,
+            command: Box::new(openlab_core::Command::AddCue {
+                at: openlab_core::Position {
+                    list,
+                    parent: None,
+                    index,
+                },
+                cue,
+                auto_number: false,
+            }),
+            coalesce: None,
+        });
+    }
+    // The second list stands on its GoTo without the operator having been there.
+    s.transport(TransportAction::ResetAll);
+    play(&mut s, &midi, &[0x90, 72, 100]);
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(
+        state(&s, 1),
+        CueState::Running,
+        "GO stayed on the main list"
+    );
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    assert_eq!(state(&s, 20), CueState::Running, "its GoTo took GO along");
+}

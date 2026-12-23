@@ -9,9 +9,10 @@
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange, TransportAction};
+use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
 use openlab_core::{CueId, CueListId, SampleTime, WallClockJump, WallClockWatch, WallTime};
 
+use super::fire::Fired;
 use super::{DocCx, Engine, notice};
 
 /// Seconds ahead of the moment it is worked out that the system zone's offset is known: a
@@ -182,12 +183,20 @@ impl DocCx<'_> {
         for &cue in step.missed.iter().take(MISSED_LOGGED) {
             self.wall_clock_missed(self.cue_label(cue), Some(cue));
         }
-        for list in step.start_lists {
-            self.wall_clock_start_list(list, local, now);
+        if step.start_lists.is_empty() && step.start.is_empty() {
+            return;
         }
-        for cue in step.start {
-            self.wall_clock_start(cue, local, now);
-        }
+        let event = Fired {
+            lists: step.start_lists,
+            cues: step.start,
+            ..Fired::default()
+        };
+        self.fire_with(
+            event,
+            now,
+            |cx, list| cx.wall_clock_starts_list(list, local),
+            |cx, cue| cx.wall_clock_starts(cue, local),
+        );
     }
 
     /// No local time this wake: the watch starts afresh when one comes, and a doc with a
@@ -238,7 +247,7 @@ impl DocCx<'_> {
         self.runtime(changes);
     }
 
-    fn wall_clock_start_list(&mut self, list: CueListId, local: i64, now: SampleTime) {
+    fn wall_clock_starts_list(&mut self, list: CueListId, local: i64) {
         let message = format!(
             "wall clock {}: {}",
             clock_text(local),
@@ -251,7 +260,6 @@ impl DocCx<'_> {
             None,
             Some(SOURCE.to_owned()),
         );
-        self.transport(TransportAction::StartList { list }, now);
     }
 
     /// Whether any cue or list of the doc has its wall-clock trigger on.
@@ -261,7 +269,7 @@ impl DocCx<'_> {
             || (ws.cue_lists.iter()).any(|l| l.settings.triggers.wall_clock.enabled)
     }
 
-    fn wall_clock_start(&mut self, cue: CueId, local: i64, now: SampleTime) {
+    fn wall_clock_starts(&mut self, cue: CueId, local: i64) {
         let label = self.cue_label(cue);
         let at = clock_text(local);
         let (armed, broken) = (
@@ -291,7 +299,6 @@ impl DocCx<'_> {
             Some(cue),
             Some(SOURCE.to_owned()),
         );
-        self.transport(TransportAction::Start { cue }, now);
     }
 
     /// A step in which the local clock did not move with real time, logged only when the

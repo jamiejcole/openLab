@@ -162,8 +162,18 @@ fn cue_weight(cue: &Cue) -> usize {
 
 /// A cue list without its cues (they are weighed as cues).
 fn list_head_weight(list: &CueList) -> usize {
-    let own = (&list.timecode, &list.settings);
-    compact(&(&list.id, &list.name, &list.number, &list.cart, own)).saturating_add(WEIGHT_PER_LIST)
+    // The list as it is written, cues left out: a key left out at its default weighs nothing
+    // until it is set.
+    let head = CueList {
+        id: list.id,
+        name: list.name.clone(),
+        number: list.number.clone(),
+        cues: Vec::new(),
+        timecode: list.timecode.clone(),
+        cart: list.cart,
+        settings: list.settings.clone(),
+    };
+    compact(&head).saturating_add(WEIGHT_PER_LIST)
 }
 
 /// The weight of `ws`, or `None` past `limit` (counting stops there).
@@ -343,6 +353,7 @@ fn touch(ws: &Workspace, fp: &Footprint) -> Touch {
         .saturating_add(patches.saturating_mul(WEIGHT_PER_PATCH))
         .saturating_add(items_of(&ws.network_patches, &fp.network_patches, |p| p.id))
         .saturating_add(items_of(&ws.midi_patches, &fp.midi_patches, |p| p.id))
+        .saturating_add(items_of(&ws.input_patches, &fp.input_patches, |p| p.id))
         .saturating_add(items_of(&ws.stages, &fp.stages, |s| s.id))
         .saturating_add(items_of(&ws.routes, &fp.routes, |r| r.id));
     let settings = if fp.settings {

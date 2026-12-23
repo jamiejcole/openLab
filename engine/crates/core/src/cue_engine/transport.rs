@@ -154,6 +154,7 @@ impl CueEngine {
     /// fading out that ends sooner keeps its fade); a group in its action whose children are
     /// fading out waits for them; anything else stops at once.
     fn panic_one(&mut self, cue: CueId, end: SampleTime, cx: &mut Ctx) {
+        self.touch(cue);
         let before = self.state(cue);
         let now = cx.now;
         let rate = self.config.sample_rate().get();

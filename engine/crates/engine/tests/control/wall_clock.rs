@@ -581,3 +581,18 @@ fn a_lists_own_time_is_a_go_on_it() {
         "{log:?}"
     );
 }
+
+/// A list and the cue standing by in it share a second: a cue over at once is started once.
+#[test]
+fn a_second_shared_by_a_list_and_its_standing_cue_starts_the_cue_once() {
+    let mut standing = cue(1, CueKind::Memo);
+    standing.triggers.wall_clock = clocked(9, 0, 0);
+    let mut ws = workspace(vec![standing]);
+    ws.cue_lists[0].settings.triggers.wall_clock = clocked(9, 0, 0);
+    let now = hms(MONDAY, 8, 59, 59);
+    let (mut s, clock) = zone_show(ws, now, LocalZone::fixed(ZONE), ZONE);
+    at(&mut s, &clock, now + 1, 0);
+    let log = s.control().show_log().tail(100);
+    let starts = log.iter().filter(|e| e.kind == LogKind::CueStart);
+    assert_eq!(starts.count(), 1, "{log:?}");
+}

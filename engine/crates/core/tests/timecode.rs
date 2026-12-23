@@ -1631,3 +1631,38 @@ fn a_lists_own_frame_starts_the_list_as_the_code_runs_over_it() {
     let got = run(&mut late, &list, &cues, origin, origin, f30("1:00:12:00"));
     assert_eq!(got, vec![]);
 }
+
+/// Code that stutters back a few frames over a trigger, or drops out and locks again just before it,
+/// fires a list's trigger and a cue's (one that is over at once, so not active) once.
+#[test]
+fn code_stuttering_over_a_trigger_fires_it_once() {
+    let mut list = three();
+    list.settings.triggers.timecode = tc_trigger(1, 0, 0, 0);
+    let cues = Cues::default();
+    let mut fol = TimecodeFollower::new(false);
+    let frame = f30("1:00:00:00");
+    let labels = (frame - 30..frame + 3).chain(frame - 5..frame + 10);
+    let mut got = Vec::new();
+    for (k, label) in labels.enumerate() {
+        let at = (k as f64 * SPF) as SampleTime;
+        let r = TimecodeReading {
+            frame: label,
+            at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: k == 33,
+            ahead: 0,
+        };
+        got.extend(fol.step(&list, &[r], at, at, SR, &cues));
+    }
+    assert_eq!(
+        got,
+        vec![
+            FollowAction::StartList { list: list.id },
+            FollowAction::Start {
+                cue: cue_id(1),
+                offset: 0.0
+            }
+        ]
+    );
+}

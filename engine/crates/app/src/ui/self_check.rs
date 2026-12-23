@@ -513,6 +513,7 @@ mod tests {
             problems: Vec::new(),
             group_warnings: Vec::new(),
             playheads: Vec::new(),
+            active_list: None,
             previewing: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),

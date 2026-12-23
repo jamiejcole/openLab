@@ -763,13 +763,12 @@ impl DocCx<'_> {
 
     /// Says so when a start of a cart left cues of it unloaded.
     pub(super) fn observe_cart_load(&mut self, list: CueListId) {
-        let left = (self.doc.model.engine()).cart_cues_not_loaded(self.doc.model.ws(), list);
+        let left = self.doc.model.engine().cart_cues_not_loaded();
         if left > 0 {
             let message = format!(
-                "{}: {left} of its cues were not loaded, as {} cues at most stand loaded; they \
-                 start all the same",
-                self.list_label(list),
-                openlab_core::MAX_CART_LOADS
+                "{}: {left} of its cues were not loaded, to leave the open shows room for what \
+                 they start; they start all the same",
+                self.list_label(list)
             );
             self.record(LogKind::Transport, LogLevel::Warn, message, None, None);
         }

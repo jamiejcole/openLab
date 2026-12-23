@@ -1337,7 +1337,13 @@ fn two_lists(first: Vec<Cue>, cues: Vec<Cue>, set: impl FnOnce(&mut ListSettings
 }
 
 fn start_list(rig: &mut Rig, now: SampleTime) -> Vec<Action> {
-    rig.at(now, Input::StartList { list: second() })
+    rig.at(
+        now,
+        Input::StartList {
+            list: second(),
+            room: MAX_CART_LOADS - rig.engine.loaded_count(),
+        },
+    )
 }
 
 fn ignored(out: &[Action]) -> Option<GoIgnoredReason> {
@@ -1539,11 +1545,34 @@ fn starting_a_cart_loads_its_armed_cues_up_to_the_limit_and_starts_none() {
         states.filter(|(_, s)| *s == CueState::Loaded).count()
     };
     assert_eq!(loaded(&rig), MAX_CART_LOADS);
-    assert_eq!(
-        rig.engine.cart_cues_not_loaded(&rig.ws, second()),
-        90 - 2 - MAX_CART_LOADS
-    );
+    assert_eq!(rig.engine.cart_cues_not_loaded(), 90 - 2 - MAX_CART_LOADS);
     // Again: no more of them.
     start_list(&mut rig, 20);
     assert_eq!(loaded(&rig), MAX_CART_LOADS);
+}
+
+#[test]
+fn a_start_of_a_list_that_plays_nothing_stops_and_ducks_nothing() {
+    type Make = fn(&mut Cue);
+    let quiet: [(&str, Make); 3] = [
+        ("disarmed", |c| c.armed = false),
+        ("broken", |c| c.kind = CueKind::Start { target: None }),
+        ("an empty group", |c| c.kind = group(vec![])),
+    ];
+    for (what, make) in quiet {
+        let mut standing = wait(2, 9.0);
+        make(&mut standing);
+        let mut rig = two_lists(vec![cue(1, audio())], vec![standing], |s| {
+            s.fade_and_stop_others.enabled = true;
+            s.duck_others.enabled = true;
+        });
+        rig.start(0, 1);
+        let out = start_list(&mut rig, 10);
+        assert_eq!(rig.state(1), CueState::Running, "{what}");
+        assert!(voice_stops(&out).is_empty(), "{what}");
+        assert!(
+            !out.iter().any(|a| matches!(a, Action::DuckVoice { .. })),
+            "{what}"
+        );
+    }
 }

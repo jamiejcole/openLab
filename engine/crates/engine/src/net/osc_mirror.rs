@@ -74,9 +74,10 @@ pub struct Mirror {
     /// Cues that are not idle.
     states: HashMap<CueId, WireCueState>,
     /// The list `/go` and `/playhead` act on: the one whose playhead moved last (QLab: the list
-    /// on display, which selecting a cue in another list switches). Until one moves, the main list
-    /// as the copy was made, so putting another list first does not turn `/go` to that one.
+    /// on display, which selecting a cue in another list switches), as the engine says, or ahead of it (`set_active`).
     active: Option<CueListId>,
+    /// The active list as the engine last said.
+    told: Option<CueListId>,
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
@@ -94,7 +95,8 @@ struct Location {
 impl Mirror {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         Self {
-            active: snapshot.workspace.main_list(),
+            active: snapshot.active_list,
+            told: snapshot.active_list,
             playheads: snapshot.playheads.iter().map(|p| (p.list, p.cue)).collect(),
             states: snapshot
                 .cue_states
@@ -154,25 +156,12 @@ impl Mirror {
         if old.workspace.id != self.workspace.id {
             return;
         }
-        if let Some(list) = old.active {
+        // The engine says the same as it did: what was set ahead of its word stands. It says
+        // another: that is newer (its broadcast will be skipped as stale).
+        if (self.told.is_none() || self.told == old.told)
+            && let Some(list) = old.active
+        {
             self.set_active(list);
-        }
-        // A playhead move the new copy already holds (it was in the snapshot, so its broadcast
-        // will be skipped as stale): exactly one list moved, so that is where the operator is.
-        let moved: Vec<CueListId> = self
-            .workspace
-            .cue_lists
-            .iter()
-            .map(|l| l.id)
-            // Only lists in both copies: a new list is not a playhead that moved.
-            .filter(|id| old.workspace.cue_lists.iter().any(|l| l.id == *id))
-            .filter(|id| {
-                old.playheads.get(id).copied().flatten()
-                    != self.playheads.get(id).copied().flatten()
-            })
-            .collect();
-        if let [list] = moved.as_slice() {
-            self.set_active(*list);
         }
     }
 
@@ -228,10 +217,7 @@ impl Mirror {
         for delete in deletes {
             match delete {
                 Delete::Cue { id } => push_unique(&mut touched, *id),
-                Delete::CueList { id } => {
-                    self.playheads.remove(id);
-                    root = true;
-                }
+                Delete::CueList { .. } => root = true,
                 Delete::Patch { .. }
                 | Delete::NetworkPatch { .. }
                 | Delete::MidiPatch { .. }
@@ -330,15 +316,13 @@ impl Mirror {
                     }
                 },
                 // Only a move is news: the insert says what was there.
-                RuntimeChange::Playhead {
-                    list,
-                    cue,
-                    by_trigger,
-                } if self.playheads.get(list) != Some(cue) => {
-                    // The first word of a new list's playhead is not a move of it.
-                    let moved = self.playheads.insert(*list, *cue).is_some();
-                    if moved && !by_trigger {
+                RuntimeChange::Playhead { list, cue, active }
+                    if self.playheads.get(list) != Some(cue) =>
+                {
+                    self.playheads.insert(*list, *cue);
+                    if *active {
                         self.active = Some(*list);
+                        self.told = self.active;
                     }
                     playheads.push(Update::Playhead {
                         list: *list,
@@ -1063,6 +1047,7 @@ mod tests {
                 list: list_id(),
                 cue: Some(cue_id(1)),
             }],
+            active_list: Some(list_id()),
             previewing: vec![],
             played: vec![],
             playlist_next: vec![],
@@ -1233,7 +1218,7 @@ mod tests {
         let head = |cue| RuntimeChange::Playhead {
             list: list_id(),
             cue,
-            by_trigger: false,
+            active: true,
         };
         let moved = |cue| {
             Applied::Updates(vec![
@@ -1302,7 +1287,7 @@ mod tests {
         let head = RuntimeChange::Playhead {
             list: list_id(),
             cue: Some(cue_id(2)),
-            by_trigger: false,
+            active: true,
         };
         assert_eq!(
             m.runtime(
@@ -1395,7 +1380,6 @@ mod tests {
             cart: None,
             settings: Default::default(),
         });
-        m.playheads.insert(CueListId(Uuid::from_u128(901)), None);
         m
     }
 
@@ -1409,7 +1393,7 @@ mod tests {
             &[RuntimeChange::Playhead {
                 list: second,
                 cue: Some(cue_id(20)),
-                by_trigger: false,
+                active: true,
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
@@ -1440,13 +1424,9 @@ mod tests {
         ws.apply(add.clone()).unwrap();
         let (upserts, deletes) = openlab_core::model_changes(&ws, &add.footprint());
         m.model_changed(1, &upserts, &deletes);
-        let head = |list, cue, by_trigger| RuntimeChange::Playhead {
-            list,
-            cue,
-            by_trigger,
-        };
+        let head = |list, cue, active| RuntimeChange::Playhead { list, cue, active };
         m.runtime(1, &[head(new, None, false)]);
-        m.runtime(2, &[head(second, Some(cue_id(20)), true)]);
+        m.runtime(2, &[head(second, Some(cue_id(20)), false)]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }
 
@@ -1519,6 +1499,7 @@ mod tests {
             problems: vec![],
             group_warnings: vec![],
             playheads: vec![],
+            active_list: None,
             previewing: vec![],
             played: vec![],
             playlist_next: vec![],
@@ -1630,24 +1611,19 @@ mod tests {
         other.workspace.id = WorkspaceId(Uuid::from_u128(77));
         other.inherit_active(&old);
         assert_eq!(MirrorShow(&other).active_list(), Some(list_id()));
-        // The snapshot already holds a playhead move in exactly one list: that list is active
-        // (its broadcast will be skipped as stale).
-        let mut old = two_lists();
-        old.set_active(second);
+        old.told = old.active;
+        // The snapshot already says the operator went to another list: that one is active (its
+        // broadcast will be skipped as stale).
         let mut new = two_lists();
-        new.playheads.insert(list_id(), Some(cue_id(2)));
+        new.active = Some(list_id());
+        new.told = new.active;
         new.inherit_active(&old);
         assert_eq!(MirrorShow(&new).active_list(), Some(list_id()));
-        // A list that is new in the replacing copy is not a playhead that moved.
-        let mut single = mirror(2);
-        single.set_active(list_id());
+        // A playhead a trigger moved meanwhile says nothing.
         let mut new = two_lists();
-        new.inherit_active(&single);
-        assert_eq!(MirrorShow(&new).active_list(), Some(list_id()));
-        // Two moved: no guess, the old one stays.
-        let mut new = two_lists();
+        new.active = Some(second);
+        new.told = new.active;
         new.playheads.insert(list_id(), Some(cue_id(2)));
-        new.playheads.insert(second, Some(cue_id(20)));
         new.inherit_active(&old);
         assert_eq!(MirrorShow(&new).active_list(), Some(second));
     }
@@ -1765,6 +1741,7 @@ mod tests {
             problems: vec![],
             group_warnings: vec![],
             playheads: vec![],
+            active_list: None,
             previewing: vec![],
             played: vec![],
             playlist_next: vec![],
@@ -1823,6 +1800,7 @@ mod tests {
             problems: vec![],
             group_warnings: vec![],
             playheads: vec![],
+            active_list: None,
             previewing: vec![],
             played: vec![],
             playlist_next: vec![],

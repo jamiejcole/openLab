@@ -712,7 +712,7 @@ fn a_lists_hotkey_is_a_go_on_it_and_the_active_list_stays() {
     assert_eq!(state(&s, 1), CueState::Idle);
     let moved = s.take_outbound().iter().any(|m| match m {
         ServerMessage::Runtime { changes, .. } => changes.iter().any(|c| {
-            matches!(c, RuntimeChange::Playhead { list, cue, by_trigger: true }
+            matches!(c, RuntimeChange::Playhead { list, cue, active: false }
                 if *list == second() && *cue == Some(id(12)))
         }),
         _ => false,
@@ -727,8 +727,8 @@ fn a_lists_hotkey_is_a_go_on_it_and_the_active_list_stays() {
     assert_eq!(state(&s, 12), CueState::Running);
 }
 
-/// One key on a list and on a cue of it: the list is judged first, so a second trigger that stops
-/// the list does not stop the cue the same press starts.
+/// One key on a list and on a cue of it is one thing to that cue: the press that stops the list does
+/// not start the cue again.
 #[test]
 fn one_key_on_a_list_and_on_its_cue_starts_each_once() {
     let mut ws = with_keyed_list();
@@ -742,11 +742,7 @@ fn one_key_on_a_list_and_on_its_cue_starts_each_once() {
     assert_eq!(state(&s, 12), CueState::Idle);
     s.run(BLOCK);
     s.hotkey(&key("f5"));
-    assert_eq!(
-        state(&s, 11),
-        CueState::Running,
-        "stopped, then started by its own key"
-    );
+    assert_eq!(state(&s, 11), CueState::Idle, "stopped and left so");
 }
 
 /// A deleted list's key starts nothing; undone, it starts the list again.
@@ -798,4 +794,27 @@ fn a_carts_hotkey_loads_its_cues_and_a_disarmed_ones_is_logged() {
     s.hotkey(&key("f5"));
     assert_eq!(state(&s, 11), CueState::Loaded);
     assert_eq!(state(&s, 12), CueState::Loaded);
+}
+
+/// A key shared by a list and the cue standing by in it, whose second trigger is Stop, starts the
+/// cue once and does not stop it; two such lists that fade out the others both play.
+#[test]
+fn one_press_never_starts_and_stops_the_same_cue() {
+    let mut ws = with_keyed_list();
+    let mut third = ws.cue_lists[1].clone();
+    third.id = CueListId(Uuid::from_u128(952));
+    third.cues = vec![cue(21, CueKind::Wait { duration: 60.0 })];
+    ws.cue_lists.push(third);
+    for list in &mut ws.cue_lists[1..] {
+        list.settings.fade_and_stop_others.enabled = true;
+        list.settings.fade_and_stop_others.duration = 0.0;
+        let standing = &mut list.cues[0];
+        standing.triggers.hotkey = Some(key("f5"));
+        standing.triggers.hotkey_enabled = true;
+        standing.second_trigger = SecondTrigger::Stop;
+    }
+    let mut s = show(ws);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 21), CueState::Running);
 }

@@ -34,9 +34,9 @@ pub struct ListSettings {
     /// same, as a second GO does).
     pub second_trigger: SecondTrigger,
     pub second_trigger_on_release: bool,
-    /// A start of the list fades out and stops the cues of every other list, whatever the scope.
+    /// A start of the list that plays something fades out and stops the cues of every other list, whatever the scope.
     pub fade_and_stop_others: FadeAndStopOthers,
-    /// From a start of the list until none of its cues is active, the audio cues of every other
+    /// From such a start until none of its cues is active, the audio cues of every other
     /// list are ducked or boosted.
     pub duck_others: DuckOthers,
 }

@@ -71,9 +71,9 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - A lost `model_changed` is noticed only at the next broadcast; the copy can be stale until then. For this the engine refuses `go_from` for a cue no longer on that list (`not_in_list` warning) instead of firing the old playhead cue.
 
 ## Active cue list
-- `/go` and `/playhead/next|previous` act on each doc's **active** list: the one whose playhead moved last (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
-- Every playhead move the copy hears of updates it, but not the first word of a new list's playhead nor a move `by_trigger` (a list's own trigger or `start`), and reordering lists does not change it.
-  (A cross-list GoTo makes the target list active: assumed.) The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps it while the list still exists in the same workspace.
+- `/go` and `/playhead/next|previous` act on each doc's **active** list: the one the operator is on (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
+- The copy takes the active list from the engine (`snapshot.active_list`, `playhead` with `active`; rule: skill `engine-control`) and guesses nothing.
+  The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps what was set ahead unless the engine's word has changed since (`Mirror::told`).
 - Cue numbers are looked up in **all** lists at any depth (unique across the workspace).
 - No separate selection exists: selected is the playhead (QLab's default lock). `/select/...` equals `/playhead/...`; `/cue/selected/...` equals `/cue/playhead/...`.
 

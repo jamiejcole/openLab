@@ -27,8 +27,8 @@ use openlab_core::protocol::{
     TimecodeInputStatus, TransportAction,
 };
 use openlab_core::{
-    CueEngine, CueId, CueListId, CueState, FollowAction, FollowCues, FollowState, InputPatchId,
-    MtcFrame, MtcReader, SampleTime, TimecodeFollower, TimecodeFormat, TimecodeKind,
+    CueEngine, CueId, CueListId, CueState, FollowAction, FollowCues, FollowState, Input,
+    InputPatchId, MtcFrame, MtcReader, SampleTime, TimecodeFollower, TimecodeFormat, TimecodeKind,
     TimecodeReading, Workspace, label_frame,
 };
 
@@ -472,8 +472,22 @@ impl DocCx<'_> {
         if send {
             follow.sent = Some((status.clone(), now));
         }
+        // One frame of code is one event, from the first thing it starts: a cue the follower stops
+        // first is to start again from another place.
+        let mut event = false;
         for action in actions {
+            let starts = matches!(
+                action,
+                FollowAction::Start { .. } | FollowAction::StartList { .. }
+            );
+            if starts && !event {
+                self.feed(Input::EventBegins, now);
+                event = true;
+            }
             self.timecode_action(action, format, frame, now);
+        }
+        if event {
+            self.feed(Input::EventEnds, now);
         }
         if send {
             self.runtime(vec![RuntimeChange::TimecodeInput(status)]);
@@ -492,7 +506,8 @@ impl DocCx<'_> {
             FollowAction::Start { cue, offset } => {
                 // An earlier start of this wake may have started it (a chain, a group): a start
                 // now would be its second trigger.
-                if self.doc.model.engine().state(cue).is_active() {
+                let engine = self.doc.model.engine();
+                if engine.state(cue).is_active() || engine.event_touched(cue) {
                     return;
                 }
                 let label = self.cue_label(cue);

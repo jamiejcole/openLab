@@ -8,7 +8,7 @@ use crate::model::{CueId, CueListId, Workspace};
 
 use super::playhead::{self, Playhead};
 use super::types::{Action, EngineWarning, GoIgnoredReason};
-use super::{Ctx, CueEngine};
+use super::{Ctx, CueEngine, PlayheadMove};
 
 impl CueEngine {
     // ----- GO and playheads -----
@@ -84,6 +84,7 @@ impl CueEngine {
                 reason: GoIgnoredReason::DoubleGo,
             });
         }
+        self.moved_by.insert(list, PlayheadMove::Operator);
         self.move_playhead(list, Some(cue), cx);
         self.go(list, cx);
     }
@@ -106,6 +107,7 @@ impl CueEngine {
         if let Some(playhead) = self.playheads.get_mut(&list)
             && step(playhead, cues)
         {
+            self.moved_by.insert(list, PlayheadMove::Operator);
             cx.out.push(Action::PlayheadChanged {
                 list,
                 cue: playhead.cue,
@@ -160,6 +162,7 @@ impl CueEngine {
         {
             return cx.warn(EngineWarning::NotInList { list, cue: id });
         }
+        self.moved_by.insert(list, PlayheadMove::Operator);
         self.move_playhead(list, cue, cx);
     }
 
@@ -175,7 +178,10 @@ impl CueEngine {
         };
         let numbered = |c: &&Cue| c.number.as_deref() == Some(number.as_str());
         match playhead::position_cues(cues).into_iter().find(numbered) {
-            Some(cue) => self.move_playhead(list, Some(cue.id), cx),
+            Some(cue) => {
+                self.moved_by.insert(list, PlayheadMove::Operator);
+                self.move_playhead(list, Some(cue.id), cx);
+            }
             None => cx.warn(EngineWarning::NumberNotFound { list, number }),
         }
     }

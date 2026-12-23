@@ -114,6 +114,7 @@ fn snapshot() -> Snapshot {
             list: list(),
             cue: Some(cue_id(11)),
         }],
+        active_list: Some(list()),
         previewing: vec![cue_id(10)],
         played: vec![cue_id(10)],
         playlist_next: vec![PlaylistNextEntry {
@@ -1804,12 +1805,12 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Playhead {
                     list: list(),
                     cue: None,
-                    by_trigger: false,
+                    active: true,
                 },
                 RuntimeChange::Playhead {
                     list: list_id(2),
                     cue: Some(cue_id(10)),
-                    by_trigger: true,
+                    active: false,
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
@@ -4009,7 +4010,7 @@ fn engine_actions_map_to_runtime_changes() {
         Some(RuntimeChange::Playhead {
             list: list(),
             cue: None,
-            by_trigger: false
+            active: false
         })
     );
     assert_eq!(
@@ -6958,6 +6959,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
                 cue: Some(cue_id(u128::MAX)),
             })
             .collect(),
+        active_list: Some(list()),
         previewing: ids.clone(),
         played: ids.clone(),
         playlist_next: groups

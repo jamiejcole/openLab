@@ -2779,7 +2779,10 @@ impl Run {
                 kind = Kind::Operator { trigger: true };
                 // The list started by its own trigger is a GO on it.
                 if s.b % 4 == 3 {
-                    Input::StartList { list }
+                    Input::StartList {
+                        list,
+                        room: MAX_CART_LOADS,
+                    }
                 } else {
                     Input::Go { list }
                 }

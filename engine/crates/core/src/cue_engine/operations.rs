@@ -43,6 +43,7 @@ impl CueEngine {
         let Some(model) = cx.ws.find_cue(cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        self.touch(cue);
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
@@ -210,6 +211,7 @@ impl CueEngine {
         let rate = self.config.sample_rate().get();
         self.release_moved_runs(cue, cx.ws);
         let busy_children = self.any_busy_child(cue);
+        self.touch(cue);
         match self.slots.get_mut(&cue) {
             None | Some(Slot::Broken(_)) => return,
             Some(Slot::Active(run)) if run.broken.is_some() => {
