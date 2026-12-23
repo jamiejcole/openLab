@@ -16,6 +16,8 @@ final class AuditionTests: XCTestCase {
     private var wire: WireTap!
     private var doc: ModelID = "none"
     private var typing = false
+    /// The menu bar last made: an item loses its menu once nothing holds the bar.
+    private var menuBar: NSMenu?
     private var wc: WorkspaceWindowController { app.windows[doc]! }
     private var store: WorkspaceStore { wc.store }
 
@@ -54,6 +56,7 @@ final class AuditionTests: XCTestCase {
     override func tearDown() async throws {
         app?.closeAllWindows()
         app = nil
+        menuBar = nil
         wire = nil
         engine?.stopInBackground()
     }
@@ -169,8 +172,9 @@ final class AuditionTests: XCTestCase {
     private func tools() throws -> (delegate: AppDelegate, items: [NSMenuItem]) {
         let delegate = AppDelegate()
         delegate.appController = app
-        let menu = try XCTUnwrap(
-            MainMenu.make().bar.items.compactMap(\.submenu).first { $0.title == loc("menu.tools") })
+        let bar = MainMenu.make().bar
+        menuBar = bar
+        let menu = try XCTUnwrap(bar.items.compactMap(\.submenu).first { $0.title == loc("menu.tools") })
         return (delegate, menu.items)
     }
 
@@ -201,8 +205,8 @@ final class AuditionTests: XCTestCase {
 
     /// The drawing and the words of the row's state mark; nil with none.
     private func mark(_ id: ModelID) -> (icon: Icon?, words: String?)? {
-        guard let image = cell(id)?.images[1], !image.isHidden else { return nil }
-        return (Icon.drawing(shownBy: image.image), image.accessibilityLabel())
+        guard let cell = cell(id), !cell.images[1].isHidden else { return nil }
+        return (cell.drawnMark(1)?.icon, cell.images[1].accessibilityLabel())
     }
 
     private func auditions(_ id: ModelID) -> Bool { mark(id)?.icon == .audition }
