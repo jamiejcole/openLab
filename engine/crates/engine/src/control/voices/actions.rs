@@ -257,7 +257,7 @@ impl Voices {
     }
 
     /// Whether a seek of `cue` may prepare a stream on sample `now`.
-    pub(super) fn seek_gate_open(&self, cue: CueId, now: SampleTime) -> bool {
+    pub(in crate::control) fn seek_gate_open(&self, cue: CueId, now: SampleTime) -> bool {
         self.seek_gate.get(&cue).is_none_or(|&t| now >= t)
     }
 
@@ -1071,7 +1071,13 @@ impl Voices {
             Some((started, f))
         });
         match started {
-            Some(((vs, handle), fades)) => {
+            Some(((mut vs, handle), fades)) => {
+                let plan = planned.as_deref().or_else(|| {
+                    let r = self.recs.get(&id);
+                    r.and_then(|r| r.planned.as_deref())
+                });
+                vs.in_loop =
+                    (plan.zip(table.first())).is_some_and(|(p, s)| p.loops(s.index, env.rate));
                 // The voice it moves from fades out as this one fades in, on the same sample; its
                 // effects ring on under the new one's. On a seam its sound ends within a frame.
                 if let Some(old) = replaces {

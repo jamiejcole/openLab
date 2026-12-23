@@ -224,6 +224,7 @@ impl CueEngine {
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
     pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
+        self.ended_ahead.remove(&cue);
         let before = self.state(cue);
         let now = cx.now;
         let fade_out = match how {
@@ -369,10 +370,13 @@ impl CueEngine {
         // deadline, or an input before a pause committed in the lookahead window) resumes as of
         // the pause: nothing for the voice goes backwards in time.
         // A pause from before the clock went back says where the action froze, not when.
-        let at = if std::mem::take(&mut run.paused_on_old_clock) {
-            at
+        // The voice may have been paused up to a lookahead before `paused_at` (the binary silences
+        // it as soon as it can).
+        let (at, since) = if std::mem::take(&mut run.paused_on_old_clock) {
+            (at, 0)
         } else {
-            at.max(paused_at)
+            let since = paused_at.saturating_sub(self.config.lookahead());
+            (at.max(paused_at), since)
         };
         let offset = run.position(paused_at);
         run.shift(at.saturating_sub(paused_at));
@@ -406,10 +410,13 @@ impl CueEngine {
                     end: Some(end),
                 };
             }
+            // What the Fades and ducks did to its levels while it was paused is there on the
+            // resume (QLab check F3), and goes on from there.
+            super::seek::regive_levels(cue, run, voice_at, Some(since), cx);
             // A devamp still pending is sent again for the resumed segment (QLab keeps it
             // through a pause); answers for the paused segment's id are stale.
             if let Some(d) = run.devamp.as_mut() {
-                d.at = None;
+                (d.at, d.sent) = (None, voice_at);
                 devamp = Some(Action::DevampVoice {
                     cue,
                     run: fresh,
@@ -511,6 +518,7 @@ impl CueEngine {
     pub(super) fn reset_one(&mut self, cue: CueId, cx: &mut Ctx) {
         let before = self.state(cue);
         self.continued.remove(&cue);
+        self.ended_ahead.remove(&cue);
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
             release(cue, &slot, false, cx);
         }

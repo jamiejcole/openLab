@@ -6,7 +6,7 @@
 use crate::fade_shape::FadeShape;
 use crate::gain::{Curve, CurveRamp, DbParam, Fade, MAX_GAIN, Param, ramp_value, sanitize_gain};
 use crate::meter::{Meters, next_epoch};
-use crate::plan::{Plays, Slice, StreamLink};
+use crate::plan::{Plays, Slice, StreamLink, slice_loops};
 
 use super::inserts::Inserts;
 use super::render::deinterleave;
@@ -412,6 +412,9 @@ pub(super) struct Voice {
     pub(super) slip_gap: u64,
     /// Not yet rendered: gain sets apply without de-zipper.
     pub(super) fresh: bool,
+    /// Resumed from silence (its tails and effects over) and not rendered since: nothing is heard, so
+    /// a gain set with no fade of its own is there at once, as on its start sample.
+    pub(super) hushed: bool,
     pub(super) underrunning: bool,
     /// Frames missed to underruns and not yet told (`Event::UnderrunEnded`).
     pub(super) missed: u64,
@@ -513,6 +516,7 @@ impl Voice {
             slip: 0,
             slip_gap: 0,
             fresh: false,
+            hushed: false,
             underrunning: false,
             missed: 0,
             paused: None,
@@ -838,6 +842,7 @@ impl Voice {
         self.used = width.max(trims);
         meters.widen(self.slot, width);
         self.fresh = true;
+        self.hushed = false;
         self.underrunning = false;
         self.missed = 0;
         self.paused = None;
@@ -1000,7 +1005,7 @@ impl Voice {
     }
 
     /// Arms a devamp at the end of the current play (CT-16), also while an earlier devamp's
-    /// loop exit is still playing. Ignored without a slice table, while a different devamp is
+    /// loop exit is still playing. Ignored without a slice table, in a slice that does not loop, while a different devamp is
     /// pending, or when continuing out of a loop has no link.
     pub(super) fn request_devamp(&mut self, stop: bool, t: SampleTime, outbox: &mut Outbox) {
         let ignored = Event::DevampIgnored {
@@ -1019,6 +1024,14 @@ impl Voice {
             } else {
                 outbox.emit(ignored);
             }
+            return;
+        }
+        // Only a slice that loops is left, in any of its passes (QLab: a devamp of anything
+        // else does nothing).
+        let rest_of_loop = self.entry == 0 && self.start.as_ref().is_some_and(|s| s.in_loop);
+        let table = self.start.as_ref().map_or(&[][..], |s| &s.slices);
+        if !rest_of_loop && !slice_loops(table, self.entry) {
+            outbox.emit(ignored);
             return;
         }
         let more_plays = self.plays_left != Some(0)
@@ -1233,9 +1246,11 @@ impl Voice {
         scratch: &mut [f32],
         outbox: &mut Outbox,
     ) {
+        let silent = self.silent();
         let Some(p) = self.end_pause(t) else {
             return;
         };
+        self.hushed |= silent;
         self.fx.resume(dezip);
         // Nothing heard yet, or resumed on the pause sample before any of the tail played: the
         // voice simply carries on. Otherwise fade in, crossfading with what is left of the tail.

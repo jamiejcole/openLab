@@ -556,6 +556,49 @@ fn a_pause_and_a_seek_while_the_rate_fades_go_on_at_its_rate() {
     assert!(frame(ch[ch.len() - 1]) > 95_000.0);
 }
 
+/// A rate Fade that runs while its target is paused (QLab check F3): the cue goes on at the rate
+/// the Fade has it at by the resume, from its first sample.
+#[test]
+fn a_rate_fade_over_a_pause_is_there_on_the_resume() {
+    let path = wav(&ramp(20 * RATE as usize));
+    // Begun while the cue is paused, or gliding already as it is; ended by the resume, or half way.
+    for (begun, paused_for, want) in [
+        (false, 2 * SEC, 2.0),
+        (false, SEC / 2, 1.5),
+        (true, 2 * SEC, 2.0),
+        (true, SEC / 4, 1.5),
+    ] {
+        let mut s = show(workspace(vec![
+            audio(1, &path, 0),
+            rate_fade(2, 2.0, 1.0, false),
+        ]));
+        start(&mut s, 1);
+        s.run(SEC / 4);
+        if begun {
+            start(&mut s, 2);
+        }
+        s.run(SEC / 4);
+        s.transport(TransportAction::Pause { cue: id(1) });
+        if !begun {
+            start(&mut s, 2);
+        }
+        s.run(paused_for);
+        let on = s.now() as usize;
+        s.transport(TransportAction::Resume { cue: id(1) });
+        s.run(2 * SEC);
+        let ch = s.channel(0);
+        // Once its 10 ms fade-in is over.
+        let v = speed_at(&ch, on + 130);
+        // A glide begun while it sounded starts a lead (0.1 s) after its GO.
+        let by = if begun && want < 2.0 { 0.15 } else { 0.05 };
+        assert!((v - want).abs() < by, "resumed at {v}, not {want}");
+        assert!((speed_at(&ch, ch.len() - 100) - 2.0).abs() < 0.02);
+        // On from the frame it was paused on.
+        let first = frame(ch[on + 90]) - 90.0 * want;
+        assert!((first - 4000.0).abs() < 200.0, "from {first}");
+    }
+}
+
 /// Flow "devamp", with the Devamp set to end the whole cue: at a rate, and while the rate fades,
 /// the cue stops at the end of the loop's pass under way, nothing after it played.
 #[test]
@@ -668,5 +711,58 @@ fn a_compressor_goes_on_while_the_rate_fades() {
         assert!(level < 0.4, "held down: {level}");
         // Two thirds of a decibel: what its release lets go within the crossfade.
         assert_level(&x[from..], level, level * 0.08, &values.to_string());
+    }
+}
+
+/// Two stems of one group with the same rate Fade, resumed half way through it while one of their
+/// files opens slowly (a sleeping disk): the sound is there at once, and once both play at the
+/// Fade's last rate they are where they would be with a quick disk, not apart for good.
+#[test]
+fn stems_resumed_during_a_rate_fade_stay_together_when_a_file_opens_late() {
+    let apart = |late: u64| {
+        let files: Vec<_> = (0..2).map(|_| wav(&ramp(30 * RATE as usize))).collect();
+        let fade_of = |n, target| {
+            let mut c = rate_fade(n, 2.0, 1.0, false);
+            if let CueKind::Fade { target: t, .. } = &mut c.kind {
+                *t = Some(id(target));
+            }
+            c
+        };
+        let ws = workspace(vec![
+            audio(1, &files[0], 0),
+            audio(2, &files[1], 1),
+            fade_of(3, 1),
+            fade_of(4, 2),
+        ]);
+        let mut c = config(&ws);
+        c.prime_cues = 0;
+        c.streamer.before_open = gated_open;
+        let mut s = show_with(ws, c);
+        start(&mut s, 1);
+        start(&mut s, 2);
+        s.run(SEC / 2);
+        s.transport(TransportAction::PauseAll);
+        s.run(SEC / 4);
+        start(&mut s, 3);
+        start(&mut s, 4);
+        s.run(SEC / 2);
+        let on = s.now() as usize;
+        if late > 0 {
+            gate(&files[1]);
+        }
+        s.transport(TransportAction::ResumeAll);
+        s.run_holding_prepared(late);
+        release(&files[1]);
+        s.run(3 * SEC);
+        for out in [0, 1] {
+            let first = first_nonzero(&s.channel(out)[on..]).unwrap();
+            assert!(first < 10, "late {late}: output {out} silent for {first}");
+        }
+        let at = s.channel(0).len() - 200;
+        (frame(s.channel(0)[at]) - frame(s.channel(1)[at])).abs()
+    };
+    for late in [0, 64, 640] {
+        let apart = apart(late);
+        assert!(apart < 60.0, "late {late}: {apart} file frames apart");
     }
 }

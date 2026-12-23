@@ -1101,6 +1101,22 @@ fn a_later_picture_fade_takes_the_value_over_from_where_it_is() {
     assert_eq!(rig.level(1, OPACITY, 2000), Some(1.0));
 }
 
+/// The stage host moves a paused picture's values on the clock as it does a playing one's, so a
+/// Fade over a pause of its target is on the stage all along: its resume sends none of them.
+#[test]
+fn a_picture_fade_runs_on_over_a_pause_of_its_target() {
+    let mut rig = rig(vec![
+        video_on(1, Some(stage_id(1))),
+        opacity_fade(2, 4.0, 0.0),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.pause(1000, 1);
+    assert!(picture_ramps(&rig.resume(2000, 1)).is_empty());
+    assert_eq!(rig.level(1, OPACITY, 2000), Some(0.5));
+    assert_eq!(rig.level(1, OPACITY, 3000), Some(0.25));
+}
+
 #[test]
 fn pausing_a_picture_fade_holds_its_value_and_resuming_carries_on() {
     let mut rig = rig(vec![
