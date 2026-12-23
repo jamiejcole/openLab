@@ -121,11 +121,16 @@ private final class Computer {
         guard ready else { throw TestEngineError.notConnected }
     }
 
+    func endRestartedEngine() {
+        if let next { next.processes.signal(next.pid, .kill) }
+        next = nil
+    }
+
     func end() {
         app.closeAllWindows()
         app.session.stop()
         wire.releaseResults()
-        if let next { next.processes.signal(next.pid, .kill) }
+        endRestartedEngine()
         engine.stopInBackground()
     }
 }
@@ -637,6 +642,12 @@ final class RemoteShowTests: XCTestCase {
         let sent = await remote.editor.setCell("name", of: intro, text: "Overture")
         XCTAssertTrue(sent)
         await assertEventually { self.name(self.intro, host) == "Overture" }
+
+        // The process ends again, and the supervisor sees it before any new engine is there.
+        laptop.endRestartedEngine()
+        laptop.app.session.engineRunEnded()
+        XCTAssertEqual(remote.cueList.outlineView.alphaValue, RemoteStrip.staleAlpha)
+        XCTAssertEqual(remote.remoteStrip.stateLabel.stringValue, lost)
     }
 
     func testALostLinksMessageStandsWholeBesideARefusalAndALongNameIsCutInItsMiddle() {
