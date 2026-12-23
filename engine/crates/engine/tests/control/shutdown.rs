@@ -708,3 +708,38 @@ fn an_older_autosave_in_flight_at_shutdown_is_superseded_by_the_final_write() {
     drop(s);
     assert_eq!(recovery_name(&env), "last edit");
 }
+
+/// A show closed, and the engine quit, while a cue's effects ring: silent at once, nothing left in
+/// the mixer, and the other show rings on.
+#[test]
+fn closing_and_quitting_while_a_tail_rings_leave_nothing_ringing() {
+    let path = wav(&dc(400, 0.5));
+    let ringing = |out| with_effects(audio(1, &path, out), &[echo(1, 1600, 90.0)]);
+    let mut s = show(workspace(vec![ringing(0)]));
+    let mut other = workspace(vec![ringing(1)]);
+    other.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(2));
+    let doc = s
+        .open_doc(openlab_engine::control::DocSource::Workspace(Box::new(
+            other,
+        )))
+        .unwrap();
+    s.settle_media();
+    start(&mut s, 1);
+    s.transport_doc(
+        doc,
+        openlab_core::protocol::TransportAction::Start { cue: id(1) },
+    );
+    s.run(1900);
+    let ringing = |s: &OfflineShow| s.control().mixer().ringing_voices().count();
+    assert_eq!(ringing(&s), 2);
+    let t = s.now() as usize;
+    s.close_doc(DocId(0), true).unwrap();
+    s.run(200);
+    assert_level(&s.channel(0)[t..], 0.0, 1e-7, "closed");
+    assert_eq!(ringing(&s), 1);
+    s.shutdown();
+    s.render_only(256);
+    assert_eq!(ringing(&s), 0);
+    let two = s.channel(1);
+    assert_level(&two[two.len() - 64..], 0.0, 1e-7, "quit");
+}

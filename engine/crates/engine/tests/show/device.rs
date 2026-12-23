@@ -791,9 +791,18 @@ impl DeviceShow {
     /// device is up), then a control tick.
     pub fn step(&mut self) {
         self.pump_inbox();
+        self.settle_chains();
         self.settle_pictures();
         self.callback(self.fake.block() as usize);
         self.control.tick();
+    }
+
+    /// Waits until the effect chains asked for are built and handled.
+    fn settle_chains(&mut self) {
+        while self.control.chains_pending() > 0 {
+            let msg = (self.inbox.recv_timeout(WAIT)).expect("the effects were never built");
+            let _ = self.control.handle(msg);
+        }
     }
 
     /// One device callback of `frames` frames, if the device is up, with its streams settled.

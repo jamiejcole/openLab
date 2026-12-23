@@ -1107,3 +1107,39 @@ fn a_paused_relinked_cue_whose_file_was_deleted_breaks_once_when_moved_to_a_time
     s.run(BLOCK);
     next_start_plays_the_new_file(&mut s);
 }
+
+/// A click in the waveform of a cue with a delay: the echoes of what played before it go on under
+/// the new place, so a steady sound stays steady; a stop then lets all of it ring, a hard stop
+/// none, however soon after the click.
+#[test]
+fn echoes_go_on_through_a_click_and_belong_to_the_cue_that_was_clicked() {
+    for (wait, hard) in [(3000, false), (3000, true), (0, true), (BLOCK, true)] {
+        let c = audio(1, &wav(&dc(60_000, 0.25)), 0);
+        let c = with_effects(c, &[echo(1, 1600, 0.0)]);
+        let mut s = show(workspace(vec![c]));
+        start(&mut s, 1);
+        s.run(6000);
+        let from = s.now() as usize;
+        seek(&mut s, 1, 4.0);
+        s.run(wait.min(800));
+        if wait == 3000 {
+            s.run(wait - 800);
+            let x = s.channel(0);
+            crate::show::assert_level(&x[from - 100..], 0.5, 0.005, "through the click");
+        }
+        let t = s.now() as usize;
+        s.transport(match hard {
+            true => TransportAction::HardStop { cue: id(1) },
+            false => TransportAction::StopAll,
+        });
+        s.run(4000);
+        let x = s.channel(0);
+        let case = format!("stopped {wait} after, hard {hard}");
+        if hard {
+            crate::show::assert_level(&x[t..], 0.0, 1e-7, &case);
+        } else {
+            crate::show::assert_level(&x[t + 60..t + 1500], 0.25, 0.005, &case);
+        }
+        assert!(s.control().is_idle(), "{case}");
+    }
+}

@@ -1916,3 +1916,163 @@ fn two_fades_of_one_patchs_levels_each_end_on_time() {
     );
     assert!(max_jump(&main[at..]) <= LEVEL / 1000.0 * 2.0 + 1e-6);
 }
+
+/// A Fade cue that moves the effects of cue `target` to `list`'s values over `frames`.
+fn effect_fade(
+    n: u128,
+    target: u128,
+    frames: u64,
+    list: &[serde_json::Value],
+) -> openlab_core::Cue {
+    let mut fade = master_fade(n, target, frames, 0.0);
+    if let CueKind::Fade { levels, .. } = &mut fade.kind {
+        levels.master_db = None;
+    }
+    with_effects(fade, list)
+}
+
+/// Cue 1 with `list` over a steady sound, and `more` cues, playing for half a second.
+fn effects_show(list: &[serde_json::Value], more: Vec<openlab_core::Cue>) -> OfflineShow {
+    let sound = wav(&dc(120_000, LEVEL));
+    let mut cues = vec![with_effects(audio(1, &sound, 0), list)];
+    cues.extend(more);
+    let mut s = show(workspace(cues));
+    start(&mut s, 1);
+    s.run(4000);
+    s.take_outbound();
+    s
+}
+
+/// #786, flow 8: a Fade moves an effect's value evenly over its time, in time with its cue, and
+/// it stays there; pausing the cue holds it on its way.
+#[test]
+fn a_fade_moves_an_effects_value_over_its_time_and_it_holds() {
+    let fade = effect_fade(2, 1, 8000, &[trim(1, -24.0)]);
+    let mut s = effects_show(&[trim(1, 0.0)], vec![fade]);
+    let from = start(&mut s, 2) as usize;
+    s.run(4000);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    let p = s.now() as usize;
+    s.run(3000);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let r = s.now() as usize;
+    s.run(8000);
+    let x = s.channel(0);
+    // What was heard, the pause cut out.
+    let at = |frames: usize| x[from + frames + if from + frames >= p { r - p } else { 0 }];
+    for quarter in 1..=4u8 {
+        let want = LEVEL * db_to_gain(-6.0 * f64::from(quarter));
+        let got = at(usize::from(quarter) * 2000 + 200);
+        // 200 frames on, 0.6 dB further, but for the last.
+        let later = want * db_to_gain(if quarter == 4 { 0.0 } else { -0.6 });
+        assert!(
+            (got / later - 1.0).abs() < 0.03,
+            "{quarter}: {got}, {later}"
+        );
+    }
+    assert!(near(x[x.len() - 1], LEVEL * db_to_gain(-24.0)));
+    assert!(max_jump(&x[from..p]) < 0.001);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+}
+
+/// #786, flows 2 and 3: a value edited, an effect ticked off, added, moved and taken away while
+/// the cue plays are each heard within a moment, with no gap and no click.
+#[test]
+fn edits_of_a_playing_cues_effects_are_heard_without_a_gap_or_a_click() {
+    use serde_json::json;
+    let uuid = |n| uuid::Uuid::from_u128(n);
+    // A trim into a limiter that holds what is above half the level.
+    let limit = effect(
+        2,
+        "compressor",
+        json!({ "threshold": 0.0, "ratio": 1.0, "limiter_on": true, "ceiling": -12.04 }),
+    );
+    let mut s = effects_show(&[trim(1, 0.0)], vec![]);
+    let from = s.now() as usize;
+    let half = LEVEL * db_to_gain(-6.0);
+    let quarter = db_to_gain(-12.04);
+    let steps = [
+        (
+            "set",
+            json!({"type": "set_param", "id": uuid(1), "param": "output", "value": -6.0}),
+            half,
+        ),
+        (
+            "off",
+            json!({"type": "set_on", "id": uuid(1), "value": false}),
+            LEVEL,
+        ),
+        (
+            "on",
+            json!({"type": "set_on", "id": uuid(1), "value": true}),
+            half,
+        ),
+        (
+            "add",
+            json!({"type": "add", "index": 1, "effect": limit}),
+            quarter.min(half),
+        ),
+        // The limiter first: the trim takes 6 dB off what it lets through.
+        (
+            "move",
+            json!({"type": "move", "id": uuid(2), "index": 0}),
+            quarter / 1.9953,
+        ),
+        ("remove", json!({"type": "remove", "id": uuid(1)}), quarter),
+        (
+            "remove all",
+            json!({"type": "remove", "id": uuid(2)}),
+            LEVEL,
+        ),
+    ];
+    for (what, edit, want) in steps {
+        edit_effects(&mut s, 1, edit);
+        s.run(1600);
+        let x = s.channel(0);
+        assert_level(&x[x.len() - 400..], want, 0.003, what);
+    }
+    let x = s.channel(0);
+    let (least, most) = x[from..]
+        .iter()
+        .fold((f32::MAX, 0.0f32), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(least > 0.12 && most < LEVEL * 1.01, "{least} to {most}");
+    assert!(max_jump(&x[from..]) < 0.02, "{}", max_jump(&x[from..]));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    assert!(warnings(&s.take_outbound()).is_empty());
+    assert_eq!(s.control().live_voices(), 1, "the same voice");
+}
+
+/// A value edited while a Fade moves it is the last word from there on, whenever between two
+/// callbacks the edit comes.
+#[test]
+fn an_edit_of_a_value_a_fade_moves_wins_at_once() {
+    for wait in 0..4 {
+        let fade = effect_fade(2, 1, 8000, &[trim(1, -24.0)]);
+        let mut s = effects_show(&[trim(1, 0.0)], vec![fade]);
+        start(&mut s, 2);
+        s.run(3000 + wait * BLOCK);
+        let at = s.now() as usize;
+        let edit = serde_json::json!({"type": "set_param", "id": uuid::Uuid::from_u128(1),
+            "param": "output", "value": 3.0});
+        edit_effects(&mut s, 1, edit);
+        s.run(4000);
+        let want = LEVEL * db_to_gain(3.0);
+        assert_level(&s.channel(0)[at + 600..], want, 0.005, "as edited");
+        assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    }
+}
+
+/// An effect added while a Fade holds another's value: the new chain has the value the Fade gave.
+#[test]
+fn an_effect_added_while_a_fade_holds_another_leaves_the_faded_value() {
+    let fade = effect_fade(2, 1, 800, &[trim(1, -12.0)]);
+    let mut s = effects_show(&[trim(1, 0.0)], vec![fade]);
+    start(&mut s, 2);
+    s.run(2400);
+    let from = s.now() as usize;
+    let add = serde_json::json!({"type": "add", "index": 0, "effect": trim(2, 0.0)});
+    edit_effects(&mut s, 1, add);
+    s.run(1600);
+    let faded = LEVEL * db_to_gain(-12.0);
+    assert_level(&s.channel(0)[from..], faded, 0.002, "as faded throughout");
+}
