@@ -119,14 +119,14 @@ fn bool_or_false<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bo
 }
 
 impl Workspace {
+    /// The name of a new workspace.
+    pub const UNTITLED: &str = "Untitled";
+
     /// A new, empty workspace (WS-02): one empty cue list, one stereo patch and one network patch
     /// that sends OSC to this computer over UDP (QLab 5 manual p. 111: a new workspace starts with
     /// a network patch set up to send to itself), the defaults of docs/file-format.md section 4.
     /// The ids come from the caller because core draws no randomness. Only new workspaces get
     /// the network patch; a loaded file keeps the patches it has.
-    /// The name of a new workspace.
-    pub const UNTITLED: &str = "Untitled";
-
     pub fn new_empty(
         id: WorkspaceId,
         list: CueListId,

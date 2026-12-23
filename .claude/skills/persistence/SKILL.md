@@ -98,7 +98,9 @@ Details of the replace:
 - **Only a regular file is read** (`load_template`: `symlink_metadata` first). A link is never followed or written through; rename and delete act on the link itself.
 - **Saving never touches the doc**: a clone of its model, media made absolute (`absolute_media`), a fresh id, Edit Mode. An existing file is replaced atomically; a new one is put in place with `rename_no_replace`. The file of an open workspace is refused (`already_open`) for save, rename and delete.
 - **Machine settings follow by id**: the source workspace's entry is copied to the template's id on save, and the template's to the new workspace's before its patches first resolve.
-- **Two threads.** List, save, rename, delete and set-default run on `openlab-templates`, one at a time, timed by `stall_clock`; a stuck one is abandoned and answered `io`. They never take the document slot. Reading a template for a new workspace is a document-worker job (`DocJob::Template`).
+- **Two threads.** List, save, rename, delete and set-default run on `openlab-templates`, one at a time, timed by `stall_clock`; a stuck one is abandoned and answered `io`.
+  - A thread changes a file only after moving the request from wanted to changing, which the timeout races to give up, so an answered request changes nothing later (a stall inside the change is reported as unknown), and no further change starts while one is stuck.
+  - They never take the document slot. Reading a template for a new workspace is a document-worker job (`DocJob::Template`).
 - **`new` never fails for its default** (`DocSource::New`): any failure to read it, a timeout included, opens the blank workspace built at the request, with a `template_unavailable` notice and a warn log row. While an abandoned template read is still stuck, `new` does not start another. The setting is kept.
 
 ## Documents in the control loop (`control/docs.rs`)

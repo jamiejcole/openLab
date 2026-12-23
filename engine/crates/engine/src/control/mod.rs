@@ -245,6 +245,9 @@ pub struct ControlConfig {
     pub doc_hook: Option<DocHook>,
     /// Called on the templates thread before each request (tests only).
     pub template_hook: Option<DocHook>,
+    /// Called on the templates thread once a request is committed to changing a file, before
+    /// the change (tests only).
+    pub template_change_hook: Option<DocHook>,
     /// Test support: while true, writing a template fails part way, as on a full disk.
     #[cfg(any(test, feature = "test-support"))]
     pub template_write_fault: Option<Arc<AtomicBool>>,
@@ -349,6 +352,7 @@ impl ControlConfig {
             save_hook: None,
             doc_hook: None,
             template_hook: None,
+            template_change_hook: None,
             #[cfg(any(test, feature = "test-support"))]
             template_write_fault: None,
             doc_timeout: DOC_TIMEOUT,

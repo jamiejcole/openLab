@@ -2740,7 +2740,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             id: rid(49),
             outcome: Outcome::Ok(OkBody {
                 revision: None,
-                data: Some(ResultData::Templates {
+                data: Some(ResultData::Templates(Box::new(TemplateList {
                     templates: vec![
                         TemplateEntry {
                             name: "Panto".into(),
@@ -2754,7 +2754,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     default: Some("Panto".into()),
                     folder: "/Users/sam/Library/Application Support/openLab/Templates".into(),
                     warning: Some("only the first 200 templates are listed".into()),
-                }),
+                }))),
             }),
         }),
     );

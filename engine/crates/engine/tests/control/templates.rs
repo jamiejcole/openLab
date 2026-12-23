@@ -169,16 +169,14 @@ fn set_default(r: &mut Rig, name: Option<&str>) -> Outcome {
 /// `(name, valid)` of every template, and the default.
 fn listing(r: &mut Rig) -> (Vec<(String, bool)>, Option<String>) {
     match ok(request(&mut r.s, Request::ListTemplates)) {
-        Some(ResultData::Templates {
-            templates,
-            default,
-            folder: listed,
-            ..
-        }) => {
-            assert_eq!(Path::new(&listed), folder(r));
+        Some(ResultData::Templates(list)) => {
+            assert_eq!(Path::new(&list.folder), folder(r));
             (
-                templates.into_iter().map(|t| (t.name, t.valid)).collect(),
-                default,
+                list.templates
+                    .into_iter()
+                    .map(|t| (t.name, t.valid))
+                    .collect(),
+                list.default,
             )
         }
         other => panic!("{other:?}"),
@@ -857,12 +855,280 @@ fn a_listing_is_capped() {
         fs::write(file(&r, &format!("t{n:03}")), "x").unwrap();
     }
     match ok(request(&mut r.s, Request::ListTemplates)) {
-        Some(ResultData::Templates {
-            templates, warning, ..
-        }) => {
-            assert_eq!(templates.len(), 200);
-            assert!(warning.is_some());
+        Some(ResultData::Templates(list)) => {
+            assert_eq!(list.templates.len(), 200);
+            assert!(list.warning.is_some());
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// A rig whose templates thread a test can hold: before it does anything (`held`), or once it
+/// is changing a file (`inside`).
+struct Disk {
+    r: Rig,
+    held: Gate,
+    inside: Gate,
+    time: ProbeTime,
+    _release: Release,
+}
+
+fn disk(ws: Workspace) -> Disk {
+    let (held, inside, time) = (Gate::default(), Gate::default(), ProbeTime::new());
+    let hooks = (held.hook(), inside.hook(), time.clock());
+    let r = rig_tweak(ws, env(), |c| {
+        c.template_hook = Some(hooks.0);
+        c.template_change_hook = Some(hooks.1);
+        c.stall_clock = hooks.2;
+    });
+    Disk {
+        _release: Release(vec![held.clone(), inside.clone()]),
+        r,
+        held,
+        inside,
+        time,
+    }
+}
+
+type Replies = openlab_engine::control::ReplyRx;
+
+/// Sends a request and does not wait for it.
+fn post(r: &mut Rig, request: Request) -> Replies {
+    let (reply, replies) = openlab_engine::control::reply_channel();
+    let id = r.s.request_id();
+    let message = ClientMessage::Request { id, request };
+    r.s.control_mut()
+        .handle(openlab_engine::control::Inbox::Client { message, reply });
+    replies
+}
+
+fn answer(replies: &mut Replies) -> Outcome {
+    result_of(std::iter::from_fn(|| replies.try_recv().ok()).collect())
+}
+
+/// Sends `request`, holds it at `gate`, lets the read timeout pass and gives the message of the
+/// `io` it is answered with. The thread stays held.
+fn time_out(d: &mut Disk, inside: bool, request: Request) -> String {
+    let gate = if inside { &d.inside } else { &d.held };
+    let gate = gate.clone();
+    gate.armed.store(true, Ordering::SeqCst);
+    gate.entered.store(false, Ordering::SeqCst);
+    let mut replies = post(&mut d.r, request);
+    assert!(d.r.s.wait_for(|_| gate.entered.load(Ordering::SeqCst)));
+    d.time.advance(Duration::from_secs(21));
+    assert!(d.r.s.wait_for(|c| c.docs_busy() == 0));
+    // Later requests are not held: only this thread is.
+    gate.armed.store(false, Ordering::SeqCst);
+    match answer(&mut replies) {
+        Outcome::Error(e) => {
+            assert_eq!(e.code, ErrorCode::Io);
+            e.message
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Lets the held threads run and waits until they have ended.
+fn let_go(d: &mut Disk) {
+    d.held.release();
+    d.inside.release();
+    assert!(d.r.s.wait_for(|c| c.stuck_templates() == 0));
+}
+
+fn delete(name: &str) -> Request {
+    Request::DeleteTemplate { name: name.into() }
+}
+
+#[test]
+fn a_delete_that_was_answered_removes_nothing_later() {
+    let mut d = disk(memos(&[1]));
+    put(&d.r, "Tour", &memos(&[5]));
+    let message = time_out(&mut d, false, delete("Tour"));
+    assert!(message.contains("nothing was changed"), "{message}");
+    // No other change starts meanwhile; reading goes on.
+    for request_ in [
+        delete("Tour"),
+        Request::SaveTemplate {
+            name: "Tour".into(),
+            replace: true,
+        },
+    ] {
+        assert_eq!(code(request(&mut d.r.s, request_)), ErrorCode::Io);
+    }
+    assert_eq!(names(&mut d.r), ["Tour"]);
+    // A newer template of the name, and a workspace opened from its file.
+    put(&d.r, "Tour", &memos(&[6, 7]));
+    let newer = fs::read(file(&d.r, "Tour")).unwrap();
+    let path = file(&d.r, "Tour").to_string_lossy().into_owned();
+    opened(request(
+        &mut d.r.s,
+        Request::Open {
+            path,
+            recovery: None,
+        },
+    ));
+    let_go(&mut d);
+    assert_eq!(fs::read(file(&d.r, "Tour")).unwrap(), newer);
+}
+
+#[test]
+fn a_save_that_was_answered_overwrites_nothing_later() {
+    for (name, replace) in [("Tour", true), ("Fresh", false)] {
+        let mut d = disk(memos(&[1]));
+        put(&d.r, "Tour", &memos(&[5]));
+        let save = Request::SaveTemplate {
+            name: name.into(),
+            replace,
+        };
+        let message = time_out(&mut d, false, save);
+        assert!(message.contains("nothing was changed"), "{message}");
+        put(&d.r, "Tour", &memos(&[6, 7]));
+        let before = files_under(&folder(&d.r));
+        let newer = fs::read(file(&d.r, "Tour")).unwrap();
+        let_go(&mut d);
+        assert_eq!(files_under(&folder(&d.r)), before);
+        assert_eq!(fs::read(file(&d.r, "Tour")).unwrap(), newer);
+    }
+}
+
+#[test]
+fn a_volume_that_stalls_inside_a_change_is_not_called_unchanged() {
+    let mut d = disk(memos(&[1]));
+    put(&d.r, "Tour", &memos(&[5]));
+    ok(set_default(&mut d.r, Some("Tour")));
+    let message = time_out(&mut d, true, delete("Tour"));
+    assert!(message.contains("not known"), "{message}");
+    assert_eq!(
+        code(request(&mut d.r.s, delete("Tour"))),
+        ErrorCode::Io,
+        "no change beside the stuck one"
+    );
+    let_go(&mut d);
+    // It happened after all, and the settings follow it.
+    assert!(d.r.s.wait_for(|c| c.machine().default_template.is_none()));
+    assert!(!file(&d.r, "Tour").exists());
+    assert_eq!(listing(&mut d.r), (Vec::new(), None));
+}
+
+#[test]
+fn a_new_template_replaces_nothing_that_appeared_while_it_was_written() {
+    let mut d = disk(memos(&[1]));
+    d.inside.armed.store(true, Ordering::SeqCst);
+    let mut replies = post(
+        &mut d.r,
+        Request::SaveTemplate {
+            name: "Tour".into(),
+            replace: false,
+        },
+    );
+    assert!(d.r.s.wait_for(|_| d.inside.entered.load(Ordering::SeqCst)));
+    put(&d.r, "Tour", &memos(&[5]));
+    let theirs = fs::read(file(&d.r, "Tour")).unwrap();
+    d.inside.release();
+    assert!(d.r.s.wait_for(|c| c.docs_busy() == 0));
+    assert_eq!(code(answer(&mut replies)), ErrorCode::AlreadyExists);
+    assert_eq!(files_under(&folder(&d.r)), [file(&d.r, "Tour")]);
+    assert_eq!(fs::read(file(&d.r, "Tour")).unwrap(), theirs);
+}
+
+#[test]
+fn only_so_many_template_requests_wait() {
+    let mut d = disk(memos(&[1]));
+    d.held.armed.store(true, Ordering::SeqCst);
+    let mut waiting: Vec<Replies> = (0..17)
+        .map(|_| post(&mut d.r, Request::ListTemplates))
+        .collect();
+    let mut over = post(&mut d.r, Request::ListTemplates);
+    assert_eq!(code(answer(&mut over)), ErrorCode::CommandRefused);
+    d.held.release();
+    assert!(d.r.s.wait_for(|c| c.docs_busy() == 0));
+    for replies in &mut waiting {
+        ok(answer(replies));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_never_writes_through_a_link() {
+    let mut r = rig(memos(&[1]));
+    let outside = r.env.show_dir().join("outside.openlab");
+    fs::write(&outside, save_show(&memos(&[5])).unwrap()).unwrap();
+    let bytes = fs::read(&outside).unwrap();
+    fs::create_dir_all(folder(&r)).unwrap();
+    std::os::unix::fs::symlink(&outside, file(&r, "Tour")).unwrap();
+    assert_eq!(code(save_as_template(&mut r, "Tour", true)), ErrorCode::Io);
+    assert_eq!(fs::read(&outside).unwrap(), bytes);
+    assert!(file(&r, "Tour").symlink_metadata().unwrap().is_symlink());
+}
+
+/// Two spellings of one name, which this file system keeps apart: neither destroys the other.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_rename_never_replaces_another_file_of_the_same_name() {
+    let mut r = rig(memos(&[1]));
+    let (composed, decomposed) = ("Caf\u{e9}", "Cafe\u{301}");
+    put(&r, composed, &memos(&[5]));
+    put(&r, decomposed, &memos(&[6, 7]));
+    let kept =
+        |r: &Rig| [composed, decomposed].map(|name| fs::read(file(r, name)).unwrap_or_default());
+    let before = kept(&r);
+    let rename = Request::RenameTemplate {
+        name: composed.into(),
+        new_name: composed.into(),
+    };
+    assert_eq!(code(request(&mut r.s, rename)), ErrorCode::AlreadyExists);
+    assert_eq!(kept(&r), before);
+    // A link of the other spelling is not replaced either.
+    fs::remove_file(file(&r, composed)).unwrap();
+    std::os::unix::fs::symlink("nowhere", file(&r, composed)).unwrap();
+    let rename = Request::RenameTemplate {
+        name: composed.into(),
+        new_name: composed.into(),
+    };
+    assert_eq!(code(request(&mut r.s, rename)), ErrorCode::AlreadyExists);
+    assert!(file(&r, composed).symlink_metadata().unwrap().is_symlink());
+    assert_eq!(kept(&r)[1], before[1]);
+}
+
+#[test]
+fn a_new_workspace_from_a_template_is_in_edit_mode_with_full_paths() {
+    let env = env();
+    let show = env.show_path();
+    let mut stage = openlab_core::Stage::new(
+        openlab_core::StageId(uuid::Uuid::from_u128(77)),
+        "Stage",
+        1920,
+        1080,
+    );
+    stage.mask = Some(MediaRef::new("mask.png"));
+    let mut ws = memos(&[1]);
+    ws.stages = vec![stage];
+    fs::write(&show, save_show(&ws).unwrap()).unwrap();
+    let path = show.clone();
+    let mask = env.show_dir().join("mask.png");
+    let mut r = rig_tweak(ws.clone(), env, |c| c.show_path = Some(path));
+    ok(save_as_template(&mut r, "Tour", false));
+    let template = load_show(&fs::read_to_string(file(&r, "Tour")).unwrap())
+        .unwrap()
+        .workspace;
+    let saved = template.stages[0].mask.as_ref().unwrap();
+    assert_eq!(Path::new(saved.as_str()), mask);
+
+    // A template file somebody saved in Show Mode.
+    ws.show_mode = true;
+    put(&r, "Show", &ws);
+    assert!(
+        fs::read_to_string(file(&r, "Show"))
+            .unwrap()
+            .contains("show_mode")
+    );
+    let doc = open_new(&mut r, from("Show"));
+    assert!(
+        !r.s.control()
+            .doc(doc)
+            .unwrap()
+            .snapshot()
+            .document
+            .show_mode
+    );
 }

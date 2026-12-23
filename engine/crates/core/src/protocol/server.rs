@@ -294,18 +294,8 @@ pub enum ResultData {
     QlabReport(Box<crate::QlabReport>),
     /// Answer to `scan_recovery`, newest first.
     RecoveryEntries { entries: Vec<RecoveryEntryInfo> },
-    /// Answer to `list_templates`, by name. Blank is built in and not listed.
-    Templates {
-        templates: Vec<TemplateEntry>,
-        /// The template `new` copies; absent: Blank. It may name one that is gone.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        default: Option<String>,
-        /// The Templates folder (empty: this engine has none).
-        folder: String,
-        /// Why the list is empty or short.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        warning: Option<String>,
-    },
+    /// Answer to `list_templates`. Boxed, as the relink report is.
+    Templates(Box<TemplateList>),
     /// Answer to `log_tail`: the newest show-log entries, oldest first.
     LogTail {
         entries: Vec<LogEntry>,
@@ -786,6 +776,20 @@ pub enum OutputState {
     Closed,
     /// Will not come back without a restart.
     Failed,
+}
+
+/// The templates, by name. Blank is built in and not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateList {
+    pub templates: Vec<TemplateEntry>,
+    /// The template `new` copies; absent: Blank. It may name one that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// The Templates folder (empty: this engine has none).
+    pub folder: String,
+    /// Why the list is empty or short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 /// One template in the Templates folder.

@@ -3582,6 +3582,10 @@ impl Control {
     }
 
     /// Document workers abandoned in a stalled read that have not returned yet.
+    pub fn stuck_templates(&self) -> usize {
+        self.eng.templates.stuck_threads()
+    }
+
     pub fn stuck_doc_workers(&self) -> usize {
         self.eng.docs.stuck.load(Ordering::SeqCst)
     }

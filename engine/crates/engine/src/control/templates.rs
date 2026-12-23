@@ -10,11 +10,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use crossbeam_channel::Sender;
-use openlab_core::protocol::{ErrorCode, LogLevel, RequestId, ResultData, TemplateEntry};
+use openlab_core::protocol::{
+    ErrorCode, LogLevel, RequestId, ResultData, TemplateEntry, TemplateList,
+};
 use openlab_core::{
     Command, LoadedShow, MediaRef, PathStyle, Relink, Workspace, WorkspaceId, check_template_name,
     is_absolute, media_of_cues, portable_ref, relink_command, save_show, template_key,
@@ -24,14 +26,21 @@ use super::docs::{MAX_STUCK_WORKERS, load_show_text, random_id, read_show_text, 
 use super::inbox::reply;
 use super::{Control, DocId, Inbox, ReplyTx, fail, ok};
 use crate::persist::{
-    AppDirs, PersistError, Template, file_key, find_template, list_templates, media_path,
-    rename_template, write_template,
+    AppDirs, PersistError, Template, file_key, find_template, lexical_key, list_templates,
+    media_path, rename_template, write_template,
 };
 
 /// Templates a listing answers with.
 const MAX_LISTED: usize = 200;
 /// Requests that may wait behind the one being carried out.
 const MAX_WAITING: usize = 16;
+
+// Where a request stands between its thread and the control loop: whichever moves it on first
+// decides whether a file may change.
+const WANTED: u8 = 0;
+const CHANGING: u8 = 1;
+const FINISHED: u8 = 2;
+const GIVEN_UP: u8 = 3;
 
 pub(super) type Failure = (ErrorCode, String);
 
@@ -72,8 +81,14 @@ fn unclaimed(template: &Template, claimed: &[PathBuf]) -> Result<(), Failure> {
     if !fs::symlink_metadata(&template.path).is_ok_and(|m| m.is_file()) {
         return Ok(());
     }
-    let key = file_key(&template.path);
-    if claimed.iter().any(|p| file_key(p) == key) {
+    // Only a show file of the same name is looked up on its disk: one elsewhere, on a volume
+    // that may not answer, must not hold this up.
+    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(template_key);
+    let held = claimed.iter().any(|p| {
+        lexical_key(p) == lexical_key(&template.path)
+            || (name(p) == name(&template.path) && file_key(p) == file_key(&template.path))
+    });
+    if held {
         return Err((
             ErrorCode::AlreadyOpen,
             format!("the template {} is open as a workspace", template.name),
@@ -160,6 +175,16 @@ pub(super) enum Job {
     },
 }
 
+impl Job {
+    /// Whether it changes a template file.
+    fn changes(&self) -> bool {
+        matches!(
+            self,
+            Self::Save { .. } | Self::Rename { .. } | Self::Delete { .. }
+        )
+    }
+}
+
 pub(super) enum Done {
     Listed {
         templates: Vec<TemplateEntry>,
@@ -226,6 +251,7 @@ fn save(
     from: SaveFrom,
     claimed: &[PathBuf],
     fault: bool,
+    commit: &dyn Fn() -> bool,
 ) -> Result<Done, Failure> {
     fs::create_dir_all(folder)
         .map_err(|e| (ErrorCode::Io, format!("{}: {e}", folder.display())))?;
@@ -253,14 +279,24 @@ fn save(
     workspace.id = WorkspaceId(random_id());
     workspace.show_mode = false;
     let text = save_show(&workspace).map_err(|e| (ErrorCode::CommandRefused, e.to_string()))?;
-    write_template(folder, name, old.as_ref(), text.as_bytes(), fault).map_err(persist_failure)?;
+    write_template(folder, name, old.as_ref(), text.as_bytes(), fault, commit)
+        .map_err(persist_failure)?;
     Ok(Done::Saved {
         from: source,
         to: workspace.id,
     })
 }
 
-fn run(folder: &Path, job: Job, claimed: &[PathBuf], fault: bool) -> Result<Done, Failure> {
+/// `commit` is asked immediately before a file is changed: `false` when the request has been
+/// answered already, and then nothing is changed.
+fn run(
+    folder: &Path,
+    job: Job,
+    claimed: &[PathBuf],
+    fault: bool,
+    commit: &dyn Fn() -> bool,
+) -> Result<Done, Failure> {
+    let given_up = || (ErrorCode::Io, "the request was given up".to_owned());
     let io_failure = |e: io::Error| {
         let code = match e.kind() {
             io::ErrorKind::AlreadyExists => ErrorCode::AlreadyExists,
@@ -274,7 +310,7 @@ fn run(folder: &Path, job: Job, claimed: &[PathBuf], fault: bool) -> Result<Done
             name,
             replace,
             from,
-        } => save(folder, &name, replace, from, claimed, fault),
+        } => save(folder, &name, replace, from, claimed, fault, commit),
         Job::Rename { name, new_name } => {
             let old = existing(folder, &name)?;
             unclaimed(&old, claimed)?;
@@ -285,6 +321,9 @@ fn run(folder: &Path, job: Job, claimed: &[PathBuf], fault: bool) -> Result<Done
                     format!("there is a template called {new_name} already"),
                 ));
             }
+            if !commit() {
+                return Err(given_up());
+            }
             rename_template(folder, &old, &new_name).map_err(io_failure)?;
             Ok(Done::Renamed {
                 from: old.name,
@@ -294,6 +333,9 @@ fn run(folder: &Path, job: Job, claimed: &[PathBuf], fault: bool) -> Result<Done
         Job::Delete { name } => {
             let old = existing(folder, &name)?;
             unclaimed(&old, claimed)?;
+            if !commit() {
+                return Err(given_up());
+            }
             fs::remove_file(&old.path).map_err(io_failure)?;
             Ok(Done::Deleted { name: old.name })
         }
@@ -317,7 +359,7 @@ struct Order {
     job: Job,
     claimed: Vec<PathBuf>,
     fault: bool,
-    handover: Arc<AtomicBool>,
+    state: Arc<AtomicU8>,
 }
 
 struct Waiting {
@@ -331,7 +373,32 @@ struct Running {
     id: RequestId,
     reply: ReplyTx,
     started: Instant,
-    handover: Arc<AtomicBool>,
+    changes: bool,
+    state: Arc<AtomicU8>,
+}
+
+/// Abandoned threads still stuck on a volume.
+#[derive(Default)]
+struct Stuck {
+    all: AtomicUsize,
+    /// Those that were to change a file: while there is one, no other change starts.
+    changes: AtomicUsize,
+}
+
+impl Stuck {
+    fn add(&self, changes: bool) {
+        self.all.fetch_add(1, Ordering::SeqCst);
+        if changes {
+            self.changes.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn remove(&self, changes: bool) {
+        self.all.fetch_sub(1, Ordering::SeqCst);
+        if changes {
+            self.changes.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
 }
 
 /// The templates thread and what waits for it.
@@ -341,11 +408,15 @@ pub(super) struct Templates {
     waiting: VecDeque<Waiting>,
     running: Option<Running>,
     ticket: u64,
-    /// Abandoned threads still stuck on a volume.
-    stuck: Arc<AtomicUsize>,
+    stuck: Arc<Stuck>,
 }
 
 impl Templates {
+    /// Abandoned threads not yet ended (tests wait on it).
+    pub(super) fn stuck_threads(&self) -> usize {
+        self.stuck.all.load(Ordering::SeqCst)
+    }
+
     pub(super) fn busy(&self) -> usize {
         self.waiting.len() + usize::from(self.running.is_some())
     }
@@ -354,7 +425,8 @@ impl Templates {
 fn spawn(
     inbox: Sender<Inbox>,
     hook: Option<super::DocHook>,
-    stuck: Arc<AtomicUsize>,
+    change_hook: Option<super::DocHook>,
+    stuck: Arc<Stuck>,
 ) -> io::Result<Sender<Order>> {
     let (tx, rx) = crossbeam_channel::unbounded::<Order>();
     std::thread::Builder::new()
@@ -364,16 +436,32 @@ fn spawn(
                 if let Some(hook) = &hook {
                     (hook.0)();
                 }
-                let result = run(&order.folder, order.job, &order.claimed, order.fault);
-                // Whoever swaps first decides: either this is answered in time, or it was
-                // counted stuck and is taken back here. Never both, never neither.
-                let gave_up = order.handover.swap(true, Ordering::SeqCst);
+                let changes = order.job.changes();
+                let commit = || {
+                    let wanted = order
+                        .state
+                        .compare_exchange(WANTED, CHANGING, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok();
+                    if wanted && let Some(hook) = &change_hook {
+                        (hook.0)();
+                    }
+                    wanted
+                };
+                let result = run(
+                    &order.folder,
+                    order.job,
+                    &order.claimed,
+                    order.fault,
+                    &commit,
+                );
+                // Before the answer goes: the control loop then leaves the request to it.
+                let given_up = order.state.swap(FINISHED, Ordering::SeqCst) == GIVEN_UP;
                 let sent = inbox.send(Inbox::Template(TemplateAnswer {
                     ticket: order.ticket,
                     result,
                 }));
-                if gave_up {
-                    stuck.fetch_sub(1, Ordering::SeqCst);
+                if given_up {
+                    stuck.remove(changes);
                     break;
                 }
                 if sent.is_err() {
@@ -470,7 +558,7 @@ impl Control {
     }
 
     fn queue_template(&mut self, job: Job, id: RequestId, to: &ReplyTx) {
-        if self.eng.templates.stuck.load(Ordering::SeqCst) >= MAX_STUCK_WORKERS {
+        if self.eng.templates.stuck.all.load(Ordering::SeqCst) >= MAX_STUCK_WORKERS {
             fail(
                 to,
                 id,
@@ -501,6 +589,17 @@ impl Control {
             else {
                 return;
             };
+            let changes = job.changes();
+            if changes && self.eng.templates.stuck.changes.load(Ordering::SeqCst) > 0 {
+                fail(
+                    &to,
+                    id,
+                    ErrorCode::Io,
+                    "an earlier template change is still waiting for its volume: nothing was \
+                     changed",
+                );
+                continue;
+            }
             let Some(folder) = self.templates_folder() else {
                 if matches!(job, Job::List) {
                     let none = Done::Listed {
@@ -523,7 +622,7 @@ impl Control {
                 .is_some_and(|f| f.load(Ordering::SeqCst));
             #[cfg(not(any(test, feature = "test-support")))]
             let fault = false;
-            let handover = Arc::new(AtomicBool::new(false));
+            let state = Arc::new(AtomicU8::new(WANTED));
             let templates = &mut self.eng.templates;
             templates.ticket += 1;
             let order = Order {
@@ -532,12 +631,13 @@ impl Control {
                 job,
                 claimed,
                 fault,
-                handover: Arc::clone(&handover),
+                state: Arc::clone(&state),
             };
             if templates.thread.is_none() {
                 templates.thread = spawn(
                     self.eng.inbox.clone(),
                     self.eng.config.template_hook.clone(),
+                    self.eng.config.template_change_hook.clone(),
                     Arc::clone(&templates.stuck),
                 )
                 .ok();
@@ -552,7 +652,8 @@ impl Control {
                     id,
                     reply: to,
                     started: self.eng.config.stall_clock.now(),
-                    handover,
+                    changes,
+                    state,
                 });
             } else {
                 templates.thread = None;
@@ -609,12 +710,12 @@ impl Control {
                     reply_data(
                         to,
                         id,
-                        ResultData::Templates {
+                        ResultData::Templates(Box::new(TemplateList {
                             templates,
                             default,
                             folder,
                             warning,
-                        },
+                        })),
                     );
                 }
                 return;
@@ -686,21 +787,33 @@ impl Control {
         else {
             return;
         };
-        // Counted before the swap, so the thread's take-back never comes first.
-        self.eng.templates.stuck.fetch_add(1, Ordering::SeqCst);
-        if running.handover.swap(true, Ordering::SeqCst) {
+        // Counted before the state moves, so the thread's take-back never comes first.
+        let changes = running.changes;
+        self.eng.templates.stuck.add(changes);
+        // The thread only moves forward (wanted, changing, finished), so trying in that order
+        // misses neither.
+        let give_up = |from| {
+            running
+                .state
+                .compare_exchange(from, GIVEN_UP, Ordering::SeqCst, Ordering::SeqCst)
+        };
+        let was = give_up(WANTED).or_else(|_| give_up(CHANGING));
+        let Ok(was) = was else {
             // It finished this instant: its answer is in the inbox.
-            self.eng.templates.stuck.fetch_sub(1, Ordering::SeqCst);
+            self.eng.templates.stuck.remove(changes);
             self.eng.templates.running = Some(running);
             return;
-        }
+        };
+        let why = if was == CHANGING {
+            "the templates folder stopped answering while a template was being changed: whether \
+             it was changed is not known"
+        } else if changes {
+            "the templates folder did not answer in time: nothing was changed"
+        } else {
+            "the templates folder did not answer in time"
+        };
         self.eng.templates.thread = None;
-        fail(
-            &running.reply,
-            running.id,
-            ErrorCode::Io,
-            "the templates folder did not answer in time; its volume may have stopped answering",
-        );
+        fail(&running.reply, running.id, ErrorCode::Io, why);
         self.eng.log(
             LogLevel::Error,
             "a template request stalled; its thread was abandoned".to_owned(),

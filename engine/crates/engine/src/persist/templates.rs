@@ -53,7 +53,7 @@ pub fn list_templates(folder: &Path) -> io::Result<(Vec<Template>, bool)> {
             found.push(Template { name, path });
         }
     }
-    found.sort_by_cached_key(|t| (template_key(&t.name), t.name.clone()));
+    found.sort_by_cached_key(|t| (template_key(&t.name), t.name.clone(), t.path.clone()));
     Ok((found, more))
 }
 
@@ -75,15 +75,18 @@ fn path_of(folder: &Path, name: &str) -> PathBuf {
 
 /// Writes `bytes` as template `name`: over `existing`, atomically, or as a new file that
 /// replaces nothing. On error the folder's templates are as they were. `fault` fails the write
-/// part way, as a full disk would (tests).
+/// part way, as a full disk would (tests). `commit` is asked immediately before the step that
+/// changes a template; `false` leaves it as it was.
 pub fn write_template(
     folder: &Path,
     name: &str,
     existing: Option<&Template>,
     bytes: &[u8],
     fault: bool,
+    commit: &dyn Fn() -> bool,
 ) -> Result<(), PersistError> {
-    let checkpoint = |_: Stage| {
+    let given_up = || io::Error::other("the request was given up");
+    let written = |_: Stage| {
         if fault {
             Err(io::Error::from(io::ErrorKind::StorageFull))
         } else {
@@ -91,7 +94,13 @@ pub fn write_template(
         }
     };
     if let Some(existing) = existing {
-        return write_atomic_with(&existing.path, bytes, checkpoint);
+        return write_atomic_with(&existing.path, bytes, |stage| {
+            written(stage)?;
+            if stage == Stage::TmpSynced && !commit() {
+                return Err(given_up());
+            }
+            Ok(())
+        });
     }
     // Written under a name no listing shows, then put in place only if nothing is there.
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -101,27 +110,58 @@ pub fn write_template(
         std::process::id(),
         COUNTER.fetch_add(1, Ordering::Relaxed)
     ));
-    write_atomic_with(&new, bytes, checkpoint)?;
-    rename_no_replace(&new, &path).map_err(|e| {
+    write_atomic_with(&new, bytes, written)?;
+    let placed = if commit() {
+        rename_no_replace(&new, &path)
+    } else {
+        Err(given_up())
+    };
+    placed.map_err(|e| {
         let _ = fs::remove_file(&new);
         PersistError::io("write", &path)(e)
     })
 }
 
-/// Renames `from` to `name` (checked), replacing nothing; the caller has ruled out another
-/// template of that name.
+/// Renames `from` to `name` (checked), replacing nothing: `AlreadyExists` when another file
+/// answers to the new name, however it is spelled.
 pub fn rename_template(folder: &Path, from: &Template, name: &str) -> io::Result<()> {
     let to = path_of(folder, name);
+    if another_at(folder, &from.path, &to)? {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
     // A change of case only: the two names are one file on macOS and Windows. A link is renamed
     // itself (a hard link of it would name its target on macOS).
-    let plain = fs::symlink_metadata(&from.path)?.is_file();
-    if template_key(&from.name) == template_key(name) {
-        fs::rename(&from.path, &to)
-    } else if plain {
+    if template_key(&from.name) != template_key(name) && fs::symlink_metadata(&from.path)?.is_file()
+    {
         rename_no_replace(&from.path, &to)
-    } else if fs::symlink_metadata(&to).is_ok() {
-        Err(io::Error::from(io::ErrorKind::AlreadyExists))
     } else {
         fs::rename(&from.path, &to)
     }
+}
+
+/// Whether `to` names something that is not `from` itself (links not followed).
+#[cfg(unix)]
+fn another_at(_folder: &Path, from: &Path, to: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt as _;
+    let there = match fs::symlink_metadata(to) {
+        Ok(there) => there,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let here = fs::symlink_metadata(from)?;
+    Ok((there.dev(), there.ino()) != (here.dev(), here.ino()))
+}
+
+/// Without file numbers: another entry of the folder spelled as `to`, case aside. Windows keeps
+/// two Unicode forms of a name apart and two cases together.
+#[cfg(not(unix))]
+fn another_at(folder: &Path, from: &Path, to: &Path) -> io::Result<bool> {
+    let fold = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.file_name() != from.file_name() && fold(&path) == fold(to) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
