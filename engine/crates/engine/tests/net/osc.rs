@@ -2572,6 +2572,7 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, CueKind::Wait { duration: 2.0 }),
@@ -4501,6 +4502,7 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo)]);
     let real = RealLoop::start(ws.clone()).await;

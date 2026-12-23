@@ -1,0 +1,80 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_patch_property",
+    "id": "00000000-0000-0000-0000-000000000002",
+    "property": {
+      "type": "effects",
+      "at": {
+        "type": "output",
+        "output": 1
+      },
+      "value": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "on": true,
+          "kind": "eq",
+          "params": {
+            "high_pass": {
+              "on": false,
+              "freq": 80.0,
+              "slope": 12.0
+            },
+            "low_shelf": {
+              "on": false,
+              "freq": 100.0,
+              "gain": 0.0
+            },
+            "band_1": {
+              "on": false,
+              "freq": 200.0,
+              "gain": 0.0,
+              "q": 1.0
+            },
+            "band_2": {
+              "on": false,
+              "freq": 800.0,
+              "gain": 0.0,
+              "q": 1.0
+            },
+            "band_3": {
+              "on": false,
+              "freq": 2500.0,
+              "gain": 0.0,
+              "q": 1.0
+            },
+            "band_4": {
+              "on": false,
+              "freq": 6000.0,
+              "gain": 0.0,
+              "q": 1.0
+            },
+            "high_shelf": {
+              "on": false,
+              "freq": 8000.0,
+              "gain": 0.0
+            },
+            "low_pass": {
+              "on": false,
+              "freq": 12000.0,
+              "slope": 12.0
+            },
+            "output": 0.0
+          }
+        },
+        {
+          "id": "00000000-0000-0000-0000-000000000002",
+          "on": false,
+          "kind": "plugin",
+          "params": {
+            "format": "vst3",
+            "identifier": "ABCDEF",
+            "name": "Room",
+            "state": "c3RhdGU="
+          }
+        }
+      ]
+    }
+  }
+}

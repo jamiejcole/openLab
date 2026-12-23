@@ -482,6 +482,7 @@ impl Converter<'_, '_> {
                         level_db: matrix.db(i, 0),
                         mute: false,
                         polarity_inverted: false,
+                        chain: Default::default(),
                     })
                     .collect(),
                 crosspoints: Vec::new(),
@@ -496,6 +497,7 @@ impl Converter<'_, '_> {
                         level_db,
                         mute: false,
                         solo: false,
+                        chain: Default::default(),
                     });
                 }
             }
@@ -1452,6 +1454,7 @@ impl Converter<'_, '_> {
             preload: false,
             rate: self.rate(f, common, "rate")?,
             preserve_pitch: ar.boolean(f.get("doPitchShift"))?.unwrap_or(false),
+            effects: Default::default(),
         })
     }
 
@@ -1492,6 +1495,7 @@ impl Converter<'_, '_> {
             patch: Some(patch).filter(|p| p.0 != Uuid::nil()),
             duration: time(ar.number(f.get("duration"))?),
             levels: Box::new(levels),
+            effects: Default::default(),
         })
     }
 
@@ -1817,6 +1821,7 @@ impl Converter<'_, '_> {
             target_patch: None,
             patch_levels: Box::new(patch_levels),
             rate,
+            effects: Default::default(),
         })
     }
 

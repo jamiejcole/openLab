@@ -100,6 +100,7 @@ pub fn audio() -> CueKind {
         preload: false,
         rate: 1.0,
         preserve_pitch: false,
+        effects: Default::default(),
     }
 }
 
@@ -137,6 +138,7 @@ pub fn mic() -> CueKind {
             trim_db: 0.0,
             output_trim_db: vec![],
         }),
+        effects: Default::default(),
     }
 }
 
@@ -207,6 +209,7 @@ pub fn fade(target: u128) -> CueKind {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     }
 }
 
@@ -220,6 +223,7 @@ pub fn patch_output() -> PatchOutput {
         level_db: 0.0,
         mute: false,
         polarity_inverted: false,
+        chain: Default::default(),
     }
 }
 

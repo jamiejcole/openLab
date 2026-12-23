@@ -142,6 +142,7 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         ));
     }

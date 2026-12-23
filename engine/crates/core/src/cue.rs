@@ -7,6 +7,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::effects::Effects;
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::playback_rate::FadeRate;
@@ -989,6 +990,10 @@ pub enum CueKind {
         /// off.
         #[serde(default)]
         preserve_pitch: bool,
+        /// The effects its sound goes through, in order, before its levels (AUD-16); at most
+        /// [`MAX_CUE_EFFECTS`](crate::MAX_CUE_EFFECTS). Absent in a file: none.
+        #[serde(default, skip_serializing_if = "<[crate::Effect]>::is_empty")]
+        effects: Effects,
     },
     /// Fades a target's levels (CT-10).
     Fade {
@@ -1023,6 +1028,11 @@ pub enum CueKind {
         /// What it does to an Audio or Video target's playback rate. Absent in a file: nothing.
         #[serde(default, skip_serializing_if = "FadeRate::is_default")]
         rate: Box<FadeRate>,
+        /// What it does to its target's effects, each named by its id in the target: one that
+        /// is on moves the target's to these parameters. Absent in a file: nothing. Boxed so a
+        /// cue's kind stays small.
+        #[serde(default, skip_serializing_if = "<[crate::Effect]>::is_empty")]
+        effects: Box<Effects>,
     },
     Group {
         mode: GroupMode,
@@ -1150,6 +1160,9 @@ pub enum CueKind {
         /// Seconds, 0 to [`MAX_TIME`]; 0 runs until stopped.
         duration: f64,
         levels: Box<CueLevels>,
+        /// The effects its sound goes through, as an Audio cue's.
+        #[serde(default, skip_serializing_if = "<[crate::Effect]>::is_empty")]
+        effects: Effects,
     },
     /// Sends a MIDI voice message (a value faded over a duration for a fadeable command), a MIDI
     /// Show Control message or a SysEx message through a MIDI patch (CT-31; QLab 5 manual pp.
@@ -1229,6 +1242,27 @@ impl CueKind {
         match self {
             Self::Audio { levels, .. } | Self::Mic { levels, .. } => Some(levels),
             Self::Video { sound, .. } => Some(&mut sound.levels),
+            _ => None,
+        }
+    }
+
+    /// The effects a kind holds: of its own sound (Audio, Mic and Video cues), or of its
+    /// target's (a Fade cue).
+    pub fn effects(&self) -> Option<&Effects> {
+        match self {
+            Self::Audio { effects, .. } | Self::Mic { effects, .. } => Some(effects),
+            Self::Fade { effects, .. } => Some(effects),
+            Self::Video { sound, .. } => Some(&sound.effects),
+            _ => None,
+        }
+    }
+
+    /// [`Self::effects`], to change.
+    pub(crate) fn effects_mut(&mut self) -> Option<&mut Effects> {
+        match self {
+            Self::Audio { effects, .. } | Self::Mic { effects, .. } => Some(effects),
+            Self::Fade { effects, .. } => Some(effects),
+            Self::Video { sound, .. } => Some(&mut sound.effects),
             _ => None,
         }
     }

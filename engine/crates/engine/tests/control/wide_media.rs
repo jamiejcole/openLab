@@ -79,6 +79,7 @@ fn wide_show(path: &std::path::Path, crosspoints: Vec<Crosspoint>) -> OfflineSho
             level_db: 0.0,
             mute: false,
             polarity_inverted: false,
+            chain: Default::default(),
         };
         CHANNELS
     ];

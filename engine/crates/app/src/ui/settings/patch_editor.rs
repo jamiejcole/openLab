@@ -324,14 +324,15 @@ fn copy_popup(
 }
 
 /// Gives `patch` the routing of a new patch or of another one, in one undo step: the main level,
-/// each cue output's level, mute and polarity (names stay), the crosspoints and the device
+/// each cue output's level, mute and polarity (names and effects stay), the crosspoints and the device
 /// outputs. Cue outputs the other patch lacks go to 0 dB, unmuted.
 fn copy_routing(view: &mut View<'_>, patch: &OutputPatch, from: CopyFrom) {
-    let fresh = |name: &str| PatchOutput {
-        name: name.to_owned(),
+    let fresh = |own: &PatchOutput| PatchOutput {
+        name: own.name.clone(),
         level_db: 0.0,
         mute: false,
         polarity_inverted: false,
+        chain: own.chain.clone(),
     };
     let source = match &from {
         CopyFrom::Defaults => None,
@@ -358,9 +359,10 @@ fn copy_routing(view: &mut View<'_>, patch: &OutputPatch, from: CopyFrom) {
             |(i, o)| match source.as_ref().and_then(|s| s.outputs.get(i)) {
                 Some(s) => PatchOutput {
                     name: o.name.clone(),
+                    chain: o.chain.clone(),
                     ..s.clone()
                 },
-                None => fresh(&o.name),
+                None => fresh(o),
             },
         )
         .collect();

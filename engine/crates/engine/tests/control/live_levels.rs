@@ -201,6 +201,7 @@ fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -565,6 +566,7 @@ fn two_patch_show_with(
                 level_db: 0.0,
                 mute: false,
                 polarity_inverted: false,
+                chain: Default::default(),
             };
             1
         ],
@@ -958,6 +960,7 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut s = two_patch_show(side(), 1, vec![fade]);
@@ -1002,6 +1005,7 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let a = wav(&dc(RATE as usize * 10, LEVEL));
@@ -1293,6 +1297,7 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         };
         let mut ws = workspace(vec![a, booster, fade]);
         ws.settings.output_max_db = max;

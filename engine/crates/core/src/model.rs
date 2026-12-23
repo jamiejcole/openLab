@@ -10,6 +10,7 @@ use uuid::Uuid;
 use crate::cue::{
     Cue, DEFAULT_OUTPUT_MAX_DB, DEFAULT_OUTPUT_MIN_DB, Hotkey, LevelLimits, Modifiers,
 };
+use crate::effects::OutputChain;
 use crate::osc_access::OscAccess;
 
 macro_rules! id_type {
@@ -54,6 +55,11 @@ id_type!(
 id_type!(
     /// Stable audio input patch id.
     InputPatchId
+);
+id_type!(
+    /// An effect's id, its own within its chain (`effects.rs`). A Fade cue names its target's
+    /// effects by it.
+    EffectId
 );
 id_type!(
     /// Stable video stage id.
@@ -135,6 +141,7 @@ impl Workspace {
             level_db: 0.0,
             mute: false,
             polarity_inverted: false,
+            chain: Default::default(),
         };
         Self {
             id,
@@ -352,6 +359,7 @@ impl OutputPatch {
                 level_db: 0.0,
                 mute: false,
                 solo: false,
+                chain: OutputChain::default(),
             })
     }
 }
@@ -381,12 +389,15 @@ pub struct DeviceOutputLevel {
     pub mute: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub solo: bool,
+    /// Its effects, after everything the patch sends there.
+    #[serde(flatten)]
+    pub chain: OutputChain,
 }
 
 impl DeviceOutputLevel {
-    /// 0 dB, unmuted and not soloed: what a device output not listed has.
+    /// 0 dB, unmuted, not soloed and without effects: what a device output not listed has.
     pub fn is_default(&self) -> bool {
-        self.level_db == 0.0 && !self.mute && !self.solo
+        self.level_db == 0.0 && !self.mute && !self.solo && self.chain.is_default()
     }
 }
 
@@ -399,6 +410,9 @@ pub struct PatchOutput {
     pub level_db: f64,
     pub mute: bool,
     pub polarity_inverted: bool,
+    /// Its effects, shared by every cue that plays through it.
+    #[serde(flatten)]
+    pub chain: OutputChain,
 }
 
 /// A destination for Network cues.

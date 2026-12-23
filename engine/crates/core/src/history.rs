@@ -338,6 +338,7 @@ fn replaced_by_kind(property: &CueProperty) -> bool {
             | CueProperty::GroupMode { .. }
             | CueProperty::Media { .. }
             | CueProperty::Stage { .. }
+            | CueProperty::Effects { .. }
             | CueProperty::Destination { .. }
             | CueProperty::Address { .. }
             | CueProperty::Args { .. }

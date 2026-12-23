@@ -1685,6 +1685,7 @@ mod tests {
             preload: false,
             rate: 1.0,
             preserve_pitch: false,
+            effects: Default::default(),
         };
         let base = mirror(2);
         let mut workspace = base.workspace.clone();

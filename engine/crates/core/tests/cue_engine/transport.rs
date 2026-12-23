@@ -35,6 +35,7 @@ fn master_fade(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }

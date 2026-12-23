@@ -23,6 +23,7 @@ use crate::cue::{
     MAX_SLICE_MARKERS, MAX_TIME, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscArg, PlayCount,
     SILENCE_DB, SliceMarker,
 };
+use crate::effects::{EffectIssue, Effects, EffectsOf, repair_pairs};
 use crate::limits::{fade_holds_levels, group_ids};
 use crate::model::{
     CueId, CueList, CueListId, NetworkPatchId, OutputPatch, PatchCrosspoint, PatchId, PatchOutput,
@@ -329,6 +330,26 @@ pub enum IssueKind {
     /// bound of `limit` (bytes; entries for `args`): kept as it is, since load never refuses a
     /// show; an edit cannot put such a value in a cue.
     TooLarge { field: &'static str, limit: usize },
+    /// Something about the effects of the cue, or of `patch`.
+    Effect {
+        patch: Option<PatchId>,
+        issue: EffectIssue,
+    },
+}
+
+impl IssueKind {
+    /// Reports a state the model holds on purpose (routing beyond a patch's outputs, an effect
+    /// openLab does not have): nothing is repaired, and no edit is refused for it.
+    pub(crate) fn is_kept_state(&self) -> bool {
+        matches!(
+            self,
+            Self::UnpatchedOutputs { .. }
+                | Self::Effect {
+                    issue: EffectIssue::Missing { .. },
+                    ..
+                }
+        )
+    }
 }
 
 /// A field as the operator knows it, and whether the words take a plural verb.
@@ -359,6 +380,8 @@ fn field_words(field: &str) -> (String, bool) {
         "levels.output_trim_db.db" => ("output trim", false),
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
+        "outputs.channels" => ("cue output pairs", true),
+        "device_outputs.channels" => ("device output pairs", true),
         "curve" | "fade_curve" => ("fade curve", false),
         "fps" => ("send rate (1 to 120 messages a second)", false),
         "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
@@ -944,6 +967,12 @@ impl ValidationIssue {
                 "its second trigger plays the next or previous child, which only a Playlist group \
                  has, so it does nothing here"
             ),
+            IssueKind::Effect { patch, issue } => {
+                if let Some(patch) = patch {
+                    write!(f, "patch {}: ", patch.0)?;
+                }
+                issue.describe(f, refused)
+            }
             IssueKind::InvalidPatchValue { patch, field } => {
                 let (words, plural) = field_words(field);
                 if refused {
@@ -1049,8 +1078,7 @@ pub(crate) fn subtree_issues(
     checker.cues(&mut repaired, depth);
     // Some repairs are silent (levels below silence, empty gangs, empty numbers). Whatever
     // repair would change counts, so a command's result always saves and loads back unchanged.
-    let reported =
-        (checker.issues.iter()).any(|i| !matches!(i.kind, IssueKind::UnpatchedOutputs { .. }));
+    let reported = (checker.issues.iter()).any(|i| !i.kind.is_kept_state());
     if !reported && repaired != cues {
         checker.warn(
             cues.first().map(|cue| cue.id),
@@ -1080,7 +1108,8 @@ pub(crate) fn patch_problems(patch: &OutputPatch, limits: LevelLimits) -> Vec<Va
         ..Checker::default()
     };
     checker.patch(&mut repaired);
-    if checker.issues.is_empty() && repaired != *patch {
+    let reported = checker.issues.iter().any(|i| !i.kind.is_kept_state());
+    if !reported && repaired != *patch {
         checker.warn(
             None,
             IssueKind::InvalidPatchValue {
@@ -1639,6 +1668,7 @@ impl Checker {
                     level_db: 0.0,
                     mute: false,
                     polarity_inverted: false,
+                    chain: Default::default(),
                 });
             }
             self.warn(None, IssueKind::PatchChannelCount { patch: id });
@@ -1666,6 +1696,24 @@ impl Checker {
             self.silence_below_minimum(&mut output.level_db);
         }
         self.patch_routing(patch, &mut bad);
+        // After the outputs and device outputs are in shape: a pair needs its neighbour.
+        let count = patch.outputs.len();
+        let outputs = patch.outputs.iter_mut().map(|o| &mut o.chain);
+        if repair_pairs(outputs.enumerate(), count) {
+            bad.push("outputs.channels");
+        }
+        let devices = patch.device_outputs.iter_mut();
+        if repair_pairs(
+            devices.map(|d| (d.device_output as usize, &mut d.chain)),
+            MAX_DEVICE_OUTPUTS as usize,
+        ) {
+            bad.push("device_outputs.channels");
+        }
+        let outputs = patch.outputs.iter_mut().map(|o| &mut o.chain);
+        let devices = patch.device_outputs.iter_mut().map(|d| &mut d.chain);
+        for chain in outputs.chain(devices) {
+            self.effects(None, Some(id), EffectsOf::Output, &mut chain.effects);
+        }
         for field in bad {
             self.warn(None, IssueKind::InvalidPatchValue { patch: id, field });
         }
@@ -1902,7 +1950,26 @@ impl Checker {
         }
     }
 
+    fn effects(
+        &mut self,
+        id: Option<CueId>,
+        patch: Option<PatchId>,
+        of: EffectsOf,
+        effects: &mut Effects,
+    ) {
+        for issue in effects.repair(of) {
+            self.warn(id, IssueKind::Effect { patch, issue });
+        }
+    }
+
     fn kind_values(&mut self, id: Option<CueId>, kind: &mut CueKind) {
+        let of = match kind {
+            CueKind::Fade { .. } => EffectsOf::Fade,
+            _ => EffectsOf::Cue,
+        };
+        if let Some(effects) = kind.effects_mut() {
+            self.effects(id, None, of, effects);
+        }
         match kind {
             CueKind::Audio {
                 patch,

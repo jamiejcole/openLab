@@ -86,6 +86,7 @@ fn mic(n: u128, input: Option<u128>, channels: u16, first: u16) -> Cue {
                 trim_db: 0.0,
                 output_trim_db: vec![],
             }),
+            effects: Default::default(),
         },
     )
 }
@@ -490,6 +491,7 @@ fn stop_panic_and_a_set_duration() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     fade.number = Some("2".into());

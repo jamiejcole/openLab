@@ -856,6 +856,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         );
         let mut s = device_show(workspace(vec![
@@ -966,6 +967,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     fade.continue_mode = ContinueMode::DoNotContinue;
@@ -4786,6 +4788,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut s = two_device_show(vec![audio(1, &a, 0), fade]);
@@ -7325,6 +7328,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
             }),
             target_patch: Some(patch_id()),
             target_type: openlab_core::TargetType::Patch,
+            effects: Default::default(),
         },
     );
     let mut s = device_show(workspace(vec![

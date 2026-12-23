@@ -338,6 +338,7 @@ fn rate_fade(n: u128, to: f64, seconds: f64, stop: bool) -> Cue {
         rate: Box::new(openlab_core::FadeRate { on: true, to }),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     cue(n, kind)
 }

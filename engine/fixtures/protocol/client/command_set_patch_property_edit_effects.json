@@ -1,0 +1,19 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_patch_property",
+    "id": "00000000-0000-0000-0000-000000000002",
+    "property": {
+      "type": "edit_effects",
+      "at": {
+        "type": "device_output",
+        "device_output": 3
+      },
+      "edit": {
+        "type": "remove",
+        "id": "00000000-0000-0000-0000-000000000001"
+      }
+    }
+  }
+}

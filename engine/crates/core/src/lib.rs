@@ -15,6 +15,7 @@ mod command_prepare;
 mod cue;
 mod cue_engine;
 mod cue_index;
+mod effects;
 mod fade_curve;
 mod fade_path;
 mod history;
@@ -60,12 +61,13 @@ pub use changes::*;
 pub use command::*;
 pub use command_model::{
     HotkeyClash, InputPatchProperty, MidiPatchProperty, NetworkPatchProperty, OscRightsTarget,
-    PatchProperty, TransportKey, WorkspaceSetting,
+    PatchPlace, PatchProperty, TransportKey, WorkspaceSetting,
 };
 pub use command_prepare::MediaPaths;
 pub use cue::*;
 pub use cue_engine::*;
 pub use cue_index::*;
+pub use effects::*;
 pub use fade_curve::*;
 pub use fade_path::*;
 pub use history::*;

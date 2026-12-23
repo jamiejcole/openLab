@@ -180,6 +180,7 @@ fn a_fade_cue_fades_a_playing_mic_cue() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut rig = mic_rig(vec![cue(1, mic()), fade]);

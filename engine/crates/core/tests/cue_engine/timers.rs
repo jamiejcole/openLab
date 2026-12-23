@@ -265,6 +265,7 @@ fn a_cue_with_static_problems_keeps_its_waits_but_shows_no_action() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut rig = Rig::panicking(vec![timed(fade, 1.0, 4.0, AC), memo(2)]);

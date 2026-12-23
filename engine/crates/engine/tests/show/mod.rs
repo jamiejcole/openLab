@@ -126,6 +126,7 @@ pub fn audio(n: u128, path: &Path, out: u32) -> Cue {
             preload: false,
             rate: 1.0,
             preserve_pitch: false,
+            effects: Default::default(),
         },
     )
 }
@@ -207,6 +208,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
                     level_db: 0.0,
                     mute: false,
                     polarity_inverted: false,
+                    chain: Default::default(),
                 };
                 2
             ],
@@ -494,6 +496,7 @@ pub fn states(msgs: &[ServerMessage], cue: CueId) -> Vec<(WireCueState, Option<W
                 cue: c,
                 state,
                 reason,
+                ..
             } if c == cue => Some((state, reason)),
             _ => None,
         })

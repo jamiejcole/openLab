@@ -365,6 +365,7 @@ mod tests {
             level_db: 0.0,
             mute: false,
             polarity_inverted: false,
+            chain: Default::default(),
         };
         ws.patches.push(openlab_core::OutputPatch {
             crosspoints: Vec::new(),

@@ -107,6 +107,14 @@ cue, and the cue shows as broken where it cannot run.
 | More than 254 slice markers (`MAX_SLICE_MARKERS`; the audio engine plays at most 256 slice entries, and a start offset inside a slice splits it) | Warning (`TooManySlices`); the markers after the 254th are removed. An edit, paste or duplicate that would exceed it is refused |
 | A patch with no outputs, or more than 128 | Warning; one output added, or the extras removed |
 | A patch crosspoint naming cue output 128 or more or device output 64 or more, a device-output entry naming device output 64 or more, or a pair (or device output) listed twice | Warning (`InvalidPatchValue`, naming the patch); those entries removed, the first of a repeat kept. Listed out of order: sorted silently |
+| An effect (§5.2) of a kind openLab does not have, `plugin` included | Warning (`Effect`, `Missing`, naming it); kept whole, and it does nothing |
+| `effects` that is not an array, an entry that is not an object with a `kind`, an `on` that is not a boolean, or `params` (or a group in it) that is not an object | Warning (`Effect`, `Damaged`); that entry is left out, or that value is its default. The show opens |
+| A parameter of an effect outside its range, of the wrong type, or not one of its choices | Warning (`Effect`, `Param`, naming it); the nearest value it may have (wrong type: its default) |
+| More than 8 effects on a cue, or 4 on an output of a patch | Warning (`Effect`, `TooMany`); the rest removed |
+| An effect with no `id` or one that is not a UUID, or two effects of one array with the same | Warning (`Effect`, `Id`); it gets an id of its own, the first of a repeat keeping its. In a Fade cue it is removed, as it names nothing |
+| An effect openLab does not have whose `state` is over 256 KiB, or that is over 272 KiB whole | Warning (`Effect`, `TooLarge`); kept as it is. An edit cannot make it longer or bring one in |
+| An effect openLab does not have nested more than 16 levels deep | Warning (`Effect`, `TooDeep`); what lies deeper becomes `null` |
+| An output's `channels` that is not 1 or 2, a pair from the last output there can be, or one that overlaps the pair before it (§4.4) | Warning (`InvalidPatchValue`, `outputs.channels` or `device_outputs.channels`); 1 |
 | A patch crosspoint or device output naming a device output this machine's device lacks | Loads unchanged; while the show plays, a `patch_routing_beyond_device` notice says which, and that routing is not heard |
 | More Audio cue outputs than its patch has | Warning; kept, but the extra outputs are silent until the patch has them again |
 | More than 128 cue outputs or output trims, or more than 64 input levels; a crosspoint naming channel 64 or more or output 128 or more; a gang (an Audio, Video or Fade cue's) naming output 128 or more; Fade levels naming output 128 or more or channel 64 or more (input levels past the 64th included) | Warning; those entries are removed |
@@ -217,6 +225,13 @@ two-output patch, "Patch 1" (QLab 5 manual p. 106); a file loads with the patche
 | `outputs` | array of outputs | 1 to 128 entries (QLab 5's patch range); the patch's channel count is the length. Each is `{"name"?: string, "level_db": level, "mute": bool, "polarity_inverted": bool}`; `name` is what a cue's Levels tab shows under that output (absent or empty: its number), checked like a patch name. |
 | `crosspoints` | array of `{"output", "device_output", "db"}` | Optional (absent: none). The routing matrix's crosspoints set in the patch editor: cue output `output` (0-based) to device output `device_output` (0-based device channel, below 64) at `db`. Sorted by output then device output, each pair once. A cue output goes, at 0 dB, to the device output this machine maps it to unless a listed crosspoint names that pair, and to every other listed device output at its level; `-120` means not routed. So a patch with none plays as its mapping says. Entries for cue outputs past the patch's count are kept and silent. |
 | `device_outputs` | array of `{"device_output", "level_db": level, "mute": bool, "solo": bool}` | Optional (absent: none); `solo` is optional (absent: false). Level, mute and solo of the patch's device outputs, sorted, each once; one not listed is at 0 dB, unmuted, not soloed. Applies to everything the patch sends to that device output. While any device output of the patch is soloed, the patch's other device outputs are silent (a muted one stays silent soloed). |
+
+An entry of `outputs` or `device_outputs` may also have (AUD-16; stored and checked, not played yet):
+
+| Field | Type | Meaning |
+|---|---|---|
+| `channels` | `1` or `2` | Optional (absent: `1`). `2`: this output and the next go through this one's effects together, as a stereo pair; the next one's own effects are kept and not used. The last output (the patch's last cue output, device output 63) has none to pair with, and an output is in one pair at most. |
+| `effects` | effects | Optional (absent: none). §5.2 "Effects", at most 4. |
 
 ### 4.5 Network patches
 
@@ -369,6 +384,12 @@ Option on macOS).
 - **Crosspoint** `{"input": file channel, "output": cue output, "db": level, "mute": bool}`. In a
   Fade cue's levels a crosspoint has no `mute`.
 - A **target** is a cue id or `null` (not yet chosen; the cue shows as broken until set).
+- **Effects** (AUD-16): an array of effects, in the order the sound goes through them, on an Audio, Mic, Video or Fade cue and on an output of a patch (§4.4). Stored, checked and edited; nothing plays them yet, so a cue with effects sounds as one without. An **effect** is `{"id": UUID, "on": bool, "kind": string, "params": object}`:
+  - `id` is unique within its array only. A copy of a cue keeps its effects' ids, so a Fade cue, which names its target's effects by them, finds them in the original and in the copy.
+  - `on` false passes it over with its settings kept (absent: true).
+  - `kind` `"eq"`, `"compressor"`, `"delay"` or `"reverb"`: one of openLab's own. Its parameters, ranges, units and defaults are the catalogue in `engine/crates/core/src/effects/catalogue.rs`, which the engine also sends to clients (`docs/protocol.md` §2). A dot in a catalogue key is a nested object: `band_1.freq` is `params.band_1.freq`. All are written; one absent is read as its default, and one the kind does not have is ignored.
+  - `kind` `"plugin"`: a hosted plug-in, `params` `{"format", "identifier", "name", "state"}`, all text (`state` at most 256 KiB). openLab hosts none yet.
+  - Any other `kind`, and `plugin`: an effect this openLab does not have. The whole object, keys unknown to it included, is kept through load, edit and save, and reported (§3).
 
 ### 5.3 Cue kinds
 
@@ -394,6 +415,7 @@ Option on macOS).
 | `preload` | bool | Decode the whole file into memory when the cue loads. |
 | `rate` | number | Optional (absent: `1`). How fast the file plays (AUD-13, QLab 5 manual pp. 179-180), 0.03 to 33: `2` plays it in half the time. Trims, slice markers and fade lengths stay in file seconds; the cue's length is the file time it plays over `rate`; pre- and post-waits are not scaled. Read when the cue starts: an edit while it plays takes effect from its next start. A file value out of range is clamped (not a number: `1`) with an `InvalidValue` warning naming `rate`; an edit to a value at or below 0 or not a number is refused, one above 0 out of range is held at the nearest end. |
 | `preserve_pitch` | bool | Optional (absent: `false`). With a rate other than 1, keep the pitch (time-stretched); `false`: the pitch moves with the rate, as a tape would. Read when the cue starts. |
+| `effects` | effects | Optional (absent: none). §5.2 "Effects", at most 8: what the cue's sound goes through, in order, before its levels. |
 
 **Play count** (`play_count`, `last_slice_play_count`): a whole number from 1 to 4294967295 = the slice plays that many times in a row; the number `0` = it loops until devamped or stopped; the string `"skip"` = it is not played, and playback goes from the end of the slice before it straight to the start of the next slice that plays (QLab 5 manual p. 179). The stored `0` is not the 0 a user types for a skipped slice: it is what "until devamped" has always been written as, so a show saved before slices could be skipped means what it meant. Any other value (a negative or fractional number, another string, `null`) is a model error: the file is refused (§3), and an edit carrying it is refused. A cue every slice of which inside its trims is skipped loads and saves as it is and shows broken (`nothing_plays`, docs/protocol.md).
 
@@ -417,6 +439,7 @@ Option on macOS).
 | `target_patch` | patch id or `null` | The output patch (§4.4) a patch-aimed Fade moves. Kept when the Fade is aimed at a cue. Aimed at a patch: `null` is broken (`no_target`); a patch the workspace lacks warns `PatchMissing` on load and the cue is broken. Absent: `null`. |
 | `rate` | object | Optional (absent: `{"on": false, "to": 1}`). `on` (bool) and `to` (0.03 to 33, clamped on load with an `InvalidValue` warning naming `rate.to`): an Audio target's playback rate moves from the one it plays at to `to` over `duration` along `curve` (QLab 5 manual p. 203), in either `mode`, and holds there until it stops; its pitch follows unless the target keeps its pitch. Ignored for a Group or Text target, and for a Video target for now. A Fade cue with only `rate` set to fade is not broken for having nothing to fade. |
 | `patch_levels` | object | The levels a patch-aimed Fade moves the patch's levels to (by, for `relative`), over `duration` along `curve`: `master_db` (level or `null`), `output_db` (array of level or `null`, indexed by patch output, at most 128), `crosspoints` (array of `{"output", "device_output", "db"}` as a patch's, `-120` = not routed) and `device_output_db` (array of level or `null`, indexed by device output, at most 64). `null` entries and unlisted crosspoints are left alone; entries past the patch's size are kept and do nothing. What moves is the patch's live level, never the patch saved in the show: the patch editor shows it moving, the show is not changed, and Reset of the patch, Reset All or reopening the show puts the saved levels back. An edit of a patch level while it is faded takes that level back to the edit. With none set, a patch-aimed Fade is broken (`nothing_to_fade`); its patch's device missing breaks it too. Out of range: clamped, past the length limits: cut, each with an `InvalidValue` warning naming `patch_levels.<field>`. Absent: none set. |
+| `effects` | effects | Optional (absent: none). §5.2 "Effects", at most 8. Each entry's `id` is that of an effect of the target; `on` is whether the Fade moves it, and `params` what it moves it to. Stored only: a Fade moves no effect yet. |
 
 **`group`** — contains cues.
 
@@ -470,6 +493,7 @@ manual p. 209). A video's length is not stored; it comes from the file.
 | `levels` | as `audio` | The sound's levels and routing (AUD-06), stored, loaded and checked exactly as an Audio cue's `levels` (file channels are those of the chosen audio track). Kept when the file has no sound. |
 | `audio_track` | whole number, 0 or more | Which of the file's audio tracks plays, counted from 0 in file order. A number the file does not have plays its first track, with an `audio_track_missing` warning. |
 | `clock` | `"video"` or `"audio"` | The clock that paces the cue (QLab 5 manual p. 211): the display's (`video`, a new cue's) or the audio device of its patch (`audio`). Stored for a still too. Any other value is a wrong type and refuses the file (§3). A still is never paced; a movie on `video` whose stage is on no display plays by the audio clock. |
+| `effects` | effects | Optional (absent: none). The sound's, as an Audio cue's `effects`. |
 
 A sound key missing from a file is its default (`patch` `null`, `levels` at unity with no outputs or crosspoints, `audio_track` 0, `clock` `"video"`). A geometry key missing from a file is its default (fill stage, fit, no move, scale 1, locked, upright, no crop, anchor at the centre, opacity 1, layer 1000, smooth). Out of range: clamped (not finite: the default) with an `InvalidValue` warning naming the field. A time-and-loops key missing from a file is its default (no trims, no fades or slices, played once, not held); out of range they warn and are repaired as an Audio cue's (§3).
 
@@ -513,6 +537,7 @@ Its duration is `(end_frame - start_frame)` over the real frame rate (29.97 non-
 | `patch` | patch id or `null` | The output patch it plays on, as an Audio cue's `patch`. |
 | `duration` | seconds | 0 to the longest time; `0` (a new cue's) runs until stopped, more completes the cue after that long. |
 | `levels` | levels | As an Audio cue's `levels`, its inputs the cue's channels. |
+| `effects` | effects | Optional (absent: none). As an Audio cue's `effects`. |
 
 Out of range on load (`channels` or `first_channel` outside its range, a negative duration): put in range with an `InvalidValue` warning naming the field; a number past what the integer field holds refuses the file; an edit or paste with one is refused. A Mic cue pasted into a workspace that lacks its input or output patch takes that workspace's first of each; one with none chosen keeps none. Deleting an input patch a Mic cue uses is refused (`input_patch_in_use`) unless the edit says to delete it anyway.
 
