@@ -446,10 +446,13 @@ final class FadeEffectSection: NSView {
         }
     }
 
-    /// `place`: its place on the tab, from 1.
+    /// Its place on the tab, from 1.
+    var place: Int { didSet { if place != oldValue { namePlace() } } }
+
     init(place: Int) {
+        self.place = place
         super.init(frame: .zero)
-        setAX("effect-section-\(place)")
+        namePlace()
         title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
         trouble.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         trouble.textColor = MarkColour.caution
@@ -457,7 +460,6 @@ final class FadeEffectSection: NSView {
         // The name is cut before what is wrong is, and the button never.
         title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         trouble.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
-        remove.setAX("effect-section-remove-\(place)")
         remove.target = self
         remove.action = #selector(removeClicked)
         remove.isBordered = false
@@ -494,6 +496,11 @@ final class FadeEffectSection: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
+    private func namePlace() {
+        setAX("effect-section-\(place)")
+        remove.setAX("effect-section-remove-\(place)")
+    }
+
     func show(_ shown: Shown) {
         title.stringValue = shown.title
         title.toolTip = shown.title
@@ -507,7 +514,11 @@ final class FadeEffectSection: NSView {
         settings.show(shown.settings)
     }
 
-    @objc private func removeClicked() { if !isLocked { onRemove?() } }
+    /// The button leaves the keys with the window: what is typed in any box of the tab is taken first.
+    @objc private func removeClicked() {
+        remove.window?.makeFirstResponder(nil)
+        if !isLocked { onRemove?() }
+    }
 }
 
 /// Every effect a Fade can move, one under the other, so that all it changes is seen at once.
@@ -539,28 +550,40 @@ final class FadeEffectsView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    /// Shows `new`, the effects of the Fade `cue`. A section keeps its controls while the same effects are shown,
-    /// so a drag or typing under way is not lost to a change elsewhere in the show.
+    /// Shows `new`, the effects of the Fade `cue`. An effect keeps its section, wherever it moves to, while it is
+    /// listed, so a drag or typing under way in it is not lost to a change of the others.
     func show(cue: String, _ new: [FadeEffectSection.Shown]) {
         if self.cue != cue { board.scrollToTop() }
         self.cue = cue
+        var gone: [FadeEffectSection] = []
         if shown != new.map(\.id) {
+            var left = Dictionary(zip(shown, sections), uniquingKeysWith: { first, _ in first })
             let old = sections
-            (shown, sections) = (new.map(\.id), [])
-            for section in old {
-                section.settings.show(nil)
-                section.removeFromSuperview()
-            }
             sections = new.enumerated().map { n, effect in
-                let section = FadeEffectSection(place: n + 1)
-                section.isLocked = isLocked
-                onMade?(section, effect.id)
-                board.add(section)
-                return section
+                if let kept = left.removeValue(forKey: effect.id) {
+                    kept.place = n + 1
+                    return kept
+                }
+                let made = FadeEffectSection(place: n + 1)
+                made.isLocked = isLocked
+                onMade?(made, effect.id)
+                board.add(made)
+                return made
             }
+            shown = new.map(\.id)
+            // Moved within the column, never taken out of it: a view taken out loses the keys and its drag.
+            for (n, section) in sections.enumerated() where board.column.arrangedSubviews[n] !== section {
+                board.column.insertArrangedSubview(section, at: n)
+            }
+            gone = old.filter { section in !sections.contains { $0 === section } }
         }
         for (section, effect) in zip(sections, new) { section.show(effect) }
         board.say(new.isEmpty ? loc("inspector.videoFx.none") : nil)
+        // Last: a drag that ends with its section shows the tab again, with what it has by then.
+        for section in gone {
+            section.settings.show(nil)
+            section.removeFromSuperview()
+        }
     }
 
     func letGo() { sections.forEach { $0.settings.letGo() } }

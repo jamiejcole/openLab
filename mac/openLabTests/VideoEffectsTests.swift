@@ -333,6 +333,15 @@ extension VideoCueTests {
         XCTAssertNotEqual(brightness.field.backgroundColor, FadeGeometryPanel.tickedFill)
         try XCTUnwrap(brightness.fades).performClick(nil)
         await soon("ticked") { self.pictures(Self.fadeOfGhost).first?.ticks == ["brightness"] }
+        // The rate row on this tab edits the Fade's rate, as the one on its Audio FX tab does.
+        fadeFx.rate.check.performClick(nil)
+        await soon("the rate's box") { self.kind(Self.fadeOfGhost)?["rate"]?["on"] == .bool(true) }
+        try typeInto(fadeFx.rate.field, "2")
+        await soon("the rate to fade to") { self.kind(Self.fadeOfGhost)?["rate"]?["to"]?.doubleValue == 2 }
+        XCTAssertEqual(fadeFx.rate.field.stringValue, "2")
+        for _ in 0..<2 { _ = await store.undo() }
+        await soon("two steps of undo") { self.kind(Self.fadeOfGhost)?["rate"]?["on"] != .bool(true) }
+        XCTAssertEqual(fadeFx.rate.check.state, .off)
         try typeInto(brightness.field, "-0.4")
         await soon("changed") { self.value(Self.fadeOfGhost, 0, "brightness") == -0.4 }
         XCTAssertEqual(brightness.field.backgroundColor, FadeGeometryPanel.tickedFill, "its box stands out")
@@ -407,6 +416,70 @@ extension VideoCueTests {
         XCTAssertEqual(value(Self.oddFade, 0, "contrast"), 1.5, "the target's")
         XCTAssertEqual(try fadeSettings(0).flags["contrast"]?.isHidden, true)
         await soon("the lost one went, and the Fade is mended") { self.brokenTip(Self.oddFade) == nil }
+    }
+
+    /// Fade that holds an effect its target has lost → a number typed for another effect, not entered, and the lost
+    /// one's remove button clicked → the number is the Fade's and the lost one has gone. The target's effects are
+    /// reordered and taken off meanwhile → what is typed for another stays, and a drag of another goes on.
+    func testAFadesTypingAndDragSurviveAChangeOfTheListOfEffects() async throws {
+        try await openVideoShow("VideoEffects")
+        try await showFx(Self.oddFade)
+        func type(_ text: String, in field: NSTextField) throws {
+            XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+        // The effects of the Fade's target changed as by another client.
+        func change(_ edit: EffectEdit, _ why: String) async {
+            let command = Command(
+                .object([
+                    "type": .string("set_cue_property"), "id": .string(Self.ghost.raw),
+                    "property": edit.property(in: .picture),
+                ]))
+            await send(command, why)
+        }
+        let lost = try XCTUnwrap(fadeFx.list.sections.last)
+        XCTAssertFalse(lost.remove.isHidden)
+        let colour = fadeFx.list.sections[0]
+        let contrast = try XCTUnwrap(colour.settings.controls["contrast"])
+        try type("0.7", in: contrast.field)
+        lost.remove.performClick(nil)
+        await soon("the number typed, and the lost one gone") {
+            self.value(Self.oddFade, 0, "contrast") == 0.7 && self.pictures(Self.oddFade).count == 2
+                && self.fadeFx.list.sections.count == 4
+        }
+        XCTAssertNil(lost.superview)
+        XCTAssertEqual(contrast.field.stringValue, "0.70")
+
+        try type("0.9", in: contrast.field)
+        let ids = pictures(Self.ghost).map(\.id)
+        await change(.move(ids[0], to: 1), "reordered")
+        await soon("the colour effect is second") {
+            self.fadeFx.list.sections.count == 4 && self.fadeFx.list.sections[1] === colour
+        }
+        XCTAssertTrue(fadeFx.list.board.column.arrangedSubviews[1] === colour, "drawn there too")
+        XCTAssertEqual(colour.accessibilityIdentifier(), "effect-section-2")
+        await change(.remove(ids[2]), "one taken off")
+        await soon("three are left") { self.fadeFx.list.sections.count == 3 }
+        XCTAssertEqual(contrast.field.currentEditor()?.string, "0.9", "still being typed")
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(nil))
+        await soon("entered") { self.value(Self.oddFade, 0, "contrast") == 0.9 }
+
+        let slider = try XCTUnwrap(colour.settings.controls["saturation"]?.slider)
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let (from, middle) = (slider.knobX, slider.bounds.midY)
+        slider.mouseDown(with: try mouse(.leftMouseDown, slider, NSPoint(x: from, y: middle)))
+        slider.mouseDragged(with: try mouse(.leftMouseDragged, slider, NSPoint(x: from + 6, y: middle)))
+        await soon("a step of the drag") { (self.value(Self.oddFade, 0, "saturation") ?? 0) > 0 }
+        await change(.move(ids[0], to: 0), "reordered back")
+        await soon("the colour effect is first") { self.fadeFx.list.sections.first === colour }
+        XCTAssertTrue(slider.isDragging, "the drag goes on")
+        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        let end = NSPoint(x: slider.bounds.maxX + 20, y: slider.bounds.midY)
+        slider.mouseDragged(with: try mouse(.leftMouseDragged, slider, end))
+        slider.mouseUp(with: try mouse(.leftMouseUp, slider, end))
+        await soon("where it was let go") { self.value(Self.oddFade, 0, "saturation") == 4 }
     }
 
     /// A relative Fade holds signed amounts: a slider goes both ways about no change. The same number in an
