@@ -9,16 +9,17 @@
 //! **LTC** is read from one channel of an input patch's device through a plain tap: the audio
 //! thread only copies the channel into a ring (as it does for a Mic cue), and the bits are read
 //! here. A frame read is dated on the audio clock by where its sample lies in what the input
-//! has delivered: the input's sample 0 sits at an anchor, the lowest `now - delivered` seen
-//! (a wake that comes just after a callback sees the least delay), allowed to rise slowly so an
+//! has delivered: the input's sample 0 sits at an anchor, the lowest `now - delivered` seen (a
+//! wake that comes just after a callback sees the least delay), allowed to rise slowly so an
 //! input clock a little slower than the outputs' is followed, and set again at once when the
 //! input dropped frames. An input may also lose sound without a word (callbacks the computer
 //! had no time for): everything after comes later than the anchor says, for good. A delivery
 //! that comes late may only be a late one, so while they do, the frames read are held, the
 //! follower's clock running on by itself, until one comes on time (they are dated as ever) or
 //! none has for [`LAG_SECONDS`] of sound (the anchor moves by the least they were late). So no
-//! frame is ever dated wrongly, which would take the clock ahead and back again. **MTC** comes from the MIDI thread's messages (quarter frames, full
-//! frames as SysEx), dated at the wake that hands them over.
+//! frame is ever dated wrongly, which would take the clock ahead and back again. **MTC** comes
+//! from the MIDI thread's messages (quarter frames, full frames as SysEx), dated at the wake
+//! that hands them over.
 //!
 //! A cue starts at the wake that finds the code past its trigger, from where it would be by
 //! then (the follower's offset), so its sound lines up with the code whatever the wake's
