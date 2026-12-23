@@ -133,6 +133,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - A Fade's Geometry tab has a Curve and Path switch (`inspector/fade_path.rs`, the Mac's). Path keeps the left column and its foot, and puts the two axes (while the values are chosen one by one), the canvas and the path's settings where the values and the preview were.
   - While it follows its path the Curve and Levels tabs are off (`Tab::off`): a path does not use them.
   - `ui/path_canvas.rs` draws the canvas, black in light and dark, and keeps the tool, zoom, pan and chosen points; `src/fade_path.rs` holds the pure rules. Each edit gives back all the points, built on the edits not answered yet; a drag of points is one undo step.
+    With Alt held a wheel's notch zooms by the Mac's 2 percent (counted from the raw wheel events). What is typed in a point's field ends by a press on the canvas, not by one in the point fields lying over it.
   - The canvas senses clicks only and follows the pointer itself: with drags too, egui gives it the press on a tool drawn over it.
   - A path's point may be millions of points off the canvas, so only what is in view is dashed, marked or drawn.
   - After a press in it the canvas has the arrows, Delete and Ctrl+A (its points, not the cues); Esc chooses no point and panics, as everywhere.

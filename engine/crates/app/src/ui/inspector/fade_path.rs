@@ -395,8 +395,11 @@ fn canvas(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
     if !locked {
         view.win.inspector.take_keys(canvas_id);
     }
-    if ctx.input(|i| i.pointer.any_pressed()) && response.contains_pointer() {
-        // What is typed of the points chosen before this press is theirs.
+    let pressed =
+        response.is_pointer_button_down_on() || response.clicked() || response.middle_clicked();
+    if pressed && ctx.input(|i| i.pointer.any_pressed()) {
+        // What is typed of the points chosen before this press is theirs. A press in their own
+        // fields, which lie over the canvas, is not the canvas's.
         end_typing(view);
     }
     let Some(stored) = view.doc.store.cue(id) else {

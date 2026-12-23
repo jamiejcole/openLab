@@ -155,7 +155,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         picture::within(ui, foot, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.spacing_mut().interact_size.y = Size::Small.height();
-            levels::foot(ui, view, chosen, (87.0, 70.0), 8.0);
+            levels::foot(ui, view, chosen, (82.0, 75.0), 8.0);
         });
         if along_path {
             return;
@@ -258,8 +258,8 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         });
     }
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        ui.add_space(TICKS);
+        // The pop-up starts where the boxes do.
+        ui.add_space(TICKS + 6.0);
         let items: Vec<_> = geometry::ROTATION_TYPES
             .iter()
             .map(|t| (*t, strings::rotation_type(*t).to_owned()))

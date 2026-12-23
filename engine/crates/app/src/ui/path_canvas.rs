@@ -169,6 +169,15 @@ fn point(p: [f64; 2]) -> Pos2 {
     pos2(p[0] as f32, p[1] as f32)
 }
 
+/// How far a wheel was turned as the Mac counts it: a notch one step, a trackpad's points each
+/// one.
+fn wheel_steps(event: &Event) -> f32 {
+    match event {
+        Event::MouseWheel { delta, .. } => delta.x + delta.y,
+        _ => 0.0,
+    }
+}
+
 /// Where the point nearest `at` is in the list, if one is within reach; of two as near, the later
 /// one, which is drawn over the other.
 fn hit(points: &[Pair], view: &View, at: Pos2) -> Option<usize> {
@@ -269,12 +278,14 @@ impl Canvas {
         if !response.contains_pointer() {
             return;
         }
-        let (by, alt) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers.alt));
-        if by == egui::Vec2::ZERO {
-            return;
-        }
+        let (by, alt, turned) = ui.input(|i| {
+            let turned: f32 = i.events.iter().map(wheel_steps).sum();
+            (i.smooth_scroll_delta, i.modifiers.alt, turned)
+        });
         if alt {
-            self.zoom_by((f64::from(by.x + by.y) * 0.02).clamp(-3.0, 3.0).exp());
+            if turned != 0.0 {
+                self.zoom_by((f64::from(turned) * 0.02).clamp(-3.0, 3.0).exp());
+            }
         } else {
             self.pan[0] += f64::from(by.x);
             self.pan[1] += f64::from(by.y);
