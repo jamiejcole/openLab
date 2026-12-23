@@ -79,7 +79,7 @@ pub struct Editor {
     /// The canvas is to be scrolled to its middle.
     pub(super) centre: bool,
     /// What is being typed in one of its fields.
-    pub(super) draft: Option<(Id, String)>,
+    pub(super) draft: super::Drafts,
     /// The edits sent and not answered yet, oldest first.
     sent: Vec<(u64, Command)>,
     tickets: u64,
@@ -120,7 +120,7 @@ impl Editor {
             locked: false,
             scale: None,
             centre: false,
-            draft: None,
+            draft: super::Drafts::default(),
             sent: Vec::new(),
             tickets: 0,
             dragging: None,
@@ -468,7 +468,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
     if !open {
         // What is being typed is kept as the window goes: its field ends the typing when it is
         // drawn once more.
-        if editor.draft.is_some() && !editor.closing {
+        if !editor.draft.is_empty() && !editor.closing {
             editor.closing = true;
             return true;
         }

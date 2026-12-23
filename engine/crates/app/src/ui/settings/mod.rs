@@ -8,6 +8,7 @@
 //! [`Do::Settings`]: super::window::Do::Settings
 
 mod audio;
+mod drafts;
 mod general;
 mod inputs;
 mod keys;
@@ -44,6 +45,7 @@ pub(crate) use general::{open_in_its_app, reveal};
 pub(crate) use keys::{answered as key_answered, record as record_key};
 pub(crate) use stage_editor::take_canvas_keys;
 
+use self::drafts::Drafts;
 use super::controls::{self, Button, Segment};
 use super::questions::{self, Kind, Reply};
 use super::tool_window::{self, Tool, Which};
@@ -208,11 +210,11 @@ fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
 pub struct State {
     /// The page whose answers were last asked for: they are asked again when another is shown.
     asked: Option<Page>,
-    /// What is being typed in a field, until typing ends.
-    draft: Option<(Id, String)>,
+    /// What is being typed in its fields, until typing ends.
+    draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
     /// ends the one and leaves the other.
-    patch_draft: Option<(Id, String)>,
+    patch_draft: Drafts,
     /// The next key pressed becomes this action's key.
     pub capture: Option<TransportKey>,
     /// Why the key last pressed for an action was not taken: said under the action's name until an
@@ -308,8 +310,8 @@ pub struct OscState {
 impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
-        self.draft = None;
-        self.patch_draft = None;
+        self.draft.clear();
+        self.patch_draft.clear();
         self.patch_typing = None;
         self.end_capture();
     }
@@ -365,8 +367,8 @@ impl State {
     pub(super) fn ask_end(&mut self, editors: bool) -> bool {
         // Only what will be ended counts, or it would be waited for again.
         let in_editors =
-            self.patch_draft.is_some() || self.editors.iter().any(|e| e.draft.is_some());
-        if self.draft.is_none() && !(editors && in_editors) {
+            !self.patch_draft.is_empty() || self.editors.iter().any(|e| !e.draft.is_empty());
+        if self.draft.is_empty() && !(editors && in_editors) {
             return false;
         }
         self.end_asked = Some(editors);
@@ -384,16 +386,16 @@ impl State {
             return false;
         };
         // A draft whose field was not drawn goes, so it cannot be waited for again.
-        self.draft = None;
+        self.draft.clear();
         if editors {
-            self.patch_draft = None;
+            self.patch_draft.clear();
             self.patch_typing = None;
         }
         let mut refused = self.problem.is_some();
         self.front |= refused;
         for editor in &mut self.editors {
             if editors {
-                editor.draft = None;
+                editor.draft.clear();
             }
             if !editor.message.is_empty() {
                 editor.front = true;
@@ -405,7 +407,7 @@ impl State {
 
     /// Whether text is being typed in one of its fields.
     pub fn typing(&self) -> bool {
-        self.draft.is_some() || self.patch_draft.is_some()
+        !self.draft.is_empty() || !self.patch_draft.is_empty()
     }
 
     /// Nothing is waited for any more: the fields keep the keys.
@@ -925,7 +927,7 @@ pub(super) fn field_sized(
 /// shows again.
 pub(super) fn field_in(
     ui: &mut Ui,
-    draft: &mut Option<(Id, String)>,
+    draft: &mut Drafts,
     name: &str,
     shown: &str,
     width: f32,
@@ -934,23 +936,12 @@ pub(super) fn field_in(
 ) -> Option<String> {
     let id = ui.make_persistent_id(name);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        draft.take_if(|(d, _)| *d == id);
+        draft.drop_text(id);
     }
-    let mut text = match draft {
-        Some((d, text)) if *d == id => text.clone(),
-        _ => shown.to_owned(),
-    };
+    let mut text = draft.text(id, shown);
     let response = appkit_field(ui, &mut text, id, width, align, size);
     named(&response, name, &text);
-    if response.has_focus() || response.changed() {
-        *draft = Some((id, text));
-    }
-    if response.lost_focus()
-        && let Some((_, text)) = draft.take_if(|(d, _)| *d == id)
-    {
-        return (text != shown).then_some(text);
-    }
-    None
+    draft.drawn(&response, text, shown)
 }
 
 /// A dialog's field: what is typed is in `text` as it is typed.

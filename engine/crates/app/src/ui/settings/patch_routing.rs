@@ -273,14 +273,13 @@ fn crosspoints(
                 let id = pane.ui.make_persistent_id(&name);
                 // Selected once, as the box opens: the draft is kept from its second frame, and selecting
                 // there again would let the next key replace the first.
-                let was = matches!(&state.draft, Some((k, _)) if *k == id)
-                    || pane.ui.memory(|m| m.has_focus(id));
+                let was = state.draft.holds(id) || pane.ui.memory(|m| m.has_focus(id));
                 let shown = level.map(levels::text).unwrap_or_default();
                 let typed = level_box(&mut pane.ui, state, look, &name, &shown, cell, look.text);
                 if !was {
                     pane.ui.memory_mut(|m| m.request_focus(id));
                     crate::ui::cue_list::select_all(pane.ui.ctx(), id);
-                } else if !matches!(&state.draft, Some((k, _)) if *k == id) {
+                } else if !state.draft.holds(id) {
                     state.patch_typing = None;
                 }
                 if let Some(typed) = typed {
@@ -585,11 +584,7 @@ fn level_box(
     colour: Color32,
 ) -> Option<String> {
     let id = ui.make_persistent_id(name);
-    let shown = shown.to_owned();
-    let mut text = match &state.draft {
-        Some((d, text)) if *d == id => text.clone(),
-        _ => shown.clone(),
-    };
+    let mut text = state.draft.text(id, shown);
     let focused = ui.memory(|m| m.has_focus(id));
     let painter = ui.painter();
     painter.rect_filled(rect, 3, look.well);
@@ -613,15 +608,7 @@ fn level_box(
     );
     crate::ui::cue_list::select_on_tab(&response);
     super::named(&response, name, &text);
-    if response.has_focus() || response.changed() {
-        state.draft = Some((id, text));
-    }
-    if response.lost_focus()
-        && let Some((_, text)) = state.draft.take_if(|(d, _)| *d == id)
-    {
-        return (text != shown).then_some(text);
-    }
-    None
+    state.draft.drawn(&response, text, shown)
 }
 
 /// A vertical fader from the least level to the most: a press or a drag puts its knob under the

@@ -3624,3 +3624,108 @@ fn closing_keeps_what_is_still_typed_in_a_cue_lists_field() {
     s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
     assert_eq!(s.store().workspace().cue_lists[0].name, "Act two");
 }
+
+fn at_field(s: &Screen, name: &str) -> egui::Pos2 {
+    let field = s.h.get_by_role_and_label(Role::TextInput, name);
+    field.rect().center()
+}
+
+/// A click from one field to another ends the typing in the first, as the Mac's fields do: what was
+/// typed there is kept.
+#[test]
+fn a_typed_setting_is_kept_when_the_next_field_is_clicked() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    left_typing(&mut s, words::GO_INTERVAL, "1.5");
+    let at = at_field(&s, words::PANIC_TIME);
+    s.click_at(at, NONE);
+    s.settle();
+    let now = s.store().workspace().settings.min_go_interval;
+    assert_eq!(
+        now, 1.5,
+        "the field above, left by a click on the one below"
+    );
+}
+
+/// The same, for the field above the one typed in.
+#[test]
+fn a_typed_setting_is_kept_when_the_field_above_is_clicked() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    left_typing(&mut s, words::PANIC_TIME, "4");
+    let at = at_field(&s, words::GO_INTERVAL);
+    s.click_at(at, NONE);
+    s.settle();
+    let now = s.store().workspace().settings.panic_duration;
+    assert_eq!(
+        now, 4.0,
+        "the field below, left by a click on the one above"
+    );
+}
+
+#[test]
+fn a_destinations_port_typed_is_kept_when_its_address_is_clicked() {
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let at = s.store().workspace().network_patches.len() - 1;
+    let port = words::row_field(words::COL_PORT, at);
+    left_typing(&mut s, &port, "8000");
+    let host = at_field(&s, &words::row_field(words::COL_HOST, at));
+    s.click_at(host, NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().network_patches[at].port, 8000);
+}
+
+#[test]
+fn a_patch_level_typed_is_kept_when_the_next_box_is_clicked() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    let name = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_ROUTING);
+    s.settle();
+    left_typing(&mut s, &words::output_level(0), "-12");
+    let next = at_field(&s, &words::output_level(1));
+    s.click_at(next, NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().patches[0].outputs[0].level_db, -12.0);
+}
+
+#[test]
+fn a_region_height_typed_is_kept_when_the_width_is_clicked() {
+    let mut s = settings(words::PAGE_VIDEO);
+    let stage = s.store().workspace().stages[0].name.clone();
+    s.click(&words::edit_named(&stage));
+    s.settle();
+    left_typing(&mut s, words::REGION_HEIGHT, "540");
+    let at = at_field(&s, words::REGION_WIDTH);
+    s.click_at(at, NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().stages[0].regions[0].height, 540);
+}
+
+/// With the shape kept, a typed width moves the height too: Tab then goes to a height that shows
+/// that, and leaves both as they are.
+#[test]
+fn tab_through_a_regions_size_keeps_the_width_typed_with_the_shape_kept() {
+    let mut s = settings(words::PAGE_VIDEO);
+    let stage = s.store().workspace().stages[0].name.clone();
+    s.click(&words::edit_named(&stage));
+    s.settle();
+    s.click(words::ASPECT_LOCK);
+    s.settle();
+    let size = |s: &Screen| {
+        let r = &s.store().workspace().stages[0].regions[0];
+        (r.width, r.height)
+    };
+    assert_eq!(size(&s), (1920, 1080));
+    left_typing(&mut s, words::REGION_WIDTH, "960");
+    s.key(NONE, Key::Tab);
+    s.settle();
+    assert_eq!(size(&s), (960, 540), "the width typed, the height with it");
+    s.key(NONE, Key::Tab);
+    s.settle();
+    assert_eq!(size(&s), (960, 540), "nothing was typed in the height");
+}

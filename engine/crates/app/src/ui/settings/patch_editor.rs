@@ -662,7 +662,7 @@ fn cue_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
                         },
                     );
                 }
-                let typing = matches!(&view.win.settings.draft, Some((d, _)) if *d == field);
+                let typing = view.win.settings.draft.holds(field);
                 if output.name.is_empty() && !typing {
                     let line = Size::Regular.line();
                     let at = form.y + (field_h - line) / 2.0;
