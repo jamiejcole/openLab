@@ -104,7 +104,7 @@ impl Run<'_> {
         let patches = &self.s.store().workspace().patches;
         let patch = patches.iter().find(|p| p.id == patch)?;
         let effects = openlab_app::effects::chain(patch, at)?.effects;
-        let title = openlab_app::effects::title(effects.iter().nth(row.checked_sub(1)?)?);
+        let title = openlab_app::effects::title(effects.to_vec().get(row.checked_sub(1)?)?);
         let name = fx::of_output(&title, &fx::place(at));
         match stem {
             "" => named(Role::ListItem, name),
