@@ -13,7 +13,9 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 ## Must not break
 - MIDI never blocks the control thread. Device listing, opening, receiving and sending run on the MIDI thread (`openlab-midi`, `control/midi/io.rs`); the system's input callbacks (CoreMIDI's, midir's elsewhere) only parse and queue. The control thread only `try_send`s.
 - Everything is bounded.
-  - Input: a turn of the control loop acts on at most 64 messages (`MIDI_EVENTS_PER_TURN`) and at most 512 wait for the next ticks (`MAX_MIDI_WAITING`; more are refused and counted, logged at most once a second). A stop, pause, panic or reset, a key's release that stops and a note that fires a Stop cue neither wait nor count (skill `engine-control`, "Stops against waiting starts"). Only the control thread can tell them, so messages it has not read yet are bounded apart, at 65,536 (`MAX_MIDI_UNREAD`): that many come only while the loop stands still,
+  - Input: a turn of the control loop acts on at most 64 messages (`MIDI_EVENTS_PER_TURN`) and at most 512 wait for the next ticks (`MAX_MIDI_WAITING`; more are refused and counted, logged at most once a second).
+    A stop, pause, panic or reset, a key's release that stops and a note that fires a Stop cue neither wait nor count (skill `engine-control`, "Stops against waiting starts").
+    Only the control thread can tell them, so messages it has not read yet are bounded apart, at 65,536 (`MAX_MIDI_UNREAD`): that many come only while the loop stands still.
   - a packet of more than 64 messages is handed over in parts, 64 devices a list, 1024 sends waiting (`MAX_SENDS_WAITING`; more fail as a `midi_send_failed` notice).
   - Garbage bytes never panic (fuzzed: `fuzz/fuzz_targets/midi.rs`, body `fuzz/src/midi_input.rs`, run on stable by core's `tests/fuzz_midi.rs` over `fuzz/midi-seeds`; `parse_midi` is total: running status, real-time bytes inside messages, cut-off and over-long SysEx all handled).
 - A device plugged in after start, or one that comes back, is listed and opened. A name whose device changed between looks is closed and reopened at once.
