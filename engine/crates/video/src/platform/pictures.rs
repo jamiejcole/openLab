@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use openlab_core::stage_link::MAX_PICTURES;
+use openlab_core::stage_link::{FileId, MAX_PICTURES};
 use openlab_core::video_probe::{MAX_PICTURE_PIXELS, picture_size_plays};
 
 use super::paint::{Colour, Graphics, TextureFormat, hap_texture};
@@ -117,6 +117,9 @@ const READING_STILL: &str = "reading the image";
 const READING_TRACKS: &str = "reading the movie's tracks";
 const DECODING_FIRST: &str = "decoding its first frame";
 
+/// The most times one open opens a movie whose file is replaced each time while it does.
+const OPEN_TRIES: u32 = 3;
+
 /// Decode threads alive at once, stuck ones included: past this a new picture is refused
 /// instead of starting another thread.
 const MAX_DECODERS: usize = 2 * MAX_PICTURES;
@@ -183,7 +186,7 @@ fn since(t: Instant) -> Duration {
 
 /// What the main thread learns of a picture when it polls.
 pub enum Polled {
-    Opened,
+    Opened(Option<FileId>),
     Failed(String),
 }
 
@@ -226,6 +229,8 @@ struct Mail {
     waiting_since: Option<Instant>,
     /// The picture's size, once its file is open.
     opened: Option<(u32, u32)>,
+    /// Which file a movie's is.
+    file: Option<FileId>,
     /// Decoder to main: the newest frame not yet taken.
     frame: Option<Frame>,
     failed: Option<String>,
@@ -421,7 +426,7 @@ impl<G: Graphics> Picture<G> {
             return None;
         }
         self.told_open = true;
-        Some(Polled::Opened)
+        Some(Polled::Opened(mail.file))
     }
 
     /// Why the movie was opened again after its reader failed, once, if it was since the last
@@ -546,7 +551,7 @@ impl<G: Graphics> Picture<G> {
             .collect();
         let mut over = false;
         match self.poll() {
-            Some(Polled::Opened) => events.push(PictureEvent::Opened(id)),
+            Some(Polled::Opened(file)) => events.push(PictureEvent::Opened(id, file)),
             Some(Polled::Failed(why)) => {
                 over = true;
                 events.push(PictureEvent::Failed(id, why));
@@ -709,6 +714,7 @@ fn decode<S: Source>(
     {
         let mut mail = shared.lock();
         mail.opened = Some(movie.source.size());
+        mail.file = movie.file;
         mail.frame = first;
         // A position asked while the file opened is timed from now: the open had its own limit.
         if mail.waiting_since.is_some() {
@@ -835,6 +841,30 @@ pub fn picture_size(w: usize, h: usize) -> Result<(u32, u32), String> {
     }
 }
 
+/// Opens movie `file` with `open`, and tells which file that was: the platform opens it by its
+/// path, so it is the one found there both before and after. Another put there meanwhile: opened
+/// again.
+fn open_known<S>(
+    file: &str,
+    open: impl Fn(&str) -> Result<S, String>,
+) -> Result<(S, Option<FileId>), String> {
+    let there = || {
+        let about = std::fs::metadata(file).ok()?;
+        FileId::of(&about)
+    };
+    let mut before = there();
+    let mut tries = 1;
+    loop {
+        let source = open(file);
+        let after = there();
+        if after == before || tries >= OPEN_TRIES {
+            return Ok((source?, after));
+        }
+        before = after;
+        tries += 1;
+    }
+}
+
 /// A second reader opened at a jump's place ahead of the jump, with its first frame read.
 struct Spare<R> {
     from: f64,
@@ -845,6 +875,8 @@ struct Spare<R> {
 /// A movie read in order on its decode thread.
 struct Movie<S: Source> {
     source: S,
+    /// Which file `source` is.
+    file: Option<FileId>,
     reader: Option<S::Reader>,
     /// The next pass's reader, ready before a loop's seam.
     spare: Option<Spare<S::Reader>>,
@@ -895,8 +927,9 @@ impl<S: Source> Movie<S> {
         if !Path::new(file).is_file() {
             return Err("the file is not there".into());
         }
-        let source = S::open(file)?;
+        let (source, id) = open_known(file, S::open)?;
         Ok(Self {
+            file: id,
             frame: source.frame_time(),
             source,
             reader: None,
@@ -1459,6 +1492,31 @@ mod tests {
     /// A crash switch waits for every decode thread's media framework call in flight to end
     /// before it crashes the stage host: it never returns while one is in flight, and does
     /// once the last ends.
+    /// Another file put at the path while the movie is opened: it is opened again, so which file
+    /// is told is the one opened.
+    #[test]
+    fn a_movie_replaced_while_it_is_opened_is_opened_again_as_the_one_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let (movie, new) = (dir.path().join("a.mov"), dir.path().join("new.mov"));
+        std::fs::write(&movie, "old").unwrap();
+        std::fs::write(&new, "the new one").unwrap();
+        let id = |p: &Path| FileId::of(&std::fs::metadata(p).unwrap());
+        let second = id(&new);
+        assert_ne!(id(&movie), second);
+        let opens = std::cell::Cell::new(0);
+        let open = |file: &str| {
+            opens.set(opens.get() + 1);
+            let read = std::fs::read_to_string(file).map_err(|e| e.to_string());
+            if opens.get() == 1 {
+                std::fs::rename(&new, &movie).unwrap();
+            }
+            read
+        };
+        let (read, told) = open_known(movie.to_str().unwrap(), open).unwrap();
+        assert_eq!((read.as_str(), told), ("the new one", second));
+        assert_eq!(opens.get(), 2);
+    }
+
     #[test]
     fn a_test_crash_waits_for_the_media_calls_in_flight() {
         use std::sync::atomic::AtomicBool;

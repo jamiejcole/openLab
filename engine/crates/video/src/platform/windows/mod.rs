@@ -1096,7 +1096,13 @@ mod tests {
         assert_eq!(frame(&mut win, 2, 0.0), Some(0));
         let mut opened = win.take_picture_events();
         opened.sort_by_key(|e| format!("{e:?}"));
-        assert_eq!(opened, [PictureEvent::Opened(1), PictureEvent::Opened(2)]);
+        assert!(
+            matches!(
+                opened.as_slice(),
+                [PictureEvent::Opened(1, Some(_)), PictureEvent::Opened(2, _)]
+            ),
+            "{opened:?}"
+        );
 
         win.pretend_lost = true;
         assert_eq!(frame(&mut win, 1, 1.05), Some(26));

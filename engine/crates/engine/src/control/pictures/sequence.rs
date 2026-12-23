@@ -177,6 +177,15 @@ impl DocCx<'_> {
             }
             members.push((*id, w, l.cue, l.run));
         }
+        // One opened of two files is opened again, and its sequence waits for it as for any
+        // member still opening.
+        let mut parted = false;
+        for (id, ..) in &members {
+            parted |= self.mixed(*id) && self.open_again(*id, fx);
+        }
+        if parted {
+            return false;
+        }
         let first = (members.iter().map(|(_, w, ..)| w.at))
             .chain(self.doc.voices.gated(group))
             .min();
@@ -194,6 +203,7 @@ impl DocCx<'_> {
             }
             let on = w.at.saturating_add(shift);
             self.play_from(cue, run, w, on, fx);
+            self.hold_to_one_file(id, fx);
         }
         self.open_sounds(group, shift, fx);
         self.send_stops(group, shift, fx);

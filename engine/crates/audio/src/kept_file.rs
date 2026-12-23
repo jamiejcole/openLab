@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 
+use openlab_core::stage_link::FileId;
 use symphonia::core::io::MediaSource;
 
 use crate::decode::MediaError;
@@ -22,7 +23,16 @@ use crate::mp4_check::cut_short;
 /// The file its first stream opened, shared by its clones. Every default one is its own: two
 /// voices never share a file through it.
 #[derive(Clone, Default)]
-pub struct KeptFile(Arc<Mutex<Option<Arc<Kept>>>>);
+pub struct KeptFile(Arc<Mutex<Slot>>);
+
+#[derive(Default)]
+struct Slot {
+    kept: Option<Arc<Kept>>,
+    /// The file the first stream must find.
+    must_be: Option<FileId>,
+    /// It found another.
+    refused: bool,
+}
 
 /// Always equal: a `MovieTrack` names the same track of the same path whether or not its file is
 /// open yet.
@@ -40,12 +50,15 @@ impl fmt::Debug for KeptFile {
     }
 }
 
-/// `None` only while it is dropped.
-struct Kept(Option<File>);
+struct Kept {
+    /// `None` only while it is dropped.
+    file: Option<File>,
+    id: Option<FileId>,
+}
 
 impl Kept {
     fn file(&self) -> io::Result<&File> {
-        (self.0.as_ref()).ok_or_else(|| io::ErrorKind::NotFound.into())
+        (self.file.as_ref()).ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 }
 
@@ -62,20 +75,45 @@ impl Drop for Kept {
                 .ok()
                 .map(|_| tx)
         });
-        if let (Some(file), Some(closer)) = (self.0.take(), closer) {
+        if let (Some(file), Some(closer)) = (self.file.take(), closer) {
             let _ = closer.send(file);
         }
     }
 }
 
 impl KeptFile {
-    fn lock(&self) -> MutexGuard<'_, Option<Arc<Kept>>> {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether a stream has opened the file.
-    pub(crate) fn is_open(&self) -> bool {
-        self.lock().is_some()
+    pub fn is_open(&self) -> bool {
+        self.lock().kept.is_some()
+    }
+
+    /// Which file it is, once a stream has opened it (none where the volume does not tell). It
+    /// was asked when it was opened: nothing is read here.
+    pub fn id(&self) -> Option<FileId> {
+        self.lock().kept.as_ref()?.id
+    }
+
+    /// Whether the file kept is `file`, as far as the volume tells. Not opened yet: `true`, and
+    /// a stream that then finds another there fails with [`MediaError::Changed`] before it reads
+    /// any of it ([`Self::refused`]).
+    pub fn must_be(&self, file: FileId) -> bool {
+        let mut slot = self.lock();
+        match &slot.kept {
+            Some(kept) => kept.id.is_none_or(|id| id == file),
+            None => {
+                slot.must_be = Some(file);
+                true
+            }
+        }
+    }
+
+    /// Whether a stream found another file than [`Self::must_be`] asked for.
+    pub fn refused(&self) -> bool {
+        self.lock().refused
     }
 
     /// Whether the file kept is a movie only partly written, so its streams end early or never
@@ -86,8 +124,8 @@ impl KeptFile {
 
     /// Keeps the file `other` keeps from now on, for every clone.
     pub(crate) fn take_over(&self, other: &Self) {
-        let file = other.lock().clone();
-        *self.lock() = file;
+        let file = other.lock().kept.clone();
+        self.lock().kept = file;
     }
 
     /// Reads the file kept, or the one `open` opens, which is kept from then on. Blocking.
@@ -95,13 +133,25 @@ impl KeptFile {
         &self,
         open: impl FnOnce() -> Result<File, MediaError>,
     ) -> Result<KeptReader, MediaError> {
-        let held = self.lock().clone();
+        let held = self.lock().kept.clone();
         let kept = match held {
             Some(kept) => kept,
             None => {
-                let file = Arc::new(Kept(Some(open()?)));
+                let file = open()?;
+                let id = file.metadata().ok().and_then(|about| FileId::of(&about));
+                let file = Arc::new(Kept {
+                    file: Some(file),
+                    id,
+                });
+                let mut slot = self.lock();
+                let other = matches!((slot.must_be, id), (Some(must), Some(id)) if must != id);
+                if slot.kept.is_none() && other {
+                    slot.refused = true;
+                    drop(slot);
+                    return Err(MediaError::Changed);
+                }
                 // Another stream may have opened it meanwhile: that one is kept.
-                Arc::clone(self.lock().get_or_insert(file))
+                Arc::clone(slot.kept.get_or_insert(file))
             }
         };
         let len = (kept.file())
@@ -210,6 +260,47 @@ mod tests {
         assert_eq!(text(&KeptFile::default(), &path).unwrap(), "second");
         std::fs::remove_file(&path).unwrap();
         assert_eq!(text(&again, &path).unwrap(), "first");
+    }
+
+    #[test]
+    fn a_kept_file_tells_itself_from_another_put_in_its_place() {
+        let dir = Dir::new("kept-4");
+        let (path, new) = (dir.0.join("a"), dir.0.join("b"));
+        std::fs::write(&path, "first").unwrap();
+        std::fs::write(&new, "the second").unwrap();
+        let (kept, again, other) = <(KeptFile, KeptFile, KeptFile)>::default();
+        assert_eq!(kept.id(), None, "not open yet");
+        text(&kept, &path).unwrap();
+        text(&again, &path).unwrap();
+        assert!(kept.id().is_some());
+        assert_eq!(kept.id(), again.id(), "one file opened twice");
+        std::fs::rename(&new, &path).unwrap();
+        text(&other, &path).unwrap();
+        assert_ne!(kept.id(), other.id(), "another at the path");
+    }
+
+    /// A file that must be one already open elsewhere: another found at its path is refused, now
+    /// and at every later try, and never kept; that very one is read.
+    #[test]
+    fn a_file_that_must_be_another_is_refused_unread() {
+        let dir = Dir::new("kept-5");
+        let (path, new) = (dir.0.join("a"), dir.0.join("b"));
+        std::fs::write(&path, "first").unwrap();
+        std::fs::write(&new, "the second").unwrap();
+        let (first, same, late) = <(KeptFile, KeptFile, KeptFile)>::default();
+        text(&first, &path).unwrap();
+        let id = first.id().unwrap();
+        assert!(same.must_be(id) && late.must_be(id), "not open yet");
+        assert_eq!(text(&same, &path).unwrap(), "first");
+        assert!(!same.refused());
+        std::fs::rename(&new, &path).unwrap();
+        for _ in 0..2 {
+            assert_eq!(text(&late, &path), Err(MediaError::Changed));
+        }
+        assert!(late.refused() && !late.is_open());
+        let second = KeptFile::default();
+        text(&second, &path).unwrap();
+        assert!(!second.must_be(id), "open, and another");
     }
 
     #[test]
