@@ -268,6 +268,8 @@ pub struct VoiceStart {
     /// It plays in the part of the pool set aside for guests ([`GUEST_VOICES`]), never in a slot
     /// of the others', and is refused (`PoolFull`) when that part is full.
     pub guest: bool,
+    /// Whose voice it is: what [`CommandKind::StopShow`] names.
+    pub show: u64,
     /// The effects its sound goes through before its levels (the gains above, a stop's fade
     /// included); its integrated fades and `crossfade` come before them. For as many channels
     /// as the voice has, admitted by the mixer it is started in: anything else is taken out and
@@ -307,6 +309,7 @@ impl VoiceStart {
             held: Vec::new(),
             live: false,
             guest: false,
+            show: 0,
             effects: None,
             effects_within: 0,
         }
@@ -336,6 +339,14 @@ pub enum CommandKind {
     StopVoice {
         voice: VoiceId,
         fade: Fade,
+    },
+    /// Cuts every voice of `show` that was sent to start before this command was sent, guests' if
+    /// `guest` or else the others: also those only ringing, and those fading out. A hard stop of a
+    /// whole show ends with it, so no voice plays on that the control thread has lost track of: one
+    /// that nothing had stopped yet is counted ([`MixerController::stray_voices`]).
+    StopShow {
+        show: u64,
+        guest: bool,
     },
     /// `fade.frames == 0` sets the gain with the de-zipper (instantly if the voice starts on
     /// this sample).
@@ -469,7 +480,7 @@ impl AnyCommand {
     pub(crate) fn is_stop(&self) -> bool {
         matches!(
             self,
-            AnyCommand::Mixer(CommandKind::StopVoice { .. })
+            AnyCommand::Mixer(CommandKind::StopVoice { .. } | CommandKind::StopShow { .. })
                 | AnyCommand::Effects(EffectCommand::Release { .. })
         )
     }
@@ -617,6 +628,7 @@ pub(crate) struct Shared {
     pub(crate) samples_rendered: AtomicU64,
     pub(crate) faults: AtomicU64,
     pub(crate) faulted_voices: AtomicU64,
+    pub(crate) stray_voices: AtomicU64,
     pub(crate) faulted_stages: AtomicU64,
     pub(crate) disabled: DisabledFlags,
     pub(crate) underrun_frames: AtomicU64,
@@ -743,6 +755,8 @@ pub struct Mixer {
     /// Earliest `(at, seq)` on top. Never grows past [`PENDING_ROOM`].
     pending: BinaryHeap<Pending>,
     pending_full: bool,
+    /// The send order of the command being applied.
+    applying: u64,
     /// Voices or effects came in on this sample: tails may have to make way.
     crowded: bool,
     outbox: Outbox,
@@ -855,6 +869,7 @@ impl Mixer {
             commands: cmd_rx,
             pending: BinaryHeap::with_capacity(PENDING_ROOM),
             pending_full: false,
+            applying: 0,
             crowded: false,
             outbox: Outbox {
                 events: ev_tx,
@@ -1013,6 +1028,7 @@ impl Mixer {
                 if let Some(p) = self.pending.pop() {
                     // Not `enter`: a test makes commands panic with `panic_apply`.
                     self.stage.now = Stage::of(&p.cmd.kind);
+                    self.applying = p.cmd.seq;
                     match p.cmd.kind {
                         AnyCommand::Mixer(kind) => self.apply(kind, t),
                         AnyCommand::Effects(cmd) => self.apply_effects(cmd, t),

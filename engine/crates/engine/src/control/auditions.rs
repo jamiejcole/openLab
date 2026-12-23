@@ -147,6 +147,9 @@ impl DocCx<'_> {
         }
         let group = first.and_then(|place| self.turned(place).sequence_begun());
         let mut fx = self.with_auditions(now, |voices, _, env, fx| {
+            // The sounds of movies too, which their pictures pause below.
+            let movies = pictures.iter().map(|(_, _, action)| *action);
+            voices.hold_together(sounds.iter().map(|(_, _, action)| *action).chain(movies));
             for (outputs, cue, action) in &sounds {
                 match group {
                     Some(group) if starts(action) => {

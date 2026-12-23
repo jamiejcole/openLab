@@ -19,7 +19,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - Gains reach the output only through the de-zipper or an explicit ramp: no gain step may click, and with a standard curve a falling ramp is the time-reverse of the rising one (a Fade cue's shaped ramp may have different rising and falling sides).
 - Meter peaks are never reported under another voice's id.
 - Never free a box on the audio thread: leak it and count `leaked_returns` (expected 0).
-- A resume dated before its pause is ignored; the control side guarantees it never sends one (skill `cue-engine`: commands for one voice never go backwards in time).
+- A resume dated before its pause is ignored, and so is any command for a voice dated before its start; the control side guarantees it never sends one (skill `engine-control`, `Outputs::voice_date`).
 
 ## Threads and queues
 - `Mixer::new(config)` returns `MixerController` (control thread) and `Mixer` (audio thread). They share only preallocated `rtrb` SPSC queues and atomics. `openlab-audio` does not depend on `openlab-core`; the engine translates core `Action`s into mixer commands.
@@ -83,7 +83,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - The mixer holds only near-term commands, so a far-future schedule cannot delay a stop.
 - `send_batch` (and `ramp_gang`) publishes with one queue write (single commit): the mixer sees all or none. A batch larger than the queue is refused with `BatchTooLarge`.
 - Every command is stamped with its send order; the mixer uses it to break `at` ties, whether sent alone, in a batch or held first.
-- **Stop overtakes ramps.** A batch of only `StopVoice` (or a `Release`) goes ahead of batches of only ramps (changes to effects count as ramps), never ahead of a start, a move or a mixed batch. A ramp neither starts, resumes nor ends a voice, so overtaken ramps apply later to a voice that is fading out or gone (ignored). Without it, a Panic sent after more ramps than the queue holds would wait for them.
+- **Stop overtakes ramps.** A batch of only `StopVoice` (or a `Release`, or a `StopShow`) goes ahead of batches of only ramps (changes to effects count as ramps), never ahead of a start, a move or a mixed batch. A ramp neither starts, resumes nor ends a voice, so overtaken ramps apply later to a voice that is fading out or gone (ignored). Without it, a Panic sent after more ramps than the queue holds would wait for them.
 - The control thread sends stops that accompany nothing but ramps (Panic, Stop All holding a running Fade cue's levels) as a batch of their own, first (`stops_apart` in `engine/crates/engine/src/control/mod.rs`). Stops sent with anything else go with it and do not overtake.
 - **A run of ramps is one command.** `ramps_together` (same file) turns each run of `Ramp`s of one voice with the same `at` and fade into one `RampSet` (level edit on a playing cue, volume-limit narrowing, Fade cue start, grown patch). A longer run is split at `MAX_RAMP_SET`, with parts on the same date, so one command's cost on the audio thread is bounded.
 - A `RampSet` takes one queue slot and every gain starts on one sample: no block renders part of it. If the queue has no slot it waits whole on the control thread; if the pending set is full it applies late, all of it. A lone ramp stays a `Ramp`.
@@ -127,6 +127,9 @@ The mixer renders voices into the device buffer on the audio thread. The control
     - Only an entry played once changes length and only the last one grows; anything else is ignored. A grown entry needs its disk stream told the same (`StreamHandle::set_end`, skill `audio-streaming`), or the voice underruns at the old end.
     - Truncating the table keeps its memory (nothing freed on the audio thread). The built-in fade-out follows the new end by file position, gliding there over the de-zipper length so the gain never steps (reference `signal-and-curves`, integrated fades).
 - `Stopped`: `StopVoice` with `fade.frames == 0` cuts on sample `at`. With a fade the stop gain ramps to 0, finishing at `at + fade.frames`, the first sample where it is exactly 0. Nothing after that is read or counted as underrun.
+
+- **`StopShow { show, guest }`** cuts every voice of `VoiceStart::show` whose start was *sent* before it (guests' or the others'), also one fading out or only ringing. It is the last command of a hard stop of a whole show. A voice nothing had stopped before is counted (`MixerController::stray_voices`, expected 0). One started on the same sample by a command sent later plays on.
+- A stop with no fade, or a `Release` with none, on the sample a voice starts on or resumes on from silence, ends it there: nothing of it is heard or rings.
 
 **Underrun** (source short and not ended): missing frames are silence, counted in `underrun_frames` (`live_underrun_frames` for a live voice); one `Event::Underrun { at }` per episode, at the first missing frame.
 - Missing frames are not skipped: the voice resumes where it left off, so fades stay aligned with the audio. The first block read in full after an episode sends `Event::UnderrunEnded { at, frames }`: from `at` the voice plays on `frames` later than planned (a Video cue's picture follows it).

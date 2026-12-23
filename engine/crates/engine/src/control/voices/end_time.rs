@@ -305,7 +305,7 @@ impl Voices {
                 };
                 // Not before its start or its latest resume: the mixer knows it by this id
                 // from then.
-                let at = env.now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+                let at = env.now.max(r.began());
                 if let Some(p) = r.planned.as_mut() {
                     p.ended(end, cut, r.table.len());
                 }
