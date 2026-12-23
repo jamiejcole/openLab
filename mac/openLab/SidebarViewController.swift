@@ -1157,8 +1157,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 let label = shown.isEmpty ? CueKindStyle.kindLabel(cue?.kindType ?? "") : shown
                 cell.name.stringValue = [cue?.number ?? "", label].filter { !$0.isEmpty }.joined(separator: "  ")
                 cell.name.textColor = shown.isEmpty ? .secondaryLabelColor : .labelColor
-                let (state, detail) = store.displayState(id)
-                cell.showState(CueStateStyle.style(for: state), tooltip: detail)
+                let mark = store.stateMark(id)
+                cell.showState(mark.style, tooltip: mark.detail)
             }
             return cell
         }

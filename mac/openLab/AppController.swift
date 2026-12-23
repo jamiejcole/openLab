@@ -397,7 +397,8 @@ final class AppController {
             return false
         }
         let key = keyWindow()
-        guard key == nil || key is WorkspaceWindow || key === launcher.window else { return false }
+        let ours = key is WorkspaceWindow || frontController?.ownsEffectWindow(key) == true
+        guard key == nil || ours || key === launcher.window else { return false }
         return isDisabled(chord)
     }
 

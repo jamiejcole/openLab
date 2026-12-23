@@ -17,7 +17,9 @@ use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, Ro
 
 use super::actions::Action;
 use super::carry;
-use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
+use super::cue_list::{
+    cue_mark, duration_shown, held_back, kind_icon, progress_colour, said as cue_said, state_detail,
+};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, SIDEWAYS_BAR, View};
@@ -195,13 +197,15 @@ fn draw_tile(
 ) -> Option<CartPosition> {
     let look = view.look;
     // Of this window's grid: a cart shown in two windows draws a tile in each.
+    // And of its cue: a press on a cue is not another's that takes its tile.
+    let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
+    let on = cue.as_ref().map(|c| c.id.0);
     let id = ui
         .scope_id()
-        .with(("cart-tile", list.0, tile.row, tile.column));
+        .with(("cart-tile", list.0, tile.row, tile.column, on));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
-    let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
         || view.win.new_drag.is_some())
         && cue.is_none()
@@ -233,7 +237,7 @@ fn draw_tile(
     let run = store.state(cue.id);
     let title = cues::title(store, &cue);
     let held = held_back(store, &cue);
-    let said = strings::row(&title, run.state, false, held);
+    let said = cue_said(store, cue.id, &title, false, held);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &said));
 
     painter.rect_filled(body, 5.0, ink(&look, if selected { 0.24 } else { 0.13 }));
@@ -247,10 +251,7 @@ fn draw_tile(
     }
     let (time, part) = duration_shown(view, &cue);
     if let Some(part) = part {
-        let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.caution,
-            _ => look.green,
-        };
+        let colour = progress_colour(store, cue.id, &look);
         let bar = Rect::from_min_size(
             pos2(body.left() + 3.0, body.bottom() - 7.0),
             vec2(body.width() - 6.0, 4.0),
@@ -294,7 +295,7 @@ fn draw_tile(
     );
     x += mark + 4.0;
     let broken = run.state == WireCueState::Broken;
-    if !broken && let Some((icon, tint)) = state_mark(run.state, &look) {
+    if !broken && let Some((icon, tint)) = cue_mark(store, cue.id, &look) {
         icons::draw(
             &painter,
             Rect::from_min_size(pos2(x, y), vec2(mark, mark)),

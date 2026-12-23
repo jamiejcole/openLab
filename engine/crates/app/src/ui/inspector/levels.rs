@@ -243,7 +243,11 @@ fn side_button(ui: &mut Ui, enabled: bool, text: &str, on: Option<bool>) -> bool
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let store = &view.doc.store;
     let cue = chosen.first();
-    let shown: Vec<Levels> = chosen.iter().filter_map(|c| read(&c.kind, side)).collect();
+    // As the edits not answered yet leave them: a drag begun now starts from the level typed.
+    let shown: Vec<Levels> = chosen
+        .iter()
+        .filter_map(|c| read(&view.win.sent.cue(view.out, c).kind, side))
+        .collect();
     let Some(first) = shown.first() else {
         return;
     };
@@ -311,6 +315,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
                     }
                 });
             });
+        view.win.inspector.take_keys(board.keys_id());
     });
     for event in events {
         handle(view, chosen, side, limits, event);
@@ -509,7 +514,7 @@ fn set_active(
     let store = &view.doc.store;
     let commands = chosen.iter().filter_map(|cue| {
         let start = start_level(store, cue, slot);
-        cues::change(cue, |kind| {
+        cues::change(&view.win.sent.cue(view.out, cue), |kind| {
             apply(kind, side, |l| match (on, l.db(slot)) {
                 (true, None) => l.set(slot, start, false, limits),
                 (false, Some(_)) => l.leave(slot),
@@ -650,7 +655,7 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
         let target = target(store, cue)?;
         let levels = Levels::of(&target.kind).filter(|l| l.side == Side::Cue)?;
         let inputs = channels(store, target, &levels);
-        cues::change(cue, |kind| {
+        cues::change(&view.win.sent.cue(view.out, cue), |kind| {
             apply(kind, Side::Fade, |l| {
                 l.take(&levels, inputs);
                 l.main = l.main.map(|db| limits.apply(db));

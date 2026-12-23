@@ -432,17 +432,7 @@ impl Client {
         if self.locked(doc, Report::Footer) {
             return Call::answered(Err(Failure::ShowMode));
         }
-        let typed = self
-            .doc(doc)
-            .filter(|d| d.is_remote())
-            .map(|_| notes_in(&command));
-        let call = self.edit_settings(doc, command, coalesce);
-        if let Some(typed) = typed.filter(|t| !t.is_empty())
-            && call.is_answered()
-        {
-            self.keep_notes(doc, &typed);
-        }
-        call
+        self.edit_settings(doc, command, coalesce)
     }
 
     /// As [`Client::edit`] for the workspace's settings, which Show Mode does not lock.
@@ -497,18 +487,6 @@ impl Client {
             return Call::answered(Err(Failure::ShowMode));
         }
         self.ask_doc(doc, Report::Footer, |id| ClientMessage::Redo { id })
-    }
-
-    /// Notes half typed when another computer's show was locked are not sent, and not lost: they
-    /// go to a file.
-    fn keep_notes(&mut self, doc: DocKey, typed: &[String]) {
-        let folder = self.session.app_support().join("openLab");
-        for text in typed {
-            let kept = crate::collab::keep_notes(&folder, text);
-            if let (Ok(file), Some(doc)) = (kept, self.doc_mut(doc)) {
-                doc.notice(crate::strings::collab::notes_kept(&file));
-            }
-        }
     }
 
     /// Show Mode's lock on a show of ours. Another computer's is judged by its rights as anything
@@ -935,12 +913,13 @@ impl Client {
         if let Some(id) = self.opening.get(&conn).copied() {
             if let ServerMessage::Welcome {
                 snapshot: Some(snapshot),
+                effects,
                 ..
             } = message
             {
                 self.opening.remove(&conn);
                 self.next_key += 1;
-                let mut store = Store::new(*snapshot);
+                let mut store = Store::new(*snapshot).with_effects(effects.map(|e| *e));
                 let listed = self.workspaces.iter().find(|w| w.doc == id);
                 store.host = listed.and_then(|w| w.host.clone());
                 self.docs.push(Doc {
@@ -1220,22 +1199,4 @@ fn has_deadline(message: &ClientMessage) -> bool {
         ),
         _ => true,
     }
-}
-
-/// The notes an edit sets, for text that must not be lost with an edit refused.
-fn notes_in(command: &Command) -> Vec<String> {
-    let mut all = Vec::new();
-    let mut left = vec![command];
-    while let Some(command) = left.pop() {
-        match command {
-            Command::Transaction { commands } => left.extend(commands),
-            Command::SetCueProperty {
-                property: openlab_core::CueProperty::Notes { value, .. },
-                ..
-            } => all.push(value.clone()),
-            _ => {}
-        }
-    }
-    all.dedup();
-    all
 }

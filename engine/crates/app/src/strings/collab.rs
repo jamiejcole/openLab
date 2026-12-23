@@ -3,8 +3,6 @@
 //! The words of working on one show from several computers: the Connect to Show window, the
 //! Collaboration page, and a window on another computer's show.
 
-use std::path::Path;
-
 use openlab_core::CollabCode;
 use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
 
@@ -134,10 +132,6 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         _ => return None,
     };
     Some(text.to_owned())
-}
-
-pub fn notes_kept(file: &Path) -> String {
-    format!("Notes kept in {}", file.display())
 }
 
 /// Why another computer's show closed here by itself: a headline and what to do.

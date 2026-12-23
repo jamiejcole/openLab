@@ -33,6 +33,14 @@ use openlab_app::ui::actions::Action;
 use openlab_app::ui::window::{MENU_BAR, MIN_SIZE};
 use serde_json::Value;
 
+/// The cue list's rows are list items too: an effect's is named by its kind.
+fn is_effect_row(label: &str) -> bool {
+    use openlab_core::EffectKind as K;
+    [K::Eq, K::Compressor, K::Delay, K::Reverb]
+        .into_iter()
+        .any(|k| label == openlab_app::strings::effects::kind(k))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let scenario = PathBuf::from(args.next().expect("the scenario file"));
@@ -62,6 +70,8 @@ struct Run<'a> {
     log: String,
     /// What the steps act on: the workspace window, or the settings window over it.
     focus: String,
+    /// The effect windows already given their sizes.
+    sized: std::collections::HashSet<openlab_app::ui::tool_window::Which>,
     /// The window's size, appearance and scale, for an app started again.
     look: ([f32; 2], Theme, f32),
 }
@@ -124,6 +134,7 @@ impl<'a> Run<'a> {
             shots: 0,
             log,
             focus: "workspace".into(),
+            sized: Default::default(),
             look: (size, theme, scale),
         }
     }
@@ -321,6 +332,11 @@ impl<'a> Run<'a> {
                     .is_some_and(|v| v.starts_with("inspector-mic-")) =>
             {
                 self.choose_mic(step, value.as_str().unwrap_or(""));
+            }
+            "type" | "drag" | "open_menu" | "choose" | "scroll"
+                if value.as_str().is_some_and(|v| v.starts_with("effect-")) =>
+            {
+                self.effect_step(step, &action, value.as_str().unwrap_or(""));
             }
             "type" | "double_click" | "drag" | "open_menu" | "choose" | "magnify" | "scroll"
                 if value.as_str().is_some_and(|v| {
@@ -1131,7 +1147,7 @@ impl<'a> Run<'a> {
                 "levels" | "fadeLevels" => "Levels",
                 "trim" => "Trim",
                 "curve" => "Curve",
-                "fadeAudioFx" => "Audio FX",
+                "audioFx" | "fadeAudioFx" => "Audio FX",
                 "mode" => "Mode",
                 "loadTime" => "Load Time",
                 "newTarget" => "New Target",
@@ -1216,8 +1232,167 @@ impl<'a> Run<'a> {
         self.note(format!("key {key:?}"));
     }
 
+    /// A control of the effects tab or an effect window, by the Mac's identifier.
+    fn effect_control(&mut self, step: &Value, id: &str) {
+        use openlab_app::strings::effects as fx;
+        if id.starts_with("effect-row") {
+            self.close_effect_windows();
+        }
+        let at = if id == "fade-effects-take" {
+            self.named_at(egui::Role::Button, |n| n == fx::TAKE, 0)
+        } else if id == "effect-on" {
+            self.named_at(
+                egui::Role::CheckBox,
+                |n| n == fx::WINDOW_ON || n == fx::WINDOW_FADES,
+                0,
+            )
+        } else if let Some(key) = id.strip_prefix("effect-param-") {
+            let name = fx::param(openlab_core::EffectKind::Eq, key);
+            self.named_at(
+                egui::Role::CheckBox,
+                |l| {
+                    l == openlab_app::strings::effects::filter(key.split('.').next().unwrap_or(""))
+                        .0
+                        || l == name
+                },
+                0,
+            )
+        } else if id == "effect-add" {
+            self.named_at(egui::Role::ComboBox, |n| n == fx::ADD, 0)
+        } else if let Some((stem, n)) = id
+            .rsplit_once('-')
+            .and_then(|(stem, n)| Some((stem, n.parse::<usize>().ok()?.checked_sub(1)?)))
+        {
+            match stem {
+                "effect-row-edit" => {
+                    self.named_at(egui::Role::Button, |l| l.starts_with("Open "), n)
+                }
+                "effect-row-on" => self.named_at(egui::Role::CheckBox, |l| l.ends_with(" on"), n),
+                "effect-row-remove" => self.named_at(
+                    egui::Role::Button,
+                    |l| l.starts_with("Take ") && l.ends_with(" off"),
+                    n,
+                ),
+                "effect-row" => self.named_at(egui::Role::ListItem, is_effect_row, n),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match at {
+            Some(at) => {
+                self.s.click_at(at.center(), Modifiers::NONE);
+                self.s.settle();
+                self.note(format!("click {id}"));
+            }
+            None => self.skip(step, "no such effect control here"),
+        }
+    }
+
+    /// Adds, drags, types and scrolls in the effects tab and an effect window.
+    fn effect_step(&mut self, step: &Value, action: &str, id: &str) {
+        use openlab_app::strings::effects as fx;
+        let fraction = |v: &Value, rect: egui::Rect| {
+            let x = v[0].as_f64().unwrap_or(0.5) as f32;
+            let y = v[1].as_f64().unwrap_or(0.5) as f32;
+            rect.min + rect.size() * vec2(x, y)
+        };
+        let done = match (action, id) {
+            ("open_menu" | "choose", "effect-add") => {
+                self.effect_control(step, id);
+                if action == "choose" {
+                    self.s.click(step["item"].as_str().unwrap_or(""));
+                    self.s.settle();
+                }
+                true
+            }
+            ("scroll", "effect-list") => {
+                match self.named_at(egui::Role::ListItem, is_effect_row, 0) {
+                    Some(row) => self.wheel(step, row.center()),
+                    None => return self.skip(step, "no rows"),
+                }
+                true
+            }
+            ("drag", "effect-graph") => {
+                let graph = self.named_at(
+                    egui::Role::Image,
+                    |n| n == fx::graph(openlab_core::EffectKind::Eq),
+                    0,
+                );
+                graph
+                    .map(|g| {
+                        self.s
+                            .drag(fraction(&step["from"], g), fraction(&step["to"], g));
+                        self.s.settle();
+                    })
+                    .is_some()
+            }
+            ("drag", _) => {
+                self.close_effect_windows();
+                let n = id.rsplit('-').next().and_then(|n| n.parse::<usize>().ok());
+                let row = n.and_then(|n| {
+                    self.named_at(egui::Role::ListItem, is_effect_row, n.saturating_sub(1))
+                });
+                row.map(|r| {
+                    self.s
+                        .drag(fraction(&step["from"], r), fraction(&step["to"], r));
+                    self.s.settle();
+                })
+                .is_some()
+            }
+            ("type", _) => {
+                let key = id.strip_prefix("effect-param-").unwrap_or(id);
+                let name = fx::param(openlab_core::EffectKind::Eq, key);
+                match self.named_at(egui::Role::TextInput, |l| l == name, 0) {
+                    Some(at) => {
+                        self.s.click_at(at.center(), Modifiers::NONE);
+                        self.s.type_text(step["text"].as_str().unwrap_or(""));
+                        self.s.key(Modifiers::NONE, Key::Enter);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        };
+        if done {
+            self.note(format!("{action} {id}"));
+        } else {
+            self.skip(step, "no such effect control here");
+        }
+    }
+
+    /// The Mac's effect windows stand beside the workspace's; here they lie over its rows.
+    fn close_effect_windows(&mut self) {
+        for which in self.s.window().effect_windows.windows() {
+            tool_shots::close(&mut self.s, which);
+        }
+        self.focus = "workspace".into();
+    }
+
+    /// The `n`th control of `role`, from the top, whose name `wanted` takes.
+    fn named_at(
+        &self,
+        role: egui::Role,
+        wanted: impl Fn(&str) -> bool,
+        n: usize,
+    ) -> Option<egui::Rect> {
+        let mut found: Vec<egui::Rect> = self
+            .s
+            .h
+            .query_all_by_role(role)
+            .filter(|node| node.accesskit_node().label().is_some_and(|l| wanted(&l)))
+            .map(|node| node.rect())
+            .collect();
+        found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        found.get(n).copied()
+    }
+
     fn click(&mut self, step: &Value, id: &str) {
         let x = step["at"][0].as_f64().unwrap_or(0.5);
+        if id.starts_with("effect-") || id == "fade-effects-take" {
+            return self.effect_control(step, id);
+        }
         match id {
             "toggle-sidebar" => self.act(Action::ToggleSidebar),
             "toggle-inspector" => self.act(Action::ToggleInspector),
@@ -1499,6 +1674,13 @@ impl<'a> Run<'a> {
             "preferences" => {
                 self.act(Action::Preferences);
                 self.focus = "preferences".into();
+            }
+            "effect-window" => {
+                if self.s.window().effect_windows.windows().is_empty() {
+                    return self.skip(step, "no effect window is open");
+                }
+                self.focus = "effect-window".into();
+                self.note("focus effect-window".into());
             }
             "timecode-status" => {
                 if !self.s.h.state().timecode_status.open {
@@ -1923,7 +2105,17 @@ mod tool_shots {
                     let want = SIZES.with(|m| m.borrow().get(&which).copied());
                     // The inspector's window opens at a size made from the workspace window's,
                     // as the Mac's does: that size, not the room the workspace window leaves it.
-                    if want.is_none() && which.tool.spec().resizable {
+                    // An effect's window has its kind's own size, given once as it first is shot.
+                    let effect = which.tool == Tool::Effect;
+                    if want.is_none()
+                        && effect
+                        && self.sized.insert(which)
+                        && let Some(size) = self.s.window().effect_windows.size_of(which)
+                    {
+                        let got = resize(&mut self.s, which, size);
+                        self.note(format!("resize {which:?} as it opens: {got:?}"));
+                    }
+                    if want.is_none() && which.tool.spec().resizable && !effect {
                         let size = if which.tool == Tool::Inspector {
                             self.s.window().inspector.popped_size()
                         } else {
@@ -2031,6 +2223,7 @@ mod tool_shots {
             "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
             "inspector-window" => Which::of(Tool::Inspector),
+            "effect-window" => *window.effect_windows.windows().last()?,
             "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
             "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
             "stage-editor" => Which::part(Tool::StageEditor, stage(window)?),
@@ -2077,7 +2270,11 @@ mod tool_shots {
     /// tool window's corner until its inside is that size.
     pub fn resize(s: &mut Screen, which: Which, inside: egui::Vec2) -> Option<egui::Vec2> {
         // The system stops a window at its least size.
-        let inside = inside.max(which.tool.spec().least);
+        let inside = if which.tool == Tool::Effect {
+            inside
+        } else {
+            inside.max(which.tool.spec().least)
+        };
         let room = egui::vec2((inside.x + 400.0).max(1200.0), inside.y + 600.0 + MENU_BAR);
         if ROOM.with(std::cell::Cell::get).is_none() {
             let was = s.h.ctx.content_rect().size();
@@ -2136,7 +2333,8 @@ mod tool_shots {
             Tool::MissingFiles,
         ]
         .map(Which::of);
-        for which in tools.into_iter().chain(lists) {
+        let effects = s.window().effect_windows.windows();
+        for which in tools.into_iter().chain(lists).chain(effects) {
             let tool = which.tool;
             if !shown(s, which) {
                 continue;

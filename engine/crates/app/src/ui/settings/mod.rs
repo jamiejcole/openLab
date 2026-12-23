@@ -9,6 +9,7 @@
 
 mod audio;
 mod collaboration;
+mod drafts;
 mod general;
 mod inputs;
 mod keys;
@@ -36,7 +37,8 @@ use eframe::egui::{
     UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{
-    DeviceEntry, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
+    DeviceEntry, OutputState, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
+    WireWarning,
 };
 use openlab_core::stage_link::Display;
 use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
@@ -45,6 +47,7 @@ pub(crate) use general::{open_in_its_app, reveal};
 pub(crate) use keys::{answered as key_answered, record as record_key};
 pub(crate) use stage_editor::take_canvas_keys;
 
+use self::drafts::Drafts;
 use super::controls::{self, Button, Segment};
 use super::questions::{self, Kind, Reply};
 use super::tool_window::{self, Tool, Which};
@@ -216,11 +219,11 @@ fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
 pub struct State {
     /// The page whose answers were last asked for: they are asked again when another is shown.
     asked: Option<Page>,
-    /// What is being typed in a field, until typing ends.
-    draft: Option<(Id, String)>,
+    /// What is being typed in its fields, until typing ends.
+    draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
     /// ends the one and leaves the other.
-    patch_draft: Option<(Id, String)>,
+    patch_draft: Drafts,
     /// The next key pressed becomes this action's key.
     pub capture: Option<TransportKey>,
     /// Why the key last pressed for an action was not taken: said under the action's name until an
@@ -257,6 +260,8 @@ pub struct State {
     template_tab: crate::ui::inspector::Tab,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
+    /// What the two above follow, as it was when they were last asked for.
+    followed: Option<Followed>,
     pub osc_state: Option<OscState>,
     /// This computer's network adapters, once read; and the read under way, off this thread.
     adapters: Option<Vec<openlab_adapters::Adapter>>,
@@ -318,8 +323,8 @@ pub struct OscState {
 impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
-        self.draft = None;
-        self.patch_draft = None;
+        self.draft.clear();
+        self.patch_draft.clear();
         self.patch_typing = None;
         self.end_capture();
     }
@@ -375,8 +380,8 @@ impl State {
     pub(super) fn ask_end(&mut self, editors: bool) -> bool {
         // Only what will be ended counts, or it would be waited for again.
         let in_editors =
-            self.patch_draft.is_some() || self.editors.iter().any(|e| e.draft.is_some());
-        if self.draft.is_none() && !(editors && in_editors) {
+            !self.patch_draft.is_empty() || self.editors.iter().any(|e| !e.draft.is_empty());
+        if self.draft.is_empty() && !(editors && in_editors) {
             return false;
         }
         self.end_asked = Some(editors);
@@ -394,16 +399,16 @@ impl State {
             return false;
         };
         // A draft whose field was not drawn goes, so it cannot be waited for again.
-        self.draft = None;
+        self.draft.clear();
         if editors {
-            self.patch_draft = None;
+            self.patch_draft.clear();
             self.patch_typing = None;
         }
         let mut refused = self.problem.is_some();
         self.front |= refused;
         for editor in &mut self.editors {
             if editors {
-                editor.draft = None;
+                editor.draft.clear();
             }
             if !editor.message.is_empty() {
                 editor.front = true;
@@ -415,7 +420,7 @@ impl State {
 
     /// Whether text is being typed in one of its fields.
     pub fn typing(&self) -> bool {
-        self.draft.is_some() || self.patch_draft.is_some()
+        !self.draft.is_empty() || !self.patch_draft.is_empty()
     }
 
     /// Nothing is waited for any more: the fields keep the keys.
@@ -455,7 +460,7 @@ impl State {
     /// its own and not the list's.
     pub fn canvas_has_keys(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
-        !super::controls::menu_open(ctx)
+        !super::controls::keys_elsewhere(ctx)
             && focused.is_some()
             && self.editors.iter().any(|e| e.canvas == focused)
     }
@@ -494,7 +499,67 @@ pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
     }
 }
 
+/// What changes where the patches play: the devices' states, the warnings about them and the
+/// patches themselves. `outputs` are the names of those playing that the list of devices lacks, with
+/// the second they were looked for: the engine lists a device a little after it is back.
+#[derive(Clone, PartialEq)]
+struct Followed {
+    outputs: Vec<(String, OutputState, u32)>,
+    warnings: Vec<WireWarning>,
+    /// Each patch, its name and its count of outputs, all that where it plays goes by: a level
+    /// that moves is no reason to read them.
+    patches: Vec<(PatchId, String, usize)>,
+    unlisted: Option<u64>,
+}
+
+/// Reads the devices and where the patches play again when either may have changed, while they are
+/// shown (WorkspaceSettingsWindowController.swift:262-275, PatchEditorWindowController.swift:131-154).
+fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
+    let settings = &view.win.settings;
+    let page = view.win.settings_open && view.win.settings_page == Page::Audio;
+    if settings.asked.is_none() || !page && settings.patch.is_none() || !view.bound {
+        view.win.settings.followed = None;
+        return;
+    }
+    let store = &view.doc.store;
+    let outputs = store.status.as_ref().map_or(&[][..], |s| &s.outputs);
+    let listed = settings.devices.as_deref();
+    let missing = listed.is_some_and(|listed| {
+        let up = outputs.iter().filter(|o| o.state == OutputState::Up);
+        up.into_iter()
+            .any(|o| !listed.iter().any(|d| d.name == o.name))
+    });
+    let unlisted = missing.then(|| ctx.input(|i| i.time) as u64);
+    let states = || outputs.iter().map(|o| (&o.name, o.state, o.channels));
+    let patches = || {
+        let all = store.workspace().patches.iter();
+        all.map(|p| (p.id, &p.name, p.outputs.len()))
+    };
+    let same = settings.followed.as_ref().is_some_and(|was| {
+        (was.outputs.iter().map(|(n, s, c)| (n, *s, *c))).eq(states())
+            && was.warnings == store.warnings
+            && (was.patches.iter().map(|(id, n, c)| (*id, n, *c))).eq(patches())
+            && was.unlisted == unlisted
+    });
+    if same {
+        return;
+    }
+    let first = settings.followed.is_none();
+    view.win.settings.followed = Some(Followed {
+        outputs: states().map(|(n, s, c)| (n.clone(), s, c)).collect(),
+        warnings: store.warnings.clone(),
+        patches: patches().map(|(id, n, c)| (id, n.clone(), c)).collect(),
+        unlisted,
+    });
+    // The page asked for them itself as it was shown.
+    if !first {
+        devices(view);
+        mappings(view);
+    }
+}
+
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    follow_devices(ctx, view);
     view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
@@ -937,7 +1002,7 @@ pub(super) fn field_sized(
 /// shows again.
 pub(super) fn field_in(
     ui: &mut Ui,
-    draft: &mut Option<(Id, String)>,
+    draft: &mut Drafts,
     name: &str,
     shown: &str,
     width: f32,
@@ -946,23 +1011,12 @@ pub(super) fn field_in(
 ) -> Option<String> {
     let id = ui.make_persistent_id(name);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        draft.take_if(|(d, _)| *d == id);
+        draft.drop_text(id);
     }
-    let mut text = match draft {
-        Some((d, text)) if *d == id => text.clone(),
-        _ => shown.to_owned(),
-    };
+    let mut text = draft.text(id, shown);
     let response = appkit_field(ui, &mut text, id, width, align, size);
     named(&response, name, &text);
-    if response.has_focus() || response.changed() {
-        *draft = Some((id, text));
-    }
-    if response.lost_focus()
-        && let Some((_, text)) = draft.take_if(|(d, _)| *d == id)
-    {
-        return (text != shown).then_some(text);
-    }
-    None
+    draft.drawn(&response, text, shown)
 }
 
 /// A dialog's field: what is typed is in `text` as it is typed.

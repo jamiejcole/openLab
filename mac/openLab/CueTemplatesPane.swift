@@ -40,6 +40,7 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
                 DispatchQueue.main.async { self.syncReset() }
             })
         inspector.isLocked = store.showMode
+        inspector.effectWindows.beside = { [weak self] in self?.view.window }
         inspector.onChooseFile = { [weak self] _ in self?.chooseFile() }
         select(.group)
     }

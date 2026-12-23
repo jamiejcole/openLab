@@ -17,6 +17,7 @@ use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
 pub mod collab;
+pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
@@ -864,7 +865,6 @@ pub const BAD_RATE: &str =
     "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
 pub const FADE_RATE: &str = "Change rate to:";
 pub const FADE_RATE_TO: &str = "Rate to fade to";
-pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
@@ -1261,6 +1261,7 @@ pub fn paste_category(category: crate::paste::Category) -> &'static str {
         Category::LoadTime => "Load time",
         Category::Devamp => "Devamp",
         Category::Network => "Network message",
+        Category::AudioEffects => effects::PASTE_CATEGORY,
     }
 }
 
@@ -1303,6 +1304,7 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::DevampStopTarget => "Stop target when its slice ends",
         Prop::NetworkDestination => "Destination",
         Prop::NetworkMessage => "Address and arguments",
+        Prop::AudioEffects => effects::PASTE_PROPERTY,
     }
 }
 
@@ -1537,6 +1539,32 @@ pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don't Save";
 pub const DISMISS: &str = "Dismiss";
+
+// Notes that could not be stored
+pub const NOTES_NOT_SAVED: &str = "Notes not saved";
+pub const NOTES_COPY: &str = "Copy Text";
+pub const NOTES_CUE_GONE: &str = "The cue these notes were typed for was deleted.";
+pub const NOTES_WORKSPACE_GONE: &str = "The workspace these notes were typed in has closed.";
+
+pub fn notes_refused(cue: &str, why: &str) -> String {
+    format!("The notes for \u{201c}{cue}\u{201d} could not be stored. {why}")
+}
+
+pub fn notes_kept(message: &str, file: &str) -> String {
+    format!("{message} Their text is also in {file}.")
+}
+
+/// The footer's line: the file first, or the reason would push it out.
+pub fn notes_kept_in(file: &str) -> String {
+    format!("Notes not saved: their text is in {file}")
+}
+
+/// The footer's line while the file cannot be written either.
+pub fn notes_held(message: &str) -> String {
+    format!(
+        "Notes not saved, and no file to put them in yet: openLab holds them and keeps trying. {message}"
+    )
+}
 pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
@@ -1614,6 +1642,8 @@ pub const NOT_CLOSED: &str = "The workspace was not closed";
 pub const RENUMBER_TITLE: &str = "Renumber the selected cues";
 pub const RENUMBER_START: &str = "First number";
 pub const RENUMBER_STEP: &str = "Step";
+pub const RENUMBER_PREFIX: &str = "Prefix";
+pub const RENUMBER_SUFFIX: &str = "Suffix";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
 pub const SELECT_TITLE: &str = "Choose a Cue";
 pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";

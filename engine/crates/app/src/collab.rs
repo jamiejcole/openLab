@@ -4,10 +4,6 @@
 //! from here, and why not. The show computer decides; what it is known to refuse is not sent, so
 //! the operator is told at once and nothing asked for while the link is down can happen later.
 
-use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use openlab_core::protocol::{ClientMessage, ErrorCode, RemoteLink, TransportAction};
 use openlab_core::{CollabRight, message_class};
 
@@ -106,19 +102,4 @@ fn is_edit(message: &ClientMessage) -> bool {
 /// comes as `:/` and its name.
 pub fn file_name(media: &str) -> &str {
     media.strip_prefix(":/").unwrap_or(media)
-}
-
-/// Adds `text` to the file of notes that could not be saved, `<folder>/unsaved-notes.txt`, under
-/// a line saying when. The file.
-pub(crate) fn keep_notes(folder: &Path, text: &str) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(folder)?;
-    let path = folder.join("unsaved-notes.txt");
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
-    let seconds = now.map(|d| d.as_secs()).unwrap_or_default();
-    file.write_all(format!("--- {seconds}\n{text}\n\n").as_bytes())?;
-    Ok(path)
 }

@@ -37,6 +37,11 @@ pub enum Do {
     /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
     /// undo step.
     Edit(Command, Option<String>),
+    /// The notes typed for cues, the first of them this one: what cannot be stored is kept in a
+    /// file and said.
+    Notes(Command, CueId, String),
+    /// Notes typed for a cue that is gone.
+    NotesLost(String),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
     /// [`Do::Settings`] whose answer the caller looks at, a refusal included. The text joins
@@ -62,6 +67,8 @@ pub enum Do {
     ),
     /// Files were dropped on the window.
     Files(Vec<std::path::PathBuf>),
+    /// As [`Do::Files`], on the list window of this id.
+    FilesIn(u64, Vec<std::path::PathBuf>),
     /// The operator chose cues: the playhead goes with them when it is locked to them.
     Choose,
     /// Cues were chosen in a list window: its list's playhead goes with them.
@@ -75,8 +82,10 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
-    /// Takes the operator to a cue.
+    /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
+    /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
+    ChooseCue(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.
@@ -144,6 +153,7 @@ pub struct Window {
     /// A window of its own that takes this workspace's keys (a list window, the inspector's)
     /// had the system's keys in this pass.
     pub tool_has_keys: bool,
+    pub effect_windows: super::effect_window::State,
     /// Which of this workspace's windows of their own had the system's keys in this pass.
     pub front: Option<super::tool_window::Front>,
     /// A question waits over this window: keys in its other windows are taken as under it.
@@ -196,6 +206,8 @@ pub struct Window {
     pub tile_held: Option<CueId>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
+    /// The list window drawn inside this one that the pointer is over: files let go go there.
+    pub(super) files_over: Option<u64>,
     /// The workspace status window is open; `status` is what it keeps.
     pub warnings_open: bool,
     pub status: super::status::State,
@@ -221,8 +233,8 @@ pub struct Window {
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
     /// next changes or another list is shown there.
     pub grid_refusal: Option<GridRefusal>,
-    /// The clipboard asked for is for Paste Properties.
-    pub paste_properties: bool,
+    /// The clipboard was asked for in this frame, at this time, for Paste Properties.
+    pub paste_properties: Option<(u64, f64)>,
     /// The playhead the selection was last brought to.
     pub(super) followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
@@ -266,6 +278,7 @@ impl Window {
     pub fn drop_typed(&mut self) {
         self.inspector.cancel_typing();
         self.settings.cancel();
+        self.effect_windows.drop_typed();
     }
 
     pub fn new(doc: &Doc, layout: Layout) -> Self {
@@ -285,6 +298,7 @@ impl Window {
             keys_in: None,
             acting_in: None,
             tool_has_keys: false,
+            effect_windows: Default::default(),
             front: None,
             asking: false,
             fitted: std::collections::HashMap::new(),
@@ -310,6 +324,7 @@ impl Window {
             tile_under: None,
             tile_held: None,
             dropped: Vec::new(),
+            files_over: None,
             warnings_open: false,
             status: super::status::State::default(),
             about_open: false,
@@ -325,7 +340,7 @@ impl Window {
             awaited: super::awaited::Awaited::default(),
             grid_asked: None,
             grid_refusal: None,
-            paste_properties: false,
+            paste_properties: None,
             followed: None,
             head_removed: false,
             playhead_asked: HashMap::new(),
@@ -350,6 +365,8 @@ impl Window {
     /// being worked on, so the selection stays where it is. True when it selected cues the operator just made: the
     /// playhead goes with them.
     pub fn sync(&mut self, doc: &Doc, held: bool, now: f64) -> bool {
+        // The inspector edits what is selected here, from a window of its own too.
+        let held = held || self.inspector.busy;
         let mut chose = false;
         let store = &doc.store;
         if let Some(made) = self
@@ -490,8 +507,12 @@ impl Window {
         }
     }
 
-    /// Opens `list` in a window of its own, beside any already open.
+    /// Opens `list` in a window of its own, or brings the one it has to the front.
     pub fn open_list_window(&mut self, list: CueListId) {
+        if let Some(open) = self.list_windows.iter_mut().find(|w| w.list == list) {
+            open.front = true;
+            return;
+        }
         self.list_windows_made += 1;
         self.list_windows.push(super::list_window::ListWindow::new(
             self.list_windows_made,
@@ -788,6 +809,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::show_tools::windows(ui.ctx(), view);
     super::list_window::windows(ui.ctx(), view);
     inspector::window(ui.ctx(), view);
+    super::effect_window::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {

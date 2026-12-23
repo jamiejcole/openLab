@@ -85,6 +85,7 @@ const FILES: &[(&str, &str)] = drawings![
     "state-paused",
     "state-running",
     "state-stopping",
+    "state-tailing",
     "status-alarm",
     "status-warning",
     "target-file-copying",

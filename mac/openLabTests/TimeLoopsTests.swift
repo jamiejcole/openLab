@@ -315,7 +315,7 @@ final class TimeLoopsTests: XCTestCase {
         vc.setSelection([Self.intro])
         XCTAssertEqual(
             vc.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
+            ["basics", "triggers", "io", "timeLoops", "levels", "trim", "audioFx"])
         vc.setSelection([TestSnapshots.fade])
         XCTAssertFalse(vc.tabView.tabViewItems.contains { $0.identifier as? String == "timeLoops" })
     }

@@ -7,9 +7,7 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{
-    self, Key, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
-};
+use eframe::egui::{self, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2};
 use openlab_core::PatchMapping;
 use openlab_core::protocol::{DeviceEntry, Request, ResultData};
 use openlab_core::stage_link::Display;
@@ -368,6 +366,7 @@ const BUTTON: f32 = 80.0;
 /// cannot make, then where each output plays. Each page is a heading, a line on what it is for,
 /// a table, and its buttons: Cancel at the left, the page's own at the right.
 pub fn contents(ui: &mut Ui, choices: &mut Choices) -> Option<Reply> {
+    let enter = super::questions::return_pressed(ui);
     let look = Look::from(ui);
     let width = ui.available_width();
     let top = ui.max_rect().top();
@@ -416,7 +415,7 @@ pub fn contents(ui: &mut Ui, choices: &mut Choices) -> Option<Reply> {
         cues_table(ui, table, choices, &look);
     }
     ui.add_space(14.0);
-    buttons(ui, choices, width, button_height)
+    buttons(ui, choices, width, button_height, enter)
 }
 
 /// The notes the new workspace comes with, as the Mac's window: the file's name, the counts, one
@@ -531,7 +530,7 @@ pub fn notes(ui: &mut Ui, notes: &Notes) -> Option<Reply> {
             .show(ui)
             .clicked()
     };
-    if button(&mut row, words::QLAB_NOTES_DONE, true) || ui.input(|i| i.key_pressed(Key::Enter)) {
+    if button(&mut row, words::QLAB_NOTES_DONE, true) || super::questions::return_pressed(ui) {
         reply = Some(Reply::No);
     }
     if button(&mut row, words::QLAB_NOTES_SAVE, false) {
@@ -816,9 +815,14 @@ fn text(ui: &mut Ui, words: &str, font: egui::FontId, colour: egui::Color32, wid
 /// Cancel at the left; at the right the first page's bulk buttons (as the Mac's: when every
 /// row says the same, the default does that to all and the other does the opposite; mixed, one
 /// Continue), or Back and Create Workspace on the second.
-fn buttons(ui: &mut Ui, choices: &mut Choices, width: f32, height: f32) -> Option<Reply> {
+fn buttons(
+    ui: &mut Ui,
+    choices: &mut Choices,
+    width: f32,
+    height: f32,
+    enter: bool,
+) -> Option<Reply> {
     let mut reply = None;
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let right = egui::Layout::right_to_left(egui::Align::Center);
     let bar = Rect::from_min_size(ui.cursor().min, vec2(width, height));
     ui.allocate_rect(bar, Sense::hover());

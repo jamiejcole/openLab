@@ -16,6 +16,7 @@ pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
 mod curve;
+pub mod effect_window;
 pub mod files;
 mod find;
 pub mod first_frames;
@@ -34,10 +35,12 @@ mod matrix;
 mod menus;
 mod midi;
 mod missing_files;
+mod notes_notice;
 mod open;
 mod path_canvas;
 mod perform;
 pub mod preferences;
+mod press;
 mod qlab_import;
 pub mod questions;
 mod remote_strip;
@@ -55,6 +58,7 @@ pub mod tool_window;
 mod toolbar;
 mod toolbox;
 pub mod transport;
+mod typing;
 pub mod warnings;
 mod waveform;
 pub mod window;
@@ -125,6 +129,10 @@ pub struct App {
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
     alarm: Option<alarm::Shown>,
+    /// Notes that could not be stored, until the operator puts each away.
+    notes_notices: Vec<notes_notice::Notice>,
+    /// Those of them that are in no file either.
+    notes_unkept: Vec<notes_notice::Unkept>,
     leaving: Option<Leaving>,
     /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
     after_typing: Option<AfterTyping>,
@@ -220,6 +228,8 @@ impl App {
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
+            notes_notices: Vec::new(),
+            notes_unkept: Vec::new(),
             leaving: None,
             after_typing: None,
             waited: false,
@@ -385,6 +395,14 @@ impl App {
                 self.launcher_open = false;
             }
         }
+        // Notes being typed in a workspace that went are its window's no more.
+        for at in 0..self.windows.len() {
+            let gone = (self.windows.get_mut(at)).filter(|w| self.client.doc(w.key).is_none());
+            if let Some(notes) = gone.and_then(|w| inspector::take_notes(&mut w.inspector)) {
+                self.notes_lost(None, strings::NOTES_WORKSPACE_GONE.to_owned(), notes);
+            }
+        }
+        self.keep_notes_again(ctx);
         let client = &self.client;
         self.windows.retain(|w| client.doc(w.key).is_some());
         self.questions
@@ -396,6 +414,11 @@ impl App {
                 .and_then(|key| client.doc(key))
                 .is_some_and(Doc::edit_locked);
             !(question.is_final_delete() && locked)
+        });
+        // Show Mode leaves no sheet up that could change the show, and whose Space is not GO.
+        self.questions.retain(|(doc, question)| {
+            let doc = doc.and_then(|key| client.doc(key));
+            !(question.takes_keys() && doc.is_some_and(Doc::show_mode))
         });
         if showing && let Some(ended) = self.remote_ended.take() {
             self.tell_shows(&ended);
@@ -576,6 +599,7 @@ impl App {
             Place {
                 typing: ui.ctx().text_edit_focused(),
                 list: false,
+                clipboard: false,
                 question: !self.questions.is_empty(),
                 sheet: self.question().is_some_and(Question::takes_keys),
                 recording: false,
@@ -611,16 +635,26 @@ impl App {
         let notice = said
             .as_ref()
             .map(|(text, at)| launcher::Notice { text, forget: *at });
+        // A question over the list has its Return and arrows.
+        let keys = beside || self.questions.is_empty();
         let mut row = self.launcher_row;
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
             .show(ui, |ui| {
-                launcher::show(ui, &recent, notice, (ready, connect), busy, &mut row)
+                launcher::show(
+                    ui,
+                    &recent,
+                    notice,
+                    (ready, connect),
+                    (busy, keys),
+                    &mut row,
+                )
             })
             .inner;
         self.launcher_row = row;
         if !beside {
             self.ask(ui.ctx(), None);
+            self.show_notes_notices(ui.ctx(), None);
         }
         let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
             let files = i.raw.dropped_files.iter();
@@ -683,13 +717,15 @@ impl App {
         }
     }
 
+    /// The question over a window, by its place among them all.
+    fn question_over(&self, doc: Option<DocKey>) -> Option<usize> {
+        let first = self.windows.first().map(|w| w.key);
+        (self.questions.iter()).position(|(d, _)| *d == doc || (d.is_none() && doc == first))
+    }
+
     /// Draws the question over a window and carries out its answer.
     fn ask(&mut self, ctx: &Context, doc: Option<DocKey>) {
-        let first = self.windows.first().map(|w| w.key);
-        let at = self
-            .questions
-            .iter()
-            .position(|(d, _)| *d == doc || (d.is_none() && doc == first));
+        let at = self.question_over(doc);
         let Some((_, question)) = at.and_then(|i| self.questions.get_mut(i)) else {
             return;
         };
@@ -791,6 +827,7 @@ impl App {
         };
         if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
             window.asking = question;
+            controls::set_asking(&ctx, question);
             window.tool_has_keys = false;
             window.front = None;
             let mut view = View {
@@ -823,7 +860,12 @@ impl App {
                 });
                 timecode_status::window(&ctx, &mut view, &mut self.timecode_status, rows, keys_for);
             }
-            take_dropped(&ctx, &mut view);
+            if let Some(files) = take_dropped(&ctx, &mut view.win.dropped, view.look) {
+                view.out.push(match view.win.files_over {
+                    Some(id) => Do::FilesIn(id, files),
+                    None => Do::Files(files),
+                });
+            }
             let title = window::title(doc, view.win);
             if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
@@ -870,6 +912,7 @@ impl App {
             self.typed_drawn(&ctx, key);
         }
         self.ask(&ctx, Some(key));
+        self.show_notes_notices(&ctx, Some(key));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.ended {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -952,18 +995,17 @@ impl App {
     }
 }
 
-/// Files the system dropped on the window: they come one by one, and are taken once no more do.
-fn take_dropped(ctx: &Context, view: &mut View<'_>) {
+/// Files the system dropped on the window: they come one by one, and are given once no more do.
+fn take_dropped(ctx: &Context, dropped: &mut Vec<PathBuf>, look: Look) -> Option<Vec<PathBuf>> {
     let new: Vec<PathBuf> = ctx.input(|i| {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_owned()).collect()
     });
     if !new.is_empty() {
-        view.win.dropped.extend(new);
+        dropped.extend(new);
         ctx.request_repaint();
-    } else if !view.win.dropped.is_empty() {
-        let files = std::mem::take(&mut view.win.dropped);
-        view.out.push(Do::Files(files));
+    } else if !dropped.is_empty() {
+        return Some(std::mem::take(dropped));
     } else if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -972,10 +1014,11 @@ fn take_dropped(ctx: &Context, view: &mut View<'_>) {
         painter.rect_stroke(
             ctx.content_rect().shrink(2.0),
             4.0,
-            egui::Stroke::new(3.0, view.look.blue),
+            egui::Stroke::new(3.0, look.blue),
             egui::StrokeKind::Inside,
         );
     }
+    None
 }
 
 impl eframe::App for App {
@@ -1049,6 +1092,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.keep_notes_at_exit();
         // The system is ending the app, or it has ended itself: `end` twice is once.
         self.client.end(self.ended);
     }

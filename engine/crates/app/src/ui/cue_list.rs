@@ -393,12 +393,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             range.start,
             &look,
         );
+        let drawn = range.clone();
         for at in range {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
             };
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            // By its cue, not its place: a cue removed above it moves the rows under a press.
+            let id = ui.scope_id().with(("cue-row", row.cue.0));
+            let response = ui.interact(rect, id, Sense::click_and_drag());
             let parts = Parts {
                 columns: Columns::new(rect, size, widths.target, least),
                 at,
@@ -408,6 +412,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 drop_at = Some(found);
             }
         }
+        #[allow(clippy::cast_precision_loss)]
+        let row_at = |at: usize| {
+            let top = first + (at as f32 - drawn.start as f32) * height;
+            Rect::from_min_size(pos2(view_rect.left(), top), vec2(width, height))
+        };
+        edit_out_of_view(ui, view, &drawn, |at| {
+            let rect = row_at(at);
+            (Columns::new(rect, size, widths.target, least), rect)
+        });
         // Below the last row a click selects nothing and a drop goes to the end.
         let top = ui.cursor().top();
         let bottom = view_rect.bottom().max(area.bottom());
@@ -697,6 +710,41 @@ pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     })
 }
 
+/// The mark of the state a cue shows, wherever cues are listed: one that has ended while its
+/// effects still sound has its own.
+pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32)> {
+    if store.is_ringing(cue) {
+        return Some((Icon::Drawing("state-tailing"), look.caution));
+    }
+    state_mark(store.state(cue).state, look)
+}
+
+/// A cue's row or tile for a screen reader.
+pub(super) fn said(
+    store: &Store,
+    cue: CueId,
+    title: &str,
+    playhead: bool,
+    held_back: bool,
+) -> String {
+    let mut out = strings::row(title, store.state(cue).state, playhead, held_back);
+    if store.is_ringing(cue) {
+        out.push_str(", ");
+        out.push_str(strings::effects::RINGING);
+    }
+    out
+}
+
+/// The colour of a cue's progress: green running, yellow held or loaded, and while its effects
+/// ring on.
+pub(super) fn progress_colour(store: &Store, cue: CueId, look: &Look) -> Color32 {
+    match store.state(cue).state {
+        WireCueState::Paused | WireCueState::Loaded => look.caution,
+        _ if store.is_ringing(cue) => look.caution,
+        _ => look.green,
+    }
+}
+
 /// Why a cue is marked, in words.
 pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     let run = store.state(cue);
@@ -750,6 +798,19 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
     let resting = resting_shown(cue, store.durations.get(&cue.id));
+    // Effects that ring on: the cell stands where the cue ended.
+    if store.is_ringing(cue.id) {
+        return match store.tail_stand(cue.id) {
+            Some(p) => match p.remaining {
+                Some(left) => (
+                    Some(if gone { p.elapsed } else { left }),
+                    part(p.elapsed, p.elapsed + left).or(Some(1.0)),
+                ),
+                None => (Some(p.elapsed), Some(1.0)),
+            },
+            None => (resting, Some(1.0)),
+        };
+    }
     let Some(p) = store.progress.get(&cue.id) else {
         return (resting, None);
     };
@@ -900,7 +961,7 @@ fn draw_row(
 
     let title = cues::title(store, cue);
     let held_back = held_back(store, cue);
-    let said = strings::row(&title, run.state, playhead, held_back);
+    let said = said(store, cue.id, &title, playhead, held_back);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
     // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
@@ -994,7 +1055,7 @@ fn draw_row(
         icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
-    } else if let Some((icon, colour)) = state_mark(run.state, &look) {
+    } else if let Some((icon, colour)) = cue_mark(store, cue.id, &look) {
         icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
     } else if store.has_broken_child(cue.id) {
         icons::draw(
@@ -1109,10 +1170,7 @@ fn draw_row(
     }
     let (shown, part) = duration_shown(view, cue);
     if let Some(part) = part {
-        let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.caution,
-            _ => look.green,
-        };
+        let colour = progress_colour(store, cue.id, &look);
         progress(
             &painter,
             Columns::cell(columns.duration, rect),
@@ -1146,6 +1204,9 @@ fn draw_row(
         && let Some(detail) = state_detail(store, cue.id)
             .map(|why| strings::state_reason(shown_state(store, cue.id), &why))
             .or(held_back.then(|| strings::HELD_BACK.to_owned()))
+            .or(store
+                .is_ringing(cue.id)
+                .then(|| strings::effects::RINGING.to_owned()))
     {
         // As the Mac's: which cue, then its state and why.
         let named = super::warnings::labeler(store)(strings::problems::Item::Cue(cue.id));
@@ -1510,6 +1571,35 @@ fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
     }
 }
 
+/// The cell typed in keeps its field, and so the keys, where its row is scrolled out of view: with
+/// no field drawn the next Space would be GO. One whose row is in no open group any more (its
+/// group was closed) ends its typing, as a click elsewhere does.
+fn edit_out_of_view(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    drawn: &std::ops::Range<usize>,
+    place: impl FnOnce(usize) -> (Columns, Rect),
+) {
+    let Some(cue) = view.win.editing.as_ref().map(|e| e.cue) else {
+        return;
+    };
+    match view.win.rows.index(cue) {
+        Some(at) if drawn.contains(&at) => {}
+        Some(at) => {
+            let depth = view.win.rows.all().get(at).map_or(0, |r| r.depth);
+            let (columns, rect) = place(at);
+            if let Some(cue) = view.doc.store.cue(cue) {
+                edit_cell(ui, view, cue, &columns, rect, f32::from(depth) * INDENT);
+            }
+        }
+        None => {
+            if let Some(editing) = view.win.editing.take() {
+                view.commit(editing.cue, editing.field, &editing.text);
+            }
+        }
+    }
+}
+
 /// `nested`: how far in the row's name is, for the groups it is in.
 fn edit_cell(
     ui: &mut Ui,
@@ -1611,6 +1701,17 @@ fn press(
         && ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
     if pressed && !on_disclosure && !on_file {
         let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        // A plain press in the status column moves the playhead to the cue. Locked to the
+        // selection it goes with the choice below; unlocked, nothing else would move it.
+        let on_status = pointer.is_some_and(|p| p.x < columns.status.1);
+        let locked = view.doc.store.workspace().settings.lock_playhead;
+        if on_status && !locked && !secondary && !modifiers.any() {
+            view.out
+                .push(Do::Transport(vec![TransportAction::SetPlayhead {
+                    list: view.win.list,
+                    cue: Some(cue.id),
+                }]));
+        }
         let selected = view.win.selection.contains(cue.id);
         let Window {
             selection, rows, ..

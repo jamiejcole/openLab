@@ -14,8 +14,8 @@ use openlab_core::protocol::{
     WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
-    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, VoiceMessage,
-    Workspace,
+    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
+    VoiceMessage, Workspace,
 };
 
 /// Warnings kept for the window; older ones are in the show log.
@@ -82,6 +82,13 @@ pub struct Store {
     runtime_seq: u64,
     pub document: DocumentState,
     states: HashMap<CueId, RunState>,
+    /// The cues that have ended and still sound: their effects ring on. None of them runs.
+    tailing: HashSet<CueId>,
+    /// Where a cue stood when it last ended, until it starts again. The engine says that its
+    /// effects ring on a moment after it says that it ended.
+    tail_stands: HashMap<CueId, ProgressItem>,
+    /// The audio effects this engine has; `None` from one without any.
+    pub effects: Option<EffectCatalogue>,
     /// The runtime message each active cue started in: how the Active Cues list is ordered. A
     /// snapshot does not say when its cues started, so they have none and come first.
     started: HashMap<CueId, u64>,
@@ -192,6 +199,9 @@ impl Store {
             runtime_seq: snapshot.runtime_seq,
             document: snapshot.document,
             states: HashMap::new(),
+            tailing: HashSet::new(),
+            tail_stands: HashMap::new(),
+            effects: None,
             started: HashMap::new(),
             problems: HashMap::new(),
             group_warnings: HashSet::new(),
@@ -232,6 +242,12 @@ impl Store {
             collaboration: None,
             collaboration_said: 0,
         };
+        store.tailing = snapshot
+            .cue_states
+            .iter()
+            .filter(|e| e.tailing)
+            .map(|e| e.cue)
+            .collect();
         store.states = snapshot
             .cue_states
             .into_iter()
@@ -270,6 +286,8 @@ impl Store {
     fn replace(&mut self, snapshot: Snapshot) {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
+        new.effects = self.effects.take();
+        new.tail_stands = std::mem::take(&mut self.tail_stands);
         new.edits = self.edits + 1;
         new.durations_changed = self.durations_changed + 1;
         new.go_blocked = self.go_blocked;
@@ -382,6 +400,31 @@ impl Store {
             .map(|(id, run)| (*id, *run))
     }
 
+    /// The cue has ended and its effects still sound. One started again meanwhile runs, and one
+    /// that has become broken says so.
+    pub fn is_ringing(&self, cue: CueId) -> bool {
+        let run = self.state(cue);
+        self.tailing.contains(&cue)
+            && matches!(run.state, WireCueState::Idle | WireCueState::Loaded)
+    }
+
+    /// Whether any cue's effects sound on after it.
+    pub fn any_tail(&self) -> bool {
+        !self.tailing.is_empty()
+    }
+
+    /// Where a ringing cue stood when it ended. One that played to its end stands there: the
+    /// last time heard of it came a moment before.
+    pub fn tail_stand(&self, cue: CueId) -> Option<ProgressItem> {
+        let stood = self.tail_stands.get(&cue)?;
+        let mut stood = *stood;
+        if let Some(left) = stood.remaining.filter(|left| *left < 0.15) {
+            stood.elapsed += left;
+            stood.remaining = Some(0.0);
+        }
+        Some(stood)
+    }
+
     pub fn is_playing(&self) -> bool {
         self.active().next().is_some() || !self.previewing.is_empty()
     }
@@ -390,11 +433,14 @@ impl Store {
 
     pub fn apply(&mut self, message: ServerMessage) -> Applied {
         match message {
-            ServerMessage::Welcome { snapshot, .. } => {
+            ServerMessage::Welcome {
+                snapshot, effects, ..
+            } => {
                 let Some(snapshot) = snapshot else {
                     return Applied::Ignored;
                 };
                 self.replace(*snapshot);
+                self.effects = effects.map(|e| *e);
                 // A new connection's health is not known yet, and the engine run may be another,
                 // counting its records from 1.
                 self.status = None;
@@ -506,8 +552,16 @@ impl Store {
         self.log_gap = false;
     }
 
+    /// With the effects the engine said it has.
+    pub fn with_effects(mut self, effects: Option<EffectCatalogue>) -> Self {
+        self.effects = effects;
+        self
+    }
+
     /// The engine is gone: nothing plays any more.
     pub fn clear_runtime(&mut self) {
+        self.tailing.clear();
+        self.tail_stands.clear();
         self.states.retain(|_, run| !is_active(run.state));
         self.started.clear();
         self.previewing.clear();
@@ -609,8 +663,12 @@ impl Store {
     fn change(&mut self, change: RuntimeChange) {
         match change {
             RuntimeChange::CueState {
-                cue, state, reason, ..
+                cue,
+                state,
+                reason,
+                tailing,
             } => {
+                set(&mut self.tailing, cue, tailing);
                 if !is_active(state) {
                     self.started.remove(&cue);
                 } else if !is_active(self.state(cue).state) {
@@ -621,8 +679,14 @@ impl Store {
                 } else {
                     self.states.insert(cue, RunState { state, reason });
                 }
-                if !is_running(state) && state != WireCueState::Loaded {
-                    self.progress.remove(&cue);
+                if is_running(state) {
+                    self.tail_stands.remove(&cue);
+                }
+                if !is_running(state)
+                    && state != WireCueState::Loaded
+                    && let Some(stood) = self.progress.remove(&cue)
+                {
+                    self.tail_stands.insert(cue, stood);
                 }
                 if !is_active(state) {
                     self.waits.remove(&cue);
@@ -752,6 +816,7 @@ impl Store {
         self.gauges = gauges;
         // A sound fading out after its cue has ended (a panic) is still reported, and nothing is
         // once all is quiet: taken for the ended cue, the item would stand for good.
+        let gone = std::mem::take(&mut self.progress);
         self.progress = items
             .into_iter()
             .filter(|item| {
@@ -762,6 +827,11 @@ impl Store {
             })
             .map(|item| (item.cue, item))
             .collect();
+        for (cue, stood) in gone {
+            if !self.progress.contains_key(&cue) && !is_running(self.state(cue).state) {
+                self.tail_stands.insert(cue, stood);
+            }
+        }
         self.waits.clear();
         for wait in waits {
             let both = self.waits.entry(wait.cue).or_default();
