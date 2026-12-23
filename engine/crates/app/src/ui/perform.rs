@@ -13,7 +13,7 @@ use super::keys::Press;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
-use super::{App, Purpose, sent, transport};
+use super::{AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
 use crate::{cues, paste, strings};
@@ -691,7 +691,68 @@ impl App {
         }
     }
 
-    /// Sends what is being typed, before something that must have it.
+    /// Sends what is being typed before `action`, which must have it. True when a field of a
+    /// window must be drawn once more to send it: `action` is carried out after that drawing
+    /// ([`Self::typed_drawn`]).
+    fn types_first(
+        &mut self,
+        ctx: &Context,
+        keys: &[DocKey],
+        of: Option<DocKey>,
+        action: Action,
+    ) -> bool {
+        let mut waiting = Vec::new();
+        for &key in keys {
+            // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
+            // typed, and in Show Mode nothing typed there goes into the running show.
+            let settings = !matches!(action, Action::Save | Action::SaveAs)
+                && !self.doc(key).is_some_and(Doc::show_mode);
+            if let Some(window) = self.window_mut(key) {
+                let editors = !matches!(action, Action::ShowMode);
+                let fields = settings && window.settings.ask_end(editors);
+                if window.inspector.ask_list_end() || fields {
+                    waiting.push(key);
+                }
+            }
+            self.finish_typing(ctx, key);
+        }
+        if waiting.is_empty() {
+            return false;
+        }
+        self.after_typing = Some(AfterTyping {
+            waiting,
+            key: of,
+            action,
+        });
+        ctx.request_repaint();
+        true
+    }
+
+    /// `key`'s windows have been drawn since [`Self::types_first`] asked them to end their typing.
+    /// Once all have, the action is carried out, unless one refused what was typed: it then says
+    /// why and stays, as the macOS app stops a close once.
+    pub(super) fn typed_drawn(&mut self, ctx: &Context, key: DocKey) {
+        let mut refused = false;
+        if let Some(window) = self.window_mut(key) {
+            window.inspector.list_ended();
+            refused = window.settings.ended();
+        }
+        let open: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
+        let Some(after) = &mut self.after_typing else {
+            return;
+        };
+        after.waiting.retain(|k| *k != key && open.contains(k));
+        if refused {
+            self.after_typing = None;
+        } else if after.waiting.is_empty()
+            && let Some(after) = self.after_typing.take()
+        {
+            self.act(ctx, after.key, after.action);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
     fn finish_typing(&mut self, ctx: &Context, key: DocKey) {
         let mut out = Vec::new();
         if let (Some(doc), Some(window)) = (
@@ -760,8 +821,8 @@ impl App {
             }
             Action::Quit | Action::CloseAll => {
                 let keys: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
-                for key in keys {
-                    self.finish_typing(ctx, key);
+                if self.types_first(ctx, &keys, None, action) {
+                    return;
                 }
                 return if action == Action::Quit {
                     self.leave(None)
@@ -777,12 +838,14 @@ impl App {
         }
         match action {
             Action::Close => {
-                self.finish_typing(ctx, key);
-                self.leave(Some(key));
+                if !self.types_first(ctx, &[key], Some(key), action) {
+                    self.leave(Some(key));
+                }
             }
             Action::Save | Action::SaveAs => {
-                self.finish_typing(ctx, key);
-                self.save(key, action == Action::SaveAs, false);
+                if !self.types_first(ctx, &[key], Some(key), action) {
+                    self.save(key, action == Action::SaveAs, false);
+                }
             }
             Action::Find | Action::FindNext | Action::FindPrevious => {
                 if self.locked(key) {
@@ -846,7 +909,12 @@ impl App {
             Action::Add(kind) => self.add(key, kind),
             Action::EditMode | Action::ShowMode => {
                 let on = action == Action::ShowMode;
-                self.finish_typing(ctx, key);
+                if on && self.types_first(ctx, &[key], Some(key), action) {
+                    return;
+                }
+                if !on {
+                    self.finish_typing(ctx, key);
+                }
                 self.client.tell(key, Request::SetShowMode { on });
             }
             Action::CopyMedia => {

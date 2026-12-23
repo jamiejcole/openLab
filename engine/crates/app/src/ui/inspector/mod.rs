@@ -349,6 +349,8 @@ pub struct State {
     pub list_page: list::Page,
     /// What is typed in one of that list's fields.
     list_draft: Option<list::Draft>,
+    /// A save or close waits for what is typed in a list's field: it ends as it is next drawn.
+    list_end_asked: bool,
     /// What the I/O tab's output-format line reads from: this machine's devices and where each
     /// patch plays, as last answered, and what the devices and warnings were when last asked.
     devices: io::Devices,
@@ -364,6 +366,20 @@ impl State {
     pub fn cancel_typing(&mut self) {
         self.draft.take_if(|d| !d.kept);
         self.list_draft = None;
+    }
+
+    /// Asks a list's field with something typed to end it as it is next drawn, as Return in it
+    /// would. False when nothing is typed there.
+    pub(super) fn ask_list_end(&mut self) -> bool {
+        self.list_end_asked = self.list_draft.is_some();
+        self.list_end_asked
+    }
+
+    /// The inspector has been drawn since [`Self::ask_list_end`].
+    pub(super) fn list_ended(&mut self) {
+        if std::mem::take(&mut self.list_end_asked) {
+            self.list_draft = None;
+        }
     }
 
     /// Whether text is being typed in one of its fields.
@@ -491,7 +507,9 @@ pub fn commit_now(view: &mut View<'_>) {
     if let Some(draft) = view.win.inspector.draft.take() {
         send(view, draft);
     }
-    if let Some(cell) = view.win.editing.take() {
+    let cells = view.win.list_windows.iter_mut();
+    let cells: Vec<_> = cells.filter_map(|w| w.take_editing()).collect();
+    for cell in view.win.editing.take().into_iter().chain(cells) {
         view.commit(cell.cue, cell.field, &cell.text);
     }
 }

@@ -3422,3 +3422,49 @@ fn about_opens_from_the_tools_menu_and_esc_closes_it() {
     s.settle();
     assert!(!s.window().about_open);
 }
+
+/// Types in a field and leaves the typing unfinished.
+fn left_typing(s: &mut Screen, field: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+}
+
+/// The workspace window's close button, which takes the keys from no field of another window.
+fn close_workspace(s: &mut Screen) {
+    let root = egui::ViewportId::ROOT;
+    let input = s.h.input_mut();
+    let info = input.viewports.get_mut(&root).unwrap();
+    info.events.push(egui::ViewportEvent::Close);
+    s.frame();
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_the_settings_and_stops_once_at_what_is_refused() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    left_typing(&mut s, "GO", "not an address");
+    close_workspace(&mut s);
+    s.settle();
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1, "refused: it stays");
+    assert!(s.window().settings.problem.is_some());
+    assert!(!s.shows(strings::UNSAVED_TEXT));
+
+    // Asked again with nothing typed, nothing holds it.
+    go_to(&mut s, strings::PAGE_GENERAL);
+    go_to(&mut s, words::PAGE_OSC_CONTROLS);
+    left_typing(&mut s, "GO", "/show/go");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_stage_editor() {
+    let mut s = stage_editor();
+    left_typing(&mut s, words::COL_LAYER, "3");
+    assert_ne!(s.store().workspace().stages[0].layer, 3);
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(s.store().workspace().stages[0].layer, 3);
+}

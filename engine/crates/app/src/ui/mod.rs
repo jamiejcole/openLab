@@ -98,6 +98,14 @@ enum Purpose {
     Then(PathThen),
 }
 
+/// An action held back until the typed fields it must have are drawn and sent.
+struct AfterTyping {
+    /// The workspaces whose windows are still to be drawn.
+    waiting: Vec<DocKey>,
+    key: Option<DocKey>,
+    action: Action,
+}
+
 pub struct App {
     pub client: Client,
     prefs: Prefs,
@@ -110,6 +118,8 @@ pub struct App {
     questions: VecDeque<(Option<DocKey>, Question)>,
     alarm: Option<alarm::Shown>,
     leaving: Option<Leaving>,
+    /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
+    after_typing: Option<AfterTyping>,
     /// The session is over: the windows close.
     ended: bool,
     /// The first window has been fitted to its monitor, once the system said how large it is.
@@ -189,6 +199,7 @@ impl App {
             questions: VecDeque::new(),
             alarm: None,
             leaving: None,
+            after_typing: None,
             ended: false,
             fitted: false,
             to_open: setup.open,
@@ -683,6 +694,11 @@ impl App {
             .host(|k| self.windows.iter().any(|w| w.key == k), first)
             == Some(key);
         let mut tool_has_keys = false;
+        // Asked before the windows below were drawn: their fields end their typing in this pass.
+        let ends_typing = self
+            .after_typing
+            .as_ref()
+            .is_some_and(|a| a.waiting.contains(&key));
         // The Timecode Status window lists every workspace's lists: drawn with the first window.
         let timecode_rows =
             (first == Some(key) && self.timecode_status.live()).then(|| self.timecode_rows());
@@ -770,6 +786,9 @@ impl App {
             self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
+        if ends_typing {
+            self.typed_drawn(&ctx, key);
+        }
         self.ask(&ctx, Some(key));
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.ended {

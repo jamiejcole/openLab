@@ -197,6 +197,10 @@ pub struct State {
     /// This window was closed with something typed in it: it is drawn once more, for that to be
     /// kept.
     closing: Option<Which>,
+    /// A close, quit or Show Mode waits for what is typed: each window ends the typing in its
+    /// field as it is next drawn. False: the settings window's own only, as entering Show Mode
+    /// leaves the editors' as typed.
+    end_asked: Option<bool>,
     template: Option<&'static str>,
     /// The Cue Templates page's tab.
     template_tab: crate::ui::inspector::Tab,
@@ -296,13 +300,54 @@ impl State {
         false
     }
 
-    /// Takes the keys from the field typed in, in the last drawing of a window that was closed.
+    /// Takes the keys from the field typed in, in the last drawing of a window that was closed,
+    /// or when what is typed is waited for.
     fn end_typing(&self, ui: &Ui, which: Which) {
-        if self.closing == Some(which)
+        let asked = |editors| editors || which.tool == Tool::Settings;
+        if (self.closing == Some(which) || self.end_asked.is_some_and(asked))
             && let Some(field) = ui.ctx().memory(|m| m.focused())
         {
             ui.ctx().memory_mut(|m| m.surrender_focus(field));
         }
+    }
+
+    /// Asks the windows with something typed to end it as they are next drawn, as Return in the
+    /// field would. False when nothing is typed.
+    pub(super) fn ask_end(&mut self, editors: bool) -> bool {
+        if self.draft.is_none() && self.editors.iter().all(|e| e.draft.is_none()) {
+            return false;
+        }
+        self.end_asked = Some(editors);
+        self.problem = None;
+        for editor in &mut self.editors {
+            editor.message.clear();
+        }
+        true
+    }
+
+    /// The windows have been drawn since [`Self::ask_end`]. True when what was typed in one was
+    /// refused: it says why, and is brought to the front.
+    pub(super) fn ended(&mut self) -> bool {
+        let Some(editors) = self.end_asked.take() else {
+            return false;
+        };
+        // A draft whose field was not drawn goes, so it cannot be waited for again.
+        if editors {
+            self.draft = None;
+            self.patch_typing = None;
+        }
+        let mut refused = self.problem.is_some();
+        self.front |= refused;
+        for editor in &mut self.editors {
+            if editors {
+                editor.draft = None;
+            }
+            if !editor.message.is_empty() {
+                editor.front = true;
+                refused = true;
+            }
+        }
+        refused
     }
 
     /// Whether text is being typed in one of its fields.

@@ -169,6 +169,9 @@ fn field(
         .as_ref()
         .filter(|d| d.id == id)
         .map(|d| d.text.clone());
+    if mine.is_some() && view.win.inspector.list_end_asked {
+        ui.memory_mut(|m| m.surrender_focus(id));
+    }
     let mut text = mine.clone().unwrap_or_else(|| now.to_owned());
     let (rect, _) = ui.allocate_exact_size(vec2(width, size.field_height()), Sense::hover());
     let focused = ui.memory(|m| m.has_focus(id));
