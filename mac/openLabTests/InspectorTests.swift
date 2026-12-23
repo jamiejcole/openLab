@@ -945,6 +945,28 @@ final class NetworkInspectorTests: XCTestCase {
         engine?.stop()
     }
 
+    /// Shift-Return and Option-Return in the message make a new line and keep the caret; no GO fires.
+    func testShiftAndOptionReturnKeepTheCaretInTheNetworkMessage() async throws {
+        let window = try XCTUnwrap(wc.window)
+        for (name, flags) in [("Shift", NSEvent.ModifierFlags.shift), ("Option", .option)] {
+            XCTAssertTrue(window.makeFirstResponder(inspector.networkMessageField))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("/a", replacementRange: editor.selectedRange())
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: "\r",
+                    charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            if let passed = app.handleKeyDown(event) { window.sendEvent(passed) }
+            let kept = try XCTUnwrap(window.firstResponder as? NSTextView, "\(name)-Return keeps the caret")
+            XCTAssertEqual(kept.string, "/a\n", "\(name)-Return makes a new line")
+            XCTAssertNotNil(app.handleKeyDown(try key(" ")), "\(name)-Return: Space types, no GO")
+            window.makeFirstResponder(nil)
+        }
+        XCTAssertEqual(store.engineHeads[list], net, "no GO fired")
+    }
+
     // MARK: Doing what the operator does
 
     func key(_ chars: String, code: UInt16 = 0) throws -> NSEvent {
