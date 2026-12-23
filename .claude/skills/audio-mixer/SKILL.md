@@ -175,8 +175,9 @@ A voice carries at most one chain (`effects/`, below). Tests: `tests/mixer.rs` f
 - **How long:** until `Chain::is_quiet`, asked on the chain's own ticks only. A tail still sounding 59 s after the input's end fades out over 0.5 s.
 - **Pause:** the declicked sound goes into the chain, then silence: echoes die away at the frozen gains, after which the voice costs nothing (`Inserts::idle`) and a resume resets the chain. A resume before that plays on over them. A stop while echoes sound finishes the voice at once and fades them (the declick at least).
 - **Room:** a start leaves `FREE_SLOTS` (8, or a quarter of a small pool) free by fading the oldest tails over the de-zipper. Only a burst of more starts than that cuts a tail short on the sample. `PoolFull` means that every slot plays.
-- **Cost gate:** `EFFECTS_BUDGET` is 30 % of one core per mixer, in millionths of a core, priced per effect by `frame_cost` and, for each callback, `call_cost` (measured with every value moving on a 2.1 GHz Xeon; bypassed effects count).
-  - The price is for the stream's block size as seen by the mixer: the longer of its last two callbacks (512 before the first). At 48 kHz on stereo voices in blocks of 512 / 16 frames: 46 / 21 reverbs, 56 / 42 EQs, 20 / 13 of EQ + compressor + reverb.
+- **Cost gate:** `EFFECTS_BUDGET` is 30 % of one core per mixer, in millionths of a core, priced per effect by `frame_cost` (measured with every value moving on a 2.1 GHz Xeon; bypassed effects count).
+  - At 48 kHz on stereo voices: 48 reverbs, 56 EQs, 21 of EQ + compressor + reverb.
+  - Below 48 frames a block the budget shrinks in proportion (two thirds at 32, a third at 16), or as many voices starting on one sample over a full budget of tails make that block late. It follows the longer of the last two callbacks, so a device opened again with another block size has its budget at once (`effects_budget`).
   - Above it `admit_effects` answers `EffectsRefused::Budget`: the cue plays dry and the control thread says so. Admit when the voice starts, not when a cue is primed: an admitted chain holds its share, played or not.
   - Tails do not count: the mixer fades the oldest ones when new effects need their share, so for 5 ms it runs up to twice the budget. `cpu_budget.rs` gates the worst block of both.
 
