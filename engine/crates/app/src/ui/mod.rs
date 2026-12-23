@@ -129,6 +129,8 @@ pub struct App {
     alarm: Option<alarm::Shown>,
     /// Notes that could not be stored, until the operator puts each away.
     notes_notices: Vec<notes_notice::Notice>,
+    /// Those of them that are in no file either.
+    notes_unkept: Vec<notes_notice::Unkept>,
     leaving: Option<Leaving>,
     /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
     after_typing: Option<AfterTyping>,
@@ -214,6 +216,7 @@ impl App {
             questions: VecDeque::new(),
             alarm: None,
             notes_notices: Vec::new(),
+            notes_unkept: Vec::new(),
             leaving: None,
             after_typing: None,
             waited: false,
@@ -374,6 +377,7 @@ impl App {
                 self.notes_lost(None, strings::NOTES_WORKSPACE_GONE.to_owned(), notes);
             }
         }
+        self.keep_notes_again(ctx);
         let client = &self.client;
         self.windows.retain(|w| client.doc(w.key).is_some());
         self.questions
@@ -644,13 +648,15 @@ impl App {
         }
     }
 
+    /// The question over a window, by its place among them all.
+    fn question_over(&self, doc: Option<DocKey>) -> Option<usize> {
+        let first = self.windows.first().map(|w| w.key);
+        (self.questions.iter()).position(|(d, _)| *d == doc || (d.is_none() && doc == first))
+    }
+
     /// Draws the question over a window and carries out its answer.
     fn ask(&mut self, ctx: &Context, doc: Option<DocKey>) {
-        let first = self.windows.first().map(|w| w.key);
-        let at = self
-            .questions
-            .iter()
-            .position(|(d, _)| *d == doc || (d.is_none() && doc == first));
+        let at = self.question_over(doc);
         let Some((_, question)) = at.and_then(|i| self.questions.get_mut(i)) else {
             return;
         };
@@ -1000,6 +1006,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self) {
+        self.keep_notes_at_exit();
         // The system is ending the app, or it has ended itself: `end` twice is once.
         self.client.end(self.ended);
     }

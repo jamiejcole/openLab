@@ -10,16 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE: &str = "unsaved-notes.txt";
 
-/// Adds `text` under a line saying when and why. The file; none when it could not be written.
-pub fn keep(app_support: &Path, text: &str, reason: &str) -> Option<PathBuf> {
+/// Adds `text` under a line saying when and why, and gives the file.
+pub fn keep(app_support: &Path, text: &str, reason: &str) -> std::io::Result<PathBuf> {
     let path = app_support.join("openLab").join(FILE);
-    match add(&path, text, reason) {
-        Ok(()) => Some(path),
-        Err(why) => {
-            crate::applog::log(&format!("could not keep unsaved notes: {why}"));
-            None
-        }
-    }
+    add(&path, text, reason)?;
+    Ok(path)
 }
 
 fn add(path: &Path, text: &str, reason: &str) -> std::io::Result<()> {

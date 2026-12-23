@@ -3901,14 +3901,18 @@ fn a_patch_fader_is_heard_while_it_is_dragged() {
         modifiers: NONE,
     });
     s.frame();
+    // A new reading of the devices takes the old one's place, at another address.
+    let read = |s: &Screen| s.window().settings.devices.as_ref().map(|d| d.as_ptr());
     for y in [10.0, 20.0, 30.0] {
+        let was = read(&s);
         s.h.event(egui::Event::PointerMoved(egui::Pos2::new(
             from.x,
             from.y + y,
         )));
         s.frame();
+        s.settle();
+        assert_eq!(read(&s), was, "a level is no reason to read the devices");
     }
-    s.settle();
     let during = level(&s);
     let end = egui::Pos2::new(from.x, from.y + 30.0);
     s.h.event(egui::Event::PointerButton {

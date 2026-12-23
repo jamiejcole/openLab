@@ -1550,6 +1550,13 @@ pub fn notes_kept(message: &str, file: &str) -> String {
 pub fn notes_kept_in(file: &str) -> String {
     format!("Notes not saved: their text is in {file}")
 }
+
+/// The footer's line while the file cannot be written either.
+pub fn notes_held(message: &str) -> String {
+    format!(
+        "Notes not saved, and no file to put them in yet: openLab holds them and keeps trying. {message}"
+    )
+}
 pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";

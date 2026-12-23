@@ -40,7 +40,7 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::stage_link::Display;
-use openlab_core::{Command, OscControlAction, OutputPatch, PatchId, StageId, TransportKey};
+use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
 
 pub(crate) use general::{open_in_its_app, reveal};
 pub(crate) use keys::{answered as key_answered, record as record_key};
@@ -496,7 +496,9 @@ pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
 struct Followed {
     outputs: Vec<(String, OutputState, u32)>,
     warnings: Vec<WireWarning>,
-    patches: Vec<OutputPatch>,
+    /// Each patch, its name and its count of outputs, all that where it plays goes by: a level
+    /// that moves is no reason to read them.
+    patches: Vec<(PatchId, String, usize)>,
     unlisted: Option<u64>,
 }
 
@@ -519,10 +521,14 @@ fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
     });
     let unlisted = missing.then(|| ctx.input(|i| i.time) as u64);
     let states = || outputs.iter().map(|o| (&o.name, o.state, o.channels));
+    let patches = || {
+        let all = store.workspace().patches.iter();
+        all.map(|p| (p.id, &p.name, p.outputs.len()))
+    };
     let same = settings.followed.as_ref().is_some_and(|was| {
         (was.outputs.iter().map(|(n, s, c)| (n, *s, *c))).eq(states())
             && was.warnings == store.warnings
-            && was.patches == store.workspace().patches
+            && (was.patches.iter().map(|(id, n, c)| (*id, n, *c))).eq(patches())
             && was.unlisted == unlisted
     });
     if same {
@@ -532,7 +538,7 @@ fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
     view.win.settings.followed = Some(Followed {
         outputs: states().map(|(n, s, c)| (n.clone(), s, c)).collect(),
         warnings: store.warnings.clone(),
-        patches: store.workspace().patches.clone(),
+        patches: patches().map(|(id, n, c)| (id, n.clone(), c)).collect(),
         unlisted,
     });
     // The page asked for them itself as it was shown.
