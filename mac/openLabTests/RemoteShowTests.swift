@@ -774,7 +774,10 @@ final class RemoteShowTests: XCTestCase {
         guard case .success = set else { return XCTFail("\(set)") }
         remote.cueList.selectAsUser([intro])
         let inspector = remote.inspector
-        await assertEventually { inspector.targetNote.stringValue == loc("collab.file.missing") }
+        await assertEventually("the show computer finds the file gone") {
+            try? await self.booth.engine.advance(seconds: 0)  // its engine looks for the file in the background
+            return inspector.targetNote.stringValue == loc("collab.file.missing")
+        }
         XCTAssertFalse(inspector.targetNote.isHidden)
         XCTAssertFalse(inspector.chooseButton.isEnabled || inspector.clearTargetButton.isEnabled)
         XCTAssertEqual(inspector.clearTargetButton.toolTip, loc("collab.files"))
