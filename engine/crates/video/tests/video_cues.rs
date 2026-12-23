@@ -9811,7 +9811,6 @@ fn a_fade_cue_fades_a_video_cues_sound() {
         cue(
             n,
             CueKind::Fade {
-                effects: Default::default(),
                 picture_effects: Default::default(),
                 target: Some(id(1)),
                 duration: 0.5,
@@ -12373,7 +12372,6 @@ fn picture_fade(
     cue(
         n,
         CueKind::Fade {
-            effects: Default::default(),
             picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
