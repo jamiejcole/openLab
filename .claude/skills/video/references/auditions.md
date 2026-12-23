@@ -45,6 +45,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 ## Beside the show's pictures (`load`'s `guest`)
 - Layers: starts are numbered through both tables (`Pictures::share_clock`), so auditions and cues of the show on one layer lie in the order they were started.
 - Room for textures (`Painter::plan`): auditions give way first. The first texture there is no room for turns off the blend modes of auditions alone (`Painter::guests_off`), and an auditioned picture with no room for its own is over; only then does the rule for the show's blends apply. On their own stage host they are no guests.
+- They never make a picture of the show smaller (`rooms`, `guests_crowd`): a stage with auditions alone is fitted into what the show's leave of `MAX_WARP_DRAW_PIXELS`, however little, and on a stage with a cue of the show too they are blended as Normal, told once, where their blending would.
 
 ## Windows
 - Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.

@@ -1222,6 +1222,74 @@ fn an_auditioned_picture_with_no_room_is_over_and_the_shows_blend_stays() {
     assert!(painter.effects_events::<()>(None).is_empty());
 }
 
+/// However large what an audition blends, or has masked, on a display of the show's: on another
+/// stage, above or below, or on the show's own stage, the show's picture is drawn at the size it
+/// has alone. An audition on a stage of its own is drawn smaller; one on the show's stage as
+/// Normal, which is told once.
+#[test]
+fn an_audition_never_makes_the_shows_picture_smaller() {
+    let size = (5120, 2880);
+    let blending = || [Cue::solid([9; 4], mode(BlendMode::Add))];
+    let show = |cues: &[Cue]| on_stage(1, layer(size, 1, cues));
+    let tried = |cues: &[Cue]| auditioned(on_stage(2, layer(size, 50, cues)));
+    let plains = [Cue::solid([9; 4], plain())];
+    let sizes = |layers: &[Layer], of: u128| {
+        let mut painter = Counting::painter(usize::MAX);
+        let plan = planned(&mut painter, size, layers, true);
+        let at = (layers.iter()).position(|l| l.stage.0.as_u128() == of);
+        let drawn = painter.warp_targets.iter().map(|k| k.size);
+        let drawn: Vec<_> = drawn.collect();
+        let told = painter.effects_events::<()>(None).len();
+        // Each layer here has a pair of textures of its own, or one, in the order of the layers.
+        let each = drawn.len() / layers.len();
+        (drawn[at.unwrap() * each], blended(&plan), told)
+    };
+    let alone = sizes(&[show(&blending())], 1);
+    assert_eq!(alone, (size, 1, 0));
+    for showed_first in [true, false] {
+        for made in [|l| l, masked, edges, warped] as [fn(Layer) -> Layer; 4] {
+            let mut layers = [show(&blending()), made(tried(&blending()))];
+            if !showed_first {
+                layers.reverse();
+            }
+            assert_eq!(sizes(&layers, 1), (size, 2, 0));
+            let small = sizes(&layers, 2).0;
+            assert!(small.0 < size.0 && small.0 > 1000, "{small:?}");
+        }
+    }
+    // Two stages of the show's, masked, take nearly all there is.
+    let both = [masked(show(&plains)), masked(on_stage(3, show(&plains)))];
+    let three = [both[0].clone(), both[1].clone(), masked(tried(&plains))];
+    assert_eq!(sizes(&both, 3).0, size);
+    assert_eq!(sizes(&three, 3).0, size);
+
+    // On the show's stage, beside its other one: a texture more would not fit.
+    let mut shared = show(&plains);
+    let other = on_stage(3, layer(size, 9, &blending()));
+    shared.cues.extend(tried(&blending()).cues);
+    let mut painter = Counting::painter(usize::MAX);
+    for _ in 0..3 {
+        let plan = planned(&mut painter, size, &[other.clone(), shared.clone()], true);
+        assert_eq!(blended(&plan), 1, "the show's alone");
+        assert!(painter.warp_targets.iter().all(|k| k.size == size));
+    }
+    let told = painter.effects_events::<()>(None);
+    let told: Vec<_> = told.into_iter().map(|(p, _)| p).collect();
+    assert_eq!(told, [Some(50)]);
+    // With room for both they are both blended.
+    let small = |mut l: Layer| {
+        l.place.screen = None;
+        l
+    };
+    let plan = planned(
+        &mut Counting::painter(usize::MAX),
+        (1920, 1080),
+        &[small(other), small(shared)],
+        true,
+    );
+    assert_eq!(blended(&plan), 2);
+}
+
 /// However many regions blend on one display, their textures and the copies of what is below
 /// hold no more together than warped ones may.
 #[test]

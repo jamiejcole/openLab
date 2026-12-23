@@ -431,6 +431,9 @@ const MAX_WARP_DRAW_PIXELS: u64 = 1 << 25;
 /// it the oldest not used by the draw going on are dropped.
 const MAX_WARP_KEPT_PIXELS: u64 = 1 << 26;
 
+/// Why a cue is blended as Normal past those bounds.
+const TOO_MUCH_BLENDED: &str = "the blended pictures need too much graphics memory";
+
 /// How one layer is drawn on a target.
 struct Room {
     /// Where its region lands.
@@ -498,16 +501,23 @@ fn rooms(layers: &[Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
             }
         })
         .collect();
-    let of = |r: &Room| [r.own, r.own.filter(|_| r.blends)];
-    let mut sizes: Vec<(u32, u32)> = rooms.iter().flat_map(of).flatten().collect();
-    fit_warp_targets(&mut sizes);
-    let mut fitted = sizes.into_iter();
-    for room in &mut rooms {
-        let [own, below] = of(room);
-        room.own = own.and_then(|_| fitted.next());
-        // The second of a pair is the first's size.
-        if below.is_some() {
-            fitted.next();
+    // The auditions' stages last, in what those of the show leave of the bound.
+    let mut left = MAX_WARP_DRAW_PIXELS;
+    for auditions in [false, true] {
+        let fitted = || (layers.iter()).map(move |l| is_auditions(l) == auditions);
+        let of = |r: &Room| [r.own, r.own.filter(|_| r.blends)];
+        let theirs = rooms.iter().zip(fitted()).filter(|(_, fits)| *fits);
+        let mut sizes: Vec<(u32, u32)> = theirs.flat_map(|(r, _)| of(r)).flatten().collect();
+        fit_warp_targets(&mut sizes, left);
+        left = left.saturating_sub(sizes.iter().map(|&(w, h)| pixels(w, h)).sum());
+        let mut sizes = sizes.into_iter();
+        for (room, _) in (rooms.iter_mut().zip(fitted())).filter(|(_, fits)| *fits) {
+            let [own, below] = of(room);
+            room.own = own.and_then(|_| sizes.next());
+            // The second of a pair is the first's size.
+            if below.is_some() {
+                sizes.next();
+            }
         }
     }
     if rooms.iter().any(|r| r.blends) {
@@ -517,6 +527,30 @@ fn rooms(layers: &[Layer], size: (u32, u32), looks: Looks) -> Vec<Room> {
         }
     }
     rooms
+}
+
+/// A layer with nothing but auditioned pictures on it.
+fn is_auditions(layer: &Layer) -> bool {
+    !layer.cues.is_empty() && layer.cues.iter().all(|c| c.guest)
+}
+
+/// Whether the blend modes of auditions on the show's own stages would have a picture of the show
+/// drawn smaller on a target of `size` than it is without them.
+fn guests_crowd(layers: &[Layer], size: (u32, u32)) -> bool {
+    let mixed = |l: &Layer| {
+        l.cues.iter().any(|c| c.guest && Looks::All.blend(c)) && l.cues.iter().any(|c| !c.guest)
+    };
+    if !layers.iter().any(mixed) {
+        return false;
+    }
+    let drawn = |looks| {
+        let rooms = rooms(layers, size, looks).into_iter();
+        rooms.map(|r| (r.own).unwrap_or((r.clip.width as u32, r.clip.height as u32)))
+    };
+    (layers
+        .iter()
+        .zip(drawn(Looks::All).zip(drawn(Looks::ShowsBlended))))
+    .any(|(l, (with, without))| !is_auditions(l) && with != without)
 }
 
 /// Where a layer's quads go: placed by `place` on a target of `size`, of which only the part
@@ -580,13 +614,13 @@ fn warp_target_size(place: &Placement, (w, h): (u32, u32)) -> (u32, u32) {
 }
 
 /// `sizes` (one draw's warp textures) each made smaller in the same proportion when together
-/// they hold more than [`MAX_WARP_DRAW_PIXELS`].
-fn fit_warp_targets(sizes: &mut [(u32, u32)]) {
+/// they hold more than `most` pixels.
+fn fit_warp_targets(sizes: &mut [(u32, u32)], most: u64) {
     let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
-    if total <= MAX_WARP_DRAW_PIXELS {
+    if total <= most {
         return;
     }
-    let scale = (MAX_WARP_DRAW_PIXELS as f64 / total as f64).sqrt();
+    let scale = (most as f64 / total as f64).sqrt();
     for (w, h) in sizes.iter_mut() {
         *w = ((f64::from(*w) * scale).floor() as u32).max(1);
         *h = ((f64::from(*h) * scale).floor() as u32).max(1);
@@ -933,7 +967,9 @@ impl<G: Graphics> Painter<G> {
     /// Before any of that, auditions give way: the first texture there is no room for turns off
     /// their blending alone, on every target, tried again when the show's is; and one of an
     /// auditioned picture's own is over without a blend of the show's given up for it. Draws that
-    /// may hold what they let go are waited for first.
+    /// may hold what they let go are waited for first. Nor do they make a picture of the show
+    /// smaller: their stages are fitted into what the show's leave of the draw's bound, and on a
+    /// stage of the show's they are blended as Normal where their blending would.
     pub fn plan(
         &mut self,
         size: (u32, u32),
@@ -962,16 +998,18 @@ impl<G: Graphics> Painter<G> {
             self.again = false;
         }
         let mut over = Over::None;
+        let crowded = effects && guests_crowd(layers, size);
         loop {
             let looks = match (all, &self.off, &self.guests_off) {
                 (Looks::Plain, ..) => all,
                 (_, Some(_), _) => Looks::Unblended,
                 (_, None, Some(_)) => Looks::ShowsBlended,
+                (_, None, None) if crowded => Looks::ShowsBlended,
                 (_, None, None) => Looks::All,
             };
-            if let Some(why) =
-                (self.off.clone().or_else(|| self.guests_off.clone())).filter(|_| effects)
-            {
+            let why = self.off.as_ref().or(self.guests_off.as_ref()).cloned();
+            let why = why.or_else(|| crowded.then(|| TOO_MUCH_BLENDED.to_owned()));
+            if let Some(why) = why.filter(|_| effects) {
                 self.note_unblended(layers, looks, &why);
             }
             let missing = match self.try_plan(size, layers, guides, looks, over, pictures) {
@@ -1206,7 +1244,7 @@ impl<G: Graphics> Painter<G> {
             .map(|k| pixels(k.size.0, k.size.1))
             .sum();
         if extra && held + pixels(size.0, size.1) > MAX_WARP_KEPT_PIXELS {
-            return Err("the blended pictures need too much graphics memory".into());
+            return Err(TOO_MUCH_BLENDED.into());
         }
         let texture = self.device.target(size)?;
         self.warp_targets.push(Kept {
@@ -1542,12 +1580,12 @@ mod tests {
     fn warp_textures_are_bounded_per_draw_and_kept() {
         let most = openlab_core::stage_link::MAX_LINK_WARPED_REGIONS;
         let mut sizes = vec![(MAX_WARP_TARGET_SIDE, MAX_WARP_TARGET_SIDE); most];
-        fit_warp_targets(&mut sizes);
+        fit_warp_targets(&mut sizes, MAX_WARP_DRAW_PIXELS);
         let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
         assert!(total <= MAX_WARP_DRAW_PIXELS, "{total} pixels");
         assert!(sizes.iter().all(|&(w, h)| w >= 1 && h >= 1 && w == h));
         let mut few = vec![(1920, 1080), (100, 50)];
-        fit_warp_targets(&mut few);
+        fit_warp_targets(&mut few, MAX_WARP_DRAW_PIXELS);
         assert_eq!(
             few,
             [(1920, 1080), (100, 50)],
@@ -1559,7 +1597,7 @@ mod tests {
             let mut sizes: Vec<(u32, u32)> = (0..1 + draw % 40)
                 .map(|i| (4000 + draw * 7 + i, 2000 + i))
                 .collect();
-            fit_warp_targets(&mut sizes);
+            fit_warp_targets(&mut sizes, MAX_WARP_DRAW_PIXELS);
             kept.iter_mut().for_each(|k| k.used = false);
             let drawn = sizes.len();
             for size in sizes {
