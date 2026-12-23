@@ -26,7 +26,8 @@ use openlab_core::protocol::{
     PatchMappingEntry, Request, ResultData, TransportAction, WireCueState, WireResolution,
 };
 use openlab_core::{
-    Command, CueKind, CueProperty, MediaRef, OscControlAction, OscRights, Position,
+    Command, CueKind, CueProperty, MediaRef, NetworkPatchProperty, OscControlAction, OscRights,
+    Position,
 };
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -277,7 +278,8 @@ fn a_workspace_key_is_set_by_pressing_it_and_a_taken_key_is_refused() {
 fn osc_access_takes_a_passcode_and_its_rights() {
     let mut s = settings(words::PAGE_OSC);
     // Where a console is to be pointed.
-    let own = words::addresses(&openlab_app::addresses::ipv4());
+    let adapters = openlab_adapters::adapters().unwrap();
+    let own = words::addresses(&openlab_app::addresses::ipv4(&adapters));
     s.until("this computer's addresses", |s| s.shows(&own));
     let access = |s: &Screen| s.store().workspace().settings.osc_access.clone();
     let before = access(&s).passcodes.len();
@@ -473,6 +475,62 @@ fn a_network_destination_is_added_and_edited() {
     let row = patches(&s).iter().position(|p| p.id == patch.id).unwrap();
     click_nth(&mut s, words::REMOVE, row);
     assert_eq!(patches(&s).len(), count + 1);
+}
+
+/// A show from a Mac names an interface this computer lacks: its pop-up says so, and offers
+/// the system's choice.
+#[test]
+fn an_interface_this_computer_lacks_is_said_on_the_destination() {
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let row = s.store().workspace().network_patches.len() - 1;
+    let id = s.store().workspace().network_patches[row].id;
+    s.edit(Command::SetNetworkPatchProperty {
+        id,
+        property: NetworkPatchProperty::Interface {
+            value: Some("en7".to_owned()),
+        },
+    });
+    let interface = words::row_field(words::COL_INTERFACE, row);
+    let missing = words::interface_missing("en7");
+    s.until("the interface said to be missing", |s| {
+        popup_text(s, &interface) == missing
+    });
+    pick(&mut s, &interface, words::INTERFACE_AUTOMATIC);
+    assert_eq!(s.store().workspace().network_patches[row].interface, None);
+}
+
+/// The pop-up lists this computer's adapters by the names Windows shows, and one chosen is
+/// the destination's.
+#[cfg(windows)]
+#[test]
+fn an_adapter_of_this_computer_is_chosen_for_a_destination() {
+    let adapters = openlab_adapters::adapters().unwrap();
+    let (name, address) = openlab_adapters::listed(&adapters)[0];
+    let item = words::interface_item(name, address);
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let row = s.store().workspace().network_patches.len() - 1;
+    let interface = words::row_field(words::COL_INTERFACE, row);
+    let at =
+        s.h.get_by_role_and_label(Role::ComboBox, &interface)
+            .rect()
+            .center();
+    s.click_at(at, NONE);
+    s.until("the adapters listed", |s| {
+        s.h.query_by_role_and_label(Role::Button, &item).is_some()
+    });
+    let at =
+        s.h.get_by_role_and_label(Role::Button, &item)
+            .rect()
+            .center();
+    s.click_at(at, NONE);
+    s.settle();
+    let stored = s.store().workspace().network_patches[row].interface.clone();
+    assert_eq!(stored.as_deref(), Some(name));
+    assert_eq!(popup_text(&s, &interface), item);
 }
 
 #[test]
