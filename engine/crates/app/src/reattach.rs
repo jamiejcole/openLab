@@ -53,6 +53,7 @@ struct Window {
     name: String,
     path: Option<String>,
     dirty: bool,
+    maybe_template: bool,
     turned_down: HashSet<i64>,
 }
 
@@ -111,6 +112,7 @@ impl Client {
             name: doc.name().to_owned(),
             path: doc.store.document.path.clone(),
             dirty: doc.store.document.dirty,
+            maybe_template: doc.maybe_template,
             turned_down: doc.turned_down.clone(),
         })
     }
@@ -168,7 +170,8 @@ impl Client {
         }
     }
 
-    /// Only an autosave holds a workspace never saved; one with no changes is a new one.
+    /// Only an autosave holds a workspace never saved, an untouched copy of a template included.
+    /// One with no changes that was no such copy is blank, and never a copy of the default.
     fn open_untitled(&mut self, job: &mut Reattach, window: &Window) -> Progress {
         let autosaves = job.autosaves.as_deref().unwrap_or_default();
         let mine = |e: &&RecoveryEntryInfo| e.workspace_id == window.id;
@@ -184,9 +187,16 @@ impl Client {
                     path_hash: entry.path_hash.clone(),
                     modified_ms: entry.modified_ms,
                 },
-                Source::Autosave,
+                // Untouched, it is as it was: no edit after the autosave is lost.
+                if window.dirty {
+                    Source::Autosave
+                } else {
+                    Source::File
+                },
             ),
-            None if !window.dirty => (Request::New {}, Source::File),
+            None if !window.dirty && !window.maybe_template => {
+                (Request::NewFromTemplate { name: None }, Source::File)
+            }
             None => {
                 self.fail(job, window, strings::REATTACH_NO_AUTOSAVE.to_owned());
                 return Progress::On;

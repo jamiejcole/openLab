@@ -213,8 +213,7 @@ impl Loaded {
     /// The blank workspace `New` opens when the default template cannot be read.
     fn blank_instead(workspace: Workspace, name: &str, why: &str) -> Self {
         let message = format!(
-            "the default template \"{name}\" could not be opened ({why}): this is a blank \
-             workspace"
+            "this workspace is blank: the default template \"{name}\" could not be opened ({why})"
         );
         Self {
             notices: vec![notice("template_unavailable", message.clone(), None)],
@@ -671,6 +670,9 @@ pub(super) struct DocFile {
     autosaved_at: Vec<PathBuf>,
     /// This doc wrote the recovery file of an untitled workspace in this run.
     autosaved_untitled: bool,
+    /// Copied from a template: until it is saved, its cues are in no file but its recovery file
+    /// ([`Doc::is_only_copy`]).
+    from_template: bool,
     /// Of those, the ones whose recovery file may go now ([`Control::clear_left_autosaves`]
     /// removes them unless another workspace claims the path).
     left_ready: Vec<(WorkspaceId, PathBuf)>,
@@ -713,6 +715,7 @@ impl DocFile {
             left_paths: Vec::new(),
             autosaved_at: Vec::new(),
             autosaved_untitled: false,
+            from_template: false,
             left_ready: Vec::new(),
             restored_from: None,
             restored_done: None,
@@ -2282,6 +2285,10 @@ impl DocCx<'_> {
                     None => self.doc.file.backup_failed = false,
                 }
                 let written = autosaved.map(|a| a.path);
+                // Given up unwritten (too many waiting): the only copy is asked for again.
+                if written.is_none() && self.doc.is_only_copy() {
+                    self.doc.file.autosaved_revision = None;
+                }
                 // Written at the current path, after every path left behind was left: it holds
                 // every edit their recovery files do (#383).
                 if written.is_some() && path.is_none() {
@@ -2325,11 +2332,14 @@ impl DocCx<'_> {
     }
 
     fn autosave_if_due(&mut self) {
+        let now = self.eng.config.autosave_clock.now();
+        if self.only_copy_due(now) {
+            return self.start_autosave(now);
+        }
         if !self.doc.is_dirty() {
             self.doc.file.dirty_since = None;
             return;
         }
-        let now = self.eng.config.autosave_clock.now();
         let dirty_since = *self.doc.file.dirty_since.get_or_insert(now);
         if self.doc.file.edit_seen != Some(self.doc.revision) {
             self.doc.file.edit_seen = Some(self.doc.revision);
@@ -2355,6 +2365,31 @@ impl DocCx<'_> {
         ) {
             return;
         }
+        self.start_autosave(now);
+    }
+
+    /// Whether the recovery file of a workspace copied from a template and saved nowhere is to be
+    /// written now, edited or not and whatever its autosave box says: at once when it opens, and
+    /// after a failed write every autosave interval. Without it an engine crash would lose cues
+    /// that the template, changed or deleted since, may no longer hold.
+    fn only_copy_due(&self, now: Instant) -> bool {
+        let file = &self.doc.file;
+        if !self.doc.is_only_copy() || file.autosave.is_some() {
+            return false;
+        }
+        match file.last_autosave {
+            None => true,
+            // Its edits, once it has some, are the autosave's.
+            Some(last) => {
+                !self.doc.is_dirty()
+                    && file.autosaved_revision != Some(self.doc.revision)
+                    && now.saturating_duration_since(last).as_secs()
+                        >= u64::from(self.eng.config.machine.autosave_interval)
+            }
+        }
+    }
+
+    fn start_autosave(&mut self, now: Instant) {
         let Some(writer) = &self.eng.docs.writer else {
             return;
         };
@@ -3224,6 +3259,7 @@ impl Control {
         doc.file.show_key = show_key;
         doc.file.notices = notices;
         doc.file.restored_from = restored_from;
+        doc.file.from_template = template.is_some();
         doc.revision = 1;
         doc.saved_revision = if dirty { 0 } else { 1 };
         self.docs.push(doc);
@@ -3366,7 +3402,7 @@ impl Control {
                     "the workspace has unsaved changes; save them or discard them",
                 ));
             }
-            if cx.doc.is_dirty() {
+            if cx.doc.is_dirty() || cx.doc.is_only_copy() {
                 cx.discard_own_autosave();
             }
             cx.stop_everything();
@@ -3503,6 +3539,12 @@ impl Doc {
     pub(super) fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
+
+    /// A workspace copied from a template and never saved: closing it untouched asks nothing, but
+    /// its cues are in no file except its recovery file.
+    pub(super) fn is_only_copy(&self) -> bool {
+        self.file.from_template && self.show_path.is_none()
+    }
 }
 
 /// What the final recovery writes at shutdown came to ([`Control::shutdown`]), counted in docs
@@ -3526,13 +3568,25 @@ impl Control {
     /// tried once more while the wait lasts, since the previous autosave lacks the last edits.
     /// Each failure is logged; a doc whose file was not written in time is logged too, so the
     /// next start's recovery offer is not a surprise.
+    ///
+    /// An untouched copy of a template counts as unsaved when a signal ends the engine, since the
+    /// app is still there and will ask for its windows again. After a quit (`quitting`) nobody
+    /// will: its recovery file goes, which the writer does before it ends.
     pub(super) fn final_recovery_writes(&mut self, wait: Duration) -> FinalWrites {
+        let quitting = self.eng.quitting;
+        if quitting {
+            self.each_doc(|cx| {
+                if cx.doc.is_only_copy() && !cx.doc.is_dirty() {
+                    cx.discard_own_autosave();
+                }
+            });
+        }
         let mut counts = FinalWrites::default();
         // Doc index, name, the write's answer, whether it is the second try.
         let mut waiting: VecDeque<(usize, String, AutosaveRx, bool)> = VecDeque::new();
         let mut logs_early: Vec<String> = Vec::new();
         for (index, doc) in self.docs.iter_mut().enumerate() {
-            if !doc.is_dirty() {
+            if !doc.is_dirty() && (quitting || !doc.is_only_copy()) {
                 continue;
             }
             let name = doc.model.ws().name.clone();

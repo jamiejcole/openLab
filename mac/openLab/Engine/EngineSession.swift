@@ -430,7 +430,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             path: path,
             dirty: store.document?.dirty ?? listed?.dirty ?? false,
             // The listed hash is of the listed path: a newer path (a save as not listed yet) has none.
-            pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil)
+            pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil,
+            // Not listed yet: it may be one, so it is never taken for a blank workspace.
+            fromTemplate: listed?.fromTemplate ?? true)
     }
 
     private func startReattach() {
@@ -554,7 +556,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             case .failure(let e): return .failed(Self.describe(e))
             }
         }
-        // Untitled: only its autosave holds it (a clean one is an empty new workspace).
+        // Untitled: only its autosave holds it. The engine writes one for an untouched copy of a
+        // template too, so a clean one with none is blank unless the list says it was a copy.
         if recovery == nil {
             switch await scanRecovery() {
             case .success(let entries): recovery = entries
@@ -570,8 +573,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         if let entry {
             request = .openRecovery(
                 workspaceId: entry.workspaceId, pathHash: entry.pathHash, modifiedMs: entry.modifiedMs)
-        } else if !info.dirty {
-            request = .new
+        } else if !info.dirty, !info.fromTemplate {
+            // Not `new`: that would copy whatever template is the default now.
+            request = .newFromTemplate(name: nil)
         } else {
             return .failed(loc("engine.reattach.noAutosave"))
         }
@@ -580,7 +584,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             if let doc = ok.data?.openedDoc, stores[doc] == nil {
                 var cover = AutosaveCover()
                 if let entry { cover.load(entry) }
-                return .bound(doc, request == .new ? .file : .autosave, cover: cover)
+                // A clean one came back whole: only edits can be newer than the autosave.
+                return .bound(doc, info.dirty ? .autosave : .file, cover: cover)
             }
             return .failed(loc("engine.reattach.noDoc"))
         case .failure(.notConnected), .failure(.disconnected): return .interrupted

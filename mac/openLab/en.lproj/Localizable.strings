@@ -1834,7 +1834,7 @@
 "engine.alarm.spawnCause.denied" = "this Mac does not allow it to run";
 "engine.alarm.spawnCause.resources" = "the Mac is short of memory or processes";
 "engine.alarm.spawnCause.other" = "the system refused to run it";
-"engine.reattach.reopened" = "The engine was restarted: this workspace was reopened from its file.";
+"engine.reattach.reopened" = "The engine was restarted: this workspace was reopened.";
 "engine.reattach.restored" = "The engine was restarted: this workspace was reopened from its autosave. Edits after the last autosave are lost.";
 "engine.reattach.editsLost" = "The engine was restarted: this workspace was reopened from its file, and its unsaved edits were lost. File > Recover Autosaves may have an earlier copy.";
 "engine.reattach.noDoc" = "The engine did not open it. Try opening it again with File > Open.";

@@ -2809,6 +2809,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             path_hash: Some("0123456789abcdef".into()),
+            from_template: false,
         },
         WorkspaceInfo {
             doc: DocId(3),
@@ -2817,6 +2818,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            from_template: true,
         },
     ]
 }

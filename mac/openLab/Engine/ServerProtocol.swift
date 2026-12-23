@@ -1239,19 +1239,26 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
     /// The hash the engine names this doc's autosave by (a `recovery_entries` entry's
     /// `path_hash`); nil for a doc never saved, or from an engine that does not send it.
     let pathHash: String?
+    /// Never saved and made from a template: no show file holds what is in it, dirty or not.
+    let fromTemplate: Bool
     enum CodingKeys: String, CodingKey {
         case doc, name, path, dirty
         case workspaceId = "workspace_id"
         case pathHash = "path_hash"
+        case fromTemplate = "from_template"
     }
 
-    init(doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil) {
+    init(
+        doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil,
+        fromTemplate: Bool = false
+    ) {
         self.doc = doc
         self.workspaceId = workspaceId
         self.name = Self.shownName(stored: name, path: path)
         self.path = path
         self.dirty = dirty
         self.pathHash = pathHash
+        self.fromTemplate = fromTemplate
     }
 
     /// The name the app shows (window title, prompts, lists): a saved workspace is named after its
@@ -1271,6 +1278,7 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         name = Self.shownName(stored: stored, path: path)
         dirty = try c.decode(Bool.self, forKey: .dirty)
         pathHash = try c.decodeIfPresent(String.self, forKey: .pathHash)
+        fromTemplate = try c.decodeIfPresent(Bool.self, forKey: .fromTemplate) ?? false
     }
 }
 

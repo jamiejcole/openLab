@@ -525,6 +525,7 @@ mod tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
             }],
         }));
         hub.deliver(&Outgoing::doc(
@@ -687,6 +688,7 @@ mod tap_tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
             }],
         }));
         // An engine-wide message that is not the list changes no copy.

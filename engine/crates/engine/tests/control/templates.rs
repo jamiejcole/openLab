@@ -26,7 +26,7 @@ use openlab_core::{
     Command, CueKind, CueList, CueProperty, MediaRef, PatchMapping, Workspace, load_show, save_show,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocHook, SaveHook};
+use openlab_engine::control::{ControlConfig, DocHook, Flow, Inbox, SaveHook, reply_channel};
 use openlab_engine::persist::load_machine_settings_checked;
 
 /// A hook a test can make block, on the worker that runs it.
@@ -1467,4 +1467,151 @@ fn a_template_is_not_replaced_under_a_recovery_that_is_still_reading() {
     let view = r.s.control().doc(doc).unwrap().snapshot();
     assert_eq!(view.document.path.as_deref(), tour.to_str());
     assert_eq!(fs::read(&tour).unwrap(), bytes);
+}
+
+/// The recovery file of a doc that was never saved.
+fn recovery_file(r: &Rig, doc: DocId) -> PathBuf {
+    let id = r.s.control().doc(doc).unwrap().workspace().id;
+    r.env.dirs.recovery_path(id, None)
+}
+
+fn unsaved(r: &Rig, doc: DocId) -> bool {
+    r.s.control().doc(doc).unwrap().is_unsaved()
+}
+
+/// What the app needs after an engine that crashed: the cues of an untouched workspace made from
+/// a template are on disk at once, whatever happens to the template, and it is still not unsaved.
+#[test]
+fn an_untouched_workspace_from_a_template_is_on_disk_at_once_and_closes_without_a_trace() {
+    let mut r = rig(memos(&[1]));
+    put(&r, "Tour", &memos(&[5, 6]));
+    ok(set_default(&mut r, Some("Tour")));
+
+    let blank = opened(request(&mut r.s, Request::NewFromTemplate { name: None }));
+    let named = opened(request(&mut r.s, from("Tour")));
+    let default = opened(request(&mut r.s, Request::New {}));
+    r.s.tick();
+    r.s.settle_docs();
+
+    assert!(
+        !recovery_file(&r, blank).exists(),
+        "a blank one holds nothing"
+    );
+    let files = [recovery_file(&r, named), recovery_file(&r, default)];
+    assert_ne!(files[0], files[1], "each window has its own");
+    for (doc, file) in [named, default].into_iter().zip(&files) {
+        let kept = load_show(&fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(kept.workspace.cues().count(), 2);
+        assert!(!unsaved(&r, doc));
+    }
+
+    // The apps are told which windows are not blank.
+    let list = r.s.take_outbound().into_iter().rev().find_map(|m| match m {
+        ServerMessage::Workspaces { workspaces } => Some(workspaces),
+        _ => None,
+    });
+    let copies: Vec<DocId> = list
+        .unwrap()
+        .iter()
+        .filter(|w| w.from_template)
+        .map(|w| w.doc)
+        .collect();
+    assert_eq!(copies, [named, default]);
+
+    // Nothing to ask, and nothing left to offer.
+    r.s.close_doc(named, false).unwrap();
+    r.s.settle_docs();
+    crate::show::spin::spin_until("the file to go", || !files[0].exists());
+    assert!(files[1].exists(), "the other window's stays");
+
+    let show = r.env.show_dir().join("kept.openlab");
+    let id = r.s.request_id();
+    let replies = r.s.send_doc(
+        default,
+        ClientMessage::Request {
+            id,
+            request: Request::SaveAs {
+                path: show.to_str().unwrap().into(),
+            },
+        },
+    );
+    ok(result_of(replies));
+    r.s.settle_docs();
+    assert!(!files[1].exists(), "its show file holds it now");
+    r.s.tick();
+    let list = r.s.take_outbound().into_iter().rev().find_map(|m| match m {
+        ServerMessage::Workspaces { workspaces } => Some(workspaces),
+        _ => None,
+    });
+    assert!(list.unwrap().iter().all(|w| !w.from_template));
+}
+
+/// A quit the app asked for leaves no recovery file of an untouched workspace; an engine told to
+/// stop by a signal keeps it, for the app that is still there.
+#[test]
+fn a_quit_removes_an_untouched_copys_recovery_file_and_a_signal_keeps_it() {
+    for quit in [true, false] {
+        let mut r = rig(memos(&[1]));
+        put(&r, "Tour", &memos(&[5]));
+        let doc = opened(request(&mut r.s, from("Tour")));
+        let file = recovery_file(&r, doc);
+        r.s.tick();
+        r.s.settle_docs();
+        assert!(file.exists());
+        let flow = if quit {
+            let (tx, _rx) = reply_channel();
+            r.s.deliver(Inbox::Conn {
+                doc: None,
+                message: ClientMessage::Goodbye { shutdown: true },
+                reply: tx,
+            })
+        } else {
+            r.s.deliver(Inbox::Shutdown)
+        };
+        assert_eq!(flow, Flow::Shutdown);
+        let writes = r.s.shutdown();
+        assert_eq!((writes.failed, writes.unfinished), (0, 0));
+        // Dropping the writer waits for what it was given.
+        drop(r.s);
+        assert_eq!(file.exists(), !quit, "quit: {quit}");
+    }
+}
+
+/// The disk refuses the recovery file: the workspace opens and works, the failure is logged once,
+/// and the write is tried again at the autosave interval, not every tick.
+#[test]
+fn a_copy_that_cannot_be_kept_is_logged_once_and_tried_again() {
+    let time = ProbeTime::new();
+    let clock = time.clock();
+    let mut r = rig_tweak(memos(&[1]), env(), move |c| c.autosave_clock = clock);
+    put(&r, "Tour", &memos(&[5]));
+    let dir = r.env.dirs.recovery_dir();
+    fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    fs::write(&dir, "in the way").unwrap();
+
+    let doc = opened(request(&mut r.s, from("Tour")));
+    let file = recovery_file(&r, doc);
+    for _ in 0..5 {
+        r.s.tick();
+        r.s.settle_docs();
+    }
+    let failures = |r: &mut Rig| {
+        r.s.take_outbound()
+            .iter()
+            .filter(|m| matches!(m, ServerMessage::Log { message, .. } if message.contains("autosave failed")))
+            .count()
+    };
+    assert_eq!(cue_count(&r, doc), 1);
+    assert_eq!(failures(&mut r), 1);
+
+    fs::remove_file(&dir).unwrap();
+    r.s.tick();
+    r.s.settle_docs();
+    assert!(!file.exists(), "not every tick");
+    time.advance(Duration::from_secs(30));
+    r.s.tick();
+    r.s.settle_docs();
+    assert!(file.exists());
+    assert!(!unsaved(&r, doc));
+    assert_eq!(failures(&mut r), 0);
 }

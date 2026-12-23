@@ -580,6 +580,8 @@ struct Engine {
     closed_unsent: Vec<DocId>,
     /// What was last said on `config.awake` (SM-07).
     awake: bool,
+    /// A client asked the engine to shut down (the app quits); not set when a signal does.
+    quitting: bool,
 }
 
 /// One doc as the `workspaces` list showed it, to tell when the list changes without
@@ -946,6 +948,7 @@ impl Control {
             list_unsent: false,
             closed_unsent: Vec::new(),
             awake: false,
+            quitting: false,
         };
         if let Some(e) = writer_error {
             eng.record(

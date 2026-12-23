@@ -124,6 +124,9 @@ pub struct Doc {
     pub(crate) restore_show_mode: bool,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
+    /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
+    /// file although nothing is unsaved.
+    pub(crate) maybe_template: bool,
     snapshot_asked: bool,
 }
 
@@ -143,6 +146,7 @@ impl Doc {
             detached: false,
             restore_show_mode: false,
             turned_down: HashSet::new(),
+            maybe_template: false,
             snapshot_asked: false,
         }
     }
@@ -813,6 +817,7 @@ impl Client {
                     detached: false,
                     restore_show_mode: false,
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
+                    maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
                 });
             }
@@ -853,9 +858,19 @@ impl Client {
         }
     }
 
+    fn maybe_template(&self, id: DocId) -> bool {
+        let listed = self.workspaces.iter().find(|w| w.doc == id);
+        listed.is_none_or(|w| w.from_template)
+    }
+
     /// Every listed workspace has a [`Doc`], or one on its way. Not while windows wait to be bound
     /// to a new run: a listed one may be theirs, reopened.
     pub(crate) fn sync_docs(&mut self) {
+        for doc in self.docs.iter_mut().filter(|d| !d.detached) {
+            if let Some(listed) = self.workspaces.iter().find(|w| w.doc == doc.id) {
+                doc.maybe_template = listed.from_template;
+            }
+        }
         if self.is_reattaching() {
             return;
         }
@@ -886,10 +901,12 @@ impl Client {
             return;
         };
         let conn = self.session.open(id, &token);
+        let maybe_template = self.maybe_template(id);
         if let Some(doc) = self.doc_mut(key) {
             doc.id = id;
             doc.conn = conn;
             doc.detached = false;
+            doc.maybe_template = maybe_template;
             doc.snapshot_asked = false;
         }
     }

@@ -636,6 +636,86 @@ final class EngineSessionTests: XCTestCase {
         XCTAssertNotNil(store(named: "Kept", s))
     }
 
+    /// Untouched windows made from a template, from the default and blank, whose template was deleted
+    /// and whose default was changed since: each comes back with what it had, and nothing is lost.
+    func testUntouchedCopiesOfTemplatesComeBackAsTheyWereAndABlankOneStaysBlank() async throws {
+        let (s, runs) = try await started([("Demo", "Demo")])
+        let demo = try XCTUnwrap(store(named: "Demo", s))
+        for name in ["Tour", "House"] {
+            guard
+                case .success = await demo.client.send({ .request(id: $0, .saveTemplate(name: name, replace: false)) })
+            else { return XCTFail("save \(name)") }
+        }
+        guard case .success = await s.setDefaultTemplate("House") else { return XCTFail("default") }
+        guard case .success(let tour) = await s.newWorkspace(template: "Tour"),
+            case .success(let house) = await s.newWorkspace(),
+            case .success(let blank) = await s.newWorkspace(template: nil)
+        else { return XCTFail("new") }
+        await assertEventually { s.stores.count == 4 && s.stores.values.allSatisfy { $0.model != nil } }
+        let copies = try [tour, house].map { try XCTUnwrap(s.stores[$0]) }
+        let empty = try XCTUnwrap(s.stores[blank])
+        let count = try XCTUnwrap(demo.model?.cueCount)
+        XCTAssertGreaterThan(count, 0)
+        XCTAssertEqual((copies + [empty]).map { $0.document?.dirty }, [false, false, false])
+        await assertEventually("listed as copies") {
+            s.workspaces.filter(\.fromTemplate).map(\.doc) == [tour, house]
+        }
+        let recovery = runs.support.appendingPathComponent("openLab/Recovery")
+        await assertEventually("both are on disk") {
+            (try? FileManager.default.contentsOfDirectory(atPath: recovery.path))?
+                .filter { $0.hasSuffix(".openlab") }.count == 2
+        }
+
+        let templates = runs.support.appendingPathComponent("openLab/Templates")
+        try FileManager.default.removeItem(at: templates.appendingPathComponent("Tour.openlab"))
+        guard case .success = await s.renameTemplate("House", to: "Studio") else { return XCTFail("rename") }
+        let settings = runs.support.appendingPathComponent("openLab/settings.json")
+        await assertEventually("the default's new name is on disk") {
+            (try? String(contentsOf: settings, encoding: .utf8))?.contains("Studio") == true
+        }
+        var events: [SessionEvent] = []
+        let sub = s.events.sink { events.append($0) }
+        defer { sub.cancel() }
+        try await runs.crash()
+        try await runs.start()
+        _ = await pump { self.reattached(events) }
+        XCTAssertEqual(events.last, .reattached(failures: [], restored: [], editsLost: []))
+        XCTAssertEqual(s.stores.count, 4)
+        await assertEventually { (copies + [empty]).allSatisfy { $0.connectionState == .connected } }
+        XCTAssertEqual(copies.map { $0.model?.cueCount }, [count, count])
+        XCTAssertEqual(empty.model?.cueCount, 0, "not a copy of the default")
+        await assertEventually { s.workspaces.count == 4 }
+        XCTAssertFalse(s.workspaces.contains(where: \.fromTemplate), "not a copy of the default")
+        await assertEventually {
+            copies[0].logEntries.contains { $0.message == loc("engine.reattach.reopened") }
+        }
+    }
+
+    /// The disk refused the recovery file: an untouched copy is gone with its engine, and that is
+    /// said, never "reopened" over a blank or a default one.
+    func testAnUntouchedCopyWithNoRecoveryFileIsReportedLost() async throws {
+        let (s, runs) = try await started([("Demo", "Demo")])
+        let demo = try XCTUnwrap(store(named: "Demo", s))
+        guard case .success = await demo.client.send({ .request(id: $0, .saveTemplate(name: "Tour", replace: false)) })
+        else { return XCTFail("save") }
+        let recovery = runs.support.appendingPathComponent("openLab/Recovery")
+        try? FileManager.default.removeItem(at: recovery)
+        try Data("in the way".utf8).write(to: recovery)
+        guard case .success(let tour) = await s.newWorkspace(template: "Tour") else { return XCTFail("new") }
+        await assertEventually { s.stores[tour]?.model != nil }
+        XCTAssertEqual(s.stores[tour]?.document?.dirty, false)
+        var events: [SessionEvent] = []
+        let sub = s.events.sink { events.append($0) }
+        defer { sub.cancel() }
+        try await runs.crash()
+        try await runs.start()
+        _ = await pump { self.reattached(events) }
+        guard case .reattached(let failures, _, _, _)? = events.last else { return XCTFail("\(events)") }
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertEqual(failures.first?.reason, loc("engine.reattach.noAutosave"))
+        XCTAssertEqual(s.stores.count, 1, "its window is gone")
+    }
+
     func testAReattachCutShortResumesAndTakesWhatIsAlreadyOpen() async throws {
         let (s, runs) = try await started([("Hamlet", "Demo"), ("A", "Second")])
         let hamlet = try XCTUnwrap(store(named: "Hamlet", s))
