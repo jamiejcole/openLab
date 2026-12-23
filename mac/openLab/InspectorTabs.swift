@@ -21,6 +21,7 @@ enum InspectorTabs {
         case "video": return common + ["io", "geometry", "timeLoops"]
         case "timecode": return common + ["timecode"]
         case "midi": return common + ["midi"]
+        // A Video cue's Video FX tab comes after those its sound gives it (`ids(for:)`).
         case "text": return common + ["io", "geometry", "text", "videoFx"]
         default: return common
         }
@@ -34,6 +35,7 @@ enum InspectorTabs {
         switch cue.kindType {
         case "video":
             if cue.sounds(media[cue.id]) { ids += ["levels", "trim", "audioFx"] }
+            ids.append("videoFx")
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
@@ -49,6 +51,7 @@ enum InspectorTabs {
             if target == nil || target?.kindType == "mic" || FadeRatePanel.fadesRate(of: target) {
                 ids.append("fadeAudioFx")
             }
+            if target == nil || target?.hasPicture == true { ids.append("fadeVideoFx") }
         default: break
         }
         return ids

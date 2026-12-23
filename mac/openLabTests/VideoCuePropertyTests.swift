@@ -268,16 +268,17 @@ final class VideoCuePropertyTests: XCTestCase {
         let model = try JSONDecoder().decode(WorkspaceModel.self, from: Data(try ws.text().utf8))
         let video = ["basics", "triggers", "io", "geometry", "timeLoops"]
         for silent in [[:], [v: media(v, "video")], [v: media(v, "still")], [v: sounding(v, tracks: [])]] {
-            XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: silent), video)
+            XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: silent), video + ["videoFx"])
             XCTAssertEqual(
                 InspectorTabs.ids(for: fade, model: model, media: silent),
-                ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"])
+                ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"])
         }
         let heard = [v: sounding(v, tracks: [stereo])]
-        XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim", "audioFx"])
+        XCTAssertEqual(
+            InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim", "audioFx", "videoFx"])
         XCTAssertEqual(
             InspectorTabs.ids(for: fade, model: model, media: heard),
-            ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"])
+            ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"])
         XCTAssertEqual(
             InspectorViewController.batchTabs(forKinds: ["video"]), ["basics", "triggers", "io", "timeLoopsBatch"])
         XCTAssertEqual(

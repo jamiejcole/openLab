@@ -53,10 +53,13 @@ extension VideoCueTests {
     func testAFadeWhoseTargetIsAVideoCueShowsCurveLevelsAndGeometryTabsAndNotTheAudioOnlyOnes() async throws {
         try await openSoundShow(seconds: 4)
         let loud = try await fade(on: Self.movie, seconds: 1)
-        XCTAssertEqual(tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"])
+        XCTAssertEqual(
+            tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"])
         XCTAssertEqual(wc.inspector.tabView.selectedTabViewItem?.label, loc("inspector.tab.geometry"))
         let quiet = try await fade(on: Self.still, seconds: 1)
-        XCTAssertEqual(tabs(), ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"], "a still has no sound")
+        XCTAssertEqual(
+            tabs(), ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx", "fadeVideoFx"],
+            "a still has no sound")
         // Retargeted at a Fade's own kind of target that is not a Video cue: no Geometry tab.
         guard case .success = await store.send(command: .setProperty(quiet, .target(loud))) else {
             return XCTFail("retarget")

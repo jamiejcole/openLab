@@ -2,9 +2,11 @@
 
 import AppKit
 
-/// The effects of a cue as rows in the order the sound goes through them: a tick for on, a button that opens
-/// the effect's window, its name, and a button that takes it off. A row is dragged up or down by any part that
-/// is no button. The rows fill the width: a long name shortens, the buttons stay.
+/// The effects of a cue as rows in the order the sound or the picture goes through them: a tick for on, a
+/// button that opens the effect's window, its name, and a button that takes it off. A row is dragged up or down
+/// by any part that is no button. The rows fill the width: a long name shortens, the buttons stay. Where the
+/// controls of the chosen effect stand beside the list (`chooses`) a press on a row chooses it, and there is no
+/// button that opens a window.
 @MainActor
 final class EffectListView: NSView {
     struct Row: Hashable {
@@ -13,7 +15,8 @@ final class EffectListView: NSView {
         var isOn: Bool
         /// Its window can be opened (one openLab has controls for).
         var canEdit = true
-        /// Its box can be ticked.
+        /// It has a box, which can be ticked.
+        var hasTick = true
         var canTick = true
         var canRemove = true
         /// What is wrong with it, shown after the name.
@@ -34,6 +37,10 @@ final class EffectListView: NSView {
     /// A drag of a row begins or ends.
     var onHold: ((Bool) -> Void)?
     var canReorder = true
+    /// A press on a row chooses it: `onChoose` hears it, and `chosen` is drawn as chosen.
+    let chooses: Bool
+    var onChoose: ((String) -> Void)?
+    var chosen: String? { didSet { if chosen != oldValue { rowViews.forEach(apply) } } }
     var isLocked = false { didSet { if isLocked != oldValue { if isLocked { letGo() }; rowViews.forEach(apply) } } }
 
     private(set) var rows: [Row] = []
@@ -41,7 +48,8 @@ final class EffectListView: NSView {
     private let content = EffectRowsHolder()
     private let scroll = NSScrollView()
 
-    init() {
+    init(chooses: Bool = false) {
+        self.chooses = chooses
         super.init(frame: .zero)
         content.owner = self
         scroll.drawsBackground = false
@@ -138,7 +146,10 @@ final class EffectListView: NSView {
     private var drag: Drag?
     var isDragging: Bool { drag != nil }
 
+    fileprivate func choose(_ view: EffectRowView) { if chooses { onChoose?(view.row.id) } }
+
     fileprivate func pressed(_ view: EffectRowView, with event: NSEvent) {
+        choose(view)
         guard !isLocked, canReorder, rows.count > 1 else { return }
         drag = Drag(id: view.row.id, from: content.convert(event.locationInWindow, from: nil).y, gap: nil)
         onHold?(true)
@@ -281,8 +292,12 @@ final class EffectRowView: NSView {
         name.toolTip = words.string
         check.state = row.isOn ? .on : .off
         check.isEnabled = !locked && row.canTick
+        check.isHidden = !row.hasTick
         // A locked effect's window still opens, to be read.
         edit.isEnabled = row.canEdit
+        edit.isHidden = list?.chooses == true
+        setAccessibilitySelected(isChosen)
+        needsDisplay = true
         remove.isEnabled = !locked
         remove.isHidden = !row.canRemove
         setAX("effect-row-\(place)", label: row.title)
@@ -290,6 +305,14 @@ final class EffectRowView: NSView {
         edit.setAX("effect-row-edit-\(place)", label: String(format: loc("effect.row.edit"), row.title))
         remove.setAX("effect-row-remove-\(place)", label: String(format: loc("effect.row.remove"), row.title))
         remove.toolTip = loc("effect.remove")
+    }
+
+    private var isChosen: Bool { list?.chooses == true && list?.chosen == row.id }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard list?.chooses == true else { return false }
+        list?.choose(self)
+        return true
     }
 
     /// A press on the name is a press on the row.
@@ -309,7 +332,11 @@ final class EffectRowView: NSView {
         NSGradient(
             starting: NSColor.labelColor.withAlphaComponent(0.12), ending: NSColor.labelColor.withAlphaComponent(0.06)
         )?.draw(in: shape, angle: -90)
-        NSColor.labelColor.withAlphaComponent(0.18).setStroke()
+        if isChosen {
+            NSColor.controlAccentColor.withAlphaComponent(0.35).setFill()
+            shape.fill()
+        }
+        (isChosen ? NSColor.controlAccentColor : NSColor.labelColor.withAlphaComponent(0.18)).setStroke()
         shape.lineWidth = 1
         shape.stroke()
     }

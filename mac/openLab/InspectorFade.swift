@@ -318,8 +318,11 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     /// The same setting on the Levels tab, above the mode pop-up, as QLab shows it on every tab of
     /// a Fade but Basics and Triggers (manual p. 199). The inspector places it.
     let levelsStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
-    /// And on the Audio FX tab, at the foot of its column.
+    /// And on the Audio FX and Video FX tabs, at the foot of their columns.
     let fxStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
+    let videoFxStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
+    /// The mode pop-up again on the Video FX tab, whose numbers it reads as values or as amounts.
+    let videoFxModePopup = NSPopUpButton()
     let risingView = FadeCurveView(rising: true)
     let fallingView = FadeCurveView(rising: false)
     /// On: an edit of either graph's points is made to the other too, mirrored.
@@ -354,6 +357,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         stopCheck.setAX("fade-stop-target")
         levelsStopCheck.setAX("fade-levels-stop-target")
         fxStopCheck.setAX("fade-fx-stop-target")
+        videoFxStopCheck.setAX("fade-video-fx-stop-target")
         durationField.delegate = self
         intensityField.delegate = self
         durationField.widthAnchor.constraint(equalToConstant: 90).isActive = true
@@ -367,16 +371,20 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
                 NSMenuItem(title: loc("fade.domain.\(key.rawValue)"), action: nil, keyEquivalent: ""))
         }
         modePopup.setAX("fade-mode", label: loc("fade.mode"))
-        for key in Self.modes {
-            modePopup.menu?.addItem(NSMenuItem(title: loc("fade.mode.\(key)"), action: nil, keyEquivalent: ""))
+        videoFxModePopup.setAX("fade-video-fx-mode", label: loc("fade.mode"))
+        for p in [modePopup, videoFxModePopup] {
+            for key in Self.modes {
+                p.menu?.addItem(NSMenuItem(title: loc("fade.mode.\(key)"), action: nil, keyEquivalent: ""))
+            }
+            p.action = #selector(modeChanged)
         }
-        for p in [modePopup, curvePopup, domainPopup] {
+        for p in [modePopup, videoFxModePopup, curvePopup, domainPopup] {
             p.controlSize = .small
             p.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        modePopup.action = #selector(modeChanged)
         for c in [
-            curvePopup as NSControl, domainPopup, stopCheck, levelsStopCheck, fxStopCheck, modePopup, resetButton,
+            curvePopup as NSControl, domainPopup, stopCheck, levelsStopCheck, fxStopCheck, videoFxStopCheck, modePopup,
+            videoFxModePopup, resetButton,
         ] {
             c.target = self
         }
@@ -386,6 +394,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         stopCheck.action = #selector(stopChanged)
         levelsStopCheck.action = #selector(stopChanged)
         fxStopCheck.action = #selector(stopChanged)
+        videoFxStopCheck.action = #selector(stopChanged)
         risingView.setAccessibilityIdentifier("fade-curve-rising")
         fallingView.setAccessibilityIdentifier("fade-curve-falling")
         for v in [risingView, fallingView] {
@@ -419,7 +428,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         domainRow.spacing = 6
         let durationRow = NSStackView(views: [label("fade.duration"), durationField])
         durationRow.spacing = 6
-        for c in [stopCheck, levelsStopCheck, fxStopCheck] {
+        for c in [stopCheck, levelsStopCheck, fxStopCheck, videoFxStopCheck] {
             c.controlSize = .small
             c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
@@ -474,7 +483,10 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         stopCheck.state = stops
         levelsStopCheck.state = stops
         fxStopCheck.state = stops
-        modePopup.selectItem(at: Self.modes.firstIndex(of: kind["mode"]?.stringValue ?? "") ?? 0)
+        videoFxStopCheck.state = stops
+        let mode = Self.modes.firstIndex(of: kind["mode"]?.stringValue ?? "") ?? 0
+        modePopup.selectItem(at: mode)
+        videoFxModePopup.selectItem(at: mode)
         showCurve()
     }
 
@@ -500,7 +512,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     private func applyLock() {
         for c in [
             durationField, curvePopup, domainPopup, intensityField, resetButton, stopCheck, levelsStopCheck,
-            fxStopCheck, modePopup, lockButton,
+            fxStopCheck, videoFxStopCheck, modePopup, videoFxModePopup, lockButton,
         ]
             as [NSControl]
         {
@@ -616,8 +628,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    @objc private func modeChanged() {
-        let i = modePopup.indexOfSelectedItem
+    @objc private func modeChanged(_ sender: NSPopUpButton) {
+        let i = sender.indexOfSelectedItem
         guard !isLocked, Self.modes.indices.contains(i) else { return }
         onChange?(.mode(Self.modes[i]))
     }

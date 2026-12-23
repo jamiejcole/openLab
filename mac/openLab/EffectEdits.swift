@@ -3,7 +3,7 @@
 import Combine
 import Foundation
 
-/// The edits of cues' audio effects, from the inspector's tab and the effect windows of one workspace: sends
+/// The edits of cues' effects, from the inspector's tabs and the effect windows of one workspace: sends
 /// each, and holds the ones the engine has not answered, so every view shows a cue's effects as they were
 /// last set and a drag never springs back.
 @MainActor
@@ -16,6 +16,7 @@ final class EffectEdits {
     private struct Waiting {
         let number: Int
         let cue: ModelID
+        let medium: EffectMedium
         let edit: EffectEdit
     }
     private var waiting: [Waiting] = []
@@ -39,25 +40,55 @@ final class EffectEdits {
         CueTemplates.order.map(\.wireType).first { CueTemplates.id(for: $0) == id }
     }
 
-    /// The effects of `cue` with every unanswered edit made to them.
-    func effects(of cue: ModelID) -> [CueEffect] {
-        waiting.filter { $0.cue == cue }.reduce(CueEffect.list(of: self.cue(cue))) { $1.edit.applied(to: $0) }
+    /// The effects of `cue` (its sound's, or its picture's) with every unanswered edit made to them.
+    func effects(of cue: ModelID, _ medium: EffectMedium = .sound) -> [CueEffect] {
+        waiting.filter { $0.cue == cue && $0.medium == medium }
+            .reduce(CueEffect.list(of: self.cue(cue), medium)) { $1.edit.applied(to: $0) }
     }
 
     /// Sends `edits` to the effects of `cue`. Every edit with the same `gesture` is one undo step. Nothing is
     /// sent in Show Mode, or for a cue that has gone.
-    func send(_ edits: [EffectEdit], to cue: ModelID, gesture: String? = nil) {
+    func send(_ edits: [EffectEdit], to cue: ModelID, in medium: EffectMedium = .sound, gesture: String? = nil) {
         guard !store.showMode, self.cue(cue) != nil else { return }
-        for edit in edits { send(edit, to: cue, gesture: gesture) }
+        for edit in edits { send(edit, to: cue, medium, gesture: gesture) }
         if !edits.isEmpty { changed.send(cue) }
     }
 
-    private func send(_ edit: EffectEdit, to cue: ModelID, gesture: String?) {
+    /// Sets `values` of `shown`, an effect of `cue`'s: only those that differ from what it has, in one undo step.
+    /// On a Fade that has no entry for the effect yet, the first change adds one that carries it. False: nothing
+    /// differed.
+    @discardableResult
+    func set(
+        _ values: [(key: String, value: JSONValue)], of shown: FadeEffect, in medium: EffectMedium = .sound,
+        cue: ModelID, gesture: String?
+    ) -> Bool {
+        guard let spec = store.effects?.spec(shown.entry.kind) else { return false }
+        let new = values.filter { value in
+            guard let param = spec.param(value.key) else { return false }
+            if case .bool(let on) = value.value { return shown.entry.isTicked(param) != on }
+            return value.value.doubleValue != shown.entry.number(param)
+        }
+        guard !new.isEmpty else { return false }
+        // Several values of one change share a key too, so they are one undo step.
+        let key = gesture ?? (new.count > 1 ? Self.gesture(cue, shown.entry.id) : nil)
+        if shown.isStored {
+            send(new.map { .setParam(shown.entry.id, key: $0.key, $0.value) }, to: cue, in: medium, gesture: key)
+        } else {
+            var entry = shown.entry
+            for value in new { entry.set(value.key, value.value) }
+            send([.add(entry, at: effects(of: cue, medium).count)], to: cue, in: medium, gesture: key)
+        }
+        return true
+    }
+
+    private func send(_ edit: EffectEdit, to cue: ModelID, _ medium: EffectMedium, gesture: String?) {
         sent += 1
         let number = sent
-        waiting.append(Waiting(number: number, cue: cue, edit: edit))
+        waiting.append(Waiting(number: number, cue: cue, medium: medium, edit: edit))
         let command = Command(
-            .object(["type": .string("set_cue_property"), "id": .string(cue.raw), "property": edit.property]))
+            .object([
+                "type": .string("set_cue_property"), "id": .string(cue.raw), "property": edit.property(in: medium),
+            ]))
         let kind = store.model?.cue(cue) == nil ? templateKind(cue) : nil
         inFlight[number] = Task { [weak self] in
             guard let self else { return }

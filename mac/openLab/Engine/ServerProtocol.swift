@@ -200,7 +200,7 @@ struct EffectParam: Hashable, Sendable, Decodable {
     let key: String
     /// Numbers that share one are one control (`colour`: red, green, blue, drawn as a swatch).
     let group: String?
-    let range: Range
+    var range: Range
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)

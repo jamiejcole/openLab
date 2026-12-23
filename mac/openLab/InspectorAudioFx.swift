@@ -9,16 +9,13 @@ import AppKit
 final class CueEffectsPanel: NSObject {
     let view = NSStackView()
     let list = EffectListView()
-    let addPopup = NSPopUpButton(frame: .zero, pullsDown: true)
+    let add = EffectAddMenu(.sound, id: "effect-add")
+    var addPopup: NSPopUpButton { add.popup }
     let help = NSTextField(wrappingLabelWithString: loc("effect.help"))
-    /// The kind chosen in the add menu.
-    var onAdd: ((String) -> Void)?
-    private var kinds: [String] = []
-    private var isFull = false
     var isLocked = false {
         didSet {
             list.isLocked = isLocked
-            applyLock()
+            add.isLocked = isLocked
         }
     }
 
@@ -26,10 +23,6 @@ final class CueEffectsPanel: NSObject {
 
     override init() {
         super.init()
-        addPopup.setAX("effect-add", label: loc("effect.add"))
-        addPopup.addItem(withTitle: loc("effect.add"))
-        addPopup.target = self
-        addPopup.action = #selector(picked)
         help.textColor = .secondaryLabelColor
         help.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         help.isSelectable = false
@@ -49,32 +42,61 @@ final class CueEffectsPanel: NSObject {
     }
 
     func show(_ effects: [CueEffect], catalogue: EffectCatalogue?) {
-        let offered = catalogue?.offered.map(\.kind) ?? []
+        add.show(count: effects.count, catalogue: catalogue)
+        list.show(effects.map { EffectListView.Row($0, catalogue: catalogue) }, empty: loc("effect.none"))
+    }
+}
+
+/// The menu that adds an effect to a cue's list of `medium`: off at the most a cue may hold.
+@MainActor
+final class EffectAddMenu: NSObject {
+    let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// The kind chosen.
+    var onAdd: ((String) -> Void)?
+    var isLocked = false { didSet { applyLock() } }
+    private let medium: EffectMedium
+    private var kinds: [String] = []
+    private var isFull = false
+
+    init(_ medium: EffectMedium, id: String) {
+        self.medium = medium
+        super.init()
+        popup.setAX(id, label: loc("effect.add"))
+        popup.addItem(withTitle: loc("effect.add"))
+        popup.target = self
+        popup.action = #selector(picked)
+    }
+
+    func show(count: Int, catalogue: EffectCatalogue?) {
+        let offered = catalogue?.offered(medium).map(\.kind) ?? []
         if offered != kinds {
             kinds = offered
-            while addPopup.numberOfItems > 1 { addPopup.removeItem(at: 1) }
+            while popup.numberOfItems > 1 { popup.removeItem(at: 1) }
             for kind in offered {
-                addPopup.addItem(withTitle: loc("effect.kind.\(kind)"))
-                addPopup.lastItem?.representedObject = kind
+                popup.addItem(withTitle: loc("effect.kind.\(kind)"))
+                popup.lastItem?.representedObject = kind
             }
         }
-        isFull = effects.count >= catalogue?.maxPerCue ?? 0
-        addPopup.toolTip =
+        isFull = count >= catalogue?.maxPerCue ?? 0
+        popup.toolTip =
             catalogue != nil && isFull ? String(format: loc("effect.add.full"), catalogue?.maxPerCue ?? 0) : nil
-        list.show(
-            effects.map { effect in
-                let known = catalogue?.spec(effect.kind) != nil
-                return EffectListView.Row(
-                    id: effect.id, title: effect.title, isOn: effect.isOn, canEdit: known,
-                    trouble: known ? nil : loc("effect.missing"))
-            }, empty: loc("effect.none"))
         applyLock()
     }
 
-    private func applyLock() { addPopup.isEnabled = !isLocked && !isFull && !kinds.isEmpty }
+    private func applyLock() { popup.isEnabled = !isLocked && !isFull && !kinds.isEmpty }
 
     @objc private func picked() {
-        if !isLocked, let kind = addPopup.selectedItem?.representedObject as? String { onAdd?(kind) }
+        if !isLocked, let kind = popup.selectedItem?.representedObject as? String { onAdd?(kind) }
+    }
+}
+
+extension EffectListView.Row {
+    /// The row of one of a cue's own effects.
+    init(_ effect: CueEffect, catalogue: EffectCatalogue?) {
+        let known = catalogue?.spec(effect.kind) != nil
+        self.init(
+            id: effect.id, title: effect.title, isOn: effect.isOn, canEdit: known,
+            trouble: known ? nil : loc("effect.missing"))
     }
 }
 
@@ -82,7 +104,7 @@ extension InspectorViewController {
     /// The tab of a cue's own effects, and what the Fade's tab does with its target's.
     func audioFxTab() -> NSTabViewItem {
         let p = cueEffects
-        p.onAdd = { [weak self] kind in self?.addEffect(kind) }
+        p.add.onAdd = { [weak self] kind in self?.addEffect(kind) }
         p.list.onTick = { [weak self] id, on in
             guard let self, let cue else { return }
             effectEdits.send([.setOn(id, on)], to: cue.id)
@@ -105,8 +127,10 @@ extension InspectorViewController {
         }
         effectEdits.changed.sink { [weak self] id in
             // A Fade's rows follow its target's effects too.
-            guard let self, let cue, cue.id == id || cue.kindType == "fade" else { return }
-            renderEffects(cue)
+            guard let self else { return }
+            if let cue, cue.id == id || cue.kindType == "fade" { renderEffects(cue) }
+            // The picture's controls hold the cue a drag began on.
+            if let cue = cueForKindEdit, cue.id == id || cue.kindType == "fade" { renderVideoFx(cue) }
         }.store(in: &effectSubs)
         let item = NSTabViewItem(identifier: "audioFx")
         item.label = loc("inspector.tab.audioFx")

@@ -1,0 +1,49 @@
+{
+  "about": "A Fade's Video FX tab (#1006), dark: as it opens, the target's values taken, one number ticked and changed, a choice that is the target's; a target with none; entries out of range, off and lost; a relative Fade's signed amounts and the same Fade made absolute.",
+  "show": "VideoEffects",
+  "displays": "V1:1920x1080",
+  "media": {
+    "media/clip.mov": 20,
+    "media/still.png": 1
+  },
+  "window": {
+    "width": 1200,
+    "height": 800
+  },
+  "steps": [
+    {"advance": 0.3},
+    {"select": "3"},
+    {"tab": "fadeVideoFx"},
+    {"shot": "as-it-opens"},
+    {"click": "fade-video-fx-take"},
+    {"shot": "values-taken"},
+    {"click": "effect-fades-brightness"},
+    {"type": "effect-param-brightness", "text": "-0.4"},
+    {"shot": "brightness-ticked"},
+    {"click": "effect-row-2"},
+    {"shot": "choice-is-the-targets"},
+    {"select": "4"},
+    {"shot": "target-without-effects"},
+    {"select": "6"},
+    {"shot": "out-of-range-off-and-gone"},
+    {"click": "effect-row-2"},
+    {"shot": "entry-that-is-off"},
+    {"click": "effect-row-5"},
+    {"shot": "effect-gone"},
+    {"click": "fade-video-fx-take"},
+    {"shot": "mended-from-target"},
+    {"select": "7"},
+    {"shot": "relative"},
+    {"type": "effect-param-contrast", "text": "-0.5"},
+    {"click": "effect-fades-contrast"},
+    {"shot": "relative-two-ticked"},
+    {"choose": "fade-video-fx-mode", "item": "Absolute"},
+    {"shot": "absolute-flagged"},
+    {"select": "2"},
+    {"key": "space"},
+    {"advance": 0.5},
+    {"select": "3"},
+    {"advance": 0.2},
+    {"shot": "target-playing"}
+  ]
+}
