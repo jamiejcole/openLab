@@ -935,6 +935,49 @@ fn a_guests_stop_never_comes_back_to_stop_a_later_run() {
     );
 }
 
+/// A stop of one cue leaves the guest's GO for another alone: the GO is made first, as it was
+/// sent. Only behind an edit is it called off, as nobody knows what it will start.
+#[test]
+fn a_stop_calls_off_no_go_that_no_edit_holds_up() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let list = list_id();
+    let go = || transport(TransportAction::Go { list });
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    start(&mut r.s, 1);
+    g.outputs();
+    let now = Some(r.door.clock().now_ms());
+    let cue = Some(id(2));
+    assert!(g.send(transport(start_cue(3)), now));
+    assert!(g.send(transport(TransportAction::SetPlayhead { list, cue }), now));
+    assert!(g.send(go(), now));
+    assert!(g.send(stop(1), now) && g.send(stop(3), now));
+    r.s.tick();
+    assert!(r.sounds_on(2) && !r.sounds_on(1) && !r.sounds_on(3));
+    assert_eq!(g.results(), [Ok(()); 5]);
+
+    // One that is late is refused for that, stop or no stop.
+    r.wait(2000);
+    assert!(g.send(go(), now) && g.send(stop(1), now));
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::TooLate), Ok(())]);
+
+    // Behind edits.
+    let now = Some(r.door.clock().now_ms());
+    for name in ["a", "b"] {
+        assert!(g.send(|id| edit(id, rename(1, name)), now));
+    }
+    assert!(g.send(go(), now) && g.send(stop(1), now));
+    for _ in 0..4 {
+        r.wait(20);
+        r.s.tick();
+    }
+    let refused = g.results().into_iter().filter(Result::is_err);
+    let called_off = Err(ErrorCode::CommandRefused);
+    assert_eq!(refused.collect::<Vec<_>>(), [called_off]);
+}
+
 /// A panic waits in no queue: whatever else a guest has waiting, it is carried out, and an "ok"
 /// means it was. A start sent after it is not called off.
 #[test]

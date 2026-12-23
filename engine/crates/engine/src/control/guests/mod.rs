@@ -14,6 +14,7 @@
 mod files;
 mod link;
 mod seat;
+pub(crate) mod stops;
 mod work;
 
 use std::collections::{BTreeMap, VecDeque};
