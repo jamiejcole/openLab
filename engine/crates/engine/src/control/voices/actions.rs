@@ -507,6 +507,7 @@ impl Voices {
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
+        let frozen = r.frozen.take().filter(|_| replanning && paused.is_some());
         r.retry_at = None;
         r.retired = true;
         // The run ends where the old voice would have, wherever the sound is then: its length,
@@ -574,6 +575,7 @@ impl Voices {
                 media,
                 source,
                 planned,
+                frozen,
                 fades,
                 speed: plan.speed,
                 line: plan.line,
@@ -1523,6 +1525,7 @@ impl Voices {
         self.by_run.remove(&paused);
         r.run = run;
         r.resumed_at = Some(at);
+        r.frozen = None;
         // A move to another device resumed takes no answer of its old voice from now on: the
         // cue engine sends its pending devamp again for the fresh run.
         r.moved_from = None;

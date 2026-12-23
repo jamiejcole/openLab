@@ -428,6 +428,68 @@ fn an_end_moved_while_paused_holds_on_the_resume() {
     }
 }
 
+/// A paused voice whose end moves behind it and back, any number of times, keeps its place: the
+/// resume plays on from there to the last end given. Left behind it, it ends on the resume
+/// sample, once.
+#[test]
+fn an_end_moved_behind_a_paused_voice_and_back_keeps_its_place() {
+    // (the ends given while paused, the frame the voice ends on; it pauses after 1000)
+    let cases: [(&[u64], u64); 7] = [
+        (&[800, 5_000], 5_000),
+        (&[1_000, 5_000], 5_000),
+        (&[800, 1_600], 1_600),
+        // Later than it was planned to end.
+        (&[800, 7_000], 7_000),
+        (&[800, 5_000, 1, 3_000, 900, 500, 4_000], 4_000),
+        (&[800, 5_000, 800], 1_000),
+        (&[3_000, 900, 950], 1_000),
+    ];
+    for fout in [Fade::NONE, Fade::new(600, Curve::Linear)] {
+        for (ends, last) in cases {
+            let what = format!("{ends:?} fade {}", fout.frames);
+            let (mut ctl, mut r) = setup(config(1));
+            let slices = vec![Slice {
+                index: 0,
+                start: 0,
+                frames: 5_000,
+                plays: Plays::Times(1),
+            }];
+            let ring: Vec<f32> = (0..8_000).map(marker).collect();
+            start_sliced(&mut ctl, 0, &ring, slices, fout);
+            ctl.send(1_000, CommandKind::PauseVoice { voice: ID });
+            for (i, &frames) in (0u64..).zip(ends) {
+                // The first ones while its declick tail still sounds.
+                end_at(&mut ctl, 1_100 + 100 * i, 0, frames);
+            }
+            let resumed = VoiceId(2);
+            ctl.send(
+                2_000,
+                CommandKind::ResumeVoice {
+                    voice: ID,
+                    new_id: resumed,
+                },
+            );
+            let out = render(&mut r, 9_000);
+            let over = 2_000 + (last - 1_000) as usize;
+            // Past the resume's declick and before any fade-out.
+            let clear = (over - 2_000).saturating_sub(300 + fout.frames as usize);
+            let want: Vec<f32> = (1_300..1_300 + clear as u64).map(marker).collect();
+            assert_eq!(&out[2_300..2_300 + clear], &want[..], "{what}");
+            assert!(out[over..].iter().all(|&s| s == 0.0), "{what}");
+            let ev = events(&mut ctl);
+            let finished: Vec<&Event> = (ev.iter())
+                .filter(|e| matches!(e, Event::VoiceFinished { .. }))
+                .collect();
+            let want = Event::VoiceFinished {
+                voice: resumed,
+                at: over as u64,
+                reason: FinishReason::OutPoint,
+            };
+            assert_eq!(finished, vec![&want], "{what}");
+        }
+    }
+}
+
 /// An end moved into or during the integrated fade-out: the fade-out follows the file frame
 /// against the new end, reaching silence exactly on the new last frame; the voice glides to
 /// that level over the de-zipper length (240 frames at 48 kHz), so the gain never steps.

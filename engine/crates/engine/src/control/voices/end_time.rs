@@ -114,6 +114,11 @@ impl Planned {
         self.speed = speed;
     }
 
+    /// An end edited since dropped entries: what it dropped is not in the table any more.
+    pub fn is_cut(&self) -> bool {
+        self.sealed
+    }
+
     /// Whether a table planned from this may grow its last entry.
     pub fn grows(&self) -> bool {
         !self.sealed
@@ -270,6 +275,7 @@ impl Voices {
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
+        r.freeze(env.now);
         let Some(planned) = r.planned_now().filter(|p| p.end_time != end).cloned() else {
             return;
         };
