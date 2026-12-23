@@ -725,6 +725,19 @@ final class EngineRuns {
         guard await eventually({ self.app.state == .connected }) else { throw TestEngineError.notConnected }
     }
 
+    /// Between two runs: this machine's settings name `host`, reached at `address`, as a computer whose show
+    /// was joined before.
+    func remember(host: String, at address: String) throws {
+        let file = support.appendingPathComponent("openLab/settings.json")
+        let written = (try? String(contentsOf: file, encoding: .utf8)).flatMap { JSONValue.parse($0) }
+        var settings = written ?? .object(["settings_version": .int(1)])
+        let known: JSONValue = .object([
+            "key": .string(String(repeating: "a", count: 64)), "name": .string(host), "address": .string(address),
+        ])
+        settings.set("collaboration", .object(["hosts": .array([known])]))
+        try settings.text().write(to: file, atomically: true, encoding: .utf8)
+    }
+
     /// Ends the current run as a crash does: SIGKILL, its files left behind.
     func crash() async throws {
         guard let run = runs.last else { return }
