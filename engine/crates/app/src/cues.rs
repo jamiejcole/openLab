@@ -243,6 +243,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             effects: Default::default(),
         },
         "video" => CueKind::Video {
+            picture: Default::default(),
             media: None,
             stage,
             duration: None,
@@ -257,6 +258,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             }),
         },
         "text" => CueKind::Text {
+            picture: Default::default(),
             stage,
             geometry: Default::default(),
             style: Default::default(),
@@ -275,6 +277,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
         "memo" => CueKind::Memo,
         "wait" => CueKind::Wait { duration: 5.0 },
         "fade" => CueKind::Fade {
+            picture_effects: Default::default(),
             target,
             duration: 3.0,
             curve: Default::default(),

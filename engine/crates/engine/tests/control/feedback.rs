@@ -121,6 +121,153 @@ fn devamp_with_stop_ends_at_the_loop_boundary() {
     assert_eq!(last_nonzero(&s.channel(0)), Some(loop_end - 1));
 }
 
+/// A Devamp of cue 1 that starts the next cue.
+fn devamp_on(stop: bool) -> openlab_core::Cue {
+    cue(
+        2,
+        CueKind::Devamp {
+            target: Some(id(1)),
+            start_next_cue: true,
+            stop_target_when_slice_ends: stop,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    )
+}
+
+/// Warnings that a devamp of cue 1 had no loop to leave.
+fn ignored(s: &mut openlab_engine::control::offline::OfflineShow) -> usize {
+    let want = openlab_core::protocol::WireWarning::DevampIgnored { cue: id(1) };
+    let said = warnings(&s.take_outbound());
+    said.iter().filter(|w| **w == want).count()
+}
+
+/// GO on a Devamp that starts the next cue, at every moment around the end of a counted loop, the
+/// loop ending its cue or going on to an outro: the next cue starts once, when the loop ends
+/// (within the block its answer takes). From the loop's end on there is no loop to leave: the
+/// outro plays on to its end and nothing starts.
+#[test]
+fn a_devamp_at_the_very_end_of_a_counted_loop_never_loses_the_next_cue() {
+    let path = wav(&dc(1600, 0.5));
+    for (outro, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+        let looped = if outro {
+            with_slices(audio(1, &path, 0), &[(secs(800), 3)], 1)
+        } else {
+            with_slices(audio(1, &path, 0), &[(secs(800), 1)], 3)
+        };
+        let loop_end = if outro { 2400 } else { 3200 };
+        for back in (0..=3 * BLOCK).step_by(7) {
+            let next = audio(3, &path, 1);
+            let mut s = show(workspace(vec![looped.clone(), devamp_on(stop), next]));
+            let t0 = go(&mut s);
+            s.run(t0 + loop_end - back - s.now());
+            let pressed = go(&mut s);
+            s.run(3000);
+            let what = format!("outro {outro}, stop {stop}, GO at {}", pressed - t0);
+            if pressed >= t0 + loop_end {
+                assert_eq!(first_nonzero(&s.channel(1)), None, "{what}");
+                let over = last_nonzero(&s.channel(0)).unwrap() as u64;
+                assert_eq!(over, t0 + 3199, "{what}: plays to its end");
+                continue;
+            }
+            let on = first_nonzero(&s.channel(1)).unwrap_or_else(|| panic!("{what}: lost")) as u64;
+            let end = t0 + loop_end;
+            assert!(
+                on >= end && on <= end + 2 * BLOCK,
+                "{what}: started at {}",
+                on - t0
+            );
+            let heard = s.channel(1).iter().filter(|&&x| x != 0.0).count();
+            assert_eq!(heard, 1600, "{what}: started once");
+        }
+    }
+}
+
+/// QLab check D3: a Devamp of a slice that does not loop does nothing, wherever in it GO comes,
+/// its last blocks included: the cue plays to its end, nothing starts, and it is said once.
+#[test]
+fn a_devamp_of_a_slice_that_does_not_loop_does_nothing() {
+    // GO comes on a block; the slice's end falls anywhere in one.
+    for more in [0, 1, 23, 40, 63] {
+        let path = wav(&dc(3200 + more, 0.5));
+        let more = more as u64;
+        let plain = audio(1, &path, 0);
+        // A bridge between two loops, and an outro after one.
+        let marks = [(secs(800), 2), (secs(1600 + more), 1)];
+        let bridge = with_slices(plain.clone(), &marks, 2);
+        let outro = with_slices(plain.clone(), &[(secs(800), 2)], 1);
+        for (target, from, end, over) in [
+            (&plain, 0, 3200 + more, 3200 + more),
+            (&bridge, 1600, 2400 + more, 5600 + more),
+            (&outro, 1600, 4000 + more, 4000 + more),
+        ] {
+            for (stop, back) in [(false, 1), (true, 1), (false, 2), (true, 3), (false, 6)] {
+                let next = audio(3, &path, 1);
+                let mut s = show(workspace(vec![target.clone(), devamp_on(stop), next]));
+                let t0 = go(&mut s);
+                s.run((end - 1) / BLOCK * BLOCK - (back - 1) * BLOCK);
+                s.take_outbound();
+                let at = go(&mut s) - t0;
+                assert!(from <= at && at < end);
+                s.run(6400);
+                let what = format!("stop {stop}, GO at {at} of {end}");
+                assert_eq!(first_nonzero(&s.channel(1)), None, "{what}: started");
+                let last = last_nonzero(&s.channel(0)).unwrap() as u64;
+                assert_eq!(last, t0 + over - 1, "{what}: plays to its end");
+                assert_eq!(ignored(&mut s), 1, "{what}: said once");
+            }
+        }
+    }
+}
+
+/// A counted loop, then an outro shorter than the blocks a devamp's answer takes, so the cue may
+/// have ended by then: GO in the loop's last blocks still starts the next cue, once, as the loop
+/// ends; GO in the outro starts nothing. By the slice under way at the GO, at any rate.
+#[test]
+fn a_devamp_in_a_loop_before_a_very_short_outro_starts_the_next_cue() {
+    for (tail, rate) in [
+        (8, 1.0),
+        (40, 1.0),
+        (100, 1.0),
+        (140, 1.0),
+        (100, 2.0),
+        (60, 0.5),
+    ] {
+        for more in [0, 1, 17, 40, 63] {
+            let secs = |played: u64| played as f64 * rate / f64::from(RATE);
+            let loop_end = 3 * (800 + more);
+            let long = ((loop_end / 3 + tail) as f64 * rate).round() as usize;
+            let path = wav(&dc(long, 0.5));
+            let next_path = wav(&dc(1600, 0.5));
+            let mut looped = with_slices(audio(1, &path, 0), &[(secs(800 + more), 3)], 1);
+            if let CueKind::Audio { rate: r, .. } = &mut looped.kind {
+                *r = rate;
+            }
+            for back in 0..4 {
+                let next = audio(3, &next_path, 1);
+                let mut s = show(workspace(vec![looped.clone(), devamp_on(false), next]));
+                let t0 = go(&mut s);
+                s.run((loop_end + tail - 1) / BLOCK * BLOCK - back * BLOCK);
+                s.take_outbound();
+                let at = go(&mut s) - t0;
+                s.run(3200);
+                let what = format!("tail {tail}, rate {rate}, GO at {at} of {loop_end}");
+                let on = first_nonzero(&s.channel(1)).map(|on| on as u64 - t0);
+                if at >= loop_end {
+                    assert_eq!((on, ignored(&mut s)), (None, 1), "{what}");
+                    continue;
+                }
+                let on = on.unwrap_or_else(|| panic!("{what}: lost"));
+                assert!(
+                    on >= loop_end && on <= loop_end + 2 * BLOCK,
+                    "{what}: on {on}"
+                );
+                let heard = s.channel(1).iter().filter(|&&x| x != 0.0).count();
+                assert_eq!((heard, ignored(&mut s)), (1600, 0), "{what}: once");
+            }
+        }
+    }
+}
+
 #[test]
 fn pause_all_and_resume_all() {
     let a = wav(&dc(3000, 0.5));
@@ -232,14 +379,20 @@ fn a_long_show_leaves_no_voice_or_stream_behind() {
         go(&mut s);
         s.run(700);
         if round % 4 == 1 {
-            s.transport(TransportAction::Start { cue: id(100) });
+            s.transport(TransportAction::Start {
+                cue: id(100),
+                audition: false,
+            });
             s.transport(TransportAction::PauseAll);
             s.run(300);
             s.transport(TransportAction::ResumeAll);
         }
         if round % 4 == 2 {
             // A second trigger and a stop of a looping cue.
-            s.transport(TransportAction::Start { cue: id(5) });
+            s.transport(TransportAction::Start {
+                cue: id(5),
+                audition: false,
+            });
             s.transport(TransportAction::Stop {
                 cue: id(10),
                 fade_out: None,
@@ -297,7 +450,8 @@ fn a_lost_rejection_breaks_the_cue() {
     s.settle_media();
     start(&mut s, 1);
     s.run(BLOCK * 12);
-    s.render_only(400 * 1100);
+    // More loops than the event queue holds, the guests' part of it included.
+    s.render_only(400 * 1500);
     start(&mut s, 2);
     s.render_only(BLOCK * 4);
     assert!(s.control().mixer().dropped_events() > 0);
@@ -373,8 +527,14 @@ fn a_stop_all_and_a_cues_own_panic_end_playback_through_the_control_loop() {
     // OSC `/cue/{n}/panic`, `/stop` and `/hardStop` arrive as these transport actions.
     let long = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &long, 0), audio(2, &long, 1)]));
-    s.transport(TransportAction::Start { cue: id(1) });
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     // One cue's own panic fades that cue out and leaves the other playing.
     s.transport(TransportAction::PanicCue { cue: id(1) });
@@ -394,7 +554,10 @@ fn a_stop_all_and_a_cues_own_panic_end_playback_through_the_control_loop() {
     );
     assert_eq!(s.control().live_voices(), 0);
     // The same for the hard form.
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::HardStopAll);
     s.run(BLOCK * 4);
@@ -408,8 +571,14 @@ fn a_second_panic_on_a_fading_cue_stops_it_within_the_next_blocks() {
     // panic time, the second hard-stops it at once; the other cue plays on.
     let long = wav(&dc(80_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &long, 0), audio(2, &long, 1)]));
-    s.transport(TransportAction::Start { cue: id(1) });
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::PanicCue { cue: id(1) });
     s.run(BLOCK * 4);
@@ -440,7 +609,10 @@ fn panic_selected_fades_only_the_selection_and_a_second_press_cuts_it() {
     ]);
     let mut s = show(ws);
     for n in 1..=3 {
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
     }
     s.run(BLOCK * 4);
     let selected = || TransportAction::Batch {
@@ -485,7 +657,10 @@ fn a_batch_panicking_a_group_and_its_child_fades_the_child() {
         },
     );
     let mut s = show(workspace(vec![group]));
-    s.transport(TransportAction::Start { cue: id(10) });
+    s.transport(TransportAction::Start {
+        cue: id(10),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::Batch {
         actions: vec![
@@ -510,6 +685,7 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
     let nothing = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -544,7 +720,10 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
     go(&mut s);
     s.run(BLOCK * 4);
     s.take_outbound();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     s.run(BLOCK * 8);
     let sent = warnings(&s.take_outbound());
     assert!(
@@ -1024,8 +1203,14 @@ fn a_restart_and_a_preview_have_their_effects_from_the_first_sample() {
         s.control_mut().hold_chains(true);
         let t = s.now() as usize;
         s.transport(match preview {
-            true => TransportAction::Preview { cue: id(1) },
-            false => TransportAction::Start { cue: id(1) },
+            true => TransportAction::Preview {
+                cue: id(1),
+                audition: false,
+            },
+            false => TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            },
         });
         s.run(1000);
         let x = &s.channel(0)[t + 41..t + 900];
@@ -1139,6 +1324,7 @@ fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
             geometry: Default::default(),
             timing: Default::default(),
             sound: Default::default(),
+            picture: Default::default(),
         };
         let mut c = cue(1, kind);
         if let CueKind::Video { sound, timing, .. } = &mut c.kind {
@@ -1231,6 +1417,7 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
             rate: Box::new(openlab_core::FadeRate { on: true, to: 1.3 }),
             target_patch: None,
             target_type: Default::default(),
+            picture_effects: Default::default(),
             effects: Default::default(),
         },
     );
@@ -1258,8 +1445,14 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
             let what = next(18);
             done.push((what, n));
             let action = match what {
-                0..=3 => TransportAction::Start { cue: c },
-                4 => TransportAction::Start { cue: id(5) },
+                0..=3 => TransportAction::Start {
+                    cue: c,
+                    audition: false,
+                },
+                4 => TransportAction::Start {
+                    cue: id(5),
+                    audition: false,
+                },
                 5 | 6 => TransportAction::Stop {
                     cue: c,
                     fade_out: None,
@@ -1273,7 +1466,10 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
                 },
                 11 if next(3) == 0 => TransportAction::Panic,
                 11 => TransportAction::StopAll,
-                12 => TransportAction::Preview { cue: c },
+                12 => TransportAction::Preview {
+                    cue: c,
+                    audition: false,
+                },
                 13 => {
                     let db = next(12) as f64 - 6.0;
                     let edit = json!({"type": "set_param", "id": uuid(2), "param": "output",
@@ -1323,4 +1519,42 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
         );
     }
     assert_eq!(s.stalls(), 0);
+}
+
+/// A GO of a group with more cues than one wake's feedback rounds, none of which gets a stream:
+/// every start's failure still reaches the cue engine, so the group ends. The cue after it, on
+/// auto-follow, starts, and nothing is logged as cut.
+#[test]
+fn a_group_of_more_cues_than_a_wake_follows_with_no_stream_left_ends() {
+    const CUES: u128 = 60;
+    let path = wav(&dc(800, 0.25));
+    let children = (1..=CUES).map(|n| audio(n, &path, 0)).collect();
+    let mut group = cue(
+        10_000,
+        CueKind::Group {
+            mode: GroupMode::Timeline,
+            children,
+        },
+    );
+    group.continue_mode = ContinueMode::AutoFollow;
+    let ws = workspace(vec![group, cue(10_001, CueKind::Wait { duration: 60.0 })]);
+    let mut c = config(&ws);
+    c.prime_cues = 0;
+    c.streamer.max_streams = 1;
+    c.feedback_limit = 20;
+    let mut s = show_with(ws, c);
+    s.take_outbound();
+    go(&mut s);
+    s.run(u64::from(RATE));
+    let engine = s.control().engine();
+    let left = (1..=CUES)
+        .filter(|&n| engine.state(id(n)).is_active())
+        .count();
+    assert_eq!(left, 0, "cues still shown running");
+    assert!(!engine.state(id(10_000)).is_active(), "the group ended");
+    assert_eq!(engine.state(id(10_001)), CueState::Running);
+    let cut = (s.control().show_log().tail(2000).into_iter())
+        .filter(|e| e.message.contains("feedback loop"))
+        .count();
+    assert_eq!(cut, 0);
 }

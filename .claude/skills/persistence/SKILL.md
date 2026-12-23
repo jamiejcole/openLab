@@ -1,6 +1,6 @@
 ---
 name: persistence
-description: "Load when changing or reviewing how a show is saved, backed up, autosaved, recovered, opened or closed, or per-machine settings.json (engine/crates/engine/src/persist/, control/docs.rs; core backup.rs, recovery.rs, settings.rs). Stored media path form is skill show-file-format."
+description: "Load when changing or reviewing how a show is saved, backed up, autosaved, recovered, opened or closed, workspace templates, or per-machine settings.json (engine persist/, control/docs.rs, templates.rs; core backup.rs, recovery.rs, settings.rs). Stored media path form is skill show-file-format."
 ---
 
 # Persistence: save, backup, recovery, documents, settings
@@ -28,6 +28,8 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 
 ```
 <app-support>/openLab/settings.json                                       per-machine settings
+<app-support>/openLab/Templates/<name>.openlab                            workspace templates
+<app-support>/openLab/collab.key                                          collaboration's key pair (Windows: `%LOCALAPPDATA%\openLab`)
 <show folder>/<show name> backups/<time>.openlab                           rolling backups, beside the show file
 <app-support>/openLab/Recovery/<workspace-id>-<path-hash>.openlab         autosave of a saved show
 <app-support>/openLab/Recovery/<workspace-id>.openlab                     autosave of a never-saved show
@@ -92,6 +94,16 @@ Details of the replace:
 - `open_recovery` binds to that file, as `open` with `restore`, so relative media resolves, Save goes to the file and the app reopens it next launch, only when all hold: it is the current autosave, not one set aside; `decide_recovery` says it is newer than the file; `show_path` is absolute, at most 4096 bytes, and hashes to the hash in the file's name; the file reads, loads and holds the entry's workspace id; no other doc holds it.
 - Otherwise it is **untitled**: a save chooses a path, the autosave stays until then, and a Save As clears the never-saved autosave of the workspace id. When it named a file that could not be used, a `recovery_untitled` notice says why. A file that does not answer holds up the whole request, as an `open` would (`io`, past the read timeout).
 
+## Workspace templates (`control/templates.rs`, `persist/templates.rs`)
+- **A name becomes a path only after `check_template_name`** (core), on every request and on `default_template` as settings are loaded. A name finds its file by listing the folder (exact, else case and form ignored), so nothing is opened, replaced or deleted outside it.
+- **Only a regular file is read** (`load_template`: `symlink_metadata` first). A link is never followed or written through; rename and delete act on the link itself.
+- **Saving never touches the doc**: a clone of its model, media made absolute (`absolute_media`), a fresh id, Edit Mode. An existing file is replaced atomically; a new one is put in place with `rename_no_replace`. A held file is refused (`already_open`) for save, rename and delete.
+- **Machine settings follow by id** (`copy_workspace`; never `sharing`: what comes from a template is shared by nobody's choice): the source workspace's entry is copied to the template's id on save, and the template's to the new workspace's before its patches first resolve.
+- **Two threads.** List, save, rename, delete and set-default run on `openlab-templates`, one at a time, timed by `stall_clock`; a stuck one is abandoned and answered `io`.
+  - A thread changes a file only after moving the request from wanted to changing, which the timeout races to give up, so an answered request changes nothing later (a stall inside the change is reported as unknown), and no further change starts while one is stuck.
+  - They never take the document slot. Reading a template for a new workspace is a document-worker job (`DocJob::Template`).
+- **`new` never fails for its default** (`DocSource::New`): any failure to read it, a timeout included, opens the blank workspace built at the request, with a `template_unavailable` notice and a warn log row. While an abandoned template read is still stuck, `new` does not start another. The setting is kept.
+
 ## Documents in the control loop (`control/docs.rs`)
 Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open another doc beside the others; nothing is replaced.
 - `import_qlab` opens a workspace converted from a QLab 5 file the same way, untitled and dirty; `inspect_qlab` reads one for its report. Both are document reads on the worker (skill `qlab-import`).
@@ -101,8 +113,11 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - **Reads run on the document worker** (`open`, `open_recovery`, `scan_recovery`). Only regular files are read: opened non-blocking (`O_NONBLOCK` on Unix) and the type checked on the opened handle, so a FIFO or device (even one swapped in after a path check) is `io`, never waited on. One such request at a time (`command_refused` for a second).
 - **A read that stalls** is bounded: after `ControlConfig::doc_timeout` (20 s, on the monotonic `stall_clock`, as the save watchdog) the request answers `io`, the worker is abandoned (its late answer carries an old ticket and is ignored) and a fresh worker takes the queue. With 4 abandoned workers still stuck (`MAX_STUCK_WORKERS`), requests that read are refused with `io` until one returns.
   A timeout firing while the worker is idle (answer already in the inbox) leaves the request to that answer. An edit made while a file is read stays in its doc; the file opens beside it.
-- **One show file, one doc.** Claimed files are every doc's show path, every save in flight (a Save As claims its path when written), the file an `open` in flight reads, and closed docs' saves still running (`Control::claimed_paths`).
-  `open` and `save_as` of a claimed file answer `already_open`: first on the control thread by spelling (no disk access), then off it by the file itself (`persist::file_key`: canonical path of the file or its folder), by the document worker before it reads and the writer before it writes (`PersistError::OpenElsewhere`), and once more when a read doc is installed. Why file identity: a symlink or `/var` for `/private/var` must be caught.
+- **One show file, one doc.** `Control::holdings` is the one list of held files and their holders (`persist/held.rs`): open docs (by the file resolved at open and at each save), saves in flight, closed docs' saves still running, an `open` in flight, and template changes under way (or stalled inside one).
+  - Asking never touches a disk: each holder's own thread fills in its file's key, and the asker passes the key of its own file only (spelling alone until a holder has one). A plain `save` ignores template changes, which its open doc refuses.
+  - A template change resolves its own files first, then the control loop waits (never blocking) until every save and open under way has its key, and only then lets it go ahead with those holdings; past the read timeout it is refused. Saves and opens never wait.
+  - Every request that opens, saves as, creates, replaces, renames or deletes a show file asks `Holdings::holder` (`open`, `open_recovery`, `save`, `save_as`, `save_template`, `rename_template`, `delete_template`); a new such request must too.
+  - `open` and `save_as` of a held file answer `already_open`: first on the control thread by spelling (no disk access), then off it by the file itself (`persist::file_key`: canonical path of the file or its folder), by the document worker before it reads and the writer before it writes (`PersistError::OpenElsewhere`), and once more when a read doc is installed. Why file identity: a symlink or `/var` for `/private/var` must be caught.
 - **Opening.** A show over `MAX_WORKSPACE_WEIGHT` (its snapshot would not fit one frame) is refused by `load_show` with `bad_show_file`; the doc's weight bound is counted on the document worker (`DocParts`).
 - A workspace whose id an open doc already has (a copy of a show) is installed with a fresh id and dirty, with an `info` log. The requester gets `opened { doc }`; the doc's snapshot goes to the connections bound to it and the `workspaces` list to app connections.
 - **The `workspaces` list.** After each wake (and at once after open/close) the loop compares each doc's id, workspace id, name, path and dirty flag with what it last listed (no allocation if unchanged) and sends `workspaces` (`doc: None`, app connections only) when they differ. A list that did not fit the outbound channel is resent at the next wake. `Control::new` lists its first doc before any of that doc's reports.
@@ -113,7 +128,7 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
   `interval` is the machine's `autosave_interval`, 5 to 600 s, an app preference; the times are on `ControlConfig::autosave_clock`, monotonic: the system's, a stepped virtual device's own time, or a test's `ProbeTime`.
   So a wall clock stepped back does not stop autosaves and one stepped forward brings none early.
   So an autosave comes once the workspace has been left alone for the interval (`last_edit` is the first tick that saw the revision), and never later than ten minutes after the previous one (or after it became dirty) however steadily edits arrive.
-  A failed autosave is logged once per run of failures and retried at the next due time. The writer drops an autosave whose revision a manual save already made durable. An autosave's backup failure comes back with the recovery path (`Autosaved`) and is logged once per run.
+  A failed autosave is logged once per run of failures and retried at the next due time. The writer drops an autosave whose revision a manual save of the same doc already made durable. An autosave's backup failure comes back with the recovery path (`Autosaved`) and is logged once per run.
 - **Save As to another folder rebases relative media** (cue media and stage masks, `rebase`) so references name the same files. The copy being written is rebased first (`relink_command` on the clone), on the writer thread just before it is written (`BeforeWrite`, `prepare_move`), which also builds the catalog's index for the new folder there (`Indexed::prepare`) and counts the rebased copy's weight (counting 2,000 cues on the control thread takes several audio blocks).
   The control thread only clones the workspace for the save.
   When the write succeeds the live workspace gets the same relinks without an undo step: history is cleared, `revision` rises, the doc's clients get a `snapshot`, the media catalog resets to the new folder (every file probed again) and the workspace is clean unless edited meanwhile.
@@ -126,6 +141,7 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - **Shutdown** writes a final recovery file for every doc with unsaved changes, waited for, and must come before the docs are dropped (see `references/writer-queue.md`).
 
 ## Per-machine settings (WS-06, WS-07)
+`default_template` (a template name; absent: blank) is set by `set_default_template`, follows a rename and is cleared by a delete.
 `settings.json` is never part of a show file. Settings that travel with the show (hotkeys, the autosave and backup boxes, OSC and plain-text ports, passcode) stay in the show file. App preferences are machine settings: `autosave_interval` (seconds, 5 to 600, default 30), `log_level` (0 to 3) and `duplicate_osc_ms` (0 to 1000, default 100), read and set with `preferences` / `set_preferences`.
 
 ```json
@@ -151,6 +167,9 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - An entry `{"device": "", "channels": []}` means the operator cleared the mapping. It is kept, so the patch stays unmapped and is not auto-mapped.
 - Output route displays (video): `workspaces.<id>.routes.<route id>` = `{display, name, width, height, partial?}` (`partial` `{columns, rows, index}`: the part of the display, absent: the whole one), written by `set_route_display` and by a new workspace's default route; no entry means no display on this machine. A damaged entry drops only itself. An older file's per-stage `stages` entries are not read. Skill `video`.
 - Monitor windows (video): `workspaces.<id>.monitors.<stage id>` = `{float, x, y, width, height}` (whole points, system screen coordinates; size 1 to 16384, corner within 1000000 of the origin), written when the stage host reports a monitor window moved, resized or floated (`monitor_layout`), at most 64 a workspace; a damaged entry (bad id, out of range, over the cap) drops only itself with a warning. Skill `video`.
+- Collaboration (core `settings.rs`): `collaboration.guests.<key>` = `{name, rights}` (at most 64: the computers that may join shows shared here), `collaboration.hosts` = `[{key, name, address}]` (at most 32, the latest first: the computers this one has joined) and `workspaces.<id>.sharing` = `{path_hash?}` (the workspace is shared, from the file with that `path_hash` only).
+  Never in a show file: opening one shares nothing and admits nobody, and a copy with the same workspace id is another file, so not shared. A damaged entry drops only itself with a warning, so it admits nobody. A private key never goes in `settings.json`, which is copied aside when damaged.
+  A save to another file moves `sharing` there (`Engine::sharing_at`); a show with no file yet is shared in memory only, and kept by its first save. `hosts` is not read or written yet, and the rest only by an engine that takes guests (skill `engine-control`, "Guests").
 - **An external edit of `settings.json` while the engine runs is overwritten at the next rewrite** (it writes the in-memory copy).
 - If the file could not be read at start (an I/O error, not "missing"), or it produced warnings and its `.corrupt` copy could not be made, the engine keeps default mappings in memory only, warns once and never writes the file (`ControlConfig::machine_writable`). If the settings thread cannot start or has stopped, mappings stay in memory with a warning.
 - At shutdown the engine waits at most `DROP_WAIT` (5 s) for the settings thread's pending write. A write stuck on a hung volume is left to finish on its own, so it never holds up quit or relaunch.

@@ -87,6 +87,18 @@ pub enum ChainCommand {
     Settle { voice: VoiceId },
 }
 
+impl ChainCommand {
+    pub fn voice(&self) -> VoiceId {
+        match self {
+            Self::Release { voice, .. }
+            | Self::Install { voice, .. }
+            | Self::Set { voice, .. }
+            | Self::SetOn { voice, .. }
+            | Self::Settle { voice } => *voice,
+        }
+    }
+}
+
 /// A value on its way: where a Fade cue has it on each sample.
 #[derive(Clone, Debug)]
 struct Glide {
@@ -123,26 +135,38 @@ impl Knob {
 struct Unit {
     id: EffectId,
     kind: EffectKind,
+    /// `kind` as the mixer has it.
+    dsp: dsp::EffectKind,
     on: bool,
     knobs: Vec<Knob>,
 }
 
-pub(in crate::control) fn dsp_kind(kind: EffectKind) -> dsp::EffectKind {
-    match kind {
+/// The mixer's effect for `kind`; `None` for a picture's, which the stage host draws.
+pub(in crate::control) fn dsp_kind(kind: EffectKind) -> Option<dsp::EffectKind> {
+    Some(match kind {
         EffectKind::Eq => dsp::EffectKind::Eq,
         EffectKind::Compressor => dsp::EffectKind::Compressor,
         EffectKind::Delay => dsp::EffectKind::Delay,
         EffectKind::Reverb => dsp::EffectKind::Reverb,
-    }
+        EffectKind::Colour
+        | EffectKind::Exposure
+        | EffectKind::Gamma
+        | EffectKind::Tint
+        | EffectKind::Invert
+        | EffectKind::Temperature
+        | EffectKind::Key
+        | EffectKind::Shutter => return None,
+    })
 }
 
 impl Unit {
-    /// `None` for an effect openLab does not have, which is not heard.
+    /// `None` for an effect openLab does not have or one of a picture, which is not heard.
     fn of(effect: &Effect) -> Option<Self> {
         let kind = effect.kind()?;
+        let dsp = dsp_kind(kind)?;
         let knobs = effect.params().filter_map(|(spec, value)| {
             let key: &'static str = spec.key.as_ref();
-            let param = dsp_kind(kind).param(key)?;
+            let param = dsp.param(key)?;
             Some(Knob {
                 key,
                 param: u8::try_from(param).ok()?,
@@ -156,6 +180,7 @@ impl Unit {
         Some(Unit {
             id: effect.id,
             kind,
+            dsp,
             on: effect.on,
             knobs: knobs.collect(),
         })
@@ -310,7 +335,7 @@ impl Rack {
         let mut effects = Vec::with_capacity(self.units.len());
         let mut fit = Vec::with_capacity(self.units.len());
         for unit in &self.units {
-            let mut spec = EffectSpec::new(dsp_kind(unit.kind));
+            let mut spec = EffectSpec::new(unit.dsp);
             spec.on = unit.on;
             let values: Vec<f32> = unit.knobs.iter().map(|k| k.at(at)).collect();
             for (knob, value) in unit.knobs.iter().zip(&values) {
@@ -336,6 +361,7 @@ impl Rack {
             channels,
             effects,
             urgent,
+            audition: false,
         })
     }
 
@@ -502,6 +528,10 @@ pub(super) struct Ring {
     pub(super) preview: bool,
     /// The patch slots it sounds through.
     pub(super) slots: Vec<u16>,
+    /// The outputs it was given levels for.
+    pub(super) levelled: usize,
+    /// See [`VoiceRec::on_primary`].
+    pub(super) on_primary: bool,
 }
 
 /// A run whose own voice is over: the cue engine is told when what it left ringing is too.
@@ -872,6 +902,8 @@ impl Voices {
             .map(|(id, _)| *id)
             .collect();
         ids.sort_unstable_by_key(|id| id.0);
+        let audition = self.auditions;
+        let build = |job| Order::Build(ChainJob { audition, ..job });
         for id in ids {
             let Some(r) = self.recs.get_mut(&id) else {
                 continue;
@@ -887,7 +919,7 @@ impl Voices {
             }
             rack.format = format.or(rack.format);
             if rack.format.is_some() {
-                orders.extend(rack.order(ticket(), now, urgent).map(Order::Build));
+                orders.extend(rack.order(ticket(), now, urgent).map(build));
             }
         }
         for cue in std::mem::take(&mut self.ahead) {
@@ -896,6 +928,14 @@ impl Voices {
             }
         }
         orders
+    }
+
+    /// Whether a voice here waits for the chain asked for as `ticket`.
+    pub(in crate::control) fn waits_for_chain(&self, ticket: u64) -> bool {
+        let racks = self.recs.values().filter_map(|r| r.rack.as_ref());
+        racks
+            .chain(self.spares.values())
+            .any(|k| k.waits_for(ticket))
     }
 
     /// A chain asked for as `ticket` is there: it goes into its voice, or waits for its start.
@@ -1087,8 +1127,13 @@ impl Voices {
             replaces: rack.cost(),
         };
         fx.chains.push((at, install));
-        let text = "the audio device's buffer is too short now for the effects that play: the \
-                    cue plays on without its effects";
+        let text = if self.auditions {
+            "there is no room left for the audition's effects beside those of the show: it plays on \
+             without them"
+        } else {
+            "the audio device's buffer is too short now for the effects that play: the cue plays on \
+             without its effects"
+        };
         fx.notices
             .push((EFFECTS_OVER_BUDGET, text.to_owned(), Some(cue)));
     }
@@ -1105,6 +1150,8 @@ impl Voices {
             run: trail.unwrap_or(r.run),
             preview: r.preview,
             slots: r.slot.iter().chain(&r.former).copied().collect(),
+            levelled: r.levelled,
+            on_primary: r.on_primary,
         };
         self.rings.insert(voice, ring);
     }
@@ -1230,11 +1277,14 @@ impl Voices {
                 continue;
             };
             // Not known before its file is probed, or its input open.
-            let Ok((ready, _)) = priming::cue_file(c, env) else {
+            let Ok((ready, _)) = priming::cue_file(c, AuditionOutput::Unchanged, env) else {
                 continue;
             };
-            let format = (rate_for(env, cue), ready.probed.info.channels);
-            let kinds = list.iter().filter_map(|e| Some(dsp_kind(e.kind()?)));
+            let format = (
+                rate_for(env, cue, AuditionOutput::Unchanged),
+                ready.probed.info.channels,
+            );
+            let kinds = list.iter().filter_map(|e| dsp_kind(e.kind()?));
             let takes = Chain::line_bytes(format.0, usize::from(format.1), kinds);
             if bytes > 0.0 && bytes + takes > AHEAD_BYTES {
                 continue;
@@ -1292,10 +1342,15 @@ mod tests {
     #[test]
     fn every_value_of_the_catalogue_is_one_the_mixer_has_in_the_same_range() {
         use openlab_core::ParamRange;
-        assert_eq!(EffectKind::ALL.len(), dsp::EffectKind::ALL.len());
+        let sound = |k: &EffectKind| k.medium() == openlab_core::Medium::Sound;
+        let ours: Vec<EffectKind> = EffectKind::ALL.into_iter().filter(sound).collect();
+        assert_eq!(ours.len(), dsp::EffectKind::ALL.len());
         for kind in EffectKind::ALL {
+            assert_eq!(dsp_kind(kind).is_some(), sound(&kind), "{kind:?}");
+        }
+        for kind in ours {
             let unit = Unit::of(&Effect::new(EffectId(uuid::Uuid::from_u128(1)), kind)).unwrap();
-            let theirs = dsp_kind(kind).params();
+            let theirs = unit.dsp.params();
             assert_eq!(unit.knobs.len(), theirs.len(), "{kind:?}");
             for (spec, knob) in kind.params().iter().zip(&unit.knobs) {
                 let p = theirs[usize::from(knob.param)];

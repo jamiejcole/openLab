@@ -829,7 +829,10 @@ fn buttons(
                 let action = if previewing {
                     TransportAction::StopPreview { cue: Some(cue.id) }
                 } else {
-                    TransportAction::Preview { cue: cue.id }
+                    TransportAction::Preview {
+                        cue: cue.id,
+                        audition: false,
+                    }
                 };
                 view.out.push(Do::Transport(vec![action]));
             }

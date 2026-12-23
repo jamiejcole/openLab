@@ -205,12 +205,14 @@ pub enum WatchJob {
         id: u64,
         missing: bool,
     },
-    /// The catalog's probe of `key` read the file `fp`: what the watch compares the path with,
-    /// so a file replaced since that probe is reported even before the first stat of it.
+    /// The catalog's probe of `key` read the file `fp`, whether it plays or not: what the watch
+    /// compares the path with, so a file replaced (or finished) since that probe is reported
+    /// even before the first stat of it. `None`: which file it read could not be told, so the
+    /// one there once it has settled is reported.
     Probed {
         key: String,
         id: u64,
-        fp: Fingerprint,
+        fp: Option<Fingerprint>,
     },
 }
 

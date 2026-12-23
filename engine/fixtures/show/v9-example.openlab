@@ -170,6 +170,24 @@
             "alt": true,
             "command": false
           }
+        },
+        "audition_go": {
+          "key": "space",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
+        },
+        "audition_preview": {
+          "key": "v",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
         }
       },
       "osc_controls": {
@@ -257,7 +275,19 @@
         "msc_device_id": 5
       },
       "log_midi_in": false,
-      "log_midi_out": false
+      "log_midi_out": false,
+      "audition": {
+        "audio": {
+          "patch": "00000000-0000-0000-0000-000000000001"
+        },
+        "video": "window",
+        "midi": "none",
+        "timecode": "none",
+        "network": {
+          "patch": "00000000-0000-0000-0000-000000000001"
+        },
+        "patch_cues": "none"
+      }
     },
     "patches": [
       {
@@ -972,6 +1002,23 @@
                     },
                     "output": 0.0
                   }
+                }
+              ],
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f1",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": 0.25,
+                    "contrast": 1.0,
+                    "hue": 0.0,
+                    "saturation": 0.0
+                  },
+                  "fade": [
+                    "brightness",
+                    "saturation"
+                  ]
                 }
               ]
             }
@@ -1867,6 +1914,31 @@
                     "mix": 25.0
                   }
                 }
+              ],
+              "blend_mode": "multiply",
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f1",
+                  "on": true,
+                  "kind": "colour",
+                  "params": {
+                    "brightness": 0.0,
+                    "contrast": 1.5,
+                    "hue": -90.0,
+                    "saturation": 1.0
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f2",
+                  "on": true,
+                  "kind": "key",
+                  "params": {
+                    "screen": 0.0,
+                    "threshold": 0.2,
+                    "softness": 0.1,
+                    "spill": 0.5
+                  }
+                }
               ]
             }
           },
@@ -2041,6 +2113,21 @@
                   "underline": true,
                   "colour": "#ffffff",
                   "background": "#802020"
+                }
+              ],
+              "blend_mode": "screen",
+              "picture_effects": [
+                {
+                  "id": "00000000-0000-0000-0000-0000000000f3",
+                  "on": true,
+                  "kind": "tint",
+                  "params": {
+                    "mode": 1.0,
+                    "red": 1.0,
+                    "green": 0.5,
+                    "blue": 0.0,
+                    "amount": 1.0
+                  }
                 }
               ]
             }
@@ -2649,6 +2736,47 @@
         "cart": {
           "rows": 3,
           "columns": 5
+        },
+        "settings": {
+          "notes": "Spot effects",
+          "color": "green",
+          "flagged": true,
+          "armed": false,
+          "auto_load": true,
+          "triggers": {
+            "hotkey": {
+              "key": "f9",
+              "modifiers": {
+                "shift": false,
+                "control": false,
+                "alt": false,
+                "command": false
+              }
+            },
+            "hotkey_enabled": true,
+            "wall_clock": {
+              "enabled": true,
+              "hours": 19,
+              "minutes": 25,
+              "seconds": 0,
+              "days": [
+                "friday",
+                "saturday"
+              ]
+            }
+          },
+          "second_trigger": "panic",
+          "second_trigger_on_release": true,
+          "fade_and_stop_others": {
+            "enabled": false,
+            "scope": "all",
+            "duration": 2.0
+          },
+          "duck_others": {
+            "enabled": false,
+            "db": -12.0,
+            "duration": 1.0
+          }
         }
       }
     ]

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use openlab_core::Medium;
+
 use super::*;
 
 impl Voices {
@@ -60,6 +62,7 @@ impl Voices {
             Action::SetEffects {
                 run,
                 at,
+                list: Medium::Sound,
                 ref effects,
                 ..
             } => self.set_effects(run, at, effects, fx),
@@ -67,9 +70,10 @@ impl Voices {
                 run,
                 at,
                 effect,
+                kind,
                 on,
                 ..
-            } => self.switch_effect(run, at, (effect, on), fx),
+            } if kind.medium() == Medium::Sound => self.switch_effect(run, at, (effect, on), fx),
             Action::PauseVoice { run, at, .. } => self.pause(run, at, env, fx),
             Action::ResumeVoice {
                 cue,
@@ -91,7 +95,16 @@ impl Voices {
                     let to = (at, f64::from(gain), frames, curve);
                     return self.fade_rate(run, to, env, fx);
                 }
-                if let LevelParam::Effect { effect, param } = param {
+                // A picture's effect may have the id of one of the sound's.
+                if let LevelParam::Effect {
+                    effect,
+                    kind,
+                    param,
+                } = param
+                {
+                    if kind.medium() != Medium::Sound {
+                        return;
+                    }
                     let to = (at, gain, frames);
                     return self.fade_effect(run, (effect, param), to, curve, env, fx);
                 }
@@ -150,6 +163,24 @@ impl Voices {
         }
     }
 
+    /// Carries out an audition's `action`: a voice it makes plays on `outputs`.
+    pub fn apply_audition(
+        &mut self,
+        outputs: &AuditionOutputs,
+        cue: CueId,
+        action: &Action,
+        env: &mut Env<'_>,
+        fx: &mut Effects,
+    ) {
+        self.outlet = if is_timecode(env, cue) {
+            outputs.timecode
+        } else {
+            outputs.audio
+        };
+        self.apply(action, env, fx);
+        self.outlet = AuditionOutput::Unchanged;
+    }
+
     /// Loads run `run` of `cue` `offset` frames into its action, or at frame `file` of its
     /// file (a seek; `offset` 0).
     fn load(
@@ -178,6 +209,7 @@ impl Voices {
                 shown: offset,
                 media: cue_media(env.ws, cue),
                 rack,
+                outlet: self.outlet,
                 ..rec(cue, run, false)
             },
         );
@@ -196,10 +228,14 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run) = (r.cue, r.run);
         let from = r.plan_of();
+        let reads = Reads {
+            outlet: r.outlet,
+            ..Reads::default()
+        };
         if r.file.is_some() {
             self.close_seek_gate(cue, env);
         }
-        match self.prepare(cue, from, &Reads::default(), env, fx) {
+        match self.prepare(cue, from, &reads, env, fx) {
             Ok(made) => {
                 if let Some(r) = self.recs.get_mut(&id)
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -221,7 +257,7 @@ impl Voices {
     }
 
     /// Whether a seek of `cue` may prepare a stream on sample `now`.
-    pub(super) fn seek_gate_open(&self, cue: CueId, now: SampleTime) -> bool {
+    pub(in crate::control) fn seek_gate_open(&self, cue: CueId, now: SampleTime) -> bool {
         self.seek_gate.get(&cue).is_none_or(|&t| now >= t)
     }
 
@@ -279,6 +315,7 @@ impl Voices {
             SeekTo::File(_) => (None, None),
         };
         let mut wish = None;
+        let mut outlet = self.outlet;
         let mut rack = None;
         self.rekey_rings(from, run);
         if let Some(&old) = self.by_run.get(&from) {
@@ -286,6 +323,7 @@ impl Voices {
             let (mut drop_old, mut cut_old) = (false, false);
             if let Some(r) = self.recs.get_mut(&old) {
                 preview = r.preview;
+                outlet = r.outlet;
                 // The moved voice plays the fades the run started with; a run loaded part way
                 // in and not started yet plays none of the fade-in.
                 fades = match &r.fades {
@@ -412,6 +450,7 @@ impl Voices {
                 line,
                 wish,
                 rack,
+                outlet,
                 ..rec(cue, run, preview)
             },
         );
@@ -542,9 +581,11 @@ impl Voices {
         let fades = rate::fades_at(r.fades.clone(), r.speed, plan.speed);
         let wish = r.wish.clone();
         let rack = r.rack.as_ref().map(|k| k.handed_on());
+        let outlet = r.outlet;
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
+        let frozen = r.frozen.take().filter(|_| replanning && paused.is_some());
         r.retry_at = None;
         r.retired = true;
         // The run ends where the old voice would have, wherever the sound is then: its length,
@@ -606,12 +647,14 @@ impl Voices {
                 media,
                 source,
                 planned,
+                frozen,
                 fades,
                 speed: plan.speed,
                 line: plan.line,
                 leaves: plan.leaves,
                 wish,
                 rack,
+                outlet,
                 ..rec(cue, run, false)
             },
         );
@@ -646,6 +689,9 @@ impl Voices {
             return self.prepare_loaded(id, env, fx);
         }
         if paused {
+            if r.nothing_rests() {
+                return;
+            }
             // A failure is reported when it resumes (`try_start` prepares again then).
             let cue = r.cue;
             let from = r.plan_of();
@@ -723,6 +769,7 @@ impl Voices {
                         shown: offset,
                         media: cue_media(env.ws, cue),
                         rack,
+                        outlet: self.outlet,
                         ..rec(cue, run, preview)
                     },
                 );
@@ -815,7 +862,7 @@ impl Voices {
         }
         // A stream made for another device rate than its patch's device has now (the patch was
         // moved to a device at another rate since) would play at the wrong pitch: made again.
-        let rate = self.recs.get(&id).map(|r| rate_for(env, r.cue));
+        let rate = self.recs.get(&id).map(|r| rate_for(env, r.cue, r.outlet));
         let ahead = self.recs.get(&id).and_then(VoiceRec::ahead);
         if let Some(r) = self.recs.get_mut(&id)
             && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -841,8 +888,9 @@ impl Voices {
         };
         let start = *start;
         if prepared.is_none() {
-            // A seek in a burst waits its turn to prepare (`advance_seek`).
-            if r.moved {
+            // A seek in a burst waits its turn to prepare (`advance_seek`); a voice with nothing
+            // left to play reads nothing, and ends on its start.
+            if r.moved && !r.nothing_rests() {
                 if !self.seek_gate_open(cue, env.now) {
                     return;
                 }
@@ -1021,14 +1069,21 @@ impl Voices {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
         let handed_over = std::mem::take(&mut r.hands_over);
-        let muted = self.timecode_muted;
+        let (muted, guest) = (self.timecode_muted, self.auditions);
+        let outlet = r.outlet;
         let started = fades.and_then(|f| {
             let onto = (first, hand_over, r.line.is_some());
-            let started = voice_start(muted, env, cue, prepared, id, &f, onto)?;
+            let started = voice_start((muted, guest, outlet), env, cue, prepared, id, &f, onto)?;
             Some((started, f))
         });
         match started {
-            Some(((vs, handle), fades)) => {
+            Some(((mut vs, handle), fades)) => {
+                let plan = planned.as_deref().or_else(|| {
+                    let r = self.recs.get(&id);
+                    r.and_then(|r| r.planned.as_deref())
+                });
+                vs.in_loop =
+                    (plan.zip(table.first())).is_some_and(|(p, s)| p.loops(s.index, env.rate));
                 // The voice it moves from fades out as this one fades in, on the same sample; its
                 // effects ring on under the new one's. On a seam its sound ends within a frame.
                 if let Some(old) = replaces {
@@ -1077,9 +1132,12 @@ impl Voices {
                 let held = r.held.take().is_some();
                 r.start_id = Some(id);
                 r.slot = Some(vs.patch);
-                if let Some(patch) = env.ws.find_cue(cue).and_then(|c| c.kind.sound_patch()) {
-                    r.patch = Some(patch);
-                    r.levelled = env.patches.outputs(env.doc, patch);
+                r.on_primary = env.patches.slot_output(vs.patch).unwrap_or(0) == 0;
+                if let Some(to) = (env.ws.find_cue(cue))
+                    .and_then(|c| place(env.patches, env.doc, &c.kind, outlet))
+                {
+                    r.patch = to.patch;
+                    r.levelled = to.outputs;
                 }
                 // A move swapped in while playing takes over levels already on their way:
                 // each where it stands on the swap, then the rest of its ramp, so it ends on
@@ -1500,8 +1558,9 @@ impl Voices {
         }
     }
 
-    /// A pause during an outage (`floor`) is dated, like a stop, on the first sample the mixer
-    /// renders when the device is back, so no voice plays one more block. The mixer then holds
+    /// A pause of a voice on the primary device during its outage (`floor`) is dated, like a
+    /// stop, on the first sample the mixer renders when the device is back, so no voice plays
+    /// one more block (a voice on another device, which plays on, is paused on `at`). The mixer then holds
     /// the voice `at − date` frames earlier than the engine thinks: that is counted into the
     /// action's length (`delay`) and sent again, so the engine's end stays the voice's.
     fn pause(&mut self, run: RunId, at: SampleTime, env: &Env<'_>, fx: &mut Effects) {
@@ -1509,7 +1568,12 @@ impl Voices {
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
-        let date = self.stop_date(id, at, floor);
+        // What sounds is a waiting move's old voice, on its own device.
+        let sounding = (self.recs.get(&id))
+            .and_then(|r| r.replaces)
+            .filter(|o| self.recs.contains_key(o))
+            .unwrap_or(id);
+        let date = self.stop_date(sounding, at, floor);
         // A move still waiting: what its voice will play from the pause (its cue's edited plan
         // when it follows one).
         let plan_at_pause = self
@@ -1595,6 +1659,7 @@ impl Voices {
         self.by_run.remove(&paused);
         r.run = run;
         r.resumed_at = Some(at);
+        r.frozen = None;
         // A move to another device resumed takes no answer of its old voice from now on: the
         // cue engine sends its pending devamp again for the fresh run.
         r.moved_from = None;

@@ -438,6 +438,24 @@ fn a_timecode_cue_started_under_the_override_runs_silent() {
     assert!(s.channel(0).iter().any(|v| v.abs() > 0.1));
 }
 
+/// The other overrides' request never changes the timecode input switch.
+#[test]
+fn the_output_override_request_leaves_the_timecode_input_override() {
+    let ws = workspace(vec![timecode_cue(1, TimecodeRate::Fps25, 0, None)]);
+    let mut s = show_at(ws, R48, B);
+    assert!(
+        !s.control().timecode_input_disabled(),
+        "on in a fresh engine"
+    );
+    let id = s.request_id();
+    s.send(openlab_core::protocol::ClientMessage::Request {
+        id,
+        request: openlab_core::protocol::Request::SetTimecodeInputOverride { disabled: true },
+    });
+    overrides(&mut s, false, false);
+    assert!(s.control().timecode_input_disabled());
+}
+
 /// Flow "Override starts off after relaunch": a fresh engine has both overrides off.
 #[test]
 fn a_fresh_engine_has_no_timecode_override() {
@@ -445,4 +463,19 @@ fn a_fresh_engine_has_no_timecode_override() {
     let s = show_at(ws, R48, B);
     assert!(!s.control().timecode_output_disabled());
     assert!(!s.control().network_output_disabled());
+}
+
+/// A remote flipping switches as fast as it can does not fill the log: a window's worth is
+/// logged and the rest counted.
+#[test]
+fn flipping_an_override_does_not_fill_the_log() {
+    let ws = workspace(vec![timecode_cue(1, TimecodeRate::Fps25, 0, None)]);
+    let mut s = show_at(ws, R48, B);
+    for n in 0..500 {
+        overrides(&mut s, n % 2 == 0, false);
+    }
+    let logged = (s.control().show_log().tail(1000).into_iter())
+        .filter(|e| e.message.starts_with("network output"))
+        .count();
+    assert!((1..=50).contains(&logged), "{logged}");
 }

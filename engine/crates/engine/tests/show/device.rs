@@ -641,6 +641,8 @@ impl DeviceShow {
         &mut self.control
     }
 
+    /// Frames the primary device has rendered: a place in its captured audio, not the show's
+    /// time (`Control::rendered`).
     pub fn rendered(&self) -> u64 {
         self.control.mixer().samples_rendered()
     }
@@ -861,15 +863,22 @@ impl DeviceShow {
         }
     }
 
+    /// The playing streams and what each must have written before a callback of `frames` frames.
+    /// Counted on the master clock, as the voices' starts are dated: the primary's own counter
+    /// ([`Self::rendered`]) is behind it once the show has run on the wall clock (a start with
+    /// no device, the primary away while another device plays).
+    pub fn needs(&self, frames: u64) -> Vec<(&openlab_audio::StreamHandle, u64)> {
+        self.control.stream_needs(self.control.rendered() + frames)
+    }
+
     fn settle_streams(&mut self, frames: u64) {
         if self.starved {
             return;
         }
-        let end = self.rendered() + frames;
         // A device whose clock runs fast plays more of its streams than the master clock counts:
         // as much more is waited for (on every stream, as the test does not say which is whose).
         let ppm = self.fake.fastest_drift();
-        for (handle, needed) in self.control.stream_needs(end) {
+        for (handle, needed) in self.needs(frames) {
             let needed = match ppm {
                 0 => needed,
                 ppm => needed + needed * ppm / 1_000_000 + frames + 1,

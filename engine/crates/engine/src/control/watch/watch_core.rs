@@ -133,11 +133,11 @@ impl WatchCore {
                     match item.state {
                         ItemState::Unknown => {
                             item.state = ItemState::Present;
-                            item.seen = Some(fp);
+                            item.seen = fp;
                         }
                         // Not the file seen here (or another doc's probe read): one of them is
                         // out of date, so whatever is there once it has settled is reported.
-                        ItemState::Present if item.seen != Some(fp) => item.seen = None,
+                        ItemState::Present if item.seen != fp => item.seen = None,
                         // A file seen since the probe is reported as back.
                         ItemState::Present | ItemState::Gone | ItemState::Unreadable => {}
                     }

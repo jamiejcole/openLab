@@ -16,6 +16,8 @@ engine/crates/audio/src/resample.rs | permanent: an ignored benchmark that print
 engine/crates/engine/src/control/media/catalog/tests/volume.rs | permanent: `let base = Instant::now();` is the origin of the probe clock the test moves by hand
 engine/crates/engine/src/control/waveform_reader/tests.rs | permanent: `let base = Instant::now();` is the origin of the waveform reader clock the test moves by hand
 engine/crates/engine/src/control/media/gate.rs | permanent: `let t0 = Instant::now();` is the origin of the instants the test passes to the gate
+engine/crates/engine/src/net/collab/outbox/tests.rs | permanent: `now: Instant::now(),` is the instant the test gives every message it asks for
+engine/crates/engine/src/net/collab/peer.rs | permanent: `let start = Instant::now();` is the origin of the instants the test passes to the clock and the allowance
 engine/crates/engine/src/net/relaunch.rs | permanent: `let t0 = Instant::now();` is the origin of the instants the test passes to the budget
 engine/crates/engine/tests/persist/writer.rs | permanent: `let t0 = std::time::Instant::now();` is the origin of the instants the test passes to check_stalled
 engine/crates/engine/tests/show/device.rs | permanent: `let base = Instant::now();` is the origin of the fake clock the test moves by hand

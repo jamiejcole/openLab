@@ -464,15 +464,15 @@ fn a_stuck_reprobe_of_a_ready_file_keeps_its_answer_and_lets_a_later_reprobe_run
     assert!(cat.take_plan_changes().is_empty());
 
     // The next stream failure asks again, on a fresh worker.
-    let asked = cat.entries[key].ticket;
+    let asked = cat.entries.audio[key].ticket;
     cat.reprobe(key);
-    assert!(cat.entries[key].ticket > asked);
+    assert!(cat.entries.audio[key].ticket > asked);
     assert_eq!(cat.pending(), 1);
     HANG.wait_entered(2);
     // Asked again while that one runs: it is not stuck yet, so nothing more goes out.
-    let asked = cat.entries[key].ticket;
+    let asked = cat.entries.audio[key].ticket;
     cat.reprobe(key);
-    assert_eq!(cat.entries[key].ticket, asked);
+    assert_eq!(cat.entries.audio[key].ticket, asked);
 
     // The reads return: the one given up on is stale, the newest counts.
     HANG.open();
@@ -513,7 +513,7 @@ fn a_stuck_recheck_of_a_failed_file_keeps_its_failure_and_lets_a_later_reprobe_r
     cat.request(key.to_owned());
     let (_, status) = cat.answer(next_answer(&rx)).expect("answered");
     assert_eq!(status, MediaStatus::Missing);
-    let watch = cat.entries[key].watch;
+    let watch = cat.entries.audio[key].watch;
     assert!(cat.recheck(key, watch, None));
     HANG.wait_entered(1);
     advance(&ms, 31);
@@ -521,9 +521,9 @@ fn a_stuck_recheck_of_a_failed_file_keeps_its_failure_and_lets_a_later_reprobe_r
     assert_eq!(cat.watchdog(), vec![]);
     assert!(matches!(cat.get(key), Some(Probe::Failed)));
     assert_eq!(cat.pending(), 0);
-    let asked = cat.entries[key].ticket;
+    let asked = cat.entries.audio[key].ticket;
     cat.reprobe(key);
-    assert!(cat.entries[key].ticket > asked);
+    assert!(cat.entries.audio[key].ticket > asked);
     HANG.open();
 }
 
@@ -553,21 +553,21 @@ fn at_the_cap_a_watch_event_still_asks_and_a_file_gone_starts_over() {
     cat.request(key.to_owned());
     assert!(cat.answer(next_answer(&rx)).is_some());
     stick_reprobes_to_the_cap(&mut cat, &HANG, &ms, key);
-    let asked = cat.entries[key].ticket;
+    let asked = cat.entries.audio[key].ticket;
     cat.reprobe(key);
-    assert_eq!(cat.entries[key].ticket, asked, "at the cap");
+    assert_eq!(cat.entries.audio[key].ticket, asked, "at the cap");
 
     // The file changed on disk: the watch's word is not a stream failing again.
-    let watch = cat.entries[key].watch;
+    let watch = cat.entries.audio[key].watch;
     assert!(cat.recheck(key, watch, None));
-    assert!(cat.entries[key].ticket > asked);
+    assert!(cat.entries.audio[key].ticket > asked);
     HANG.wait_entered(MAX_STUCK_JOBS_PER_FILE + 1);
 
     // The file is gone, so what stuck before says nothing about the next one there.
     assert!(cat.mark_missing(key, watch).is_some());
-    let gone = cat.entries[key].ticket;
+    let gone = cat.entries.audio[key].ticket;
     cat.reprobe(key);
-    assert!(cat.entries[key].ticket > gone);
+    assert!(cat.entries.audio[key].ticket > gone);
     HANG.wait_entered(MAX_STUCK_JOBS_PER_FILE + 2);
     HANG.open();
 }
@@ -611,9 +611,12 @@ fn a_file_whose_reprobes_keep_sticking_stops_taking_workers_until_one_answers() 
     cat.request(key.to_owned());
     assert!(cat.answer(next_answer(&rx)).is_some());
     stick_reprobes_to_the_cap(&mut cat, &HANG, &ms, key);
-    let asked = cat.entries[key].ticket;
+    let asked = cat.entries.audio[key].ticket;
     cat.reprobe(key);
-    assert_eq!(cat.entries[key].ticket, asked, "no more workers for it");
+    assert_eq!(
+        cat.entries.audio[key].ticket, asked,
+        "no more workers for it"
+    );
     assert_eq!(cat.pending(), 0);
     assert!(cat.ready(key).is_some());
 
@@ -623,7 +626,7 @@ fn a_file_whose_reprobes_keep_sticking_stops_taking_workers_until_one_answers() 
         let _ = cat.answer(next_answer(&rx));
     }
     cat.reprobe(key);
-    assert!(cat.entries[key].ticket > asked);
+    assert!(cat.entries.audio[key].ticket > asked);
     assert!(cat.answer(next_answer(&rx)).is_some());
     assert_eq!(cat.abandoned_workers(), MAX_STUCK_JOBS_PER_FILE);
 }

@@ -19,7 +19,7 @@ use crate::persist::media_path;
 use super::super::inbox::ProbeAnswer;
 use super::super::watch::Fingerprint;
 use super::pool::*;
-use super::{Job, MAX_STUCK_JOBS_PER_FILE};
+use super::{Job, JobKind, MAX_STUCK_JOBS_PER_FILE};
 
 #[cfg(test)]
 use super::super::DocId;
@@ -192,9 +192,8 @@ pub(super) struct Entry {
     /// How many cues use the file, and how many of them ask for it to be preloaded.
     users: usize,
     preloaders: usize,
-    /// Probed as a picture (a Video cue's file), not as audio. Fixed when the file is first
-    /// used; a file asked for by both kinds is probed as the first that asked.
-    picture: bool,
+    /// What the cue engine was last told the file is to this kind of cue.
+    status: MediaStatus,
     /// The file is to be preloaded (a cue asks, or its probe advises it): as of the last answer
     /// or change, so a change of mind is told from a steady state.
     wants_preload: bool,
@@ -208,9 +207,55 @@ pub(super) struct Entry {
     over_budget: bool,
     /// The preload failed (decode error, memory): it streams.
     preload_failed: bool,
-    /// The id of the file's watch (its first ticket): an event of an earlier watch of the same
+    /// The id of the file's watch (the first ticket of the kind that used it first; both kinds'
+    /// entries have the same): an event of an earlier watch of the same
     /// key does not count.
     watch: u64,
+}
+
+/// The files, each by what cues use it as: a file Audio and Video cues both name has an entry of
+/// each kind, probed as such, because what one kind can play the other may not. It is watched
+/// once.
+#[derive(Debug, Default)]
+pub(super) struct Entries {
+    /// Audio cues' files.
+    audio: HashMap<String, Entry>,
+    /// Video cues' files, probed as pictures.
+    pictures: HashMap<String, Entry>,
+}
+
+impl Entries {
+    fn of(&self, picture: bool) -> &HashMap<String, Entry> {
+        if picture { &self.pictures } else { &self.audio }
+    }
+
+    fn of_mut(&mut self, picture: bool) -> &mut HashMap<String, Entry> {
+        if picture {
+            &mut self.pictures
+        } else {
+            &mut self.audio
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.audio.is_empty() && self.pictures.is_empty()
+    }
+
+    fn all(&self) -> impl Iterator<Item = &Entry> {
+        self.audio.values().chain(self.pictures.values())
+    }
+
+    /// The watch id of `key`'s file, if any cue uses it.
+    fn watch(&self, key: &str) -> Option<u64> {
+        let entry = self.audio.get(key).or_else(|| self.pictures.get(key));
+        entry.map(|e| e.watch)
+    }
+
+    /// The kinds of cue (Video cues: `true`) that use `key`.
+    fn kinds(&self, key: &str) -> impl Iterator<Item = bool> + use<> {
+        let used = [false, true].map(|p| self.of(p).contains_key(key).then_some(p));
+        used.into_iter().flatten()
+    }
 }
 
 /// What [`index_workspace`] reads from a workspace for a catalog: built off the control thread
@@ -231,7 +276,7 @@ pub struct Indexed {
 /// installing a 2,000-file doc then costs the control thread only the probe jobs' sends, not
 /// hashing and copying every key.
 struct Prepared {
-    entries: HashMap<String, Entry>,
+    entries: Entries,
     /// Each file's probe job but its doc, in workspace order: key, path, ticket, picture.
     probes: Vec<(String, PathBuf, u64, bool)>,
     key_changes: Vec<KeyChange>,
@@ -245,24 +290,31 @@ impl Indexed {
     pub fn prepare(&mut self) {
         let order = &self.order;
         let mut prepared = Prepared {
-            entries: HashMap::with_capacity(order.len()),
+            entries: Entries::default(),
             probes: Vec::with_capacity(order.len()),
             key_changes: Vec::with_capacity(order.len()),
             unresolved: Vec::new(),
             next_ticket: 0,
         };
+        let pictures = order.iter().filter(|f| f.picture).count();
+        prepared.entries.pictures.reserve(pictures);
+        prepared.entries.audio.reserve(order.len() - pictures);
         for file in order {
             prepared.next_ticket += 1;
             let ticket = prepared.next_ticket;
             let asked = file.path.is_some();
+            // The other kind of cue names it too: watched already.
+            let watched = prepared.entries.watch(&file.key);
             match file.path.clone() {
                 Some(path) => {
-                    prepared.key_changes.push(KeyChange::Watch {
-                        key: file.key.clone(),
-                        hashes: KeyHashes::of(&file.key, &path),
-                        path: path.clone(),
-                        id: ticket,
-                    });
+                    if watched.is_none() {
+                        prepared.key_changes.push(KeyChange::Watch {
+                            key: file.key.clone(),
+                            hashes: KeyHashes::of(&file.key, &path),
+                            path: path.clone(),
+                            id: ticket,
+                        });
+                    }
                     prepared
                         .probes
                         .push((file.key.clone(), path, ticket, file.picture));
@@ -271,28 +323,29 @@ impl Indexed {
                     .unresolved
                     .push((MediaRef::new(file.key.clone()), MediaStatus::Missing)),
             }
-            let mut entry = Entry::new(asked, ticket, file.picture);
+            let mut entry = Entry::new(asked, ticket, watched.unwrap_or(ticket));
             entry.users = file.users;
             entry.preloaders = file.preloaders;
             // Not probed yet: `settle_preload` would only note whether a cue wants it.
             entry.wants_preload = file.preloaders > 0;
-            prepared.entries.insert(file.key.clone(), entry);
+            let entries = prepared.entries.of_mut(file.picture);
+            entries.insert(file.key.clone(), entry);
         }
         self.prepared = Some(prepared);
     }
 }
 
-/// One file of [`Indexed`], with what the control thread would otherwise work out for each file
+/// One file of [`Indexed`] as one kind of cue uses it, with what the control thread would otherwise work out for each file
 /// while a doc opens: resolving 2,000 references took about 40% of a doc's install there, and
 /// hashing their long paths most of the rest.
 struct IndexedFile {
     key: String,
     /// Resolved against `show_dir` ([`media_path`]).
     path: Option<PathBuf>,
-    /// How many cues use the file, and how many of them ask for it to be preloaded.
+    /// How many cues of its kind use the file, and how many of them ask for it to be preloaded.
     users: usize,
     preloaders: usize,
-    /// A Video cue uses it.
+    /// Video cues' file, not Audio cues'.
     picture: bool,
 }
 
@@ -301,12 +354,13 @@ struct IndexedFile {
 pub fn index_workspace(ws: &Workspace, show_dir: Option<&Path>) -> Indexed {
     let mut uses: HashMap<CueId, Use> = HashMap::new();
     let mut order: Vec<IndexedFile> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
+    let (mut heard, mut seen) = (HashSet::<String>::new(), HashSet::<String>::new());
     let mut visited = 0;
     let index = CueIndex::build_visiting(ws, |cue| {
         visited += 1;
         if let Some((key, preload, picture)) = media_use(cue) {
-            if seen.insert(key.to_owned()) {
+            let met = if picture { &mut seen } else { &mut heard };
+            if met.insert(key.to_owned()) {
                 order.push(IndexedFile {
                     key: key.to_owned(),
                     path: media_path(&MediaRef::new(key.to_owned()), show_dir),
@@ -325,14 +379,15 @@ pub fn index_workspace(ws: &Workspace, show_dir: Option<&Path>) -> Indexed {
             );
         }
     });
-    let mut counts: HashMap<&str, (usize, usize)> = HashMap::with_capacity(order.len());
+    let mut counts: HashMap<(&str, bool), (usize, usize)> = HashMap::with_capacity(order.len());
     for u in uses.values() {
-        let n = counts.entry(u.key.as_str()).or_default();
+        let n = counts.entry((u.key.as_str(), u.picture)).or_default();
         n.0 += 1;
         n.1 += usize::from(u.preload);
     }
     for file in &mut order {
-        (file.users, file.preloaders) = counts.get(file.key.as_str()).copied().unwrap_or_default();
+        let count = counts.get(&(file.key.as_str(), file.picture));
+        (file.users, file.preloaders) = count.copied().unwrap_or_default();
     }
     Indexed {
         index,
@@ -351,8 +406,7 @@ pub struct MediaCatalog {
     /// Unit tests of one catalog run it on a pool of its own.
     #[cfg(test)]
     own_pool: Option<ProbePool>,
-    entries: HashMap<String, Entry>,
-
+    entries: Entries,
     next_ticket: u64,
     show_dir: Option<PathBuf>,
     budget: u64,
@@ -367,8 +421,9 @@ pub struct MediaCatalog {
     plan_changes: PlanChanges,
     /// Files to start or stop watching (drained by the control loop into watch jobs).
     key_changes: Vec<KeyChange>,
-    /// References with no place on disk (relative, and no show folder), still to be told to the
-    /// cue engine: no probe will ever answer for them.
+    /// What the cue engine is still to be told of files with no probe answer: references with no
+    /// place on disk (relative, and no show folder; no probe will ever answer for them), and
+    /// files a second kind of cue now uses.
     unresolved: Vec<(MediaRef, MediaStatus)>,
 }
 
@@ -440,12 +495,13 @@ pub enum KeyChange {
         id: u64,
         missing: bool,
     },
-    /// The file's probe read `fp`: a file replaced since is told apart from it, even before the
-    /// watch first looked.
+    /// The file's probe read `fp`, whether it plays or not: a file replaced, or finished, since
+    /// is told apart from it, even before the watch first looked. `None`: which file it read
+    /// could not be told.
     Probed {
         key: String,
         id: u64,
-        fp: Fingerprint,
+        fp: Option<Fingerprint>,
     },
 }
 
@@ -458,9 +514,30 @@ pub(super) struct Use {
     picture: bool,
 }
 
+/// What a probe that read `file` came to, for the watch: `failed` is its error. A file that was
+/// not there has nothing to compare with.
+fn tell_watch(
+    changes: &mut Vec<KeyChange>,
+    key: &str,
+    id: u64,
+    failed: Option<&MediaError>,
+    fp: Option<Fingerprint>,
+) {
+    let missing = matches!(failed, Some(MediaError::NotFound(_)));
+    if failed.is_some() {
+        let key = key.to_owned();
+        changes.push(KeyChange::ProbeFailed { key, id, missing });
+    }
+    if !missing {
+        let key = key.to_owned();
+        changes.push(KeyChange::Probed { key, id, fp });
+    }
+}
+
 impl Entry {
     /// A file first used now, its probe job `ticket` sent (`asked`) or not possible.
-    fn new(asked: bool, ticket: u64, picture: bool) -> Self {
+    /// `watch`: its file's watch id.
+    fn new(asked: bool, ticket: u64, watch: u64) -> Self {
         Self {
             probe: if asked { Probe::Pending } else { Probe::Failed },
             ticket,
@@ -471,14 +548,18 @@ impl Entry {
             stuck_jobs: 0,
             users: 0,
             preloaders: 0,
-            picture,
+            status: if asked {
+                MediaStatus::Unknown
+            } else {
+                MediaStatus::Missing
+            },
             wants_preload: false,
             preload_ticket: 0,
             preloaded: None,
             reserved: 0,
             over_budget: false,
             preload_failed: false,
-            watch: ticket,
+            watch,
         }
     }
 }
@@ -497,7 +578,7 @@ impl MediaCatalog {
             pool,
             #[cfg(test)]
             own_pool: None,
-            entries: HashMap::new(),
+            entries: Entries::default(),
             next_ticket: 0,
             show_dir,
             budget: preload_budget,
@@ -522,7 +603,8 @@ impl MediaCatalog {
         clock: ProbeClock,
     ) -> std::io::Result<Self> {
         let picture = crate::stage_probe::picture_probe(None, Duration::from_secs(1));
-        let pool = ProbePool::new(inbox, probe, picture, timeout, clock)?;
+        let fs = std::sync::Arc::new(super::super::watch::RealFs);
+        let pool = ProbePool::new(inbox, probe, picture, fs, timeout, clock)?;
         let mut catalog = Self::new(pool.handle(DocId(0)), show_dir, preload_budget);
         catalog.own_pool = Some(pool);
         Ok(catalog)
@@ -633,29 +715,36 @@ impl MediaCatalog {
             return Box::new((order, unsent));
         }
         if !fresh {
-            let counts: HashMap<&str, (usize, usize)> = order
+            let counts: HashMap<(&str, bool), (usize, usize)> = order
                 .iter()
-                .map(|f| (f.key.as_str(), (f.users, f.preloaders)))
+                .map(|f| ((f.key.as_str(), f.picture), (f.users, f.preloaders)))
                 .collect();
             let mut freed = 0;
-            self.entries.retain(|k, e| match counts.get(k.as_str()) {
-                Some(&(users, preloaders)) => {
+            let mut let_go = BTreeSet::new();
+            for picture in [false, true] {
+                self.entries.of_mut(picture).retain(|k, e| {
+                    let Some(&(users, preloaders)) = counts.get(&(k.as_str(), picture)) else {
+                        freed += e.reserved;
+                        let_go.insert(k.clone());
+                        return false;
+                    };
                     e.users = users;
                     e.preloaders = preloaders;
                     true
-                }
-                None => {
-                    freed += e.reserved;
-                    self.key_changes.push(KeyChange::Unwatch { key: k.clone() });
-                    false
-                }
-            });
+                });
+            }
+            for key in let_go {
+                self.unwatch(key);
+            }
             give_back(&mut self.reserved, &self.pool.preloads, freed);
         }
-        self.entries
-            .reserve(order.len().saturating_sub(self.entries.len()));
+        for picture in [false, true] {
+            let files = order.iter().filter(|f| f.picture == picture).count();
+            let entries = self.entries.of_mut(picture);
+            entries.reserve(files.saturating_sub(entries.len()));
+        }
         for file in order {
-            if !fresh && self.entries.contains_key(&file.key) {
+            if !fresh && self.entries.of(file.picture).contains_key(&file.key) {
                 continue;
             }
             let path = if resolved {
@@ -670,7 +759,7 @@ impl MediaCatalog {
         // `settle_preload` of a file not probed yet only notes whether a cue wants it
         // preloaded: done in place, so a fresh catalog's thousands of keys are not copied.
         let mut keys: Vec<String> = Vec::new();
-        for (key, e) in &mut self.entries {
+        for (key, e) in &mut self.entries.audio {
             if matches!(e.probe, Probe::Ready(_)) {
                 keys.push(key.clone());
             } else {
@@ -700,7 +789,7 @@ impl MediaCatalog {
         } = prepared;
         let base = self.next_ticket;
         if base > 0 {
-            for e in entries.values_mut() {
+            for e in (entries.audio.values_mut()).chain(entries.pictures.values_mut()) {
                 e.ticket = e.ticket.saturating_add(base);
                 e.watch = e.watch.saturating_add(base);
             }
@@ -730,13 +819,11 @@ impl MediaCatalog {
             if let Err(crossbeam_channel::SendError(Job::Probe { key, .. })) =
                 self.pool.low.send(job)
             {
+                if let Some(e) = self.entries.of_mut(picture).get_mut(&key) {
+                    e.asking = false;
+                    e.probe = Probe::Failed;
+                }
                 unsent.push(key);
-            }
-        }
-        for key in &unsent {
-            if let Some(e) = self.entries.get_mut(key) {
-                e.asking = false;
-                e.probe = Probe::Failed;
             }
         }
         unsent
@@ -767,7 +854,7 @@ impl MediaCatalog {
             IndexChange::Rebuilt => return self.sync(ws),
         };
         // Files whose counts changed, and uses of files not probed yet.
-        let mut changed: BTreeSet<String> = BTreeSet::new();
+        let mut changed: BTreeSet<(String, bool)> = BTreeSet::new();
         let mut first_uses: Vec<(CueId, Use)> = Vec::new();
         for id in &delta.gone {
             if let Some(old) = self.uses.remove(id) {
@@ -806,11 +893,11 @@ impl MediaCatalog {
                     preload,
                     picture,
                 };
-                match self.entries.get_mut(key) {
+                match self.entries.of_mut(picture).get_mut(key) {
                     Some(e) => {
                         e.users += 1;
                         e.preloaders += usize::from(preload);
-                        changed.insert(key.to_owned());
+                        changed.insert((key.to_owned(), picture));
                         self.uses.insert(*id, new);
                     }
                     None => first_uses.push((*id, new)),
@@ -818,42 +905,54 @@ impl MediaCatalog {
             }
         }
         // Files nobody uses now are forgotten; the preload they held goes back.
-        for key in &changed {
-            if self.entries.get(key.as_str()).is_some_and(|e| e.users == 0)
-                && let Some(e) = self.entries.remove(key.as_str())
+        for (key, picture) in &changed {
+            let entries = self.entries.of_mut(*picture);
+            if entries.get(key.as_str()).is_some_and(|e| e.users == 0)
+                && let Some(e) = entries.remove(key.as_str())
             {
                 give_back(&mut self.reserved, &self.pool.preloads, e.reserved);
-                self.key_changes
-                    .push(KeyChange::Unwatch { key: key.clone() });
+                self.unwatch(key.clone());
                 self.plan_changes.keys.insert(key.clone());
             }
         }
         // New files in workspace order (the order a full sync asks in).
         first_uses.sort_by_cached_key(|(id, _)| self.index.path(*id));
         for (id, new) in first_uses {
-            if !self.entries.contains_key(new.key.as_str()) {
-                self.request_as(new.key.clone(), new.picture);
+            let picture = new.picture;
+            if !self.entries.of(picture).contains_key(new.key.as_str()) {
+                self.request_as(new.key.clone(), picture);
             }
-            if let Some(e) = self.entries.get_mut(new.key.as_str()) {
+            if let Some(e) = self.entries.of_mut(picture).get_mut(new.key.as_str()) {
                 e.users += 1;
                 e.preloaders += usize::from(new.preload);
             }
-            changed.insert(new.key.clone());
+            changed.insert((new.key.clone(), picture));
             self.uses.insert(id, new);
         }
         // Preloads follow the counts, in the order a full sync settles them.
-        for key in changed {
-            self.settle_preload(&key);
+        for (key, picture) in changed {
+            if !picture {
+                self.settle_preload(&key);
+            }
         }
     }
 
     /// One cue stopped using its file.
-    fn drop_use(&mut self, old: Use, changed: &mut BTreeSet<String>) {
-        if let Some(e) = self.entries.get_mut(old.key.as_str()) {
+    fn drop_use(&mut self, old: Use, changed: &mut BTreeSet<(String, bool)>) {
+        let entries = self.entries.of_mut(old.picture);
+        if let Some(e) = entries.get_mut(old.key.as_str()) {
             e.users = e.users.saturating_sub(1);
             e.preloaders = e.preloaders.saturating_sub(usize::from(old.preload));
         }
-        changed.insert(old.key);
+        changed.insert((old.key, old.picture));
+    }
+
+    /// One kind of cue has let go of `key`: its file is watched no more, unless the other kind
+    /// uses it.
+    fn unwatch(&mut self, key: String) {
+        if self.entries.watch(&key).is_none() {
+            self.key_changes.push(KeyChange::Unwatch { key });
+        }
     }
 
     /// Starts the preload of a probed file some cue now asks for, or releases the one of a file
@@ -861,7 +960,7 @@ impl MediaCatalog {
     /// nothing. Acts on a change of mind only: a file that stays wanted (or unwanted) keeps
     /// whatever its last attempt came to (preloaded, over budget, failed).
     fn settle_preload(&mut self, key: &str) {
-        let Some(e) = self.entries.get_mut(key) else {
+        let Some(e) = self.entries.audio.get_mut(key) else {
             return;
         };
         let advised = matches!(&e.probe, Probe::Ready(r) if r.probed.preload_advised());
@@ -884,7 +983,7 @@ impl MediaCatalog {
     /// Reserves the preload memory for a probed file and sends the job; a file that does not fit
     /// what is left of the budget streams instead.
     fn start_preload(&mut self, key: &str) {
-        let Some(e) = self.entries.get_mut(key) else {
+        let Some(e) = self.entries.audio.get_mut(key) else {
             return;
         };
         let Probe::Ready(ready) = &e.probe else {
@@ -929,7 +1028,7 @@ impl MediaCatalog {
     /// Gives back what a preload holds: the budget, the decoded samples (voices playing from
     /// them keep their own reference) and any answer still to come.
     fn release_preload(&mut self, key: &str) {
-        let Some(e) = self.entries.get_mut(key) else {
+        let Some(e) = self.entries.audio.get_mut(key) else {
             return;
         };
         give_back(&mut self.reserved, &self.pool.preloads, e.reserved);
@@ -943,31 +1042,37 @@ impl MediaCatalog {
     /// Puts the probes of `keys` (files cues near a playhead play) ahead of the others.
     pub fn prioritize<'a>(&mut self, keys: impl IntoIterator<Item = &'a str>) {
         for key in keys {
-            let Some(e) = self.entries.get_mut(key) else {
-                continue;
-            };
-            if !e.asking || e.urgent {
-                continue;
+            for picture in self.entries.kinds(key) {
+                self.prioritize_as(key, picture);
             }
-            e.urgent = true;
-            // A worker has this job already (or answered it): a second copy would only be
-            // dropped, or probe the file twice.
-            if lock(&self.pool.gate)
-                .claim(self.pool.doc, true, key)
-                .is_some_and(|t| t >= e.ticket)
-            {
-                continue;
-            }
-            if let Some(path) = media_path(&MediaRef::new(key), self.show_dir.as_deref()) {
-                // The same ticket: whichever copy answers first counts, the other is ignored.
-                let _ = self.pool.high.send(Job::Probe {
-                    doc: self.pool.doc,
-                    key: key.to_owned(),
-                    ticket: e.ticket,
-                    path,
-                    picture: e.picture,
-                });
-            }
+        }
+    }
+
+    fn prioritize_as(&mut self, key: &str, picture: bool) {
+        let Some(e) = self.entries.of_mut(picture).get_mut(key) else {
+            return;
+        };
+        if !e.asking || e.urgent {
+            return;
+        }
+        e.urgent = true;
+        // A worker has this job already (or answered it): a second copy would only be
+        // dropped, or probe the file twice.
+        if lock(&self.pool.gate)
+            .claim(self.pool.doc, JobKind::probe(picture), key)
+            .is_some_and(|t| t >= e.ticket)
+        {
+            return;
+        }
+        if let Some(path) = media_path(&MediaRef::new(key), self.show_dir.as_deref()) {
+            // The same ticket: whichever copy answers first counts, the other is ignored.
+            let _ = self.pool.high.send(Job::Probe {
+                doc: self.pool.doc,
+                key: key.to_owned(),
+                ticket: e.ticket,
+                path,
+                picture,
+            });
         }
     }
 
@@ -989,15 +1094,14 @@ impl MediaCatalog {
     pub fn reprobe(&mut self, key: &str) {
         // A file no cue uses any more (a relink took its last user) has no entry: asking would
         // make a user-less one that lives until the next full sync.
-        match self.entries.get(key) {
-            None => return,
-            Some(e) if e.asking && !e.timed_out || e.stuck_jobs >= MAX_STUCK_JOBS_PER_FILE => {
-                return;
+        for picture in self.entries.kinds(key) {
+            let entry = self.entries.of(picture).get(key);
+            if entry.is_some_and(|e| {
+                !(e.asking && !e.timed_out) && e.stuck_jobs < MAX_STUCK_JOBS_PER_FILE
+            }) {
+                self.request_as(key.to_owned(), picture);
             }
-            Some(_) => {}
         }
-        let picture = self.entries.get(key).is_some_and(|e| e.picture);
-        self.request_as(key.to_owned(), picture);
     }
 
     #[cfg(test)]
@@ -1011,10 +1115,9 @@ impl MediaCatalog {
         self.request_at(key, path, picture);
     }
 
-    /// [`Self::request`] of `key`, already resolved to `path`; its entry. `picture`: a Video
-    /// cue's file (an existing entry keeps its own kind).
+    /// [`Self::request`] of `key`, already resolved to `path`; its entry. `picture`: as a Video
+    /// cue's file.
     fn request_at(&mut self, key: String, path: Option<PathBuf>, picture: bool) -> &mut Entry {
-        let picture = self.entries.get(&key).map_or(picture, |e| e.picture);
         self.next_ticket += 1;
         let ticket = self.next_ticket;
         let asked = match &path {
@@ -1039,10 +1142,20 @@ impl MediaCatalog {
         };
         // A new entry, or one that fails at once: what `media` gives may change (when every
         // cue is to be checked again anyway, the checks do not read the keys).
-        if !self.plan_changes.all && (!asked || !self.entries.contains_key(&key)) {
+        if !self.plan_changes.all && (!asked || !self.entries.of(picture).contains_key(&key)) {
             self.plan_changes.keys.insert(key.clone());
         }
-        match self.entries.entry(key) {
+        let watched = self.entries.watch(&key);
+        // The other kind's answer is not this one's: the cue engine is told so now, before its
+        // cues are judged by it.
+        if let Some(other) = self.entries.of(!picture).get(&key)
+            && asked
+            && !self.entries.of(picture).contains_key(&key)
+        {
+            let both = by_kind(picture, MediaStatus::Unknown, other.status.clone());
+            self.unresolved.push((MediaRef::new(key.clone()), both));
+        }
+        match self.entries.of_mut(picture).entry(key) {
             hash_map::Entry::Occupied(e) => {
                 let e = e.into_mut();
                 e.ticket = ticket;
@@ -1051,12 +1164,13 @@ impl MediaCatalog {
                 e.timed_out = false;
                 if !asked {
                     e.probe = Probe::Failed;
+                    e.status = MediaStatus::Missing;
                 }
                 e
             }
             hash_map::Entry::Vacant(e) => {
                 // Watched from its first use; a reference with no place on disk cannot be.
-                if let Some(path) = path {
+                if let Some(path) = path.filter(|_| watched.is_none()) {
                     self.key_changes.push(KeyChange::Watch {
                         key: e.key().clone(),
                         hashes: KeyHashes::of(e.key(), &path),
@@ -1064,7 +1178,7 @@ impl MediaCatalog {
                         id: ticket,
                     });
                 }
-                e.insert(Entry::new(asked, ticket, picture))
+                e.insert(Entry::new(asked, ticket, watched.unwrap_or(ticket)))
             }
         }
     }
@@ -1075,11 +1189,10 @@ impl MediaCatalog {
     /// the file (a long MP3 on a slow disk gets there too), its preload may be in memory, and a
     /// start on a volume that really hangs fails by itself (`STREAM_START_LIMIT`).
     pub fn give_up(&mut self, key: &str, ticket: u64, out: &mut Vec<(MediaRef, MediaStatus)>) {
-        let Some(e) = self
-            .entries
-            .get_mut(key)
-            .filter(|e| e.ticket == ticket && e.asking && !e.timed_out)
-        else {
+        let asked = |e: &&mut Entry| e.ticket == ticket && e.asking && !e.timed_out;
+        let audio = self.entries.audio.get_mut(key).filter(asked);
+        let picture = audio.is_none();
+        let Some(e) = audio.or_else(|| self.entries.pictures.get_mut(key).filter(asked)) else {
             return;
         };
         e.timed_out = true;
@@ -1094,14 +1207,26 @@ impl MediaCatalog {
         if matches!(e.probe, Probe::Pending) {
             e.probe = Probe::Failed;
             self.plan_changes.keys.insert(key.to_owned());
-            out.push((
-                MediaRef::new(key),
-                MediaStatus::Unsupported {
-                    reason: "the file could not be read in time (the disk does not answer)"
-                        .to_owned(),
-                },
-            ));
+            let status = MediaStatus::Unsupported {
+                reason: "the file could not be read in time (the disk does not answer)".to_owned(),
+            };
+            out.push(self.told(key, picture, status));
         }
+    }
+
+    /// What the cue engine is told now that `key` is `status` to one kind of cue (`picture`:
+    /// Video cues): with what it is to the other kind, if cues of both use it.
+    fn told(&mut self, key: &str, picture: bool, status: MediaStatus) -> (MediaRef, MediaStatus) {
+        if let Some(e) = self.entries.of_mut(picture).get_mut(key) {
+            e.status = status.clone();
+        }
+        // Said before this and not told yet: out of date.
+        self.unresolved.retain(|(m, _)| m.as_str() != key);
+        let status = match self.entries.of(!picture).get(key) {
+            Some(other) => by_kind(picture, status, other.status.clone()),
+            None => status,
+        };
+        (MediaRef::new(key), status)
     }
 
     /// Takes a worker's answer. Returns the status to report to the cue engine, or `None` for a
@@ -1113,11 +1238,15 @@ impl MediaCatalog {
                 key,
                 ticket,
                 result,
+                file,
             } => {
                 let entry = self
                     .entries
+                    .audio
                     .get_mut(&key)
                     .filter(|e| e.ticket == ticket && e.asking)?;
+                let failed = result.as_ref().err();
+                tell_watch(&mut self.key_changes, &key, entry.watch, failed, file);
                 entry.asking = false;
                 entry.changed = false;
                 entry.stuck_jobs = 0;
@@ -1126,14 +1255,7 @@ impl MediaCatalog {
                         Probe::Ready(Arc::new(Ready { path, probed })),
                         MediaStatus::Available,
                     ),
-                    Err(e) => {
-                        self.key_changes.push(KeyChange::ProbeFailed {
-                            key: key.clone(),
-                            id: entry.watch,
-                            missing: matches!(e, MediaError::NotFound(_)),
-                        });
-                        (Probe::Failed, status_of(&e))
-                    }
+                    Err(e) => (Probe::Failed, status_of(&e)),
                 };
                 let ready = matches!(probe, Probe::Ready(_));
                 entry.probe = probe;
@@ -1149,7 +1271,7 @@ impl MediaCatalog {
                     // The cues' wishes (and the probe's advice) are known: preload if wanted.
                     self.settle_preload(&key);
                 }
-                Some((MediaRef::new(key), status))
+                Some(self.told(&key, false, status))
             }
             ProbeAnswer::Pictured {
                 key,
@@ -1160,6 +1282,7 @@ impl MediaCatalog {
             } => {
                 let entry = self
                     .entries
+                    .pictures
                     .get_mut(&key)
                     .filter(|e| e.ticket == ticket && e.asking)?;
                 entry.asking = false;
@@ -1181,15 +1304,10 @@ impl MediaCatalog {
                         file,
                     })
                 });
+                let failed = result.as_ref().err();
+                tell_watch(&mut self.key_changes, &key, entry.watch, failed, file);
                 let (probe, status) = match result {
                     Ok(ready) => {
-                        if let Some(fp) = ready.file {
-                            self.key_changes.push(KeyChange::Probed {
-                                key: key.clone(),
-                                id: entry.watch,
-                                fp,
-                            });
-                        }
                         // The same file found again keeps its record, so everything open from
                         // it, picture and sound, stays good.
                         let ready = match &entry.probe {
@@ -1198,18 +1316,11 @@ impl MediaCatalog {
                         };
                         (Probe::Picture(ready), MediaStatus::Available)
                     }
-                    Err(e) => {
-                        self.key_changes.push(KeyChange::ProbeFailed {
-                            key: key.clone(),
-                            id: entry.watch,
-                            missing: matches!(e, MediaError::NotFound(_)),
-                        });
-                        (Probe::Failed, status_of(&e))
-                    }
+                    Err(e) => (Probe::Failed, status_of(&e)),
                 };
                 entry.probe = probe;
                 self.plan_changes.keys.insert(key.clone());
-                Some((MediaRef::new(key), status))
+                Some(self.told(&key, true, status))
             }
             ProbeAnswer::Preloaded {
                 key,
@@ -1219,6 +1330,7 @@ impl MediaCatalog {
                 // Only the job in flight counts: a released preload's answer is stale.
                 let entry = self
                     .entries
+                    .audio
                     .get_mut(&key)
                     .filter(|e| e.preload_ticket == ticket && ticket != 0)?;
                 match result {
@@ -1240,22 +1352,31 @@ impl MediaCatalog {
     /// is ignored (the ticket moves on). Returns the status for the cue engine, or `None` for
     /// an event of an earlier watch of the key or a file no cue uses any more.
     pub fn mark_missing(&mut self, key: &str, id: u64) -> Option<(MediaRef, MediaStatus)> {
-        let entry = self.entries.get_mut(key).filter(|e| e.watch == id)?;
-        self.next_ticket += 1;
-        entry.ticket = self.next_ticket;
-        entry.asking = false;
-        entry.changed = false;
-        entry.urgent = false;
-        entry.timed_out = false;
-        entry.stuck_jobs = 0;
-        entry.probe = Probe::Failed;
-        give_back(&mut self.reserved, &self.pool.preloads, entry.reserved);
-        entry.reserved = 0;
-        entry.preloaded = None;
-        entry.over_budget = false;
-        entry.preload_failed = false;
-        entry.preload_ticket = 0;
-        entry.wants_preload = false;
+        if self.entries.watch(key) != Some(id) {
+            return None;
+        }
+        for picture in [false, true] {
+            let Some(entry) = self.entries.of_mut(picture).get_mut(key) else {
+                continue;
+            };
+            self.next_ticket += 1;
+            entry.ticket = self.next_ticket;
+            entry.asking = false;
+            entry.changed = false;
+            entry.urgent = false;
+            entry.timed_out = false;
+            entry.stuck_jobs = 0;
+            entry.probe = Probe::Failed;
+            entry.status = MediaStatus::Missing;
+            give_back(&mut self.reserved, &self.pool.preloads, entry.reserved);
+            entry.reserved = 0;
+            entry.preloaded = None;
+            entry.over_budget = false;
+            entry.preload_failed = false;
+            entry.preload_ticket = 0;
+            entry.wants_preload = false;
+        }
+        self.unresolved.retain(|(m, _)| m.as_str() != key);
         self.plan_changes.keys.insert(key.to_owned());
         Some((MediaRef::new(key), MediaStatus::Missing))
     }
@@ -1265,30 +1386,28 @@ impl MediaCatalog {
     /// answer stands until then, for a movie only touched (`now`: what is there) as if nothing
     /// had changed ([`Self::picture_changing`]). `false` for an event of an earlier watch.
     pub fn recheck(&mut self, key: &str, id: u64, now: Option<&Fingerprint>) -> bool {
-        let Some(picture) = self
-            .entries
-            .get(key)
-            .filter(|e| e.watch == id)
-            .map(|e| e.picture)
-        else {
+        if self.entries.watch(key) != Some(id) {
             return false;
-        };
+        }
         let touched = (self.picture(key)).is_some_and(|was| was.only_touched(now));
-        self.request_as(key.to_owned(), picture);
-        if let Some(e) = self.entries.get_mut(key) {
-            e.changed = !touched;
+        for picture in self.entries.kinds(key) {
+            self.request_as(key.to_owned(), picture);
+            if let Some(e) = self.entries.of_mut(picture).get_mut(key) {
+                e.changed = !(picture && touched);
+            }
         }
         true
     }
 
     /// Video file `key` was found replaced before the watch said so: as [`Self::recheck`].
     pub fn replaced(&mut self, key: &str) {
-        if let Some(id) = self.entries.get(key).map(|e| e.watch) {
+        if let Some(id) = self.entries.watch(key) {
             self.recheck(key, id, None);
         }
     }
 
-    /// The references found to have no place on disk since this was last called.
+    /// What the cue engine is to be told of files with no probe answer since this was last
+    /// called: references found to have no place on disk, files another kind of cue now uses.
     pub fn take_unresolved(&mut self) -> Vec<(MediaRef, MediaStatus)> {
         std::mem::take(&mut self.unresolved)
     }
@@ -1303,14 +1422,20 @@ impl MediaCatalog {
         std::mem::take(&mut self.key_changes)
     }
 
+    /// The probe of `key` as an Audio cue's file.
     pub fn get(&self, key: &str) -> Option<&Probe> {
-        self.entries.get(key).map(|e| &e.probe)
+        self.entries.audio.get(key).map(|e| &e.probe)
     }
 
-    /// Whether a probe of `key` has been asked for and not answered yet (a re-probe keeps the
-    /// last answer meanwhile).
+    /// The probe of `key` as a Video cue's file.
+    pub fn picture_state(&self, key: &str) -> Option<&Probe> {
+        self.entries.pictures.get(key).map(|e| &e.probe)
+    }
+
+    /// Whether a probe of Video file `key` has been asked for and not answered yet (a re-probe
+    /// keeps the last answer meanwhile).
     pub fn probing(&self, key: &str) -> bool {
-        self.entries.get(key).is_some_and(|e| e.asking)
+        self.entries.pictures.get(key).is_some_and(|e| e.asking)
     }
 
     /// Whether the watch found another file at Video file `key` than the one its last answer is
@@ -1318,13 +1443,14 @@ impl MediaCatalog {
     /// standing ([`Self::give_up`]).
     pub fn picture_changing(&self, key: &str) -> bool {
         self.entries
+            .pictures
             .get(key)
-            .is_some_and(|e| e.picture && e.changed && e.asking && !e.timed_out)
+            .is_some_and(|e| e.changed && e.asking && !e.timed_out)
     }
 
     /// The probe of a Video cue's file `key`, if it plays.
     pub fn picture(&self, key: &str) -> Option<&Arc<PictureReady>> {
-        match &self.entries.get(key)?.probe {
+        match self.picture_state(key)? {
             Probe::Picture(p) => Some(p),
             Probe::Pending | Probe::Failed | Probe::Ready(_) => None,
         }
@@ -1344,7 +1470,7 @@ impl MediaCatalog {
 
     /// The probe of `key`, if it is playable (what a plan is built from; no path is cloned).
     pub fn ready(&self, key: &str) -> Option<&Arc<Ready>> {
-        match &self.entries.get(key)?.probe {
+        match self.get(key)? {
             Probe::Ready(ready) => Some(ready),
             Probe::Pending | Probe::Failed | Probe::Picture(_) => None,
         }
@@ -1362,7 +1488,7 @@ impl MediaCatalog {
 
     /// What a stream of `key` reads: its preloaded samples if it has them, else the file.
     pub fn media(&self, key: &str) -> Option<(Arc<Ready>, Media)> {
-        let entry = self.entries.get(key)?;
+        let entry = self.entries.audio.get(key)?;
         let Probe::Ready(ready) = &entry.probe else {
             return None;
         };
@@ -1375,12 +1501,16 @@ impl MediaCatalog {
 
     /// Whether `key` is held in memory (a preload finished and not released).
     pub fn is_preloaded(&self, key: &str) -> bool {
-        self.entries.get(key).is_some_and(|e| e.preloaded.is_some())
+        self.entries
+            .audio
+            .get(key)
+            .is_some_and(|e| e.preloaded.is_some())
     }
 
     /// Preload jobs started and not answered yet.
     pub fn preloads_pending(&self) -> usize {
         self.entries
+            .audio
             .values()
             .filter(|e| e.preload_ticket != 0 && e.preloaded.is_none() && !e.preload_failed)
             .count()
@@ -1396,7 +1526,7 @@ impl MediaCatalog {
     /// Probes still running (re-probes included).
     pub fn pending(&self) -> usize {
         self.entries
-            .values()
+            .all()
             .filter(|e| e.asking && !e.timed_out)
             .count()
     }
@@ -1415,6 +1545,7 @@ impl MediaCatalog {
     /// Files that asked for a preload and did not fit the budget: they stream.
     pub fn over_budget(&self) -> impl Iterator<Item = &str> {
         self.entries
+            .audio
             .iter()
             .filter(|(_, e)| e.over_budget)
             .map(|(k, _)| k.as_str())
@@ -1423,6 +1554,7 @@ impl MediaCatalog {
     /// Files whose preload failed: they stream.
     pub fn preload_failed(&self) -> impl Iterator<Item = &str> {
         self.entries
+            .audio
             .iter()
             .filter(|(_, e)| e.preload_failed)
             .map(|(k, _)| k.as_str())
@@ -1431,13 +1563,16 @@ impl MediaCatalog {
     /// Damaged-but-playable files, with how many audible problems the probe found (see
     /// `MediaWarning::is_audible`; a file that plays as it is is not listed).
     pub fn damaged(&self) -> impl Iterator<Item = (&str, usize)> {
-        self.entries.iter().filter_map(|(k, e)| match &e.probe {
-            Probe::Ready(r) => {
-                let n = r.probed.warnings.iter().filter(|w| w.is_audible()).count();
-                (n > 0).then_some((k.as_str(), n))
-            }
-            _ => None,
-        })
+        self.entries
+            .audio
+            .iter()
+            .filter_map(|(k, e)| match &e.probe {
+                Probe::Ready(r) => {
+                    let n = r.probed.warnings.iter().filter(|w| w.is_audible()).count();
+                    (n > 0).then_some((k.as_str(), n))
+                }
+                _ => None,
+            })
     }
 }
 
@@ -1484,6 +1619,23 @@ pub(super) fn preload_bytes(p: &Probed) -> u64 {
         .frames
         .saturating_mul(u64::from(p.info.channels))
         .saturating_mul(4)
+}
+
+/// What a file both kinds of cue use is: `status` to one (`picture`: Video cues), `other` to the
+/// other kind.
+fn by_kind(picture: bool, status: MediaStatus, other: MediaStatus) -> MediaStatus {
+    if status == other {
+        return status;
+    }
+    let (audio, video) = if picture {
+        (other, status)
+    } else {
+        (status, other)
+    };
+    MediaStatus::ByKind {
+        audio: Box::new(audio),
+        video: Box::new(video),
+    }
 }
 
 /// How the cue engine sees a failed probe.

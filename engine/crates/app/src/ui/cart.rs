@@ -375,7 +375,10 @@ fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: 
         look.window,
         Stroke::NONE,
     ));
-    let start = TransportAction::Start { cue: cue.id };
+    let start = TransportAction::Start {
+        cue: cue.id,
+        audition: false,
+    };
     if down && ui.input(|i| i.pointer.primary_pressed()) {
         view.out.push(Do::Transport(vec![start]));
         view.win.tile_held = Some(cue.id);

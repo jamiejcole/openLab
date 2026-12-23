@@ -258,6 +258,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             midi_controls: Default::default(),
             log_midi_in: false,
             log_midi_out: false,
+            audition: openlab_core::AuditionOutputs::default(),
             min_go_interval: 0.0,
             panic_duration: 0.1,
             osc_access: openlab_core::OscAccess::default(),
@@ -318,6 +319,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             cues,
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         }],
     }
 }
@@ -418,13 +420,19 @@ pub fn assert_engine_follows<R>(
 
 pub fn go(s: &mut OfflineShow) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     at
 }
 
 pub fn start(s: &mut OfflineShow, n: u128) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(n) });
+    s.transport(TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    });
     at
 }
 
@@ -700,6 +708,8 @@ pub fn gated_waveform(
 pub struct ProbeTime {
     base: std::time::Instant,
     elapsed_ms: std::sync::Arc<AtomicU64>,
+    /// How far each look at the clock moves it: whatever is timed between two takes as long.
+    pub step_ms: std::sync::Arc<AtomicU64>,
 }
 
 impl ProbeTime {
@@ -707,13 +717,16 @@ impl ProbeTime {
         Self {
             base: std::time::Instant::now(),
             elapsed_ms: std::sync::Arc::new(AtomicU64::new(0)),
+            step_ms: std::sync::Arc::new(AtomicU64::new(0)),
         }
     }
 
     pub fn clock(&self) -> openlab_engine::control::ProbeClock {
         let t = self.clone();
         openlab_engine::control::ProbeClock::new(move || {
-            t.base + std::time::Duration::from_millis(t.elapsed_ms.load(Ordering::Acquire))
+            let step = t.step_ms.load(Ordering::Acquire);
+            let at = t.elapsed_ms.fetch_add(step, Ordering::AcqRel) + step;
+            t.base + std::time::Duration::from_millis(at)
         })
     }
 

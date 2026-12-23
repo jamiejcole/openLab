@@ -19,6 +19,7 @@ fn fade_master(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -220,6 +221,7 @@ fn two_level_fade(stop: bool) -> Vec<Cue> {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -339,6 +341,7 @@ fn an_edit_during_a_group_fade_out_and_stop_stops_no_child() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -528,6 +531,7 @@ fn fade_output0(n: u128, target: u128, db: f64) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -809,6 +813,7 @@ fn preview_on_a_video_fade_edit_moves_the_playing_picture_at_once() {
 fn an_edit_of_a_playing_cues_effects_reaches_its_voice() {
     let time = LevelParam::Effect {
         effect: effect_id(1),
+        kind: EffectKind::Delay,
         param: "time",
     };
     let mut rig = Rig::new(vec![echoing(1), sound(2)]);
@@ -838,6 +843,7 @@ fn an_edit_of_a_playing_cues_effects_reaches_its_voice() {
             run,
             at: 200,
             effect,
+            kind: EffectKind::Delay,
             on: false,
         }]
     );
@@ -849,6 +855,7 @@ fn an_edit_of_a_playing_cues_effects_reaches_its_voice() {
             cue: id(1),
             run,
             at: 300,
+            list: Medium::Sound,
             effects: effects(list),
         }]
     );
@@ -871,6 +878,7 @@ fn an_edit_of_a_playing_cues_effects_reaches_its_voice() {
 fn an_edit_of_an_effect_a_fade_moves_takes_it_over_and_ends_the_fade() {
     let time = LevelParam::Effect {
         effect: effect_id(1),
+        kind: EffectKind::Delay,
         param: "time",
     };
     let mut fade = fade_master(2, 1, 1.0, -20.0);

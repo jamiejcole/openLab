@@ -9,6 +9,7 @@ use crate::ui::theme::semibold;
 use eframe::egui::{Align, FontId, Ui, WidgetInfo};
 use openlab_core::{ByteMatch, MidiCommand, MidiControl, MidiControls, OscControlAction};
 
+use super::osc_controls::listed;
 use super::{Form, check_width, field_sized, label_width, tick_of};
 use crate::strings::settings as words;
 use crate::ui::controls::{self, Bezel, Button, Size};
@@ -194,8 +195,7 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiControl
 /// The actions' rows under their headers.
 fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiControls) {
     let look = view.look;
-    let names = OscControlAction::ALL
-        .iter()
+    let names = listed()
         .map(|a| label_width(ui, a.words()))
         .fold(0.0_f32, f32::max);
     let message_x = names + COLUMN_GAP;
@@ -232,13 +232,8 @@ fn grid(ui: &mut Ui, view: &mut View<'_>, form: &mut Form, controls: &MidiContro
     form.y += header + ROW_GAP;
 
     let row_h = ROW_HEIGHT;
-    let rows_of = |wide: bool| {
-        OscControlAction::ALL
-            .iter()
-            .filter(|a| is_wide(**a) == wide)
-            .count() as f32
-    };
-    for action in OscControlAction::ALL {
+    let rows_of = |wide: bool| listed().filter(|a| is_wide(*a) == wide).count() as f32;
+    for action in listed() {
         let top = form.y;
         if let Some(note) = group_note(action) {
             let rows = rows_of(is_wide(action));

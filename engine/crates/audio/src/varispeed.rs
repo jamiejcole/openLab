@@ -293,11 +293,15 @@ impl Walk {
             }
             _ => 0,
         };
-        if self.start.is_none() && self.cache.as_ref().is_some_and(|c| c.complete) {
-            let cached = (self.cache.as_ref())
-                .and_then(|c| c.samples.get(in_pass..in_pass + n * ch))
-                .ok_or(MediaError::Worker)?;
-            out.extend_from_slice(cached);
+        // The loop's cache holds one pass: what is read past the last one's end (its end may still
+        // move, and the filters look ahead) is the file's.
+        let cached = (self.cache.as_ref())
+            .filter(|c| self.start.is_none() && c.complete)
+            .and_then(|c| c.samples.get(in_pass..))
+            .filter(|c| !c.is_empty());
+        if let Some(cached) = cached {
+            n = n.min(cached.len() / ch);
+            out.extend_from_slice(cached.get(..n * ch).ok_or(MediaError::Worker)?);
         } else if self.pos < 0 {
             n = n.min(usize::try_from(self.pos.unsigned_abs()).unwrap_or(usize::MAX));
             out.resize(out.len() + n * ch, 0.0);

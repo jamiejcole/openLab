@@ -649,6 +649,7 @@ fn a_playhead_cue_moved_to_another_list_leaves_the_playhead_on_the_next_cue() {
         cues: vec![memo(10)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     // A new list is not a command: a full model change.
     twin.inc.model_changed();
@@ -902,6 +903,7 @@ fn a_changed_patch_set_or_cue_list_set_rebuilds_everything() {
         cues: vec![sound(2, "media/a.wav")],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     engine.model_changed_cues(&Footprint::default());
     engine.handle(&ws, Input::Tick, 20);

@@ -727,7 +727,10 @@ fn closing_and_quitting_while_a_tail_rings_leave_nothing_ringing() {
     start(&mut s, 1);
     s.transport_doc(
         doc,
-        openlab_core::protocol::TransportAction::Start { cue: id(1) },
+        openlab_core::protocol::TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
     );
     s.run(1900);
     let ringing = |s: &OfflineShow| s.control().mixer().ringing_voices().count();

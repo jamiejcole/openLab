@@ -18,6 +18,7 @@
 
 mod cart;
 mod effects;
+mod lists;
 mod numbers;
 mod properties;
 mod structure;
@@ -43,6 +44,7 @@ use crate::model::{
 };
 use crate::network::MessageIssue;
 use crate::osc_access::OscRights;
+use crate::picture::BlendMode;
 use crate::tree::{find_path, height, walk_mut};
 use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
@@ -51,7 +53,9 @@ pub(crate) use effects::edited as edited_effects;
 pub use numbers::next_auto_number;
 pub use properties::{PARTIAL_KIND_FIELDS, omitted_kind_field};
 
+pub(crate) use lists::{list_settings_commands, set_list_property};
 use numbers::{next_number_between, renumber, set_numbers};
+pub(crate) use properties::blank_cue;
 use properties::{batch_set, set_property};
 use structure::{Run, Taken, insert, position_of, relocate, remove};
 use templates::{set_template, set_template_property};
@@ -166,7 +170,7 @@ pub enum CueProperty {
     /// Only for Audio, Mic, Video and Fade cues: every effect, in order (AUD-16). Ids need only
     /// differ within the list, so several cues may be given the same one.
     Effects {
-        /// Which of the cue's lists. Left out: the sound's.
+        /// Which of the cue's lists (a Text cue has only the picture's). Left out: the sound's.
         #[serde(default, skip_serializing_if = "Medium::is_sound")]
         list: Medium,
         value: Effects,
@@ -178,6 +182,10 @@ pub enum CueProperty {
         #[serde(default, skip_serializing_if = "Medium::is_sound")]
         list: Medium,
         edit: EffectEdit,
+    },
+    /// Only for Video and Text cues: how the picture blends with what is below it (VID-10).
+    BlendMode {
+        value: BlendMode,
     },
     /// Only for Network cues. A new value must name an existing network patch.
     Destination {
@@ -461,6 +469,14 @@ pub enum Command {
     SetCueListTimecode {
         id: CueListId,
         timecode: crate::TimecodeSync,
+    },
+    /// Sets one of a cue list's or cart's own settings (CL-01, CL-04): its notes, colour, flag,
+    /// armed state, auto-load, triggers and the options beside them, each a `CueProperty` judged
+    /// as on a cue. Any other property is refused. Undoable; two of one list and property
+    /// coalesce.
+    SetCueListProperty {
+        id: CueListId,
+        property: CueProperty,
     },
     /// Adds an empty cart (CL-04) at `index` among the lists (0 to the current count): a cue list
     /// whose cues sit on the tiles of a `grid`, rows and columns 1 to 15, and are started

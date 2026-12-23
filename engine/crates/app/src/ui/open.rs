@@ -247,9 +247,13 @@ impl App {
         if self.client.doc(key).is_none() {
             return;
         }
-        let call = self
-            .client
-            .transport_quiet(key, TransportAction::Start { cue });
+        let call = self.client.transport_quiet(
+            key,
+            TransportAction::Start {
+                cue,
+                audition: false,
+            },
+        );
         self.then(call, move |app, answer| {
             if let Err(failure) = answer {
                 let why = strings::failure(&failure);

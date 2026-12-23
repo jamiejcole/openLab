@@ -113,14 +113,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 
 /// The pull-down that adds an effect at its defaults and opens its window.
 fn add_menu(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, list: &[Effect], locked: bool) {
-    let (kinds, most) = view
-        .doc
-        .store
-        .effects
-        .as_ref()
-        .map_or((Vec::new(), 0), |c: &EffectCatalogue| {
-            (c.kinds.iter().map(|k| k.kind).collect(), c.max_per_cue)
-        });
+    let (kinds, most) =
+        view.doc
+            .store
+            .effects
+            .as_ref()
+            .map_or((Vec::new(), 0), |c: &EffectCatalogue| {
+                let sound = c.kinds.iter().filter(|k| k.medium == Medium::Sound);
+                (sound.map(|k| k.kind).collect(), c.max_per_cue)
+            });
     let full = !kinds.is_empty() && list.len() >= most;
     let enabled = !locked && !full && !kinds.is_empty();
     let mut picked: Option<EffectKind> = None;

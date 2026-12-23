@@ -510,6 +510,10 @@ impl Store {
             | ServerMessage::WaveformPartial { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
+            // Collaboration (NET-06): no engine sends these yet, and the app shows none of it.
+            ServerMessage::Collaboration { .. } | ServerMessage::RemoteShow { .. } => {
+                return Applied::Ignored;
+            }
         }
         Applied::Yes
     }
@@ -680,7 +684,7 @@ impl Store {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
             }
-            RuntimeChange::Playhead { list, cue } => match cue {
+            RuntimeChange::Playhead { list, cue, .. } => match cue {
                 Some(cue) => {
                     self.playheads.insert(list, cue);
                 }
@@ -695,6 +699,8 @@ impl Store {
                 }
             }
             RuntimeChange::Played { cue, played } => set(&mut self.played, cue, played),
+            // Nothing auditions from this app yet (#692), so no row shows it.
+            RuntimeChange::Auditioning { .. } => {}
             RuntimeChange::PlaylistNext { group, cue } => match cue {
                 Some(cue) => {
                     self.playlist_next.insert(group, cue);

@@ -89,7 +89,7 @@ impl State {
             .open
             .iter()
             .find(|o| which(o.cue, o.effect) == window)?;
-        Some(spec(open.kind?).size)
+        Some(spec(open.kind?)?.size)
     }
 
     /// What is typed is dropped.
@@ -277,19 +277,28 @@ pub fn commit_now(view: &mut View<'_>) {
     view.win.effect_windows.open = windows;
 }
 
-/// The size of each kind's window, as the macOS app's, and the least it can be made.
-fn spec(kind: EffectKind) -> Spec {
+/// The size of each kind's window, as the macOS app's, and the least it can be made. None: a
+/// picture's effect, which has no window yet.
+fn spec(kind: EffectKind) -> Option<Spec> {
     let (size, least) = match kind {
         EffectKind::Eq => (vec2(870.0, 450.0), vec2(830.0, 430.0)),
         EffectKind::Compressor => (vec2(731.0, 276.0), vec2(691.0, 276.0)),
         EffectKind::Delay => (vec2(480.0, 333.0), vec2(440.0, 313.0)),
         EffectKind::Reverb => (vec2(490.0, 391.0), vec2(450.0, 371.0)),
+        EffectKind::Colour
+        | EffectKind::Exposure
+        | EffectKind::Gamma
+        | EffectKind::Tint
+        | EffectKind::Invert
+        | EffectKind::Temperature
+        | EffectKind::Key
+        | EffectKind::Shutter => return None,
     };
-    Spec {
+    Some(Spec {
         size,
         least,
         resizable: true,
-    }
+    })
 }
 
 /// Draws every open effect window.
@@ -307,7 +316,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
             .as_ref()
             .and_then(|s| s.effect.kind())
             .filter(|kind| open.kind.is_none_or(|k| k == *kind))
-            .map(|kind| (kind, spec(kind)))
+            .and_then(|kind| Some((kind, spec(kind)?)))
         else {
             view.win.tools.forget(which);
             return false;
@@ -445,6 +454,14 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind)
         EffectKind::Eq => editor.equaliser(ui, body),
         EffectKind::Compressor => editor.compressor(ui, body),
         EffectKind::Delay | EffectKind::Reverb => editor.over_time(ui, body),
+        EffectKind::Colour
+        | EffectKind::Exposure
+        | EffectKind::Gamma
+        | EffectKind::Tint
+        | EffectKind::Invert
+        | EffectKind::Temperature
+        | EffectKind::Key
+        | EffectKind::Shutter => {}
     }
     ui.allocate_rect(ui.max_rect(), Sense::hover());
 }

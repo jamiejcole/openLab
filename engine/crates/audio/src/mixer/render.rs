@@ -510,7 +510,7 @@ fn render_voice(
             s.metered += acc.len() as u64;
         }
     }
-    (v.fresh, v.fresh_fx) = (false, false);
+    (v.fresh, v.fresh_fx, v.hushed) = (false, false, false);
 
     match outcome {
         ReadOutcome::Ended(_) => {}

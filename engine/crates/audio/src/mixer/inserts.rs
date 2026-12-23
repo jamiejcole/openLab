@@ -20,6 +20,7 @@ use crate::effects::{
     BuildError, Chain, ChainState, EffectKind, EffectSpec, MAX_EFFECTS, MAX_TAIL_SECONDS,
 };
 use crate::gain::{Curve, Fade, Param, Shapes};
+use crate::guests::GUEST_EFFECTS_BUDGET;
 
 use super::commands::Outbox;
 use super::{SampleTime, Shared, VoiceId};
@@ -58,9 +59,14 @@ fn frame_cost(kind: EffectKind, channels: u64) -> u64 {
 /// blocks of 32 frames have two thirds of it, blocks of 16 one third.
 const WHOLE_BUDGET_BLOCK: u64 = 48;
 
-/// [`EFFECTS_BUDGET`] at a block size.
-fn budget(block: u64) -> u64 {
-    EFFECTS_BUDGET * block.min(WHOLE_BUDGET_BLOCK) / WHOLE_BUDGET_BLOCK
+/// [`EFFECTS_BUDGET`], or the guests' own, at a block size.
+fn budget(guest: bool, block: u64) -> u64 {
+    let whole = if guest {
+        GUEST_EFFECTS_BUDGET
+    } else {
+        EFFECTS_BUDGET
+    };
+    whole * block.min(WHOLE_BUDGET_BLOCK) / WHOLE_BUDGET_BLOCK
 }
 
 /// Frames of a callback before there was one.
@@ -128,12 +134,15 @@ pub struct AdmittedEffects {
     chain: Chain,
     rate: u32,
     cost: u64,
+    /// Its share is of the guests' budget.
+    guest: bool,
     shared: Arc<Shared>,
 }
 
 impl AdmittedEffects {
     pub(crate) fn admit(
         effects: VoiceEffects,
+        guest: bool,
         replaces: u64,
         rate: u32,
         shared: &Arc<Shared>,
@@ -142,23 +151,25 @@ impl AdmittedEffects {
             return Err(EffectsRefused::SampleRate);
         }
         let load = &shared.effects;
+        let part = load.part(guest);
         let VoiceEffects { chain, cost, .. } = effects;
         // Only the control thread adds to `held`. A tail counted here and over by the time the
         // chain arrives leaves more room, not less.
-        let making_way = load
+        let making_way = part
             .ringing
             .load(Ordering::Acquire)
             .saturating_add(replaces);
-        let playing = load.held().saturating_sub(making_way);
-        let free = load.budget().saturating_sub(playing);
+        let playing = load.held(guest).saturating_sub(making_way);
+        let free = load.budget(guest).saturating_sub(playing);
         if cost > free {
             return Err(EffectsRefused::Budget { cost, free });
         }
-        load.held.fetch_add(cost, Ordering::AcqRel);
+        part.held.fetch_add(cost, Ordering::AcqRel);
         Ok(Box::new(AdmittedEffects {
             chain,
             rate,
             cost,
+            guest,
             shared: Arc::clone(shared),
         }))
     }
@@ -181,8 +192,7 @@ impl AdmittedEffects {
 
 impl Drop for AdmittedEffects {
     fn drop(&mut self) {
-        self.shared
-            .effects
+        (self.shared.effects.part(self.guest))
             .held
             .fetch_sub(self.cost, Ordering::AcqRel);
     }
@@ -276,25 +286,40 @@ pub enum EffectEvent {
     Faulted { voice: VoiceId, at: SampleTime },
 }
 
+/// What one part of a mixer's effects cost: the guests', or everybody else's.
+#[derive(Debug, Default)]
+struct Costs {
+    /// The cost of every admitted chain not yet freed.
+    held: AtomicU64,
+    /// The part of it that is on voices that only ring.
+    ringing: AtomicU64,
+}
+
 /// What the effects of a mixer cost, for the control thread's gate, and which voices only ring.
 #[derive(Debug, Default)]
 pub(crate) struct EffectLoad {
-    /// The cost of every admitted chain not yet freed.
-    held: AtomicU64,
+    others: Costs,
+    guests: Costs,
+    /// Pool slots before the guests'.
+    show_voices: usize,
     /// The frames of the last two callbacks, the latest in the low half.
     calls: AtomicU64,
-    /// The part of it that is on voices that only ring.
-    ringing: AtomicU64,
     /// Per pool slot: whether its voice only rings, and which one that is.
     slots: Box<[(AtomicBool, AtomicU64)]>,
 }
 
 impl EffectLoad {
-    pub(super) fn new(voices: usize) -> Self {
+    /// For a pool of `voices`, those from `show_voices` on the guests'.
+    pub(super) fn new(voices: usize, show_voices: usize) -> Self {
         EffectLoad {
+            show_voices,
             slots: (0..voices).map(|_| Default::default()).collect(),
             ..Self::default()
         }
+    }
+
+    fn part(&self, guest: bool) -> &Costs {
+        if guest { &self.guests } else { &self.others }
     }
 
     /// A callback of `frames` frames begins (on the audio thread).
@@ -316,13 +341,26 @@ impl EffectLoad {
         }
     }
 
-    /// What the effects may cost at the stream's present block size.
-    pub(crate) fn budget(&self) -> u64 {
-        budget(self.block())
+    /// What the guests' effects, or the others', may cost at the stream's present block size: the
+    /// guests' no more than the others leave free.
+    pub(crate) fn budget(&self, guest: bool) -> u64 {
+        let block = self.block();
+        if !guest {
+            return budget(false, block);
+        }
+        budget(true, block).min(budget(false, block).saturating_sub(self.playing(false)))
+    }
+
+    /// What is held for voices that do more than ring.
+    pub(crate) fn playing(&self, guest: bool) -> u64 {
+        let part = self.part(guest);
+        let ringing = part.ringing.load(Ordering::Acquire);
+        self.held(guest).saturating_sub(ringing)
     }
 
     pub(super) fn ring(&self, slot: usize, voice: VoiceId, cost: u64) {
-        self.ringing.fetch_add(cost, Ordering::AcqRel);
+        let part = self.part(slot >= self.show_voices);
+        part.ringing.fetch_add(cost, Ordering::AcqRel);
         if let Some((on, id)) = self.slots.get(slot) {
             id.store(voice.0, Ordering::Relaxed);
             on.store(true, Ordering::Release);
@@ -330,14 +368,15 @@ impl EffectLoad {
     }
 
     pub(super) fn quiet(&self, slot: usize, cost: u64) {
-        self.ringing.fetch_sub(cost, Ordering::AcqRel);
+        let part = self.part(slot >= self.show_voices);
+        part.ringing.fetch_sub(cost, Ordering::AcqRel);
         if let Some((on, _)) = self.slots.get(slot) {
             on.store(false, Ordering::Release);
         }
     }
 
-    pub(crate) fn held(&self) -> u64 {
-        self.held.load(Ordering::Acquire)
+    pub(crate) fn held(&self, guest: bool) -> u64 {
+        self.part(guest).held.load(Ordering::Acquire)
     }
 
     pub(crate) fn ringing(&self) -> impl Iterator<Item = VoiceId> + '_ {

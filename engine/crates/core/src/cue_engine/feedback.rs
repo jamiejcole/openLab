@@ -9,7 +9,7 @@ use super::group;
 use super::run::{BrokePaused, DevampWait, Exit, Lost, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::timers::Timer;
-use super::types::{BrokenReason, RunId};
+use super::types::{BrokenReason, EngineWarning, RunId};
 use super::{Ctx, CueEngine, release};
 
 impl CueEngine {
@@ -25,6 +25,15 @@ impl CueEngine {
         let paused = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.paused_at.is_some());
         let chains = paused && group::chains_siblings(cx.ws, cue);
         let runless = paused && in_runless_playlist(self, cue, cx.ws);
+        // Where the loop a devamp of it leaves ends: as answered, else by the slice under way
+        // when it was sent.
+        let left = match self.slots.get(&cue) {
+            Some(Slot::Active(r)) => r.devamp.and_then(|d| match d.at {
+                Some(left) => Some(left.min(at)),
+                None => self.loop_left(cx.ws, cue, (d.sent, at), r.rate(at)),
+            }),
+            _ => None,
+        };
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -64,14 +73,7 @@ impl CueEngine {
         // while paused. The voice is gone, so the resume sends nothing for it. A stop, reset or
         // panic cancels it.
         if let Some(paused) = run.paused_at {
-            let start_next = matches!(
-                run.devamp,
-                Some(DevampWait {
-                    start_next: true,
-                    at: Some(_),
-                    ..
-                })
-            );
+            let start_next = left.is_some() && run.devamp.is_some_and(|d| d.start_next);
             if (run.follow && chains) || start_next || runless {
                 run.voice = Voice::None;
                 run.length = None;
@@ -80,13 +82,10 @@ impl CueEngine {
                     end: Some(paused.max(start)),
                 };
                 // Its next cue starts there too (`step` carries out the devamp first).
-                run.devamp = run
-                    .devamp
-                    .filter(|d| d.start_next && d.at.is_some())
-                    .map(|d| DevampWait {
-                        at: Some(paused),
-                        ..d
-                    });
+                run.devamp = run.devamp.filter(|_| start_next).map(|d| DevampWait {
+                    at: Some(paused),
+                    ..d
+                });
                 if rings {
                     self.leave_tail(cue, run_id, at, committed);
                 }
@@ -98,25 +97,26 @@ impl CueEngine {
         let follow = run.follow;
         let seq = run.seq;
         let started_in = run.started_in;
-        // The voice ended before the devamp's deadline was carried out (it left the loop
-        // there): the Devamp cue's next cue still starts, on the devamp sample.
+        // The voice ended before the devamp's deadline was carried out, or before the devamp was
+        // answered: it left the loop, so the Devamp cue's next cue still starts, on that sample.
         let devamp = run.devamp.take();
+        // Read before the run is let go.
+        let ahead = (devamp.is_none() && at > cx.now).then(|| run.rate(at));
         if rings {
             self.leave_tail(cue, run_id, at, committed);
+        }
+        if let Some(rate) = ahead {
+            self.ended_ahead.insert(cue, (at, rate));
         }
         self.settle(cue, at, cx);
         self.report(cue, before, at, cx);
         if follow {
             self.continue_after(cue, at, cx);
         }
-        if let Some(DevampWait {
-            by,
-            start_next: true,
-            at: Some(left),
-            ..
-        }) = devamp
-        {
-            self.continue_after(by, left.min(at), cx);
+        match (devamp, left) {
+            (Some(d), Some(left)) if d.start_next => self.continue_after(d.by, left, cx),
+            (Some(_), None) => cx.warn(EngineWarning::DevampIgnored { cue }),
+            _ => {}
         }
         self.child_action_done(cue, seq, started_in, at, cx);
     }
@@ -178,7 +178,7 @@ impl CueEngine {
             return;
         }
         // Of a run that had ended only the tail is lost.
-        if self.lets_ring(run_id) {
+        if self.tails.contains_key(&run_id) {
             return self.silence_tails(|run, _| run == run_id, None, cx);
         }
         let before = self.state(cue);
@@ -205,6 +205,9 @@ impl CueEngine {
         };
         if !current {
             return;
+        }
+        if self.side.is_some() {
+            cx.warn(EngineWarning::AuditionFailed { cue, reason });
         }
         // Silence and free the failed run now: a broken cue owns no voice, so nothing can keep
         // sounding after it (a failed stream still plays out its ring otherwise).
@@ -326,7 +329,9 @@ impl CueEngine {
     /// operator (QLab 5, measured), being stopped or panicked (it was leaving), or with nothing
     /// counting.
     pub(super) fn lost_at(&self, cue: CueId, run: &Run, now: SampleTime) -> Option<Lost> {
-        if run.paused_at.is_some() || run.stop_end.is_some() || run.panicked {
+        // An audition is over with its device: nothing of it waits for the device to return.
+        if self.side.is_some() || run.paused_at.is_some() || run.stop_end.is_some() || run.panicked
+        {
             return None;
         }
         let countdown = |timer, until: SampleTime, total: SampleTime| {

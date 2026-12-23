@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The words of audio effects, as the macOS app's.
+//! The words of audio effects, as the macOS app's. The picture kinds have names only: neither app
+//! shows them yet.
 
 use openlab_core::{EffectKind, Unit};
 
@@ -61,6 +62,14 @@ pub fn kind(kind: EffectKind) -> &'static str {
         EffectKind::Compressor => "Compressor and Limiter",
         EffectKind::Delay => "Delay",
         EffectKind::Reverb => "Reverb",
+        EffectKind::Colour => "Colour",
+        EffectKind::Exposure => "Exposure",
+        EffectKind::Gamma => "Gamma",
+        EffectKind::Tint => "Tint",
+        EffectKind::Invert => "Invert",
+        EffectKind::Temperature => "Colour Temperature",
+        EffectKind::Key => "Colour Key",
+        EffectKind::Shutter => "Shutter",
     }
 }
 
@@ -70,6 +79,14 @@ pub fn graph(kind: EffectKind) -> &'static str {
         EffectKind::Compressor => "Level out for level in",
         EffectKind::Delay => "The echoes of a short sound",
         EffectKind::Reverb => "How a short sound dies away",
+        EffectKind::Colour
+        | EffectKind::Exposure
+        | EffectKind::Gamma
+        | EffectKind::Tint
+        | EffectKind::Invert
+        | EffectKind::Temperature
+        | EffectKind::Key
+        | EffectKind::Shutter => "",
     }
 }
 
@@ -82,6 +99,9 @@ pub fn unit(unit: Unit) -> &'static str {
         Unit::S => "s",
         Unit::Percent => "%",
         Unit::Ratio => ": 1",
+        Unit::Degrees => "\u{b0}",
+        Unit::Stops => "EV",
+        Unit::Kelvin => "K",
         Unit::None => "",
     }
 }

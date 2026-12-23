@@ -23,9 +23,11 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     let status = view.doc.store.status.as_ref();
     let network = status.is_some_and(|s| s.network_output_disabled);
     let timecode = status.is_some_and(|s| s.timecode_output_disabled);
+    let timecode_input = status.is_some_and(|s| s.timecode_input_disabled);
     let midi = status.map(|s| s.midi_overrides).unwrap_or_default();
     let mut open = true;
     let mut change = None;
+    let mut input_change = None;
     let which = Which::of(Tool::Overrides);
     tool_window::show(
         ctx,
@@ -36,6 +38,14 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
         |ui, view| {
             let (mut n, mut t, mut m) = (network, timecode, midi);
             let mut changed = ui.checkbox(&mut n, words::OVERRIDE_NETWORK).changed();
+            // A request of its own, so it never resends the other switches.
+            let mut input = timecode_input;
+            if ui
+                .checkbox(&mut input, words::OVERRIDE_TIMECODE_INPUT)
+                .changed()
+            {
+                input_change = Some(input);
+            }
             changed |= ui.checkbox(&mut t, words::OVERRIDE_TIMECODE).changed();
             ui.add_space(4.0);
             ui.label(RichText::new(words::OVERRIDE_MIDI).strong());
@@ -70,6 +80,9 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
                 midi,
             },
         );
+    }
+    if let Some(disabled) = input_change {
+        settings::tell(view, Request::SetTimecodeInputOverride { disabled });
     }
     view.win.settings.overrides_open = open;
 }

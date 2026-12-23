@@ -10,8 +10,8 @@ use openlab_core::{CueId, SampleTime};
 
 use super::chain_builder::BuiltChain;
 use super::devices::OutputKey;
-use super::voices::{ChainCommand, Effects, Env, Installed};
-use super::{Control, DocCx, Engine};
+use super::voices::{ChainCommand, Effects, Env, Installed, Voices};
+use super::{Control, Doc, DocCx, Engine};
 
 /// So many looks in a row at an output that played on must find its effects over its budget
 /// before any is taken out: a host may ask for a short callback now and then.
@@ -25,6 +25,18 @@ impl Engine {
         let (key, at, command) = self.outputs.route_effects(at, command);
         if let Some(output) = self.outputs.get_mut(key) {
             output.mixer.send_effects(at, command);
+        }
+    }
+}
+
+impl Engine {
+    /// [`Self::send_effects`] for auditions' voices, in the room the mixers set aside for them.
+    pub(super) fn send_audition_effects(&mut self, chains: Vec<(SampleTime, EffectCommand)>) {
+        for (at, command) in chains {
+            let (key, at, command) = self.outputs.route_effects(at, command);
+            if let Some(output) = self.outputs.get_mut(key) {
+                output.mixer.send_guest_effects(vec![(at, command)]);
+            }
         }
     }
 }
@@ -51,9 +63,10 @@ impl Control {
                 continue;
             };
             let mut fx = Effects::default();
-            cx.doc.voices.chain_faulted(voice, &mut fx);
+            let audition = cx.doc.auditions.knows(voice);
+            cx.doc.table(audition).chain_faulted(voice, &mut fx);
             let now = cx.now();
-            cx.follow(fx, now);
+            cx.follow_side(audition, fx, now);
         }
     }
 
@@ -62,40 +75,60 @@ impl Control {
     /// theirs, until the rest fit.
     pub(super) fn fit_effects(&mut self) {
         for key in 0..self.eng.outputs.len() {
-            let Some(output) = self.eng.outputs.get(key) else {
-                continue;
+            // The auditions have what the show leaves free: they go dry before it goes late.
+            for audition in [false, true] {
+                self.fit_effects_on(key, audition);
+            }
+        }
+    }
+
+    fn fit_effects_on(&mut self, key: OutputKey, audition: bool) {
+        let side = (key, audition);
+        let Some(output) = self.eng.outputs.get(key) else {
+            return;
+        };
+        let (budget, held) = match audition {
+            false => (output.mixer.effects_budget(), output.mixer.effects_cost()),
+            true => (
+                output.mixer.guest_effects_budget(),
+                output.mixer.guest_effects_cost(),
+            ),
+        };
+        if held <= budget {
+            self.eng.over_budget.remove(&side);
+            return;
+        }
+        let rendered = output.mixer.samples_rendered();
+        let mut playing: Vec<(VoiceId, u64)> = (self.docs.iter())
+            .flat_map(|d| match audition {
+                false => d.voices.chain_costs(),
+                true => d.auditions.chain_costs(),
+            })
+            .filter(|(voice, _)| self.eng.outputs.output_of(*voice) == key)
+            .collect();
+        let mut cost: u64 = playing.iter().map(|(_, c)| c).sum();
+        // The show needs the room: no matter of one short callback.
+        let shows = output.mixer.effects_playing();
+        let needed = audition && shows.saturating_add(cost) > output.mixer.effects_budget();
+        if cost <= budget {
+            self.eng.over_budget.remove(&side);
+            return;
+        }
+        let (looks, last) = self.eng.over_budget.entry(side).or_insert((0, rendered));
+        if *last != rendered {
+            (*looks, *last) = (*looks + 1, rendered);
+        }
+        if *looks < LOOKS && !needed {
+            return;
+        }
+        self.eng.over_budget.remove(&side);
+        playing.sort_unstable_by_key(|(voice, _)| voice.0);
+        while cost > budget {
+            let Some((voice, takes)) = playing.pop() else {
+                break;
             };
-            let budget = output.mixer.effects_budget();
-            if output.mixer.effects_cost() <= budget {
-                self.eng.over_budget.remove(&key);
-                continue;
-            }
-            let rendered = output.mixer.samples_rendered();
-            let mut playing: Vec<(VoiceId, u64)> = (self.docs.iter())
-                .flat_map(|d| d.voices.chain_costs())
-                .filter(|(voice, _)| self.eng.outputs.output_of(*voice) == key)
-                .collect();
-            let mut cost: u64 = playing.iter().map(|(_, c)| c).sum();
-            if cost <= budget {
-                self.eng.over_budget.remove(&key);
-                continue;
-            }
-            let (looks, last) = self.eng.over_budget.entry(key).or_insert((0, rendered));
-            if *last != rendered {
-                (*looks, *last) = (*looks + 1, rendered);
-            }
-            if *looks < LOOKS {
-                continue;
-            }
-            self.eng.over_budget.remove(&key);
-            playing.sort_unstable_by_key(|(voice, _)| voice.0);
-            while cost > budget {
-                let Some((voice, takes)) = playing.pop() else {
-                    break;
-                };
-                cost -= takes;
-                self.shed(voice);
-            }
+            cost -= takes;
+            self.shed(voice);
         }
     }
 
@@ -106,8 +139,20 @@ impl Control {
         };
         let now = cx.now();
         let mut fx = Effects::default();
-        cx.doc.voices.shed_chain(voice, now, &mut fx);
-        cx.follow(fx, now);
+        let audition = cx.doc.auditions.knows(voice);
+        cx.doc.table(audition).shed_chain(voice, now, &mut fx);
+        cx.follow_side(audition, fx, now);
+    }
+}
+
+impl Doc {
+    /// The voices of the show, or of the auditions.
+    fn table(&mut self, audition: bool) -> &mut Voices {
+        if audition {
+            &mut self.auditions
+        } else {
+            &mut self.voices
+        }
     }
 }
 
@@ -115,9 +160,10 @@ impl DocCx<'_> {
     /// `chains` as the mixers take them, in their order: a chain is admitted by the mixer its
     /// voice plays in, and goes with the voice's start if that is among `commands`; one there is
     /// no room for is dropped, which `notices` say. What the chains that go in were not built
-    /// with follows them.
+    /// with follows them. `audition`: they are of the auditions' voices, with room of their own.
     pub(super) fn place_chains(
         &mut self,
+        audition: bool,
         commands: &mut [(SampleTime, CommandKind)],
         chains: Vec<(SampleTime, ChainCommand)>,
         notices: &mut Notices,
@@ -141,23 +187,23 @@ impl DocCx<'_> {
                     let Some(chain) = chain else {
                         let effects = None;
                         out.push((at, EffectCommand::Replace { voice, effects }));
-                        self.doc
-                            .voices
-                            .chain_installed(voice, Installed::Out, &mut fx);
+                        (self.doc.table(audition)).chain_installed(voice, Installed::Out, &mut fx);
                         continue;
                     };
                     let key: OutputKey = match &start {
                         Some(s) => self.eng.patches.slot_output(s.patch).unwrap_or(0),
                         None => self.eng.outputs.output_of(voice),
                     };
-                    let admitted = (self.eng.outputs.get_mut(key))
-                        .map(|o| o.mixer.admit_effects(*chain, replaces));
+                    let admitted = (self.eng.outputs.get_mut(key)).map(|o| match audition {
+                        false => o.mixer.admit_effects(*chain, replaces),
+                        true => o.mixer.admit_guest_effects(*chain, replaces),
+                    });
                     let admitted = match admitted {
                         Some(Ok(admitted)) => admitted,
                         refused => {
                             let why = refused.and_then(Result::err);
                             let why = Installed::Refused(why);
-                            if (self.doc.voices).chain_installed(voice, why, &mut fx) {
+                            if (self.doc.table(audition)).chain_installed(voice, why, &mut fx) {
                                 let effects = None;
                                 out.push((at, EffectCommand::Replace { voice, effects }));
                             }
@@ -173,10 +219,10 @@ impl DocCx<'_> {
                             out.push((at, EffectCommand::Replace { voice, effects }));
                         }
                     }
-                    (self.doc.voices).chain_installed(voice, what, &mut fx);
-                    self.settle_chain(voice, at, &mut out);
+                    (self.doc.table(audition)).chain_installed(voice, what, &mut fx);
+                    self.settle_chain(audition, voice, at, &mut out);
                 }
-                ChainCommand::Settle { voice } => self.settle_chain(voice, at, &mut out),
+                ChainCommand::Settle { voice } => self.settle_chain(audition, voice, at, &mut out),
                 ChainCommand::Set {
                     voice,
                     effect,
@@ -184,7 +230,11 @@ impl DocCx<'_> {
                     value,
                 } => {
                     let told = Some((param, value));
-                    if let Some(effect) = self.doc.voices.chain_place(voice, effect, told, None) {
+                    if let Some(effect) = self
+                        .doc
+                        .table(audition)
+                        .chain_place(voice, effect, told, None)
+                    {
                         let value = openlab_audio::EffectParam {
                             effect,
                             param,
@@ -194,7 +244,10 @@ impl DocCx<'_> {
                     }
                 }
                 ChainCommand::SetOn { voice, effect, on } => {
-                    if let Some(effect) = self.doc.voices.chain_place(voice, effect, None, Some(on))
+                    if let Some(effect) =
+                        self.doc
+                            .table(audition)
+                            .chain_place(voice, effect, None, Some(on))
                     {
                         out.push((at, EffectCommand::SetOn { voice, effect, on }));
                     }
@@ -206,11 +259,12 @@ impl DocCx<'_> {
 
     fn settle_chain(
         &mut self,
+        audition: bool,
         voice: VoiceId,
         at: SampleTime,
         out: &mut Vec<(SampleTime, EffectCommand)>,
     ) {
-        let (values, ticks) = self.doc.voices.chain_unsettled(voice, at);
+        let (values, ticks) = self.doc.table(audition).chain_unsettled(voice, at);
         if !values.is_empty() {
             set(voice, at, values, out);
         }
@@ -220,10 +274,10 @@ impl DocCx<'_> {
     }
 
     /// Asks for the chains voices and primed cues need and nobody builds yet.
-    pub(super) fn order_chains(&mut self) {
+    pub(super) fn order_chains(&mut self, audition: bool) {
         let now = self.now();
         let ticket = &mut self.eng.chain_ticket;
-        let orders = self.doc.voices.order_chains(now, || {
+        let orders = self.doc.table(audition).order_chains(now, || {
             *ticket += 1;
             *ticket
         });
@@ -235,8 +289,17 @@ impl DocCx<'_> {
     pub(super) fn chain_built(&mut self, ticket: u64, chain: BuiltChain) {
         let now = self.now();
         let mut fx = Effects::default();
-        self.doc.voices.chain_built(ticket, chain, now, &mut fx);
-        self.follow(fx, now);
+        let audition = self.doc.auditions.waits_for_chain(ticket);
+        (self.doc.table(audition)).chain_built(ticket, chain, now, &mut fx);
+        self.follow_side(audition, fx, now);
+    }
+
+    /// [`Self::follow`] for what one side's voices did.
+    fn follow_side(&mut self, audition: bool, fx: Effects, now: SampleTime) {
+        match audition {
+            false => self.follow(fx, now),
+            true => self.follow_auditions(fx, now),
+        }
     }
 
     /// The values Fade cues move, on their way, and the cues that go on without the effects they
@@ -266,12 +329,15 @@ impl DocCx<'_> {
     pub(super) fn tails(&mut self, now: SampleTime) {
         let rendered = self.eng.rendered();
         let model = &self.doc.model;
-        let news = self.doc.voices.tails(
-            |run| model.engine().lets_ring(run),
-            &|cue, run| model.holds_run(cue, run),
-            rendered,
-            self.eng.rate,
-        );
+        let mut news = Vec::new();
+        for voices in [&mut self.doc.voices, &mut self.doc.auditions] {
+            news.extend(voices.tails(
+                |run| model.engine().lets_ring(run),
+                &|cue, run| model.holds_run(cue, run),
+                rendered,
+                self.eng.rate,
+            ));
+        }
         for input in news {
             self.feed(input, now);
         }

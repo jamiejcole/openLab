@@ -108,6 +108,8 @@ pub fn apply(list: &mut Vec<Effect>, edit: &EffectEdit) {
                 *effect = with_param(effect, param, *value);
             }
         }
+        // A picture's numbers only, and these lists are of sound.
+        EffectEdit::SetFade { .. } => {}
     }
 }
 
@@ -276,7 +278,7 @@ fn decimals(value: f64, unit: Unit) -> usize {
                 1
             }
         }
-        Unit::Percent => usize::from(size < 100.0),
+        Unit::Percent | Unit::Degrees | Unit::Stops | Unit::Kelvin => usize::from(size < 100.0),
     }
 }
 

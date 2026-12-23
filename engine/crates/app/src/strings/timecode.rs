@@ -85,6 +85,7 @@ pub fn lookback_refused(max: &str) -> String {
 pub const NOT_SYNCED: &str = "Not in sync";
 pub const NO_SOURCE: &str = "Not in sync: no source chosen";
 pub const RUNNING: &str = "In sync";
+pub const INPUT_OFF: &str = "Input off";
 
 pub fn freewheeling(left: f64) -> String {
     format!("Freewheeling ({left:.2} s left)")

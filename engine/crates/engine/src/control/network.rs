@@ -33,7 +33,7 @@ impl Engine {
             } else {
                 "network output enabled"
             };
-            self.log(LogLevel::Warn, text.to_owned());
+            self.log_override(text.to_owned());
         }
     }
 }
@@ -48,7 +48,7 @@ impl Engine {
             } else {
                 "timecode output enabled"
             };
-            self.log(LogLevel::Warn, text.to_owned());
+            self.log_override(text.to_owned());
         }
     }
 }

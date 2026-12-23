@@ -3,7 +3,7 @@
 //! QLab 5 workspace to openLab workspace. Field names are QLab's as stored; levels in the file
 //! are linear gains (1.0 is 0 dB) and become dB here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ use crate::fade_curve::{
     AudioDomain, CurvePoint, CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, FadeCueCurve,
     MAX_CURVE_POINTS,
 };
+use crate::list_settings::ListSettings;
 use crate::mic::{InputDevice, InputPatch, MAX_INPUT_CHANNEL, MAX_MIC_CHANNELS};
 use crate::model::{
     CueId, CueList, CueListId, DeviceOutputLevel, InputPatchId, NetworkPatch, NetworkPatchId,
@@ -90,6 +91,8 @@ pub(super) fn convert(
         numbers: HashMap::new(),
         numbers_added: Vec::new(),
         pending: Vec::new(),
+        list_ids: HashSet::new(),
+        list_numbers: HashSet::new(),
         patches: Vec::new(),
         net_patches: Vec::new(),
         input_patches: Vec::new(),
@@ -205,6 +208,9 @@ struct Converter<'a, 'b> {
     /// The keys of `numbers` in the order they were added, so a damaged cue's can be removed.
     numbers_added: Vec<String>,
     pending: Vec<Pending>,
+    /// The QLab ids and the numbers of the file's cue lists and carts, which no cue here can target.
+    list_ids: HashSet<String>,
+    list_numbers: HashSet<String>,
     /// QLab id, new id, cue outputs.
     patches: Vec<(String, PatchId, u32)>,
     net_patches: Vec<(String, NetworkPatchId, bool)>,
@@ -374,6 +380,8 @@ impl Converter<'_, '_> {
             cycle_continue: None,
             toggle_flag: None,
             cycle_target_type: None,
+            audition_go: None,
+            audition_preview: None,
         };
         for (name, value) in entries {
             let slot = match name.as_str() {
@@ -394,7 +402,7 @@ impl Converter<'_, '_> {
                 "cycleContinue" => &mut keys.cycle_continue,
                 "flag" => &mut keys.toggle_flag,
                 "cycleTargetType" => &mut keys.cycle_target_type,
-                // QLab actions openLab lacks (audition): nothing to keep and nothing the
+                // QLab actions the import does not read (audition): nothing to keep and nothing the
                 // operator needs told (owner, 2026-11-26).
                 _ => continue,
             };
@@ -793,19 +801,61 @@ impl Converter<'_, '_> {
             } else {
                 None
             };
+            let (number, settings) = self.list_settings(&f, &name)?;
             lists.push(CueList {
                 id,
                 name,
-                number: None,
+                number,
                 cues,
                 timecode: Default::default(),
                 cart,
+                settings: Box::new(settings),
             });
         }
         if !lists.is_empty() {
             ws.cue_lists = lists;
         }
         Ok(())
+    }
+
+    /// A list's or cart's number and own settings, read as a cue's are (a list is a cue in the
+    /// file). Ones that cannot be read are a new list's, with a note: its cues still come.
+    fn list_settings(
+        &mut self,
+        f: &Fields<'_>,
+        name: &str,
+    ) -> Result<(Option<String>, ListSettings), QlabError> {
+        let mark = self.mark();
+        match self.read_list_settings(f) {
+            Err(QlabError::Damaged(_) | QlabError::NotKeyedArchive | QlabError::NotPlist) => {
+                self.roll_back(mark);
+                let detail = format!(
+                    "The number, notes and triggers of cue list \u{201c}{name}\u{201d} could not be \
+                     read, so they were not kept."
+                );
+                self.note(None, QlabNoteKind::Structure, detail);
+                Ok((None, ListSettings::default()))
+            }
+            other => other,
+        }
+    }
+
+    fn read_list_settings(
+        &mut self,
+        f: &Fields<'_>,
+    ) -> Result<(Option<String>, ListSettings), QlabError> {
+        let ar = self.ar;
+        self.list_ids.insert(cut_id(ar.string(f.get("uniqueID"))?));
+        let common = self.common(f)?;
+        self.list_numbers.insert(common.number.clone());
+        let mut cue = base_cue(CueId(uuid::Uuid::nil()), &common);
+        cue.color = colour(ar.string(f.get("colorName"))?.as_deref());
+        cue.flagged = ar.boolean(f.get("flagged"))?.unwrap_or(false);
+        cue.armed = ar.boolean(f.get("armed"))?.unwrap_or(true);
+        cue.auto_load = ar.boolean(f.get("autoLoad"))?.unwrap_or(false);
+        self.triggers(f, &common, &mut cue)?;
+        let number = Some(common.number).filter(|n| !n.is_empty());
+        Ok((number, ListSettings::from_cue(cue)))
     }
 
     /// The tile of each of a cart's cues: `cartUniqueIDs` pairs a tile with a cue's unique id,
@@ -1805,6 +1855,7 @@ impl Converter<'_, '_> {
             to: self.rate(f, common, "rate")?,
         });
         Ok(CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: time(ar.number(f.get("duration"))?),
             curve,
@@ -2096,6 +2147,7 @@ impl Converter<'_, '_> {
             .filter(|d| *d > 0.0)
             .map(round_time);
         Ok(CueKind::Video {
+            picture: Default::default(),
             media,
             stage,
             duration: duration.map(|d| d.min(MAX_TIME)),
@@ -2135,7 +2187,15 @@ impl Converter<'_, '_> {
                     }
                 }
                 (_, None) => {
-                    let detail = "Its target is not in the file, so it has none.";
+                    let list = match &pending {
+                        Pending::Target { qlab, .. } => self.list_ids.contains(qlab),
+                        Pending::NewTarget { number, .. } => self.list_numbers.contains(number),
+                    };
+                    let detail = if list {
+                        "Its target is a cue list or cart, which openLab cannot target yet, so it has none."
+                    } else {
+                        "Its target is not in the file, so it has none."
+                    };
                     let note = QlabNote {
                         qlab_id: self
                             .cue_order

@@ -162,6 +162,7 @@ fn a_fade_cue_fades_a_playing_mic_cue() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 2.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),

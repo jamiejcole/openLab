@@ -23,9 +23,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use crate::audition::{AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionVideo};
 use crate::changes::Footprint;
 use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
+use crate::effects::Medium;
 use crate::mic::InputResolution;
 use crate::midi::MidiPatch;
 use crate::model::{
@@ -36,6 +38,7 @@ use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
 use crate::validate::{Retarget, can_target, retarget_problem};
 
+use super::audition::Route;
 use super::run::{Lost, Slot};
 use super::types::{Action, BrokenReason, CueProblem, MediaStatus, SliceProblem};
 use super::{Ctx, CueEngine};
@@ -71,7 +74,7 @@ struct Facts {
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
     /// Fade cues: the first ticked effect its target, which could have it, does not have.
-    effect_missing: Option<EffectId>,
+    effect_missing: Option<(Medium, EffectId)>,
     /// Fade cues in Path mode whose path has fewer than two points.
     path_too_short: bool,
 }
@@ -115,6 +118,8 @@ struct VideoFacts {
 struct TimecodeFacts {
     patch: PatchId,
     patch_exists: bool,
+    /// The output chosen (0: none).
+    output: u16,
     /// No output chosen, or one the patch does not have.
     channel: Option<CueProblem>,
 }
@@ -287,6 +292,8 @@ pub(super) struct Problems {
     /// Calls that found the model changed without `model_changed` (every build; see
     /// `unsignalled_model_changes`).
     unsignalled: u64,
+    /// The auditions' ([`Self::for_auditions`]).
+    auditions: bool,
 }
 
 impl Default for Problems {
@@ -308,6 +315,7 @@ impl Default for Problems {
             flips: Vec::new(),
             checks: 0,
             unsignalled: 0,
+            auditions: false,
         }
     }
 }
@@ -318,6 +326,85 @@ impl Problems {
     pub(super) fn tree(&self) -> &CueIndex {
         &self.model.tree
     }
+
+    /// The same, for the auditions: without the problems of the outputs the cues have in the
+    /// show, which an audition is judged for on its own ([`CueEngine::output_problem`]).
+    pub(super) fn for_auditions(&self) -> Self {
+        let mut own = Self {
+            auditions: true,
+            started_broken: BTreeSet::new(),
+            below: BTreeMap::new(),
+            ..self.clone()
+        };
+        own.current.retain(|_, problems| {
+            problems.retain(|p| !is_output(p));
+            !problems.is_empty()
+        });
+        own
+    }
+
+    /// Why nothing can be heard through `patch` now.
+    fn patch_problem(&self, patch: PatchId) -> Option<CueProblem> {
+        if !self.model.patch_ids.iter().any(|(id, _)| *id == patch) {
+            return Some(CueProblem::PatchMissing { patch });
+        }
+        shown(self.patches.get(&patch)).map(|resolution| CueProblem::DeviceUnavailable {
+            patch,
+            resolution: resolution.clone(),
+        })
+    }
+
+    /// Whether the MIDI device `patch` names is away.
+    fn midi_device_problem(&self, patch: MidiPatchId, device: &str) -> Option<CueProblem> {
+        (self.midi_outputs.as_ref())
+            .is_some_and(|present| !present.contains(device))
+            .then(|| CueProblem::MidiDeviceMissing {
+                patch,
+                device: Some(device.to_owned()),
+            })
+    }
+}
+
+/// The problems of where a cue's sound goes.
+fn is_sound_output(problem: &CueProblem) -> bool {
+    matches!(
+        problem,
+        CueProblem::NoPatch
+            | CueProblem::PatchMissing { .. }
+            | CueProblem::DeviceUnavailable { .. }
+            | CueProblem::NoChannel
+            | CueProblem::ChannelMissing { .. }
+    )
+}
+
+fn is_network_output(problem: &CueProblem) -> bool {
+    matches!(
+        problem,
+        CueProblem::NetworkPatchMissing { .. } | CueProblem::NetworkHostInvalid { .. }
+    )
+}
+
+fn is_midi_output(problem: &CueProblem) -> bool {
+    matches!(
+        problem,
+        CueProblem::MidiPatchUnset
+            | CueProblem::MidiPatchMissing { .. }
+            | CueProblem::MidiDeviceMissing { .. }
+    )
+}
+
+fn is_stage(problem: &CueProblem) -> bool {
+    matches!(
+        problem,
+        CueProblem::NoStage | CueProblem::StageMissing { .. }
+    )
+}
+
+fn is_output(problem: &CueProblem) -> bool {
+    is_sound_output(problem)
+        || is_network_output(problem)
+        || is_midi_output(problem)
+        || is_stage(problem)
 }
 
 impl CueEngine {
@@ -515,16 +602,27 @@ impl CueEngine {
 
     /// Whether the cue has static problems now (it reports `broken` while it has no runtime, and
     /// does not start).
+    /// Of an audition: or the output it would go to now cannot be used.
     pub(super) fn has_problems(&self, cue: CueId) -> bool {
         self.problems.current.contains_key(&cue)
+            || (self.side.as_ref())
+                .is_some_and(|s| self.output_problem(cue, &s.outputs_now).is_some())
     }
 
     /// Whether `cue` is to be refused for static problems. Checks first that its cached
     /// problems still hold for the current workspace (a cue refused because of a model change
     /// the binary did not signal must not stay refused): if they do not, the problems are rebuilt
     /// (counted in `unsignalled_model_changes`). Only a cue about to be refused pays for this.
-    pub(super) fn refuses(&mut self, cue: CueId, cx: &mut Ctx) -> bool {
-        if !self.has_problems(cue) {
+    ///
+    /// An audition (`route`) is refused for its own output's problem too, never for one of the
+    /// output it is sent away from.
+    pub(super) fn refuses(&mut self, cue: CueId, route: Route, cx: &mut Ctx) -> bool {
+        self.refuses_itself(cue, cx)
+            || matches!(route, Route::Audition(on) if self.output_problem(cue, &on).is_some())
+    }
+
+    fn refuses_itself(&mut self, cue: CueId, cx: &mut Ctx) -> bool {
+        if !self.problems.current.contains_key(&cue) {
             return false;
         }
         let ws = cx.ws;
@@ -546,14 +644,90 @@ impl CueEngine {
                     |s| ws.stages.iter().any(|x| x.id == s),
                 )
             })
-            .map(|f| combine(cue, &f, &self.problems))
+            .map(|f| judge(cue, &f, &self.problems))
             .unwrap_or_default();
         if self.problems.current.get(&cue) != Some(&fresh) {
             self.problems.unsignalled = self.problems.unsignalled.saturating_add(1);
             self.problems.pending = Pending::All;
             self.sync_problems(cx);
         }
-        self.has_problems(cue)
+        self.problems.current.contains_key(&cue)
+    }
+
+    /// Why an audition of `cue` on `outputs` cannot play where it is sent; `None` for one sent
+    /// nowhere, which always can. Where a row leaves the cue on its own output, that output's
+    /// problem counts as it does in the show.
+    pub(super) fn output_problem(
+        &self,
+        cue: CueId,
+        outputs: &AuditionOutputs,
+    ) -> Option<CueProblem> {
+        let p = &self.problems;
+        let f = p.model.facts.get(&cue)?;
+        let own = |of: fn(&CueProblem) -> bool| combine(cue, f, p).into_iter().find(of);
+        if f.patch_target.is_some() {
+            return match outputs.patch_cues {
+                AuditionPatchCues::None => None,
+                AuditionPatchCues::Unchanged => own(is_sound_output),
+            };
+        }
+        if let Some(t) = &f.timecode {
+            return match outputs.timecode {
+                AuditionOutput::None => None,
+                AuditionOutput::Unchanged => own(is_sound_output),
+                AuditionOutput::Patch(patch) => p.patch_problem(patch).or_else(|| {
+                    let outputs = p.model.patch_ids.iter().find(|(id, _)| *id == patch);
+                    channel_problem(patch, t.output, outputs.map(|(_, n)| *n))
+                }),
+            };
+        }
+        if f.network.is_some() {
+            return match outputs.network {
+                AuditionOutput::None => None,
+                AuditionOutput::Unchanged => own(is_network_output),
+                AuditionOutput::Patch(patch) => {
+                    let on = p.model.network_patches.iter().find(|n| n.id == patch);
+                    network_patch_problem(patch, on)
+                }
+            };
+        }
+        if f.midi.is_some() {
+            return match outputs.midi {
+                AuditionOutput::None => None,
+                AuditionOutput::Unchanged => own(is_midi_output),
+                // With no patch of its own the cue has nothing to send elsewhere.
+                AuditionOutput::Patch(_) if own(|p| *p == CueProblem::MidiPatchUnset).is_some() => {
+                    Some(CueProblem::MidiPatchUnset)
+                }
+                AuditionOutput::Patch(patch) => {
+                    let on = p.model.midi_patches.iter().find(|m| m.id == patch);
+                    match midi_patch_device(Some(patch), on) {
+                        Ok((_, device)) => p.midi_device_problem(patch, &device),
+                        Err(problem) => Some(problem),
+                    }
+                }
+            };
+        }
+        if f.video.is_some() || f.text.is_some() {
+            let picture = match outputs.video {
+                AuditionVideo::None => None,
+                // A window stands for the cue's own stage.
+                AuditionVideo::Unchanged | AuditionVideo::Window => own(is_stage),
+                AuditionVideo::Stage(stage) => (!p.model.stage_ids.contains(&stage))
+                    .then_some(CueProblem::StageMissing { stage }),
+            };
+            if picture.is_some() {
+                return picture;
+            }
+        }
+        if f.audio.is_some() || f.mic.is_some() || self.video_sounds(cue) {
+            return match outputs.audio {
+                AuditionOutput::None => None,
+                AuditionOutput::Unchanged => own(is_sound_output),
+                AuditionOutput::Patch(patch) => p.patch_problem(patch),
+            };
+        }
+        None
     }
 
     /// Start of a call: bring the model's part up to date if the model changed.
@@ -869,7 +1043,7 @@ impl CueEngine {
         let current: BTreeMap<CueId, Vec<CueProblem>> = fresh
             .facts
             .iter()
-            .map(|(id, f)| (*id, combine(*id, f, p)))
+            .map(|(id, f)| (*id, judge(*id, f, p)))
             .filter(|(_, v)| !v.is_empty())
             .collect();
         if current != p.current {
@@ -1095,7 +1269,7 @@ impl CueEngine {
                 .model
                 .facts
                 .get(&cue)
-                .map(|f| combine(cue, f, p))
+                .map(|f| judge(cue, f, p))
                 .unwrap_or_default();
             let started_broken = new.is_empty()
                 && matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.static_broken);
@@ -1166,6 +1340,15 @@ fn is_mapped(r: Option<&PatchResolution>) -> bool {
     matches!(r, Some(PatchResolution::Mapped { .. }))
 }
 
+/// A cue's problems, as `p` holds them ([`Problems::for_auditions`]).
+fn judge(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
+    let mut found = combine(cue, f, p);
+    if p.auditions {
+        found.retain(|problem| !is_output(problem));
+    }
+    found
+}
+
 /// A cue's problems in their order: target, nothing to fade, media, slices, patch or device,
 /// network destination.
 fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
@@ -1174,8 +1357,8 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if f.nothing_to_fade {
         found.push(CueProblem::NothingToFade);
     }
-    if let Some(effect) = f.effect_missing {
-        found.push(CueProblem::EffectMissing { effect });
+    if let Some((list, effect)) = f.effect_missing {
+        found.push(CueProblem::EffectMissing { list, effect });
     }
     if f.path_too_short {
         found.push(CueProblem::PathTooShort);
@@ -1183,7 +1366,7 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if let Some(a) = &f.audio {
         match &a.media {
             None => found.push(CueProblem::NoMedia),
-            Some(file) => match media.get(file.as_str()) {
+            Some(file) => match media.get(file.as_str()).map(MediaStatus::for_audio) {
                 Some(MediaStatus::Missing) => {
                     found.push(CueProblem::MediaMissing {
                         media: file.clone(),
@@ -1197,7 +1380,11 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
                 }
                 // Slices are planned against the file's probe: a file that is missing or
                 // cannot be played has no slices to judge.
-                Some(MediaStatus::Available | MediaStatus::Unknown) | None => {
+                // `for_audio` never gives a status by kind.
+                Some(
+                    MediaStatus::Available | MediaStatus::Unknown | MediaStatus::ByKind { .. },
+                )
+                | None => {
                     if let Some((problem, key)) = p.slices.get(&cue)
                         && *key == a.plan
                     {
@@ -1235,15 +1422,8 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     }
     if let Some(m) = &f.midi {
         found.extend(m.fixed.iter().cloned());
-        if let Some((patch, name)) = &m.device
-            && p.midi_outputs
-                .as_ref()
-                .is_some_and(|present| !present.contains(name))
-        {
-            found.push(CueProblem::MidiDeviceMissing {
-                patch: *patch,
-                device: Some(name.clone()),
-            });
+        if let Some((patch, name)) = &m.device {
+            found.extend(p.midi_device_problem(*patch, name));
         }
     }
     if let Some(v) = &f.video {
@@ -1341,7 +1521,7 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     found
 }
 
-/// What the binary's report on a cue's media file makes of it: no file, missing or unplayable.
+/// What the binary's report on a Video cue's media file makes of it: no file, missing or unplayable.
 fn media_problem(
     file: Option<&MediaRef>,
     media: &BTreeMap<String, MediaStatus>,
@@ -1349,7 +1529,7 @@ fn media_problem(
     let Some(file) = file else {
         return Some(CueProblem::NoMedia);
     };
-    match media.get(file.as_str()) {
+    match media.get(file.as_str()).map(MediaStatus::for_video) {
         Some(MediaStatus::Missing) => Some(CueProblem::MediaMissing {
             media: file.clone(),
         }),
@@ -1357,7 +1537,9 @@ fn media_problem(
             media: file.clone(),
             reason: reason.clone(),
         }),
-        Some(MediaStatus::Available | MediaStatus::Unknown) | None => None,
+        Some(MediaStatus::Available | MediaStatus::Unknown | MediaStatus::ByKind { .. }) | None => {
+            None
+        }
     }
 }
 
@@ -1508,6 +1690,47 @@ impl ModelFacts {
     }
 }
 
+/// What is wrong with network patch `patch`, `on` as the workspace has it.
+fn network_patch_problem(patch: NetworkPatchId, on: Option<&NetworkPatch>) -> Option<CueProblem> {
+    let Some(on) = on else {
+        return Some(CueProblem::NetworkPatchMissing { patch });
+    };
+    match check_endpoint(&on.host, on.port) {
+        Ok(HostKind::Name | HostKind::Ip) => None,
+        Err(issue) => Some(CueProblem::NetworkHostInvalid {
+            patch,
+            reason: issue.to_string(),
+        }),
+    }
+}
+
+/// The device a MIDI patch names, `on` as the workspace has it, or why it names none.
+fn midi_patch_device(
+    patch: Option<MidiPatchId>,
+    on: Option<&MidiPatch>,
+) -> Result<(MidiPatchId, String), CueProblem> {
+    let patch = patch.ok_or(CueProblem::MidiPatchUnset)?;
+    match on {
+        None => Err(CueProblem::MidiPatchMissing { patch }),
+        Some(on) => {
+            (on.device.clone().map(|name| (patch, name))).ok_or(CueProblem::MidiDeviceMissing {
+                patch,
+                device: None,
+            })
+        }
+    }
+}
+
+/// What is wrong with a Timecode cue's output `channel` (0: none chosen) on a patch of `outputs`
+/// (`None`: not in the workspace).
+fn channel_problem(patch: PatchId, channel: u16, outputs: Option<usize>) -> Option<CueProblem> {
+    match outputs {
+        _ if channel == 0 => Some(CueProblem::NoChannel),
+        Some(n) if usize::from(channel) > n => Some(CueProblem::ChannelMissing { patch, channel }),
+        _ => None,
+    }
+}
+
 /// The cues another cue's problems depend on: its target and a Target cue's new target.
 type Refs = [Option<CueId>; 2];
 
@@ -1604,16 +1827,7 @@ fn facts_of<'w>(
         } => {
             let patch = *destination;
             let mut fixed = Vec::new();
-            match network_patch(patch) {
-                None => fixed.push(CueProblem::NetworkPatchMissing { patch }),
-                Some(p) => match check_endpoint(&p.host, p.port) {
-                    Ok(HostKind::Name | HostKind::Ip) => {}
-                    Err(issue) => fixed.push(CueProblem::NetworkHostInvalid {
-                        patch,
-                        reason: issue.to_string(),
-                    }),
-                },
-            }
+            fixed.extend(network_patch_problem(patch, network_patch(patch)));
             // With a fade's tokens and the values they may stand for.
             if let Err(issue) = send.check(address, args) {
                 fixed.push(CueProblem::NetworkMessageInvalid {
@@ -1623,7 +1837,7 @@ fn facts_of<'w>(
             if send.path_too_short() {
                 fixed.push(CueProblem::PathTooShort);
             }
-            (!fixed.is_empty()).then_some(NetworkFacts { fixed })
+            Some(NetworkFacts { fixed })
         }
         _ => None,
     };
@@ -1631,16 +1845,9 @@ fn facts_of<'w>(
         CueKind::Midi { patch, message } => {
             let mut fixed = Vec::new();
             let mut device = None;
-            match patch.map(|id| (id, midi_patch(id))) {
-                None => fixed.push(CueProblem::MidiPatchUnset),
-                Some((patch, None)) => fixed.push(CueProblem::MidiPatchMissing { patch }),
-                Some((patch, Some(p))) => match &p.device {
-                    None => fixed.push(CueProblem::MidiDeviceMissing {
-                        patch,
-                        device: None,
-                    }),
-                    Some(name) => device = Some((patch, name.clone())),
-                },
+            match midi_patch_device(*patch, patch.and_then(&midi_patch)) {
+                Ok(on) => device = Some(on),
+                Err(problem) => fixed.push(problem),
             }
             if let Some(crate::midi::MidiCueProblem::SysEx(problem)) = message.problem() {
                 fixed.push(CueProblem::MidiSysexInvalid { problem });
@@ -1673,14 +1880,8 @@ fn facts_of<'w>(
             Some(TimecodeFacts {
                 patch: *patch,
                 patch_exists: outputs.is_some(),
-                channel: match outputs {
-                    _ if *channel == 0 => Some(CueProblem::NoChannel),
-                    Some(n) if usize::from(*channel) > n => Some(CueProblem::ChannelMissing {
-                        patch: *patch,
-                        channel: *channel,
-                    }),
-                    _ => None,
-                },
+                output: *channel,
+                channel: channel_problem(*patch, *channel, outputs),
             })
         }
         _ => None,
@@ -1756,25 +1957,34 @@ fn facts_of<'w>(
         (target.and_then(&cue_of))
             .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
     };
-    // The ticked effects, but for a target that can have none (a Group, a Text cue), whose Fade
-    // passes over them as it does over picture values. One openLab does not have moves nothing.
-    let ticked = || {
-        let holder =
-            |t: &Cue| t.kind.effects().is_some() && !matches!(t.kind, CueKind::Fade { .. });
-        let own = match &cue.kind {
-            CueKind::Fade { target, .. }
-                if !aimed_at_patch && target.and_then(&cue_of).is_none_or(holder) =>
-            {
-                cue.kind.effects()
-            }
-            _ => None,
-        };
-        own.into_iter().flat_map(|e| e.iter()).filter(|e| e.on)
+    // The ticked effects of its target's sound and picture, but for a target that can have none
+    // of that sort (a Group; a Text cue's sound), whose Fade passes over them as it does over
+    // picture values. One openLab does not have moves nothing.
+    let fade_target = match &cue.kind {
+        CueKind::Fade { target, .. } if !aimed_at_patch => Some(target.and_then(&cue_of)),
+        _ => None,
     };
-    let effect_missing = (cue.kind.target().and_then(&cue_of))
-        .and_then(|t| t.kind.effects())
-        .and_then(|held| ticked().find(|e| held.get(e.id).is_none_or(|h| h.kind() != e.kind())))
-        .map(|e| e.id);
+    let ticked = || {
+        Medium::ALL.into_iter().flat_map(move |list| {
+            let counts =
+                fade_target.is_some_and(|t| t.is_none_or(|t| t.kind.own_effects(list).is_some()));
+            let own = counts.then(|| cue.kind.effects_in(list)).flatten();
+            (own.into_iter().flat_map(|e| e.iter()))
+                .filter(move |e| match list {
+                    Medium::Sound => e.on,
+                    Medium::Picture => e.faded().next().is_some(),
+                })
+                .map(move |e| (list, e))
+        })
+    };
+    let effect_missing = fade_target.flatten().and_then(|t| {
+        ticked()
+            .find(|(list, e)| {
+                (t.kind.own_effects(*list).and_then(|held| held.get(e.id)))
+                    .is_none_or(|h| h.kind() != e.kind())
+            })
+            .map(|(list, e)| (list, e.id))
+    });
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
         _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
@@ -1785,7 +1995,7 @@ fn facts_of<'w>(
             && !((geometry.any() || path.on) && pictured(target))
             && !(rate.on && has_rate(target))
             && effect_missing.is_none()
-            && ticked().all(|e| e.kind().is_none())),
+            && ticked().all(|(_, e)| e.kind().is_none())),
     };
     let path_too_short = !aimed_at_patch
         && matches!(&cue.kind, CueKind::Fade { path, target, .. }

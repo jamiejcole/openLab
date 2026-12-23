@@ -746,6 +746,7 @@ fn new_and_removed_lists_get_and_lose_playheads() {
         cues: vec![memo(7)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     assert_eq!(
         rig.tick(1),

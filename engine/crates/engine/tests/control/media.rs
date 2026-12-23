@@ -612,7 +612,10 @@ fn a_preview_plays_on_the_cue_patch_outside_the_show() {
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
     s.take_outbound();
     let at = s.now() as usize;
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(400);
     assert_eq!(first_nonzero(&s.channel(0)), Some(at));
     // Not a show state: the cue stays idle and the playhead stays.
@@ -650,7 +653,10 @@ fn a_preview_that_ends_by_itself_reports_inactive_and_leaves_no_voice() {
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
     s.take_outbound();
     let at = s.now() as usize;
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 12);
     assert_eq!(
         preview_changes(&s.take_outbound(), id(1)),
@@ -660,7 +666,10 @@ fn a_preview_that_ends_by_itself_reports_inactive_and_leaves_no_voice() {
     assert!(!s.control().engine().is_previewing(id(1)));
     assert_eq!(s.control().live_voices(), 0);
     // And the cue can be previewed again.
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK);
     assert!(s.control().engine().is_previewing(id(1)));
 }
@@ -669,7 +678,10 @@ fn a_preview_that_ends_by_itself_reports_inactive_and_leaves_no_voice() {
 fn stopping_a_preview_fades_it_out_over_the_stop_fade() {
     let path = wav(&dc(8000, 0.5));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let at = s.now() as usize;
     s.transport(TransportAction::StopPreview { cue: None });
@@ -696,7 +708,10 @@ fn a_preview_that_cannot_open_its_stream_fails_without_breaking_the_show_cue() {
     s.take_outbound();
     // The file changes after its probe: the disk worker refuses it (`Changed`).
     changed_rate(&path);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 8);
     let msgs = s.take_outbound();
     assert_eq!(preview_changes(&msgs, id(1)), vec![true, false]);
@@ -720,14 +735,20 @@ fn a_preview_of_a_cue_with_a_missing_file_warns_and_plays_nothing() {
     let ok = wav(&dc(800, 0.5));
     let mut s = show(workspace(vec![audio(1, &gone, 0), audio(2, &ok, 1)]));
     s.take_outbound();
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let msgs = s.take_outbound();
     assert!(preview_changes(&msgs, id(1)).is_empty());
     assert!(warnings(&msgs).contains(&WireWarning::CueBroken { cue: id(1) }));
     assert_eq!(s.control().live_voices(), 0);
     // Another cue previews and plays as usual.
-    s.transport(TransportAction::Preview { cue: id(2) });
+    s.transport(TransportAction::Preview {
+        cue: id(2),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     assert!(s.control().engine().is_previewing(id(2)));
 }
@@ -737,7 +758,10 @@ fn a_preview_plays_beside_the_same_cue_in_the_show_and_stopping_one_leaves_the_o
     let path = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
     go(&mut s);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     assert_eq!(s.control().live_voices(), 2);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
@@ -747,7 +771,10 @@ fn a_preview_plays_beside_the_same_cue_in_the_show_and_stopping_one_leaves_the_o
     assert_eq!(s.control().live_voices(), 1);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
     // And stopping the show's cue leaves a preview playing (feedback is matched on cue and run).
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 2);
     s.transport(TransportAction::HardStop { cue: id(1) });
     s.run(BLOCK * 4);
@@ -761,7 +788,10 @@ fn a_preview_plays_beside_the_same_cue_in_the_show_and_stopping_one_leaves_the_o
 fn previewing_then_panic(blocks: u64) -> (OfflineShow, usize) {
     let path = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * blocks);
     assert_eq!(s.control().live_voices(), 1);
     s.take_outbound();
@@ -814,7 +844,10 @@ fn a_second_panic_during_the_fade_stops_the_preview_at_once() {
 fn a_paused_preview_stops_at_once_on_panic() {
     let path = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     s.transport(TransportAction::PauseAll);
     s.run(BLOCK * 4);
@@ -836,7 +869,10 @@ fn panic_fades_the_show_cue_and_its_preview_together() {
     let path = wav(&dc(40_000, 0.5));
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
     go(&mut s);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     assert_eq!(s.control().live_voices(), 2);
     s.take_outbound();
@@ -965,7 +1001,10 @@ fn a_start_held_by_its_probe_plays_once_the_probe_answers() {
     let (reply, _replies) = openlab_engine::control::reply_channel();
     let message = openlab_core::protocol::ClientMessage::Transport {
         id: openlab_core::protocol::RequestId(1),
-        action: TransportAction::Go { list: list_id() },
+        action: TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        },
     };
     let at = s.now() as usize;
     s.deliver(openlab_engine::control::Inbox::Client { message, reply });
@@ -2132,7 +2171,10 @@ fn a_held_start_loaded_past_the_end_starts_its_successor_on_release() {
         cue: id(1),
         at: secs(100_000),
     });
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(BLOCK * 10);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
     release(&path);
@@ -2172,7 +2214,10 @@ fn a_preview_ending_on_the_pause_all_sample_leaves_no_voice() {
         s.take_outbound();
         let at = s.now();
         assert_eq!(at % BLOCK, 0);
-        s.transport(TransportAction::Preview { cue: id(1) });
+        s.transport(TransportAction::Preview {
+            cue: id(1),
+            audition: false,
+        });
         s.run(len);
         assert_eq!(s.now(), at + len.next_multiple_of(BLOCK), "len {len}");
         s.transport(TransportAction::PauseAll);

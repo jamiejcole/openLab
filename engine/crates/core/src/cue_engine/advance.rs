@@ -114,6 +114,11 @@ impl CueEngine {
             let rings = run.may_ring().then_some((run.run, run.committed));
             run.phase = Phase::Done;
             run.net = None;
+            // The voice leaves its loop here at the latest, whether the devamp sent to it has
+            // been answered yet or not.
+            let devamp = run.devamp.take();
+            let rate = run.rate(at);
+            let played = run.voice != Voice::None;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
             run.voice = Voice::None;
@@ -138,8 +143,23 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
+            if played && devamp.is_none() && at > cx.now {
+                self.ended_ahead.insert(cue, (at, rate));
+            }
             if follow {
                 self.continue_after(cue, at, cx);
+            }
+            if let Some(d) = devamp {
+                // Not answered: by the slice under way when it was sent.
+                let left = match d.at {
+                    Some(left) => Some(left.min(at)),
+                    None => self.loop_left(cx.ws, cue, (d.sent, at), rate),
+                };
+                match left {
+                    Some(left) if d.start_next => self.continue_after(d.by, left, cx),
+                    Some(_) => {}
+                    None => cx.warn(EngineWarning::DevampIgnored { cue }),
+                }
             }
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);
@@ -161,7 +181,15 @@ impl CueEngine {
         let post_wait = cx.secs(model.effective_post_wait(), &self.config);
         // A run that broke during its pre-wait, or a cue that has static problems now, skips its
         // action but keeps its timing.
-        let problems = self.refuses(cue, cx);
+        let route = self.route_of(cue);
+        let problems = self.refuses(cue, route, cx);
+        // An audition whose output has gone since it started says so once, here.
+        if problems
+            && self.side.is_some()
+            && matches!(self.slots.get(&cue), Some(Slot::Active(r)) if !r.is_broken())
+        {
+            self.warn_refused(cue, route, cx);
+        }
         // Broke at run time (feedback during its pre-wait): it never auto-follows (rule 2),
         // unless it failed before playing anything (skipped, as for static problems).
         let failed = matches!(self.slots.get(&cue),
@@ -250,13 +278,13 @@ impl CueEngine {
                     from: offset,
                     first: voice_at,
                 };
-                // The binary starts the voice with the model's levels as they are now.
+                // The binary starts the voice with the model's effects and levels as they are now.
+                run.effects = super::effects::RunEffects::of(&model.kind);
                 if let Some(levels) = model.kind.levels() {
                     run.given = Some(run::Given {
                         model: levels.clone(),
                         played: level::played(levels),
                         rate: model.kind.playback_rate().map(|r| r as f32),
-                        effects: model.kind.effects().cloned().unwrap_or_default(),
                         may_ring: (model.kind.effects()).is_some_and(|e| super::effects::any_on(e)),
                     });
                 }
@@ -270,13 +298,13 @@ impl CueEngine {
                 } = &model.kind
                 {
                     let (address, args) = send.single_message(address, args);
-                    cx.out.push(Action::SendOsc {
+                    cx.out.extend(route.send(Action::SendOsc {
                         cue,
                         at,
                         destination: *destination,
                         address,
                         args,
-                    });
+                    }));
                 }
                 // A cue with a message that cannot be sent has a problem and does not get here.
                 if let CueKind::Midi {
@@ -285,12 +313,12 @@ impl CueEngine {
                 } = &model.kind
                     && let Ok(bytes) = message.single_message()
                 {
-                    cx.out.push(Action::SendMidi {
+                    cx.out.extend(route.send(Action::SendMidi {
                         cue,
                         at,
                         patch: *patch,
                         bytes,
-                    });
+                    }));
                 }
                 if run.voice == Voice::Loaded {
                     cx.out.push(Action::UnloadVoice { cue, run: run.run });
@@ -379,7 +407,7 @@ impl CueEngine {
             self.continued.insert(cue);
         }
         if let Some(next) = self.next_sibling(cx.ws, cue) {
-            self.start(next, at, cx);
+            self.start(next, at, self.route_of(cue), cx);
         }
     }
 

@@ -263,6 +263,13 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(b.store.document?.dirty, true, "an undone import still marks the workspace as edited")
     }
 
+    /// Reset sends the map of defaults, which must not clear the audition keys.
+    func testTheDefaultKeyMapHoldsTheAuditionKeys() {
+        let keys = SettingsFile.wholeKeyMap(nil)
+        XCTAssertEqual(keys["audition_go"], KeyChord(" ", [.option]).hotkeyJSON)
+        XCTAssertEqual(keys["audition_preview"], KeyChord("v", [.option]).hotkeyJSON)
+    }
+
     func testDamagedTooLargeNewerAndOutOfRangeFilesAreRefusedOrDroppedWithAWarning() async throws {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow

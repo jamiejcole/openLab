@@ -725,7 +725,7 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
     }
 }
 
-fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
+pub(super) fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
     match kind {
         CommandKind::StartVoice(v) => Some(v.voice),
         CommandKind::StopVoice { voice, .. }

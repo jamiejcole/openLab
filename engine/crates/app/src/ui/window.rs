@@ -926,11 +926,13 @@ pub(super) mod head_tests {
             problems: Vec::new(),
             group_warnings: Vec::new(),
             playheads: Vec::new(),
+            active_list: None,
             previewing: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),
             media_durations: Vec::new(),
+            auditioning: Vec::new(),
         })
     }
 
@@ -973,7 +975,11 @@ pub(super) mod head_tests {
             })
             .collect();
         let playhead = |doc: &mut Doc, seq, cue| {
-            let changes = vec![RuntimeChange::Playhead { list, cue }];
+            let changes = vec![RuntimeChange::Playhead {
+                list,
+                cue,
+                active: true,
+            }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };
         playhead(&mut doc, 1, Some(cues[1]));
@@ -1032,7 +1038,11 @@ pub(super) mod head_tests {
                 cue
             };
             let playhead = |doc: &mut Doc, seq, cue| {
-                let changes = vec![RuntimeChange::Playhead { list, cue }];
+                let changes = vec![RuntimeChange::Playhead {
+                    list,
+                    cue,
+                    active: true,
+                }];
                 doc.store.apply(ServerMessage::Runtime { seq, changes });
             };
             let first = add(&mut doc, 0);

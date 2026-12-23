@@ -7,6 +7,7 @@ mod common;
 #[path = "../show/mod.rs"]
 mod show;
 
+mod collab;
 mod docs;
 mod osc;
 #[cfg(windows)]

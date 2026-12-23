@@ -336,9 +336,13 @@ impl App {
                 seen_live: false,
                 since: now,
             });
-            let call = self
-                .client
-                .transport_quiet(key, TransportAction::Start { cue });
+            let call = self.client.transport_quiet(
+                key,
+                TransportAction::Start {
+                    cue,
+                    audition: false,
+                },
+            );
             // A refusal is a notice; the close goes on.
             self.then(call, move |app, answer| {
                 if let Err(failure) = answer {

@@ -1,0 +1,11 @@
+{
+  "type": "document",
+  "document": {
+    "path": null,
+    "dirty": false,
+    "can_undo": false,
+    "can_redo": false,
+    "show_mode": true,
+    "always_audition": true
+  }
+}

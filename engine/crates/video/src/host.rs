@@ -1313,6 +1313,8 @@ impl<P: Platform> Host<P> {
                 offset,
                 geometry,
                 text,
+                // Taken and not drawn: blend modes and effects are not drawn yet (VID-10).
+                look: _,
             } => {
                 self.drop_picture(picture);
                 if !self.stages.iter().any(|s| s.id == stage) {
@@ -1434,7 +1436,11 @@ impl<P: Platform> Host<P> {
             }
             ToStage::Unload { picture } => self.drop_picture(picture),
             // Drawn so from the next frame; its run (and the decoder) are untouched.
-            ToStage::Geometry { picture, geometry } => match self.pics.get_mut(&picture) {
+            ToStage::Geometry {
+                picture,
+                geometry,
+                look: _,
+            } => match self.pics.get_mut(&picture) {
                 Some(p) => p.geometry = geometry,
                 None => return,
             },
@@ -2074,11 +2080,17 @@ impl<P: Platform> Host<P> {
 
     fn handle_message(&mut self, message: ToStage, out: &mut Vec<FromStage>) -> Flow {
         match message {
-            ToStage::Hello { version } => {
+            // `effects` off is taken and nothing done with it: none are drawn yet.
+            ToStage::Hello {
+                version,
+                effects: _,
+            } => {
                 out.push(FromStage::Hello {
                     version: LINK_VERSION,
                     pid: std::process::id(),
                     video: self.platform.video(),
+                    // So the engine sends none, and says that they are not drawn.
+                    effects: false,
                 });
                 if version != LINK_VERSION {
                     return Flow::Quit;
@@ -2991,6 +3003,10 @@ fn starved_reason() -> String {
 
 /// What the reader thread hands the loop: a message, a warning about a line it skipped, or the
 /// end of input.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one a line, moved straight to the loop"
+)]
 enum Incoming {
     Message(ToStage),
     Skipped(String),
@@ -3394,6 +3410,7 @@ pub(crate) mod tests {
         send(
             host,
             ToStage::Load {
+                look: Default::default(),
                 picture,
                 stage: id(n),
                 file: "clip.mov".into(),
@@ -3449,7 +3466,13 @@ pub(crate) mod tests {
             },
         );
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, display, false)]));
         clock(&mut h, 1000);
         load(&mut h, 7, 1);
@@ -3752,7 +3775,13 @@ pub(crate) mod tests {
         let mut h = host(&["D", "E"]);
         h.platform.displays[1].fps = 120;
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(
             &mut h,
             stages_msg(vec![stage(1, Some("D"), false), stage(2, Some("E"), false)]),
@@ -4310,6 +4339,7 @@ pub(crate) mod tests {
             send(
                 h,
                 ToStage::Geometry {
+                    look: Default::default(),
                     picture,
                     geometry: on_layer(layer),
                 },
@@ -4348,6 +4378,7 @@ pub(crate) mod tests {
         send(
             &mut h,
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 1,
                 geometry: g,
             },
@@ -4447,6 +4478,7 @@ pub(crate) mod tests {
         send(
             &mut h,
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 1,
                 geometry: VideoGeometry {
                     opacity: 0.9,
@@ -4521,6 +4553,7 @@ pub(crate) mod tests {
         let out = send(
             &mut h,
             ToStage::Load {
+                look: Default::default(),
                 picture: 1,
                 stage: id(1),
                 file: "bad".into(),
@@ -4548,7 +4581,13 @@ pub(crate) mod tests {
         for keep_black in [true, false] {
             let mut h = host(&["D"]);
             let version = LINK_VERSION;
-            send(&mut h, ToStage::Hello { version });
+            send(
+                &mut h,
+                ToStage::Hello {
+                    version,
+                    effects: true,
+                },
+            );
             send(&mut h, stages_msg(vec![stage(1, Some("D"), keep_black)]));
             load(&mut h, 3, 1);
             play(&mut h, 3, 0);
@@ -4591,7 +4630,13 @@ pub(crate) mod tests {
         let mut h = host(&["D1"]);
         let mut out = Vec::new();
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D1"), true)]));
         h.platform.skip = true;
         h.displays_changed(&mut out);
@@ -4641,7 +4686,13 @@ pub(crate) mod tests {
         let mut h = host(&["D1"]);
         let mut out = Vec::new();
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D1"), true)]));
         h.platform.skip = true;
         h.displays_changed(&mut out);
@@ -4751,7 +4802,13 @@ pub(crate) mod tests {
     fn a_skipped_frame_after_a_picture_fails_is_drawn_again_at_the_next_tick() {
         let mut h = host(&["D"]);
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(&mut h, stages_msg(vec![stage(1, Some("D"), true)]));
         load(&mut h, 3, 1);
         play(&mut h, 3, 0);
@@ -4783,7 +4840,13 @@ pub(crate) mod tests {
         let mut h = host(&["M", "D"]);
         h.platform.menu_bar = Some("M".into());
         let version = LINK_VERSION;
-        send(&mut h, ToStage::Hello { version });
+        send(
+            &mut h,
+            ToStage::Hello {
+                version,
+                effects: true,
+            },
+        );
         send(
             &mut h,
             stages_msg(vec![stage(1, Some("M"), true), stage(2, Some("D"), true)]),
@@ -5063,6 +5126,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5125,6 +5189,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5149,6 +5214,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5191,6 +5257,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5214,6 +5281,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5245,6 +5313,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5305,6 +5374,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5326,7 +5396,13 @@ pub(crate) mod tests {
         let mut h = host(&[]);
         let mut out = Vec::new();
         assert_eq!(
-            h.handle(ToStage::Hello { version: 99 }, &mut out),
+            h.handle(
+                ToStage::Hello {
+                    version: 99,
+                    effects: true
+                },
+                &mut out
+            ),
             Flow::Quit
         );
         assert!(matches!(
@@ -5369,6 +5445,7 @@ pub(crate) mod tests {
         h.handle(
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             &mut out,
         );
@@ -5384,6 +5461,7 @@ pub(crate) mod tests {
             &mut h,
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
         );
         h
@@ -6210,6 +6288,7 @@ pub(crate) mod tests {
             &mut h,
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
         );
         let main: Vec<(String, bool)> = out

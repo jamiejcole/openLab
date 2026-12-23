@@ -247,6 +247,7 @@ fn a_cue_with_static_problems_keeps_its_waits_but_shows_no_action() {
     let fade = cue(
         1,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(99)),
             duration: 3.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),

@@ -1077,6 +1077,7 @@ fn a_group_child_moved_to_another_device_leaves_its_siblings_alone() {
 fn a_seek_gives_the_moved_voice_the_faded_effects() {
     let time = LevelParam::Effect {
         effect: effect_id(1),
+        kind: EffectKind::Delay,
         param: "time",
     };
     let mut c = cue(2, fade(1));

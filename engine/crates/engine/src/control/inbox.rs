@@ -68,6 +68,14 @@ pub enum Inbox {
         message: ClientMessage,
         reply: ReplyTx,
     },
+    /// One Override Controls switch set over OSC (`/overrides/...`), answered on `reply` as a
+    /// request is.
+    Override {
+        id: openlab_core::protocol::RequestId,
+        switch: crate::osc::OverrideSwitch,
+        enabled: bool,
+        reply: ReplyTx,
+    },
     /// A probe worker's answer (internal feedback), for the doc whose catalog asked: the loop
     /// drops it if that doc has closed since.
     Probe(super::DocId, ProbeAnswer),
@@ -105,6 +113,8 @@ pub enum Inbox {
     /// A copy of media into a show folder is done (internal feedback); one runs at a time, so
     /// its ticket names it.
     Copy(super::copy_media::CopyAnswer),
+    /// The templates thread's answer.
+    Template(super::templates::TemplateAnswer),
     /// The media watch's findings (internal feedback). One
     /// watch serves every doc: its events name files, and the loop hands each to the docs that
     /// watch it.
@@ -147,6 +157,20 @@ pub enum Inbox {
     /// with the app, and every stage's window comes down until an app connects again (cues play
     /// on unseen).
     AppsGone,
+    /// From another computer joined to a show here, or asking to join: queued as it comes and
+    /// acted on at the next tick (`guests`).
+    Guest(super::guests::GuestMail),
+    /// From the relay of other computers' shows.
+    Hosts(super::hosts::HostMail),
+    /// A request about this computer on a connection bound to another computer's show: carried
+    /// out if it is one of the app-scope ones, and `host_only` otherwise.
+    BesideRemote {
+        message: ClientMessage,
+        reply: ReplyTx,
+    },
+    /// What an OSC listener sends, whichever of the others it is: the loop handles it after
+    /// everything that is not OSC (`runner`), in the order it was sent.
+    Osc(Box<Inbox>),
     /// Stop the control loop.
     Shutdown,
 }
@@ -158,6 +182,8 @@ pub enum ProbeAnswer {
         key: String,
         ticket: u64,
         result: Result<(PathBuf, Probed), MediaError>,
+        /// The file at the path as the probe began, if it could be told.
+        file: Option<super::watch::Fingerprint>,
     },
     Preloaded {
         key: String,

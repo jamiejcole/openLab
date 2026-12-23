@@ -127,8 +127,10 @@ pub(crate) struct Rig {
     pub(crate) clock: BTreeMap<String, (i64, usize)>,
     /// Input frames each device's clock owes but has not delivered yet (less than a callback).
     due: BTreeMap<String, f64>,
-    /// Frames each device has delivered.
+    /// Frames each device has delivered or missed.
     written: BTreeMap<String, u64>,
+    /// Callbacks each device misses from now on: their frames never arrive, and it does not say.
+    pub(crate) missed: BTreeMap<String, u64>,
     /// What the inputs carry.
     pub(crate) signal: Signal,
     /// What was broadcast while it ran, taken as it goes (as a client reads it).
@@ -207,6 +209,7 @@ impl Rig {
             clock: BTreeMap::new(),
             due: BTreeMap::new(),
             written: BTreeMap::new(),
+            missed: BTreeMap::new(),
             signal: Signal::Levels,
             out: Vec::new(),
             rate,
@@ -244,6 +247,11 @@ impl Rig {
                 while *due >= n as f64 {
                     *due -= n as f64;
                     let from = self.written.get(name).copied().unwrap_or(0);
+                    if let Some(left) = self.missed.get_mut(name).filter(|n| **n > 0) {
+                        *left -= 1;
+                        *self.written.entry(name.clone()).or_default() += n as u64;
+                        continue;
+                    }
                     let width = usize::from(channels);
                     let block: Vec<f32> = (0..n * width)
                         .map(|k| {
@@ -417,7 +425,10 @@ fn set_the_input_and_output_on_the_io_tab() {
     );
     r.set_fields(1, serde_json::json!({"first_channel": 3}));
     assert_eq!(r.problems(1), vec![]);
-    r.s.transport(TransportAction::Go { list: list_id() });
+    r.s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     steady(&r.tail(0, 512), heard(DEVICE, 2), "output 1 plays input 3");
@@ -473,6 +484,7 @@ fn stop_panic_and_a_set_duration() {
     let mut fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 0.5,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -497,7 +509,10 @@ fn stop_panic_and_a_set_duration() {
     fade.number = Some("2".into());
     let mut r = Rig::new(vec![mic(1, Some(1), 2, 3), fade], |_, _| {});
     let playing = |r: &mut Rig| {
-        r.s.transport(TransportAction::Start { cue: id(1) });
+        r.s.transport(TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        });
         r.run(SECOND / 2);
         assert_eq!(r.state(1), CueState::Running);
         steady(&r.tail(0, 256), heard(DEVICE, 2), "playing");
@@ -518,7 +533,10 @@ fn stop_panic_and_a_set_duration() {
     silent(&r.tail(0, 1024), "after Panic");
 
     playing(&mut r);
-    r.s.transport(TransportAction::Start { cue: id(2) });
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     r.run(SECOND / 4);
     let mid = r.tail(0, 1)[0];
     assert!(
@@ -531,7 +549,10 @@ fn stop_panic_and_a_set_duration() {
 
     r.set_fields(1, serde_json::json!({"duration": 1.0}));
     let at = r.s.now();
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     r.run(SECOND);
@@ -627,8 +648,14 @@ fn broken_reasons() {
     assert!(r.problems(1).is_empty(), "{:?}", r.problems(1));
 
     // Running, then its input fails: it stops broken; the Audio cue plays on.
-    r.s.transport(TransportAction::Start { cue: id(1) });
-    r.s.transport(TransportAction::Start { cue: id(2) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     r.inputs.fail_opens(DEVICE, Some(OpenErrorKind::Backend));
@@ -657,8 +684,14 @@ fn broken_reasons() {
 fn unplugged_input_device() {
     let wav = wav(&dc(8 * SECOND as usize, 0.25));
     let mut r = Rig::new(vec![mic(1, Some(1), 1, 2), audio(2, &wav, 1)], |_, _| {});
-    r.s.transport(TransportAction::Start { cue: id(1) });
-    r.s.transport(TransportAction::Start { cue: id(2) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     r.run(SECOND / 2);
     steady(&r.tail(0, 256), heard(DEVICE, 1), "the Mic cue on output 1");
     steady(&r.tail(1, 256), 0.25, "the Audio cue on output 2");
@@ -692,7 +725,10 @@ fn unplugged_input_device() {
     assert!(r.inputs.is_open(DEVICE), "reopened");
     silent(&r.tail(0, 256), "nothing starts by itself");
     assert!(r.problems(1).is_empty(), "{:?}", r.problems(1));
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     steady(&r.tail(0, 256), heard(DEVICE, 1), "GO plays it again");
@@ -1115,7 +1151,10 @@ fn the_preshow_check_lists_a_mic_cue_whose_input_cannot_be_read() {
         codes(&report),
         vec![("input_missing".to_owned(), Some(OTHER.to_owned()))]
     );
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.run(SECOND / 4);
     r.unplug(DEVICE);
     r.run(SECOND / 4);
@@ -1265,7 +1304,10 @@ fn different_input_and_output_devices_with_larger_output_buffers() {
     s.wait_wall(Duration::from_secs(1), 2);
     assert_eq!(s.control().block_frames(), 4 * BLOCK);
     s.wait_until(|c| c.inputs_settled());
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     // Each output block, four input callbacks of the old block.
     let callback = vec![level(DEVICE, 0); BLOCK as usize];
     for _ in 0..(SECOND / (4 * BLOCK)) {
@@ -1352,7 +1394,10 @@ fn different_input_and_output_devices_at_different_rates() {
     );
     s.wait_output("Fake 2");
     s.wait_until(|c| c.inputs_settled());
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let freq = 200.0;
     let mut written = 0u64;
     for _ in 0..(4 * SECOND / BLOCK) {
@@ -1452,4 +1497,74 @@ fn a_mic_cue_plays_through_its_effects_and_they_ring_when_it_stops() {
     r.run(SECOND);
     silent(&r.tail(0, 512), "over");
     assert!(r.s.control().is_idle());
+}
+
+/// A Mic cue auditioned (PB-09) is heard on the audition patch alone, also once it reads another
+/// channel; its input unplugged, the audition ends and is not left paused.
+#[test]
+fn a_mic_cue_auditions_on_the_audition_patch_and_ends_with_its_input() {
+    let phones = openlab_core::PatchId(uuid::Uuid::from_u128(0x77));
+    let setup = |ws: &mut Workspace, _: &VirtualInputs| {
+        let mut patch = ws.patches[0].clone();
+        patch.id = phones;
+        ws.patches.push(patch);
+        ws.settings.audition.audio = openlab_core::AuditionOutput::Patch(phones);
+    };
+    let mut r = Rig::at_with(RATE, BLOCK, vec![mic(1, Some(1), 1, 1)], setup, |c| {
+        let ws = openlab_core::WorkspaceId(uuid::Uuid::from_u128(1));
+        let mapping = openlab_core::PatchMapping {
+            device: "Offline".into(),
+            channels: vec![1, 0],
+            system: false,
+        };
+        c.machine.set_patch_mapping(ws, phones, mapping).unwrap();
+    });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: true,
+    });
+    r.run(1600);
+    steady(&r.tail(1, 400), heard(DEVICE, 0), "the phones");
+    r.set_fields(1, serde_json::json!({ "first_channel": 2 }));
+    r.run(2400);
+    steady(
+        &r.tail(1, 400),
+        heard(DEVICE, 1),
+        "the phones, another channel",
+    );
+    r.take_out();
+    r.unplug(DEVICE);
+    r.run(1600);
+    let told = r.take_out();
+    assert!(warnings(&told).iter().any(|w| matches!(w,
+        openlab_core::protocol::WireWarning::Notice { code, .. } if code == "audition_failed")));
+    let engine = r.s.control().engine();
+    assert_eq!(engine.auditioning().count(), 0);
+    assert_ne!(engine.shown_state(id(1)), CueState::Paused);
+    silent(&r.tail(1, 400), "the phones, unplugged");
+    silent(&r.s.channel(0), "the house");
+}
+
+/// Forty Mic cues auditioned on one input, more taps than it has for all: a Mic cue of the show
+/// still gets its own and is heard.
+#[test]
+fn auditioned_mic_cues_leave_the_show_its_taps() {
+    let cues = (1..=41).map(|n| mic(n, Some(1), 1, 1)).collect();
+    let mixer = openlab_audio::MixerConfig {
+        max_voices: 64,
+        ..mixer_config()
+    };
+    let mut r = Rig::with_mixer(cues, mixer, |ws, _| {
+        ws.settings.audition.audio = openlab_core::AuditionOutput::None;
+    });
+    for n in 1..=40 {
+        let (cue, audition) = (id(n), true);
+        (r.s).transport(TransportAction::Start { cue, audition });
+        r.run(BLOCK);
+    }
+    let (cue, audition) = (id(41), false);
+    (r.s).transport(TransportAction::Start { cue, audition });
+    r.run(1600);
+    assert_eq!(r.state(41), CueState::Running);
+    steady(&r.tail(0, 400), heard(DEVICE, 0), "the show's Mic cue");
 }
