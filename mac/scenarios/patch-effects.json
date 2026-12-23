@@ -23,6 +23,7 @@
     {"shot": "device-outputs"},
     {"tab": "cueOutputs"},
     {"scroll": "patch-editor-cue-outputs", "dy": 600},
+    {"scroll": "patch-editor-cue-outputs", "dy": 600},
     {"click": "patch-editor-output-1-effect-row-edit-1"},
     {"focus": "effect-window"},
     {"shot": "window-of-a-pair"},

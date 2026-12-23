@@ -188,7 +188,7 @@ enum EffectText {
     }
 }
 
-/// An edit of a cue's effects (core's `EffectEdit`), made by the engine to the list as it is when the edit
+/// An edit of the effects of a cue or an output (core's `EffectEdit`), made by the engine to the list as it is when the edit
 /// arrives.
 enum EffectEdit: Hashable, Sendable {
     case add(CueEffect, at: Int)

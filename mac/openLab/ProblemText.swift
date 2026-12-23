@@ -50,6 +50,7 @@ enum ProblemText {
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
+            if isOfOutputEffects(w), let text = text(for: "warning.output.\(code)") { return fill(text, w.json, label) }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -168,6 +169,13 @@ enum ProblemText {
         "effects_failed",
     ]
 
+    /// Whether a notice is about the effects on an output of a patch: the engine keeps it in force while it is so,
+    /// and its text names the output.
+    static func isOfOutputEffects(_ w: WireWarning) -> Bool {
+        w.type == "notice" && w.json["patch"]?.stringValue != nil
+            && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
+    }
+
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.
     static func curlyQuotes(_ text: String) -> String {
@@ -195,7 +203,8 @@ enum ProblemText {
     /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
     /// less the system's error number ("(os error 61)"); nil for any other notice.
     static func namedDetail(_ w: WireWarning) -> String? {
-        guard w.type == "notice", detailQuotingNotices.contains(w.json["code"]?.stringValue ?? ""),
+        guard w.type == "notice",
+            detailQuotingNotices.contains(w.json["code"]?.stringValue ?? "") || isOfOutputEffects(w),
             var message = w.json["message"]?.stringValue, !message.isEmpty
         else { return nil }
         while let r = message.range(of: #"\s*\(os error -?\d+\)"#, options: .regularExpression) {
@@ -352,6 +361,8 @@ enum WarningRows {
         for (prefix, w) in notices {
             // Told on the broken cue's own entry, or past: the cue plays again.
             if w.type == "cue_broken" || isPictureFailure(w) { continue }
+            // The one in force says the same, and goes once they are heard again.
+            if prefix == "r", ProblemText.isOfOutputEffects(w) { continue }
             if w.json["code"]?.stringValue == "load_repair", let id = w.json["cue"]?.stringValue,
                 folded.contains(ModelID(id))
             {

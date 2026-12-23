@@ -163,6 +163,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var settingsWindow: WorkspaceSettingsWindowController {
         if let sc = settingsController { return sc }
         let sc = WorkspaceSettingsWindowController(store: store)
+        sc.effectWindows = inspector.effectWindows
         sc.onQuietRefusal = { [weak self] in self?.quietNotice($0, error: true) }
         sc.showElsewhere = { [weak self] in self?.showElsewhere() ?? false }
         sc.templatesPane.onChooseFile = { [weak self] kind in self?.pickFile(kind) }

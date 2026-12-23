@@ -3,13 +3,19 @@
 import AppKit
 import Combine
 
-/// The window of one effect of one cue: what the effect does as a graph, and every value it has. On a Fade
-/// cue it edits what the Fade moves its target's effect to. It follows its cue and closes with it, with the
-/// effect, and with the workspace.
+/// The window of one effect of one cue or of one output of a patch: what the effect does as a graph, and every
+/// value it has. On a Fade cue it edits what the Fade moves its target's effect to. It follows its cue or patch
+/// and closes with it, with the effect, and with the workspace.
 @MainActor
 final class EffectWindowController: NSWindowController, NSWindowDelegate {
     let edits: EffectEdits
-    let cue: ModelID
+    /// Whose effect it is.
+    let holder: EffectHolder
+    /// The cue it belongs to; nil for an output's.
+    var cue: ModelID? {
+        if case .cue(let id) = holder { return id }
+        return nil
+    }
     let effectID: String
     let editor: EffectEditorView
     let onCheck: NSButton
@@ -18,23 +24,33 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
     private var subs: [AnyCancellable] = []
     private var gesture: String?
     private var isGone = false
+    /// The number (from 1) of the output whose effects this one's output goes through as the second of a pair,
+    /// which leaves this effect unused.
+    private var usedInstead: Int?
+    /// Why a value was not taken, or an edit refused.
+    private var said = ""
 
     var isLocked = false {
-        didSet {
-            // A drag under way ends here: Show Mode takes no edit, and one already sent stays.
-            editor.isLocked = isLocked
-            onCheck.isEnabled = !isLocked
-            if isLocked { window?.makeFirstResponder(nil) }
-        }
+        didSet { applyLock() }
     }
 
-    /// Nil when the cue has no such effect, or one openLab has no controls for.
-    init?(edits: EffectEdits, cue: ModelID, effect: String) {
-        guard let shown = Self.shown(effect, of: cue, in: edits),
+    /// Nothing can be set in Show Mode, nor on an effect that is not used.
+    private var isHeld: Bool { isLocked || usedInstead != nil }
+
+    private func applyLock() {
+        // A drag under way ends here: Show Mode takes no edit, and one already sent stays.
+        editor.isLocked = isHeld
+        onCheck.isEnabled = !isHeld
+        if isHeld { window?.makeFirstResponder(nil) }
+    }
+
+    /// Nil when the cue or output has no such effect, or one openLab has no controls for.
+    init?(edits: EffectEdits, holder: EffectHolder, effect: String) {
+        guard let shown = Self.shown(effect, of: holder, in: edits),
             let spec = edits.store.effects?.spec(shown.entry.kind)
         else { return nil }
         self.edits = edits
-        self.cue = cue
+        self.holder = holder
         effectID = effect
         editor = EffectEditorView(spec: spec)
         onCheck = NSButton(checkboxWithTitle: "", target: nil, action: nil)
@@ -67,7 +83,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
                 }
             },
             edits.changed.sink { [weak self] changed in
-                guard let self, changed == self.cue else { return }
+                guard let self, concerns(changed) else { return }
                 render()
             },
         ]
@@ -103,41 +119,90 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
         return stack
     }
 
-    /// The effect as this window shows it: the cue's own, or on a Fade the Fade's entry for its target's.
-    private static func shown(_ effect: String, of cue: ModelID, in edits: EffectEdits) -> FadeEffect? {
-        guard let holder = edits.cue(cue) else { return nil }
-        guard holder.kindType == "fade" else {
-            return edits.effects(of: cue).first { $0.id == effect }.map {
-                FadeEffect(entry: $0, isStored: true, isOnTarget: true)
-            }
-        }
-        return edits.fadeEffects(of: cue).first { $0.entry.id == effect && $0.isOnTarget }
+    /// Whether an edit of `changed` can change what this window shows: a pair is made on the output before.
+    private func concerns(_ changed: EffectHolder) -> Bool {
+        if case .output(let mine, _) = holder, case .output(let other, _) = changed { return mine == other }
+        return changed == holder
     }
 
-    private var isFade: Bool { edits.cue(cue)?.kindType == "fade" }
+    /// The effect as this window shows it: its holder's own, or on a Fade the Fade's entry for its target's.
+    private static func shown(_ effect: String, of holder: EffectHolder, in edits: EffectEdits) -> FadeEffect? {
+        if case .cue(let id) = holder {
+            guard let cue = edits.cue(id) else { return nil }
+            if cue.kindType == "fade" {
+                return edits.fadeEffects(of: id).first { $0.entry.id == effect && $0.isOnTarget }
+            }
+        }
+        return edits.effects(of: holder).first { $0.id == effect }.map {
+            FadeEffect(entry: $0, isStored: true, isOnTarget: true)
+        }
+    }
+
+    private var isFade: Bool { cue.flatMap { edits.cue($0) }?.kindType == "fade" }
+
+    /// Whose effect it is, as the title says: the cue's number and name, or the patch and its output, or both
+    /// outputs of a pair.
+    private var holderTitle: String? {
+        switch holder {
+        case .cue(let id):
+            guard let cue = edits.cue(id) else { return nil }
+            let name = cue.shownName(lookup: { [edits] in edits.store.model?.cue($0) })
+            return [cue.number ?? "", name].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
+        case .output(let id, let place):
+            guard let patch = edits.patch(id), let chain = OutputChain.of(patch, at: place) else { return nil }
+            let name = patch["name"]?.stringValue ?? ""
+            return [
+                name.isEmpty ? loc("settings.audio.untitledPatch") : name,
+                chain.channels == 2 ? place.pairTitle : place.title,
+            ].joined(separator: " \u{00B7} ")
+        }
+    }
+
+    /// The output whose effects are used in place of this one's, from 1.
+    private var instead: Int? {
+        guard case .output(let id, let place) = holder, let patch = edits.patch(id),
+            OutputPairing.of(patch, at: place, count: .max) == .second
+        else { return nil }
+        return place.number
+    }
 
     func render() {
         guard !isGone else { return }
-        guard let shown = Self.shown(effectID, of: cue, in: edits), shown.entry.kind == editor.spec.kind,
-            let holder = edits.cue(cue)
+        guard let shown = Self.shown(effectID, of: holder, in: edits), shown.entry.kind == editor.spec.kind,
+            let whose = holderTitle
         else {
-            // The cue or the effect has gone (deleted, undone, taken off elsewhere): so does the window.
+            // The cue, the output or the effect has gone (deleted, undone, taken off elsewhere): so does the window.
             isGone = true
             editor.letGo()
             window?.close()
             return
         }
+        let partner = instead
+        if partner != usedInstead {
+            usedInstead = partner
+            applyLock()
+            showMessage()
+        }
         editor.show(shown.entry)
         onCheck.title = loc(isFade ? "effect.window.fades" : "effect.window.on")
         onCheck.state = shown.entry.isOn ? .on : .off
-        let name = holder.shownName(lookup: { [edits] in edits.store.model?.cue($0) })
-        let cueTitle = [holder.number ?? "", name].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
-        window?.title = String(format: loc("effect.window.title"), cueTitle, shown.entry.title)
+        window?.title = String(format: loc("effect.window.title"), whose, shown.entry.title)
     }
 
     private func say(_ text: String) {
-        messageLabel.stringValue = text
-        messageLabel.toolTip = text
+        said = text
+        showMessage()
+    }
+
+    /// What was said last, or that the effect is not used.
+    private func showMessage() {
+        guard said.isEmpty, let usedInstead else {
+            messageLabel.stringValue = said
+            messageLabel.toolTip = said
+            return
+        }
+        messageLabel.stringValue = String(format: loc("effect.unused"), usedInstead)
+        messageLabel.toolTip = String(format: loc("effect.unused.tip"), usedInstead)
     }
 
     /// A refusal of an edit made here or in the inspector.
@@ -146,16 +211,16 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
     /// One change of the controls: what a drag sets, from its press to its release, is one undo step.
     private func edit(_ values: [(key: String, value: JSONValue)], _ phase: EffectDrag) {
         switch phase {
-        case .began: gesture = EffectEdits.gesture(cue, effectID)
+        case .began: gesture = EffectEdits.gesture(effectID)
         case .ended: gesture = nil
         case .moved, .once:
-            guard !isLocked else { return }
+            guard !isHeld else { return }
             send(values, gesture: phase == .moved ? gesture : nil)
         }
     }
 
     private func send(_ values: [(key: String, value: JSONValue)], gesture: String?) {
-        guard let shown = Self.shown(effectID, of: cue, in: edits) else { return }
+        guard let shown = Self.shown(effectID, of: holder, in: edits) else { return }
         let new = values.filter { value in
             guard let param = editor.spec.param(value.key) else { return false }
             if case .bool(let on) = value.value { return shown.entry.isTicked(param) != on }
@@ -164,14 +229,14 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
         guard !new.isEmpty else { return }
         say("")
         // Several values of one change share a key too, so they are one undo step.
-        let key = gesture ?? (new.count > 1 ? EffectEdits.gesture(cue, effectID) : nil)
+        let key = gesture ?? (new.count > 1 ? EffectEdits.gesture(effectID) : nil)
         if shown.isStored {
-            edits.send(new.map { .setParam(effectID, key: $0.key, $0.value) }, to: cue, gesture: key)
+            edits.send(new.map { .setParam(effectID, key: $0.key, $0.value) }, to: holder, gesture: key)
         } else {
             // The Fade has no entry for this effect yet: its first one carries the change.
             var entry = shown.entry
             for value in new { entry.set(value.key, value.value) }
-            edits.send([.add(entry, at: edits.effects(of: cue).count)], to: cue, gesture: key)
+            edits.send([.add(entry, at: edits.effects(of: holder).count)], to: holder, gesture: key)
         }
     }
 
@@ -179,8 +244,8 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
         // Read before what is typed is taken, which draws the tick as stored.
         let on = onCheck.state == .on
         commitTyping()
-        guard !isLocked, let shown = Self.shown(effectID, of: cue, in: edits) else { return }
-        edits.setOn(shown, on, of: cue)
+        guard !isHeld, let shown = Self.shown(effectID, of: holder, in: edits) else { return }
+        edits.setOn(shown, on, of: holder)
     }
 
     /// Takes what is typed in the window's boxes, as leaving them does.
@@ -211,20 +276,21 @@ extension EffectEdits {
         return effects(of: ModelID(target))
     }
 
-    /// Ticks or unticks an effect of `cue`; on a Fade with no entry for it yet, that adds one at the defaults.
-    func setOn(_ shown: FadeEffect, _ on: Bool, of cue: ModelID) {
+    /// Ticks or unticks an effect of `holder`; on a Fade with no entry for it yet, that adds one at the defaults.
+    func setOn(_ shown: FadeEffect, _ on: Bool, of holder: EffectHolder) {
         guard shown.entry.isOn != on || !shown.isStored else { return }
         if shown.isStored {
-            send([.setOn(shown.entry.id, on)], to: cue)
+            send([.setOn(shown.entry.id, on)], to: holder)
         } else {
             var entry = shown.entry
             entry.raw.set("on", .bool(on))
-            send([.add(entry, at: effects(of: cue).count)], to: cue)
+            send([.add(entry, at: effects(of: holder).count)], to: holder)
         }
     }
 }
 
-/// The effect windows open from one inspector: one for each effect of each cue.
+/// The effect windows open from one inspector and its workspace's patch editors: one for each effect of each cue
+/// and output.
 @MainActor
 final class EffectWindows {
     let edits: EffectEdits
@@ -235,20 +301,38 @@ final class EffectWindows {
     /// The window a new one is placed by.
     var beside: () -> NSWindow? = { nil }
 
-    init(edits: EffectEdits) { self.edits = edits }
+    private var refusals: AnyCancellable?
 
-    func window(of cue: ModelID, _ effect: String) -> EffectWindowController? {
-        open.first { $0.cue == cue && $0.effectID == effect }
+    init(edits: EffectEdits) {
+        self.edits = edits
+        refusals = edits.refused.sink { [weak self] refusal in
+            guard let self else { return }
+            for window in open where window.holder == refusal.holder { window.refused(refusal.text) }
+        }
+    }
+
+    func window(of holder: EffectHolder, _ effect: String) -> EffectWindowController? {
+        open.first { $0.holder == holder && $0.effectID == effect }
+    }
+
+    func window(of cue: ModelID, _ effect: String) -> EffectWindowController? { window(of: .cue(cue), effect) }
+
+    /// Adds an effect of `kind` after the others of `holder` and opens its window.
+    func add(_ kind: String, to holder: EffectHolder) {
+        guard !isLocked, let spec = edits.store.effects?.spec(kind) else { return }
+        let effect = CueEffect(new: spec)
+        edits.send([.add(effect, at: edits.effects(of: holder).count)], to: holder)
+        show(effect.id, of: holder)
     }
 
     /// Opens the window of an effect, or brings its window forward. Nil for one with no controls.
     @discardableResult
-    func show(_ effect: String, of cue: ModelID) -> EffectWindowController? {
-        if let window = window(of: cue, effect) {
+    func show(_ effect: String, of holder: EffectHolder) -> EffectWindowController? {
+        if let window = window(of: holder, effect) {
             if presents { window.window?.makeKeyAndOrderFront(nil) }
             return window
         }
-        guard let made = EffectWindowController(edits: edits, cue: cue, effect: effect) else { return nil }
+        guard let made = EffectWindowController(edits: edits, holder: holder, effect: effect) else { return nil }
         made.isLocked = isLocked
         made.onClosed = { [weak self] closed in self?.open.removeAll { $0 === closed } }
         place(made)

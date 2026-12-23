@@ -1,9 +1,10 @@
 # Audio effects in the app (AUD-16)
 
-The effects tab, the effect windows, a Fade's effects and the mark of a cue that rings on. Messages: skill `wire-protocol`; what sounds: skills `audio-mixer` and `cue-engine`.
+The effects tab, the effect windows, a Fade's effects, the effects on the outputs of a patch and the mark of a cue that rings on. Messages: skill `wire-protocol`; what sounds: skills `audio-mixer` and `cue-engine`.
 
 - The kinds, their settings, ranges, units and defaults are the engine's (`WorkspaceStore.effects`, `EffectCatalogue` from `welcome`): no view holds a range of its own. A kind the app has no words for shows the engine's name; a plug-in (`EffectSpec` missing) is a row with its own name, no Edit, which can be moved, ticked and taken off.
 - `CueEffect` is one entry of `kind.effects` as raw JSON, so keys the app does not know are kept. A dotted key (`band_1.gain`) is a nested object. `EffectText` writes and reads values (`1.2k`, a comma, the unit after the number).
+- An `EffectHolder` is a cue or an output of a patch (`PatchPlace`); edits, windows and refusals are its.
 - `EffectEdits` (one per inspector and per template pane) sends every edit (`edit_effects`) and lays those not answered yet over the model (`effects(of:)`), so a control never jumps back. One drag is one `coalesce` key and one undo step. In Show Mode it sends nothing.
 - The tab `audioFx` is last on Audio, Mic and Video cues with sound (`InspectorAudioFx.swift`, `CueEffectsPanel`): the add pull-down (`effect-add`, off at the most a cue may hold) beside `EffectListView`: rows `effect-row-N`, `effect-row-on-N`, `-edit-N`, `-remove-N` (N from 1). An add opens the new effect's window. A row is dragged by its body; a line shows where it lands.
 - An effect's window (`EffectWindowController`, floating, hidden with the app; one per cue and effect, `EffectWindows`): the graph over the settings. A setting is a slider with a scrubbing number field, a tick or a pop-up (`effect-param-<key>`, its slider with `-slider`). `EqGraph`'s handles drag frequency and gain; an off band dragged is ticked on.
@@ -14,8 +15,16 @@ The effects tab, the effect windows, a Fade's effects and the mark of a cue that
   - A typed comma is a decimal point; thousands as in `1,500` are read as such where the system's thousands separator is a comma, and refused elsewhere (`EffectText.typed`).
   - The compressor's ceiling is greyed while its limiter is off.
   - `EqResponse` copies the engine's filter maths and `CompressorResponse` its curve (keep them equal); the reverb's picture is a sketch.
+- On the outputs of a patch (patch editor, `PatchOutputRows.swift`): `PatchOutputRowsView` holds a `PatchOutputRowView` per cue or device output, laid out by frames.
+  - A row: title over a cue output's name, the add menu (`EffectAddMenu`, the cue tab's) over the channel pop-up, and an `EffectListView` of `Shape.tiles`: side by side, dragged sideways, scrolled sideways when they do not fit (a wheel turned up or down scrolls the page).
+  - A row's menus and effects are made (`fill`) when it first comes near the part in view: a patch may have 128 outputs.
+  - Identifiers: `patch-editor-output-add-N`, `-output-channels-N`, `-output-N-effect-row-edit-M` (and `-on-`, `-remove-`); `patch-editor-device-...` for device outputs.
+  - Pairs (`OutputPairing`): the last output, and one whose next is in another pair, cannot be set to 2 channels, and the pop-up's menu says why. It also says what a pair does to the next output's own effects (Q1850). The second output's row and its effects' windows are locked and say whose effects it uses.
+  - `EffectEdits.patch` is the patch with the edits not answered yet: the editor draws from it, and a copy or Unmute All starts from it. A refusal is the editor's message.
+  - The editor uses the workspace inspector's `EffectWindows`, so an output's window has the workspace's keys, is locked in Show Mode and closes with the workspace. Its title names the patch and the output, or both of a pair. It closes with its patch or output, and an undo opens none.
+  - Notices about them (`ProblemText.isOfOutputEffects`, `warning.output.<code>`) name the patch, with the engine's sentence, which names the output, under them. Only the one in force is an entry, not the one sent as it happened.
 - A Fade's tab (`fadeAudioFx`, `FadeRatePanel`) lists its target's effects (`FadeEffect.list`): the tick says the Fade moves it, its window holds the end values. The take button (`fade-effects-take`) copies the target's values and keeps the ticks. One the target lost stays with a note and a remove button.
 - Paste Cue Properties has the effects as a category (`PasteProperty.audioEffects`): between cues with sound, and from Fade to Fade.
 - Ringing on: `WorkspaceStore.tailing` (from `cue_state`). `stateMark` gives `CueStateStyle.tailing` (`Icon.stateTailing`, caution colour) to a cue that stopped and still sounds, in the list, a cart and the sidebar; its time stands (`tailStands`, kept from its last progress because the engine says `tailing` a moment after it says the cue ended) with the bar as far as it got. A cue started again beside its tail shows as running.
   - A tail counts for `anyActive`, so the row menu's Panic is offered while only a tail sounds.
-- Tests: `AudioEffectsTests`; a Video cue's in `VideoCueTests`. Scenarios `effects-*` (show `Effects`; `focus` `effect-window`: the effect window opened last, drawn off screen).
+- Tests: `AudioEffectsTests`; a Video cue's in `VideoCueTests`. Scenarios `patch-effects*` (the outputs of a patch) and `effects-*` (show `Effects`; `focus` `effect-window`: the effect window opened last, drawn off screen).

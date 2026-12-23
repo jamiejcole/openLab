@@ -3608,6 +3608,285 @@ final class AudioEffectsTests: XCTestCase {
 
     private static let enter = #selector(NSResponder.insertNewline(_:))
 
+    // MARK: Effects on the outputs of a patch
+
+    private static let patch = ModelID("00000000-0000-0000-0000-000000000001")
+
+    /// The editor of the show's patch on its tab `tab`, drawn off screen.
+    private func patchEditor(_ tab: String) async throws -> PatchEditorWindowController {
+        wc.settingsWindow.presentsEditors = false
+        let editor = try XCTUnwrap(wc.editPatch(Self.patch))
+        await editor.editing?.value
+        await assertEventually("its device's outputs") { editor.deviceRows.rows.count == 2 }
+        choose(tab, in: editor)
+        return editor
+    }
+
+    private func choose(_ tab: String, in editor: PatchEditorWindowController) {
+        editor.tabs.selectTabViewItem(withIdentifier: tab)
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    /// The menus and effects of the row of `place`.
+    private func row(_ place: PatchPlace, in editor: PatchEditorWindowController) throws
+        -> PatchOutputRowView.Controls
+    {
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        var rows = editor.deviceRows.rows
+        if case .cue = place { rows = editor.cueRows.rows }
+        return try XCTUnwrap(rows[place.number].controls, "its menus are made")
+    }
+
+    private func chain(_ place: PatchPlace) -> OutputChain {
+        let raw = store.model?.patches.first { $0.id == Self.patch }?.raw
+        return raw.flatMap { OutputChain.of($0, at: place) } ?? OutputChain()
+    }
+
+    private func pick(_ title: String, in popup: NSPopUpButton) throws {
+        let item = try XCTUnwrap(popup.item(withTitle: title), "\(popup.itemTitles)")
+        XCTAssertTrue(popup.isEnabled && item.isEnabled, "\(title) can be chosen")
+        popup.select(item)
+        _ = popup.target?.perform(popup.action, with: popup)
+    }
+
+    private func addOutputEffect(
+        _ kind: String, _ place: PatchPlace, in editor: PatchEditorWindowController
+    ) async throws {
+        let before = chain(place).effects.count
+        try pick(loc("effect.kind.\(kind)"), in: try row(place, in: editor).add.popup)
+        await assertEventually("the engine holds it") { self.chain(place).effects.count == before + 1 }
+    }
+
+    /// The loudest heard on device output 1 over half a second.
+    private func heard() async throws -> Float {
+        try await rig.advance(0.5)
+        rig.wire.resetDevicePeaks()
+        for _ in 0..<5 { try await rig.advance(0.1) }
+        return rig.wire.devicePeaks[Self.patch]?.first ?? 0
+    }
+
+    /// Flow 13: reverb on cue output 1 in the patch editor → a ticked tile and its window, titled with the patch
+    /// and the output; two cues play through it, and its values are changed while they do; both stop → it rings
+    /// on, no cue marked as ringing; the output muted → silent at once.
+    func testAnEffectOnACueOutputIsSharedRingsOnAndIsSilentWhenMuted() async throws {
+        let editor = try await patchEditor("cueOutputs")
+        XCTAssertEqual(try row(.cue(0), in: editor).list.note.stringValue, loc("effect.none.output"))
+        try await addOutputEffect("reverb", .cue(0), in: editor)
+        let tile = try XCTUnwrap(try row(.cue(0), in: editor).list.rowViews.first)
+        XCTAssertEqual(tile.name.stringValue, loc("effect.kind.reverb"))
+        XCTAssertEqual(tile.check.state, .on)
+        let effect = chain(.cue(0)).effects[0].id
+        let made = try XCTUnwrap(vc.effectWindows.window(of: .output(Self.patch, .cue(0)), effect))
+        XCTAssertEqual(made.window?.title, "Main \u{00B7} Cue output 1 \u{2013} " + loc("effect.kind.reverb"))
+        XCTAssertTrue(wc.ownsKeys(of: made.window), "GO works with it in front")
+
+        for cue in [Self.plain, Self.next] { _ = await store.transport(.start(cue: cue)) }
+        try await rig.advance(1)
+        try type(try XCTUnwrap(made.editor.controls["decay"]?.field), "8", then: Self.enter)
+        try type(try XCTUnwrap(made.editor.controls["mix"]?.field), "60", then: Self.enter)
+        await assertEventually("its values") {
+            let effect = self.chain(.cue(0)).effects.first
+            return effect?.value("decay")?.doubleValue == 8 && effect?.value("mix")?.doubleValue == 60
+        }
+        let playing = try await heard()
+        XCTAssertGreaterThan(playing, 0.01)
+        XCTAssertTrue([Self.plain, Self.next].allSatisfy { store.cueStates[$0]?.state.isActive == true })
+
+        for cue in [Self.plain, Self.next] { _ = await store.transport(.stop(cue: cue, fadeOut: nil)) }
+        try await rig.advance(0.2)
+        await assertEventually("both have stopped") { !self.store.anyActive() }
+        let ringing = try await heard()
+        XCTAssertGreaterThan(ringing, 0.001, "it rings on")
+        XCTAssertFalse([Self.plain, Self.next].contains { store.isRingingOut($0) })
+
+        choose("routing", in: editor)
+        editor.deviceMutes[0].performClick(nil)
+        await assertEventually { editor.matrix.routing.deviceOutput(0).mute }
+        let muted = try await heard()
+        XCTAssertEqual(muted, 0)
+    }
+
+    /// Flow 14, on both sides: output 1 set to 2 channels → the menu and the second output's row say what
+    /// becomes of its own effects, which can be read and not changed; one undo ends the pair; the last output
+    /// cannot be paired.
+    func testTwoOutputsSetToTwoChannelsGoTogetherAndTheLastCannot() async throws {
+        for (tab, first, second) in [
+            ("cueOutputs", PatchPlace.cue(0), PatchPlace.cue(1)), ("deviceOutputs", .device(0), .device(1)),
+        ] {
+            let editor = try await patchEditor(tab)
+            try await addOutputEffect("reverb", first, in: editor)
+            try await addOutputEffect("eq", second, in: editor)
+            let popup = try row(first, in: editor).channels
+            let two = String(format: loc("effect.channels.twoWith"), 2)
+            await assertEventually("what a pair does") {
+                popup.itemTitles.last == String(format: loc("effect.channels.keeps"), 2)
+            }
+            try pick(two, in: popup)
+            await assertEventually("paired") { self.chain(first).channels == 2 }
+            XCTAssertEqual(chain(second).effects.map(\.kind), ["eq"], "its own are kept")
+            await assertEventually("and what ending it does") {
+                popup.itemTitles.last == String(format: loc("effect.channels.returns"), 2)
+            }
+
+            let other = try row(second, in: editor)
+            XCTAssertEqual(other.list.unusedLabel.stringValue, String(format: loc("effect.unused"), 1))
+            XCTAssertFalse(other.list.unusedLabel.isHidden)
+            XCTAssertFalse(other.add.popup.isEnabled || other.channels.isEnabled)
+            let tile = try XCTUnwrap(other.list.rowViews.first)
+            XCTAssertFalse(tile.check.isEnabled || tile.remove.isEnabled)
+            XCTAssertTrue(tile.edit.isEnabled, "it can be read")
+            let unused = try XCTUnwrap(
+                vc.effectWindows.window(of: .output(Self.patch, second), chain(second).effects[0].id))
+            XCTAssertFalse(unused.onCheck.isEnabled)
+            XCTAssertEqual(unused.messageLabel.stringValue, String(format: loc("effect.unused"), 1))
+            let pair = try XCTUnwrap(
+                vc.effectWindows.window(of: .output(Self.patch, first), chain(first).effects[0].id))
+            XCTAssertTrue(pair.window?.title.contains(first.pairTitle) == true, pair.window?.title ?? "")
+
+            _ = await store.undo()
+            await assertEventually("alone again") {
+                self.chain(first).channels == 1 && tile.check.isEnabled && unused.onCheck.isEnabled
+            }
+            XCTAssertTrue(other.list.unusedLabel.isHidden)
+            XCTAssertEqual(unused.messageLabel.stringValue, "")
+            let last = try row(second, in: editor).channels
+            XCTAssertEqual(last.item(withTitle: loc("effect.channels.two"))?.isEnabled, false)
+            XCTAssertEqual(last.itemTitles.last, loc("effect.channels.last"))
+        }
+    }
+
+    /// Tiles are dragged sideways, ticked and taken off, each one undo step, also with the patch editor in
+    /// front; the count of outputs made smaller takes the effects of those that go, and their windows.
+    func testAnOutputsEffectsAreOrderedTickedAndRemovedAndGoWithTheirOutput() async throws {
+        let editor = try await patchEditor("cueOutputs")
+        XCTAssertTrue(wc.settingsWindow.owns(try XCTUnwrap(editor.window)), "Undo acts on this workspace")
+        for kind in ["eq", "delay"] { try await addOutputEffect(kind, .cue(1), in: editor) }
+        let list = try row(.cue(1), in: editor).list
+        await assertEventually { list.rowViews.count == 2 }
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        list.rowViews[0].check.performClick(nil)
+        await assertEventually("unticked") { self.chain(.cue(1)).effects[0].isOn == false }
+        let tile = list.rowViews[1]
+        XCTAssertGreaterThan(tile.frame.minX, list.rowViews[0].frame.maxX, "side by side")
+        for button in [tile.check, tile.edit, tile.remove] {
+            XCTAssertTrue(tile.bounds.contains(button.convert(button.bounds, to: tile)), "\(button.frame)")
+        }
+        let from = NSPoint(x: tile.bounds.midX, y: tile.bounds.midY)
+        let to = NSPoint(x: from.x - tile.frame.minX, y: from.y)
+        try press(tile, from)
+        try move(tile, to)
+        XCTAssertTrue(tile.isHeld)
+        try release(tile, to)
+        await assertEventually("the order") { self.chain(.cue(1)).effects.map(\.kind) == ["delay", "eq"] }
+        list.rowViews[1].remove.performClick(nil)
+        await assertEventually("taken off") { self.chain(.cue(1)).effects.map(\.kind) == ["delay"] }
+        _ = await store.undo()
+        await assertEventually("one undo") { self.chain(.cue(1)).effects.map(\.kind) == ["delay", "eq"] }
+        XCTAssertFalse(chain(.cue(1)).effects[1].isOn)
+
+        XCTAssertFalse(vc.effectWindows.open.isEmpty)
+        try type(editor.countField, "1", then: Self.enter)
+        await assertEventually("one output") { editor.cueRows.rows.count == 1 }
+        XCTAssertTrue(vc.effectWindows.open.isEmpty, "their windows went")
+        _ = await store.undo()
+        await assertEventually("with its effects") { self.chain(.cue(1)).effects.map(\.kind) == ["delay", "eq"] }
+        XCTAssertTrue(vc.effectWindows.open.isEmpty)
+    }
+
+    /// The patch deleted with its editor and an effect's window open: both close. An undo brings the patch back
+    /// with its effects.
+    func testADeletedPatchClosesItsWindowsAndUndoBringsItsEffectsBack() async throws {
+        let editor = try await patchEditor("deviceOutputs")
+        try await addOutputEffect("compressor", .device(1), in: editor)
+        let made = try XCTUnwrap(vc.effectWindows.open.last)
+        var closed: [NSWindow] = []
+        let watch = NotificationCenter.default.publisher(for: NSWindow.willCloseNotification).sink { note in
+            if let window = note.object as? NSWindow { closed.append(window) }
+        }
+        defer { watch.cancel() }
+        _ = await store.send(
+            command: Command(
+                .object([
+                    "type": .string("remove_patch"), "id": .string(Self.patch.raw), "even_if_used": .bool(true),
+                ])))
+        await assertEventually("the patch is gone") { self.store.model?.patches.isEmpty == true }
+        await assertEventually("both closed") {
+            closed.contains { $0 === editor.window } && closed.contains { $0 === made.window }
+        }
+        XCTAssertTrue(vc.effectWindows.open.isEmpty)
+        _ = await store.undo()
+        await assertEventually("back") { self.chain(.device(1)).effects.map(\.kind) == ["compressor"] }
+        XCTAssertTrue(vc.effectWindows.open.isEmpty)
+    }
+
+    /// Show Mode: an output's effects are read, window included, and not changed.
+    func testShowModeLocksTheEffectsOfAPatchsOutputs() async throws {
+        let editor = try await patchEditor("cueOutputs")
+        try await addOutputEffect("eq", .cue(0), in: editor)
+        vc.effectWindows.closeAll()
+        let before = chain(.cue(0))
+        await wc.requestShowMode(true)
+        await assertEventually { self.store.showMode }
+        let controls = try row(.cue(0), in: editor)
+        let tile = try XCTUnwrap(controls.list.rowViews.first)
+        await assertEventually("locked") { !tile.check.isEnabled }
+        XCTAssertFalse(tile.remove.isEnabled || controls.add.popup.isEnabled || controls.channels.isEnabled)
+        tile.edit.performClick(nil)
+        let made = try XCTUnwrap(vc.effectWindows.open.last)
+        XCTAssertFalse(made.onCheck.isEnabled)
+        XCTAssertEqual(made.editor.controls["band_1.gain"]?.field.isEnabled, false)
+        XCTAssertEqual(made.editor.controls["band_1.gain"]?.field.stringValue, "0.0")
+        XCTAssertEqual(chain(.cue(0)), before)
+    }
+
+    /// 128 outputs: the menus and effects of the rows in view are made, and the others' as they are scrolled to.
+    func testOnlyTheOutputsInViewHaveTheirMenusMade() async throws {
+        let editor = try await patchEditor("cueOutputs")
+        try type(editor.countField, "128", then: Self.enter)
+        await assertEventually { editor.cueRows.rows.count == 128 }
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        let made = { editor.cueRows.rows.filter { $0.controls != nil }.count }
+        XCTAssertLessThan(made(), 12)
+        let scroll = try XCTUnwrap(editor.cueRows.enclosingScrollView)
+        let end = (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+        XCTAssertNotNil(editor.cueRows.rows[127].controls)
+        XCTAssertLessThan(made(), 24)
+    }
+
+    /// More effects than there is room for: an entry for each output that goes without, naming the patch and the
+    /// output and saying what to do; it goes with the effects.
+    func testEffectsOnOutputsThereIsNoRoomForAreToldWithTheirPatchAndOutput() async throws {
+        let reverb = try XCTUnwrap(store.effects?.spec("reverb"))
+        let before = try XCTUnwrap(store.model?.patches.first?.raw["outputs"]?.arrayValue)
+        let full = (0..<128).map { _ -> JSONValue in
+            var output = before[0]
+            output["effects"] = .array((0..<4).map { _ in CueEffect(new: reverb).raw })
+            return output
+        }
+        func set(_ outputs: [JSONValue]) async {
+            _ = await store.send(
+                command: .setPatchProperty(Self.patch, ["type": .string("outputs"), "value": .array(outputs)]))
+        }
+        func rows() -> [WarningRow] {
+            WarningRows.make(store: store).filter { $0.title.contains("effects on the outputs of patch") }
+        }
+        await set(full)
+        await assertEventually("they are told") {
+            try? await self.rig.advance(0.1)
+            return !rows().isEmpty
+        }
+        let row = try XCTUnwrap(rows().last)
+        XCTAssertTrue(row.title.contains("\u{201C}Main\u{201D}"), row.title)
+        XCTAssertTrue(row.detail.contains("cue output ") && row.detail.contains("Main"), row.detail)
+        XCTAssertEqual(rows().filter { $0.detail == row.detail }.count, 1, "told once")
+        await set(before)
+        await assertEventually("they go") {
+            try? await self.rig.advance(0.1)
+            return rows().isEmpty
+        }
+    }
+
     // MARK: Flows
 
     /// Flow 1: an Audio cue with no effects → the equaliser chosen in the add menu → a row, ticked, and its

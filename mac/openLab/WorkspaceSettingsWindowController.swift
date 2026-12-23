@@ -93,6 +93,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// The patch editor last opened; each patch's editor lives as long as this window does.
     var patchEditor: PatchEditorWindowController?
     var patchEditors: [ModelID: PatchEditorWindowController] = [:]
+    /// The effect windows of the workspace, which its patch editors open theirs with.
+    var effectWindows: EffectWindows?
     /// Whether an opened patch editor is put on screen (a scenario run draws it off screen).
     var presentsEditors = true
     /// Whether the video settings' modal dialogs (the route editor, a stage's resize dialog) are
