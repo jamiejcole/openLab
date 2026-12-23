@@ -180,6 +180,18 @@ final class EffectControlsView: NSView {
         if !well.isEnabled { well.deactivate() }
     }
 
+    /// The colour panel is the swatch's only while the swatch is on show: a tab not chosen, or not the cue's, is
+    /// in no window.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { well?.deactivate() }
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        well?.deactivate()
+    }
+
     /// Ends the drag under way: what it set stays, and what comes later of the press does nothing.
     func letGo() { controls.values.forEach { $0.letGo() } }
 

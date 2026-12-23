@@ -233,6 +233,34 @@ extension VideoCueTests {
         XCTAssertEqual(fx.controls.note.stringValue, loc("effect.noControls"))
     }
 
+    /// The colour panel open on a tint's swatch → a Fade of that cue chosen, or another tab → the panel has let
+    /// go of the swatch, and a colour still on its way changes neither the Fade nor the cue.
+    func testTheColourPanelLeftOpenOnATintWritesNothingIntoAFadeChosenNext() async throws {
+        try await openVideoShow("VideoEffects")
+        addTeardownBlock { @MainActor in NSColorPanel.shared.close() }
+        try await showFx(Self.ghost)
+        try clickRow(fxRows[1])
+        let well = try XCTUnwrap(fx.controls.well)
+        well.activate(true)
+        XCTAssertTrue(well.isActive)
+        _ = try await show(Self.ghost, tab: "basics")
+        XCTAssertFalse(well.isActive, "another tab")
+        try await showFx(Self.ghost)
+        well.activate(true)
+        XCTAssertTrue(well.isActive)
+
+        let (tint, fade) = (pictures(Self.ghost), pictures(Self.fadeOfGhost))
+        try await showFx(Self.fadeOfGhost)
+        XCTAssertFalse(well.isActive, "another cue")
+        well.color = NSColor(srgbRed: 0, green: 0.2, blue: 1, alpha: 1)
+        fire(well)
+        // An edit after it, answered, shows that nothing was sent before.
+        await send(.setProperty(Self.backdrop, .blendMode("multiply")), "a later edit")
+        await soon("the later edit") { self.kind(Self.backdrop)?["blend_mode"] == .string("multiply") }
+        XCTAssertEqual(pictures(Self.fadeOfGhost), fade, "the Fade")
+        XCTAssertEqual(pictures(Self.ghost), tint, "the cue")
+    }
+
     // MARK: Flow 5
 
     /// Two cues on one stage, both playing → the upper set to multiply in the blend menu → the engine holds it

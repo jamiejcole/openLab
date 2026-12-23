@@ -37,7 +37,8 @@ final class VideoFxPanel: NSObject {
     private var canTake = false
     /// The effect chosen on each cue shown, with its place, which another takes when it goes.
     private var chosen: [ModelID: (id: String, place: Int)] = [:]
-    private var cue: ModelID?
+    /// The cue whose effects are held here: the last one the tab showed, also once the tab is gone.
+    private(set) var cue: ModelID?
     private var effects: [FadeEffect] = []
     /// The drag of a control under way, whose edits are one undo step.
     var gesture: String?
@@ -287,7 +288,8 @@ extension InspectorViewController {
             if let self, let p { editVideoFx(p, values, phase) }
         }
         p.controls.onColour = { [weak self, weak p] values in
-            guard let self, !isLocked, let cue, let shown = p?.current else { return }
+            // The colour panel stays open over a change of cue: only the cue the swatch is of takes its colour.
+            guard let self, !isLocked, let cue, let p, cue.id == p.cue, let shown = p.current else { return }
             // As a Text cue's colours: the steps of the colour panel are one undo step.
             effectEdits.set(
                 values, of: shown, in: .picture, cue: cue.id,
