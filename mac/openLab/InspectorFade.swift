@@ -531,8 +531,9 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         }
         if phase == .ended {
             gesture = nil
-            onGestureEnd?()
+            // Before the end is told, which draws: the tab then shows the cue chosen now.
             onHold?(false)
+            onGestureEnd?()
         }
     }
 
