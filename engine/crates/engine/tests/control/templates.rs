@@ -25,8 +25,10 @@ use openlab_core::protocol::{
 use openlab_core::{
     Command, CueKind, CueList, CueProperty, MediaRef, PatchMapping, Workspace, load_show, save_show,
 };
+#[cfg(unix)]
+use openlab_engine::control::SaveHook;
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocHook, SaveHook};
+use openlab_engine::control::{ControlConfig, DocHook};
 use openlab_engine::persist::load_machine_settings_checked;
 
 /// A hook a test can make block, on the worker that runs it.
@@ -439,6 +441,7 @@ fn a_default_that_cannot_be_read_gives_a_blank_workspace_and_keeps_the_choice() 
     fs::create_dir_all(folder(&r)).unwrap();
     let path = file(&r, "Tour");
     type Make<'a> = Box<dyn Fn(&Path) + 'a>;
+    #[cfg_attr(not(unix), expect(unused_mut))]
     let mut kinds: Vec<(&str, Make)> = vec![
         ("damaged", Box::new(|p| fs::write(p, "{ no").unwrap())),
         ("not text", Box::new(|p| fs::write(p, [0xff, 0]).unwrap())),
@@ -1150,6 +1153,7 @@ fn a_template_keeps_effects_blend_modes_and_a_lists_own_trigger() {
 }
 
 /// Who can hold `Tour.openlab`.
+#[cfg(unix)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum HeldBy {
     OpenThroughALink,
@@ -1162,6 +1166,7 @@ enum HeldBy {
 
 /// Sends a request from the first doc (or `from`) and waits for its result alone: a held
 /// worker stays busy meanwhile.
+#[cfg(unix)]
 fn ask_from(r: &mut Rig, from: Option<DocId>, request: Request) -> Outcome {
     let (reply, replies) = openlab_engine::control::reply_channel();
     let id = r.s.request_id();
@@ -1185,6 +1190,7 @@ fn ask_from(r: &mut Rig, from: Option<DocId>, request: Request) -> Outcome {
     result_of(replies.into_inner().1)
 }
 
+#[cfg(unix)]
 fn ask(r: &mut Rig, request: Request) -> Outcome {
     ask_from(r, None, request)
 }
