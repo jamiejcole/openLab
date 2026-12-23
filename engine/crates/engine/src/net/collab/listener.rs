@@ -1380,16 +1380,16 @@ mod tests {
         let host = Host::on(|c| c.hello_timeout = LONG).await;
         let mut anna = host.first_join(&someone()).await;
         let mut crowd = Vec::new();
-        for _ in 0..300 {
-            crowd.push(
-                TcpStream::connect(("127.0.0.1", host.port()))
-                    .await
-                    .unwrap(),
-            );
-        }
-        // Every one past the limit is closed at once.
-        for tcp in crowd.iter_mut().skip(MAX_AT_DOOR_PER_ADDRESS) {
-            closed(tcp).await;
+        for n in 0..300 {
+            let mut tcp = TcpStream::connect(("127.0.0.1", host.port()))
+                .await
+                .unwrap();
+            if n < MAX_AT_DOOR_PER_ADDRESS {
+                crowd.push(tcp);
+            } else {
+                // Closed at once. Not kept, as a Mac's process may have only 256 files open.
+                closed(&mut tcp).await;
+            }
         }
         assert_eq!(
             lock(&host.listener.shared.door).values().sum::<usize>(),
