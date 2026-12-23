@@ -466,6 +466,7 @@ impl Front {
         let place = |typing, list, sheet, recording| keys::Place {
             typing,
             list,
+            clipboard: list,
             question: doing.question,
             sheet,
             recording,
@@ -473,12 +474,15 @@ impl Front {
         };
         Some(match self {
             Self::Main { typing, list } => (
-                place(
-                    typing,
-                    list && !doing.question,
-                    doing.sheet,
-                    doing.recording || doing.capture,
-                ),
+                keys::Place {
+                    clipboard: !doing.question,
+                    ..place(
+                        typing,
+                        list && !doing.question,
+                        doing.sheet,
+                        doing.recording || doing.capture,
+                    )
+                },
                 false,
             ),
             Self::List { typing, .. } => (place(typing, true, false, false), false),
@@ -956,6 +960,7 @@ pub(crate) mod tests {
         keys::Place {
             typing,
             list,
+            clipboard: list,
             question: false,
             sheet: false,
             recording: false,

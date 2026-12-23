@@ -277,7 +277,7 @@ impl Board<'_> {
         let has = self.enabled
             && self.typing.is_none()
             && held
-            && !ui.ctx().text_edit_focused()
+            && (super::controls::asking(ui.ctx()) || !ui.ctx().text_edit_focused())
             && super::curve::keeps_keys(ui, id);
         if !has {
             ui.data_mut(|d| d.remove::<u64>(last));
@@ -285,7 +285,7 @@ impl Board<'_> {
         }
         ui.data_mut(|d| d.insert_temp(last, pass));
         super::curve::holds_keys(ui, id, false, false);
-        if pressed || super::controls::menu_open(ui.ctx()) {
+        if pressed || super::controls::keys_elsewhere(ui.ctx()) {
             return;
         }
         let keys: Vec<Key> = ui.input(|i| {
