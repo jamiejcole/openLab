@@ -52,16 +52,23 @@ fn unknown(name: &str) -> io::Error {
 #[cfg(windows)]
 const LIST_AGE: Duration = Duration::from_millis(500);
 
+/// How long senders wait for a reading under way: well inside the age at which a message is
+/// dropped as late.
+#[cfg(windows)]
+const LIST_WAIT: Duration = Duration::from_millis(500);
+
 /// What a reading found, or why it failed.
 #[cfg(any(windows, test))]
 type Reading<T> = Result<std::sync::Arc<T>, (io::ErrorKind, String)>;
 
 /// The last reading of something slow to read, which every sender shares. It is read at most
-/// once in `age`, and never with the lock held: while one sender reads, the others go on with
-/// the last reading, and only before the first do they wait.
+/// once in `age`, and never with the lock held. A reading within its age is used at once; past
+/// it, senders wait for the one under way, as what they have may predate an adapter's return.
+/// No wait outlasts a reading `wait` old: then they go on with the last one.
 #[cfg(any(windows, test))]
 struct Kept<T> {
     age: Duration,
+    wait: Duration,
     state: std::sync::Mutex<KeptState<T>>,
     read: std::sync::Condvar,
 }
@@ -69,17 +76,27 @@ struct Kept<T> {
 #[cfg(any(windows, test))]
 struct KeptState<T> {
     last: Option<(std::time::Instant, Reading<T>)>,
-    reading: bool,
+    /// When the reading under way began.
+    reading: Option<std::time::Instant>,
+    /// Readings finished, so a sender that waited takes the one it waited for.
+    finished: u64,
+    /// Senders that have begun a wait.
+    #[cfg(test)]
+    waited: usize,
 }
 
 #[cfg(any(windows, test))]
 impl<T> Kept<T> {
-    fn new(age: Duration) -> Self {
+    fn new(age: Duration, wait: Duration) -> Self {
         Self {
             age,
+            wait,
             state: std::sync::Mutex::new(KeptState {
                 last: None,
-                reading: false,
+                reading: None,
+                finished: 0,
+                #[cfg(test)]
+                waited: 0,
             }),
             read: std::sync::Condvar::new(),
         }
@@ -87,21 +104,37 @@ impl<T> Kept<T> {
 
     fn get(&self, read: impl FnOnce() -> io::Result<T>) -> io::Result<std::sync::Arc<T>> {
         let mut state = crate::lock(&self.state);
+        let seen = state.finished;
         loop {
             if let Some((at, last)) = &state.last
-                && (state.reading || at.elapsed() < self.age)
+                && (state.finished != seen || at.elapsed() < self.age)
             {
                 return unkept(last);
             }
-            if !state.reading {
+            let Some(began) = state.reading else {
                 break;
+            };
+            let left = self.wait.saturating_sub(began.elapsed());
+            if left.is_zero() {
+                return match &state.last {
+                    Some((_, last)) => unkept(last),
+                    None => Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "the system has not listed its network interfaces",
+                    )),
+                };
+            }
+            #[cfg(test)]
+            {
+                state.waited += 1;
             }
             state = self
                 .read
-                .wait(state)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                .wait_timeout(state, left)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
         }
-        state.reading = true;
+        state.reading = Some(std::time::Instant::now());
         drop(state);
         // Ends the reading even if `read` panics, so no sender waits for it for ever.
         let done = Done(self);
@@ -109,7 +142,10 @@ impl<T> Kept<T> {
             .map(std::sync::Arc::new)
             .map_err(|e| (e.kind(), e.to_string()));
         let out = unkept(&found);
-        crate::lock(&self.state).last = Some((std::time::Instant::now(), found));
+        let mut state = crate::lock(&self.state);
+        state.last = Some((std::time::Instant::now(), found));
+        state.finished += 1;
+        drop(state);
         drop(done);
         out
     }
@@ -121,7 +157,7 @@ struct Done<'a, T>(&'a Kept<T>);
 #[cfg(any(windows, test))]
 impl<T> Drop for Done<'_, T> {
     fn drop(&mut self) {
-        crate::lock(&self.0.state).reading = false;
+        crate::lock(&self.0.state).reading = None;
         self.0.read.notify_all();
     }
 }
@@ -155,7 +191,7 @@ impl Interfaces {
     ) -> Self {
         Self {
             read,
-            listed: Kept::new(age),
+            listed: Kept::new(age, LIST_WAIT),
         }
     }
 
@@ -351,13 +387,13 @@ mod tests {
             reads.set(reads.get() + 1);
             found
         };
-        let kept = Kept::new(Duration::from_secs(3600));
+        let kept = Kept::new(Duration::from_secs(3600), Duration::ZERO);
         for _ in 0..240 {
             assert_eq!(*kept.get(|| read(Ok(7))).unwrap(), 7);
         }
         assert_eq!(reads.get(), 1);
 
-        let kept = Kept::<u8>::new(Duration::from_secs(3600));
+        let kept = Kept::<u8>::new(Duration::from_secs(3600), Duration::ZERO);
         for _ in 0..240 {
             let e = kept
                 .get(|| read(Err(io::Error::other("no list"))))
@@ -367,24 +403,57 @@ mod tests {
         assert_eq!(reads.get(), 2);
 
         // One too old is read again.
-        let kept = Kept::new(Duration::ZERO);
+        let kept = Kept::new(Duration::ZERO, Duration::ZERO);
         kept.get(|| read(Ok(1))).unwrap();
         assert_eq!(*kept.get(|| read(Ok(2))).unwrap(), 2);
         assert_eq!(reads.get(), 4);
     }
 
+    /// A read that does not end holds up no sender past the bound: they go on with the last
+    /// list, and with none yet they are told so. Neither reads a second time.
     #[test]
-    fn a_reading_under_way_holds_up_no_other_sender() {
-        let kept = Kept::new(Duration::ZERO);
-        kept.get(|| Ok(1)).unwrap();
+    fn a_reading_that_overruns_is_not_waited_for_and_the_lock_is_free() {
+        let kept = Kept::<u8>::new(Duration::ZERO, Duration::ZERO);
+        let first = kept.get(|| {
+            let e = kept.get(|| panic!("read twice at once")).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+            Ok(1)
+        });
+        assert_eq!(*first.unwrap(), 1);
         let fresh = kept.get(|| {
             assert!(kept.state.try_lock().is_ok());
-            // Another sender meanwhile: the last reading, and no second one.
-            let other = kept.get(|| panic!("read twice at once"))?;
-            assert_eq!(*other, 1);
+            assert_eq!(*kept.get(|| panic!("read twice at once"))?, 1);
             Ok(2)
         });
         assert_eq!(*fresh.unwrap(), 2);
+    }
+
+    /// Cues fired together just after an adapter returns: the second must not be answered from
+    /// the list made while it was away, while the first is still reading the new one.
+    #[test]
+    fn a_sender_takes_the_reading_under_way_over_one_past_its_age() {
+        let kept = Kept::new(Duration::ZERO, Duration::from_secs(3600));
+        kept.get(|| Ok("away")).unwrap();
+        let (begun, has_begun) = std::sync::mpsc::channel();
+        let (finish, may_finish) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let kept = &kept;
+            scope.spawn(move || {
+                kept.get(|| {
+                    begun.send(()).unwrap();
+                    may_finish.recv().unwrap();
+                    Ok("back")
+                })
+                .unwrap();
+            });
+            has_begun.recv().unwrap();
+            let second = scope.spawn(|| *kept.get(|| panic!("read twice at once")).unwrap());
+            crate::spin::spin_until("the second sender neither waited nor answered", || {
+                second.is_finished() || crate::lock(&kept.state).waited > 0
+            });
+            finish.send(()).unwrap();
+            assert_eq!(second.join().unwrap(), "back");
+        });
     }
 
     #[cfg(windows)]

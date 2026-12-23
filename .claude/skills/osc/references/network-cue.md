@@ -62,6 +62,7 @@ While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick
 - `control/netout/interface.rs` makes the sockets. macOS: `IP_BOUND_IF` by index (`if_nametoindex`). Linux: `SO_BINDTODEVICE` (a name over 15 bytes or empty is refused first: the kernel would cut it short, or unbind). Windows: `IP_UNICAST_IF` (IPv6: `IPV6_UNICAST_IF`), `IP_MULTICAST_IF`.
   It also binds to the adapter's IPv4 address (the one on the destination's subnet, else its first), which covers limited broadcast and stops the system sending by another. UDP sockets may send to broadcast addresses.
 - Windows finds the adapter by name as messages are sent (crate `openlab-adapters`, one list for engine and app), so one that goes away fails sends and one that comes back, under any number or address, is used again.
-  Sender threads share one reading of the list: at most one in 500 ms, a failed send or a missing adapter included, and never under their lock (while one reads, the others use the last).
+  Sender threads share one reading of the list: at most one in 500 ms, a failed send or a missing adapter included, and never under their lock.
+  Past that age they wait for the read under way, until it is 500 ms old; then, or if it hangs, they use the last list.
 - A failed UDP send by an interface drops its socket and is tried once more on a new one by the same name, on every system.
 - UDP sockets are kept per family and route (`MAX_UDP_SOCKETS`) so the source port stays one.
