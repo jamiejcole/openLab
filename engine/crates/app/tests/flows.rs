@@ -8007,3 +8007,30 @@ fn the_app_quits_with_an_engine_that_does_not_answer() {
         "the app stayed: its close failed and the quit was dropped"
     );
 }
+
+/// Renumber puts a prefix and a suffix round the numbers, as the Mac's sheet does.
+#[test]
+fn cues_are_renumbered_with_a_prefix_and_a_suffix() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0]);
+    let (first, last) = (title_at(&s, 0), title_at(&s, 1));
+    s.click_at(s.row(&first).center(), NONE);
+    s.click_at(s.row(&last).center(), Modifiers::SHIFT);
+    s.key(CTRL, Key::R);
+    let typed = |s: &mut Screen, name: &str, text: &str| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+        s.click_at(at.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text(text);
+    };
+    typed(&mut s, strings::RENUMBER_START, "10");
+    typed(&mut s, strings::RENUMBER_STEP, "5");
+    typed(&mut s, strings::RENUMBER_PREFIX, "A");
+    typed(&mut s, strings::RENUMBER_SUFFIX, "b");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    let numbers: Vec<_> = (s.window().rows.all().iter())
+        .map(|r| s.store().cue(r.cue).unwrap().number.clone().unwrap())
+        .collect();
+    assert_eq!(numbers, ["A10b", "A15b"]);
+}

@@ -1330,8 +1330,8 @@ impl App {
                                 ids,
                                 start,
                                 increment,
-                                prefix: String::new(),
-                                suffix: String::new(),
+                                prefix: question.prefix.clone(),
+                                suffix: question.suffix.clone(),
                             };
                             self.edit(key, command, None);
                         }
