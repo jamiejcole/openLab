@@ -19,7 +19,8 @@ extension AppController {
                 Task { await self.closeWorkspace(store) }
             }
             wc.onGo = { [weak self, weak wc] in
-                let target = wc.flatMap { $0.goTarget(from: $0.cueList) }
+                // The button fires the list the GO area names, wherever the keys are.
+                let target = wc.flatMap { $0.standbyList }
                 Task { await self?.go(store, list: wc?.cueList, target: target) }
             }
             wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }

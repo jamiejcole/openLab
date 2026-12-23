@@ -319,7 +319,7 @@ final class CueListInspectorEngineTests: XCTestCase {
     }
 }
 
-/// A cue list or cart started by its own triggers (Q1710 to Q1717, Q1800 to Q1805), as the operator sets and
+/// A cue list or cart started by its own triggers (Q1710 to Q1717, Q1800 to Q1804), as the operator sets and
 /// uses them: the app with the real engine, a second list holding a Wait cue beside the Demo show's.
 @MainActor
 final class CueListTriggerFlowTests: ListWindowHarness {

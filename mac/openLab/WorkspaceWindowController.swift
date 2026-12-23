@@ -543,6 +543,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // Key, not only in front: GO goes to the key window, and with two workspaces the other
         // one may hold the keys while this one's report is used.
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        // Shown for its fault, not gone to: GO stays where it is.
+        goView = cueList
         window?.makeKeyAndOrderFront(nil)
         guard !isShowMode else { return }
         setVisible(.inspector, true)
@@ -811,8 +813,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// With the GO area put away the footer says which list GO fires while it is not the one shown.
     private func syncFooterGoList() {
-        let said = !masthead.isHidden || cueList.showsCart
-        footer.showGoList(said ? nil : store.goListName(notShown: cueList.listID))
+        let name = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
+        // While notes are typed the GO area keeps their cue's line, and says nothing of another list.
+        let said = !masthead.isHidden && masthead.goList == name
+        footer.showGoList(said ? nil : name)
     }
 
     /// A cart has no playhead to stand by: in Show Mode the window shows no masthead over one (QLab 5,

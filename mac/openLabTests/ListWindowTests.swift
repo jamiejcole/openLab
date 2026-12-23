@@ -251,6 +251,52 @@ final class ListWindowTests: ListWindowHarness {
         XCTAssertFalse(store.played.contains(intro), "and fired nothing")
     }
 
+    /// With a list window's list under GO, the GO area names it; the popped-out inspector's Space and the
+    /// main window's GO button both fire what it names, not the list the main window shows.
+    func testTheGoAreasListIsFiredFromTheInspectorsWindowAndTheGoButton() async throws {
+        let other = try await addList("Second")
+        let opened = try XCTUnwrap(wc.openListWindow(other))
+        var made: [ModelID] = []
+        for _ in 0..<3 {
+            let cue = await opened.editor.add(.memo)
+            made.append(try XCTUnwrap(cue))
+        }
+        await assertEventually { made.allSatisfy { opened.cueList.node($0) != nil } }
+        opened.cueList.select([made[0]])
+        await assertEventually { self.store.engineHeads[other] == made[0] }
+        keyWindowOverride = opened.window
+        wc.followKeyWindow(byPressAt: nil)
+        XCTAssertEqual(wc.masthead.goList, "Second")
+        XCTAssertTrue(opened.goLabel.isHidden, "its own window has nothing to say")
+
+        wc.popOutInspector(present: false)
+        keyWindowOverride = wc.inspectorWindow?.window
+        app.performNow(.go, isRepeat: false)
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.store.played.contains(made[0]) }
+        XCTAssertFalse(store.played.contains(intro))
+
+        keyWindowOverride = opened.window
+        XCTAssertEqual(wc.masthead.goList, "Second")
+        wc.masthead.goButton.performClick(nil)
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.store.played.contains(made[1]) }
+        XCTAssertFalse(store.played.contains(intro))
+        XCTAssertEqual(store.playheads[list], intro, "the main list did not move")
+
+        // Inspecting a cue of the main list from Warnings shows it and leaves GO where it is.
+        wc.inspect(cue: intro, tab: nil)
+        XCTAssertEqual(store.goList, other)
+        // Coming to the main window is going to its list.
+        keyWindowOverride = opened.window
+        wc.followKeyWindow(byPressAt: nil)
+        keyWindowOverride = wc.window
+        wc.followKeyWindow(byPressAt: nil)
+        XCTAssertEqual(store.goList, list)
+        XCTAssertNil(wc.masthead.goList)
+        XCTAssertFalse(opened.goLabel.isHidden)
+    }
+
     /// Checklist: a cue is edited in one window → the other window's row redraws at once.
     func testACueEditedInOneWindowRedrawsTheOtherWindowsRow() async throws {
         let opened = try await openFromSidebar(list)
