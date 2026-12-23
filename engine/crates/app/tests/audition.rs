@@ -819,11 +819,29 @@ fn flow_17_panic_fades_and_cuts_show_and_audition_together_and_always_audition_s
     click(&mut s, RADIO);
     s.key(NONE, Key::Space);
     in_time(&mut s, "the audition", |s| auditions(s, RADIO));
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(&strings::active_count_tab(2));
+    // How many rows of Active Cues lead their times with the word.
+    let lead = |s: &Screen, word: &str| {
+        let words = s.drawn_words();
+        let rows = words
+            .iter()
+            .filter(|w| w.0.starts_with(&format!("{word}  ")));
+        rows.count()
+    };
+    assert_eq!(lead(&s, strings::AUDITIONING), 1);
     s.key(NONE, Key::Escape);
     s.settle();
     for id in [cue(201), cue(204)] {
         assert_eq!(s.store().state(id).state, WireCueState::Stopping);
     }
+    let stopping = strings::state_title(WireCueState::Stopping);
+    assert_eq!(
+        lead(&s, &stopping),
+        2,
+        "the audition says it is stopping too"
+    );
+    assert_eq!(lead(&s, strings::AUDITIONING), 0);
     s.key(NONE, Key::Escape);
     in_time(&mut s, "both cut", |s| {
         said(s, RAIN).is_empty() && said(s, RADIO).is_empty()
