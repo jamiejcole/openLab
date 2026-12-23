@@ -19,6 +19,7 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
+mod audition_pictures;
 mod auditions;
 mod chain_builder;
 mod chains;
@@ -322,6 +323,9 @@ pub struct ControlConfig {
     /// The stage host the engine runs for video output (docs/protocol.md section 5); `None`: no video
     /// output (tests that do not need it).
     pub stage_host: Option<crate::stage::StageHostConfig>,
+    /// Test support: the auditions' stage host, in place of another run as `stage_host` says.
+    #[cfg(feature = "test-support")]
+    pub audition_host: Option<crate::stage::StageHostConfig>,
     /// Test support: how Video cues' files are probed instead of the stage host's `--probe`
     /// (a test wraps the real probe to hold an answer back).
     #[cfg(feature = "test-support")]
@@ -401,6 +405,8 @@ impl ControlConfig {
             awake: None,
             osc: None,
             stage_host: None,
+            #[cfg(feature = "test-support")]
+            audition_host: None,
             #[cfg(feature = "test-support")]
             picture_probe: None,
             #[cfg(feature = "test-support")]
@@ -491,7 +497,7 @@ struct Engine {
     streamer: DiskStreamer,
     /// Mixer voice ids: engine-wide, never reused (shared by every workspace).
     voice_ids: VoiceIds,
-    /// The auditions' voices each doc holds, for the most there may be together
+    /// The auditions each doc has, for the most there may be together
     /// ([`auditions::MAX_AUDITIONS`]).
     auditions: std::collections::BTreeMap<DocId, usize>,
     patches: Patches,
@@ -598,6 +604,8 @@ struct Engine {
     fonts: fonts::FontChecks,
     /// Video cues' pictures on the stage host.
     pictures: pictures::Pictures,
+    /// The pictures of auditions, and their stage host (PB-09).
+    aside: audition_pictures::AuditionPictures,
     /// The next doc's id; never reused.
     next_doc: u64,
     /// Docs open (log lines name their doc while there are several).
@@ -1025,6 +1033,7 @@ impl Control {
             stages: stages::Stages::default(),
             fonts: fonts::FontChecks::default(),
             pictures: pictures::Pictures::default(),
+            aside: audition_pictures::AuditionPictures::default(),
             next_doc: 0,
             open_docs: 0,
             primes: std::collections::BTreeMap::new(),

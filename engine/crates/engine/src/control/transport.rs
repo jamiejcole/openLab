@@ -13,9 +13,6 @@ use super::fire::Fired;
 use super::voices::Effects;
 use super::{Control, DocCx, DocId, Inbox, voices};
 
-/// The refusal of the audition windows (PB-09): pictures are not auditioned yet.
-pub(super) const NO_AUDITION: &str = "this openLab has no audition windows yet";
-
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
 enum Press {
@@ -27,10 +24,6 @@ enum Press {
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
-        // Refused before it comes here; whatever else asks starts nothing either.
-        if self.audition_refusal(&action).is_some() {
-            return;
-        }
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.
@@ -96,7 +89,7 @@ impl DocCx<'_> {
         // action, where its plan (trims, slices, loops) first stands there.
         let action = match action {
             TransportAction::Seek { cue, position } if self.is_video(cue) => {
-                match self.video_seek_point(cue, position) {
+                match self.seek_point(cue, position) {
                     Some(position) => TransportAction::Seek { cue, position },
                     // A still, or a movie not probed: no point to go to.
                     None => return,
@@ -139,7 +132,12 @@ impl DocCx<'_> {
             // Stops held for a GO's pictures to open go with everything else, not after it.
             if matches!(scope, Scope::All) {
                 let end = (self.doc.model.engine().panic_end()).filter(|e| panic && *e > now);
-                self.release_held_stops(end);
+                let mut fx = Effects::default();
+                self.release_held_stops(end, &mut fx);
+                self.follow(fx, now);
+                if press != Press::Timecode {
+                    self.release_held_audition_stops(end, now);
+                }
             }
             self.silence_orphans(scope, now);
             // Incoming timecode stops the show alone.

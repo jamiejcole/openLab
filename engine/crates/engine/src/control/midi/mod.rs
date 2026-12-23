@@ -494,9 +494,6 @@ impl DocCx<'_> {
             }),
         };
         if let Some(transport) = transport {
-            if let Some(why) = self.audition_refusal(&transport) {
-                return self.msc_warning(format!("{}: {why}", action.words()), "midi");
-            }
             self.midi_transport(transport, now);
         }
     }

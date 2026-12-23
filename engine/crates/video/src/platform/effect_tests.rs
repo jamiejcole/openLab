@@ -111,6 +111,7 @@ fn layer(stage: (u32, u32), first: u64, cues: &[Cue]) -> Layer {
                 at_refresh: false,
                 geometry: c.geometry,
                 look: c.look,
+                guest: false,
             })
             .collect(),
         place: Placement::whole(stage.0, stage.1),
@@ -1107,6 +1108,118 @@ fn a_new_picture_takes_the_room_of_a_blend() {
             assert_eq!(room.broken, want, "{most}, {look:?}");
         }
     }
+}
+
+/// `layer`, its cues auditioned beside the show's.
+fn auditioned(mut layer: Layer) -> Layer {
+    layer.cues.iter_mut().for_each(|c| c.guest = true);
+    layer
+}
+
+/// Room for the show's blend and not for one of an audition too, on another display or another
+/// stage of the same one, whichever comes first and with the last frames still under way: the
+/// show's stays blended (or is as soon as those are done), the audition is drawn as Normal and
+/// told once, and nothing is asked for at every frame. Once there is room it blends too.
+#[test]
+fn an_auditioned_blend_gives_way_to_the_shows() {
+    let size = (64, 36);
+    let show = layer(size, 1, &[Cue::solid([9; 4], mode(BlendMode::Add))]);
+    let tried = auditioned(on_stage(1, layer(size, 2, &show_cue())));
+    for beside in [false, true] {
+        for most in [2, 3] {
+            for first in ["show", "audition"] {
+                let what = format!("beside {beside}, {most} textures, {first} first");
+                let mut painter = Counting::painter(most);
+                let mut told = Vec::new();
+                let mut flights: Vec<Flight> = Vec::new();
+                let (mut skipped, mut asked) = (0, 0);
+                for frame in 0..40 {
+                    let shows = first == "show" || frame >= 3;
+                    let tries = first == "audition" || frame >= 3;
+                    let show = shows.then(|| show.clone());
+                    let tried = tries.then(|| tried.clone());
+                    let targets: Vec<Vec<Layer>> = if beside {
+                        vec![show.into_iter().chain(tried).collect()]
+                    } else {
+                        vec![show.into_iter().collect(), tried.into_iter().collect()]
+                    };
+                    for (target, layers) in targets.iter().enumerate() {
+                        painter.draw_on(target);
+                        // Displays of one size blend with the same textures in turn.
+                        let size = [size, (128, 72)][target];
+                        match try_planned(&mut painter, size, layers, true) {
+                            Ok(plan) => {
+                                let of_show = layers.iter().any(|l| !l.cues[0].guest);
+                                if of_show {
+                                    assert_eq!(blended(&plan), 1, "{what}, frame {frame}");
+                                } else if shows {
+                                    assert_eq!(blended(&plan), 0, "{what}, frame {frame}");
+                                }
+                                flights.push(sent(&mut painter, plan));
+                            }
+                            Err(_) => {
+                                assert!(painter.may_fit_next(), "{what}, frame {frame}");
+                                skipped += 1;
+                            }
+                        }
+                    }
+                    // The graphics card is two draws behind.
+                    let done = flights.len().saturating_sub(2);
+                    flights.drain(..done);
+                    let events = painter.effects_events::<()>(None);
+                    told.extend(events.into_iter().map(|(p, _)| p));
+                    if frame == 10 {
+                        asked = painter.device().refused.get();
+                    }
+                }
+                assert_eq!(told, [Some(2)], "{what}");
+                assert!(skipped <= 6, "{what}: {skipped} skipped");
+                assert_eq!(painter.device().refused.get(), asked, "{what}: asked on");
+
+                painter.device().most.set(usize::MAX);
+                painter.picture_gone();
+                painter.draw_on(0);
+                let both = [show.clone(), tried.clone()];
+                assert_eq!(
+                    blended(&planned(&mut painter, size, &both, true)),
+                    2,
+                    "{what}"
+                );
+            }
+        }
+    }
+}
+
+fn show_cue() -> [Cue; 1] {
+    [Cue::solid([9; 4], mode(BlendMode::Multiply))]
+}
+
+/// No room for the picture of an audition itself: it is over, alone, and the show's cue below it
+/// goes on blended.
+#[test]
+fn an_auditioned_picture_with_no_room_is_over_and_the_shows_blend_stays() {
+    let size = (64, 36);
+    let mut painter = Counting::painter(2);
+    let mut one = layer(size, 1, &show_cue());
+    let first = planned(&mut painter, size, std::slice::from_ref(&one), true);
+    assert_eq!(blended(&first), 1);
+    let of_audition = auditioned(layer(size, 2, &[Cue::solid([9; 4], plain())]));
+    one.cues.extend(of_audition.cues);
+    let mut over = Vec::new();
+    let plan = painter.plan(size, &[one], &[], true, &mut |c, last| {
+        if c.guest && !last {
+            return Err("no memory".into());
+        }
+        if last {
+            over.push(c.picture);
+            return Ok(None);
+        }
+        let texture = Rc::new(1000 + c.picture as u32);
+        Ok(Some((texture, (4, 4), Colour::Premultiplied)))
+    });
+    assert_eq!(blended(&plan.unwrap()), 1);
+    assert_eq!(over, [2]);
+    assert!(painter.effects_events::<()>(None).is_empty());
 }
 
 /// However many regions blend on one display, their textures and the copies of what is below

@@ -9,9 +9,9 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, EffectsState, FileId, FromStage, GridShade, LINK_VERSION, Line, LinkLevel,
-    MonitorLayout, PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState, StageOutput, TextPicture,
-    ToStage, decode_to_stage, effect_range, encode, read_line,
+    Display, EffectsState, FileId, FromStage, GUEST_PICTURES, GridShade, LINK_VERSION, Line,
+    LinkLevel, MAX_PICTURES, MonitorLayout, PACE_MOST_DRIFT, PACE_SLACK, RouteOutput, RouteState,
+    StageOutput, TextPicture, ToStage, decode_to_stage, effect_range, encode, read_line,
 };
 use std::sync::Arc;
 
@@ -64,6 +64,8 @@ pub struct CuePicture {
     pub geometry: VideoGeometry,
     /// Its effects and its blend mode, drawn where the platform has built what draws them.
     pub look: Chain,
+    /// An audition's, beside the show's: the first to go without what there is no room for.
+    pub guest: bool,
 }
 
 /// How long before a jump in a picture's plan (the end of a loop's pass) its decoder is told
@@ -551,6 +553,8 @@ struct Pic {
     /// Its blend mode and effects, and the same as they are drawn.
     look: PictureLook,
     chain: Chain,
+    /// An audition's ([`CuePicture::guest`]).
+    guest: bool,
     /// The operator was told that they are still being built ([`BUILD_LATE`]).
     told_unbuilt: bool,
     /// Its integrated fades, as its last play gave them.
@@ -869,6 +873,7 @@ impl Pic {
             opacity: stopping * faded,
             geometry: self.geometry_at(clock),
             look: self.chain_at(clock),
+            guest: self.guest,
             at_refresh,
         })
     }
@@ -1413,6 +1418,7 @@ impl<P: Platform> Host<P> {
                 geometry,
                 text,
                 look,
+                guest,
             } => {
                 self.drop_picture(picture);
                 if !self.stages.iter().any(|s| s.id == stage) {
@@ -1420,7 +1426,7 @@ impl<P: Platform> Host<P> {
                         picture,
                         reason: "its stage is not there".into(),
                     });
-                } else if self.pics.len() >= openlab_core::stage_link::MAX_PICTURES {
+                } else if self.pics.len() >= MAX_PICTURES + GUEST_PICTURES {
                     out.push(FromStage::PictureFailed {
                         picture,
                         reason: "too many pictures at once".into(),
@@ -1444,6 +1450,7 @@ impl<P: Platform> Host<P> {
                                     geometry,
                                     chain: Chain::from(&look),
                                     look,
+                                    guest,
                                     told_unbuilt: false,
                                     fades: PictureFades::NONE,
                                     ramps: BTreeMap::new(),
@@ -3596,6 +3603,7 @@ pub(crate) mod tests {
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
                 text: None,
+                guest: false,
             },
         )
     }
@@ -4681,6 +4689,7 @@ pub(crate) mod tests {
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
                 text: None,
+                guest: false,
             },
         );
     }
@@ -4857,6 +4866,7 @@ pub(crate) mod tests {
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
                 text: None,
+                guest: false,
             },
         );
         play(&mut h, 1, 0);
@@ -5075,6 +5085,7 @@ pub(crate) mod tests {
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
                 text: None,
+                guest: false,
             },
         );
         assert_eq!(failed(&out), vec![(1, "cannot open this".to_owned())]);
