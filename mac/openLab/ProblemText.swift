@@ -50,6 +50,10 @@ enum ProblemText {
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
+            // A notice that names a patch has words with it and words without.
+            if (w.json["patch"] ?? .null) == .null, let text = text(for: "warning.notice.\(code).noPatch") {
+                return fill(text, w.json, label)
+            }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -164,7 +168,7 @@ enum ProblemText {
     /// a second line under ours.
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
-        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed",
+        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "audition_failed",
     ]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text

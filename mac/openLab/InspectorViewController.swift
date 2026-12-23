@@ -1440,7 +1440,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             store.setLiveFadePreview(!store.liveFadePreview)
             return
         }
-        onTransport?(store.previewing.contains(id) ? .stopPreview(cue: id) : .preview(cue: id))
+        onTransport?(
+            store.previewing.contains(id)
+                ? .stopPreview(cue: id) : .preview(cue: id, audition: store.alwaysAudition))
     }
 
     private var lockedControls: [NSControl] {

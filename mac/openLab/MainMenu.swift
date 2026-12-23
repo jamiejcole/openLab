@@ -320,7 +320,8 @@ enum MainMenu {
     /// in External Editor, Show Cue’s File in Finder, Find Missing Files (after it, as QLab places
     /// its file search), the Fade tools (take
     /// from target, revert a Fade's changes: Shift-Cmd-R), then Live Fade Preview with Highlight
-    /// Related Cues under it.
+    /// Related Cues under it, and the audition items (PB-09), whose keys are the workspace key map's
+    /// (put on the items as they are validated).
     private static func toolsMenu() -> NSMenu {
         menu(
             "menu.tools",
@@ -348,6 +349,10 @@ enum MainMenu {
                 .separator(),
                 liveFadePreviewItem(),
                 item("menu.tools.highlightRelated", #selector(AppDelegate.toggleHighlightRelatedCues(_:))),
+                .separator(),
+                item("menu.transport.auditionGo", #selector(AppDelegate.auditionGo(_:))),
+                item("menu.transport.auditionPreview", #selector(AppDelegate.auditionPreview(_:))),
+                item("menu.tools.alwaysAudition", #selector(AppDelegate.toggleAlwaysAudition(_:))),
             ])
     }
 

@@ -33,6 +33,14 @@ final class MastheadView: NSView, NSTextViewDelegate {
     let goFlash = NSView()
     /// Whether the GO button shows its protection border.
     private(set) var goProtectionShown = false
+    /// Always audition is on (PB-09): the button is blue, as its GO is not heard in the house.
+    var alwaysAudition = false {
+        didSet {
+            guard alwaysAudition != oldValue else { return }
+            applyGoTitle()
+            applyColours()
+        }
+    }
     /// How many times the area flashed (tests: a flash fades by itself).
     private(set) var goFlashes = 0
     /// How long the flash stays up.
@@ -163,7 +171,10 @@ final class MastheadView: NSView, NSTextViewDelegate {
         goButton.attributedTitle = NSAttributedString(
             string: title,
             attributes: [.font: NSFont.systemFont(ofSize: size, weight: .regular), .foregroundColor: Self.goText])
-        goButton.setAccessibilityLabel(loc(showsCart ? "masthead.preview" : "masthead.go.label"))
+        let label = loc(showsCart ? "masthead.preview" : "masthead.go.label")
+        goButton.setAccessibilityLabel(
+            alwaysAudition ? String(format: loc("masthead.go.auditions"), label) : label)
+        goButton.toolTip = alwaysAudition ? loc("masthead.go.auditions.tip") : nil
         goButton.isHidden = showsCart && isShowMode
     }
 
@@ -195,6 +206,9 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// QLab's GO button: a grey-violet face with a green edge. Dark enough under white text to read in the
     /// light appearance too.
     static let goFill = NSColor(srgbRed: 0.43, green: 0.43, blue: 0.56, alpha: 1)
+    /// The GO button's face while always audition is on: a blue white text reads on in both appearances.
+    static let auditionFill = NSColor(srgbRed: 0.05, green: 0.40, blue: 0.87, alpha: 1)
+    static let auditionEdge = NSColor(srgbRed: 0.45, green: 0.72, blue: 1, alpha: 1)
     /// The standby line's and notes' boxes: a step off the window's background in either appearance.
     static let boxFill = NSColor(name: nil) { a in
         a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -204,10 +218,11 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// Layer colours are fixed when set: they are resolved again whenever the appearance changes.
     private func applyColours() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            goButton.layer?.backgroundColor = Self.goFill.cgColor
-            // The green edge, red while double-GO protection is in force.
+            goButton.layer?.backgroundColor = (alwaysAudition ? Self.auditionFill : Self.goFill).cgColor
+            // The green edge (a light blue one while GO auditions), red while double-GO protection is in force.
+            let edge = alwaysAudition ? Self.auditionEdge : NSColor.systemGreen
             goButton.layer?.borderWidth = goProtectionShown ? 4 : 3
-            goButton.layer?.borderColor = (goProtectionShown ? NSColor.systemRed : NSColor.systemGreen).cgColor
+            goButton.layer?.borderColor = (goProtectionShown ? NSColor.systemRed : edge).cgColor
             standbyField.layer?.backgroundColor = Self.boxFill.cgColor
             notesScroll.needsDisplay = true
         }

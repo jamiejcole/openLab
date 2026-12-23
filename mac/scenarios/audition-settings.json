@@ -1,0 +1,27 @@
+{
+  "about": "Audition (#692): Workspace Settings > Audition. Six rows with their first choices and grey Edit buttons; the Audio, Video and patch-cue menus open; Headphones chosen, its Edit on; the window at its least size.",
+  "show": "Audition",
+  "media": {
+    "media/a.wav": 30,
+    "media/b.wav": 0.5,
+    "media/c.wav": 0.5,
+    "media/d.wav": 30
+  },
+  "steps": [
+    {"device": "restore", "output": 2},
+    {"advance": 2},
+    {"focus": "settings"},
+    {"tab": "audition"},
+    {"shot": "first-look"},
+    {"open_menu": "settings-audition-audio"},
+    {"shot": "audio-choices"},
+    {"choose": "settings-audition-audio", "item": "Headphones"},
+    {"shot": "headphones-chosen"},
+    {"open_menu": "settings-audition-video"},
+    {"shot": "video-choices"},
+    {"open_menu": "settings-audition-patch_cues"},
+    {"shot": "patch-cue-choices"},
+    {"resize": [100, 100]},
+    {"shot": "least"}
+  ]
+}

@@ -110,6 +110,11 @@ Q1773 | An auditioning cue shows its time and its level meter as a playing one d
 Q1774 | Always audition turns only the app's own GO and Preview into auditions; cue hotkeys, cart tiles, triggers, MIDI GO and OSC `/go` play in the show, and what runs when it is switched goes on where it is | assumed 2026-12-23 (#692 design; searched: always audition)
 Q1775 | While always audition is on, a warning stands in the workspace's warnings and the pre-show check counts it as a problem, in Show Mode or not | assumed 2026-12-23 (searched: always audition, show mode)
 Q1776 | Audition GO and Audition Preview by MIDI or a custom OSC address act on the active list as GO and Preview Selected do, with the right GO needs, whether always audition is on or off | assumed 2026-12-23 (searched: audition, osc controls)
+Q1810 | While always audition is on, the app's own GO also means a cart's Preview button and Space, and Preview the inspector's preview, a Network cue's Send and a MIDI cue's Send Now: all audition | assumed 2026-12-23 (searched: always audition, cart, send)
+Q1811 | An auditioning cue's row shows a mark of its own (headphones round a play mark, blue) in the running mark's place, naming its wait as the running mark does; a preview, paused or stopping audition shows it beside the state mark | assumed 2026-12-23 (searched: audition, status icon; no shot)
+Q1812 | While always audition is on, the footer's cue count gives way to words that say so and where the sound goes (the show's outputs, no output, or the patch's name); a list window's footer says it too | assumed 2026-12-23 (#692 design; searched: always audition, footer; no shot)
+Q1813 | Audition is a settings category of its own, last in the list; the three Tools items stand last in that menu; always audition has no key | assumed 2026-12-23 (searched: always audition, shortcut; no shot)
+Q1814 | Bringing a key map in, or the default one back, takes no key from a cue: an action whose default key is a cue's hotkey gets none, the rest comes in, and a message counts them | assumed 2026-12-23 (searched: key map reset, hotkey clash)
 
 ## Basics and Triggers fields
 Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarmed, broken, already loaded or running is left alone; a group auto-loads as Load does | manual p. 128 + assumed

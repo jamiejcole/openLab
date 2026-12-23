@@ -18,16 +18,22 @@ extension AppController {
                 guard let self, let store else { return }
                 Task { await self.closeWorkspace(store) }
             }
-            wc.onGo = { [weak self, weak wc] in Task { await self?.go(store, list: wc?.cueList) } }
+            wc.onGo = { [weak self, weak wc] in
+                // As the button shows at the click.
+                let audition = store.alwaysAudition
+                Task { await self?.go(store, list: wc?.cueList, audition: audition) }
+            }
             wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }
             wc.onResumeAll = { [weak self] in Task { await self?.run(.resumeAll, on: store) } }
             wc.onPanic = { [weak self] in Task { _ = await self?.panicAll() } }
             wc.onResetAll = { [weak self] in Task { await self?.run(.resetAll, on: store) } }
             wc.onCommand = { [weak self, weak wc] command, cues in
-                Task { await self?.perform(command, on: wc, cues: cues, list: wc?.cueList) }
+                let audition = store.alwaysAudition
+                Task { await self?.perform(command, on: wc, cues: cues, list: wc?.cueList, audition: audition) }
             }
             wc.onListWindowCommand = { [weak self, weak wc] command, cues, list in
-                Task { await self?.perform(command, on: wc, cues: cues, list: list) }
+                let audition = store.alwaysAudition
+                Task { await self?.perform(command, on: wc, cues: cues, list: list, audition: audition) }
             }
             wc.onCueAction = { [weak self] action in Task { await self?.run(action, on: store) } }
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }

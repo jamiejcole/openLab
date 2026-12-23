@@ -6,8 +6,13 @@ import AppKit
 enum TransportCommand: String, CaseIterable, Codable, Sendable {
     case go, stopAll, pauseAll, resumeAll, resetAll, panic
     case loadSelected, startSelected, pauseResumeSelected, stopSelected, panicSelected, resetSelected, previewSelected
+    /// GO and Preview on the audition outputs (PB-09), whether always audition is on or off.
+    case auditionGo, auditionPreview
 
     var titleKey: String { "menu.transport.\(rawValue)" }
+
+    /// Always on the audition outputs.
+    var isAudition: Bool { self == .auditionGo || self == .auditionPreview }
 }
 
 /// A key and modifiers in the form `NSMenuItem` takes (`key` lowercase; modifiers in `mask`).
@@ -92,6 +97,8 @@ extension WorkspaceKey {
         case .pauseResumeSelected: return .pauseResumeSelected
         case .previewSelected: return .previewSelected
         case .panicSelected: return .panicSelected
+        case .auditionGo: return .auditionGo
+        case .auditionPreview: return .auditionPreview
         default: return nil
         }
     }
@@ -130,17 +137,21 @@ extension WorkspaceKey {
 
     var titleKey: String { command?.titleKey ?? "keymap.action.\(rawValue)" }
 
-    /// The key-map page's columns: the workspace actions, then the cue-editing actions.
-    static let workspaceActions = allCases.filter { $0.command != nil }
+    /// The key-map page's columns: the workspace actions, each audition one under the one it is like, then
+    /// the cue-editing actions.
+    static let workspaceActions: [WorkspaceKey] = [
+        .go, .auditionGo, .pauseAll, .resumeAll, .loadSelected, .pauseResumeSelected, .previewSelected,
+        .auditionPreview, .panicSelected,
+    ]
     static let editingActions = allCases.filter { $0.editKey != nil }
-    /// The actions with a row on the page. The audition keys have none until the app acts on them (#692).
+    /// The actions with a row on the page.
     static let listed = workspaceActions + editingActions
 }
 
 /// The key map of one workspace, read from its `settings.hotkeys` (QLab keeps it per workspace).
 /// How each model field maps:
 /// - `go`, `pause_all`, `resume_all` and the selected-cue keys `load_selected`, `pause_resume_selected`,
-///   `preview_selected`, `panic_selected`: bound as
+///   `preview_selected`, `panic_selected`, `audition_go`, `audition_preview`: bound as
 ///   given, the engine's own map. Absent: the default (`WorkspaceKey.defaultChord`); `null`: no key.
 /// - The cue-editing keys `edit_number` ... `toggle_flag` (TRG-07) and `cycle_target_type` the same way:
 ///   each edits the cues selected in the front window's list (`editKey(for:)`), N, Q, O, T, E, D, W, C,

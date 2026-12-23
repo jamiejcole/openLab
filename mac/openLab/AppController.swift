@@ -328,7 +328,7 @@ final class AppController {
             let isRepeat = event.isARepeat
             // With "key up before the next GO" on, the GO key down again without its release in
             // between (a stuck or doubled key) is taken and fires nothing.
-            if command == .go, frontController?.store.isOn(.goNeedsKeyUp) == true {
+            if command == .go || command == .auditionGo, frontController?.store.isOn(.goNeedsKeyUp) == true {
                 if isRepeat || !goKeysDown.insert(event.keyCode).inserted { return nil }
             }
             performNow(command, isRepeat: isRepeat)

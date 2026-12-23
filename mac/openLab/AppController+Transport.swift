@@ -97,14 +97,17 @@ extension AppController {
     func performNow(_ command: TransportCommand, isRepeat: Bool) {
         let front = frontController
         let cues = front?.keyList.selectedIDs()
-        Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues) }
+        let audition = front?.store.alwaysAudition
+        Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues, audition: audition) }
     }
 
     /// Runs `command` on `target`, else the key window's workspace (Panic: every workspace). A held key is ignored
-    /// after its first press: a repeating GO would fire cue after cue.
+    /// after its first press: a repeating GO would fire cue after cue. `audition`: what the GO button
+    /// showed at the press (PB-09; nil: what it shows now). It turns GO and Preview into auditions and
+    /// nothing else: a cart tile's start and a cue hotkey play in the show.
     func perform(
         _ command: TransportCommand, isRepeat: Bool = false, on target: WorkspaceWindowController? = nil,
-        cues: [ModelID]? = nil, list shown: CueListViewController? = nil
+        cues: [ModelID]? = nil, list shown: CueListViewController? = nil, audition: Bool? = nil
     )
         async
     {
@@ -118,8 +121,9 @@ extension AppController {
         // The list the keys or the menu were used in: a list window's own when that one is key.
         let cueList = shown ?? wc.keyList
         let selected = cues ?? cueList.selectedIDs()
+        let audition = command.isAudition || (audition ?? store.alwaysAudition)
         switch command {
-        case .go: _ = await go(store, list: cueList)
+        case .go, .auditionGo: _ = await go(store, list: cueList, audition: audition)
         case .pauseAll: await run(.pauseAll, on: store)
         case .resumeAll: await run(.resumeAll, on: store)
         // QLab's sidebar reset: no confirmation, as for the other workspace transport buttons.
@@ -138,7 +142,7 @@ extension AppController {
         case .panicSelected:
             let roots = CueEditor.topLevel(selected.compactMap { cueList.node($0) })
             await runAll(roots.map { .panicCue(cue: $0.id) }, alongside: previewStops(of: selected, in: wc), on: store)
-        case .previewSelected:
+        case .previewSelected, .auditionPreview:
             // QLab starts a preview of every selected audio cue and group; a press on one already being
             // previewed does nothing (checks V1, V3), so it is left out rather than sent for the engine to
             // refuse. A Network cue's preview sends its message once (the inspector's Send) and holds no
@@ -155,7 +159,10 @@ extension AppController {
                 }
             }
             await runAll(
-                previewable.map { $0.cue.kindType == "fade" ? .start(cue: $0.id) : .preview(cue: $0.id) }, on: store)
+                previewable.map {
+                    $0.cue.kindType == "fade"
+                        ? .start(cue: $0.id, audition: audition) : .preview(cue: $0.id, audition: audition)
+                }, on: store)
         case .pauseResumeSelected:
             let actions: [TransportAction] = selected.compactMap { id in
                 switch store.cueStates[id]?.state {
@@ -285,17 +292,22 @@ extension AppController {
         if opening { await tool.chooseFolderAndSearch() }
     }
 
+    /// GO on the list shown (or `shown`), on the audition outputs when `audition` (nil: when always
+    /// audition is on, as the GO button shows).
     @discardableResult
-    func go(_ store: WorkspaceStore, list shown: CueListViewController? = nil) async -> Result<OkBody, EngineError>? {
+    func go(
+        _ store: WorkspaceStore, list shown: CueListViewController? = nil, audition: Bool? = nil
+    ) async -> Result<OkBody, EngineError>? {
+        let audition = audition ?? store.alwaysAudition
         guard let cueList = shown ?? controllers[ObjectIdentifier(store)]?.keyList, let list = cueList.listID else {
             return nil
         }
         // A cart has no playhead: its GO (the Preview button, Space) starts the selected tiles, and moves
         // nothing (QLab 5, manual p. 136).
         if cueList.showsCart {
-            await runAll(cueList.selectedIDs().map { .start(cue: $0) }, on: store)
+            await runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
             return nil
         }
-        return await run(.go(list: list), on: store)
+        return await run(.go(list: list, audition: audition), on: store)
     }
 }

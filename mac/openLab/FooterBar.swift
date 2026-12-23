@@ -39,6 +39,9 @@ final class FooterBar: NSView {
     /// Red words while an output override (network or timecode) is on, so nobody runs a show with
     /// output silently held back. Hidden otherwise.
     let overrideLabel = NSTextField(labelWithString: loc("footer.override"))
+    /// Blue words while always audition is on (PB-09): GO is not heard in the house, and where its sound goes.
+    /// They take the cue count's place, so both words stand whole in a narrow window.
+    let auditionLabel = NSTextField(labelWithString: "")
     let settingsButton = NSButton()
     private(set) var toggles: [LayoutArea: NSButton] = [:]
 
@@ -90,6 +93,13 @@ final class FooterBar: NSView {
         overrideLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         overrideLabel.isHidden = true
         overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+        auditionLabel.setAX(AX.footerAudition)
+        auditionLabel.textColor = MarkColour.audition
+        auditionLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        auditionLabel.lineBreakMode = .byTruncatingTail
+        auditionLabel.isHidden = true
+        // Whole before the alarm's device name, the override's words and a notice are; never wider than the room.
+        auditionLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(3), for: .horizontal)
         noticeLabel.setAX(AX.footerNotice)
         noticeLabel.textColor = .secondaryLabelColor
         noticeLabel.lineBreakMode = .byTruncatingTail
@@ -121,7 +131,7 @@ final class FooterBar: NSView {
         let left = NSStackView(views: [modeSwitch] + [.toolbox, .masthead].compactMap { toggles[$0] })
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
-        let centre = NSStackView(views: [countLabel, alarmButton, overrideLabel, noticeLabel])
+        let centre = NSStackView(views: [countLabel, auditionLabel, alarmButton, overrideLabel, noticeLabel])
         let bar = NSStackView(views: [left, centre, right])
         bar.distribution = .equalCentering
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -149,6 +159,32 @@ final class FooterBar: NSView {
 
     func showCount(cues: Int, lists: Int, carts: Int = 0) {
         countLabel.stringValue = Self.countText(cues: cues, lists: lists, carts: carts)
+    }
+
+    /// Always audition's words, `nil` while it is off.
+    func showAudition(_ text: String?) {
+        auditionLabel.stringValue = text ?? ""
+        auditionLabel.toolTip = text.map { $0 + "\n" + loc("footer.audition.tooltip") }
+        auditionLabel.isHidden = text == nil
+        countLabel.isHidden = text != nil
+    }
+
+    /// The most of a patch's name the words show: at the least window they stand whole.
+    static let auditionNameLength = 24
+
+    /// The footer's words while always audition is on in `store`'s workspace: that it is, and where the sound
+    /// of an audition goes.
+    static func auditionText(_ model: WorkspaceModel?) -> String {
+        let place: String
+        switch model?.audition[.audio] ?? .unchanged {
+        case .patch(let id):
+            let name = model?.patches.first { $0.id == id }?.raw["name"]?.stringValue ?? ""
+            place = WorkspaceSettingsModel.middleCut(
+                name.isEmpty ? loc("settings.audio.untitledPatch") : name, limit: auditionNameLength)
+        case .none: place = loc("footer.audition.noOutput")
+        case .unchanged, .window, .stage: place = loc("footer.audition.showOutputs")
+        }
+        return String(format: loc("footer.audition"), place)
     }
 
     /// Shows the warnings button with `count` (a broken cue or a warning each count once), or hides it at 0.

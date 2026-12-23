@@ -2432,7 +2432,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 cell.setImage(0, icon: .playhead, label: loc("cue.playhead"), tint: .clear)
             }
             let (state, detail) = displayState(node.id)
-            let style = CueStateStyle.style(for: state)
+            let style = store.displayStyle(node.id).style
             if let icon = style.icon {
                 cell.setImage(
                     1, icon: icon, label: style.label, tint: style.tint,
@@ -2443,7 +2443,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             cell.showStopping(state == .stopping)
             // A preview is outside the show, so it has its own mark next to the cue's state.
             cell.images[2].setAccessibilityIdentifier("cue-preview")
-            if store.previewing.contains(node.id) {
+            if store.auditionMark(node.id) == .beside {
+                // An audition's preview, or one paused or stopping: its running mark is in the state's place.
+                cell.images[2].setAccessibilityIdentifier("cue-audition")
+                let preview = store.previewing.contains(node.id)
+                cell.setImage(
+                    2, icon: .audition, label: loc(preview ? "cue.audition.previewing" : "cue.auditioning"),
+                    tint: MarkColour.audition)
+            } else if store.previewing.contains(node.id) {
                 cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: .systemBlue)
             } else if (cue.kindType == "network" && networkOutputDisabled)
                 || (cue.kindType == "timecode" && timecodeOutputDisabled)

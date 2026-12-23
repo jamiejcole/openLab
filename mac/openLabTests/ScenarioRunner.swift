@@ -66,6 +66,7 @@ final class ScenarioRunner {
         case menuCommand(String)
         /// `{"tool": "load_to_time"}`: Tools > Load to Time, which cycles the bar open, to its field, closed.
         /// `{"tool": "find"}`: Edit > Find, the find bar open and its field focused.
+        /// `{"tool": "always_audition"}`: Tools > Always Audition, on or off again.
         case tool(String)
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
@@ -428,8 +429,8 @@ final class ScenarioRunner {
             return .menuCommand(name)
         case "tool":
             let name = try string("tool")
-            guard ["load_to_time", "find"].contains(name) else {
-                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find")
+            guard ["load_to_time", "find", "always_audition"].contains(name) else {
+                throw Failure("unknown tool \"\(name)\"; known: load_to_time, find, always_audition")
             }
             return .tool(name)
         case "list": return .list(try string("list"))
@@ -925,7 +926,10 @@ final class ScenarioRunner {
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
         app.beep = { [unowned self] in self.note("  the app beeped") }
         self.app = app
-        wc.onGo = { Task { await app.go(store) } }
+        wc.onGo = {
+            let audition = store.alwaysAudition
+            Task { await app.go(store, audition: audition) }
+        }
         wc.onPauseAll = { Task { await app.run(.pauseAll, on: store) } }
         wc.onResumeAll = { Task { await app.run(.resumeAll, on: store) } }
         wc.onPanic = { [unowned self] in Task { await self.panic() } }
@@ -1117,6 +1121,9 @@ final class ScenarioRunner {
             if name == "find" {
                 wc.openFind()
                 note("tool find")
+            } else if name == "always_audition" {
+                _ = await wc.store.setAlwaysAudition(!wc.store.alwaysAudition).value
+                note("tool always_audition: \(wc.store.alwaysAudition ? "on" : "off")")
             } else {
                 wc.toggleLoadToTime()
                 note("tool load_to_time")

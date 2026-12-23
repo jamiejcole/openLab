@@ -169,6 +169,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let midiControlsPane: MidiSettingsPane
     /// The Audio Inputs page.
     let inputsPane: AudioInputsPane
+    /// The Audition page: where auditioned cues play (PB-09).
+    let auditionPane: AuditionPane
     /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
     let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
@@ -225,6 +227,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         midiPane = MidiSettingsPane(store: store, section: .outputs)
         midiControlsPane = MidiSettingsPane(store: store, section: .controls)
         inputsPane = AudioInputsPane(store: store)
+        auditionPane = AuditionPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -240,6 +243,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         window.center()
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
         videoPane.onEditStage = { [weak self] stage in self?.openStageEditor(stage) }
+        auditionPane.onEdit = { [weak self] row, value in self?.editAuditionOutput(row, value) }
         templatesPane.inspector.onEditPatch = { [weak self] id in self?.openPatchEditor(id) }
         templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
         templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
@@ -337,6 +341,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for pane in [videoPane, videoRoutingPane] { pane.messageLabel.stringValue = "" }
         for pane in [midiPane, midiControlsPane] { pane.messageLabel.stringValue = "" }
         inputsPane.messageLabel.stringValue = ""
+        auditionPane.messageLabel.stringValue = ""
         model.keyRefusal = nil
         render()
     }
@@ -438,6 +443,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, "videoRouting"),
             (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, "videoDevices"),
             (loc(SettingsPage.midi.titleKey), midiPane.view, "midi"),
+            (loc(SettingsPage.audition.titleKey), auditionPane.view, "audition"),
         ] {
             let item = NSTabViewItem(identifier: id)
             item.label = label
@@ -460,7 +466,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
             if id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
-                || id.hasPrefix("video") || id.hasPrefix("midi")
+                || id.hasPrefix("video") || id.hasPrefix("midi") || id == "audition"
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }

@@ -1,0 +1,39 @@
+{
+  "about": "Light: Always Audition, as audition-always.",
+  "show": "Audition",
+  "media": {
+    "media/a.wav": 30,
+    "media/b.wav": 0.5,
+    "media/c.wav": 0.5,
+    "media/d.wav": 30
+  },
+  "appearance": "light",
+  "steps": [
+    {"tool": "always_audition"},
+    {"shot": "on-show-outputs"},
+    {"select": "4"},
+    {"key": "space"},
+    {"advance": 0.5},
+    {"shot": "go-auditions"},
+    {"focus": "settings"},
+    {"tab": "audition"},
+    {"choose": "settings-audition-audio", "item": "Headphones"},
+    {"focus": "workspace"},
+    {"shot": "headphones"},
+    {"resize": [100, 100]},
+    {"shot": "least"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"shot": "least-show-mode"},
+    {"resize": [1200, 800]},
+    {"shot": "show-mode"},
+    {"focus": "list-window"},
+    {"shot": "list-window"},
+    {"focus": "status"},
+    {"tab": "warnings"},
+    {"shot": "warnings"},
+    {"focus": "workspace"},
+    {"tool": "always_audition"},
+    {"shot": "off-again"}
+  ]
+}

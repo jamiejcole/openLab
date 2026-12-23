@@ -90,7 +90,7 @@ extension CueListViewController {
             c.kindIcon = kind.icon.image(kind.label, compact: true)
         }
         let (state, detail) = displayState(node.id)
-        let style = CueStateStyle.style(for: state)
+        let style = store.displayStyle(node.id).style
         c.stateLabel = style.label
         if state == .broken {
             c.broken = detail ?? style.label

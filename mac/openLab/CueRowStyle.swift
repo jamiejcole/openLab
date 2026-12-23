@@ -80,9 +80,57 @@ enum MarkColour {
     /// A picture drawn on a bright face (the sidebar's yellow Pause All, green Resume All): dark, as white
     /// on those faces cannot be read.
     static let onCaution = NSColor(white: 0.1, alpha: 1)
+
+    /// What plays outside the show: an audition's marks and the footer's words while always audition is on.
+    static let audition = NSColor.systemBlue
+}
+
+/// Where a cue's audition mark goes (PB-09): one per cue, so it never reads as playing in the house.
+enum AuditionMark: Equatable {
+    /// In place of the running mark: the cue's own run is the audition.
+    case run
+    /// Beside the state mark: a preview, whose cue may be playing in the show meanwhile, or an audition
+    /// paused or on its way out.
+    case beside
+}
+
+extension CueStateStyle {
+    /// The mark of a cue whose run is an audition: another shape than the running mark, and a paused one's
+    /// bars in the audition's colour; every label says it auditions.
+    static func auditioning(_ state: WireCueState) -> CueStateStyle {
+        switch state {
+        case .preWaiting:
+            return CueStateStyle(icon: .audition, labelKey: "cue.audition.preWaiting", tint: MarkColour.audition)
+        case .postWaiting:
+            return CueStateStyle(icon: .audition, labelKey: "cue.audition.postWaiting", tint: MarkColour.audition)
+        case .running, .fading:
+            return CueStateStyle(icon: .audition, labelKey: "cue.auditioning", tint: MarkColour.audition)
+        case .paused:
+            return CueStateStyle(icon: .statePaused, labelKey: "cue.audition.paused", tint: MarkColour.audition)
+        case .idle, .loaded, .stopping, .broken: return style(for: state)
+        }
+    }
 }
 
 extension WorkspaceStore {
+    /// The audition mark of a cue; nil when it does not audition. The engine gives a cue one state, its
+    /// audition's only while it does not play in the show; one it also previews may be the show's.
+    func auditionMark(_ id: ModelID) -> AuditionMark? {
+        guard auditioning.contains(id) else { return nil }
+        if previewing.contains(id) { return .beside }
+        switch cueStates[id]?.state {
+        case .running?, .fading?, .preWaiting?, .postWaiting?: return .run
+        default: return .beside
+        }
+    }
+
+    /// The state mark a cue shows, in the cue list, the sidebar and a cart's tile alike, with its detail.
+    func displayStyle(_ id: ModelID) -> (style: CueStateStyle, detail: String?) {
+        let (state, detail) = displayState(id)
+        let own = auditioning.contains(id) && !previewing.contains(id)
+        return (own ? CueStateStyle.auditioning(state) : CueStateStyle.style(for: state), detail)
+    }
+
     /// The state a cue shows, in the cue list and the sidebar alike: its run state, else broken when it has
     /// static problems. A cue its lost device stopped reads paused, with the loss as its detail.
     func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) {

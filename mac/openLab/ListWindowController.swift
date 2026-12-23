@@ -13,6 +13,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
     let editor: CueEditor
     let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     let showModeLabel = NSTextField(labelWithString: loc("listWindow.showMode"))
+    /// The workspace footer's words while always audition is on: this window's GO key auditions too.
+    let auditionLabel = NSTextField(labelWithString: "")
     /// The window was closed by the user (the main window forgets it).
     var onClosed: ((ListWindowController) -> Void)?
     /// The workspace's name, which leads the title.
@@ -77,7 +79,13 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         showModeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
         showModeLabel.setAX(AX.listWindowShowMode)
         showModeLabel.isHidden = true
-        let footer = NSStackView(views: [picker, NSView(), showModeLabel])
+        auditionLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        auditionLabel.textColor = MarkColour.audition
+        auditionLabel.lineBreakMode = .byTruncatingTail
+        auditionLabel.setAX(AX.listWindowAudition)
+        auditionLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(3), for: .horizontal)
+        auditionLabel.isHidden = true
+        let footer = NSStackView(views: [picker, NSView(), auditionLabel, showModeLabel])
         footer.orientation = .horizontal
         footer.spacing = 8
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
@@ -118,6 +126,13 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         guard let raw = picker.selectedItem?.representedObject as? String else { return }
         cueList.showList(ModelID(raw))
         refresh()
+    }
+
+    /// Always audition's words, nil while it is off.
+    func showAudition(_ text: String?) {
+        auditionLabel.stringValue = text ?? ""
+        auditionLabel.toolTip = text
+        auditionLabel.isHidden = text == nil
     }
 
     /// Show Mode is entered or left by the workspace: the list takes no edits and the footer says so.

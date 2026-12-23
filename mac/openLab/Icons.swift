@@ -33,7 +33,7 @@ enum Icon: CaseIterable {
     // Engine status levels.
     case statusWarning, statusAlarm
     // Cue list markers.
-    case playhead, preview, outputOverridden, flagged, flaggedInside, warningMarker
+    case playhead, preview, audition, outputOverridden, flagged, flaggedInside, warningMarker
     // Time column header toggle (elapsed / remaining).
     case timeToggle, timeToggleUp
     // The Target column's button for a file cue (present and missing), and the Target field's clear, choose and jump glyphs.
@@ -99,6 +99,7 @@ enum Icon: CaseIterable {
         case .statusAlarm: return "status-alarm"
         case .playhead: return "playhead"
         case .preview: return "preview"
+        case .audition: return "audition"
         case .outputOverridden: return "output-overridden"
         case .flagged: return "flagged"
         case .flaggedInside: return "flagged-inside"

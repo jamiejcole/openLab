@@ -360,6 +360,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         store.setLiveFadePreview(!store.liveFadePreview)
     }
 
+    @MainActor @objc func auditionGo(_ sender: Any?) { appController.performNow(.auditionGo, isRepeat: false) }
+    @MainActor @objc func auditionPreview(_ sender: Any?) {
+        appController.performNow(.auditionPreview, isRepeat: false)
+    }
+
+    @MainActor @objc func toggleAlwaysAudition(_ sender: Any?) {
+        guard let store = appController.frontController?.store else { return }
+        store.setAlwaysAudition(!store.alwaysAudition)
+    }
+
     @MainActor @objc func findMissingFiles(_ sender: Any?) {
         guard let store = appController.frontController?.store else { return }
         Task { await appController.findMissingFiles(on: store) }
@@ -369,6 +379,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     static func isSequenceItem(_ item: NSMenuItem) -> Bool {
         item.action == #selector(movePlayheadNextSequence(_:))
             || item.action == #selector(movePlayheadPreviousSequence(_:))
+    }
+
+    /// The items whose keys are the front workspace's key map's: shown on them, taken by the key monitor.
+    static func isKeyMapItem(_ item: NSMenuItem) -> Bool { keyMapCommand(of: item) != nil }
+
+    private static func keyMapCommand(of item: NSMenuItem) -> TransportCommand? {
+        switch item.action {
+        case #selector(auditionGo(_:))?: return .auditionGo
+        case #selector(auditionPreview(_:))?: return .auditionPreview
+        default: return nil
+        }
+    }
+
+    /// Puts `command`'s key in the front workspace on its item, and says whether the item may act now. Its
+    /// key never acts through the menu: the key monitor has taken it already unless it is being typed
+    /// into a field, or the key is a former one the item still shows.
+    @MainActor private func validateKeyMapItem(_ item: NSMenuItem, _ command: TransportCommand) -> Bool {
+        let shown = KeyChord(item.keyEquivalent, item.keyEquivalentModifierMask)
+        let chord = appController.frontController == nil ? nil : appController.frontKeys.chord(for: command)
+        item.keyEquivalent = chord?.key ?? ""
+        item.keyEquivalentModifierMask = chord?.modifiers ?? []
+        if let event = NSApp.currentEvent, event.type == .keyDown, let pressed = KeyChord(event: event),
+            pressed == shown || pressed == chord
+        {
+            return false
+        }
+        return appController.canPerform(command) && (command == .auditionGo || hasSelection)
     }
 
     /// A workspace window is in front and not in Show Mode: the cue-editing items work.
@@ -388,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 // The sequence items' plain keys are the list's own and a cue hotkey on them must still fire
                 // (as `CueTriggers.menuChords` leaves them out).
                 guard !item.keyEquivalent.isEmpty, let action = item.action, responds(to: action),
-                    !Self.isSequenceItem(item),
+                    !Self.isSequenceItem(item), !Self.isKeyMapItem(item),
                     item.target == nil || item.target === self,
                     !item.keyEquivalentModifierMask.contains(.function)
                 else { continue }
@@ -483,6 +520,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(toggleLiveFadePreview(_:))?:
             guard let store = appController.frontController?.store else { return false }
             item.state = store.liveFadePreview ? .on : .off
+            return store.connectionState == .connected
+        case #selector(auditionGo(_:))?: return validateKeyMapItem(item, .auditionGo)
+        case #selector(auditionPreview(_:))?: return validateKeyMapItem(item, .auditionPreview)
+        case #selector(toggleAlwaysAudition(_:))?:
+            // In Show Mode too: the button, the footer and Warnings say it is on.
+            guard let store = appController.frontController?.store else {
+                item.state = .off
+                return false
+            }
+            item.state = store.alwaysAudition ? .on : .off
             return store.connectionState == .connected
         case #selector(findMissingFiles(_:))?: return appController.frontController?.canFindMissingFiles ?? false
         case #selector(editCueTemplate(_:))?:

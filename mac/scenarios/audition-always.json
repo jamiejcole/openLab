@@ -1,0 +1,38 @@
+{
+  "about": "Audition (#692): Always Audition. The GO button blue and the footer's words with where sound goes (show outputs, then Headphones), GO auditioning, the least window in Edit and Show Mode, a list window's footer, the Warnings row, and off again.",
+  "show": "Audition",
+  "media": {
+    "media/a.wav": 30,
+    "media/b.wav": 0.5,
+    "media/c.wav": 0.5,
+    "media/d.wav": 30
+  },
+  "steps": [
+    {"tool": "always_audition"},
+    {"shot": "on-show-outputs"},
+    {"select": "4"},
+    {"key": "space"},
+    {"advance": 0.5},
+    {"shot": "go-auditions"},
+    {"focus": "settings"},
+    {"tab": "audition"},
+    {"choose": "settings-audition-audio", "item": "Headphones"},
+    {"focus": "workspace"},
+    {"shot": "headphones"},
+    {"resize": [100, 100]},
+    {"shot": "least"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"shot": "least-show-mode"},
+    {"resize": [1200, 800]},
+    {"shot": "show-mode"},
+    {"focus": "list-window"},
+    {"shot": "list-window"},
+    {"focus": "status"},
+    {"tab": "warnings"},
+    {"shot": "warnings"},
+    {"focus": "workspace"},
+    {"tool": "always_audition"},
+    {"shot": "off-again"}
+  ]
+}

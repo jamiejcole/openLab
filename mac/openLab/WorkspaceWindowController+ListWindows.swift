@@ -49,6 +49,7 @@ extension WorkspaceWindowController {
         place(made)
         made.workspaceName = workspaceName
         made.setShowMode(isShowMode)
+        showAlwaysAudition(store.alwaysAudition)
         if present { made.window?.makeKeyAndOrderFront(nil) }
         return made
     }

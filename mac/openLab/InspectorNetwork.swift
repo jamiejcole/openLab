@@ -234,7 +234,7 @@ extension InspectorViewController {
         view.window?.makeFirstResponder(nil)
         Task { @MainActor [weak self] in
             guard let self, await commitPendingEdits(), !isLocked else { return }
-            onTransport?(.preview(cue: id))
+            onTransport?(.preview(cue: id, audition: store.alwaysAudition))
         }
     }
 }
