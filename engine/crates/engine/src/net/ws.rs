@@ -5,12 +5,9 @@
 
 use crate::lock;
 use std::collections::VecDeque;
-use std::io;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdListener};
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
@@ -20,7 +17,6 @@ use openlab_core::protocol::{
     PROTOCOL_VERSION, ProtocolError, Request, RequestId, ServerMessage, decode_client,
     decode_hello, encode_server, request_id_of_frame,
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, watch};
 use tokio::time::{
@@ -31,6 +27,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config};
 
 use super::NetError;
+use super::gated::Gated;
 use super::hub::{self, Broadcast, Hub, Kind, TapSlot};
 use super::liveness::Liveness;
 use super::osc::{self, OscConfig, OscListenerStats, OscPorts};
@@ -41,7 +38,7 @@ use super::token::{constant_time_eq, generate_token};
 use crate::control::{Inbox, OutboundRx, ReplyRx, ReplyTx, reply_channel};
 
 /// Bytes a connection may send before it has authenticated: the HTTP upgrade request plus the
-/// 4 KiB `hello`. The WebSocket library would buffer a whole message up to its size limit before
+/// 4 KiB `hello` ([`Gated`]). The WebSocket library would buffer a whole message up to its size limit before
 /// anyone looks at it, so this caps what a stranger can make the engine hold.
 const PRE_AUTH_BYTES: usize = 16 * 1024;
 /// Requests a connection may have outstanding at the control loop; it stops reading the socket
@@ -289,51 +286,6 @@ async fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
     }
 }
 
-/// The socket, with a cap on what an unauthenticated peer may send (see [`PRE_AUTH_BYTES`]).
-struct Gated {
-    inner: TcpStream,
-    read: usize,
-    authed: Arc<AtomicBool>,
-}
-
-impl AsyncRead for Gated {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let before = buf.filled().len();
-        let polled = Pin::new(&mut self.inner).poll_read(cx, buf);
-        if let Poll::Ready(Ok(())) = &polled
-            && !self.authed.load(Ordering::Acquire)
-        {
-            self.read += buf.filled().len().saturating_sub(before);
-            if self.read > PRE_AUTH_BYTES {
-                return Poll::Ready(Err(io::Error::other("too much data before hello")));
-            }
-        }
-        polled
-    }
-}
-
-impl AsyncWrite for Gated {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
-
 type Ws = WebSocketStream<Gated>;
 
 fn ws_config() -> WebSocketConfig {
@@ -403,12 +355,7 @@ async fn ping_due(ticker: &mut Interval, config: &ServerConfig) {
 
 async fn serve(shared: Arc<Shared>, tcp: TcpStream, pending: OwnedSemaphorePermit) {
     let _ = tcp.set_nodelay(true);
-    let authed = Arc::new(AtomicBool::new(false));
-    let stream = Gated {
-        inner: tcp,
-        read: 0,
-        authed: authed.clone(),
-    };
+    let (stream, authed) = Gated::new(tcp, PRE_AUTH_BYTES);
     let deadline = Instant::now() + shared.config.hello_timeout;
     let Ok(Ok(mut ws)) = timeout_at(
         deadline,
