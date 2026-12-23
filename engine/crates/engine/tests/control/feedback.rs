@@ -950,9 +950,10 @@ fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
         "/../audio/tests/fixtures/tone.m4a"
     );
     let play = |hold: bool| {
-        let CueKind::Audio { levels, .. } = audio(1, std::path::Path::new(movie), 0).kind else {
-            unreachable!()
-        };
+        let levels = audio(1, std::path::Path::new(movie), 0)
+            .kind
+            .levels()
+            .cloned();
         let stage = openlab_core::StageId(uuid::Uuid::from_u128(5));
         let kind = CueKind::Video {
             media: Some(openlab_core::MediaRef::new(movie)),
@@ -965,7 +966,7 @@ fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
         let mut c = cue(1, kind);
         if let CueKind::Video { sound, timing, .. } = &mut c.kind {
             sound.patch = Some(patch_id());
-            sound.levels = *levels;
+            sound.levels = levels.unwrap();
             sound.effects =
                 serde_json::from_value(serde_json::json!([echo(1, 4800, 0.0)])).unwrap();
             timing.hold_at_end = hold;
@@ -1005,7 +1006,7 @@ fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
         let one = s.channel(0);
         let rang = loud(&one[t.max(t0 + 5300)..t0 + 6500]);
         assert_eq!(rang > 0.3, !hard, "hard {hard}: {rang}");
-        assert_eq!(loud(&one[t0 + 7500..]) > 0.01, false, "hard {hard}");
+        assert!(loud(&one[t0 + 7500..]) < 0.01, "hard {hard}");
     }
 
     let (mut s, _) = play(true);
