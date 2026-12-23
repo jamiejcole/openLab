@@ -29,8 +29,12 @@ struct Step {
 }
 
 impl History {
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            undo: Vec::new(),
+            redo: Vec::new(),
+            open: None,
+        }
     }
 
     /// Applies `command` as one undo step and clears redo. A refused command changes nothing,
@@ -239,6 +243,32 @@ impl History {
         self.open = None;
     }
 
+    /// Drops every undo and redo step `stale` says no longer fits the workspace, another person
+    /// having changed it since. An open gesture whose step goes is closed: its next edit is a
+    /// step of its own, not one joined to an older step.
+    pub(crate) fn drop_steps(&mut self, stale: impl Fn(&Command) -> bool) {
+        if self.undo.last().is_some_and(|s| stale(&s.command)) {
+            self.open = None;
+        }
+        self.undo.retain(|s| !stale(&s.command));
+        self.redo.retain(|s| !stale(&s.command));
+    }
+
+    /// Drops the step the next undo (`undo`) or redo would apply.
+    pub(crate) fn drop_next(&mut self, undo: bool) {
+        self.open = None;
+        let _ = if undo {
+            self.undo.pop()
+        } else {
+            self.redo.pop()
+        };
+    }
+
+    /// Whether some step's command is one `is` holds for.
+    pub(crate) fn any_step(&self, is: impl Fn(&Command) -> bool) -> bool {
+        self.undo.iter().chain(&self.redo).any(|s| is(&s.command))
+    }
+
     /// A transaction that could not be rolled back left the workspace partly changed: the
     /// steps were made for the state before it and could misapply, so they go.
     fn drop_if_stale(&mut self, error: &CommandError) {
@@ -331,7 +361,7 @@ fn kind_is_safe(step: &Command, older: &[Command]) -> bool {
 
 /// Fields that live inside a cue's kind, so a `Kind` overwrites them and a set of one only
 /// applies to some kinds: a merge must keep the `Kind` steps they are ordered against.
-fn replaced_by_kind(property: &CueProperty) -> bool {
+pub(crate) fn replaced_by_kind(property: &CueProperty) -> bool {
     matches!(
         property,
         CueProperty::Target { .. }

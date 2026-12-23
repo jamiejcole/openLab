@@ -49,6 +49,8 @@ use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, St
 pub use effects::EffectEdit;
 pub(crate) use effects::edited as edited_effects;
 pub use numbers::next_auto_number;
+#[cfg(test)]
+pub(crate) use properties::blank_cue;
 pub use properties::{PARTIAL_KIND_FIELDS, omitted_kind_field};
 
 use numbers::{next_number_between, renumber, set_numbers};

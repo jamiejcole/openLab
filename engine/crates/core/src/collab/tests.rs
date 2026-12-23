@@ -51,9 +51,12 @@ fn cx(workspace: &Workspace, rights: CollabRights) -> GuestCx<'_> {
         show_mode: false,
         age_ms: 0,
         saved: true,
+        held: &NOTHING_HELD,
         workspace,
     }
 }
+
+static NOTHING_HELD: BTreeSet<CueId> = BTreeSet::new();
 
 fn command(command: Command) -> ClientMessage {
     ClientMessage::Command {
@@ -178,12 +181,60 @@ fn each_right_allows_its_own_and_nothing_else() {
     }
 }
 
+/// Letting go of a trigger: one that can only end the cue is a stop, and passes whatever changed
+/// since the press for the guest whose press it was, and only for that one.
+#[test]
+fn the_release_of_a_held_cue_always_passes_and_no_other_release_does_more_than_a_stop() {
+    use GuestRefusal::*;
+    let release = transport(TransportAction::TriggerReleased { cue: id(1) });
+    let with = |second, on_release| {
+        let mut ws = workspace();
+        ws.cue_lists[0].cues[0].second_trigger = second;
+        ws.cue_lists[0].cues[0].second_trigger_on_release = on_release;
+        ws
+    };
+    for (second, on_release, class) in [
+        (SecondTrigger::Stop, true, GuestClass::Stop),
+        (SecondTrigger::HardStop, true, GuestClass::Stop),
+        (SecondTrigger::Panic, true, GuestClass::Stop),
+        (SecondTrigger::Devamp, true, GuestClass::Stop),
+        (SecondTrigger::HardStopAndRestart, true, GuestClass::Run),
+        (SecondTrigger::HardStopAndRestart, false, GuestClass::Stop),
+    ] {
+        let ws = with(second, on_release);
+        assert_eq!(message_class(&release, &ws), class, "{second:?}");
+    }
+    let held = BTreeSet::from([id(1)]);
+    let ws = with(SecondTrigger::Stop, true);
+    let after = |held, rights| GuestCx {
+        held,
+        show_mode: true,
+        age_ms: u64::MAX,
+        ..cx(&ws, rights)
+    };
+    for rights in [CollabRights::ALL, NEW_GUEST_RIGHTS, CollabRights::NONE] {
+        assert!(admit(release.clone(), &after(&held, rights)).is_ok());
+    }
+    let others = admit(release.clone(), &after(&NOTHING_HELD, CollabRights::ALL));
+    assert_eq!(others, Err(ShowModeViewOnly));
+    let others = admit(release.clone(), &after(&NOTHING_HELD, NEW_GUEST_RIGHTS));
+    assert_eq!(others, Err(NeedsControl));
+    // A release that starts the cue again is a start.
+    let ws = with(SecondTrigger::HardStopAndRestart, true);
+    let late = GuestCx {
+        held: &held,
+        age_ms: u64::MAX,
+        ..cx(&ws, CollabRights::ALL)
+    };
+    assert_eq!(admit(release, &late), Err(TooLate));
+}
+
 /// What a command only the show computer may give is, it is inside a transaction too.
 #[test]
 fn a_transaction_needs_what_its_strictest_command_needs() {
     let ws = workspace();
     let flag = || set(1, CueProperty::Flagged { value: true });
-    let class = |commands| message_class(&command(Command::Transaction { commands }));
+    let class = |commands| message_class(&command(Command::Transaction { commands }), &ws);
     assert_eq!(class(vec![flag(), flag()]), GuestClass::Annotate);
     assert_eq!(class(vec![flag(), media(1, "a.wav")]), GuestClass::Edit);
     assert_eq!(class(vec![]), GuestClass::Edit);
@@ -316,6 +367,12 @@ fn a_guest_names_files_only_inside_the_show_folder_in_every_command() {
                 1,
                 CueProperty::Kind {
                     value: cue().kind.clone(),
+                },
+            ),
+            set(
+                1,
+                CueProperty::Kind {
+                    value: group(cue()).kind,
                 },
             ),
             Command::BatchSet {

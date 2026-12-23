@@ -15,13 +15,13 @@
 mod pairing;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 pub use pairing::*;
 pub use view::*;
 
 use crate::command::{Command, CueProperty};
-use crate::cue::{Cue, CueKind, MediaRef};
+use crate::cue::{Cue, CueKind, MediaRef, SecondTrigger};
 use crate::media_path::{PathStyle, is_absolute, normalize_nfc, to_portable};
 use crate::model::{CueId, Workspace};
 use crate::osc_access::{OscRight, OscRights};
@@ -150,6 +150,8 @@ pub struct GuestCx<'a> {
     pub age_ms: u64,
     /// The show has a file, so it has a show folder.
     pub saved: bool,
+    /// The cues this guest started that a release of its trigger stops, and has not released.
+    pub held: &'a BTreeSet<CueId>,
     pub workspace: &'a Workspace,
 }
 
@@ -167,7 +169,20 @@ pub struct Admitted {
 
 /// Whether the engine may carry out `message` of a guest, and as what.
 pub fn admit(mut message: ClientMessage, cx: &GuestCx<'_>) -> Result<Admitted, GuestRefusal> {
-    let class = message_class(&message);
+    let class = message_class(&message, cx.workspace);
+    // The end of a press that was allowed: refused, the cue would sound on with nobody at it.
+    if class == GuestClass::Stop
+        && let ClientMessage::Transport {
+            action: TransportAction::TriggerReleased { cue },
+            ..
+        } = &message
+        && cx.held.contains(cue)
+    {
+        return Ok(Admitted {
+            message,
+            new_files: Vec::new(),
+        });
+    }
     let Some(right) = class.right() else {
         return Err(GuestRefusal::HostOnly);
     };
@@ -199,10 +214,20 @@ pub fn admit(mut message: ClientMessage, cx: &GuestCx<'_>) -> Result<Admitted, G
     })
 }
 
-/// The class of a guest's message.
-pub fn message_class(message: &ClientMessage) -> GuestClass {
+/// The class of a guest's message for the show `workspace`.
+pub fn message_class(message: &ClientMessage, workspace: &Workspace) -> GuestClass {
     match message {
         ClientMessage::Command { command, .. } => command_class(command),
+        ClientMessage::Transport {
+            action: TransportAction::TriggerReleased { cue },
+            ..
+        } => match workspace.find_cue(*cue) {
+            Some(cue) if cue.second_trigger_on_release && !release_only_stops(cue) => {
+                GuestClass::Run
+            }
+            // Nothing happens, or the cue stops.
+            _ => GuestClass::Stop,
+        },
         ClientMessage::Transport { action, .. } => transport_class(action),
         // The guest's own steps: each person has a history of their own.
         ClientMessage::Undo { .. } | ClientMessage::Redo { .. } => GuestClass::Edit,
@@ -215,6 +240,22 @@ pub fn message_class(message: &ClientMessage) -> GuestClass {
         | ClientMessage::Hello { .. }
         | ClientMessage::Close { .. } => GuestClass::HostOnly,
     }
+}
+
+/// Whether letting go of `cue`'s trigger can only end it: its second trigger comes on release and
+/// stops it, or lets it leave its loop.
+pub fn release_only_stops(cue: &Cue) -> bool {
+    cue.second_trigger_on_release
+        && match cue.second_trigger.effective(&cue.kind) {
+            SecondTrigger::Panic
+            | SecondTrigger::Stop
+            | SecondTrigger::HardStop
+            | SecondTrigger::Devamp => true,
+            SecondTrigger::Nothing
+            | SecondTrigger::HardStopAndRestart
+            | SecondTrigger::PlayNext
+            | SecondTrigger::PlayPrevious => false,
+        }
 }
 
 fn transport_class(action: &TransportAction) -> GuestClass {
@@ -245,7 +286,7 @@ fn transport_class(action: &TransportAction) -> GuestClass {
         | TransportAction::Load { .. }
         | TransportAction::Seek { .. }
         | TransportAction::RevertFade { .. }
-        // A release can start the cue again (its second trigger).
+        // Judged by its cue in `message_class`.
         | TransportAction::TriggerReleased { .. }
         | TransportAction::Preview { .. } => GuestClass::Run,
         TransportAction::Batch { actions } => actions
@@ -559,6 +600,10 @@ impl Files<'_> {
                 Some(media) => self.file(cue, media),
                 None => Ok(()),
             },
+            // A Group is refused as a kind; what is in one is looked at all the same.
+            CueProperty::Kind {
+                value: CueKind::Group { children, .. },
+            } => self.cues(children),
             CueProperty::Kind { value } => match media_mut(value) {
                 Some(media) => self.file(cue, media),
                 None => Ok(()),

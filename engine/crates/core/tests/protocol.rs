@@ -7537,7 +7537,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("transport seek", Run),
         ("transport reset", Run),
         ("transport revert_fade", Run),
-        ("transport trigger_released", Run),
+        ("transport trigger_released", Stop),
         ("transport preview", Run),
         ("transport batch", Run),
         ("transport panic", Stop),
@@ -7655,6 +7655,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         set(CueProperty::SecondTriggerOnRelease { value: true }),
         set(CueProperty::Target { value: None }),
     ]);
+    let ws = snapshot().workspace;
     let mut seen = BTreeSet::new();
     for message in messages {
         let json = serde_json::to_value(&message).unwrap();
@@ -7670,7 +7671,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
             },
             other => other.to_owned(),
         };
-        let class = message_class(&message);
+        let class = message_class(&message, &ws);
         if message == (ClientMessage::Goodbye { shutdown: true }) {
             assert_eq!(class, HostOnly);
             continue;
