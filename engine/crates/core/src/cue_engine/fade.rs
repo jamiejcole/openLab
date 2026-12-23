@@ -73,6 +73,7 @@ impl CueEngine {
         };
         // This run is the one a revert undoes from now on, whatever it moves.
         self.reverts.remove(&cue);
+        self.faded.push(cue);
         // Until a path is followed (below) a looping Fade ends after one pass like any other, so
         // one whose target is gone, not running or not a picture never runs for ever.
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
@@ -172,7 +173,7 @@ impl CueEngine {
                 (!relative).then_some(limits),
                 c.id == target,
             );
-            let before = self.own_state(c.id);
+            let before = self.state(c.id);
             let Some(Slot::Active(run)) = self.slots.get_mut(&c.id) else {
                 continue;
             };
@@ -635,7 +636,7 @@ impl CueEngine {
             }
         }
         for id in moving {
-            let before = self.own_state(id);
+            let before = self.state(id);
             if let Some(Slot::Active(target)) = self.slots.get_mut(&id) {
                 target.faders.insert(cue);
             }
@@ -646,7 +647,7 @@ impl CueEngine {
     /// The fade no longer moves its targets' levels: they stop reporting `fading` for it.
     fn unfade(&mut self, cue: CueId, fade: &FadeRun, at: SampleTime, cx: &mut Ctx) {
         for &(id, seq) in &fade.targets {
-            let before = self.own_state(id);
+            let before = self.state(id);
             if let Some(Slot::Active(run)) = self.slots.get_mut(&id)
                 && run.seq == seq
             {

@@ -185,6 +185,10 @@ pub struct CueEngine {
     side: Option<audition::Side>,
     /// The cue an audition's GO starts in the call under way.
     begun: Option<CueId>,
+    /// The cues this engine has started in the call under way, and the Fade cues whose action it
+    /// has: what a cue's audition gives way to, also when the run is over at once.
+    started: Vec<CueId>,
+    faded: Vec<CueId>,
 }
 
 /// One `handle` call's inputs and outputs.
@@ -280,6 +284,8 @@ impl CueEngine {
             auditions: None,
             side: None,
             begun: None,
+            started: Vec::new(),
+            faded: Vec::new(),
         }
     }
 
@@ -374,6 +380,8 @@ impl CueEngine {
 
     /// One call of this engine's own runs: the show's, or the auditions'.
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
+        self.started.clear();
+        self.faded.clear();
         if now < self.last_now {
             self.clock_went_back(now);
         }
@@ -552,17 +560,9 @@ impl CueEngine {
     }
 
     /// The cue's reported state: its runtime's, else `broken` if it has static problems or is a
-    /// group with a descendant shown with problems (QLab 5), else idle. Of a cue that does not
-    /// play in the show, its audition's while it has one ([`Self::is_auditioning`]).
+    /// group with a descendant shown with problems (QLab 5), else idle. In the show only: an
+    /// audition's is [`Self::audition_state`], what a client draws [`Self::shown_state`].
     pub fn state(&self, cue: CueId) -> CueState {
-        match self.awake() {
-            Some(auditions) if self.shows_audition(cue) => auditions.own_state(cue),
-            _ => self.own_state(cue),
-        }
-    }
-
-    /// [`Self::state`] of the runs this engine holds itself (the show's, or the auditions').
-    fn own_state(&self, cue: CueId) -> CueState {
         match self.slots.get(&cue) {
             Some(slot) => slot.state(),
             None if self.has_problems(cue) || self.has_broken_descendant(cue) => CueState::Broken,
@@ -578,7 +578,7 @@ impl CueEngine {
             || self.awake().is_some_and(Self::has_active_cues)
     }
 
-    /// Every cue that is not idle, in id order.
+    /// Every cue that is not idle in the show, in id order.
     pub fn cue_states(&self) -> impl Iterator<Item = (CueId, CueState)> + '_ {
         let mut all: BTreeMap<CueId, CueState> = self
             .slots
@@ -594,11 +594,6 @@ impl CueEngine {
         {
             all.entry(id).or_insert(CueState::Broken);
         }
-        for cue in self.auditioning() {
-            if self.shows_audition(cue) {
-                all.insert(cue, self.state(cue));
-            }
-        }
         all.into_iter()
     }
 
@@ -612,9 +607,6 @@ impl CueEngine {
     /// Whether the cue is paused, including a cue that broke while paused (its state reads
     /// `broken`, but its timers are frozen until it is resumed).
     pub fn is_paused(&self, cue: CueId) -> bool {
-        if let Some(auditions) = self.awake().filter(|_| self.shows_audition(cue)) {
-            return auditions.is_paused(cue);
-        }
         matches!(self.slots.get(&cue), Some(Slot::Active(run)) if run.paused_at.is_some())
     }
 
@@ -769,6 +761,7 @@ impl CueEngine {
             }
             // They reach the auditions' engine as a start and a preview (`handle_both`).
             Input::AuditionStart { .. } | Input::AuditionPreview { .. } => {}
+            Input::InShow(input) => self.apply(*input, cx),
             Input::Start { cue } => {
                 if self.known(cue, cx) {
                     self.start(cue, cx.now, self.new_route(), cx);

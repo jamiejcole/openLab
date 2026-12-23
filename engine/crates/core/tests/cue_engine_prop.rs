@@ -4194,9 +4194,9 @@ fn quieten(cues: &mut [Cue]) {
     }
 }
 
-/// What a binary would do for the show of `actions`: its voices, messages and playheads. States
-/// and tails are left out (a cue shows its audition's while the show has none), as is what only an
-/// audition says.
+/// What a binary does for the show of `actions`: its voices, messages, states and playheads. A
+/// preview and a tail are told of a cue whichever side has them, so they are left out, as is what
+/// only an audition says.
 fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
     (actions.into_iter())
         .filter(|a| {
@@ -4204,7 +4204,7 @@ fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
                 a,
                 Action::Audition { .. }
                     | Action::AuditionChanged { .. }
-                    | Action::StateChanged { .. }
+                    | Action::AuditionStateChanged { .. }
                     | Action::TailChanged { .. }
                     | Action::PreviewChanged { .. }
                     | Action::Warning(_)
@@ -4213,52 +4213,103 @@ fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
         .collect()
 }
 
-/// An engine with the states and audition marks it has told of.
-struct Beside {
-    engine: CueEngine,
-    states: BTreeMap<CueId, CueState>,
+/// Two engines given the same show; beside one of them (`beside`) cues are auditioned.
+struct Lockstep {
+    ws: Workspace,
+    alone: CueEngine,
+    beside: CueEngine,
+    now: SampleTime,
+    /// The show's voices, by the last start or resume.
+    playing: Vec<(CueId, RunId)>,
+    /// What a client of `beside` draws: the state and the audition mark of each cue.
+    drawn: BTreeMap<CueId, protocol::WireCueState>,
     marked: BTreeSet<CueId>,
+    /// The cues whose action ran last as an audition.
+    tried_last: BTreeSet<CueId>,
 }
 
-impl Beside {
-    /// One call; what it tells are the states and marks the engine answers with, each once.
-    fn handle(
-        &mut self,
-        ws: &Workspace,
-        input: Input,
-        now: SampleTime,
-    ) -> Result<Vec<Action>, TestCaseError> {
-        let actions = self.engine.handle(ws, input, now);
-        self.told(ws, &actions)?;
-        Ok(actions)
-    }
-
-    fn told(&mut self, ws: &Workspace, actions: &[Action]) -> Check {
-        let (engine, states, marked) = (&self.engine, &mut self.states, &mut self.marked);
-        for a in actions {
+impl Lockstep {
+    /// One call of `beside`: what it tells makes a client draw what the engine shows.
+    fn beside(&mut self, input: Input) -> Result<Vec<Action>, TestCaseError> {
+        let actions = self.beside.handle(&self.ws, input, self.now);
+        for a in &actions {
             match a {
-                Action::StateChanged { cue, state, .. } => {
-                    let was = states.insert(*cue, *state).unwrap_or(CueState::Idle);
-                    prop_assert_ne!(was, *state, "told twice of {}", cue);
+                Action::StateChanged {
+                    cue,
+                    state: CueState::Running,
+                    ..
+                } => {
+                    self.tried_last.remove(cue);
                 }
-                Action::AuditionChanged { cue, active, .. } => {
-                    let changed = if *active {
-                        marked.insert(*cue)
+                Action::AuditionStateChanged {
+                    cue,
+                    state: CueState::Running,
+                    ..
+                } => {
+                    self.tried_last.insert(*cue);
+                }
+                Action::Audition { action, .. } => {
+                    if let Action::StartVoice { run, .. } | Action::StopVoice { run, .. } = **action
+                    {
+                        prop_assert!(is_audition_run(run));
+                    }
+                }
+                Action::StartVoice { run, .. } | Action::StopVoice { run, .. } => {
+                    prop_assert!(!is_audition_run(*run));
+                }
+                _ => {}
+            }
+            match protocol::RuntimeChange::from_action(a, &self.beside) {
+                Some(protocol::RuntimeChange::CueState { cue, state, .. }) => {
+                    self.drawn.insert(cue, state);
+                }
+                Some(protocol::RuntimeChange::Auditioning { cue, active }) => {
+                    let changed = if active {
+                        self.marked.insert(cue)
                     } else {
-                        marked.remove(cue)
+                        self.marked.remove(&cue)
                     };
                     prop_assert!(changed, "marked twice: {}", cue);
                 }
                 _ => {}
             }
         }
-        for cue in all_ids(ws) {
-            let told = states.get(&cue).copied().unwrap_or(CueState::Idle);
-            prop_assert_eq!(told, engine.state(cue), "state told of {}", cue);
+        for cue in all_ids(&self.ws) {
+            let shown = self.beside.shown_state(cue).into();
+            let drawn = (self.drawn.get(&cue).copied()).unwrap_or(CueState::Idle.into());
+            prop_assert_eq!(drawn, shown, "drawn of {}", cue);
         }
-        let auditioning: BTreeSet<CueId> = engine.auditioning().collect();
-        prop_assert_eq!(&auditioning, &*marked);
+        let auditioning: BTreeSet<CueId> = self.beside.auditioning().collect();
+        prop_assert_eq!(&auditioning, &self.marked);
+        Ok(actions)
+    }
+
+    /// One input of the show, given to both.
+    fn both(&mut self, input: Input) -> Check {
+        self.each(input.clone(), input)
+    }
+
+    fn each(&mut self, alone: Input, beside: Input) -> Check {
+        let expected = self.alone.handle(&self.ws, alone, self.now);
+        for a in &expected {
+            if let Action::StartVoice { cue, run, .. } | Action::ResumeVoice { cue, run, .. } = a {
+                self.playing.push((*cue, *run));
+            }
+        }
+        let got = self.beside(beside.clone())?;
+        let (got, expected) = (done_for_the_show(got), done_for_the_show(expected));
+        prop_assert_eq!(got, expected, "{:?} at {}", beside, self.now);
+        for cue in all_ids(&self.ws) {
+            prop_assert_eq!(self.beside.state(cue), self.alone.state(cue));
+        }
         Ok(())
+    }
+
+    fn edit(&mut self, f: impl FnOnce(&mut Workspace)) -> Check {
+        f(&mut self.ws);
+        self.alone.model_changed();
+        self.beside.model_changed();
+        self.both(Input::Tick)
     }
 }
 
@@ -4267,84 +4318,66 @@ impl Beside {
 fn auditions_beside_the_show(case: &Case) -> Check {
     let mut run = Run::new(case, false);
     quieten(&mut run.ws.cue_lists[0].cues);
+    run.ws.settings.min_go_interval = 0.0;
     run.ws.patches.push(patch(2, 2));
-    run.ws.settings.audition = AuditionOutputs {
-        audio: AuditionOutput::Patch(patch_id(2)),
+    let silent = AuditionOutputs {
+        audio: AuditionOutput::None,
         video: AuditionVideo::Window,
         midi: AuditionOutput::None,
         timecode: AuditionOutput::None,
         network: AuditionOutput::None,
         patch_cues: AuditionPatchCues::None,
     };
-    let ws = run.ws;
-    let config = EngineConfig::new(1000, case.lookahead, 7).unwrap();
-    let mut alone = CueEngine::new(config);
-    let mut beside = Beside {
-        engine: CueEngine::new(config),
-        states: BTreeMap::new(),
-        marked: BTreeSet::new(),
+    let phones = AuditionOutput::Patch(patch_id(2));
+    run.ws.settings.audition = AuditionOutputs {
+        audio: phones,
+        ..silent
     };
-    let mut now = 0;
-    let mut playing: Vec<(CueId, RunId)> = Vec::new();
+    let config = EngineConfig::new(1000, case.lookahead, 7).unwrap();
+    let list = run.list;
+    let mut l = Lockstep {
+        ws: run.ws,
+        alone: CueEngine::new(config),
+        beside: CueEngine::new(config),
+        now: 0,
+        playing: Vec::new(),
+        drawn: BTreeMap::new(),
+        marked: BTreeSet::new(),
+        tried_last: BTreeSet::new(),
+    };
     for s in &case.steps {
-        now += s.dt;
-        let (cue, list) = (pick(&ws, s.a / 2), run.list);
-        let ends = (14..=20).contains(&s.op).then(|| playing.pop()).flatten();
-        let mut both = |input: Input, beside: &mut Beside| {
-            let expected = alone.handle(&ws, input.clone(), now);
-            for a in &expected {
-                if let Action::StartVoice { cue, run, .. } | Action::ResumeVoice { cue, run, .. } =
-                    a
-                {
-                    playing.push((*cue, *run));
-                }
-            }
-            let got = beside.handle(&ws, input.clone(), now)?;
-            for a in &got {
-                let run = match a {
-                    Action::Audition { action, .. } => match **action {
-                        Action::StartVoice { run, .. } | Action::StopVoice { run, .. } => {
-                            Some((run, true))
-                        }
-                        _ => None,
-                    },
-                    Action::StartVoice { run, .. } | Action::StopVoice { run, .. } => {
-                        Some((*run, false))
-                    }
-                    _ => None,
-                };
-                if let Some((run, audition)) = run {
-                    prop_assert_eq!(is_audition_run(run), audition);
-                }
-            }
-            prop_assert_eq!(
-                done_for_the_show(got),
-                done_for_the_show(expected),
-                "{:?} at {}",
-                input,
-                now
-            );
-            Ok(())
-        };
+        l.now += s.dt;
+        let now = l.now;
+        let cue = pick(&l.ws, s.a / 2);
         // What is due is carried out in both before anything is asked.
-        both(Input::Tick, &mut beside)?;
-        let tried = match s.b % 5 {
+        l.both(Input::Tick)?;
+        let runs: Vec<_> = l.beside.audition_runs().collect();
+        let tried = match s.b % 6 {
             0 => Some(Input::AuditionStart { cue }),
             1 => Some(Input::AuditionPreview { cue }),
-            2 => (beside.engine.audition_runs().next()).map(|(cue, run, _)| Input::ActionEnded {
-                cue,
-                run,
-                at: now,
-            }),
-            3 => (beside.engine.audition_runs().last()).map(|(cue, run, _)| Input::StartFailed {
+            2 => (runs.first()).map(|&(cue, run, _)| Input::ActionEnded { cue, run, at: now }),
+            3 => (runs.last()).map(|&(cue, run, _)| Input::StartFailed {
                 cue,
                 run,
                 reason: BrokenReason::StreamFailed,
             }),
+            4 => {
+                // It moves the playhead and nothing else of the show: by hand in the other.
+                let did = l.beside(Input::AuditionGo { list })?;
+                let did: Vec<Action> = (done_for_the_show(did).into_iter())
+                    .filter(|a| {
+                        !matches!(a, Action::PlayheadChanged { .. } | Action::GoIgnored { .. })
+                    })
+                    .collect();
+                prop_assert!(did.is_empty(), "GO did {:?} for the show", did);
+                let cue = l.beside.playhead(list);
+                (l.alone).handle(&l.ws, Input::SetPlayhead { list, cue }, now);
+                None
+            }
             _ => None,
         };
         if let Some(input) = tried {
-            let did = done_for_the_show(beside.handle(&ws, input.clone(), now)?);
+            let did = done_for_the_show(l.beside(input.clone())?);
             prop_assert!(did.is_empty(), "{:?} did {:?} for the show", input, did);
         }
         let input = match s.op {
@@ -4363,20 +4396,64 @@ fn auditions_beside_the_show(case: &Case) -> Check {
             11 => Input::PauseAll,
             12 => Input::ResumeAll,
             13 => Input::HardStop { cue },
-            14..=20 => ends.map_or(Input::Tick, |(cue, run)| Input::ActionEnded {
+            14..=20 => (l.playing.pop()).map_or(Input::Tick, |(cue, run)| Input::ActionEnded {
                 cue,
                 run,
                 at: now,
             }),
+            21..=24 => {
+                let position = f64::from(s.b) / 100.0;
+                let seek = Input::Seek { cue, position };
+                // A cue that only auditions is moved there, and not loaded for the show.
+                let only_tried =
+                    l.beside.audition_state(cue).is_active() && !l.beside.state(cue).is_active();
+                l.each(
+                    if only_tried {
+                        Input::Tick
+                    } else {
+                        seek.clone()
+                    },
+                    seek,
+                )?;
+                Input::Tick
+            }
+            // A Fade tried since it ran in the show is undone where it was tried.
+            25..=28 if !l.tried_last.contains(&cue) => Input::RevertFade { cue },
+            29 | 30 => {
+                l.edit(|ws| {
+                    take(&mut ws.cue_lists[0].cues, cue);
+                })?;
+                Input::Tick
+            }
+            31 | 32 => {
+                l.edit(|ws| {
+                    if let Some(c) = find_mut(&mut ws.cue_lists[0].cues, cue)
+                        && let CueKind::Audio { levels, .. } = &mut c.kind
+                    {
+                        levels.master_db = -f64::from(s.b % 20);
+                    }
+                })?;
+                Input::Tick
+            }
+            33 => {
+                l.edit(|ws| {
+                    ws.settings.audition.audio = if s.a % 2 == 0 {
+                        phones
+                    } else {
+                        AuditionOutput::None
+                    };
+                })?;
+                Input::Tick
+            }
             _ => Input::Start { cue },
         };
-        both(input, &mut beside)?;
-        prop_assert!(!beside.engine.is_due(now), "due after a call at {}", now);
+        l.both(input)?;
+        prop_assert!(!l.beside.is_due(now), "due after a call at {}", now);
     }
-    beside.handle(&ws, Input::StopAll, now)?;
-    beside.handle(&ws, Input::HardStopAll, now)?;
-    prop_assert_eq!(beside.engine.auditioning().count(), 0);
-    prop_assert_eq!(beside.engine.audition_runs().count(), 0);
+    l.both(Input::StopAll)?;
+    l.both(Input::HardStopAll)?;
+    prop_assert_eq!(l.beside.auditioning().count(), 0);
+    prop_assert_eq!(l.beside.audition_runs().count(), 0);
     Ok(())
 }
 

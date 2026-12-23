@@ -504,9 +504,9 @@ impl DocCx<'_> {
                     Some(SOURCE.to_owned()),
                 );
                 if offset > 0.0 {
-                    self.transport(TransportAction::Load { cue, at: offset }, now);
+                    self.timecode_transport(TransportAction::Load { cue, at: offset }, now);
                 }
-                self.transport(
+                self.timecode_transport(
                     TransportAction::Start {
                         cue,
                         audition: false,
@@ -514,9 +514,13 @@ impl DocCx<'_> {
                     now,
                 );
             }
-            FollowAction::Pause { cue } => self.transport(TransportAction::Pause { cue }, now),
-            FollowAction::Resume { cue } => self.transport(TransportAction::Resume { cue }, now),
-            FollowAction::Stop { cue } => self.transport(
+            FollowAction::Pause { cue } => {
+                self.timecode_transport(TransportAction::Pause { cue }, now)
+            }
+            FollowAction::Resume { cue } => {
+                self.timecode_transport(TransportAction::Resume { cue }, now)
+            }
+            FollowAction::Stop { cue } => self.timecode_transport(
                 TransportAction::Stop {
                     cue,
                     fade_out: None,

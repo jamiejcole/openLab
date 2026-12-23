@@ -85,7 +85,7 @@ impl CueEngine {
         if panicked {
             self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         let (run, split, voice, seek) = match self.slots.get(&cue) {
             Some(Slot::Broken(_) | Slot::Lost(_)) => {
                 return cx.warn(EngineWarning::CueBroken { cue });
@@ -148,6 +148,7 @@ impl CueEngine {
             new.static_broken = true;
         }
         self.slots.insert(cue, Slot::Active(new));
+        self.started.push(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
             cx.out.push(Action::PlayedChanged { cue, played: true });
@@ -220,7 +221,7 @@ impl CueEngine {
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
     pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         let now = cx.now;
         let fade_out = match how {
             StopHow::Fade(f) => Some(f),
@@ -311,7 +312,7 @@ impl CueEngine {
     }
 
     pub(super) fn pause_one(&mut self, cue: CueId, cx: &mut Ctx) {
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
@@ -344,7 +345,7 @@ impl CueEngine {
     /// left paused by a lost device has nothing to resume: its mark clears and it is idle
     /// (QLab 5; it shows broken while its device is away).
     pub(super) fn resume_one(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         let now = cx.now;
         if matches!(self.slots.get(&cue), Some(Slot::Lost(_))) {
             self.slots.remove(&cue);
@@ -450,7 +451,7 @@ impl CueEngine {
             Some(Slot::Active(_)) => return cx.warn(EngineWarning::LoadIgnored { cue }),
             Some(Slot::Loaded(_)) | None => {}
         }
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         if let Some(old) = self.slots.remove(&cue) {
             release(cue, &old, false, cx);
         }
@@ -498,14 +499,14 @@ impl CueEngine {
         if !self.lost_may_clear(cue) {
             return false;
         }
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         self.slots.remove(&cue);
         self.report(cue, before, at, cx);
         true
     }
 
     pub(super) fn reset_one(&mut self, cue: CueId, cx: &mut Ctx) {
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         self.continued.remove(&cue);
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
             release(cue, &slot, false, cx);

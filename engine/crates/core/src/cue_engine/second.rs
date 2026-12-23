@@ -27,7 +27,7 @@ impl CueEngine {
     ) {
         match option {
             SecondTrigger::Nothing => {
-                let state = self.own_state(cue);
+                let state = self.state(cue);
                 cx.warn(EngineWarning::TriggerIgnored { cue, state });
             }
             SecondTrigger::Panic => self.as_of(at, cx, |e, cx| e.panic_tree(cue, cx)),

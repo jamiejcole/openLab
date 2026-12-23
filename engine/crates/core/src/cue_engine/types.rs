@@ -129,6 +129,9 @@ pub enum Input {
     AuditionPreview {
         cue: CueId,
     },
+    /// The input, for the show alone: a Stop, Pause or Resume that is not the operator's own hand
+    /// (incoming timecode's) leaves the cue's audition be.
+    InShow(Box<Input>),
     /// The hotkey or MIDI key that triggers `cue` was released (the binary sends it on key-up).
     /// Acts as a second trigger if the cue has `second_trigger_on_release` set and is active;
     /// otherwise it is ignored without a warning.
@@ -1021,11 +1024,18 @@ pub enum Action {
         action: Box<Action>,
     },
     /// The cue started or stopped running or previewing as an audition
-    /// ([`CueEngine::is_auditioning`](super::CueEngine::is_auditioning)). While nothing of it plays
-    /// in the show its `StateChanged` tell the audition's state.
+    /// ([`CueEngine::is_auditioning`](super::CueEngine::is_auditioning)).
     AuditionChanged {
         cue: CueId,
         active: bool,
+        at: SampleTime,
+    },
+    /// The state of the cue's audition changed
+    /// ([`CueEngine::audition_state`](super::CueEngine::audition_state)). `StateChanged` is the
+    /// show's alone, whatever auditions.
+    AuditionStateChanged {
+        cue: CueId,
+        state: CueState,
         at: SampleTime,
     },
     /// Stop the preview voice on sample `at` (never before its start), fading out if `fade`.

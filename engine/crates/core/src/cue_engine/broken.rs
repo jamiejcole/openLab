@@ -1256,7 +1256,7 @@ impl CueEngine {
             {
                 // Reported once the problems below are up to date, so the cue does not show
                 // broken for a moment on the stale ones.
-                let before = self.own_state(cue);
+                let before = self.state(cue);
                 self.slots.remove(&cue);
                 Some(before)
             } else {
@@ -1285,7 +1285,7 @@ impl CueEngine {
                 continue;
             }
             let was_shown = !self.problems(cue).is_empty();
-            let before = cleared.unwrap_or_else(|| self.own_state(cue));
+            let before = cleared.unwrap_or_else(|| self.state(cue));
             let p = &mut self.problems;
             if new.is_empty() {
                 p.current.remove(&cue);

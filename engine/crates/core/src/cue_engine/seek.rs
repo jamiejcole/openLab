@@ -70,7 +70,7 @@ impl CueEngine {
         if self.refuses(cue, Route::Show, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         if let Some(old) = self.slots.remove(&cue) {
             release(cue, &old, false, cx);
         }

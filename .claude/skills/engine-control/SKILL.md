@@ -103,7 +103,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 **Audition (PB-09).** The engine has no audition outputs, so it refuses everything that asks for them and never uses the show's instead.
 - A transport action whose `TransportAction::auditions()` is true (a batch holding one whole), `set_always_audition` and `set_audition_windows` answer `unsupported` (`NO_AUDITION`, `transport.rs`).
 - `DocCx::transport` drops such an action from any other caller, a MIDI control logs a warning, a custom OSC address gets an error reply.
-- The cue engine can audition (skill `cue-engine`), but is never asked to. `execute` drops an `Action::Audition` with an error in the log, so one that got there would not be heard; `AuditionChanged` goes out as `auditioning` and the snapshot lists the same.
+- The cue engine can audition (skill `cue-engine`), but is never asked to. `execute` drops an `Action::Audition` with an error in the log, so one that got there would not be heard; `AuditionChanged` goes out as `auditioning` and the snapshot lists the same. Whatever drives the show asks `state` and `cue_states` (the show's alone); only `cue_state` and the snapshot use `shown_state`.
 - So `document.always_audition` is always false and `auditioning` empty.
 
 - **Routing at `VoiceStart`**: as many cue outputs as the patch has (1 to 128; a later move to a bigger patch widens the voice with the ramps for the outputs it adds); master; cue output at its level (muted: silent); listed crosspoints; the patch's matrix; integrated fade-in (none when starting part way in) and fade-out; dB to gain with core's `db_to_gain`. Levels are read once at start; an edit while playing reaches the voice only as engine `Ramp`s, never a restart.

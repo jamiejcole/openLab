@@ -69,7 +69,7 @@ impl CueEngine {
             .collect();
         self.silence_tails(|_, t| rung.contains(&t.cue), None, cx);
         for cue in gone {
-            let before = self.own_state(cue);
+            let before = self.state(cue);
             if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
                 release(cue, &slot, false, cx);
             }

@@ -19,7 +19,7 @@ impl CueEngine {
         if self.preview_ended(cue, run_id, at, cx) {
             return;
         }
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         // Whether the end of a paused run would start a sibling or a runless playlist's next
         // child (looked up before the run is borrowed).
         let paused = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.paused_at.is_some());
@@ -181,7 +181,7 @@ impl CueEngine {
         if self.tails.contains_key(&run_id) {
             return self.silence_tails(|run, _| run == run_id, None, cx);
         }
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         // A group owns no voice, so no feedback can concern it.
         let group = cx
             .ws

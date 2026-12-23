@@ -878,15 +878,26 @@ impl RuntimeChange {
     pub fn from_action(action: &Action, engine: &CueEngine) -> Option<Self> {
         let rate = engine.config().sample_rate();
         Some(match action {
-            Action::StateChanged { cue, state, .. } => Self::CueState {
-                cue: *cue,
-                state: (*state).into(),
-                reason: engine.state_reason(*cue, *state).map(Into::into),
-                tailing: engine.is_tailing(*cue),
-            },
+            // One state is drawn for a cue, its audition's or the show's; each change is told as
+            // the one that is drawn, which may repeat it.
+            Action::StateChanged { cue, state, .. }
+            | Action::AuditionStateChanged { cue, state, .. } => {
+                let audition = matches!(action, Action::AuditionStateChanged { .. });
+                let state = if audition == engine.shows_audition(*cue) {
+                    *state
+                } else {
+                    engine.shown_state(*cue)
+                };
+                Self::CueState {
+                    cue: *cue,
+                    state: state.into(),
+                    reason: engine.state_reason(*cue, state).map(Into::into),
+                    tailing: engine.is_tailing(*cue),
+                }
+            }
             // Sent with the state the cue has, which has not changed.
             Action::TailChanged { cue, tailing, .. } => {
-                let state = engine.state(*cue);
+                let state = engine.shown_state(*cue);
                 Self::CueState {
                     cue: *cue,
                     state: state.into(),

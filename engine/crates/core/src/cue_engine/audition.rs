@@ -124,16 +124,11 @@ pub(super) struct Side {
     /// The cues with a run in the show, and those being previewed on the show's outputs, as of
     /// this call.
     in_show: BTreeSet<CueId>,
+    /// The cues the show has started in this call, those over at once too.
+    started_in_show: Vec<CueId>,
     pub previewed_in_show: BTreeSet<CueId>,
     /// Where auditioned GoTo cues put the show's playheads in this call.
     pub goes_to: Vec<(CueListId, CueId)>,
-}
-
-/// What a cue shows of its two sides before a call.
-struct Before {
-    /// Each cue with a run among the auditions: its state there and in the show.
-    states: BTreeMap<CueId, (CueState, CueState)>,
-    auditioning: BTreeSet<CueId>,
 }
 
 impl CueEngine {
@@ -177,7 +172,7 @@ impl CueEngine {
     /// started there.
     pub fn is_auditioning(&self, cue: CueId) -> bool {
         self.awake()
-            .is_some_and(|a| a.own_state(cue).is_active() || a.own_preview(cue))
+            .is_some_and(|a| a.state(cue).is_active() || a.own_preview(cue))
     }
 
     /// Every cue that runs or is previewed as an audition, in id order.
@@ -204,10 +199,39 @@ impl CueEngine {
         })
     }
 
+    /// The state of the cue's audition; idle without one.
+    pub fn audition_state(&self, cue: CueId) -> CueState {
+        match self.awake().and_then(|a| a.slots.get(&cue)) {
+            Some(slot) => slot.state(),
+            None => CueState::Idle,
+        }
+    }
+
+    /// The one state a client draws for the cue: its audition's while it is active there and not in
+    /// the show, else the show's ([`Self::state`]). For display: what drives the show goes by
+    /// `state`.
+    pub fn shown_state(&self, cue: CueId) -> CueState {
+        if self.shows_audition(cue) {
+            self.audition_state(cue)
+        } else {
+            self.state(cue)
+        }
+    }
+
+    /// [`Self::shown_state`] of every cue that is not idle, in id order.
+    pub fn shown_states(&self) -> impl Iterator<Item = (CueId, CueState)> + '_ {
+        let mut all: BTreeMap<CueId, CueState> = self.cue_states().collect();
+        for cue in self.auditioning() {
+            if self.shows_audition(cue) {
+                all.insert(cue, self.audition_state(cue));
+            }
+        }
+        all.into_iter()
+    }
+
     /// Whether what the cue shows is its audition: it is active there and not in the show.
-    pub(super) fn shows_audition(&self, cue: CueId) -> bool {
-        self.awake().is_some_and(|a| a.own_state(cue).is_active())
-            && !self.counts(cue, self.own_state(cue))
+    pub(crate) fn shows_audition(&self, cue: CueId) -> bool {
+        self.awake().is_some_and(|a| a.state(cue).is_active()) && !self.counts(cue, self.state(cue))
     }
 
     /// Whether `state` says that the cue plays in the show: one a lost device left paused does
@@ -237,7 +261,7 @@ impl CueEngine {
         input: Input,
         now: SampleTime,
     ) -> Vec<Action> {
-        let before = self.before();
+        let before = self.awake().map(Self::own_auditioning).unwrap_or_default();
         let panic = self.panic;
         let (show, mut auditions) = self.split(input, ws);
         let shown = self.run(ws, show, now);
@@ -262,7 +286,7 @@ impl CueEngine {
             .map(|s| std::mem::take(&mut s.goes_to))
             .unwrap_or_default();
         self.auditions = Some(side);
-        let mut out = self.merge(before, shown, heard, now);
+        let mut out = self.merge(&before, shown, heard, now);
         if !goes_to.is_empty() {
             let mut cx = Ctx::bare(ws, now);
             for (list, cue) in goes_to {
@@ -320,14 +344,17 @@ impl CueEngine {
             }
             // Always told: it begins the record of a batch (`batch_panicked`).
             Input::PanicCue { cue } if ws.find_cue(cue).is_some() => (input.clone(), input),
-            // An auditioning cue is moved there; one at rest is loaded for the show, its preview
+            // For the show alone, whoever asks.
+            Input::InShow(_) => (input, Input::Tick),
+            // A cue playing in the show is moved there, also while its audition fades out; one that
+            // only auditions, in its audition. One at rest is loaded for the show. Its preview is
             // moved wherever it plays.
-            Input::Seek { cue, .. } if side.is_some_and(|a| a.busy(cue)) => (Input::Tick, input),
+            Input::Seek { cue, .. } if self.shows_audition(cue) => (Input::Tick, input),
             Input::Seek { cue, .. } if side.is_some_and(|a| a.own_preview(cue)) => {
                 (input.clone(), input)
             }
-            // The last run of the Fade was an audition (`yield_to_show` forgets one that has run in
-            // the show since).
+            // The last run of the Fade was an audition (`prepare` forgets one that has run in the
+            // show since).
             Input::RevertFade { cue } if side.is_some_and(|a| a.reverts.contains_key(&cue)) => {
                 (Input::Tick, input)
             }
@@ -401,6 +428,11 @@ impl CueEngine {
             .map(|(cue, _)| *cue)
             .collect();
         side.previewed_in_show = show.own_previews();
+        side.started_in_show = show.started.clone();
+        // A Fade whose last run was the show's is the show's to revert.
+        for fade in &show.faded {
+            self.reverts.remove(fade);
+        }
         self.armed = show.armed.clone();
         self.config.lookahead = show.config.lookahead;
         // The fade under way before this call, also one that began while nothing auditioned: a
@@ -593,18 +625,15 @@ impl CueEngine {
     /// 50 ms if they sound (as a stopped preview does); a paused, waiting or loaded one goes at
     /// once. Children go before their groups.
     pub(super) fn yield_to_show(&mut self, cx: &mut Ctx) {
-        let Some(side) = &self.side else { return };
-        let started: Vec<CueId> = (side.in_show.iter())
-            .filter(|cue| self.slots.contains_key(cue) || self.reverts.contains_key(cue))
-            .copied()
-            .collect();
+        let Some(side) = &mut self.side else { return };
+        let mut started = std::mem::take(&mut side.started_in_show);
+        started.retain(|cue| self.slots.contains_key(cue));
         let ws = cx.ws;
         let how = StopHow::Fade(FadeSpec {
             duration: PREVIEW_STOP_FADE_SECONDS,
             curve: FadeCurve::Linear,
         });
         for cue in started {
-            self.reverts.remove(&cue);
             let inside = ws.find_cue(cue).map(descendants).unwrap_or_default();
             self.with_ducks_held(cx, |e, cx| {
                 for id in inside.into_iter().rev().chain(std::iter::once(cue)) {
@@ -627,25 +656,14 @@ impl CueEngine {
 
     // ----- what the binary is told -----
 
-    fn before(&self) -> Before {
-        let side = self.awake();
-        Before {
-            states: side
-                .into_iter()
-                .flat_map(|a| a.slots.iter())
-                .map(|(cue, slot)| (*cue, (slot.state(), self.own_state(*cue))))
-                .collect(),
-            auditioning: side.map(Self::own_auditioning).unwrap_or_default(),
-        }
-    }
-
-    /// The actions of both engines as one call's. Voices keep to their sides: an audition's come in
-    /// [`Action::Audition`], so one can never be taken for the show's. A cue has one state, preview
-    /// and tail to show, its audition's only while the show has none; the rest of what the
+    /// The actions of both engines as one call's; `before`: the cues that auditioned before it. What
+    /// the show does is told as if nothing auditioned: only a preview or a tail of a cue is one for
+    /// both. An audition's voices come in [`Action::Audition`] and its states in
+    /// [`Action::AuditionStateChanged`], so neither can be taken for the show's; the rest of what the
     /// auditions' engine says of the cues (their problems, colours and marks) is the show's to say.
     fn merge(
         &self,
-        before: Before,
+        before: &BTreeSet<CueId>,
         shown: Vec<Action>,
         heard: Vec<Action>,
         now: SampleTime,
@@ -653,36 +671,12 @@ impl CueEngine {
         let Some(side) = self.auditions.as_deref() else {
             return shown;
         };
-        let mut states = before.states;
-        let both: BTreeSet<CueId> = states.keys().copied().collect();
         let mut out = Vec::with_capacity(shown.len().saturating_add(heard.len()));
-        // One state of the two, `None` when it is not a change.
-        let mut change = |cue: CueId, theirs: bool, state: CueState, at: SampleTime| {
-            let (audition, show) = states
-                .entry(cue)
-                .or_insert_with(|| (CueState::Idle, self.own_state(cue)));
-            let one = |audition: CueState, show: CueState| {
-                if audition.is_active() && !self.counts(cue, show) {
-                    audition
-                } else {
-                    show
-                }
-            };
-            let was = one(*audition, *show);
-            *(if theirs { &mut *audition } else { &mut *show }) = state;
-            let state = one(*audition, *show);
-            (state != was).then_some(Action::StateChanged { cue, state, at })
-        };
-        for action in shown {
-            match action {
-                Action::StateChanged { cue, state, at } if both.contains(&cue) => {
-                    out.extend(change(cue, false, state, at));
-                }
-                Action::PreviewChanged { cue, .. } if side.own_preview(cue) => {}
-                Action::TailChanged { cue, .. } if side.own_tailing(cue) => {}
-                action => out.push(action),
-            }
-        }
+        out.extend(shown.into_iter().filter(|action| match action {
+            Action::PreviewChanged { cue, .. } => !side.own_preview(*cue),
+            Action::TailChanged { cue, .. } => !side.own_tailing(*cue),
+            _ => true,
+        }));
         let auditioning = side.own_auditioning();
         let changed = |cues: Vec<CueId>, active| {
             (cues.into_iter()).map(move |cue| Action::AuditionChanged {
@@ -692,13 +686,13 @@ impl CueEngine {
             })
         };
         // The mark comes before the first state it is about, and goes after the last.
-        let began = (auditioning.difference(&before.auditioning).copied()).collect();
-        let ended = (before.auditioning.difference(&auditioning).copied()).collect();
+        let began = (auditioning.difference(before).copied()).collect();
+        let ended = (before.difference(&auditioning).copied()).collect();
         out.extend(changed(began, true));
         for action in heard {
             match action {
                 Action::StateChanged { cue, state, at } => {
-                    out.extend(change(cue, true, state, at));
+                    out.push(Action::AuditionStateChanged { cue, state, at });
                 }
                 Action::PreviewChanged { cue, .. } if self.own_preview(cue) => {}
                 Action::TailChanged { cue, .. } if self.own_tailing(cue) => {}
@@ -739,6 +733,7 @@ impl CueEngine {
                 | Action::PlayedChanged { .. }
                 | Action::PlaylistNextChanged { .. }
                 | Action::Audition { .. }
+                | Action::AuditionStateChanged { .. }
                 | Action::AuditionChanged { .. } => {}
             }
         }

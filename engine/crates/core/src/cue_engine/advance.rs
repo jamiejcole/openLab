@@ -73,7 +73,7 @@ impl CueEngine {
 
     /// Carries out the deadline of `cue` that falls on `at`.
     fn step(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -150,7 +150,7 @@ impl CueEngine {
 
     /// The pre-wait has elapsed: the action starts on sample `at`.
     fn begin_action(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let before = self.own_state(cue);
+        let before = self.state(cue);
         let ws = cx.ws;
         let Some(model) = ws.find_cue(cue) else {
             // Cannot happen (missing cues are dropped at the start of each call), but a run left
@@ -453,7 +453,7 @@ impl CueEngine {
 
     pub(super) fn report(&mut self, cue: CueId, before: CueState, at: SampleTime, cx: &mut Ctx) {
         self.end_duck_if_over(cue, at, cx);
-        let state = self.own_state(cue);
+        let state = self.state(cue);
         if state != before {
             cx.out.push(Action::StateChanged { cue, state, at });
             self.settle_problems(cue, state, cx);

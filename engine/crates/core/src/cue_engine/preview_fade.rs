@@ -120,7 +120,7 @@ impl CueEngine {
         let limits = ws.settings.limits();
         let rate = self.config.sample_rate().get();
         let frames = level::edit_frames(rate);
-        let before = self.own_state(target);
+        let before = self.state(target);
         let Some(Slot::Active(run)) = self.slots.get_mut(&target) else {
             return;
         };

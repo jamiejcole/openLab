@@ -422,6 +422,15 @@ impl Rig {
         self.at(now, Input::ActionEnded { cue, run, at: now })
     }
 
+    fn audition_state(&self, n: u128) -> CueState {
+        self.engine.audition_state(id(n))
+    }
+
+    /// The state a client draws.
+    fn shown(&self, n: u128) -> CueState {
+        self.engine.shown_state(id(n))
+    }
+
     fn auditioning(&self) -> Vec<CueId> {
         self.engine.auditioning().collect()
     }
@@ -453,6 +462,7 @@ fn reaches_house(action: &Action) -> bool {
         action,
         Action::Audition { .. }
             | Action::AuditionChanged { .. }
+            | Action::AuditionStateChanged { .. }
             | Action::StateChanged { .. }
             | Action::PreviewChanged { .. }
             | Action::PlayheadChanged { .. }
@@ -675,7 +685,9 @@ fn a_cue_started_in_the_show_leaves_its_audition() {
         voice_stops(&audition_voices(&go)),
         vec![(id(1), 500, LEAVES)]
     );
-    // One state to show, and it is the show's from now on.
+    // The state to draw is the show's from now on.
+    assert_eq!(rig.shown(1), CueState::Running);
+    assert_eq!(rig.audition_state(1), CueState::Stopping);
     let states: Vec<CueState> = changes(&go, 1).into_iter().map(|(s, _)| s).collect();
     assert_eq!(states, vec![CueState::PreWaiting, CueState::Running]);
     // It fades out undisturbed, and only then loses its mark.
@@ -689,7 +701,8 @@ fn a_cue_started_in_the_show_leaves_its_audition() {
     let mut rig = stage_and_phones(vec![sound(1)]);
     rig.audition(0, 1);
     rig.pause(100, 1);
-    assert_eq!(rig.state(1), CueState::Paused);
+    assert_eq!(rig.shown(1), CueState::Paused);
+    assert_eq!(rig.state(1), CueState::Idle, "the show has none of it");
     let go = rig.go(500);
     assert!(go.contains(&Action::StartVoice {
         cue: id(1),
@@ -807,9 +820,9 @@ fn a_cue_broken_only_for_its_own_output_is_auditioned_elsewhere() {
     let tried = rig.audition(100, 1);
     house_untouched(&tried);
     assert_eq!(voice_starts(&audition_voices(&tried)), vec![(id(1), 100)]);
-    assert_eq!(rig.state(1), CueState::Running);
-    let ended = rig.audition_ended(900, 1);
-    assert_eq!(changes(&ended, 1), vec![(CueState::Broken, 900)]);
+    assert_eq!(rig.shown(1), CueState::Running);
+    rig.audition_ended(900, 1);
+    assert_eq!(rig.shown(1), CueState::Broken);
     // Left on its own output it is as broken as in the show.
     rig.ws.settings.audition = AuditionOutputs::default();
     let left = rig.audition(1000, 1);
@@ -1022,7 +1035,7 @@ fn an_audition_ends_with_its_device_and_nothing_else_does() {
         warnings(&lost),
         vec![EngineWarning::AuditionFailed { cue, reason }]
     );
-    assert_eq!(changes(&lost, 2), vec![(CueState::Idle, 500)]);
+    assert_eq!(rig.shown(2), CueState::Idle);
     assert!(rig.tick(3000).is_empty(), "nothing follows");
     assert_eq!(rig.state(1), CueState::Running);
     let again = rig.audition(3100, 2);
@@ -1114,6 +1127,100 @@ fn revert_undoes_an_auditioned_fade_where_it_ran() {
     let undone = rig.at(now, input);
     assert!(undone.iter().any(|a| matches!(a, Action::Ramp { .. })));
     assert!(auditioned(&undone).is_empty(), "{undone:?}");
+}
+
+/// A Fade the show has run at once, since it was auditioned, is the show's to revert; and a group
+/// over as it starts in the show ends its audition as any start does.
+#[test]
+fn a_run_of_the_show_that_is_over_at_once_counts_too() {
+    let mut half = cue(3, fade(10));
+    if let CueKind::Fade {
+        levels,
+        duration,
+        stop_target_when_done,
+        ..
+    } = &mut half.kind
+    {
+        levels.master_db = Some(-6.0);
+        *duration = 0.0;
+        *stop_target_when_done = false;
+    }
+    let mut rig = stage_and_phones(vec![cue(10, group(vec![sound(1), sound(2)])), half]);
+    rig.start(0, 1);
+    rig.audition(0, 2);
+    rig.audition(100, 3);
+    rig.start(200, 3);
+    let undone = rig.at(300, Input::RevertFade { cue: id(3) });
+    assert!(auditioned(&undone).is_empty(), "{undone:?}");
+    assert!(matches!(undone[..], [Action::Ramp { cue, gain: 1.0, .. }] if cue == id(1)));
+    rig.at(400, Input::StopAll);
+    rig.audition(500, 10);
+    rig.find_mut(10).armed = false;
+    let over = rig.start(600, 10);
+    assert_eq!(rig.state(10), CueState::Idle);
+    assert_eq!(voice_stops(&audition_voices(&over)).len(), 2);
+}
+
+/// Its audition still fading out, the cue is moved in the show, where it plays.
+#[test]
+fn a_seek_reaches_the_show_while_the_audition_fades_out() {
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.audition(0, 1);
+    rig.start(500, 1);
+    let (cue, position) = (id(1), 2.0);
+    let moved = rig.at(510, Input::Seek { cue, position });
+    assert!(matches!(moved[..], [Action::SeekVoice { .. }]), "{moved:?}");
+}
+
+/// The binary ends a cue's picture and sound by the show's state: told on its sample, whatever the
+/// cue's audition is doing then.
+#[test]
+fn the_shows_states_are_told_while_the_cue_auditions() {
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.audition(0, 1);
+    let fade_out = Some(FadeSpec {
+        duration: 10.0,
+        curve: FadeCurve::Linear,
+    });
+    let cue = id(1);
+    rig.at(100, Input::Stop { cue, fade_out });
+    rig.start(200, 1);
+    let ended = rig.ended(1200, 1, 1200);
+    assert_eq!(changes(&ended, 1), vec![(CueState::Idle, 1200)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert_eq!(rig.engine.cue_states().count(), 0);
+    assert_eq!(rig.shown(1), CueState::Stopping);
+}
+
+/// A Stop that is not the operator's (incoming timecode's) leaves the audition be.
+#[test]
+fn an_input_for_the_show_alone_leaves_the_audition_be() {
+    let mut rig = stage_and_phones(vec![sound(1)]);
+    rig.audition(0, 1);
+    let (cue, fade_out) = (id(1), None);
+    for input in [Input::Pause { cue }, Input::Stop { cue, fade_out }] {
+        let did = rig.at(100, Input::InShow(Box::new(input)));
+        assert!(did.is_empty(), "{did:?}");
+    }
+    assert_eq!(rig.audition_state(1), CueState::Running);
+}
+
+/// An audition's GO onto a group does not bring back what an earlier run of the group in the show
+/// fired: leaving it, the show stands on the cue right after.
+#[test]
+fn an_auditions_go_on_a_group_starts_a_new_visit_of_the_playhead() {
+    let entered = CueKind::Group {
+        mode: GroupMode::StartFirstAndEnter,
+        children: vec![memo(11), memo(12)],
+    };
+    let first = timed(cue(10, entered), 0.0, 0.0, AC);
+    let mut rig = stage_and_phones(vec![first, memo(2), memo(3)]);
+    rig.go(0);
+    rig.set_playhead(100, 10);
+    rig.audition_go(200);
+    assert_eq!(rig.playhead(), Some(id(12)));
+    rig.go(300);
+    assert_eq!(rig.playhead(), Some(id(2)));
 }
 
 /// `Input::DeviceLost`, once no device plays any more, ends what waits in an audition too.

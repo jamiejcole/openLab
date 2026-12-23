@@ -422,7 +422,7 @@ impl DocCx<'_> {
                 playhead.map(|cue| TransportAction::PanicCue { cue })
             }
             OscControlAction::PauseResumeSelected => {
-                playhead.and_then(|cue| match engine.state(cue) {
+                playhead.and_then(|cue| match engine.shown_state(cue) {
                     CueState::Paused | CueState::Broken => Some(TransportAction::Resume { cue }),
                     s if s.is_active() => Some(TransportAction::Pause { cue }),
                     _ => None,

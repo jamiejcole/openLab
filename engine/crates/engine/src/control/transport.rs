@@ -13,6 +13,16 @@ use super::{Control, DocCx, voices};
 /// play on, and the show's must not be used in their place.
 pub(crate) const NO_AUDITION: &str = "this openLab cannot audition cues; nothing was started";
 
+/// Whose press a transport action is.
+#[derive(Clone, Copy, PartialEq)]
+enum Press {
+    Operator,
+    /// A `panic_cue` after another of the same batch.
+    LaterPanic,
+    /// Incoming timecode's: it moves the show, never a cue being auditioned.
+    Timecode,
+}
+
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
@@ -30,17 +40,26 @@ impl DocCx<'_> {
             for item in actions {
                 if item.batch_cue().is_some() {
                     let panic_cue = matches!(item, TransportAction::PanicCue { .. });
-                    self.transport_one(item, now, panicked);
+                    let press = if panicked {
+                        Press::LaterPanic
+                    } else {
+                        Press::Operator
+                    };
+                    self.transport_one(item, now, press);
                     panicked |= panic_cue;
                 }
             }
             return;
         }
-        self.transport_one(action, now, false);
+        self.transport_one(action, now, Press::Operator);
     }
 
-    /// One transport action; `later_panic`: a `panic_cue` after another of the same batch.
-    fn transport_one(&mut self, action: TransportAction, now: SampleTime, later_panic: bool) {
+    /// A list's incoming timecode stops, pauses, resumes, loads or starts a cue of the show.
+    pub(super) fn timecode_transport(&mut self, action: TransportAction, now: SampleTime) {
+        self.transport_one(action, now, Press::Timecode);
+    }
+
+    fn transport_one(&mut self, action: TransportAction, now: SampleTime, press: Press) {
         // A seek names a time in the cue's file; the cue engine counts a Video cue's into its
         // action, where its plan (trims, slices, loops) first stands there.
         let action = match action {
@@ -58,7 +77,10 @@ impl DocCx<'_> {
         self.observe_transport(&action);
         if let Some(input) = transport_input(action) {
             let input = match input {
-                Input::PanicCue { cue } if later_panic => Input::PanicCueInBatch { cue },
+                Input::PanicCue { cue } if press == Press::LaterPanic => {
+                    Input::PanicCueInBatch { cue }
+                }
+                input if press == Press::Timecode => Input::InShow(Box::new(input)),
                 input => input,
             };
             self.feed(input, now);

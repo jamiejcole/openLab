@@ -1479,7 +1479,7 @@ impl Doc {
         let cue_states = self
             .model
             .engine()
-            .cue_states()
+            .shown_states()
             .map(|(cue, state)| CueStateEntry {
                 cue,
                 state: state.into(),

@@ -24,8 +24,9 @@ use openlab_core::protocol::{
     TimecodeInputState, TimecodeInputStatus, Upsert,
 };
 use openlab_core::{
-    Command, Cue, CueId, CueKind, CueProperty, CueState, TimecodeFormat, TimecodeKind,
-    TimecodeRate, TimecodeStart, TimecodeStop, TimecodeSync, TimecodeTrigger, TriggerTimeFormat,
+    Command, Cue, CueId, CueKind, CueProperty, CueState, GroupMode, Input, TimecodeFormat,
+    TimecodeKind, TimecodeRate, TimecodeStart, TimecodeStop, TimecodeSync, TimecodeTrigger,
+    TriggerTimeFormat,
 };
 use openlab_engine::control::midi::{MidiConfig, VirtualMidi};
 
@@ -339,6 +340,45 @@ fn timecode_stops_freewheel_and_on_stop() {
         let last = statuses(&r.take_out()).pop().unwrap();
         assert_eq!(last.state, TimecodeInputState::Waiting, "{on_stop:?}");
         assert_eq!(last.frame, None);
+    }
+}
+
+/// A cue being auditioned is no cue of the show (PB-09): its frame starts it there as any other's,
+/// and the code's end stops or pauses what plays in the show, never the audition.
+#[test]
+fn timecode_starts_stops_and_pauses_the_show_whatever_auditions() {
+    let rate = TimecodeRate::Fps30Nd;
+    let audition = |r: &mut Rig, n| r.s.feed_cue_engine(&Input::AuditionStart { cue: id(n) });
+    let wave = ltc(rate, "0:59:59:00", 5.5);
+    let mut r = ltc_rig(three(), ltc_sync(TimecodeFormat::Fps30Nd), wave);
+    audition(&mut r, 2);
+    run_secs(&mut r, 5.4);
+    assert_eq!(fired(&r), vec![id(1), id(2), id(3)]);
+    assert_eq!(r.state(2), CueState::Running);
+    for on_stop in [TimecodeStop::Stop, TimecodeStop::Pause] {
+        let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+        sync.on_stop = on_stop;
+        sync.freewheel = 0.0;
+        let wave = ltc(rate, "0:59:59:00", 1.5);
+        // A playlist started by the code, its second cue tried meanwhile.
+        let mut list = timed(1, "1:00:00:00", 0.0);
+        list.kind = CueKind::Group {
+            mode: GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            children: [11, 12]
+                .map(|n| cue(n, CueKind::Wait { duration: 30.0 }))
+                .to_vec(),
+        };
+        let mut r = ltc_rig(vec![list], sync, wave);
+        run_secs(&mut r, 1.4);
+        assert_eq!(r.state(11), CueState::Running);
+        audition(&mut r, 12);
+        run_secs(&mut r, 1.0);
+        assert_ne!(r.state(11), CueState::Running, "{on_stop:?}");
+        let tried = r.s.control().engine().audition_state(id(12));
+        assert_eq!(tried, CueState::Running, "{on_stop:?}");
     }
 }
 

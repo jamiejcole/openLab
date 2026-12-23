@@ -416,7 +416,7 @@ impl CueEngine {
     /// resumes on the new child. The new child's
     /// start is charged to the chain budget like any playlist move.
     pub(super) fn playlist_skip(&mut self, group: CueId, back: bool, at: SampleTime, cx: &mut Ctx) {
-        let state = self.own_state(group);
+        let state = self.state(group);
         let ws = cx.ws;
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
@@ -880,7 +880,7 @@ impl CueEngine {
             return false;
         };
         let parent = run.started_in;
-        let before = self.own_state(group);
+        let before = self.state(group);
         self.remove_slot(group, at, Exit::Lost, cx);
         self.slots.insert(
             group,
@@ -905,7 +905,7 @@ impl CueEngine {
     /// No child of the group is busy any more: a stopping group, or one whose last child was
     /// stopped, stops; otherwise its action completes.
     pub(super) fn resolve_group(&mut self, group: CueId, exit: Exit, at: SampleTime, cx: &mut Ctx) {
-        let before = self.own_state(group);
+        let before = self.state(group);
         // A child it started was left paused by a lost device: it shows paused with it.
         if matches!(exit, Exit::Stopped | Exit::Lost) && self.end_group_as_lost(group, at, cx) {
             return;
@@ -1002,7 +1002,7 @@ impl CueEngine {
             if !panicking {
                 return;
             }
-            let before = self.own_state(group);
+            let before = self.state(group);
             self.remove_slot(group, at, Exit::Stopped, cx);
             self.report(group, before, at, cx);
         }

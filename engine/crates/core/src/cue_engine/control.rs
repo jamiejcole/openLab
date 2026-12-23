@@ -329,7 +329,9 @@ impl CueEngine {
                     || (route != Route::Show && self.audition_continues(c.id))
             },
         );
-        self.move_playhead_after(list, next, Some(cue.id), cx);
+        // (Not by the show's own GO on the group: what an earlier run of it fired is forgotten.)
+        let gone = (route == Route::Show).then_some(cue.id);
+        self.move_playhead_after(list, next, gone, cx);
         // A cue loaded ahead is loaded for the show: an audition's GO leaves it be.
         if route == Route::Show {
             self.auto_load_at_playhead(list, cx);
