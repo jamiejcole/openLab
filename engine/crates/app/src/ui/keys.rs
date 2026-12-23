@@ -300,7 +300,10 @@ fn press(
                     | Action::PlayheadNext
                     | Action::PlayheadPrevious
             );
-            return if place.typing && is_text_command(key, modifiers) {
+            // Greyed on the Mac while text is typed (AppDelegate.swift:480, 511): the cues are not
+            // what the caret is in.
+            let not_typing = matches!(action, Action::DeleteNumbers | Action::JumpToTargets);
+            return if place.typing && (not_typing || is_text_command(key, modifiers)) {
                 None
             } else if steps {
                 Some(vec![Press::Act(action)])

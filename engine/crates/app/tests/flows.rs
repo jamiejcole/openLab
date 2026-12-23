@@ -7941,3 +7941,20 @@ fn t_on_an_audio_cue_opens_the_file_chooser() {
     s.key(NONE, Key::T);
     assert_eq!(s.picks.borrow().len(), 1, "a dialog in Show Mode");
 }
+
+/// Ctrl+D while a cell is typed in is not Delete Numbers, which is off then on the Mac.
+#[test]
+fn ctrl_d_while_typing_leaves_the_cues_number() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    select_row(&mut s, cue_id(1));
+    s.key(NONE, Key::Q);
+    s.type_text("rain");
+    s.key(CTRL, Key::D);
+    let number = |s: &Screen| s.store().cue(cue_id(1)).unwrap().number.clone();
+    assert_eq!(number(&s).as_deref(), Some("1"));
+    assert!(s.window().editing.is_some());
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::D);
+    assert_eq!(number(&s), None);
+}
