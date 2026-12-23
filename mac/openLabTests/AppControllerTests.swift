@@ -3715,6 +3715,44 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(show["workspace"]?["patches"]?.arrayValue?.first?["name"]?.stringValue, "Foyer")
     }
 
+    /// A refused edit in the settings or in an editor stops the close and says why, the settings' reason
+    /// also when a patch editor holds a caret; Esc drops what an editor's field holds.
+    func testARefusedEditInAnEditorStopsTheCloseAndEscDropsIt() async throws {
+        let sc = try await typePanicTime("9999")
+        let wc = try XCTUnwrap(app.windows["1"])
+        let path = try XCTUnwrap(wc.store.document?.path)
+        let patchEditor = sc.openPatchEditor(try XCTUnwrap(sc.model.patches.first?.id))
+        await patchEditor.editing?.value
+        XCTAssertEqual(patchEditor.window?.makeFirstResponder(patchEditor.nameField), true)
+        var closed = await app.closeWorkspace("1")
+        XCTAssertFalse(closed)
+        XCTAssertEqual(sc.model.message, sc.model.rangeText(0...60))
+
+        let stage = ModelID("5d0c2a1e-0000-4000-8000-000000000001")
+        let add = Command.addStage(id: stage, name: "Stage", width: 640, height: 360, index: 0)
+        guard case .success = await wc.store.send(command: add) else { return XCTFail("add stage") }
+        await assertEventually { wc.store.model?.stages.count == 1 }
+        let stageEditor = sc.openStageEditor(stage)
+        func type(_ text: String) throws -> NSTextView {
+            XCTAssertEqual(stageEditor.window?.makeFirstResponder(stageEditor.nameField), true)
+            let typing = try XCTUnwrap(stageEditor.nameField.currentEditor() as? NSTextView)
+            typing.string = text
+            typing.didChangeText()
+            return typing
+        }
+        _ = try type("")
+        closed = await app.closeWorkspace("1")
+        XCTAssertFalse(closed)
+        XCTAssertEqual(stageEditor.messageLabel.stringValue, loc("settings.video.badName"))
+
+        try type("Cyc").doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        alerts.saveChoices = [.save]
+        closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed)
+        let show = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: path, encoding: .utf8)))
+        XCTAssertEqual(show["workspace"]?["stages"]?.arrayValue?.first?["name"]?.stringValue, "Stage")
+    }
+
     func testQuitWhileTypingInTheSettingsSavesItWithTheWorkspace() async throws {
         _ = try await typePanicTime("7")
         let path = try XCTUnwrap(app.session.stores["1"]?.document?.path)
@@ -3917,6 +3955,18 @@ final class AppControllerTests: XCTestCase {
         await settings.edits.answered()
         XCTAssertFalse(settings.window?.isVisible == true)
         XCTAssertEqual(other.footer.noticeLabel.stringValue, settings.model.rangeText(0...60))
+
+        // Nor does a stage editor's.
+        let stage = ModelID("5d0c2a1e-0000-4000-8000-000000000001")
+        let add = Command.addStage(id: stage, name: "Stage", width: 640, height: 360, index: 0)
+        guard case .success = await other.store.send(command: add) else { return XCTFail("add stage") }
+        await assertEventually { other.store.model?.stages.contains { $0.id == stage } == true }
+        let editor = settings.openStageEditor(stage)
+        XCTAssertEqual(editor.window?.makeFirstResponder(editor.nameField), true)
+        editor.nameField.currentEditor()?.string = ""
+        let refused = await app.closeWorkspace(second)
+        XCTAssertFalse(refused)
+        XCTAssertEqual(other.footer.noticeLabel.stringValue, loc("settings.video.badName"))
     }
 
     private func index(of match: (ClientMessage) -> Bool) -> Int? { engine.sent.firstIndex(where: match) }

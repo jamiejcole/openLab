@@ -34,31 +34,41 @@ extension WorkspaceSettingsWindowController {
         return editor
     }
 
-    /// Commits what is being typed in a stage or patch editor, as the settings window's own fields are.
-    /// False: an edit was refused; that editor is brought forward (not key) with the reason.
+    /// Commits what is being typed in a stage or patch editor, as the settings window's own fields are,
+    /// and waits for the engine's answers to edits already sent. False: an edit was refused; that editor
+    /// is brought forward (not key) with the reason.
     func commitEditors() async -> Bool {
         var taken = true
         for editor in stageEditors.values {
-            guard editor.window?.firstResponder is NSText else { continue }
-            editor.messageLabel.stringValue = ""
-            editor.endTyping()
-            await editor.editing?.value
-            if !editor.messageLabel.stringValue.isEmpty {
-                taken = false
-                if presentsEditors { editor.window?.orderFront(nil) }
+            let typing = editor.window?.firstResponder is NSText
+            if typing {
+                editor.messageLabel.stringValue = ""
+                editor.endTyping()
             }
+            await editor.editing?.value
+            let refusal = editor.messageLabel.stringValue
+            guard typing, !refusal.isEmpty else { continue }
+            taken = false
+            bringForward(editor, refusal)
         }
         for editor in patchEditors.values {
-            guard editor.window?.firstResponder is NSText else { continue }
-            model.message = nil
-            editor.window?.makeFirstResponder(nil)
-            await editor.editing?.value
-            if model.message != nil {
-                taken = false
-                if presentsEditors { editor.window?.orderFront(nil) }
+            let typing = editor.window?.firstResponder is NSText
+            if typing {
+                model.message = nil
+                editor.window?.makeFirstResponder(nil)
             }
+            await editor.editing?.value
+            guard typing, let refusal = model.message else { continue }
+            taken = false
+            bringForward(editor, refusal)
         }
         return taken
+    }
+
+    /// As the settings window comes back (`bringBack`): never in front of a running show.
+    private func bringForward(_ editor: NSWindowController, _ reason: String) {
+        guard !model.store.showMode, !showElsewhere() else { return onQuietRefusal(reason) }
+        if presentsEditors { editor.window?.orderFront(nil) }
     }
 
     /// Opens the editor of `route` as a dialog run modally over the app (none while one is up, or
