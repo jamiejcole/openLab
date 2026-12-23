@@ -15,7 +15,7 @@ This skill is the only store of QLab decisions. Every user answer is here: **nev
 ## Row format
 `Q<id> | decision | source` one line, under 500 characters. Ids are stable: never renumber; cite a row by its id.
 - `Q<n>`: numbered decision. `Q<n>b`: a second row that once shared an id. `C-<x>`: a check the user ran in QLab 5.5.3 on 2026-10-27 (a verdict "different" meant openLab changed to follow QLab).
-- Source: `user <date>` (the user answered or confirmed), `manual p.N` or `manual: <web page>` (documentation settles it), `assumed` (no user answer; optional date).
+- Source: `user <date>` (the user answered or confirmed), `manual p.N` or `manual: <web page>` (documentation settles it), `assumed` (no user answer; optional date), `orchestrator <date>, told to the user` (the orchestrator chose and said so; the user did not decide it).
 - `assumed (asked <date>, unanswered)`: the user was asked and did not answer. Proceed on the row; do not ask again unless the code contradicts it.
 - A row holding a deviation says so: "deliberate deviation" with the user decision (Q16).
 

@@ -244,9 +244,9 @@ final class AuditionTests: XCTestCase {
         pane.render()
         XCTAssertEqual(pane.popups.count, 6)
         let first: [AuditionRow: String] = [
-            .audio: "settings.audition.own.patch", .video: "settings.audition.own.stage",
-            .midi: "settings.audition.own.patch", .timecode: "settings.audition.own.patch",
-            .network: "settings.audition.own.destination", .patchCues: "settings.audition.patchCues.none",
+            .audio: "settings.audition.own.patch", .video: "settings.audition.window",
+            .midi: "settings.audition.none", .timecode: "settings.audition.none",
+            .network: "settings.audition.none", .patchCues: "settings.audition.patchCues.none",
         ]
         for row in AuditionRow.allCases {
             let popup = try XCTUnwrap(pane.popups[row])

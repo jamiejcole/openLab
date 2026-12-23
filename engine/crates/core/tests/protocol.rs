@@ -5689,7 +5689,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
     auditioning.workspace.settings.audition = AuditionOutputs {
         audio: AuditionOutput::Patch(patch_id(1)),
         video: AuditionVideo::Window,
-        midi: AuditionOutput::None,
+        network: AuditionOutput::Unchanged,
         ..AuditionOutputs::default()
     };
     add(

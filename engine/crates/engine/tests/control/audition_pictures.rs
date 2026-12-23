@@ -665,6 +665,26 @@ fn each_choice_sends_the_picture_where_it_says() {
     }
 }
 
+/// In a new show a Video cue tried while another plays there never reaches the show's stage: its
+/// picture is in a window, though nobody chose one.
+#[test]
+fn an_audition_with_nothing_set_never_reaches_the_shows_stage() {
+    let mut rig = Rig::new(vec![text(1), film(2)], AuditionOutputs::default().video);
+    start(&mut rig.s, 1);
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    let (loads, plays) = (rig.show.loads(), rig.show.plays());
+    rig.audition_in_window(2);
+    assert_eq!((rig.show.loads(), rig.show.plays()), (loads, plays.clone()));
+    assert_eq!(rig.trial.plays().len(), 1);
+    assert_eq!(rig.trial.windows(), ["Front"]);
+    // Started in the show it does come on the stage.
+    start(&mut rig.s, 2);
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.show.plays().len(), plays.len() + 1);
+}
+
 /// A cue whose stage is gone is skipped with a notice, shown nowhere, and the next cue of its
 /// sequence starts on time.
 #[test]

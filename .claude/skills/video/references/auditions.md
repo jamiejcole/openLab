@@ -7,7 +7,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - The auditions' stage host stopping ends its auditions and nothing else, and none is sent to the next one.
 - A missing stage or stage host never puts an audition on the show's outputs.
 - An audition never uses up the restarts of the show's stage host, and a file found to have crashed a stage host twice is opened by neither side ("Crashes", below).
-- Only the window protects the show's picture. By default (`unchanged`), and on a stage, an audition is drawn by the show's stage host: a file that crashes it takes every stage down until it is up again (about 150 ms), as any cue's would. Never write that auditions cannot touch the show's pictures.
+- Only the window, the default, protects the show's picture. On the cue's own stage (`unchanged`) or a chosen one an audition is drawn by the show's stage host: a file that crashes it takes every stage down until it is up again (about 150 ms), as any cue's would. Never write that auditions cannot touch the show's pictures.
 
 ## One code, a table for each place
 - `Place`: `Show`, `Outputs` (row `unchanged` or a stage: the show's stage host), `Windows` (the auditions' stage host), `Nowhere` (row `none`: no stage host, so a start plays at once and only its times run).

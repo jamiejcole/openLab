@@ -436,9 +436,9 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
     assert!(tried > 12, "auditions were heard in {tried} runs of 24");
 }
 
-/// Nothing chosen: an audition plays through the cue's own patch, as a start does.
+/// Nothing chosen: an audition's sound plays through the cue's own patch, as a start does.
 #[test]
-fn an_audition_with_nothing_set_plays_on_the_shows_outputs() {
+fn an_audition_with_nothing_set_plays_its_sound_on_the_shows_outputs() {
     let a = tone(2000);
     let run = |audition| {
         let mut s = rig_with(vec![audio(1, &a, 0)], AuditionOutputs::default(), (64, 256));
@@ -1273,11 +1273,12 @@ fn a_timecode_cue_auditions_on_the_patch_of_its_own_row() {
         };
         vec![cue(1, kind)]
     };
-    for (timecode, sounds) in [(to_phones().timecode, true), (AuditionOutput::None, false)] {
-        let outputs = AuditionOutputs {
-            timecode,
-            ..AuditionOutputs::default()
-        };
+    // In a new show the row is on nothing, while the same cue sounds in the show.
+    for (outputs, sounds) in [(to_phones(), true), (AuditionOutputs::default(), false)] {
+        let mut shown = rig_with(ltc(), outputs, (64, 256));
+        start(&mut shown, 1);
+        shown.run(1600);
+        assert!(heard(&shown, HOUSE));
         let mut s = rig_with(ltc(), outputs, (64, 256));
         audition(&mut s, 1);
         s.run(1600);

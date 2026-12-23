@@ -294,10 +294,10 @@ fn flow_1_first_look_at_the_audition_page_shows_six_rows_and_edit_is_grey_until_
     assert_eq!(Category::Audition.pages(), [Page::Audition]);
     let rows = [
         (words::AUDITION_AUDIO, words::AUDITION_OWN_PATCH),
-        (words::AUDITION_VIDEO, words::AUDITION_OWN_STAGE),
-        (words::AUDITION_MIDI, words::AUDITION_OWN_PATCH),
-        (words::AUDITION_TIMECODE, words::AUDITION_OWN_PATCH),
-        (words::AUDITION_NETWORK, words::AUDITION_OWN_DESTINATION),
+        (words::AUDITION_VIDEO, words::AUDITION_WINDOW),
+        (words::AUDITION_MIDI, words::AUDITION_NONE),
+        (words::AUDITION_TIMECODE, words::AUDITION_NONE),
+        (words::AUDITION_NETWORK, words::AUDITION_NONE),
         (words::AUDITION_PATCH_CUES, words::AUDITION_PATCH_NOTHING),
     ];
     for (row, first) in rows {
@@ -329,14 +329,16 @@ fn flow_1_first_look_at_the_audition_page_shows_six_rows_and_edit_is_grey_until_
     s.frame();
     pick(&mut s, words::AUDITION_AUDIO, words::AUDITION_NONE);
     assert!(!edit_is_on(&s, words::AUDITION_AUDIO));
-    pick(&mut s, words::AUDITION_VIDEO, words::AUDITION_WINDOW);
+    pick(&mut s, words::AUDITION_VIDEO, words::AUDITION_OWN_STAGE);
+    pick(&mut s, words::AUDITION_MIDI, words::AUDITION_OWN_PATCH);
     pick(
         &mut s,
         words::AUDITION_PATCH_CUES,
         words::AUDITION_PATCH_ACT,
     );
     let chosen = s.store().workspace().settings.audition;
-    assert_eq!(chosen.video, AuditionVideo::Window);
+    assert_eq!(chosen.video, AuditionVideo::Unchanged);
+    assert_eq!(chosen.midi, AuditionOutput::Unchanged);
     assert_eq!(chosen.patch_cues, AuditionPatchCues::Unchanged);
 }
 
@@ -536,6 +538,37 @@ fn flow_9_deleting_the_audition_patch_reads_no_output_and_undo_restores_both() {
     go_to(&mut s, Page::Audition);
     assert_eq!(shown_in(&s, words::AUDITION_AUDIO), "Headphones");
     assert_eq!(s.store().workspace().patches.len(), 2);
+}
+
+/// In a new show a MIDI cue is tried without a word to the desk, and sent when it is started in the
+/// show.
+#[test]
+fn with_nothing_set_an_auditioned_midi_cue_sends_nothing_and_the_shows_go_sends_it() {
+    let mut s = show();
+    s.plug("Desk Out", true);
+    let patch = openlab_core::MidiPatch {
+        id: openlab_core::MidiPatchId(uuid(1)),
+        name: "Desk".into(),
+        device: Some("Desk Out".into()),
+    };
+    s.edit(Command::AddMidiPatch { index: 0, patch });
+    click(&mut s, RAIN);
+    s.menu(menu::CUES, &menu::new_cue("midi"));
+    s.settle();
+    let made = s.store().workspace().cue_lists[0].cues[1].clone();
+    let title = openlab_app::cues::title(s.store(), &made);
+    s.sent();
+    click(&mut s, &title);
+    s.key(ALT, Key::Space);
+    s.advance(0.2);
+    click(&mut s, &title);
+    s.key(ALT, Key::V);
+    s.advance(0.2);
+    assert!(s.sent().is_empty(), "nothing went to the desk");
+    click(&mut s, &title);
+    s.key(NONE, Key::Space);
+    s.advance(0.2);
+    assert_eq!(s.sent().len(), 1);
 }
 
 #[test]

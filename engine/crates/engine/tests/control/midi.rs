@@ -1404,3 +1404,29 @@ fn a_goto_moves_midi_go_only_from_the_operators_list() {
     play(&mut s, &midi, &[0x90, 60, 100]);
     assert_eq!(state(&s, 20), CueState::Running, "its GoTo took GO along");
 }
+
+/// In a new show an auditioned MIDI cue sends nothing, while the same cue in the show does.
+#[test]
+fn an_audition_with_nothing_set_sends_no_midi() {
+    let midi = devices();
+    let mut s = midi_show(vec![midi_cue(1, note_on())], &midi, |_| {});
+    let cue = id(1);
+    for action in [
+        TransportAction::Start {
+            cue,
+            audition: true,
+        },
+        TransportAction::Preview {
+            cue,
+            audition: true,
+        },
+    ] {
+        s.transport(action);
+    }
+    assert_eq!(sent(&mut s, &midi), vec![]);
+    s.transport(TransportAction::Start {
+        cue,
+        audition: false,
+    });
+    assert_eq!(sent(&mut s, &midi).len(), 1);
+}

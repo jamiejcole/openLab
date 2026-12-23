@@ -10,7 +10,8 @@ use crate::command::CommandError;
 use crate::model::{MidiPatchId, NetworkPatchId, PatchId, StageId, Workspace};
 
 /// Where the auditioned cues that play or send through a patch go. In JSON `"unchanged"`,
-/// `"none"` or `{"patch": id}`.
+/// `"none"` or `{"patch": id}`. A row's first value is [`AuditionOutputs::default`]'s, not this
+/// type's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditionOutput<Id> {
@@ -35,11 +36,10 @@ impl<Id: Copy + PartialEq> AuditionOutput<Id> {
 
 /// Where the pictures of auditioned cues go. In JSON `"unchanged"`, `"none"`, `"window"` or
 /// `{"stage": id}`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AuditionVideo {
     /// The cue's own stage: the show's output.
-    #[default]
     Unchanged,
     /// Nowhere.
     None,
@@ -71,8 +71,9 @@ pub enum AuditionPatchCues {
 }
 
 /// `settings.audition`: where auditioned cues go, by kind of output. A row absent from a file has
-/// its default: the show's own outputs, and no effect for cues aimed at a patch.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// its default (QLab 5's): sound on the cue's own patch, pictures in a window, and nothing sent or
+/// changed by the rest, so a cue tried beside a running show reaches no desk and no stage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AuditionOutputs {
     /// The sound of Audio, Mic and Video cues.
@@ -84,6 +85,19 @@ pub struct AuditionOutputs {
     pub timecode: AuditionOutput<PatchId>,
     pub network: AuditionOutput<NetworkPatchId>,
     pub patch_cues: AuditionPatchCues,
+}
+
+impl Default for AuditionOutputs {
+    fn default() -> Self {
+        Self {
+            audio: AuditionOutput::Unchanged,
+            video: AuditionVideo::Window,
+            midi: AuditionOutput::None,
+            timecode: AuditionOutput::None,
+            network: AuditionOutput::None,
+            patch_cues: AuditionPatchCues::None,
+        }
+    }
 }
 
 impl AuditionOutputs {

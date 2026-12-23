@@ -8,8 +8,15 @@ enum AuditionRow: String, CaseIterable, Hashable, Sendable {
     /// What an auditioned Fade or Reset cue aimed at a patch does: `unchanged` or `none`.
     case patchCues = "patch_cues"
 
-    /// What a row absent from the settings is: the show's own output, and no effect on a patch.
-    var fallback: AuditionValue { self == .patchCues ? .none : .unchanged }
+    /// What a row absent from the settings is: sound on the cue's own patch, pictures in a window, and nothing
+    /// sent or changed by the rest, so a cue tried beside a running show reaches no desk and no stage.
+    var fallback: AuditionValue {
+        switch self {
+        case .audio: return .unchanged
+        case .video: return .window
+        case .midi, .timecode, .network, .patchCues: return .none
+        }
+    }
 }
 
 /// A row's value: `"unchanged"`, `"none"`, `"window"` (video), `{"patch": id}` or `{"stage": id}`

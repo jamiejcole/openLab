@@ -889,6 +889,16 @@ fn an_auditions_messages_and_patch_fades_go_where_its_rows_say() {
         patch_levels.master_db = Some(-6.0);
     }
     let mut rig = stage_and_phones(vec![cue(1, network), cue(2, message), cue(3, patch_fade)]);
+    // Chosen by no one, neither reaches the desk, though the same cues do in the show.
+    let default = AuditionOutputs::default();
+    assert_eq!(
+        (default.network, default.midi, default.patch_cues),
+        (
+            AuditionOutput::None,
+            AuditionOutput::None,
+            AuditionPatchCues::None
+        )
+    );
     for n in [1, 2] {
         rig.ws.midi_patches.push(MidiPatch {
             id: midi(n),
