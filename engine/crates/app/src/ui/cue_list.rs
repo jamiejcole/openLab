@@ -551,7 +551,7 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
         let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
         (released, lost || i.key_pressed(egui::Key::Escape))
     });
-    if cancelled || view.doc.show_mode() {
+    if cancelled || view.doc.edit_locked() {
         view.win.drag = None;
         return;
     }
@@ -1593,7 +1593,7 @@ fn press(
 ) {
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let modifiers = ui.input(|i| i.modifiers);
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     let field = pointer.and_then(|p| columns.field(p.x));
     let on_disclosure = row.is_group && pointer.is_some_and(|p| disclosure.expand(4.0).contains(p));
 

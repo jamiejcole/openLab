@@ -19,6 +19,9 @@ mod common;
 #[path = "twins/controls.rs"]
 mod controls;
 
+#[path = "twins/remote.rs"]
+mod remote;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -80,7 +83,13 @@ impl<'a> Run<'a> {
             scale,
         };
         let dir = tempfile::tempdir().unwrap();
-        let mut launch = common::launch(dir.path());
+        let steps = plan["steps"].as_array();
+        let collaborates = steps.is_some_and(|s| s.iter().any(|s| s.get("receive").is_some()));
+        let mut launch = if collaborates {
+            common::launch_as("Booth", dir.path())
+        } else {
+            common::launch(dir.path())
+        };
         if let Some(displays) = plan["displays"].as_str() {
             launch
                 .arguments
@@ -165,13 +174,14 @@ impl<'a> Run<'a> {
                 "tile_menu",
                 "set_media",
                 "remove_stage",
+                "receive",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))
         }) else {
             return self.skip(step, "no step this runner knows");
         };
-        if self.tool_step(&action, &value) {
+        if self.remote_step(step, &action, &value) || self.tool_step(&action, &value) {
             return;
         }
         match action.as_str() {
@@ -1106,6 +1116,7 @@ impl<'a> Run<'a> {
                 "videoRouting" => words::PAGE_VIDEO_OUTPUTS,
                 "network" => words::PAGE_NETWORK,
                 "osc" => words::PAGE_OSC,
+                "collaboration" => strings::collab::PAGE,
                 "routing" => words::TAB_ROUTING,
                 "cueOutputs" => words::TAB_CUE_OUTPUTS,
                 "deviceOutputs" => words::TAB_DEVICE_OUTPUTS,

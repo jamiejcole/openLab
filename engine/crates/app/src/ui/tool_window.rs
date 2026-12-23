@@ -814,6 +814,7 @@ pub(crate) mod tests {
                         bound: true,
                         recent: &[],
                         copied: false,
+                        connect: true,
                         now: 0.0,
                     };
                     draw(ui, &mut view);

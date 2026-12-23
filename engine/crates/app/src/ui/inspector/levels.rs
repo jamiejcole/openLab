@@ -256,7 +256,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let limits = limits(store, cue, side);
     let picked = view.win.inspector.levels;
     let selected = picked.selected.unwrap_or(Slot::Main);
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let height = ui.available_height();
     let mut events = Vec::new();
     let meters = matches!(side, Side::Cue | Side::Trim)
@@ -536,7 +536,7 @@ fn left(
 ) {
     let store = &view.doc.store;
     let top = ui.min_rect().top();
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     ui.spacing_mut().item_spacing.y = 8.0;
     let all = |view: &mut View<'_>, edit: &dyn Fn(&mut Levels)| {
         change(view, chosen, None, |kind| apply(kind, side, edit));
@@ -671,7 +671,7 @@ pub fn foot(
     (mode_width, preview_width): (f32, f32),
     apart: f32,
 ) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     stop_tick(ui, view, chosen);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = apart;
@@ -697,7 +697,7 @@ pub fn foot(
 
 /// Whether a Fade stops its target when it is done.
 pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let stops = |c: &Cue| {
         matches!(
             c.kind,

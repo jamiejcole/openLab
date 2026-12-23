@@ -151,7 +151,10 @@ impl ListWindow {
             return;
         }
         self.followed = head;
-        if std::mem::take(&mut self.head_removed) || !store.workspace().settings.lock_playhead {
+        if std::mem::take(&mut self.head_removed)
+            || !store.workspace().settings.lock_playhead
+            || store.host.is_some()
+        {
             return;
         }
         if let Some(cue) = head {
@@ -180,7 +183,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
     for lw in &mut all {
         let mut open = true;
         let list = view.doc.store.list(lw.list).map_or("", |l| l.name.as_str());
-        let title = strings::list_window_title(view.doc.name(), list, view.doc.show_mode());
+        let title = strings::list_window_title(&view.doc.titled(), list, view.doc.show_mode());
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
         lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
@@ -192,7 +195,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         if lw
             .editing
             .as_ref()
-            .is_some_and(|e| view.doc.store.cue(e.cue).is_none() || view.doc.show_mode())
+            .is_some_and(|e| view.doc.store.cue(e.cue).is_none() || view.doc.edit_locked())
         {
             lw.editing = None;
         }
@@ -328,10 +331,11 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
         .find(|(id, _)| *id == lw.list)
         .map_or("", |(_, name)| name.as_str());
     let inner = rect.shrink2(vec2(8.0, 0.0));
+    let mut free = inner;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.horizontal_centered(|ui| {
             let mut chosen = None;
-            controls::popup(ui, shown, None, Size::Small, false, |ui| {
+            let picker = controls::popup(ui, shown, None, Size::Small, false, |ui| {
                 for (id, name) in &lists {
                     if controls::menu_choice(ui, *id == lw.list, name).clicked() {
                         chosen = Some(*id);
@@ -340,6 +344,7 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             })
             .0
             .on_hover_text(strings::LIST_WINDOW_PICKER);
+            free.min.x = picker.rect.right() + 12.0;
             if let Some(id) = chosen.filter(|id| *id != lw.list) {
                 lw.list = id;
                 lw.selection.clear();
@@ -362,8 +367,10 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             (inner.right() - galley.size().x)..=inner.right(),
             rect.y_range(),
         );
+        free.max.x = cell.left() - 12.0;
         ui.put(cell, egui::Label::new(words).selectable(false));
     }
+    super::remote_strip::foot(ui, view, free);
 }
 
 #[cfg(test)]

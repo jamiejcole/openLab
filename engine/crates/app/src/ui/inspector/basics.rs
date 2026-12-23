@@ -33,7 +33,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
         ui.allocate_ui_with_layout(vec2(LEFT, height), Layout::top_down(Align::Min), |ui| {
-            left(ui, view, chosen);
+            ui.add_enabled_ui(!view.doc.edit_locked(), |ui| left(ui, view, chosen));
         });
         let middle = (ui.available_width() - RIGHT - GAP).max(160.0);
         ui.allocate_ui_with_layout(vec2(middle, height), Layout::top_down(Align::Min), |ui| {
@@ -143,8 +143,12 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     let top = ui.cursor().top();
     let width = ui.available_width();
     ui.spacing_mut().item_spacing.y = 2.0;
+    let edits = !view.doc.edit_locked();
     caption(ui, strings::NAME);
     ui.horizontal(|ui| {
+        if !edits {
+            ui.disable();
+        }
         ui.spacing_mut().item_spacing.x = 4.0;
         let (rect, space) =
             ui.allocate_exact_size(vec2(20.0, Size::Regular.field_height()), Sense::hover());
@@ -173,6 +177,9 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     ui.add_space(6.0);
     caption(ui, strings::TARGET);
     ui.horizontal(|ui| {
+        if !edits {
+            ui.disable();
+        }
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.set_min_height(Size::Regular.field_height());
         if chosen.iter().all(|c| c.kind.has_media()) {
@@ -205,15 +212,19 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     caption(ui, strings::NOTES);
     let used = ui.cursor().top() - top;
     let room = (height - used - GAP).max(48.0);
-    let response = entry(
-        ui,
-        view,
-        chosen,
-        strings::NOTES,
-        |cue| cue.notes.clone(),
-        notes_command,
-        Entry::new(width).tall(room),
-    );
+    let writes = !view.doc.notes_locked();
+    let response = ui.add_enabled_ui(writes, |ui| {
+        entry(
+            ui,
+            view,
+            chosen,
+            strings::NOTES,
+            |cue| cue.notes.clone(),
+            notes_command,
+            Entry::new(width).tall(room),
+        )
+    });
+    let response = response.inner;
     if std::mem::take(&mut view.win.inspector.focus_notes) {
         response.request_focus();
     }
@@ -319,6 +330,15 @@ pub fn whole_path(store: &Store, media: &str) -> String {
         .and_then(|p| p.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
         .unwrap_or_default();
     openlab_core::resolve(&media.replace('\\', "/"), &dir)
+}
+
+/// A file as a cue's row names it: its whole path, or, of another computer's show, what that one
+/// says of it.
+fn shown_path(store: &Store, media: &str) -> String {
+    match store.host {
+        Some(_) => crate::collab::file_name(media).to_owned(),
+        None => whole_path(store, media),
+    }
 }
 
 /// A path as the path control's items: its folders, then the file.
@@ -442,7 +462,7 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         // The rest of the row, as the Mac's one field for them: what they share, or that they differ.
         let whole = match path.as_str() {
             "" => String::new(),
-            path => whole_path(store, path),
+            path => shown_path(store, path),
         };
         let words = if mixed { strings::MIXED } else { &whole };
         several_box(ui, ui.available_width(), words, !mixed, &look);
@@ -472,7 +492,7 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
             view.out.push(Do::ChooseFile(chosen.first().id));
         }
     } else {
-        let whole = whole_path(store, &path);
+        let whole = shown_path(store, &path);
         let response = ctl::path_control(ui, &path_items(&whole), width, strings::TARGET)
             .on_hover_text(&whole);
         if response.double_clicked() && !chosen.many() {
@@ -497,6 +517,8 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     }
     ui.spacing_mut().item_spacing.x = 4.0;
     let single = !path.is_empty() && !chosen.many();
+    // Another computer's files are shown and chosen there.
+    let remote = view.doc.is_remote();
     let clear = ui
         .add_enabled_ui(single, |ui| glyph(ui, "field-clear", strings::CLEAR_TARGET))
         .inner;
@@ -504,7 +526,9 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         set(view, chosen, |_| CueProperty::Media { value: None });
     }
     let reveal = ui
-        .add_enabled_ui(single, |ui| glyph(ui, "field-reveal", strings::REVEAL_FILE))
+        .add_enabled_ui(single && !remote, |ui| {
+            glyph(ui, "field-reveal", strings::REVEAL_FILE)
+        })
         .inner;
     if reveal.clicked() {
         reveal_file(whole_path(store, &path));
@@ -513,11 +537,16 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         return;
     }
     let choose = ui
-        .add_enabled_ui(!chosen.many(), |ui| {
+        .add_enabled_ui(!chosen.many() && !remote, |ui| {
             ctl::Button::icon("field-choose", strings::CHOOSE)
                 .width(60.0)
                 .show(ui)
                 .on_hover_text(strings::CHOOSE)
+                .on_disabled_hover_text(if remote {
+                    strings::collab::FILES
+                } else {
+                    strings::CHOOSE
+                })
         })
         .inner;
     if choose.clicked() {
@@ -703,8 +732,13 @@ fn note_in(ui: &mut Ui, words: &str, colour: egui::Color32, room: f32) {
 fn right(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
     let top = ui.cursor().top();
     ui.spacing_mut().item_spacing.y = 2.0;
+    // Of what is here only the flag is for those who may only watch another computer's show.
+    let edits = !view.doc.edit_locked();
     caption(ui, strings::INSPECTOR_COLOUR);
     ui.horizontal(|ui| {
+        if !edits {
+            ui.disable();
+        }
         ui.spacing_mut().item_spacing.x = 3.0;
         colour(
             ui,
@@ -746,9 +780,16 @@ fn right(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
         });
     });
     ui.add_space(4.0);
+    let notes = !view.doc.notes_locked();
     let mut check =
         |ui: &mut Ui, name: &str, read: fn(&Cue) -> bool, property: fn(bool) -> CueProperty| {
-            if let Some(on) = tick(ui, chosen, name, read) {
+            let on = if name == strings::FLAGGED {
+                notes
+            } else {
+                edits
+            };
+            let ticked = ui.add_enabled_ui(on, |ui| tick(ui, chosen, name, read));
+            if let Some(on) = ticked.inner {
                 set(view, chosen, |_| property(on));
             }
         };

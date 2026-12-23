@@ -174,7 +174,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .iter()
         .skip(from)
         .any(|d| matches!(d, Do::Refuse(_)));
-    if send_now && !refused && !view.doc.show_mode() {
+    if send_now && !refused && !view.doc.edit_locked() {
         let actions = chosen
             .iter()
             .map(|c| TransportAction::Preview {

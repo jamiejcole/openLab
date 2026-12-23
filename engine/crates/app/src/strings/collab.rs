@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The words of working on one show from several computers: the Connect to Show window, the
+//! Collaboration page, and a window on another computer's show.
+
+use std::path::Path;
+
+use openlab_core::CollabCode;
+use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
+
+// Connect to Show
+pub const CONNECT_TITLE: &str = "Connect to Show";
+pub const CONNECT_MENU: &str = "Connect to Show\u{2026}";
+pub const LAUNCHER_DETAIL: &str = "Join one on another computer";
+pub const CONNECT_BLOCKED: &str = "Connecting waits until no show here is in Show Mode.";
+pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Type the address and the code it shows.";
+pub const ADDRESS: &str = "Address:";
+pub const ADDRESS_HINT: &str = "192.168.1.20";
+pub const CODE: &str = "Code:";
+pub const CODE_HINT: &str = "Only the first time";
+pub const SHOW: &str = "Show:";
+pub const SEVERAL: &str = "That computer shares several shows. Choose one and open it.";
+pub const CONNECT: &str = "Connect";
+pub const OPEN: &str = "Open";
+pub const CLOSE: &str = "Close";
+pub const RECENT: &str = "Joined before";
+pub const RECENT_NONE: &str = "No computers yet";
+pub const FORGET_HOST: &str = "Forget Computer";
+
+pub fn connecting(address: &str) -> String {
+    format!("Connecting to {address}\u{2026}")
+}
+
+/// Why a computer could not be joined.
+pub fn join_refused(body: &ErrorBody) -> Option<String> {
+    let text = match body.code {
+        ErrorCode::BadRequest => {
+            "That address or code cannot be right. An address reads like 192.168.1.20, a code has 10 letters and digits."
+        }
+        ErrorCode::Unsupported => {
+            "This openLab cannot join other computers now. Close openLab and open it again."
+        }
+        ErrorCode::NoAccess => {
+            "That computer does not let this one in: nothing is shared there now, or View is not ticked for this computer."
+        }
+        _ => return refused(body),
+    };
+    Some(text.to_owned())
+}
+
+// A window on another computer's show
+pub const FILES: &str = "Files are chosen on the show computer.";
+pub const HOTKEY: &str = "Cue hotkeys of this show work on the show computer only.";
+pub const NEVER_SAVED: &str =
+    "Not saved: this show has no file yet. Save it on the show computer first.";
+pub const PASTE_FILES: &str =
+    "These cues have files on another computer, so they cannot be pasted into this show.";
+const LINK_DOWN: &str = "Not connected";
+
+/// The workspace's name in titles.
+pub fn on_host(name: &str, host: &str) -> String {
+    format!("{name} (on {host})")
+}
+
+/// In a preview, for a picture that is only on the show computer.
+pub fn preview(file: &str) -> String {
+    format!("{file}: the picture is seen on the show computer")
+}
+
+/// The strip over the window: whose show it is, and how the link is.
+pub fn strip(host: &str, state: Option<&RemoteShowState>) -> String {
+    match state.map(|s| s.link) {
+        None => format!("Joining {host}\u{2026}"),
+        Some(RemoteLink::Connected) => format!("This show runs on {host}"),
+        Some(_) => {
+            format!("No connection to {host}. The show goes on there. Trying again\u{2026}")
+        }
+    }
+}
+
+/// The rights in force, for the footer.
+pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str {
+    let Some(state) = state.filter(|s| s.link == RemoteLink::Connected) else {
+        return LINK_DOWN;
+    };
+    match (show_mode, state.rights.edit, state.rights.control) {
+        (true, ..) => "Show Mode: view only",
+        (_, false, false) => "View only",
+        (_, true, false) => "View and edit",
+        (_, false, true) => "View and control",
+        (_, true, true) => "View, edit and control",
+    }
+}
+
+/// Why the show computer, or the link to it, refused; `None`: some other error.
+pub fn refused(body: &ErrorBody) -> Option<String> {
+    let text = match body.code {
+        ErrorCode::HostOnly => "Only the show computer can do that.",
+        ErrorCode::NoAccess => "The show computer does not allow this computer to do that.",
+        ErrorCode::NeedsEdit => {
+            "Not changed: this computer may not edit this show. Edit is ticked on the show computer."
+        }
+        ErrorCode::NeedsControl => {
+            "Not done: this computer may not run this show. Control is ticked on the show computer."
+        }
+        ErrorCode::ShowModeViewOnly => {
+            "Not done: the show computer is in Show Mode, and other computers only watch."
+        }
+        ErrorCode::TooLate => "Not started: it reached the show computer too late.",
+        ErrorCode::FileOutsideShow => {
+            "Not changed: a file has to be in the show\u{2019}s own folder on the show computer."
+        }
+        ErrorCode::HostUnreachable => "Not done: there is no connection to the show computer.",
+        ErrorCode::WrongCode => {
+            "That code is not right. It may have been used or replaced: type the one the show computer shows now."
+        }
+        ErrorCode::CodeNeeded => {
+            "Type the code the show computer shows. It is needed the first time, and again after this computer was forgotten there."
+        }
+        ErrorCode::JoinLocked => "Too many wrong codes. Wait half a minute, then try again.",
+        ErrorCode::HostChanged => {
+            "Another computer than before answers at that address. If that is right, type the code it shows."
+        }
+        ErrorCode::OtherVersion => {
+            return Some(format!(
+                "The show computer has openLab {} and this one has {}. Both need the same version.",
+                body.version.as_deref().unwrap_or("of another version"),
+                env!("CARGO_PKG_VERSION")
+            ));
+        }
+        ErrorCode::OutcomeUnknown => {
+            "The connection dropped before the show computer answered: it may have been done or not."
+        }
+        _ => return None,
+    };
+    Some(text.to_owned())
+}
+
+pub fn notes_kept(file: &Path) -> String {
+    format!("Notes kept in {}", file.display())
+}
+
+/// Why another computer's show closed here by itself: a headline and what to do.
+pub fn ended(show: &str, host: &str, reason: RemoteEnd) -> (String, String) {
+    let detail = match reason {
+        RemoteEnd::ShowClosed => format!("The show was closed on {host}."),
+        RemoteEnd::AccessEnded => format!("{host} no longer lets this computer in."),
+        RemoteEnd::Forgotten => {
+            format!("{host} has forgotten this computer. Joining it again needs a new code.")
+        }
+        RemoteEnd::Unreachable => format!(
+            "The connection to {host} did not come back. The show may still run there: connect to it again when it can be reached."
+        ),
+        RemoteEnd::HostChanged => {
+            format!("Another computer than {host} answers at its address now.")
+        }
+        RemoteEnd::OtherVersion => format!("{host} has another version of openLab now."),
+        RemoteEnd::Refused => format!("{host} takes no more computers now."),
+        RemoteEnd::Replaced => format!("This computer has joined {host} again."),
+    };
+    (
+        format!("\u{201c}{show}\u{201d} on {host} has closed here"),
+        detail,
+    )
+}
+
+// A delete nobody could undo
+pub const DELETE_FINAL: &str = "Another computer can edit this show now, so this cannot be undone.";
+pub const DELETE_LIST_FINAL: &str = "The list and all its cues will be deleted. Another computer can edit this show now, so this cannot be undone.";
+
+pub fn delete_title(cues: usize) -> String {
+    match cues {
+        1 => "Delete this cue for good?".to_owned(),
+        n => format!("Delete these {n} cues for good?"),
+    }
+}
+
+// The Collaboration page
+pub const PAGE: &str = "Collaboration";
+pub const SHARE: &str = "Let other computers join this show";
+pub const SHARE_NOTE: &str = "Off until it is ticked here, and kept on this computer, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const PAGE_ADDRESS: &str = "Address to type there:";
+pub const PAGE_CODE: &str = "Code:";
+pub const COMPUTERS: &str = "Computers";
+pub const NOBODY: &str = "No computer has joined yet.";
+pub const AWAY: &str = "Not here now";
+pub const COL_NAME: &str = "Name";
+pub const COL_PLACE: &str = "Connected from";
+pub const VIEW: &str = "View";
+pub const EDIT: &str = "Edit";
+pub const CONTROL: &str = "Control";
+pub const VIEW_TIP: &str =
+    "Watch the show, and change cue notes and flags. Unticked, the computer cannot join.";
+pub const EDIT_TIP: &str = "Change, add and delete cues, and save the show.";
+pub const CONTROL_TIP: &str = "Start, pause and stop cues and move the playhead.";
+pub const FORGET: &str = "Forget";
+pub const FORGET_TIP: &str = "Lets the computer go. It needs a new code to come back.";
+pub const UNSUPPORTED: &str =
+    "Sharing is not available until openLab has been closed and opened again.";
+
+pub fn problem(why: &str) -> String {
+    format!("There is a problem with joining: {why}")
+}
+
+/// `ABCDE-FGHJK`: a code is read and typed more easily in two halves.
+pub fn code(code: &CollabCode) -> String {
+    let code = code.as_str();
+    match code.split_at_checked(5) {
+        Some((a, b)) => format!("{a}-{b}"),
+        None => code.to_owned(),
+    }
+}
+
+/// How long the code shown is still good for: `9:05`.
+pub fn code_time(seconds: u64) -> String {
+    format!(
+        "for one computer, replaced in {}:{:02}",
+        seconds / 60,
+        seconds % 60
+    )
+}
+
+/// A tick of a computer's row, or its Forget button, as a screen reader names it.
+pub fn of_computer(what: &str, name: &str) -> String {
+    format!("{name}, {what}")
+}

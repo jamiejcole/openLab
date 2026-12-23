@@ -50,7 +50,7 @@ pub fn curve(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, board: Rect, 
     let line = view.look.line;
     ui.painter()
         .rect_filled(column.with_max_x(column.left() + 1.0), 0, line);
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let shape = chosen.same(|c| send(c).map(|s| s.fade_curve.clone()));
     match shape.flatten() {
         Some(shape) => graph(ui, view, chosen, board, &shape, free),

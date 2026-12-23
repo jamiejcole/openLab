@@ -28,6 +28,12 @@ fn main() {
     std::fs::create_dir_all(&folder).unwrap();
     // A second argument, `settings`, draws only Workspace Settings and the tool windows.
     let only_settings = std::env::args().nth(2).as_deref() == Some("settings");
+    if std::env::args().nth(2).as_deref() == Some("remote") {
+        for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+            remote(&folder, name, theme);
+        }
+        return;
+    }
     for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
         if !only_settings {
             for size in [[1280.0, 800.0], [1000.0, 650.0]] {
@@ -194,6 +200,62 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     SystemProcesses::new(launch).end(pid);
     s.until("the alarm", |s| s.shows("The engine crashed"));
     shot(&mut s, "alarm");
+}
+
+/// A show joined on another computer, both real: the page on the show computer once it has, the
+/// window here, and what is said when the show closes there.
+fn remote(folder: &Path, name: &str, theme: Theme) {
+    use openlab_app::strings::collab as words;
+    let computer = |name: &str| {
+        let look = Look {
+            size: [1000.0, 760.0],
+            theme,
+            pictures: true,
+            scale: 1.0,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        Screen::starting(common::launch_as(name, dir.path()), look, dir)
+    };
+    let shot = |s: &mut Screen, scene: &str| {
+        s.frame();
+        let path = folder.join(format!("{name}-remote-{scene}.png"));
+        s.h.render().unwrap().save(&path).unwrap();
+    };
+    let (mut booth, mut laptop) = (computer("Booth"), computer("Laptop"));
+    booth.click("New Workspace");
+    booth.until("the workspace", |s| !s.h.state().windows().is_empty());
+    booth.add_waits(&[30.0, 30.0]);
+    booth.key(Modifiers::COMMAND, Key::Comma);
+    booth.click(words::PAGE);
+    booth.settle();
+    booth.click(words::SHARE);
+    booth.until("the port", |s| join_with(s).is_some());
+    let (address, code) = join_with(&booth).unwrap();
+    laptop.click(words::CONNECT_TITLE);
+    let connect = &mut laptop.h.state_mut().connect;
+    connect.address = address;
+    connect.code = code;
+    shot(&mut laptop, "connect");
+    laptop.click(words::CONNECT);
+    laptop.until("the show", |s| !s.h.state().windows().is_empty());
+    booth.until("the computer", |s| s.shows("Laptop"));
+    shot(&mut booth, "page");
+    shot(&mut laptop, "window");
+    laptop.key(Modifiers::NONE, Key::Space);
+    shot(&mut laptop, "refused");
+    // Its engine ends with a goodbye: the show is closed there.
+    booth.h.state_mut().client.end(true);
+    laptop.until("the show is closed", |s| s.h.state().windows().is_empty());
+    shot(&mut laptop, "ended");
+}
+
+/// The address and code to join with, once the show is shared.
+fn join_with(s: &Screen) -> Option<(String, String)> {
+    let code = s.store().collaboration.as_ref()?.code.as_ref()?;
+    let port = (s.store().log.iter())
+        .find_map(|(_, e)| Some(e.message.split_once("can join on port ")?.1.to_owned()))?;
+    let code = openlab_app::strings::collab::code(&code.code);
+    Some((format!("127.0.0.1:{port}"), code))
 }
 
 /// Each tab of the inspector, for each type of cue.

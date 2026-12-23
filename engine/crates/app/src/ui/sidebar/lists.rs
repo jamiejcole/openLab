@@ -71,7 +71,7 @@ fn lines(store: &Store, open: &std::collections::HashSet<CueListId>) -> Vec<Line
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect) {
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     let buttons = Rect::from_min_max(pos2(area.left(), area.bottom() - BUTTONS), area.max);
     let table = Rect::from_min_max(area.min, pos2(area.right(), buttons.top() - GAP));
     ui.scope_builder(UiBuilder::new().max_rect(table), |ui| {
@@ -351,6 +351,7 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
                     list,
                     name: name.to_owned(),
                     cues,
+                    last: view.doc.shares_editing(),
                 },
                 String::new(),
             );

@@ -3,7 +3,7 @@
 //! Carries out what the operator asked for.
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
-use openlab_core::protocol::{HotkeyPhase, Request, TransportAction};
+use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
 use openlab_core::{Command, ContinueMode, CueId, CueProperty};
 
 use super::actions::{self, Action};
@@ -131,7 +131,7 @@ impl App {
                     }
                 }
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
-                Do::DismissAlarm => self.alarm = None,
+                Do::DismissAlarm => self.dismiss_alarm(),
             }
         }
     }
@@ -219,6 +219,15 @@ impl App {
         }
     }
 
+    /// Every show of this computer panics, and another computer's whose window it was asked in, if
+    /// this one may; its window says why not.
+    fn panic(&mut self, key: Option<DocKey>) {
+        self.client.panic();
+        if let Some(key) = key.filter(|k| self.doc(*k).is_some_and(Doc::is_remote)) {
+            self.client.transport(key, TransportAction::Panic);
+        }
+    }
+
     pub(super) fn press(&mut self, ctx: &Context, key: DocKey, press: Press) {
         match press {
             Press::Act(Action::Panic) => {
@@ -232,7 +241,7 @@ impl App {
                     window.inspector.recording = None;
                     osc_capture = window.settings.osc_capture.take().is_some();
                 }
-                self.client.panic();
+                self.panic(Some(key));
                 if osc_capture {
                     self.client.tell(key, Request::SetOscCapture { on: false });
                 }
@@ -251,6 +260,9 @@ impl App {
                 }
             }
             Press::GoKeyUp => self.go_down = false,
+            Press::HotkeyDown(_) if self.doc(key).is_some_and(Doc::is_remote) => {
+                self.refuse_remote(key, strings::collab::HOTKEY.to_owned());
+            }
             Press::HotkeyDown(hotkey) => {
                 self.client.hotkey(&hotkey, HotkeyPhase::Down);
                 self.held.down(hotkey);
@@ -339,7 +351,7 @@ impl App {
     /// The operator chose cues: a locked playhead goes to the one chosen last.
     fn choose(&mut self, key: DocKey) {
         let to = self.with(key, |doc, window| {
-            let locked = doc.store.workspace().settings.lock_playhead;
+            let locked = doc.store.workspace().settings.lock_playhead && !doc.is_remote();
             let lead = window.selection.lead()?;
             // With one move on its way, the next is compared with it and not with where the
             // playhead still shows: a choice, another and the first again must end on the first.
@@ -456,6 +468,9 @@ impl App {
             .doc(key)
             .and_then(|d| d.store.cue(cue))
             .map(|c| c.kind.type_name() == "video");
+        if self.refuses_files(key) {
+            return;
+        }
         if let Some(video) = video
             && !self.locked(key)
         {
@@ -466,7 +481,7 @@ impl App {
     /// Find's Next and Previous (`Some`) select a found cue as a click would, and Select Found
     /// (`None`) all of them; the playhead follows as it does a click.
     fn find_step(&mut self, key: DocKey, forward: Option<bool>) {
-        if self.locked(key) {
+        if self.showing(key) {
             return;
         }
         let chosen = self.with(key, |doc, window| {
@@ -505,13 +520,48 @@ impl App {
         }
     }
 
-    /// Whether Show Mode keeps this workspace from being edited; says so.
+    /// Whether this workspace cannot be edited (Show Mode, or another computer's show that does not
+    /// allow it); says why.
     fn locked(&mut self, key: DocKey) -> bool {
-        let locked = self.doc(key).is_some_and(|d| d.show_mode());
-        if locked {
-            self.say(key, strings::failure(&Failure::ShowMode));
+        let code = self.doc(key).and_then(Doc::edit_refusal);
+        self.refuses(key, code) || self.showing(key)
+    }
+
+    /// Whether Show Mode has put this away; says so.
+    fn showing(&mut self, key: DocKey) -> bool {
+        let Some(doc) = self.doc(key).filter(|d| d.show_mode()) else {
+            return false;
+        };
+        if doc.is_remote() {
+            return self.refuses(key, Some(ErrorCode::ShowModeViewOnly));
         }
-        locked
+        self.say(key, strings::failure(&Failure::ShowMode));
+        true
+    }
+
+    /// Says why another computer's show does not allow something; true with a reason.
+    fn refuses(&mut self, key: DocKey, code: Option<ErrorCode>) -> bool {
+        let Some(code) = code else { return false };
+        let failure = Failure::Engine(ErrorBody::new(code, String::new()));
+        self.refuse_remote(key, strings::failure(&failure));
+        true
+    }
+
+    /// A file of another computer's show is chosen there: says so.
+    fn refuses_files(&mut self, key: DocKey) -> bool {
+        let remote = self.doc(key).is_some_and(Doc::is_remote);
+        if remote {
+            self.refuse_remote(key, strings::collab::FILES.to_owned());
+        }
+        remote
+    }
+
+    /// A line in the footer of a workspace's window, or of the first with none.
+    fn say_to(&mut self, key: Option<DocKey>, text: &str) {
+        let first = self.windows.first().map(|w| w.key);
+        if let Some(key) = key.or(first) {
+            self.say(key, text);
+        }
     }
 
     fn files(&mut self, key: DocKey, files: &[std::path::PathBuf]) {
@@ -522,7 +572,7 @@ impl App {
         for show in shows {
             self.open(show, None);
         }
-        if media.is_empty() || self.locked(key) {
+        if media.is_empty() || self.refuses_files(key) || self.locked(key) {
             return;
         }
         let made = self.with(key, |doc, window| {
@@ -565,6 +615,13 @@ impl App {
 
     fn paste(&mut self, key: DocKey, text: &str) {
         if self.locked(key) {
+            return;
+        }
+        if self
+            .doc(key)
+            .is_some_and(|d| cues::is_foreign_files(&d.store, text))
+        {
+            self.say(key, strings::collab::PASTE_FILES);
             return;
         }
         let made = self.with(key, |doc, window| {
@@ -632,11 +689,22 @@ impl App {
         copied
     }
 
+    /// Deletes the chosen cues; asks first while another person can edit the show, as nobody can
+    /// then count on undoing it.
     fn delete(&mut self, key: DocKey) {
-        let selected = self.selected(key);
+        let cues = self.selected(key);
+        if cues.is_empty() || !self.doc(key).is_some_and(Doc::shares_editing) {
+            return self.delete_cues(key, &cues);
+        }
+        let window = self.window_mut(key).and_then(|w| w.acting_in);
+        let question = Question::new(Kind::DeleteForGood { cues, window });
+        self.questions.push_back((Some(key), question));
+    }
+
+    fn delete_cues(&mut self, key: DocKey, selected: &[CueId]) {
         let Some((command, next)) = self
             .doc(key)
-            .and_then(|doc| cues::delete(&doc.store, &selected))
+            .and_then(|doc| cues::delete(&doc.store, selected))
         else {
             return;
         };
@@ -709,7 +777,8 @@ impl App {
         };
         change(&mut window.layout);
         let layout = window.layout.clone();
-        let path = self.doc(key).and_then(|d| d.store.document.path.clone());
+        let ours = self.doc(key).filter(|d| !d.is_remote());
+        let path = ours.and_then(|d| d.store.document.path.clone());
         if let Some(path) = path {
             self.prefs.set_layout(&path, layout);
         }
@@ -816,6 +885,7 @@ impl App {
                 bound: self.client.is_bound(key),
                 recent: &[],
                 copied: self.copied,
+                connect: false,
                 now: 0.0,
             });
         }
@@ -853,7 +923,15 @@ impl App {
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
             Action::NewFromQlab => return self.new_from_qlab(),
-            Action::Panic => return self.client.panic(),
+            Action::Panic => return self.panic(key),
+            Action::Connect => {
+                if self.connect_blocked() {
+                    self.say_to(key, strings::collab::CONNECT_BLOCKED);
+                } else {
+                    self.open_connect();
+                }
+                return;
+            }
             Action::Preferences => return self.preferences.open(ctx, key),
             Action::TimecodeStatus => return self.timecode_status.open(ctx),
             Action::Launcher => {
@@ -890,7 +968,19 @@ impl App {
             _ => {}
         }
         let Some(key) = key else { return };
-        if actions::is_edit(action) && self.locked(key) {
+        if let Some(doc) = self.doc(key).filter(|d| d.is_remote()) {
+            let code = match action {
+                _ if actions::is_host_only(action) => Some(ErrorCode::HostOnly),
+                // The flag and the notes are for those who may only watch, too.
+                Action::ToggleFlag | Action::EditNotes if !doc.notes_locked() => None,
+                _ if actions::is_edit(action) => doc.edit_refusal(),
+                Action::LoadToTime => doc.control_refusal(),
+                _ => None,
+            };
+            if self.refuses(key, code) {
+                return;
+            }
+        } else if actions::is_edit(action) && self.locked(key) {
             return;
         }
         match action {
@@ -905,7 +995,7 @@ impl App {
                 }
             }
             Action::Find | Action::FindNext | Action::FindPrevious => {
-                if self.locked(key) {
+                if self.showing(key) {
                     return;
                 }
                 let open = self.with(key, |_, window| {
@@ -988,6 +1078,7 @@ impl App {
                         bound: self.client.is_bound(key),
                         recent: &[],
                         copied: self.copied,
+                        connect: false,
                         now: 0.0,
                     };
                     super::show_tools::start_copy(&mut view);
@@ -1015,7 +1106,7 @@ impl App {
                 }
             }
             Action::LoadToTime => {
-                if self.locked(key) {
+                if self.showing(key) {
                     return;
                 }
                 if let Some(window) = self.window_mut(key) {
@@ -1335,6 +1426,18 @@ impl App {
                 if let Some(key) = doc {
                     let command = Command::RemoveCueList { id: *list };
                     self.edit(key, command, None);
+                }
+            }
+            Kind::DeleteForGood { cues, window } => {
+                let store = doc.and_then(|key| self.doc(key)).map(|d| &d.store);
+                let alive = |id: &CueId| store.is_some_and(|s| s.cue(*id).is_some());
+                let cues: Vec<CueId> = cues.iter().copied().filter(alive).collect();
+                match (doc, *window) {
+                    (Some(key), Some(id)) => self.in_list_window(ctx, key, id, |app, _, key| {
+                        app.delete_cues(key, &cues);
+                    }),
+                    (Some(key), None) => self.delete_cues(key, &cues),
+                    (None, _) => {}
                 }
             }
             Kind::QlabNotes(_) => {}

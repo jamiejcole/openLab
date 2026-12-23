@@ -683,7 +683,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     status::bezel(&painter, list, &look);
     let inner = list.shrink(1.0);
     let chosen = view.win.status.chosen.clone();
-    let locked = view.doc.show_mode();
+    let locked = view.doc.show_mode() || view.doc.is_remote();
     let mut picked: Option<usize> = None;
     let mut relink = false;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {

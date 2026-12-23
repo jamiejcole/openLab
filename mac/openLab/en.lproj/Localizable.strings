@@ -2295,7 +2295,7 @@
 /* Collaboration (NET-06): shows shared with and joined on other computers. */
 "menu.file.connect" = "Connect to Show…";
 "launcher.connect" = "Connect to Show";
-"launcher.connect.detail" = "Work on one that runs on another computer";
+"launcher.connect.detail" = "Join one on another computer";
 "connect.title" = "Connect to Show";
 "connect.lead" = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Type the address and the code it shows.";
 "connect.address" = "Address:";

@@ -122,7 +122,7 @@ fn faded(colour: Color32, alpha: f32) -> Color32 {
 pub fn show(ui: &mut Ui, view: &mut View<'_>, grid: CartGrid) {
     let list = view.win.list;
     let size = view.doc.store.workspace().settings.cart_tile_size;
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     // The empty tile chosen goes once a cue is on it (a paste, a new cue) or it is off the grid.
     if view
         .win
@@ -354,15 +354,26 @@ fn wrapped(painter: &egui::Painter, rect: Rect, s: &str, font: &FontId, colour: 
 /// light or a dark window.
 fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: Rect, tile: Id) {
     let look = view.look;
-    let response = ui.interact(rect, tile.with("start"), Sense::click());
+    let on = view.doc.control_refusal().is_none();
+    let sense = if on { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, tile.with("start"), sense);
     let name = strings::start_tile(title);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, &name));
     let down = response.is_pointer_button_down_on();
     let painter = ui.painter_at(rect);
     painter.circle_filled(
         rect.center(),
         rect.width() / 2.0 - 1.0,
-        ink(&look, if down { 0.7 } else { 1.0 }),
+        ink(
+            &look,
+            if !on {
+                0.3
+            } else if down {
+                0.7
+            } else {
+                1.0
+            },
+        ),
     );
     let r = rect.shrink2(vec2(rect.width() * 0.32, rect.height() * 0.28));
     painter.add(Shape::convex_polygon(
@@ -501,7 +512,7 @@ fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
         let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
         (released, lost || i.key_pressed(egui::Key::Escape))
     });
-    if cancelled || view.doc.show_mode() {
+    if cancelled || view.doc.edit_locked() {
         view.win.drag = None;
         return;
     }

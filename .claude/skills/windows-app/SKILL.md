@@ -1,6 +1,6 @@
 ---
 name: windows-app
-description: "Load when changing or reviewing the Windows app (engine/crates/app): session, client, store, supervisor, windows, cue list, inspector, settings, keys, alarm, tests, self-check, or the Windows packages (windows/). The macOS app is skill mac-app; the messages are skill wire-protocol."
+description: "Load when changing or reviewing the Windows app (engine/crates/app): session, client, store, supervisor, windows, cue list, inspector, settings, keys, alarm, collaboration, tests, self-check, or Windows packages (windows/). The macOS app is skill mac-app; the messages are skill wire-protocol."
 ---
 # Windows app structure
 
@@ -241,6 +241,9 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - An add undone while its cue was chosen and standing by leaves nothing chosen, in a list window too (`head_removed`), so the next cue made goes to the end.
 - Select Cue's playhead button takes the cue standing by in the workspace window's own list when it is pressed, also asked from a list window.
 - While text is edited, a hotkey is recorded, a menu is open or the button is down, the selection stays.
+
+## Shows on other computers
+- Joining one, its window, its rights and refusals, and the Collaboration page: `references/collaboration.md`, read before any change to them. A lock on editing asks `Doc::edit_locked`, not `show_mode` (which is the window's look), and `Doc::is_remote` where something is the show computer's alone.
 
 ## Alarm, start and end
 - The alarm is a card over each window's middle, drawn as the Mac's alert (`ui/alarm.rs`): the icon, a bold headline, the words and a Dismiss button. It is not a dialog: it takes no keys.

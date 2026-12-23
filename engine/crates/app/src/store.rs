@@ -7,10 +7,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use openlab_core::protocol::{
-    CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry, MediaCopyReport, OutputMeter,
-    PatchLiveLevel, ProgressItem, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
-    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
-    WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
+    CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
+    MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
+    RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus, TimecodeInputState,
+    TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored,
+    WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, VoiceMessage,
@@ -139,6 +140,14 @@ pub struct Store {
     /// When each list in `timecode_inputs` last began to run on its code, in the order shared by
     /// every store, so the monitor can show the stream that started last.
     pub timecode_run_since: HashMap<CueListId, u64>,
+    /// The name of the computer whose show this is, for one joined over the network; `None`: ours.
+    pub host: Option<String>,
+    /// What the show computer allows here and how the link to it is, once it has said.
+    pub remote: Option<RemoteShowState>,
+    /// Who may join this show from another computer (a show of ours), once the engine has said.
+    pub collaboration: Option<CollaborationState>,
+    /// Counts what the engine said of that: a join code's time counts from the saying.
+    pub collaboration_said: u64,
 }
 
 /// The MIDI input and output devices by name.
@@ -218,6 +227,10 @@ impl Store {
             video: None,
             timecode_inputs: HashMap::new(),
             timecode_run_since: HashMap::new(),
+            host: None,
+            remote: None,
+            collaboration: None,
+            collaboration_said: 0,
         };
         store.states = snapshot
             .cue_states
@@ -285,6 +298,10 @@ impl Store {
         new.timecode_inputs.retain(|l, _| lists.contains(l));
         new.timecode_run_since = std::mem::take(&mut self.timecode_run_since);
         new.timecode_run_since.retain(|l, _| lists.contains(l));
+        new.host = self.host.take();
+        new.remote = self.remote.take();
+        new.collaboration = self.collaboration.take();
+        new.collaboration_said = self.collaboration_said;
         *self = new;
     }
 
@@ -464,12 +481,15 @@ impl Store {
             | ServerMessage::WaveformPartial { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
-            // Collaboration (NET-06): no engine sends these yet, and the app shows none of it.
-            ServerMessage::Collaboration { .. } | ServerMessage::RemoteShow { .. } => {
-                return Applied::Ignored;
-            }
+            ServerMessage::Collaboration { state } => self.set_collaboration(*state),
+            ServerMessage::RemoteShow { state } => self.remote = Some(*state),
         }
         Applied::Yes
+    }
+
+    pub fn set_collaboration(&mut self, state: CollaborationState) {
+        self.collaboration = Some(state);
+        self.collaboration_said += 1;
     }
 
     /// The answer to a `log_tail`: it takes the place of the live entries.

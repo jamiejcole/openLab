@@ -74,14 +74,14 @@ pub struct Notice<'a> {
 /// The most recents listed, as the macOS app lists.
 pub(super) const MOST: usize = 10;
 
-/// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the listed recent
+/// `ready`: an engine answers, and a show on another computer may be joined. `busy`: a workspace is being opened. `row`: the listed recent
 /// that is selected, the first one until another is chosen; a click selects it, a double click or
 /// Return opens it. `notice`: a line under the list, with a button that forgets a recent.
 pub fn show(
     ui: &mut Ui,
     recent: &[Recent<'_>],
     notice: Option<Notice<'_>>,
-    ready: bool,
+    (ready, connect): (bool, bool),
     busy: bool,
     row: &mut Option<usize>,
 ) -> Option<Action> {
@@ -145,11 +145,18 @@ pub fn show(
             Picture::Bring,
             Action::NewFromQlab,
         ),
+        (
+            strings::collab::CONNECT_TITLE,
+            strings::collab::LAUNCHER_DETAIL,
+            Picture::Computer,
+            Action::Connect,
+        ),
     ] {
         let rect = Rect::from_min_max(
             pos2(left.left() + LEFT_IN, top),
             pos2(left.right() - LEFT_OUT, top + ACTION),
         );
+        let enabled = enabled && (connect || action != Action::Connect);
         if action_button(ui, &look, rect, title, detail, picture, enabled).clicked() {
             chosen = Some(action);
         }
@@ -306,6 +313,8 @@ enum Picture {
     New,
     Folder,
     Bring,
+    /// A screen on its stand: another computer.
+    Computer,
 }
 
 /// A large borderless button: a picture, a title and a line under it saying what it does; half
@@ -613,6 +622,20 @@ fn draw_picture(painter: &Painter, slot: Rect, picture: Picture, colour: Color32
             ));
             painter.line_segment([pos2(c, top + w * 0.3), pos2(c, foot - w * 0.27)], stroke);
             painter.circle_filled(pos2(c, foot - w * 0.13), stroke.width * 0.7, colour);
+        }
+        Picture::Computer => {
+            let r = Rect::from_center_size(
+                box_.center() - vec2(0.0, side * 0.08),
+                vec2(side, side * 0.62),
+            );
+            painter.rect_stroke(r, 1.5, stroke, egui::StrokeKind::Middle);
+            let foot = r.bottom() + side * 0.18;
+            painter.vline(r.center().x, r.bottom()..=foot, stroke);
+            painter.hline(
+                (r.center().x - side * 0.2)..=(r.center().x + side * 0.2),
+                foot,
+                stroke,
+            );
         }
         Picture::Folder => {
             let r = Rect::from_center_size(box_.center(), vec2(side, side * 0.72));

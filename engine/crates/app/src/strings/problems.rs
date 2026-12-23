@@ -377,6 +377,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
         }
+        "undo_left_out" => {
+            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+        }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
     })

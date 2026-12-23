@@ -11,6 +11,7 @@ mod audio_inputs;
 mod awaited;
 pub mod carry;
 pub mod cart;
+pub mod connect;
 pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
@@ -39,6 +40,7 @@ mod perform;
 pub mod preferences;
 mod qlab_import;
 pub mod questions;
+mod remote_strip;
 mod row_menu;
 pub mod self_check;
 pub mod sent;
@@ -176,6 +178,17 @@ pub struct App {
     not_restored: Vec<String>,
     /// Workspaces just opened whose open cue waits for their show to arrive.
     open_cues: Vec<open::OpenCueWait>,
+    /// The Connect to Show window, one for the app.
+    pub connect: connect::State,
+    /// Shows joined after the operator gave up on them: left again as soon as they are here.
+    unwanted: Vec<openlab_core::protocol::DocId>,
+    /// Windows on other computers' shows being closed, and since when: what was typed there goes
+    /// first.
+    leaving_remotes: Vec<(DocKey, f64)>,
+    /// A quit began to wait for other computers' answers then.
+    quit_since: Option<f64>,
+    /// Why another computer's show closed here by itself, until it is dismissed.
+    remote_ended: Option<alarm::Shown>,
     /// The keys held in the window in front as it was last drawn: Ctrl and Alt held while
     /// opening skip an open cue.
     modifiers: egui::Modifiers,
@@ -234,6 +247,11 @@ impl App {
             restoring: Vec::new(),
             not_restored: Vec::new(),
             open_cues: Vec::new(),
+            connect: connect::State::default(),
+            unwanted: Vec::new(),
+            leaving_remotes: Vec::new(),
+            quit_since: None,
+            remote_ended: None,
             modifiers: egui::Modifiers::default(),
         }
     }
@@ -290,7 +308,7 @@ impl App {
             .client
             .docs()
             .iter()
-            .filter(|d| d.show_mode())
+            .filter(|d| d.show_mode() && !d.is_remote())
             .map(|d| d.key)
             .collect();
         if showing.is_empty() {
@@ -352,10 +370,17 @@ impl App {
             }
         }
 
+        self.leave_unwanted();
+        self.leave_remotes(ctx);
+        let showing = self.connect_blocked();
         for doc in self.client.docs() {
-            if !self.windows.iter().any(|w| w.key == doc.key) {
-                let layout = self.prefs.layout(doc.store.document.path.as_deref());
-                self.windows.push(Window::new(doc, layout));
+            if !self.windows.iter().any(|w| w.key == doc.key) && !self.is_unwanted(doc.id) {
+                // The path of another computer's show names no file of this one.
+                let path = doc.store.document.path.as_deref();
+                let layout = self.prefs.layout(path.filter(|_| !doc.is_remote()));
+                let mut window = Window::new(doc, layout);
+                window.behind = showing && doc.is_remote();
+                self.windows.push(window);
                 // The workspace that was asked for is what the operator is after.
                 self.launcher_open = false;
             }
@@ -364,6 +389,17 @@ impl App {
         self.windows.retain(|w| client.doc(w.key).is_some());
         self.questions
             .retain(|(doc, _)| doc.is_none_or(|key| client.doc(key).is_some()));
+        // Show Mode has nothing over the show, and what is locked is not deleted: the question
+        // before a delete nobody could undo ends as its Cancel would.
+        self.questions.retain(|(doc, question)| {
+            let locked = doc
+                .and_then(|key| client.doc(key))
+                .is_some_and(Doc::edit_locked);
+            !(question.is_final_delete() && locked)
+        });
+        if showing && let Some(ended) = self.remote_ended.take() {
+            self.tell_shows(&ended);
+        }
         if let Some(key) = self.bring_forward.take() {
             self.focus(ctx, key);
         }
@@ -404,9 +440,34 @@ impl App {
                 });
                 self.call_attention(ctx);
             }
+            ClientEvent::RemoteEnded { show, host, reason } => {
+                // This computer joined it again: its window is there.
+                if reason != openlab_core::protocol::RemoteEnd::Replaced {
+                    let (headline, text) = strings::collab::ended(&show, &host, reason);
+                    let ended = alarm::Shown { headline, text };
+                    if self.connect_blocked() {
+                        self.tell_shows(&ended);
+                    } else {
+                        self.remote_ended = Some(ended);
+                    }
+                }
+            }
             ClientEvent::Failed(failure) => {
                 self.problem(None, strings::NOT_OPENED, strings::failure(&failure));
             }
+        }
+    }
+
+    /// Says in the footer of each show of this computer in Show Mode what elsewhere is a card:
+    /// nothing comes up over a show.
+    fn tell_shows(&mut self, said: &alarm::Shown) {
+        let docs = self.client.docs().iter();
+        let showing: Vec<DocKey> = docs
+            .filter(|d| d.show_mode() && !d.is_remote())
+            .map(|d| d.key)
+            .collect();
+        for key in showing {
+            self.notice(key, format!("{} {}", said.headline, said.text));
         }
     }
 
@@ -523,13 +584,14 @@ impl App {
         );
         let look = Look::from(ui);
         if !beside
-            && let Some(alarm) = &self.alarm
+            && let Some(alarm) = self.alarm.as_ref().or(self.remote_ended.as_ref())
             && alarm::draw(ui, alarm)
         {
-            self.alarm = None;
+            self.dismiss_alarm();
         }
         let ready = self.client.is_connected();
         let busy = self.opening > 0;
+        let connect = ready && !self.connect_blocked();
         let listed = self.check_recents(ui.ctx());
         let recent: Vec<launcher::Recent<'_>> = listed
             .iter()
@@ -553,7 +615,7 @@ impl App {
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
             .show(ui, |ui| {
-                launcher::show(ui, &recent, notice, ready, busy, &mut row)
+                launcher::show(ui, &recent, notice, (ready, connect), busy, &mut row)
             })
             .inner;
         self.launcher_row = row;
@@ -705,6 +767,7 @@ impl App {
             .host(|k| self.windows.iter().any(|w| w.key == k), first)
             == Some(key);
         let mut tool_has_keys = false;
+        let showing = self.connect_blocked();
         // Asked before the windows below were drawn: their fields end their typing in this pass.
         let ends_typing = self
             .after_typing
@@ -738,13 +801,15 @@ impl App {
                 bound: self.client.is_bound(key),
                 recent: self.prefs.recent(),
                 copied: self.copied,
+                connect: !showing,
                 now,
             };
             view.win.float = self
                 .timecode_status
                 .float_rect
                 .filter(|_| self.timecode_status.open);
-            window::show(ui, &mut view, self.alarm.as_ref());
+            let alarm = self.alarm.as_ref().or(self.remote_ended.as_ref());
+            window::show(ui, &mut view, alarm);
             if hosts_preferences {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),
@@ -875,6 +940,13 @@ impl App {
         }
     }
 
+    /// The alarm shown is read; what waited under it shows next.
+    fn dismiss_alarm(&mut self) {
+        if self.alarm.take().is_none() {
+            self.remote_ended = None;
+        }
+    }
+
     fn doc(&self, key: DocKey) -> Option<&Doc> {
         self.client.doc(key)
     }
@@ -935,6 +1007,8 @@ impl eframe::App for App {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
             }
             self.launcher(ui, false);
+            let ctx = ui.ctx().clone();
+            self.connect_window(&ctx);
             self.let_go();
             window_icon::keep();
             return;
@@ -949,9 +1023,12 @@ impl eframe::App for App {
                 .ctx()
                 .input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
             let size = self.size_for(at, monitor).0;
-            let builder = window_icon::builder()
+            let mut builder = window_icon::builder()
                 .with_inner_size(size)
                 .with_min_inner_size(MIN_SIZE);
+            if self.windows.get(at).is_some_and(|w| w.behind) {
+                builder = builder.with_active(false);
+            }
             let ctx = ui.ctx().clone();
             ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));
         }
@@ -965,6 +1042,8 @@ impl eframe::App for App {
                 self.launcher(ui, true);
             });
         }
+        let ctx = ui.ctx().clone();
+        self.connect_window(&ctx);
         self.let_go();
         window_icon::keep();
     }

@@ -1,0 +1,893 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Working on one show from two computers (NET-06), by what the operators do: the app on each,
+//! drawn without a screen over a real engine of its own, the second joined to the first one's
+//! show over the loopback.
+
+mod common;
+
+use common::{Look, Screen, cue_id, launch_as, wav};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Role};
+use egui_kittest::kittest::{NodeT, Queryable};
+use openlab_app::client::{Doc, DocKey, Failure};
+use openlab_app::cues::Field;
+use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+use openlab_app::store::Store;
+use openlab_app::strings::{self, collab as words};
+use openlab_app::ui::settings::Page;
+use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, WireCueState};
+use openlab_core::{Command, CueProperty, MediaRef};
+
+const NONE: Modifiers = Modifiers::NONE;
+/// Ctrl, as the system reports it; Command where the tests run on a Mac.
+const CTRL: Modifiers = Modifiers {
+    ctrl: cfg!(not(target_os = "macos")),
+    mac_cmd: cfg!(target_os = "macos"),
+    ..Modifiers::COMMAND
+};
+const ONE: &str = "1 \u{b7} cue 1";
+const TWO: &str = "2 \u{b7} cue 2";
+
+struct Pair {
+    booth: Screen,
+    laptop: Screen,
+}
+
+fn computer(name: &str) -> Screen {
+    let dir = tempfile::tempdir().unwrap();
+    Screen::starting(launch_as(name, dir.path()), Look::default(), dir)
+}
+
+/// A saved show of two Wait cues, 30 seconds each.
+fn open_show(s: &mut Screen, name: &str) {
+    let file = s.dir.path().join(format!("{name}.openlab"));
+    s.click_button(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0, 30.0]);
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+}
+
+trait Hands {
+    fn by_role(&self, role: Role, name: &str) -> Option<Pos2>;
+    fn click_button(&mut self, name: &str);
+    fn type_in(&mut self, field: &str, text: &str);
+    fn strip(&self) -> String;
+    fn doc(&self) -> &Doc;
+    fn name_of(&self, cue: u128) -> String;
+    fn state_of(&self, cue: u128) -> WireCueState;
+    fn enabled(&self, role: Role, name: &str) -> bool;
+    fn rename(&mut self, row: &str, name: &str);
+    fn double(&mut self, at: Pos2);
+}
+
+impl Hands for Screen {
+    fn by_role(&self, role: Role, name: &str) -> Option<Pos2> {
+        let mut all = self.h.query_all_by_label(name);
+        all.find(|n| n.accesskit_node().role() == role)
+            .map(|n| n.rect().center())
+    }
+
+    fn click_button(&mut self, name: &str) {
+        let at = self.by_role(Role::Button, name);
+        self.click_at(at.unwrap_or_else(|| panic!("no button {name}")), NONE);
+    }
+
+    fn type_in(&mut self, field: &str, text: &str) {
+        let at = self.by_role(Role::TextInput, field);
+        self.click_at(at.unwrap_or_else(|| panic!("no field {field}")), NONE);
+        self.key_unanswered(CTRL, Key::A);
+        self.type_text(text);
+    }
+
+    /// Why the last thing asked of the other computer was not done, as drawn on the strip.
+    fn strip(&self) -> String {
+        self.doc()
+            .refused
+            .clone()
+            .filter(|text| self.shows(text))
+            .unwrap_or_default()
+    }
+
+    fn doc(&self) -> &Doc {
+        let app = self.h.state();
+        app.client.doc(app.windows()[0].key).unwrap()
+    }
+
+    fn name_of(&self, cue: u128) -> String {
+        let cue = self.store().cue(cue_id(cue));
+        cue.map(|c| c.name.clone()).unwrap_or_default()
+    }
+
+    fn state_of(&self, cue: u128) -> WireCueState {
+        self.store().state(cue_id(cue)).state
+    }
+
+    fn enabled(&self, role: Role, name: &str) -> bool {
+        let mut all = self.h.query_all_by_label(name);
+        let node = all.find(|n| n.accesskit_node().role() == role);
+        !node
+            .unwrap_or_else(|| panic!("nothing named {name}"))
+            .accesskit_node()
+            .is_disabled()
+    }
+
+    /// A double click, some time after the click before it: egui counts one soon after as the
+    /// third of a triple.
+    fn double(&mut self, at: Pos2) {
+        for _ in 0..40 {
+            self.frame();
+        }
+        self.double_click_at(at);
+    }
+
+    /// A double click on the name cell, the new name, and Return.
+    fn rename(&mut self, row: &str, name: &str) {
+        let cell = self.cell(row, Field::Name);
+        self.double(cell);
+        self.type_text(name);
+        self.key(NONE, Key::Enter);
+    }
+}
+
+impl Pair {
+    /// Two computers, a show open on Booth.
+    fn new() -> Self {
+        let mut pair = Self {
+            booth: computer("Booth"),
+            laptop: computer("Laptop"),
+        };
+        open_show(&mut pair.booth, "Demo");
+        pair
+    }
+
+    /// Both computers go on until `done`.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Screen, &Screen) -> bool) {
+        let (mut waited, mut turns) = (0, 0);
+        loop {
+            self.booth.frame();
+            self.laptop.frame();
+            if done(&self.booth, &self.laptop) {
+                for s in [&mut self.booth, &mut self.laptop] {
+                    s.frame();
+                    s.frame();
+                }
+                return;
+            }
+            // The two engines' own news (status, meters) can keep coming while what is waited for
+            // does not.
+            turns += 1;
+            assert!(
+                waited < 750 && turns < 1_200,
+                "never came: {what}; Laptop says {:?}",
+                self.laptop.h.state().connect.message
+            );
+            let came = [self.booth.wait(), self.laptop.wait()];
+            if came == [false, false] {
+                waited += 1;
+            }
+        }
+    }
+
+    /// Opens the Collaboration page on Booth and ticks its box: the address and the code to type.
+    fn share(&mut self) -> (String, String) {
+        self.booth.key(CTRL, Key::Comma);
+        self.booth.click(words::PAGE);
+        self.booth.settle();
+        self.booth.click(words::SHARE);
+        self.booth.settle();
+        self.booth.until("the code", |s| code(s.store()).is_some());
+        self.booth.until("the port", |s| port(s.store()).is_some());
+        let code = code(self.booth.store()).unwrap();
+        assert!(self.booth.shows(&code), "the code is drawn: {code}");
+        let port = port(self.booth.store()).unwrap();
+        (format!("127.0.0.1:{port}"), code)
+    }
+
+    /// Types into Connect to Show on Laptop and presses Connect, until it is answered.
+    fn connect(&mut self, address: &str, code: &str) {
+        if !self.laptop.h.state().connect.open {
+            self.laptop.click_button(words::CONNECT_TITLE);
+        }
+        self.laptop.type_in(words::ADDRESS, address);
+        self.laptop.type_in(words::CODE, code);
+        self.laptop.click_button(words::CONNECT);
+        self.until("the join is answered", |_, l| !l.h.state().connect.busy);
+    }
+
+    /// The show open on Booth and joined from Laptop with these rights, given by the ticks of
+    /// Booth's page. The settings window there is closed again.
+    fn joined(edit: bool, control: bool) -> Self {
+        let mut pair = Self::new();
+        let (address, code) = pair.share();
+        pair.connect(&address, &code);
+        pair.until("the remote window", |_, l| {
+            !l.h.state().windows().is_empty() && l.doc().store.remote.is_some()
+        });
+        pair.until("Laptop is listed", |b, _| b.shows("Laptop"));
+        for (right, on) in [(words::EDIT, edit), (words::CONTROL, control)] {
+            if on {
+                let name = words::of_computer(right, "Laptop");
+                let at = pair.booth.by_role(Role::CheckBox, &name).unwrap();
+                pair.booth.click_at(at, NONE);
+                pair.booth.settle();
+            }
+        }
+        pair.until("the rights arrive", |_, l| {
+            let rights = l.doc().store.remote.as_ref().unwrap().rights;
+            (rights.edit, rights.control) == (edit, control)
+        });
+        pair.booth.click(strings::settings::DONE);
+        pair.booth.settle();
+        pair
+    }
+}
+
+fn code(store: &Store) -> Option<String> {
+    let code = store.collaboration.as_ref()?.code.as_ref()?;
+    Some(words::code(&code.code))
+}
+
+fn port(store: &Store) -> Option<u16> {
+    let mut lines = store.log.iter().rev();
+    lines.find_map(|(_, e)| {
+        let (_, port) = e.message.split_once("can join on port ")?;
+        port.trim().parse().ok()
+    })
+}
+
+fn refused(code: ErrorCode) -> String {
+    strings::failure(&Failure::Engine(ErrorBody::new(code, String::new())))
+}
+
+fn kill(s: &Screen) {
+    let launch = common::launch(s.dir.path());
+    let pid = read_info(&launch.info_path()).unwrap().pid;
+    SystemProcesses::new(launch).end(pid);
+}
+
+// Joining
+
+#[test]
+fn sharing_is_off_until_its_box_is_ticked_and_nobody_is_listed() {
+    let mut booth = computer("Booth");
+    open_show(&mut booth, "Demo");
+    booth.key(CTRL, Key::Comma);
+    booth.click(words::PAGE);
+    booth.settle();
+    assert_eq!(booth.window().settings_page, Page::Collaboration);
+    assert!(booth.shows(words::NOBODY));
+    assert!(!booth.shows(words::PAGE_CODE));
+    assert!(!booth.store().collaboration.as_ref().unwrap().sharing);
+    assert_eq!(port(booth.store()), None, "nothing listens");
+    // Ticked, it says what to type; unticked, it stops.
+    booth.click(words::SHARE);
+    booth.until("the code", |s| s.shows(words::PAGE_CODE));
+    booth.click(words::SHARE);
+    booth.until("it has stopped", |s| !s.shows(words::PAGE_CODE));
+}
+
+#[test]
+fn typing_the_address_and_code_opens_the_show_marked_remote_with_view_only_in_its_footer() {
+    let pair = Pair::joined(false, false);
+    let laptop = &pair.laptop;
+    assert!(laptop.shows("This show runs on Booth"));
+    assert!(laptop.shows("View only"));
+    assert!(laptop.commands.iter().any(|c| matches!(
+        c,
+        eframe::egui::ViewportCommand::Title(t) if t.contains("Demo (on Booth)")
+    )));
+    assert!(
+        !laptop.h.state().connect.open,
+        "it closes once the show is open"
+    );
+    assert!(!laptop.enabled(
+        Role::Button,
+        strings::action(openlab_app::ui::actions::Action::Settings)
+    ));
+    assert!(!pair.booth.shows("This show runs on"));
+    let guests = &pair.booth.store().collaboration.as_ref().unwrap().guests;
+    let rights = guests[0].rights;
+    assert_eq!(
+        (rights.view, rights.edit, rights.control),
+        (true, false, false)
+    );
+}
+
+#[test]
+fn a_wrong_code_is_refused_in_the_window_five_make_it_wait_and_the_host_in_show_mode_sees_nothing()
+{
+    let mut pair = Pair::new();
+    let (address, _) = pair.share();
+    pair.booth.click(strings::settings::DONE);
+    pair.booth.click("Show Mode");
+    pair.booth
+        .until("Show Mode", |s| s.store().document.show_mode);
+    pair.booth.commands.clear();
+    for _ in 0..5 {
+        pair.connect(&address, "00000-00000");
+        assert!(pair.laptop.shows(&refused(ErrorCode::WrongCode)));
+    }
+    pair.connect(&address, "00000-00000");
+    assert!(pair.laptop.shows(&refused(ErrorCode::JoinLocked)));
+    assert!(pair.laptop.h.state().windows().is_empty());
+    // What cannot be an address or a code is said without asking anyone.
+    pair.connect("booth street", "");
+    assert!(pair.laptop.shows("An address reads like"));
+    pair.booth.settle();
+    assert!(pair.booth.h.state().question().is_none());
+    use eframe::egui::ViewportCommand as V;
+    let fronts = |c: &V| matches!(c, V::Focus | V::RequestUserAttention(_) | V::Minimized(_));
+    assert!(!pair.booth.commands.iter().any(fronts), "nothing came up");
+}
+
+#[test]
+fn picking_a_computer_joined_before_opens_its_show_with_no_code() {
+    let mut pair = Pair::joined(false, false);
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.until("it is left", |_, l| l.h.state().windows().is_empty());
+    pair.laptop.click_button(words::CONNECT_TITLE);
+    pair.until("Booth is listed", |_, l| l.shows("Booth"));
+    let row = pair.laptop.by_role(Role::ListItem, "Booth").unwrap();
+    pair.laptop.double(row);
+    pair.until("the show again", |_, l| !l.h.state().windows().is_empty());
+    assert_eq!(pair.laptop.name_of(1), "cue 1");
+}
+
+#[test]
+fn a_show_joined_while_one_here_is_in_show_mode_opens_behind_it_and_connect_is_off() {
+    let mut pair = Pair::new();
+    let (address, code) = pair.share();
+    open_show(&mut pair.laptop, "Second");
+    // Asked for just before Show Mode: the answer comes in it.
+    pair.laptop.menu(strings::menu::FILE, words::CONNECT_MENU);
+    pair.laptop.type_in(words::ADDRESS, &address);
+    pair.laptop.type_in(words::CODE, &code);
+    let key = pair.laptop.window().key;
+    let on = openlab_core::protocol::Request::SetShowMode { on: true };
+    pair.laptop.h.state_mut().client.tell(key, on);
+    pair.laptop.click_button(words::CONNECT);
+    pair.until("both are here", |_, l| {
+        l.h.state().windows().len() == 2 && l.store().document.show_mode
+    });
+    let app = pair.laptop.h.state();
+    assert_eq!(app.windows()[0].key, key, "the show keeps the first window");
+    assert!(app.windows()[1].behind);
+    assert!(app.question().is_none());
+    pair.laptop.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::K,
+    );
+    assert!(!pair.laptop.h.state().connect.open, "not over the show");
+    assert!(pair.laptop.shows(words::CONNECT_BLOCKED));
+}
+
+#[test]
+fn the_versions_of_both_computers_are_named_when_they_differ() {
+    let body = ErrorBody {
+        version: Some("9.8.7".into()),
+        ..ErrorBody::new(ErrorCode::OtherVersion, String::new())
+    };
+    let said = words::join_refused(&body).unwrap();
+    assert!(said.contains("9.8.7") && said.contains(env!("CARGO_PKG_VERSION")));
+}
+
+// Rights
+
+/// The page changes by itself: a tick being clicked is still that computer's.
+#[test]
+fn a_right_clicked_while_the_code_is_replaced_is_given_and_never_to_a_computer_that_just_joined() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.until("the code", |s| code(s.store()).is_some());
+    let name = words::of_computer(words::EDIT, "Laptop");
+    let button = |at, pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    };
+    let key = s.window().key;
+    let rights = |s: &Screen| {
+        let guests = &s.store().collaboration.as_ref().unwrap().guests;
+        guests.iter().map(|g| g.rights.edit).collect::<Vec<_>>()
+    };
+    // Between the press and the release: another computer comes first in the list, then the code
+    // goes as it is replaced.
+    for joins in [true, false] {
+        let mut now = s.store().collaboration.clone().unwrap();
+        if joins {
+            let mut other = now.guests[0].clone();
+            other.key = serde_json::from_value(serde_json::json!("a".repeat(64))).unwrap();
+            other.name = "Another".into();
+            now.guests.insert(0, other);
+        } else {
+            now.code = None;
+        }
+        let at = s.by_role(Role::CheckBox, &name).unwrap();
+        s.h.event(Event::PointerMoved(at));
+        s.frame();
+        s.h.event(button(at, true));
+        s.frame();
+        let client = &mut s.h.state_mut().client;
+        client.doc_mut(key).unwrap().store.set_collaboration(now);
+        s.frame();
+        s.h.event(button(at, false));
+        // The engine knows no "Another": a right given to it would be refused.
+        s.until("the computer pressed on", |s| rights(s) == [joins]);
+        assert_eq!(s.window().settings.problem, None);
+    }
+}
+
+#[test]
+fn a_cue_playing_on_the_host_plays_in_the_remote_window_and_each_selects_alone() {
+    let mut pair = Pair::joined(false, false);
+    pair.booth.key(NONE, Key::Space);
+    pair.booth.advance(0.3);
+    pair.until("it plays in both", |b, l| {
+        b.state_of(1) == WireCueState::Running
+            && l.state_of(1) == WireCueState::Running
+            && l.store().progress.contains_key(&cue_id(1))
+    });
+    let (list, chosen) = (pair.booth.window().list, pair.booth.selected());
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(pair.laptop.selected(), [ONE]);
+    assert_eq!(pair.booth.selected(), chosen);
+    let head = Some(cue_id(2));
+    assert_eq!(
+        pair.booth.store().playhead(list),
+        head,
+        "it moved no playhead"
+    );
+    assert_eq!(pair.laptop.store().playhead(list), head);
+    assert_eq!(pair.laptop.doc().refused, None);
+}
+
+#[test]
+fn renaming_space_and_esc_with_view_only_are_refused_with_the_reason_and_a_flag_and_notes_are_taken()
+ {
+    let mut pair = Pair::joined(false, false);
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.key(NONE, Key::N);
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::NeedsEdit));
+    assert!(pair.laptop.window().editing.is_none());
+    assert!(!pair.laptop.enabled(Role::Button, "GO"));
+    for key in [Key::Space, Key::Escape] {
+        let count = pair.laptop.doc().refused_count;
+        pair.laptop.key(NONE, key);
+        assert_eq!(pair.laptop.doc().refused_count, count + 1, "{key:?}");
+        assert_eq!(pair.laptop.strip(), refused(ErrorCode::NeedsControl));
+    }
+    assert!(!pair.laptop.enabled(Role::TextInput, strings::NAME));
+    assert!(!pair.laptop.enabled(Role::CheckBox, strings::ARMED));
+    pair.laptop.click(strings::FLAGGED);
+    pair.until("the flag", |b, _| b.store().cue(cue_id(1)).unwrap().flagged);
+    pair.laptop.type_in(strings::NOTES, "Slower");
+    pair.laptop.key_unanswered(NONE, Key::Tab);
+    pair.until("the notes", |b, _| {
+        b.store().cue(cue_id(1)).unwrap().notes == "Slower"
+    });
+    assert_eq!(pair.booth.name_of(1), "cue 1");
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+}
+
+#[test]
+fn with_edit_a_change_shows_in_both_windows_and_space_is_still_refused() {
+    let mut pair = Pair::joined(true, false);
+    assert!(pair.laptop.shows("View and edit"));
+    pair.laptop.rename(ONE, "Overture");
+    pair.until("the new name", |b, l| {
+        b.name_of(1) == "Overture" && l.name_of(1) == "Overture"
+    });
+    pair.laptop.key(NONE, Key::Space);
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::NeedsControl));
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+}
+
+#[test]
+fn with_control_space_starts_the_cue_on_the_host_and_esc_stops_it() {
+    let mut pair = Pair::joined(false, true);
+    assert!(pair.laptop.enabled(Role::Button, "GO"));
+    pair.laptop.key(NONE, Key::Space);
+    pair.until("GO on the host", |b, _| {
+        b.state_of(1) == WireCueState::Running
+    });
+    let list = pair.booth.window().list;
+    pair.until("the playhead in both", |b, l| {
+        [b, l].map(|s| s.store().playhead(list)) == [Some(cue_id(2)); 2]
+    });
+    pair.laptop.key(NONE, Key::Escape);
+    pair.booth.advance(5.0);
+    pair.until("it has stopped", |b, l| {
+        [b, l].map(|s| s.state_of(1)) == [WireCueState::Idle; 2]
+    });
+    assert_eq!(pair.laptop.doc().refused, None);
+}
+
+#[test]
+fn esc_in_a_window_of_ones_own_stops_no_other_computer() {
+    let mut pair = Pair::joined(false, true);
+    pair.booth.key(NONE, Key::Space);
+    pair.until("it plays", |b, _| b.state_of(1) == WireCueState::Running);
+    // A show of Laptop's own, in front.
+    pair.laptop.key(CTRL, Key::N);
+    pair.until("Laptop's own", |_, l| l.h.state().windows().len() == 2);
+    let own: DocKey = pair.laptop.h.state().windows()[1].key;
+    assert!(!pair.laptop.h.state().client.doc(own).unwrap().is_remote());
+    pair.laptop.h.state_mut().client.panic();
+    pair.laptop.settle();
+    pair.booth.advance(5.0);
+    assert_eq!(pair.booth.state_of(1), WireCueState::Running);
+}
+
+#[test]
+fn both_naming_one_cue_leaves_the_last_name_in_both_windows() {
+    let mut pair = Pair::joined(true, false);
+    pair.laptop.rename(ONE, "First");
+    pair.until("the first", |b, _| b.name_of(1) == "First");
+    pair.booth.rename("1 \u{b7} First", "Last");
+    pair.until("the last", |b, l| {
+        b.name_of(1) == "Last" && l.name_of(1) == "Last"
+    });
+}
+
+#[test]
+fn undo_on_the_host_takes_back_its_own_rename_and_the_menu_names_it() {
+    let mut pair = Pair::joined(true, false);
+    pair.booth.rename(ONE, "Mine");
+    pair.laptop.until("Mine", |l| l.name_of(1) == "Mine");
+    pair.laptop.rename(TWO, "Theirs");
+    pair.until("Theirs", |b, _| b.name_of(2) == "Theirs");
+    let step = pair.booth.store().document.undo_name;
+    assert!(step.is_some());
+    let item = strings::undo(openlab_app::ui::actions::Action::Undo, step);
+    pair.booth.menu(strings::menu::EDIT, &item);
+    pair.until("its own is back", |b, l| {
+        b.name_of(1) == "cue 1" && l.name_of(1) == "cue 1"
+    });
+    assert_eq!(pair.booth.name_of(2), "Theirs");
+}
+
+#[test]
+fn deleting_while_an_editor_is_joined_asks_first_and_cancel_keeps_the_cue() {
+    let mut pair = Pair::joined(true, false);
+    let row = pair.booth.row(ONE).center();
+    pair.booth.click_at(row, NONE);
+    pair.booth.key(NONE, Key::Delete);
+    assert!(pair.booth.shows(words::DELETE_FINAL));
+    pair.booth.key(NONE, Key::Enter);
+    assert!(
+        pair.booth.shows(words::DELETE_FINAL),
+        "Return deletes nothing"
+    );
+    pair.booth.click(strings::CANCEL);
+    pair.booth.settle();
+    assert_eq!(pair.booth.name_of(1), "cue 1");
+    // Asked again, Show Mode takes the question away.
+    pair.booth.key(NONE, Key::Delete);
+    let key = pair.booth.window().key;
+    for on in [true, false] {
+        let mode = openlab_core::protocol::Request::SetShowMode { on };
+        pair.booth.h.state_mut().client.tell(key, mode);
+        pair.booth
+            .until("the mode", |s| s.store().document.show_mode == on);
+        assert!(pair.booth.h.state().question().is_none());
+    }
+    pair.booth.key(NONE, Key::Delete);
+    pair.booth.click_button("Delete");
+    pair.until("it is gone", |b, l| {
+        [b, l].iter().all(|s| s.store().cue(cue_id(1)).is_none())
+    });
+    // In the remote window it is always asked: the show computer's operator can edit.
+    let row = pair.laptop.row(TWO).center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.key(NONE, Key::Delete);
+    assert!(pair.laptop.shows(words::DELETE_FINAL));
+}
+
+#[test]
+fn deleting_with_no_other_editor_asks_nothing() {
+    let mut pair = Pair::joined(false, false);
+    let row = pair.booth.row(ONE).center();
+    pair.booth.click_at(row, NONE);
+    pair.booth.key(NONE, Key::Delete);
+    assert!(pair.booth.h.state().question().is_none());
+    assert!(pair.booth.store().cue(cue_id(1)).is_none());
+    pair.booth.key(CTRL, Key::Z);
+    assert_eq!(pair.booth.name_of(1), "cue 1");
+}
+
+#[test]
+fn show_mode_on_the_host_makes_the_remote_view_only_at_once_with_a_name_and_notes_half_typed() {
+    let mut pair = Pair::joined(true, true);
+    assert!(pair.laptop.shows("View, edit and control"));
+    let cell = pair.laptop.cell(ONE, Field::Name);
+    pair.laptop.double(cell);
+    pair.laptop.type_text("Half");
+    assert!(pair.laptop.window().editing.is_some());
+    pair.booth.click("Show Mode");
+    pair.until("it is locked", |_, l| l.doc().edit_locked());
+    assert!(pair.laptop.window().editing.is_none());
+    assert!(pair.laptop.shows("Show Mode: view only"));
+    pair.laptop.key(NONE, Key::Space);
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::ShowModeViewOnly));
+    assert_eq!(pair.booth.name_of(1), "cue 1");
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+    pair.booth.click("Edit Mode");
+    pair.until("the rights are back", |_, l| !l.doc().edit_locked());
+    assert!(pair.laptop.shows("View, edit and control"));
+
+    // Notes half typed are not sent, and not lost.
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.type_in(strings::NOTES, "Watch the lamp");
+    pair.booth.click("Show Mode");
+    pair.until("it is locked again", |_, l| l.doc().edit_locked());
+    pair.laptop.settle();
+    let kept = pair.laptop.dir.path().join("openLab/unsaved-notes.txt");
+    let text = std::fs::read_to_string(kept).unwrap();
+    assert!(text.contains("Watch the lamp"), "{text}");
+    assert_eq!(pair.booth.store().cue(cue_id(1)).unwrap().notes, "");
+}
+
+// Losing and ending
+
+#[test]
+fn a_lost_connection_greys_the_remote_window_says_so_and_nothing_pressed_meanwhile_is_sent() {
+    let mut pair = Pair::joined(true, true);
+    kill(&pair.booth);
+    pair.laptop.until("the link is down", |l| {
+        l.doc().store.remote.as_ref().unwrap().link == RemoteLink::Retrying
+    });
+    assert!(pair.laptop.shows("No connection to Booth"));
+    assert!(pair.laptop.shows("Not connected"));
+    assert!(!pair.laptop.enabled(Role::Button, "GO"));
+    assert!(pair.laptop.doc().edit_locked() && pair.laptop.doc().notes_locked());
+    let waiting = pair.laptop.h.state().client.waiting();
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::HostUnreachable));
+    let key = pair.laptop.window().key;
+    let flag = Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::Flagged { value: true },
+    };
+    let call = pair.laptop.h.state_mut().client.edit(key, flag, None);
+    assert!(call.is_answered(), "refused here, never sent");
+    assert_eq!(pair.laptop.h.state().client.waiting(), waiting);
+    assert!(
+        !pair.laptop.shows(strings::DISMISS),
+        "no alarm: it is tried again"
+    );
+}
+
+#[test]
+fn a_late_go_says_why_nothing_started() {
+    // The show computer judges how late a GO is (its engine's tests); the window says what it
+    // answered.
+    let mut pair = Pair::joined(false, true);
+    let key = pair.laptop.window().key;
+    let client = &mut pair.laptop.h.state_mut().client;
+    client
+        .doc_mut(key)
+        .unwrap()
+        .refuse(refused(ErrorCode::TooLate));
+    pair.laptop.frame();
+    pair.laptop.frame();
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::TooLate));
+    assert!(pair.laptop.strip().contains("too late"));
+}
+
+#[test]
+fn forgetting_a_computer_closes_its_window_with_the_reason_and_it_needs_a_code_again() {
+    let mut pair = Pair::joined(true, false);
+    let address = pair
+        .laptop
+        .doc()
+        .store
+        .remote
+        .as_ref()
+        .unwrap()
+        .address
+        .clone();
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    pair.booth
+        .click_button(&words::of_computer(words::FORGET, "Laptop"));
+    pair.until("its window is gone", |b, l| {
+        l.h.state().windows().is_empty() && b.shows(words::NOBODY)
+    });
+    let (title, why) = words::ended("Demo", "Booth", RemoteEnd::Forgotten);
+    assert!(pair.laptop.shows(&title) && pair.laptop.shows(&why));
+    pair.laptop.click(strings::DISMISS);
+    assert!(!pair.laptop.shows(&title));
+    pair.connect(&address, "");
+    assert!(pair.laptop.shows(&refused(ErrorCode::CodeNeeded)));
+}
+
+#[test]
+fn closing_the_show_on_the_host_closes_the_remote_window_and_says_so() {
+    let mut pair = Pair::joined(false, false);
+    pair.booth.key_unanswered(CTRL, Key::W);
+    pair.until("both are closed", |b, l| {
+        b.h.state().windows().is_empty() && l.h.state().windows().is_empty()
+    });
+    let (_, why) = words::ended("Demo", "Booth", RemoteEnd::ShowClosed);
+    assert!(pair.laptop.shows(&why));
+    assert!(pair.laptop.h.state().question().is_none());
+}
+
+#[test]
+fn closing_the_remote_window_asks_nothing_and_the_hosts_show_plays_on() {
+    let mut pair = Pair::joined(true, false);
+    pair.booth.key(NONE, Key::Space);
+    pair.until("it plays", |_, l| l.state_of(1) == WireCueState::Running);
+    // An edit just made still gets there.
+    let cell = pair.laptop.cell(TWO, Field::Name);
+    pair.laptop.double(cell);
+    pair.laptop.type_text("Finale");
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    assert!(pair.laptop.h.state().question().is_none());
+    pair.until("it is left", |_, l| l.h.state().windows().is_empty());
+    assert!(
+        !pair.laptop.shows("has closed here"),
+        "the operator closed it"
+    );
+    pair.until("the edit", |b, _| b.name_of(2) == "Finale");
+    assert_eq!(pair.booth.state_of(1), WireCueState::Running);
+    assert_eq!(pair.booth.h.state().windows().len(), 1);
+}
+
+#[test]
+fn an_engine_that_crashes_here_joins_the_other_computers_show_again() {
+    let mut pair = Pair::joined(true, false);
+    let key = pair.laptop.window().key;
+    kill(&pair.laptop);
+    pair.until("the alarm", |_, l| l.shows("The engine crashed"));
+    pair.until("it is joined again", |_, l| {
+        !l.doc().link_down() && l.h.state().client.is_bound(key)
+    });
+    assert_eq!(pair.laptop.h.state().windows().len(), 1);
+    assert_eq!(pair.laptop.window().key, key, "the same window");
+    pair.laptop.rename(ONE, "Overture");
+    pair.until("an edit gets there", |b, _| b.name_of(1) == "Overture");
+}
+
+#[test]
+fn a_list_window_of_a_remote_show_says_why_space_did_nothing_in_its_own_foot() {
+    let mut pair = Pair::joined(false, false);
+    pair.laptop.key(CTRL, Key::L);
+    pair.laptop.click(strings::OPEN_IN_WINDOW);
+    pair.laptop.settle();
+    assert_eq!(pair.laptop.window().list_windows.len(), 1);
+    let picker = pair.laptop.h.query_all_by_label_contains("Demo (on Booth)");
+    assert!(picker.count() > 0, "its title names the computer");
+    let reason = refused(ErrorCode::NeedsControl);
+    assert!(!pair.laptop.shows(&reason));
+    pair.laptop.key(NONE, Key::Space);
+    let said = pair.laptop.h.query_all_by_label(&reason).count();
+    assert_eq!(said, 2, "on the strip and in the list window");
+}
+
+// Files
+
+#[test]
+fn a_video_cue_of_a_remote_show_previews_its_named_outline() {
+    let mut pair = Pair::joined(true, false);
+    pair.booth.click_button("Video");
+    pair.booth.settle();
+    let selected = pair.booth.window().selection.one().unwrap();
+    pair.booth.edit(Command::SetCueProperty {
+        id: selected,
+        property: CueProperty::Media {
+            value: Some(MediaRef::new("media/clip.mov")),
+        },
+    });
+    pair.until("the video cue", |_, l| {
+        let cue = l.store().cue(selected);
+        cue.is_some_and(|c| c.kind.media().is_some())
+    });
+    let key = pair.laptop.window().key;
+    let app = pair.laptop.h.state_mut();
+    app.window_mut(key).unwrap().selection.set(selected);
+    pair.laptop.settle();
+    pair.laptop.click(strings::GEOMETRY);
+    pair.laptop.settle();
+    let words = pair.laptop.drawn_words();
+    let said = words::preview("clip.mov");
+    assert!(words.iter().any(|(w, ..)| *w == said), "{words:?}");
+}
+
+#[test]
+fn choosing_or_dropping_a_file_in_a_remote_window_is_refused_and_its_file_is_named() {
+    let mut pair = Pair::joined(true, false);
+    let file = pair.booth.dir.path().join("Rain.wav");
+    wav(&file, 1.0);
+    pair.booth.drop_files(&[file]);
+    pair.until("the sound in both", |b, l| {
+        [b, l].iter().all(|s| s.store().index().len() == 3)
+    });
+    let row = pair.laptop.row("1.5 \u{b7} Rain.wav").center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.settle();
+    assert!(!pair.laptop.enabled(Role::Button, strings::CHOOSE));
+    assert!(!pair.laptop.enabled(Role::Button, strings::REVEAL_FILE));
+    let cell = pair.laptop.cell("1.5 \u{b7} Rain.wav", Field::Target);
+    pair.laptop.click_at(cell, NONE);
+    assert_eq!(pair.laptop.strip(), words::FILES);
+    let mine = pair.laptop.dir.path().join("mine.wav");
+    wav(&mine, 1.0);
+    let count = pair.laptop.doc().refused_count;
+    pair.laptop.drop_files(&[mine]);
+    assert_eq!(pair.laptop.doc().refused_count, count + 1);
+    assert_eq!(pair.laptop.store().index().len(), 3);
+    // What only the show computer can judge is refused there, and said the same.
+    let key = pair.laptop.window().key;
+    let sound = pair.laptop.store().workspace().cue_lists[0].cues[1].id;
+    let command = Command::SetCueProperty {
+        id: sound,
+        property: CueProperty::Media {
+            value: Some(MediaRef::new("/elsewhere/other.wav")),
+        },
+    };
+    pair.laptop.h.state_mut().client.edit(key, command, None);
+    pair.until("the show computer's answer", |_, l| {
+        l.strip() == refused(ErrorCode::FileOutsideShow)
+    });
+}
+
+#[test]
+fn cues_with_files_copied_from_a_remote_show_are_not_pasted_into_one_of_ours() {
+    let mut pair = Pair::joined(true, false);
+    let file = pair.booth.dir.path().join("Rain.wav");
+    wav(&file, 1.0);
+    pair.booth.drop_files(&[file]);
+    pair.until("the sound", |_, l| l.store().index().len() == 3);
+    let row = pair.laptop.row("1.5 \u{b7} Rain.wav").center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.copy();
+    let copied = pair.laptop.clipboard.clone();
+    assert!(!copied.is_empty());
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.until("it is left", |_, l| l.h.state().windows().is_empty());
+    open_show(&mut pair.laptop, "Second");
+    pair.laptop.paste();
+    assert!(pair.laptop.shows(words::PASTE_FILES));
+    assert_eq!(pair.laptop.store().index().len(), 2);
+}
+
+#[test]
+fn saving_in_the_remote_window_writes_the_hosts_file_and_clears_both_marks() {
+    let mut pair = Pair::joined(true, false);
+    pair.laptop.rename(ONE, "Overture");
+    pair.until("both are unsaved", |b, l| {
+        [b, l].iter().all(|s| s.store().document.dirty)
+    });
+    pair.laptop.key_unanswered(CTRL, Key::S);
+    pair.until("both are saved", |b, l| {
+        [b, l].iter().all(|s| !s.store().document.dirty)
+    });
+    let path = pair.booth.store().document.path.clone().unwrap();
+    assert!(std::fs::read_to_string(path).unwrap().contains("Overture"));
+    // Where to save another copy is chosen on the show computer.
+    let shift = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    pair.laptop.key(shift, Key::S);
+    assert_eq!(pair.laptop.strip(), refused(ErrorCode::HostOnly));
+}
