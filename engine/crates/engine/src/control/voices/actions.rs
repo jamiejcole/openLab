@@ -615,6 +615,9 @@ impl Voices {
             return self.prepare_loaded(id, env, fx);
         }
         if paused {
+            if r.nothing_rests() {
+                return;
+            }
             // A failure is reported when it resumes (`try_start` prepares again then).
             let cue = r.cue;
             let from = r.plan_of();
@@ -808,8 +811,9 @@ impl Voices {
         };
         let start = *start;
         if prepared.is_none() {
-            // A seek in a burst waits its turn to prepare (`advance_seek`).
-            if r.moved {
+            // A seek in a burst waits its turn to prepare (`advance_seek`); a voice with nothing
+            // left to play reads nothing, and ends on its start.
+            if r.moved && !r.nothing_rests() {
                 if !self.seek_gate_open(cue, env.now) {
                     return;
                 }

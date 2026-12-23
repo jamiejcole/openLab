@@ -490,6 +490,47 @@ fn an_end_moved_behind_a_paused_voice_and_back_keeps_its_place() {
     }
 }
 
+/// Paused in a slice with others after it, the end moved behind the pause point in that slice:
+/// the resume ends the voice there and plays none of the later slices. A devamp given while it
+/// was paused, before or after the end moved, is answered on the resume all the same.
+#[test]
+fn an_end_left_behind_a_voice_paused_before_later_slices_plays_none_of_them() {
+    for devamp_at in [None, Some(1_100), Some(1_700)] {
+        let (mut ctl, mut r) = setup(config(1));
+        let slices = plan(0..6_000, &[2_000, 4_000], &[], 0).unwrap();
+        let ring = unrolled(&slices);
+        start_sliced(&mut ctl, 0, &ring, slices, Fade::NONE);
+        ctl.send(1_000, CommandKind::PauseVoice { voice: ID });
+        end_at(&mut ctl, 1_500, 0, 800);
+        if let Some(at) = devamp_at {
+            let stop = false;
+            ctl.send(at, CommandKind::Devamp { voice: ID, stop });
+        }
+        let new_id = VoiceId(2);
+        ctl.send(2_000, CommandKind::ResumeVoice { voice: ID, new_id });
+        let out = render(&mut r, 9_000);
+        assert!(out[2_000..].iter().all(|&s| s == 0.0), "{devamp_at:?}");
+        let ev = events(&mut ctl);
+        let mut want = vec![
+            Event::SliceEnded {
+                voice: new_id,
+                at: 2_000,
+                slice: 0,
+            },
+            Event::VoiceFinished {
+                voice: new_id,
+                at: 2_000,
+                reason: FinishReason::OutPoint,
+            },
+        ];
+        if devamp_at.is_some() {
+            let at = 2_000;
+            want.insert(0, Event::DevampScheduled { voice: new_id, at });
+        }
+        assert_eq!(ev, want, "{devamp_at:?}");
+    }
+}
+
 /// An end moved into or during the integrated fade-out: the fade-out follows the file frame
 /// against the new end, reaching silence exactly on the new last frame; the voice glides to
 /// that level over the de-zipper length (240 frames at 48 kHz), so the gain never steps.

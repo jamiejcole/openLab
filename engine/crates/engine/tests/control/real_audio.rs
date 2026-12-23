@@ -2716,6 +2716,34 @@ fn an_end_left_behind_a_paused_cue_ends_it_on_the_resume_and_a_playing_one_at_on
     assert_eq!(first_nonzero(&next), Some(0));
     assert_eq!(last_nonzero(&next), Some(4_799));
 
+    // With slices after the one it is paused in, in a loop, in the last, and after other edits
+    // of its times in the same pause.
+    let sliced = three_slices(10, [ONCE, PlayCount::from_stored(2), ONCE], false);
+    let cut = serde_json::json!({ "end_time": 0.1, "slices": [] });
+    let start = serde_json::json!({ "start_time": 0.05 });
+    let counts = serde_json::json!({
+        "slices": [{ "time": 0.5, "play_count": 1 }, { "time": 1.0, "play_count": 3 }],
+    });
+    let mut wrong = Vec::new();
+    for played in [12_032, 54_016, 80_128] {
+        for edits in [vec![&cut], vec![&start, &cut], vec![&counts, &cut]] {
+            let (sound, next) = resumed_after(&sliced, played, &|s| {
+                for e in &edits {
+                    set_times(s, e);
+                    s.run(B);
+                }
+            });
+            let heard = (first_nonzero(&sound), last_nonzero(&sound));
+            let followed = (first_nonzero(&next), last_nonzero(&next));
+            if heard != (None, None) || followed != (Some(0), Some(4_799)) {
+                wrong.push(format!(
+                    "paused at {played}, {edits:?}: heard {heard:?}, next cue {followed:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
     let mut s = end_show(None, ONCE);
     let at = go_app(&mut s);
     s.run(u64::from(R48));

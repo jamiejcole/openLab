@@ -212,6 +212,11 @@ impl VoiceRec {
         }
     }
 
+    /// The table handed on to it was cut to nothing: its cue's end is behind where it starts.
+    pub(super) fn nothing_rests(&self) -> bool {
+        self.rest.as_ref().is_some_and(|(t, _)| t.is_empty())
+    }
+
     /// The action's length, in the core's count, once the voice plays its table from sample
     /// `t` on: where it is then plus what is left of the table (after its devamp cuts).
     /// `None` while what is left loops for ever.

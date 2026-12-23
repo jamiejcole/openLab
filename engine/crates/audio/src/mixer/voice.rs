@@ -583,12 +583,15 @@ impl Voice {
         self.tail = tail;
     }
 
-    /// Nothing more of it plays: the current play is its last, and it is over.
+    /// Nothing more of it plays: the current play is its last, no entry follows, and it is
+    /// over. Truncating keeps the table's memory: nothing is freed on the audio thread.
     fn end_here(&mut self) {
         self.over = false;
         self.left = 0;
         self.plays_left = Some(0);
-        self.devamp = None;
+        if let Some(s) = self.start.as_mut() {
+            s.slices.truncate(self.entry.saturating_add(1));
+        }
     }
 
     /// Its cue's end moved while it plays ([`CommandKind::EndAt`]): entry `k` becomes the
@@ -639,6 +642,7 @@ impl Voice {
         }
         if past {
             self.end_here();
+            self.devamp = None;
         } else if self.entry == k {
             self.left = frames - played_in;
         }
@@ -1239,8 +1243,10 @@ impl Voice {
         if let Some(s) = self.start.as_mut() {
             s.voice = id;
         }
+        // A devamp asked for while paused is still answered: it leaves here, where it ends.
         if self.over {
             self.end_here();
+            self.retail();
         }
         // Answers requests made while paused. A devamp answered before the pause is not
         // announced again: the cue engine re-sends it for the resumed id and gets its answer.
