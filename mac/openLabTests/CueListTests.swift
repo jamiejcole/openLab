@@ -4814,6 +4814,22 @@ final class PlayheadFlowTests: XCTestCase {
         try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
     }
 
+    /// Text typed in a box that still has the caret goes to the engine once as Close, Quit or Show Mode takes
+    /// it: sent twice, a refusal is told twice.
+    func testTypedTextIsSentOnceWhenACloseTakesIt() async throws {
+        try await threeCues()
+        let window = try XCTUnwrap(wc.window)
+        for (view, text) in [(wc.inspector.notesView as NSView, "note"), (wc.inspector.nameField, "name")] {
+            let before = wire.commands.count
+            XCTAssertTrue(window.makeFirstResponder(view))
+            (window.firstResponder as? NSTextView)?.insertText(text, replacementRange: NSRange(location: 0, length: 0))
+            let taken = await wc.commitPendingEdits()
+            XCTAssertTrue(taken)
+            XCTAssertEqual(wire.commands.count, before + 1, text)
+        }
+        XCTAssertEqual(store.model?.cue(cues[0])?.raw["notes"]?.stringValue, "note")
+    }
+
     /// With the notice up, Space is still GO and the panel is not key.
     func testGoStillFiresWithTheNotesNoticeUp() async throws {
         try await threeCues()

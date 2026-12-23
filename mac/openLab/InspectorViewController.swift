@@ -1556,6 +1556,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// answered. False when an edit was invalid or refused: the caller (Save, Close, Quit) must not go on.
     func commitPendingEdits() async -> Bool {
         let before = refusals
+        // First: a box still open when `commit` has sent its text sends it again as its typing ends, since the
+        // model does not hold the first yet.
+        commitTypingInPlace()
         var ok = true
         // A level typed in a Levels panel is sent like the fields below; before the lock, which would refuse it.
         audioLevels.commitTyping()
@@ -1563,7 +1566,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeLevels.commitTyping()
         for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
-        if ok { commitTypingInPlace() }
         await answered()
         return ok && refusals == before
     }
