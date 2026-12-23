@@ -30,10 +30,10 @@ pub use codec::{
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS};
 pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
-    MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow, Parsed,
-    PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED, STATUS_ERROR, STATUS_OK, Scope,
-    ServerInfo, Target, Verb, WORDS, find_doc, parse_address, reply_message, required_right,
-    resolve, upper,
+    MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
+    OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
+    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, override_message,
+    parse_address, reply_message, required_right, resolve, upper,
 };
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
@@ -205,6 +205,8 @@ pub struct Osc {
     /// Whether received messages are listed in [`Outcome::received`] (an open workspace logs
     /// OSC input). Off: no text is built.
     log_received: bool,
+    /// The Override Controls switches that are off ([`OverrideSwitch::bit`]).
+    overrides_off: u16,
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
     /// until the engine's answer comes back, and a second message must not fill it again.
     captured: HashMap<DocId, u64>,
@@ -263,6 +265,7 @@ impl Osc {
             call_reply_bytes: 0,
             call_match_budget: MATCH_BUDGET,
             log_received: false,
+            overrides_off: 0,
             captured: HashMap::new(),
         }
     }
@@ -277,6 +280,12 @@ impl Osc {
     /// show log. Off by default, as a workspace's OSC input log is.
     pub fn set_log_received(&mut self, on: bool) {
         self.log_received = on;
+    }
+
+    /// The Override Controls switches that are off, for the messages handled from now on
+    /// (`/overrides/...` reads and toggles).
+    pub fn set_overrides_off(&mut self, off: u16) {
+        self.overrides_off = off;
     }
 
     pub fn stats(&self) -> &OscStats {
@@ -902,7 +911,8 @@ impl Osc {
             self.push_reply(&ask, &Reply::denied(), out);
             return false;
         }
-        let resolved = resolve(show, parsed, args, &mut self.call_match_budget);
+        let resolved = override_message(&parsed.address, args, self.overrides_off)
+            .unwrap_or_else(|| resolve(show, parsed, args, &mut self.call_match_budget));
         if resolved.unknown {
             self.stats.unknown_address += 1;
         }

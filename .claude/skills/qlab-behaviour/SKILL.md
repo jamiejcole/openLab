@@ -33,7 +33,7 @@ This skill is the only store of QLab decisions. Every user answer is here: **nev
 
 ## Reference files (read the one for your subsystem)
 - `references/engine-cues.md`: cue, group, playlist, pause, panic, fade, devamp, preview, trigger, timecode input and its override (Q1609 to Q1622, Q1661, Q1662), undo-while-playing semantics and their check-page answers (C-G, C-D, C-F, C-P, C-S, C-V). Read for any `crates/core` cue-engine or control-thread change.
-- `references/osc-workspaces.md`: OSC addressing and replies, several open workspaces, `/updates`, Network cues and patches, output override, MIDI (Q1520 to Q1532, Q1560 to Q1565). Read for `osc`, Network-cue or MIDI work.
+- `references/osc-workspaces.md`: OSC addressing and replies, several open workspaces, `/updates`, Network cues and patches, output override, MIDI (Q1520 to Q1532, Q1560 to Q1565), the override addresses (Q1665 to Q1669). Read for `osc`, Network-cue or MIDI work.
 - `references/levels-patches.md`: level limits, global master, level boxes, patch changes and clearing, routing matrix, loop/trim floors, video stages and clock, Mic cue inputs (Q1600 to Q1608). Read for levels, patches, Audio-cue routing, Mic cues and video outputs.
 - `references/files-modes.md`: name limits, Show Mode saving, autosave and recovery, restore at launch, file references, missing/hung media, device unplug. Read for persistence, media and launch work.
 - `references/windows-app.md`: where the Windows app cannot or need not do as the Mac app does. Read for `engine/crates/app`.

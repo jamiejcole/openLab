@@ -68,6 +68,14 @@ pub enum Inbox {
         message: ClientMessage,
         reply: ReplyTx,
     },
+    /// One Override Controls switch set over OSC (`/overrides/...`), answered on `reply` as a
+    /// request is.
+    Override {
+        id: openlab_core::protocol::RequestId,
+        switch: crate::osc::OverrideSwitch,
+        enabled: bool,
+        reply: ReplyTx,
+    },
     /// A probe worker's answer (internal feedback), for the doc whose catalog asked: the loop
     /// drops it if that doc has closed since.
     Probe(super::DocId, ProbeAnswer),

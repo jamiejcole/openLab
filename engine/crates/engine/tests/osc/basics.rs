@@ -405,7 +405,7 @@ fn each_supported_address_becomes_its_protocol_input() {
 fn inputs_become_the_messages_the_ui_sends() {
     let input = transport(TransportAction::Panic);
     assert_eq!(
-        input.into_client_message(RequestId(9)),
+        input.into_client_message(RequestId(9)).unwrap(),
         ClientMessage::Transport {
             id: RequestId(9),
             action: TransportAction::Panic
@@ -4614,6 +4614,30 @@ fn every_address_osc_answers_is_in_the_user_reference() {
                 "/cue/active/...",
             ],
             "/cue/selected/name",
+        ),
+        (
+            ("overrides", 2),
+            &[
+                "/overrides/midiInputEnabled",
+                "/overrides/midiOutputEnabled",
+                "/overrides/mscInputEnabled",
+                "/overrides/mscOutputEnabled",
+                "/overrides/sysexInputEnabled",
+                "/overrides/sysexOutputEnabled",
+                "/overrides/networkExternalOutputEnabled",
+                "/overrides/timecodeInputEnabled",
+                "/overrides/timecodeOutputEnabled",
+                "/overrides/toggleMidiInput",
+                "/overrides/toggleMidiOutput",
+                "/overrides/toggleMscInput",
+                "/overrides/toggleMscOutput",
+                "/overrides/toggleSysexInput",
+                "/overrides/toggleSysexOutput",
+                "/overrides/toggleNetworkExternalOutput",
+                "/overrides/toggleTimecodeInput",
+                "/overrides/toggleTimecodeOutput",
+            ],
+            "/overrides/timecodeInputEnabled",
         ),
         (
             ("cue_id", 3),

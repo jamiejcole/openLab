@@ -40,9 +40,15 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 ];
 
 /// The dictionary's addresses of more than one part, by first part and part count
-/// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`).
-pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] =
-    &[("playhead", 2), ("select", 2), ("cue", 3), ("cue_id", 3)];
+/// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`,
+/// `/overrides/{name}`).
+pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] = &[
+    ("playhead", 2),
+    ("select", 2),
+    ("cue", 3),
+    ("cue_id", 3),
+    ("overrides", 2),
+];
 
 /// A workspace action a custom OSC address or a workspace MIDI control can run. Those openLab
 /// has of QLab's list; the Audition rows are not built.

@@ -218,6 +218,58 @@ pub enum CueField {
     CartColumns,
 }
 
+/// A switch of the Override Controls window, as OSC names it. Its bit in the engine's state word
+/// is its place here: set while the switch is off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverrideSwitch {
+    MidiInput,
+    MidiOutput,
+    MscInput,
+    MscOutput,
+    SysexInput,
+    SysexOutput,
+    NetworkOutput,
+    TimecodeInput,
+    TimecodeOutput,
+}
+
+impl OverrideSwitch {
+    pub const ALL: [Self; 9] = [
+        Self::MidiInput,
+        Self::MidiOutput,
+        Self::MscInput,
+        Self::MscOutput,
+        Self::SysexInput,
+        Self::SysexOutput,
+        Self::NetworkOutput,
+        Self::TimecodeInput,
+        Self::TimecodeOutput,
+    ];
+
+    /// The address that reads and sets it, and the one that flips it, after `/overrides/`.
+    pub fn words(self) -> (&'static str, &'static str) {
+        match self {
+            Self::MidiInput => ("midiInputEnabled", "toggleMidiInput"),
+            Self::MidiOutput => ("midiOutputEnabled", "toggleMidiOutput"),
+            Self::MscInput => ("mscInputEnabled", "toggleMscInput"),
+            Self::MscOutput => ("mscOutputEnabled", "toggleMscOutput"),
+            Self::SysexInput => ("sysexInputEnabled", "toggleSysexInput"),
+            Self::SysexOutput => ("sysexOutputEnabled", "toggleSysexOutput"),
+            Self::NetworkOutput => (
+                "networkExternalOutputEnabled",
+                "toggleNetworkExternalOutput",
+            ),
+            Self::TimecodeInput => ("timecodeInputEnabled", "toggleTimecodeInput"),
+            Self::TimecodeOutput => ("timecodeOutputEnabled", "toggleTimecodeOutput"),
+        }
+    }
+
+    /// Its bit of the state word.
+    pub fn bit(self) -> u16 {
+        1 << self as u16
+    }
+}
+
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OscInput {
@@ -225,12 +277,18 @@ pub enum OscInput {
     Command(Box<Command>),
     /// A workspace setting that is no edit (live fade preview): the request the app sends.
     Request(Request),
+    /// One Override Controls switch to set: no edit and no app request (the app's requests set
+    /// several at once, which would undo one another here).
+    Override {
+        switch: OverrideSwitch,
+        enabled: bool,
+    },
 }
 
 impl OscInput {
     /// The protocol message for it; the runtime picks the request id.
-    pub fn into_client_message(self, id: RequestId) -> ClientMessage {
-        match self {
+    pub fn into_client_message(self, id: RequestId) -> Option<ClientMessage> {
+        Some(match self {
             Self::Transport(action) => ClientMessage::Transport { id, action },
             Self::Command(command) => ClientMessage::Command {
                 id,
@@ -238,7 +296,8 @@ impl OscInput {
                 coalesce: None,
             },
             Self::Request(request) => ClientMessage::Request { id, request },
-        }
+            Self::Override { .. } => return None,
+        })
     }
 }
 
@@ -372,6 +431,10 @@ pub enum Address {
     LiveFadePreview,
     /// `/toggleLiveFadePreview`: no argument flips the setting, a flag sets it.
     ToggleLiveFadePreview,
+    /// `/overrides/{switch}Enabled`: no argument reads the switch, a flag sets it.
+    Override(OverrideSwitch),
+    /// `/overrides/toggle{Switch}`: flips it.
+    ToggleOverride(OverrideSwitch),
     Playhead(PlayheadTarget),
     Select(PlayheadTarget),
     Cue {
@@ -461,6 +524,16 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
             Some((_, address)) if !(prefixed && is_application(address)) => address.clone(),
             _ => other(),
         },
+        ["overrides", word] => (OverrideSwitch::ALL.into_iter())
+            .find_map(|switch| {
+                let (set, toggle) = switch.words();
+                if *word == set {
+                    Some(Address::Override(switch))
+                } else {
+                    (*word == toggle).then_some(Address::ToggleOverride(switch))
+                }
+            })
+            .unwrap_or_else(other),
         ["playhead", target] => Address::Playhead(target_of(target)),
         ["select", target] => Address::Select(target_of(target)),
         ["cue", number, verb] => match verb_of(verb) {
@@ -626,6 +699,9 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         // A read is a read; setting it is a Control action (it is a view option, not an edit).
         Address::LiveFadePreview if args.is_empty() => OscRight::View,
         Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
+        // As live fade preview: a switch of the engine's, not an edit.
+        Address::Override(_) if args.is_empty() => OscRight::View,
+        Address::Override(_) | Address::ToggleOverride(_) => OscRight::Control,
         Address::Go
         | Address::Stop
         | Address::HardStop
@@ -801,6 +877,8 @@ pub fn resolve(
         Address::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         Address::ResetAll => Resolved::input(TransportAction::ResetAll),
         Address::Go => go(show, args),
+        // Answered by [`override_message`], which needs the engine's state, not the show.
+        Address::Override(_) | Address::ToggleOverride(_) => Resolved::error(),
         Address::LiveFadePreview => live_fade_preview(show, args, false),
         Address::ToggleLiveFadePreview => live_fade_preview(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
@@ -871,6 +949,27 @@ fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Reso
         inputs: vec![OscInput::Request(Request::SetLiveFadePreview { on })],
         ..Resolved::default()
     }
+}
+
+/// The override addresses, against `off`, the engine's switches that are off
+/// ([`OverrideSwitch::bit`]). A set is sent even when the switch is as asked (the engine ignores
+/// that); a toggle sends the opposite of what it reads, so that the same message reaching several
+/// workspaces flips it once.
+pub fn override_message(address: &Address, args: &[OscType], off: u16) -> Option<Resolved> {
+    let send = |switch, enabled| Resolved {
+        inputs: vec![OscInput::Override { switch, enabled }],
+        ..Resolved::default()
+    };
+    Some(match (address, args) {
+        (Address::Override(s), []) => Resolved::reply(Reply::ok(json!(off & s.bit() == 0))),
+        (Address::Override(s), [arg]) => match flag_arg(arg) {
+            Some(enabled) => send(*s, enabled),
+            None => Resolved::error(),
+        },
+        (Address::ToggleOverride(s), []) => send(*s, off & s.bit() != 0),
+        (Address::Override(_) | Address::ToggleOverride(_), _) => Resolved::error(),
+        _ => return None,
+    })
 }
 
 /// `/go`: the active list's playhead cue; with a string argument, from the cue with that number

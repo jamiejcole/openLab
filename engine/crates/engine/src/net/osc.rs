@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener as StdListener, UdpSocket as StdUdp};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -154,6 +154,9 @@ pub struct OscConfig {
     /// An identical message from the same peer within this long of the previous one is dropped
     /// (QLab does: about 100 ms; zero drops nothing).
     pub duplicate_window: Duration,
+    /// The Override Controls switches that are off, as the control loop publishes them
+    /// ([`crate::osc::OverrideSwitch::bit`]); every listener made from this config shares it.
+    pub overrides_off: Arc<AtomicU16>,
     /// The window in milliseconds, shared by every listener of the server so a change (the
     /// duplicate-message preference) reaches the running ones. A listener starts with
     /// `duplicate_window` and follows this from the first change to it.
@@ -191,6 +194,7 @@ impl Default for OscConfig {
             tcp_idle_evict: Duration::from_secs(60),
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
+            overrides_off: Arc::default(),
             window_ms: Arc::new(AtomicU64::new(
                 u64::try_from(crate::osc::DUPLICATE_WINDOW.as_millis()).unwrap_or(100),
             )),
@@ -1940,6 +1944,8 @@ impl Actor {
             .iter()
             .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
         self.osc.set_log_received(log);
+        self.osc
+            .set_overrides_off(self.config.overrides_off.load(Ordering::SeqCst));
         match event {
             Event::Datagram {
                 ip,
@@ -2199,9 +2205,24 @@ impl Actor {
         }
         let id = self.next_id();
         self.inflight.insert(id);
-        let message = input.into_client_message(id);
         let ip = match peer {
             Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
+        };
+        if let OscInput::Override { switch, enabled } = input {
+            let sent = self.inbox.send(Inbox::Override {
+                id,
+                switch,
+                enabled,
+                reply: self.reply_tx.clone(),
+            });
+            if sent.is_err() {
+                self.inflight.remove(&id);
+            }
+            return;
+        }
+        let Some(message) = input.into_client_message(id) else {
+            self.inflight.remove(&id);
+            return;
         };
         // Just before the input, so the show log says where a GO came from and which workspace
         // it was for: an un-prefixed GO is one input per open doc (DX-02). Only transport
@@ -2525,6 +2546,11 @@ impl OscServer {
             slot,
             workspaces: Mutex::new(Workspaces::default()),
         })
+    }
+
+    /// Tells the listeners which Override Controls switches are off.
+    pub fn publish_overrides(&self, off: u16) {
+        self.config.overrides_off.store(off, Ordering::SeqCst);
     }
 
     pub fn state(&self) -> OscState {
