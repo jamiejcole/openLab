@@ -25,7 +25,7 @@ use super::{SampleTime, Shared, VoiceId};
 /// The processor time one mixer's effects may take together, in millionths of one core: 30 %. A
 /// block then still has room for the voices themselves and for a burst of new effects while the
 /// tails they push out fade (`tests/cpu_budget.rs` measures both). At 48 kHz it is, on stereo
-/// voices, 48 reverbs, or 20 chains of an equaliser, a compressor and a reverb.
+/// voices, 48 reverbs, or 21 chains of an equaliser, a compressor and a reverb.
 pub const EFFECTS_BUDGET: u64 = 300_000;
 
 /// Slots of the voice pool kept free of tails, so that a new voice seldom has to cut one short:
@@ -41,7 +41,8 @@ fn frame_cost(kind: EffectKind, channels: u64) -> u64 {
     match kind {
         EffectKind::Eq => 55 * channels,
         EffectKind::Compressor => 45 + 6 * channels,
-        EffectKind::Delay => 12 + 8 * channels,
+        // Many of them together wait on memory: more than one alone shows.
+        EffectKind::Delay => 20 + 14 * channels,
         // One network for each pair of channels.
         EffectKind::Reverb => 130 * channels.div_ceil(2),
     }
@@ -332,29 +333,34 @@ impl Insert {
 
     /// Runs `len` frames of `planar`, the sound going into it over from frame `end` on. Returns the
     /// frame from which the tail is over (looked at on the chain's ticks only, so that no block
-    /// size moves it); the frames from there on are silence. A panic is an `Err`: the frames
-    /// it did not get to are still dry.
+    /// size moves it) and stops there, the frames after it being silence. In a crossfade
+    /// (`fading`) it is not asked and runs on. A panic is an `Err`: the frames it did not get
+    /// to are still dry.
+    #[allow(clippy::too_many_arguments)]
     fn run(
         &mut self,
         planar: &mut [f32],
         stride: usize,
         len: usize,
         end: Option<usize>,
+        fading: bool,
         gain: &mut [f32],
         shapes: &mut Shapes,
     ) -> Result<Option<usize>, ()> {
         catch_unwind(AssertUnwindSafe(|| {
-            self.run_unguarded(planar, stride, len, end, gain, shapes)
+            self.run_unguarded(planar, stride, len, end, fading, gain, shapes)
         }))
         .map_err(|_| ())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_unguarded(
         &mut self,
         planar: &mut [f32],
         stride: usize,
         len: usize,
         end: Option<usize>,
+        fading: bool,
         gain: &mut [f32],
         shapes: &mut Shapes,
     ) -> Option<usize> {
@@ -382,7 +388,7 @@ impl Insert {
             }
             at += n;
             if over && self.fx.chain.frames_to_tick() == crate::effects::TICK_FRAMES {
-                if self.fx.chain.is_quiet() {
+                if !fading && self.fx.chain.is_quiet() {
                     return Some(at);
                 }
                 let last = u64::from(MAX_TAIL_SECONDS).saturating_sub(TAIL_FADE_SECONDS) * rate;
@@ -586,9 +592,9 @@ impl Inserts {
                 ..s
             };
             // Beyond this part there is none yet.
-            let end = end.map(|e| e.saturating_sub(at)).filter(|&e| e < n);
+            let end = end.map(|e| e.saturating_sub(at)).filter(|&e| e <= n);
             let (over, bad) = if left == 0 {
-                self.run_now(part, n, end, outbox)
+                self.run_now(part, n, end, false, outbox)
             } else {
                 self.run_crossfade(part, n, end, fade, outbox)
             };
@@ -615,12 +621,13 @@ impl Inserts {
         s: Sound<'_>,
         n: usize,
         end: Option<usize>,
+        fading: bool,
         outbox: &mut Outbox,
     ) -> (Option<usize>, bool) {
         let Some(mut now) = self.now.take() else {
             return (end, false);
         };
-        if let Ok(over) = now.run(s.planar, s.stride, n, end, s.gain, s.shapes) {
+        if let Ok(over) = now.run(s.planar, s.stride, n, end, fading, s.gain, s.shapes) {
             self.now = Some(now);
             return (over, false);
         }
@@ -658,7 +665,7 @@ impl Inserts {
         }
         let mut faulted = false;
         if let Some(mut old) = self.old.take() {
-            if old.run(twin, stride, n, end, gain, shapes).is_ok() {
+            if old.run(twin, stride, n, end, true, gain, shapes).is_ok() {
                 self.old = Some(old);
             } else {
                 outbox.give_back_effects(old.fx);
@@ -673,7 +680,7 @@ impl Inserts {
             gain,
             shapes,
         };
-        let (_, bad) = self.run_now(now, n, end, outbox);
+        let (_, bad) = self.run_now(now, n, end, true, outbox);
         faulted |= bad;
         let pairs = planar.chunks_mut(stride).zip(twin.chunks(stride));
         for (new, old) in pairs.take(channels) {
@@ -689,6 +696,9 @@ impl Inserts {
         self.len = 0;
         if let Some(old) = self.old.take() {
             outbox.give_back_effects(old.fx);
+        }
+        if end.is_some() {
+            self.ring(outbox);
         }
         if let Some(next) = self.next.take() {
             self.begin(next, fade);

@@ -338,7 +338,7 @@ fn render_voice(
     // Where in this segment the voice's sound is over, by its own end or a release.
     let released = v
         .release_end
-        .filter(|&e| e < t0.saturating_add(len as u64))
+        .filter(|&e| e <= t0.saturating_add(len as u64))
         .map(|e| (e, FinishReason::Stopped));
     let own_end = match outcome {
         ReadOutcome::Ended(r) => Some((t0 + got as u64, r)),
@@ -350,7 +350,9 @@ fn render_voice(
     };
     let wet = v.fx.active();
     // Effects take the place of the envelope below: they get the sound with its fades on it.
-    let mut over = v.ringing.map(|_| 0);
+    // A voice whose effects went while it rang has its last declick tails left.
+    let left = v.xlen.saturating_sub(v.xdone);
+    let mut over = v.ringing.map(|_| left).filter(|&j| j <= len);
     if wet {
         let from = end.map(|(at, _)| usize::try_from(at.saturating_sub(t0)).unwrap_or(len));
         let from = if v.ringing.is_some() { Some(0) } else { from };
@@ -540,6 +542,8 @@ fn render_voice(
     if wet
         && let Some((at, reason)) = end
         && stop.is_none_or(|e| at <= e)
+        // Not where the last of its effects went before the sound did.
+        && over.is_none_or(|j| t0 + j as u64 > at)
     {
         // The sound is over and its effects ring on.
         v.ring(at, reason, outbox);

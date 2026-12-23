@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Helpers outside #[test] fns are test code too; clippy's in-test allowances miss them.
-#![allow(clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 //! Sample-level behaviour of the mixer through the offline renderer: timing, fades, trims,
 //! routing, levels, scheduling and block-size invariance.
@@ -2368,4 +2368,90 @@ fn effects_made_for_another_voice_are_taken_out_and_reported() {
     };
     assert_eq!(effect_events(&mut ctl), [faulted(1), faulted(2)]);
     assert_eq!(ctl.faulted_effects(), 2);
+}
+
+/// Random shows of voices whose effects come, change, ring and go while they are paused, stopped
+/// and pushed out of a small pool: the same in any blocks (but for the last bit, where a
+/// voice goes back to its path without effects), each voice is finished once, no tail stays and
+/// all of the budget comes back.
+#[test]
+fn random_shows_with_effects_are_the_same_in_any_blocks() {
+    let show = |seed: u64, blocks: &[usize]| {
+        let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+        let mut rnd = move |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        let (mut ctl, mut r) = setup(MixerConfig {
+            max_voices: 10,
+            ..config(2)
+        });
+        let hall = effect(EffectKind::Reverb, &[("decay", 0.3)]);
+        let cut = effect(EffectKind::Eq, &[("high_pass.on", 1.0)]);
+        let chains = [vec![], vec![cut], vec![echo()], vec![hall, echo()]];
+        for id in 0..14 {
+            let channels = 1 + rnd(2) as u16;
+            let len = 2000 + rnd(9000);
+            let noise: Vec<f32> = (0..len * u64::from(channels))
+                .map(|_| rnd(2001) as f32 / 1000.0 - 1.0)
+                .collect();
+            let mut v = voice(&ctl, id, source(&noise), channels);
+            v.fade_in = Fade::new(rnd(900), Curve::Linear);
+            v.play_frames = Some(len - rnd(500));
+            v.fade_out = Fade::new(rnd(900), Curve::Linear);
+            let chain = &chains[rnd(4) as usize];
+            v.effects = Some(admit(&mut ctl, channels, chain).unwrap());
+            send_start(&mut ctl, rnd(12_000), v);
+        }
+        for _ in 0..200 {
+            let (at, voice) = (rnd(16_000), VoiceId(rnd(14)));
+            let fade = Fade::new(rnd(2) * rnd(1500), Curve::Linear);
+            let (effect, on) = (rnd(2) as u8, rnd(2) == 0);
+            match rnd(11) {
+                0 => ctl.send(at, CommandKind::StopVoice { voice, fade }),
+                1 | 2 => ctl.send(at, CommandKind::PauseVoice { voice }),
+                3..=5 => {
+                    let new_id = voice;
+                    ctl.send(at, CommandKind::ResumeVoice { voice, new_id });
+                }
+                6 => ctl.send_effects(at, EffectCommand::Release { voice, fade }),
+                7 | 8 => {
+                    // Half of them do not fit the voice: it goes dry.
+                    let chain = &chains[rnd(4) as usize];
+                    let effects = admit(&mut ctl, 1 + rnd(2) as u16, chain).ok();
+                    ctl.send_effects(at, EffectCommand::Replace { voice, effects });
+                }
+                9 => ctl.send_effects(at, EffectCommand::SetOn { voice, effect, on }),
+                _ => ctl.send(at, ramp(voice.0, GainTarget::Master, 0.5, fade)),
+            }
+        }
+        for id in 0..14 {
+            ctl.send(24_000, stop(id, Fade::new(100, Curve::Linear)));
+        }
+        let out: Vec<f32> = [23_900, 1000]
+            .into_iter()
+            .flat_map(|frames| {
+                ctl.pump();
+                r.render(frames, blocks)
+            })
+            .collect();
+        let ev = events(&mut ctl);
+        let ends =
+            |e: &&Event| matches!(e, Event::VoiceFinished { .. } | Event::VoiceRejected { .. });
+        assert_eq!(ev.iter().filter(ends).count(), 14, "seed {seed}");
+        assert_eq!(ctl.ringing_voices().count(), 0, "seed {seed}");
+        ctl.collect_returns();
+        assert_eq!((ctl.effects_cost(), ctl.faults()), (0, 0), "seed {seed}");
+        let mut told: Vec<String> = ev.iter().map(|e| format!("{e:?}")).collect();
+        told.extend(effect_events(&mut ctl).iter().map(|e| format!("{e:?}")));
+        told.sort();
+        (out, told)
+    };
+    for seed in 1..=24 {
+        let (whole, parts) = (show(seed, &[256]), show(seed, &[64, 1, 200, 37, 5]));
+        close_to(&whole.0, &parts.0);
+        assert_eq!(whole.1, parts.1, "seed {seed}");
+    }
 }
