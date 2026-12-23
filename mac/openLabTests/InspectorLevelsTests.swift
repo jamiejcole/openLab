@@ -3639,6 +3639,7 @@ final class AudioEffectsTests: XCTestCase {
         wc.window?.setContentSize(NSSize(width: 800, height: 500))
         await show(Self.full)
         let long = rows[4]
+        long.name.stringValue += " " + long.name.stringValue
         long.layoutSubtreeIfNeeded()
         XCTAssertLessThan(long.name.frame.width, long.name.attributedStringValue.size().width, "the name is cut")
         for button in [long.check, long.edit, long.remove] {
