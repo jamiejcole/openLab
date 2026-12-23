@@ -25,6 +25,7 @@ What the state machine does about the effects of a cue's sound (AUD-16) and pict
 | a second panic, `panic_duration` 0 | cut | cut |
 | deleted cue, lost device | cut | cut |
 
+- The effects on a patch's outputs are not the state machine's: the binary silences them with a Panic, Hard Stop All and Reset All (skill `engine-control`, `references/effects.md`).
 - A cue's own panic with nothing of it running acts on what it still sounds, and a second press cuts it. A batch's group and child count as one press, as for runs.
 - A file that ends while its cue fades out leaves a tail that fades on and is over at the fade's end.
 - Pause is a pause: the cue is `paused`, its echoes dying away are the mixer's and no tail. Resume plays on from the same place. A stop of a paused cue rings.
