@@ -309,7 +309,9 @@ impl Control {
             eng.seen.faulted_effects = effects;
             eng.log(
                 LogLevel::Error,
-                format!("audio engine fault: {effects} cue(s) lost their effects and played on"),
+                format!(
+                    "audio engine fault: {effects} cue(s) or output(s) lost their effects and played on"
+                ),
             );
         }
         if faulted > eng.seen.faulted_voices {
@@ -508,10 +510,7 @@ impl DocCx<'_> {
     fn reclaim_slots(&mut self, now: SampleTime) {
         let doc = self.doc.id;
         if !self.eng.patches.has_retired(doc)
-            || !self
-                .eng
-                .patches
-                .reclaimable(doc, &self.doc.voices.slots_in_use())
+            || !self.eng.patches.reclaimable(doc, &self.busy_slots())
         {
             return;
         }

@@ -74,6 +74,7 @@ impl Control {
                     self.eng.unusable.remove(&name);
                     self.eng.drop_held_meters(key);
                     self.device_restored(&name, "is back");
+                    self.refit(key);
                     self.eng.check_buffer(key);
                 }
                 DeviceEvent::Opened => {
@@ -91,11 +92,13 @@ impl Control {
                     }
                     self.eng.unusable.remove(&name);
                     self.device_restored(&name, "opened");
+                    self.refit(key);
                     self.eng.check_buffer(key);
                 }
                 DeviceEvent::Reconfigured => {
                     self.eng.unusable.remove(&name);
                     self.follow_block();
+                    self.refit(key);
                     let frames = self.eng.outputs.get(key).and_then(Output::block);
                     self.eng.log_device(
                         LogLevel::Info,
@@ -227,6 +230,7 @@ impl Control {
     fn device_lost(&mut self, key: OutputKey, name: &str, why: &str) {
         self.eng.refresh_playable();
         let last = self.eng.playable.is_empty();
+        self.eng.cut_output_chains(key);
         let mut failed = Vec::with_capacity(self.docs.len());
         self.each_doc(|cx| failed.push(cx.device_lost(key, name, last)));
         let total: usize = failed.iter().sum();
@@ -578,6 +582,7 @@ impl Control {
                         settle.push(key);
                     }
                     let name = o.name.clone();
+                    self.eng.cut_output_chains(key);
                     self.eng.log_device(
                         LogLevel::Info,
                         format!("audio device \"{name}\" closed: no patch plays on it"),

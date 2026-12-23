@@ -16,6 +16,11 @@
 //! uses it, then it is zeroed and freed. A closed doc's slots are zeroed and freed at once
 //! ([`Patches::release_doc`]): its voices were stopped first.
 //!
+//! A device output with effects is *split*: its level, mute and solo come after them, so they are
+//! gains of their own, in the row of the matrix after the last cue output, and the matrix leaves
+//! them out. In that row every other device output is at 1.0. An output stays split while its slot
+//! has the patch: undoing it would let what rings out at full level for a moment.
+//!
 //! Patches resolve against the devices that play (the control loop's `playable` list: a device
 //! is left out while it is away). Each device has a mixer of its own; slot numbers are shared by
 //! every mixer, and a slot's gains are sent to the mixer of its patch's device. A slot follows
@@ -43,12 +48,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use openlab_audio::{CommandKind, Curve, FadeShape, MAX_PATCHES, PatchRamp, ramp_value};
 use openlab_core::{
-    DeviceInfo, MachineSettings, OutputPatch, PatchId, PatchOutput, PatchParam, PatchResolution,
-    SILENCE_DB, SampleTime, Workspace, db_to_gain, resolve_patch, saved_patch_gain,
+    DeviceInfo, MachineSettings, OutputChain, OutputPatch, PatchId, PatchOutput, PatchParam,
+    PatchResolution, SILENCE_DB, SampleTime, Workspace, db_to_gain, resolve_patch,
+    saved_patch_gain,
 };
 
 use super::DocId;
 use super::devices::OutputKey;
+use super::voices::dsp_kind;
 
 /// Mixer commands for patch slots, each with the output whose mixer it is for.
 pub type PatchCommands = Vec<(OutputKey, CommandKind)>;
@@ -129,8 +136,14 @@ impl Live {
     }
 
     /// The last sample after `at` a level that gain `(output, device_output)` of the matrix is
-    /// made of is still moving on; `None` when none is.
-    fn moving_until(&self, output: u16, device_output: u16, at: SampleTime) -> Option<SampleTime> {
+    /// made of is still moving on; `None` when none is. `split`: the device output's own level is
+    /// no part of it; `own`: it is that level.
+    fn moving_until(
+        &self,
+        (output, device_output): (u16, u16),
+        (own, split): (bool, bool),
+        at: SampleTime,
+    ) -> Option<SampleTime> {
         let (o, d) = (u32::from(output), u32::from(device_output));
         [
             PatchParam::Master,
@@ -142,6 +155,10 @@ impl Live {
             PatchParam::DeviceOutput(d),
         ]
         .iter()
+        .filter(|p| match p {
+            PatchParam::DeviceOutput(_) => own || !split,
+            _ => !own,
+        })
         .filter_map(|p| self.levels.get(p).map(LiveLevel::end))
         .filter(|&end| end > at)
         .max()
@@ -151,6 +168,7 @@ impl Live {
 /// What a slot's gains are to be on a sample: each where the live levels end, and (while one of
 /// them still moves) each where they are on it.
 struct Want {
+    /// NaN: a gain left as it is.
     end: Vec<f32>,
     now: Option<Vec<f32>>,
 }
@@ -213,6 +231,33 @@ pub struct Patches {
     /// Each slot with a gain set at once part way through a Fade, until the Fade's ramp of it
     /// starts again after the de-zipper: a later command for the slot waits for that.
     settling: HashMap<(OutputKey, u16), SampleTime>,
+    /// Bit `d`: device output `d` is split for the slot on that output's mixer.
+    split: HashMap<(OutputKey, u16), u64>,
+    /// Slots that had effects on an output there: cleared before another patch has them.
+    dressed: BTreeSet<(OutputKey, u16)>,
+}
+
+/// A slot of a doc: in use, or retired with its last voices still on it.
+pub struct Laid {
+    pub slot: u16,
+    pub out: OutputKey,
+    pub patch: PatchId,
+    /// Cue outputs it was laid out for.
+    pub outputs: usize,
+    /// Device outputs there.
+    pub width: usize,
+    pub plays: Plays,
+}
+
+/// Whether a slot's patch plays where the slot is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plays {
+    /// It does, or its last voices do.
+    Here,
+    /// Its device is away, or has not opened yet.
+    Away,
+    /// It is mapped to nothing it can play on.
+    Nowhere,
 }
 
 impl Patches {
@@ -233,7 +278,7 @@ impl Patches {
             freed: false,
             sent: HashMap::new(),
             slot_out: vec![0; count],
-            bases: vec![vec![0.0; cue_outputs * device_outputs]; count],
+            bases: vec![vec![0.0; (cue_outputs + 1) * device_outputs]; count],
             cue_outputs,
             device_outputs,
             widths: vec![device_outputs],
@@ -242,7 +287,38 @@ impl Patches {
             dezip: dezip.max(1),
             later: Vec::new(),
             settling: HashMap::new(),
+            split: HashMap::new(),
+            dressed: BTreeSet::new(),
         }
+    }
+
+    /// Every slot of `doc`, those in use first.
+    pub fn laid(&self, doc: DocId) -> Vec<Laid> {
+        let Some(d) = self.docs.get(&doc) else {
+            return Vec::new();
+        };
+        let of = |slot: u16, patch: PatchId, outputs: usize, current: bool| {
+            let out = self.slot_output(slot).unwrap_or(0);
+            Laid {
+                slot,
+                out,
+                patch,
+                outputs,
+                width: self.width(out),
+                plays: match d.resolutions.get(&patch) {
+                    _ if !current => Plays::Here,
+                    Some(PatchResolution::Mapped { .. }) => Plays::Here,
+                    Some(PatchResolution::DeviceMissing { .. }) => Plays::Away,
+                    _ => Plays::Nowhere,
+                },
+            }
+        };
+        let used = d.slots.iter().map(|(&p, &(s, n))| of(s, p, n, true));
+        let mut laid: Vec<Laid> = used
+            .chain((d.retired.iter()).map(|(&s, h)| of(s, h.patch, h.outputs, false)))
+            .collect();
+        laid.sort_unstable_by_key(|l| l.slot);
+        laid
     }
 
     /// The mixer commands the last calls dated after their own sample, by date, each with its
@@ -269,8 +345,9 @@ impl Patches {
             let (from, to) = (self.device_outputs, width);
             let rows = self.cue_outputs;
             let widen = |m: &mut Vec<f32>| {
-                let mut wide = vec![0.0; rows * to];
-                for (o, row) in m.chunks(from.max(1)).enumerate().take(rows) {
+                let mut wide = vec![0.0; (rows + 1) * to];
+                wide.iter_mut().skip(rows * to).for_each(|g| *g = 1.0);
+                for (o, row) in m.chunks(from.max(1)).enumerate().take(rows + 1) {
                     if let Some(dst) = wide.get_mut(o * to..o * to + row.len()) {
                         dst.copy_from_slice(row);
                     }
@@ -294,13 +371,13 @@ impl Patches {
     }
 
     /// The matrix a mixer of output `out` starts a slot with: cue output `k` to device output
-    /// `k`, on the columns it has.
+    /// `k`, on the columns it has, and no output split.
     fn identity(&self, out: OutputKey) -> Vec<f32> {
         let n = self.device_outputs;
         let width = self.width(out);
         (0..self.cells())
             .map(|i| {
-                if i / n == i % n && i % n < width {
+                if i / n == self.cue_outputs || (i / n == i % n && i % n < width) {
                     1.0
                 } else {
                     0.0
@@ -309,9 +386,100 @@ impl Patches {
             .collect()
     }
 
-    /// Gains in one matrix.
+    /// Gains in one matrix, the row of the split outputs included.
     fn cells(&self) -> usize {
-        self.cue_outputs * self.device_outputs
+        (self.cue_outputs + 1) * self.device_outputs
+    }
+
+    /// Silence, whatever the split outputs are at.
+    fn zero(&self) -> Want {
+        let mut end = vec![0.0; self.cells()];
+        let own = self.cue_outputs * self.device_outputs;
+        end.iter_mut().skip(own).for_each(|g| *g = f32::NAN);
+        Want { end, now: None }
+    }
+
+    fn split_of(&self, out: OutputKey, slot: u16) -> u64 {
+        self.split.get(&(out, slot)).copied().unwrap_or(0)
+    }
+
+    /// Notes which outputs of `patch`, on slot `slot`, have effects; the device outputs that are
+    /// to be split for them now.
+    fn dress(&mut self, slot: u16, patch: &OutputPatch) -> u64 {
+        let out = self.slot_output(slot).unwrap_or(0);
+        let (split, any) = effects_on(patch, self.width(out));
+        if any {
+            self.dressed.insert((out, slot));
+        }
+        if split == 0 {
+            return 0;
+        }
+        let had = self.split.entry((out, slot)).or_insert(0);
+        let new = split & !*had;
+        *had |= split;
+        new
+    }
+
+    /// Splits device outputs `new` of slot `slot` off its matrix, which is to be `want` then: what is
+    /// heard stays as it is on that sample, and [`Self::diff`] sends all their gains.
+    fn split_off(
+        &mut self,
+        slot: u16,
+        new: u64,
+        want: &Want,
+        commands: &mut Vec<(OutputKey, CommandKind)>,
+    ) {
+        if new == 0 {
+            return;
+        }
+        let (n, rows) = (self.device_outputs, self.cue_outputs);
+        let out = self.slot_output(slot).unwrap_or(0);
+        let identity = self.identity(out);
+        let sent = self.sent.entry((out, slot)).or_insert(identity);
+        for d in (0..n.min(64)).filter(|d| new >> d & 1 == 1) {
+            let own = rows * n + d;
+            let to = want.now.as_ref().unwrap_or(&want.end).get(own);
+            let to = to.copied().unwrap_or(1.0);
+            let column = |i: &usize| i % n == d && *i < own;
+            let heard = (sent.iter().enumerate()).any(|(i, g)| column(&i) && *g != 0.0);
+            // One that is not heard may be at once where it is to be. One that was, and is to be
+            // silent, goes there over the de-zipper.
+            let gain = if to > 0.0 || !heard { to } else { 1.0 };
+            let Ok(device_output) = u16::try_from(d) else {
+                continue;
+            };
+            let split = CommandKind::SplitOutput {
+                patch: slot,
+                device_output,
+                gain,
+            };
+            commands.push((out, split));
+            for (i, g) in sent.iter_mut().enumerate().take(rows * n) {
+                if column(&i) && (*g != 0.0 || want.end.get(i).is_some_and(|w| *w != 0.0)) {
+                    *g = f32::NAN;
+                }
+            }
+            if let Some(g) = sent.get_mut(own) {
+                *g = gain;
+            }
+        }
+    }
+
+    /// Slot `slot` goes to another patch: no effects, no output split, on any mixer.
+    fn undress(&mut self, slot: u16, commands: &mut Vec<(OutputKey, CommandKind)>) {
+        let had: Vec<OutputKey> = (self.dressed.iter())
+            .filter(|(_, s)| *s == slot)
+            .map(|(k, _)| *k)
+            .collect();
+        for out in had {
+            self.dressed.remove(&(out, slot));
+            self.split.remove(&(out, slot));
+            commands.push((out, CommandKind::ClearOutputs { patch: slot }));
+            let own = self.cue_outputs * self.device_outputs;
+            if let Some(sent) = self.sent.get_mut(&(out, slot)) {
+                sent.iter_mut().skip(own).for_each(|g| *g = 1.0);
+            }
+        }
     }
 
     /// The output slot `slot`'s gains are on.
@@ -375,10 +543,14 @@ impl Patches {
         for patch in &ws.patches {
             let resolution = match (d.slots.get(&patch.id), resolved.remove(&patch.id)) {
                 (Some(&(slot, _)), Some((r, _))) => {
-                    let width = self.width(self.slot_output(slot).unwrap_or(0));
+                    let out = self.slot_output(slot).unwrap_or(0);
+                    let width = self.width(out);
                     let live = d.live.get(&patch.id);
-                    let want = wanted(live, now, |l| Some(self.matrix(patch, l, &r, width)));
+                    let new = self.dress(slot, patch);
+                    let split = self.split_of(out, slot);
+                    let want = wanted(live, now, |l| Some(self.matrix(patch, l, &r, width, split)));
                     if let Some(want) = want {
+                        self.split_off(slot, new, &want, &mut commands);
                         self.apply(slot, want, live, now, &LiveRamp::NOW, &mut commands);
                     }
                     if matches!(r, PatchResolution::Mapped { .. })
@@ -402,7 +574,9 @@ impl Patches {
         let retired: Vec<(u16, Holder)> = d.retired.iter().map(|(&s, h)| (s, h.clone())).collect();
         for (slot, holder) in retired {
             let live = d.live.get(&holder.patch);
-            let want = match ws.patches.iter().find(|p| p.id == holder.patch) {
+            let patch = ws.patches.iter().find(|p| p.id == holder.patch);
+            let new = patch.map_or(0, |p| self.dress(slot, p));
+            let want = match patch {
                 Some(patch) => {
                     // The patch's channels are for this slot's device only while the patch
                     // plays there.
@@ -422,6 +596,7 @@ impl Patches {
                     .map(|end| Want { end, now: None }),
             };
             if let Some(want) = want {
+                self.split_off(slot, new, &want, &mut commands);
                 self.apply(slot, want, live, now, &LiveRamp::NOW, &mut commands);
             }
         }
@@ -451,10 +626,7 @@ impl Patches {
         let Some(d) = self.docs.remove(&doc) else {
             return commands;
         };
-        let zero = Want {
-            end: vec![0.0; self.cells()],
-            now: None,
-        };
+        let zero = self.zero();
         let mut slots: Vec<u16> = d
             .slots
             .values()
@@ -487,7 +659,8 @@ impl Patches {
         live: Option<&BTreeMap<PatchParam, f32>>,
         here: bool,
     ) -> Option<Vec<f32>> {
-        let width = self.width(self.slot_output(slot).unwrap_or(0));
+        let out = self.slot_output(slot).unwrap_or(0);
+        let width = self.width(out);
         let mut m = self.bases.get(usize::from(slot))?.clone();
         let channels: &[u32] = match d.resolutions.get(&patch.id) {
             Some(PatchResolution::Mapped { channels, .. }) if here => channels,
@@ -505,6 +678,7 @@ impl Patches {
             channels,
             rows,
             width,
+            self.split_of(out, slot),
         );
         Some(m)
     }
@@ -592,13 +766,11 @@ impl Patches {
             d.slots.remove(&holder.patch);
             d.retired.insert(slot, holder);
         }
-        let zero = Want {
-            end: vec![0.0; self.cells()],
-            now: None,
-        };
+        let zero = self.zero();
         let mut given = Vec::new();
         for (slot, to) in moving {
             self.diff(slot, &zero, None, now, &LiveRamp::NOW, commands);
+            self.undress(slot, commands);
             if let Some(o) = self.slot_out.get_mut(usize::from(slot)) {
                 *o = to;
             }
@@ -636,6 +808,7 @@ impl Patches {
             }
             match self.free.pop_front() {
                 Some(slot) => {
+                    self.undress(slot, commands);
                     // A free slot is silent on the device it was last on; it starts on its
                     // patch's device (the primary for a patch that plays nowhere).
                     if let Some(t) = target(&patch.id)
@@ -740,12 +913,15 @@ impl Patches {
         live: Option<&BTreeMap<PatchParam, f32>>,
         r: &PatchResolution,
         width: usize,
+        split: u64,
     ) -> Vec<f32> {
         let mut m = vec![0.0; self.cells()];
-        let PatchResolution::Mapped { channels, .. } = r else {
-            return m;
+        let mapped = match r {
+            PatchResolution::Mapped { channels, .. } => Some(channels.as_slice()),
+            _ => None,
         };
-        let rows = patch.outputs.len().min(self.cue_outputs);
+        let rows = mapped.map_or(0, |_| patch.outputs.len().min(self.cue_outputs));
+        let channels = mapped.unwrap_or_default();
         fill_routing(
             &mut m,
             self.device_outputs,
@@ -754,6 +930,7 @@ impl Patches {
             channels,
             rows,
             width,
+            split,
         );
         m
     }
@@ -814,8 +991,10 @@ impl Patches {
         if let Some(p) = saved {
             let live = d.live.get(&patch);
             if let (Some(&(slot, _)), Some(r)) = (d.slots.get(&patch), d.resolutions.get(&patch)) {
-                let width = self.width(self.slot_output(slot).unwrap_or(0));
-                if let Some(want) = wanted(live, at, |l| Some(self.matrix(p, l, r, width))) {
+                let out = self.slot_output(slot).unwrap_or(0);
+                let (width, split) = (self.width(out), self.split_of(out, slot));
+                let matrix = |l: Option<&_>| Some(self.matrix(p, l, r, width, split));
+                if let Some(want) = wanted(live, at, matrix) {
                     self.apply(slot, want, live, at, ramp, &mut commands);
                 }
             }
@@ -868,6 +1047,7 @@ impl Patches {
             return;
         };
         let width = self.width(out);
+        let (rows, split) = (self.cue_outputs, self.split_of(out, p));
         let identity = self.identity(out);
         let resume = at.saturating_add(self.dezip);
         let sent = self.sent.entry((out, p)).or_insert(identity);
@@ -878,7 +1058,7 @@ impl Patches {
         let mut resumed: BTreeMap<SampleTime, Vec<(u16, u16, f32)>> = BTreeMap::new();
         for (i, (s, &w)) in sent.iter_mut().zip(&want.end).enumerate() {
             // A column the output's mixer does not have: nothing to send.
-            if s.to_bits() == w.to_bits() || i % n >= width {
+            if s.to_bits() == w.to_bits() || i % n >= width || w.is_nan() {
                 continue;
             }
             let (Ok(cue_output), Ok(device_output)) = (u16::try_from(i / n), u16::try_from(i % n))
@@ -886,7 +1066,11 @@ impl Patches {
                 continue;
             };
             *s = w;
-            let until = live.and_then(|l| l.moving_until(cue_output, device_output, at));
+            let parts = (
+                i / n == rows,
+                split.checked_shr((i % n) as u32).unwrap_or(0) & 1 == 1,
+            );
+            let until = live.and_then(|l| l.moving_until((cue_output, device_output), parts, at));
             let entry = (cue_output, device_output, w);
             if ramp.frames > 0 {
                 match until {
@@ -1036,8 +1220,14 @@ impl Patches {
                 &identity
             }
         };
+        let split = self.split_of(out, slot);
         for (i, &gain) in sent.iter().enumerate() {
             if gain == 0.0 || i % n >= width {
+                continue;
+            }
+            // Only a split output has a gain of its own.
+            if i / n == self.cue_outputs && split.checked_shr((i % n) as u32).unwrap_or(0) & 1 == 0
+            {
                 continue;
             }
             let (Ok(cue_output), Ok(device_output)) = (u16::try_from(i / n), u16::try_from(i % n))
@@ -1069,7 +1259,10 @@ impl Patches {
         let i = usize::from(slot);
         if let Some(base) = self.bases.get_mut(i) {
             base.fill(0.0);
-            self.sent.insert((out, slot), vec![0.0; self.cells()]);
+            let own = self.cue_outputs * self.device_outputs;
+            let mut silent = vec![0.0; self.cells()];
+            silent.iter_mut().skip(own).for_each(|g| *g = 1.0);
+            self.sent.insert((out, slot), silent);
             self.quarantined.insert(slot, out);
         }
     }
@@ -1117,7 +1310,9 @@ impl Patches {
 /// cue output `o` reaches its mapped device output `channels[o]` at 0 dB unless a crosspoint
 /// names that pair, and each device output a crosspoint names at the crosspoint's level; each
 /// times the cue output's gain ([`output_gain`]) and the device output's (its level; muted: 0).
-/// Device outputs from `width` on stay silent: that mixer does not have them.
+/// Device outputs from `width` on stay silent: that mixer does not have them. Those of `split`
+/// have their own gains in the last row of `m`, the others 1.0.
+#[allow(clippy::too_many_arguments)]
 fn fill_routing(
     m: &mut [f32],
     n: usize,
@@ -1126,6 +1321,7 @@ fn fill_routing(
     channels: &[u32],
     rows: usize,
     width: usize,
+    split: u64,
 ) {
     // A level a Fade cue moved is at its live gain; the rest are at their saved levels.
     let level = |param: PatchParam, saved: f64| {
@@ -1137,7 +1333,8 @@ fn fill_routing(
     let width = width.min(n);
     // A soloed device output silences the patch's others; a muted one stays silent soloed or not.
     let any_solo = patch.device_outputs.iter().any(|d| d.solo);
-    let device_gain = |d: u32| {
+    let is_split = |d: u32| split.checked_shr(d).unwrap_or(0) & 1 == 1;
+    let own_gain = |d: u32| {
         let setting = patch.device_output(d);
         if setting.mute || (any_solo && !setting.solo) {
             0.0
@@ -1145,6 +1342,11 @@ fn fill_routing(
             level(PatchParam::DeviceOutput(d), setting.level_db)
         }
     };
+    let own = m.len().saturating_sub(n);
+    for (g, d) in m.iter_mut().skip(own).zip(0u32..) {
+        *g = if is_split(d) { own_gain(d) } else { 1.0 };
+    }
+    let device_gain = |d: u32| if is_split(d) { 1.0 } else { own_gain(d) };
     let output_gain = |o: u32, out: &PatchOutput| {
         output_gain(master, out, level(PatchParam::Output(o), out.level_db))
     };
@@ -1190,6 +1392,29 @@ fn fill_routing(
         };
         *g = output_gain(output, out) * xp * device_gain(device_output);
     }
+}
+
+/// The device outputs of `patch` (bit `d`) with effects that are heard, alone or as the second of a
+/// pair, on a mixer with `width` of them, and whether any output of it has such effects.
+fn effects_on(patch: &OutputPatch, width: usize) -> (u64, bool) {
+    let mut split = 0u64;
+    let mut any = patch.outputs.iter().any(|o| is_heard(&o.chain));
+    for o in patch.device_outputs.iter().filter(|o| is_heard(&o.chain)) {
+        any = true;
+        let count = u32::from(o.chain.channels);
+        for d in o.device_output..o.device_output.saturating_add(count) {
+            if usize::try_from(d).is_ok_and(|d| d < width) {
+                split |= 1u64.checked_shl(d).unwrap_or(0);
+            }
+        }
+    }
+    (split, any)
+}
+
+/// Whether `chain` has effects openLab plays.
+pub(super) fn is_heard(chain: &OutputChain) -> bool {
+    let sound = |e: &openlab_core::Effect| e.kind().and_then(dsp_kind).is_some();
+    chain.effects.iter().any(sound)
 }
 
 /// What a slot of a patch with `live` levels is to have on `at`, `matrix` making its gains
