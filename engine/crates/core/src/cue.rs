@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::effects::Effects;
+use crate::effects::{Effects, Medium};
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::picture::PictureLook;
@@ -1303,6 +1303,23 @@ impl CueKind {
             } => Some(picture_effects),
             _ => None,
         }
+    }
+
+    /// The effects a kind holds for its sound or its picture (`list`): a cue's own, or in a Fade
+    /// cue its target's.
+    pub(crate) fn effects_in(&self, list: Medium) -> Option<&Effects> {
+        match list {
+            Medium::Sound => self.effects(),
+            Medium::Picture => self.picture_effects(),
+        }
+    }
+
+    /// The effects a cue of this kind plays or is drawn through itself: none for a Fade cue,
+    /// whose lists are of its target's.
+    pub(crate) fn own_effects(&self, list: Medium) -> Option<&Effects> {
+        (!matches!(self, Self::Fade { .. }))
+            .then(|| self.effects_in(list))
+            .flatten()
     }
 
     /// How a Video or Text cue's picture blends and what it goes through.

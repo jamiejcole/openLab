@@ -2036,6 +2036,7 @@ fn a_fade_of_effects_its_target_lacks_is_broken_and_says_so() {
     let nothing = || vec![CueProblem::NothingToFade];
     let missing = |n| {
         vec![CueProblem::EffectMissing {
+            list: Medium::Sound,
             effect: effect_id(n),
         }]
     };

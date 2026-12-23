@@ -250,13 +250,13 @@ impl CueEngine {
                     from: offset,
                     first: voice_at,
                 };
-                // The binary starts the voice with the model's levels as they are now.
+                // The binary starts the voice with the model's effects and levels as they are now.
+                run.effects = super::effects::RunEffects::of(&model.kind);
                 if let Some(levels) = model.kind.levels() {
                     run.given = Some(run::Given {
                         model: levels.clone(),
                         played: level::played(levels),
                         rate: model.kind.playback_rate().map(|r| r as f32),
-                        effects: model.kind.effects().cloned().unwrap_or_default(),
                         may_ring: (model.kind.effects()).is_some_and(|e| super::effects::any_on(e)),
                     });
                 }

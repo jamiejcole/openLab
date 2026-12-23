@@ -284,7 +284,7 @@ fn make_cue(ws: &Workspace, g: &mut Gen, p: &Pick) -> Cue {
 fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
     match variant % 21 {
         20 => CueProperty::EditEffects {
-            list: Medium::Sound,
+            list: [Medium::Sound, Medium::Picture][p.b as usize % 2],
             edit: effect_edit(p),
         },
         0 => CueProperty::Name {
@@ -594,20 +594,34 @@ fn patch_place(p: &Pick) -> PatchPlace {
 }
 
 /// An edit of a small pool of effects: refusals (a repeat, a value or place out of range, one
-/// effect too many, none there) and changes.
+/// effect too many, none there, one of the other list's sort) and changes.
 fn effect_edit(p: &Pick) -> EffectEdit {
     let id = EffectId(uuid::Uuid::from_u128(u128::from(p.c % 6)));
     let index = p.d as usize % 5;
-    match p.d % 7 {
+    match p.d % 8 {
         0..=2 => EffectEdit::Add {
             index,
-            effect: Effect::new(id, EffectKind::ALL[p.a as usize % 4]),
+            // Two sorts, so an id is often of another kind in the target than in its Fade.
+            effect: Effect::new(
+                id,
+                [
+                    EffectKind::Eq,
+                    EffectKind::Delay,
+                    EffectKind::Colour,
+                    EffectKind::Gamma,
+                ][p.a as usize % 4],
+            ),
         },
         3 => EffectEdit::Remove { id },
         4 => EffectEdit::Move { id, index },
         5 => EffectEdit::SetOn {
             id,
             value: p.a.is_multiple_of(2),
+        },
+        6 => EffectEdit::SetFade {
+            id,
+            param: ["brightness", "power", "hue", "mix"][p.a as usize % 4].into(),
+            value: !p.b.is_multiple_of(5),
         },
         _ => EffectEdit::SetParam {
             id,

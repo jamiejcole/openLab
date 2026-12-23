@@ -7,7 +7,7 @@ use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, PatchFadeLevels, SecondTrigger,
     TargetType, Triggers,
 };
-use crate::effects::{EffectIssue, Effects, Medium};
+use crate::effects::{EffectIssue, Medium};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
 use crate::picture::BlendMode;
@@ -99,7 +99,7 @@ impl CueProperty {
             },
             Self::Effects { list, .. } | Self::EditEffects { list, .. } => Self::Effects {
                 list: *list,
-                value: effects_in(&cue.kind, *list)?.clone(),
+                value: cue.kind.effects_in(*list)?.clone(),
             },
             Self::BlendMode { .. } => Self::BlendMode {
                 value: cue.kind.picture_look()?.blend_mode,
@@ -289,14 +289,6 @@ fn sized(cue: &[Cue; 1], field: &str) -> usize {
             .max()
             .unwrap_or(0),
         _ => 0,
-    }
-}
-
-/// The list of effects of `kind` that `list` names, if the kind has one.
-fn effects_in(kind: &CueKind, list: Medium) -> Option<&Effects> {
-    match list {
-        Medium::Sound => kind.effects(),
-        Medium::Picture => kind.picture_effects(),
     }
 }
 
@@ -500,7 +492,9 @@ pub(super) fn set_property(
         CueProperty::EditEffects { list, edit } => CueProperty::Effects {
             list,
             value: edited_effects(
-                effects_in(&cue.kind, list).ok_or(CommandError::PropertyNotApplicable(id))?,
+                cue.kind
+                    .effects_in(list)
+                    .ok_or(CommandError::PropertyNotApplicable(id))?,
                 &edit,
             )?,
         },

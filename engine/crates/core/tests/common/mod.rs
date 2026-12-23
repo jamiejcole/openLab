@@ -661,6 +661,29 @@ pub fn set_effects(kind: &mut CueKind, new: Effects) {
     }
 }
 
+/// Effect `n` of a picture, of `kind`, with these `params`; in a Fade cue `ticks` are the
+/// numbers it moves.
+pub fn picture_effect(
+    n: u128,
+    kind: &str,
+    params: serde_json::Value,
+    ticks: &[&str],
+) -> serde_json::Value {
+    serde_json::json!({ "id": effect_id(n), "kind": kind, "params": params, "fade": ticks })
+}
+
+pub fn set_picture_effects(kind: &mut CueKind, new: Effects) {
+    match kind {
+        CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
+            picture.picture_effects = new;
+        }
+        CueKind::Fade {
+            picture_effects, ..
+        } => **picture_effects = new,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// An Audio cue whose sound goes through delay 1.
 pub fn echoing(n: u128) -> Cue {
     let mut c = sound(n);

@@ -1786,6 +1786,7 @@ fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
 
 const TIME: LevelParam = LevelParam::Effect {
     effect: EffectId(uuid::Uuid::from_u128(1)),
+    kind: EffectKind::Delay,
     param: "time",
 };
 
@@ -1811,6 +1812,7 @@ fn a_fade_glides_the_ticked_effects_of_its_target() {
     };
     let param = |param| LevelParam::Effect {
         effect: effect_id(1),
+        kind: EffectKind::Eq,
         param,
     };
     // The same in either mode, and whether the target's effect is on or not.
@@ -1914,6 +1916,7 @@ fn a_fade_goes_on_when_the_effects_of_its_target_are_moved_or_removed() {
             cue: id(1),
             run,
             at: 500,
+            list: Medium::Sound,
             effects: effects(moved),
         })
     );

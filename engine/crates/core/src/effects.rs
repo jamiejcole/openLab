@@ -188,10 +188,24 @@ impl Effect {
 
     /// The numbers a Fade cue moves in this effect of a picture: their keys, in catalogue order.
     pub fn ticked(&self) -> impl Iterator<Item = &'static str> {
+        self.ticked_params().map(|(spec, _)| spec.key.as_ref())
+    }
+
+    fn ticked_params(&self) -> impl Iterator<Item = (&'static ParamSpec, ParamValue)> {
         let ticks = self.ticks;
         (self.params().enumerate())
             .filter(move |(i, _)| 1u64.checked_shl(*i as u32).is_some_and(|b| ticks & b != 0))
-            .map(|(_, (spec, _))| spec.key.as_ref())
+            .map(|(_, param)| param)
+    }
+
+    /// What this entry of a Fade cue moves, and to what: nothing when it is off, else every
+    /// parameter of a sound's effect and the ticked numbers of a picture's.
+    pub(crate) fn faded(&self) -> impl Iterator<Item = (&'static ParamSpec, ParamValue)> {
+        let whole = self.kind().is_some_and(|k| k.medium() == Medium::Sound);
+        let all = whole.then(|| self.params()).into_iter().flatten();
+        let ticked = (!whole).then(|| self.ticked_params()).into_iter().flatten();
+        let on = self.on;
+        all.chain(ticked).filter(move |_| on)
     }
 
     /// Ticks or clears parameter `key` for a Fade. `false`: the effect has no such number.

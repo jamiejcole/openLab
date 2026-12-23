@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{MAX_CUE_EFFECTS, MAX_OUTPUT_EFFECTS};
 
 /// An effect openLab has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EffectKind {
     Eq,
@@ -40,6 +40,8 @@ pub enum Medium {
 }
 
 impl Medium {
+    pub(crate) const ALL: [Self; 2] = [Self::Sound, Self::Picture];
+
     pub(crate) fn is_sound(&self) -> bool {
         *self == Self::Sound
     }

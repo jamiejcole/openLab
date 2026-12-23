@@ -8,7 +8,7 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::{
-    CueId, CueListId, InputPatchId, InputResolution, MidiPatchId, NetworkPatchId, PatchId,
+    CueId, CueListId, InputPatchId, InputResolution, Medium, MidiPatchId, NetworkPatchId, PatchId,
     SysExProblem,
 };
 
@@ -62,9 +62,15 @@ pub fn problem(problem: &WireProblem, kind: &str, label: Label) -> String {
         WireProblem::NothingToFade => {
             "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.".into()
         }
-        WireProblem::EffectMissing { .. } => {
-            "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
-        }
+        WireProblem::EffectMissing { list, .. } => match list {
+            Medium::Sound => {
+                "It fades an effect its target no longer has. Untick it on the Audio FX tab.".into()
+            }
+            Medium::Picture => {
+                "It fades a picture effect its target no longer has. Untick it on the Video FX tab."
+                    .into()
+            }
+        },
         WireProblem::PathTooShort => {
             "Its path has fewer than two points. Draw at least two on the Geometry tab.".into()
         }

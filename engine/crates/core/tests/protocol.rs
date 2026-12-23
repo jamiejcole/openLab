@@ -4658,8 +4658,14 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
         ),
         (CueProblem::NothingToFade, WireProblem::NothingToFade),
         (
-            CueProblem::EffectMissing { effect },
-            WireProblem::EffectMissing { effect },
+            CueProblem::EffectMissing {
+                list: Medium::Sound,
+                effect,
+            },
+            WireProblem::EffectMissing {
+                list: Medium::Sound,
+                effect,
+            },
         ),
         (CueProblem::PathTooShort, WireProblem::PathTooShort),
         (
@@ -5218,6 +5224,16 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             );
         }
     }
+    add(
+        "runtime_problem_effect_missing_picture",
+        runtime(vec![RuntimeChange::Problems {
+            cue: c,
+            problems: vec![WireProblem::EffectMissing {
+                list: Medium::Picture,
+                effect: EffectId(uuid::Uuid::from_u128(7)),
+            }],
+        }]),
+    );
     for (_, resolution) in resolution_table() {
         let name = format!("runtime_problem_device_unavailable_{}", tag(&resolution));
         let problem = WireProblem::DeviceUnavailable {
@@ -6845,6 +6861,7 @@ fn worst_problems(kind: &CueKind, media: &MediaRef) -> Vec<Vec<CueProblem>> {
             ],
             vec![
                 CueProblem::EffectMissing {
+                    list: Medium::Picture,
                     effect: EffectId(uuid::Uuid::from_u128(u128::MAX)),
                 },
                 CueProblem::PathTooShort,
