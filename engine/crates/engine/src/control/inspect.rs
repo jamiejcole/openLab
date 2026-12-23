@@ -337,6 +337,12 @@ impl Control {
         }
     }
 
+    /// Test support: no effect chain is built while `hold`, as on a machine too slow for them.
+    #[cfg(feature = "test-support")]
+    pub fn hold_chains(&mut self, hold: bool) {
+        self.eng.chains.hold(hold);
+    }
+
     /// Effect chains asked for and not built yet, every doc's.
     pub fn chains_pending(&self) -> usize {
         self.eng.chains.pending()

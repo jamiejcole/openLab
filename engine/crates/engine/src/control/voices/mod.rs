@@ -757,8 +757,6 @@ impl VoiceRec {
 struct Prime {
     ready: Box<Ready>,
     sig: Sig,
-    /// Its effects, their chain made ahead.
-    rack: Option<Box<chains::Rack>>,
 }
 
 /// What a primed stream was built from; it is used only while the cue still matches.
@@ -801,14 +799,17 @@ pub struct Voices {
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
-    /// Voices let go for one that took over their run, which their effects ring on for.
+    /// Voices let go for one that took over their run (or was to), which they sound on for: their
+    /// effects, or a stop's fade.
     trails: HashMap<VoiceId, RunId>,
     /// Voices that are over and whose effects ring on.
     rings: HashMap<VoiceId, chains::Ring>,
     /// Runs with effects whose own voice is over, until the cue engine was told that nothing of
     /// them sounds any more.
     left: BTreeMap<RunId, chains::Left>,
-    /// Primed cues whose chains are to be asked for, most urgent first.
+    /// Per cue that may start, its effects with their chain made ahead (`Voices::chains_ahead`).
+    spares: HashMap<CueId, Box<chains::Rack>>,
+    /// Those whose chains are to be asked for, most urgent first.
     ahead: Vec<CueId>,
     /// The sample the values Fade cues move are sent on next.
     next_step: SampleTime,

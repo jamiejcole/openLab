@@ -261,6 +261,11 @@ pub struct VoiceStart {
     /// as the voice has, admitted by the mixer it is started in: anything else is taken out and
     /// reported ([`EffectEvent::Faulted`]), and the voice plays dry.
     pub effects: Option<Box<AdmittedEffects>>,
+    /// Without `effects`: they are on their way, and for this many frames at most the voice plays on
+    /// its samples without a sound, so that it is not heard without them. It comes in where it
+    /// then is, over the de-zipper, with the first [`EffectCommand::Replace`] or, after that long,
+    /// dry. A pause stops the count. 0: it waits for none.
+    pub effects_within: u64,
 }
 
 impl VoiceStart {
@@ -289,6 +294,7 @@ impl VoiceStart {
             held: Vec::new(),
             live: false,
             effects: None,
+            effects_within: 0,
         }
     }
 

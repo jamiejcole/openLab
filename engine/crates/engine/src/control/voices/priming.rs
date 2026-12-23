@@ -171,25 +171,23 @@ impl Voices {
     }
 
     /// A primed stream for a start from the top of `cue`, if one is ready and still matches
-    /// (the rate of its patch's device included), and the effects made ahead with it.
+    /// (the rate of its patch's device included).
     pub(super) fn take_prime(
         &mut self,
         cue: CueId,
         offset: u64,
         env: &Env<'_>,
-    ) -> (Option<Box<Ready>>, Option<Box<chains::Rack>>) {
+    ) -> Option<Box<Ready>> {
         let usable = offset == 0
             && self.primes.get(&cue).is_some_and(|p| {
                 sig_of(env, cue).as_ref() == Some(&p.sig)
                     && p.ready.scale.local_rate() == rate_for(env, cue)
             });
-        let Some(prime) = self.primes.remove(&cue) else {
-            return (None, None);
-        };
+        let prime = self.primes.remove(&cue)?;
         if usable {
             self.prime_hits = self.prime_hits.saturating_add(1);
         }
-        (usable.then_some(prime.ready), prime.rack)
+        usable.then_some(prime.ready)
     }
 
     /// Whether `cue`'s primed stream is open and filled, and [`Self::take_prime`] would take it.
@@ -211,11 +209,12 @@ impl Voices {
     /// keeps the prime a priming pass would otherwise let go once the cue runs. `false` (and
     /// nothing loaded) when there is none.
     pub fn load_primed(&mut self, cue: CueId, run: RunId, env: &mut Env<'_>) -> bool {
-        let (Some(ready), rack) = self.take_prime(cue, 0, env) else {
+        let Some(ready) = self.take_prime(cue, 0, env) else {
             return false;
         };
         self.release(run);
         let id = env.ids.next(env.doc);
+        let rack = self.spares.remove(&cue);
         self.insert(
             id,
             VoiceRec {
@@ -276,11 +275,9 @@ impl Voices {
                 self.prepare(cue, StartAt::Offset(0), &Reads::default(), env, &mut quiet)
             {
                 made += 1;
-                let rack = None;
-                self.primes.insert(cue, Prime { ready, sig, rack });
+                self.primes.insert(cue, Prime { ready, sig });
             }
         }
-        self.chains_ahead(&wanted, env);
         cut
     }
 

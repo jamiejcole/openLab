@@ -6,7 +6,7 @@
 
 use crate::show::*;
 use openlab_core::protocol::{TransportAction, WireCueState, WireProblem, WireWarning};
-use openlab_core::{ContinueMode, CueKind, CueState, FadeCurve, FadeLevels, GroupMode};
+use openlab_core::{ContinueMode, CueKind, CueState, FadeCurve, FadeLevels, GroupMode, db_to_gain};
 
 #[test]
 fn a_pause_on_the_end_sample_comes_after_the_known_end() {
@@ -858,6 +858,161 @@ fn a_cue_there_is_no_room_for_plays_dry_and_says_so() {
     );
 }
 
+/// Chains that are not built yet when their cues start: the show's timing stands and a cue is never
+/// heard without its effects meanwhile. It is silent, in step with what started with it, and comes
+/// in where it then is, through them. One whose chain is too late is heard dry, says so, and has
+/// its effects once they are there; one whose effects are all off waits for nothing.
+#[test]
+fn a_cue_whose_effects_are_late_is_silent_for_a_moment_and_never_dry() {
+    let len = 8000;
+    let path = wav(&ramp(len));
+    // 50 ms and a block.
+    let longest = 400 + BLOCK as usize;
+    let quiet = db_to_gain(-24.0);
+    for late in [2 * BLOCK as usize, 2000] {
+        let children = vec![
+            audio(1, &path, 0),
+            with_effects(audio(2, &path, 1), &[trim(1, 0.0)]),
+        ];
+        let group = cue(10, group_kind(GroupMode::Timeline, children));
+        let mut s = show(workspace(vec![group]));
+        s.run(BLOCK * 2);
+        // Another list, so another chain; and one that waits behind others is wanted at once.
+        s.control_mut().hold_chains(true);
+        edit_effects(
+            &mut s,
+            2,
+            serde_json::json!({ "type": "add", "index": 1, "effect": trim(2, -24.0) }),
+        );
+        s.run(BLOCK * 2);
+        s.take_outbound();
+        let t0 = go(&mut s) as usize;
+        s.run(late as u64);
+        s.control_mut().hold_chains(false);
+        s.run(9000);
+        let msgs = s.take_outbound();
+        let (dry, wet) = (s.channel(0), s.channel(1));
+        assert_eq!(dry[t0..t0 + len], ramp(len)[..], "what started with it");
+        let there = t0 + late;
+        let begins = first_nonzero(&wet).unwrap();
+        if late < longest {
+            assert!((there..=there + BLOCK as usize).contains(&begins));
+            assert!(
+                notices(&msgs, id(2)).is_empty(),
+                "{:?}",
+                notices(&msgs, id(2))
+            );
+        } else {
+            assert!((t0 + longest..t0 + longest + 3).contains(&begins));
+            assert_eq!(notices(&msgs, id(2)), ["effects_late"]);
+            let (x, w) = (
+                &wet[t0 + longest + 40..there],
+                &dry[t0 + longest + 40..there],
+            );
+            assert!(x.iter().zip(w).all(|(x, w)| (x - w).abs() < 1e-6), "dry");
+        }
+        // The de-zipper later all of it goes through them, each sample where it belongs.
+        let from = there + BLOCK as usize + 45;
+        for (i, (x, w)) in wet[from..t0 + len].iter().zip(&dry[from..]).enumerate() {
+            assert!((x - w * quiet).abs() < 1e-5, "late {late}: {i}: {x} {w}");
+        }
+        assert!(s.control().is_idle());
+    }
+    let mut off = trim(1, -24.0);
+    off["on"] = false.into();
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    s.control_mut().hold_chains(true);
+    let add = serde_json::json!({ "type": "add", "index": 0, "effect": off });
+    edit_effects(&mut s, 1, add);
+    let t0 = go(&mut s) as usize;
+    s.run(1000);
+    assert_eq!(s.channel(0)[t0..t0 + 900], ramp(len)[..900], "all off");
+}
+
+/// Stopped, paused, and its effects taken away while it waits for them: nothing of it is heard that
+/// should not be, and a cue left with none does not wait on.
+#[test]
+fn a_cue_that_waits_for_its_effects_obeys_what_comes_meanwhile() {
+    let play = || {
+        let c = with_effects(audio(1, &wav(&dc(8000, 0.5)), 0), &[trim(1, 0.0)]);
+        let mut s = show(workspace(vec![c]));
+        s.control_mut().hold_chains(true);
+        edit_effects(
+            &mut s,
+            1,
+            serde_json::json!({ "type": "add", "index": 1, "effect": trim(2, -24.0) }),
+        );
+        let t0 = go(&mut s) as usize;
+        s.run(BLOCK * 2);
+        (s, t0)
+    };
+    let quiet = 0.5 * db_to_gain(-24.0);
+    let (mut s, _) = play();
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    s.run(BLOCK * 2);
+    s.control_mut().hold_chains(false);
+    s.run(2000);
+    assert_eq!(first_nonzero(&s.channel(0)), None, "stopped");
+    assert!(s.control().is_idle());
+
+    let (mut s, _) = play();
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(2000);
+    s.control_mut().hold_chains(false);
+    s.run(BLOCK * 4);
+    let resumed = s.now() as usize;
+    s.take_outbound();
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(1000);
+    let x = s.channel(0);
+    assert!(x[..resumed].iter().all(|x| *x == 0.0), "paused");
+    assert_level(&x[resumed + 60..resumed + 900], quiet, 0.001, "resumed");
+    assert!(notices(&s.take_outbound(), id(1)).is_empty());
+
+    let (mut s, t0) = play();
+    for n in [1, 2] {
+        let gone = uuid::Uuid::from_u128(n);
+        edit_effects(
+            &mut s,
+            1,
+            serde_json::json!({ "type": "remove", "id": gone }),
+        );
+    }
+    s.run(1000);
+    assert_level(&s.channel(0)[t0 + 260..t0 + 900], 0.5, 0.001, "none left");
+}
+
+/// A cue that plays, started again (its second trigger), and a preview have their chains made ahead
+/// as a GO has: through them from the first sample, whatever the thread that builds them does then.
+#[test]
+fn a_restart_and_a_preview_have_their_effects_from_the_first_sample() {
+    let mut c = with_effects(audio(1, &wav(&dc(8000, 0.5)), 0), &[trim(1, -24.0)]);
+    c.second_trigger = openlab_core::SecondTrigger::HardStopAndRestart;
+    let quiet = 0.5 * db_to_gain(-24.0);
+    for preview in [false, true] {
+        let mut s = show(workspace(vec![c.clone(), audio(2, &wav(&dc(800, 0.0)), 0)]));
+        s.run(BLOCK * 2);
+        if !preview {
+            go(&mut s);
+            s.run(1000);
+        }
+        s.control_mut().hold_chains(true);
+        let t = s.now() as usize;
+        s.transport(match preview {
+            true => TransportAction::Preview { cue: id(1) },
+            false => TransportAction::Start { cue: id(1) },
+        });
+        s.run(1000);
+        let x = &s.channel(0)[t + 41..t + 900];
+        assert_level(x, quiet, 0.001, "at once");
+        s.control_mut().hold_chains(false);
+        s.run(BLOCK);
+    }
+}
+
 /// A cue without effects sounds the same to the bit beside one that has some.
 #[test]
 fn a_cue_without_effects_is_untouched_by_one_with_them() {
@@ -1078,7 +1233,7 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
         for _ in 0..12 {
             let n = u128::from(next(4)) + 1;
             let c = id(n);
-            let what = next(16);
+            let what = next(18);
             done.push((what, n));
             let action = match what {
                 0..=3 => TransportAction::Start { cue: c },
@@ -1109,6 +1264,11 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
                     edit_effects(&mut s, n.min(3), edit);
                     continue;
                 }
+                16 | 17 => {
+                    // The chains asked for from here on are late, or come at last.
+                    s.control_mut().hold_chains(what == 16);
+                    continue;
+                }
                 _ => {
                     let edit = json!({"type": "set_on", "id": uuid(1), "value": next(2) == 0});
                     edit_effects(&mut s, n.min(3), edit);
@@ -1120,6 +1280,8 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
         }
         let t = s.now() as usize;
         s.transport(TransportAction::HardStopAll);
+        s.run(BLOCK * 2);
+        s.control_mut().hold_chains(false);
         s.run(1000);
         let case = format!("round {round}: {done:?}");
         assert_level(&s.channel(0)[t + 1..], 0.0, 1e-7, &case);

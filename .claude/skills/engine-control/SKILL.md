@@ -46,7 +46,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
 | writer `SaveWriter` | serialising/writing saves and autosaves | polled each tick |
 | device, device list | the cpal layer and its stream | via `Inbox::Device`; control never calls the device layer |
 | input `openlab-input` | the audio input streams (Mic cues) and the input list | via `Inbox::Input`; one job at a time, timed out as a device job is (skill `devices`, "Audio inputs") |
-| effect chains `openlab-effects` | `VoiceEffects::new` | builds what allocates megabytes; answers via `Inbox::Chain`; a start's before those built ahead |
+| effect chains `openlab-effects` | `VoiceEffects::new` | builds what allocates megabytes; answers via `Inbox::Chain`; a started voice's before those built ahead |
 | disk workers (2), openers (4) | decoders, resamplers, rings; openers only open files | `prepare` does no I/O; a hung open stalls only its stream |
 
 While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms::partial` turns each into a `waveform_partial` for every request waiting on that ticket, only when it holds more columns than that request last had, and drops it for a ticket no longer waited on (reset, given up, answered).
