@@ -2313,3 +2313,34 @@ fn a_qlab_lists_own_settings_and_triggers_import() {
         "{notes:?}"
     );
 }
+
+/// A cue aimed at a cue list has no target here, and its note says why; one aimed at a cue the file
+/// lacks is told apart from it.
+#[test]
+fn a_cue_aimed_at_a_cue_list_is_noted_as_such_and_not_as_missing_from_the_file() {
+    let mut cues = Archive::new();
+    let to_list = cues.string("list-1");
+    let a = qcue(
+        &mut cues,
+        "StartCue",
+        "a",
+        &[("cueTargetUniqueID", to_list)],
+    );
+    let to_none = cues.string("gone");
+    let b = qcue(
+        &mut cues,
+        "StartCue",
+        "b",
+        &[("cueTargetUniqueID", to_none)],
+    );
+    let lists = vec![("Main", vec![], vec![a, b]), ("Effects", vec![], vec![])];
+    let file = qlab_file_with("targets", Archive::new(), None, cues, lists);
+    let import = read(&file).unwrap();
+    let detail = |id: &str| {
+        let notes = &import.report.notes;
+        let note = notes.iter().find(|n| n.qlab_id.as_deref() == Some(id));
+        note.unwrap().detail.clone()
+    };
+    assert!(detail("a").contains("cannot target yet"), "{}", detail("a"));
+    assert!(detail("b").contains("not in the file"), "{}", detail("b"));
+}

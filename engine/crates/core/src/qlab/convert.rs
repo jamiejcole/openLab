@@ -3,7 +3,7 @@
 //! QLab 5 workspace to openLab workspace. Field names are QLab's as stored; levels in the file
 //! are linear gains (1.0 is 0 dB) and become dB here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -91,6 +91,8 @@ pub(super) fn convert(
         numbers: HashMap::new(),
         numbers_added: Vec::new(),
         pending: Vec::new(),
+        list_ids: HashSet::new(),
+        list_numbers: HashSet::new(),
         patches: Vec::new(),
         net_patches: Vec::new(),
         input_patches: Vec::new(),
@@ -206,6 +208,9 @@ struct Converter<'a, 'b> {
     /// The keys of `numbers` in the order they were added, so a damaged cue's can be removed.
     numbers_added: Vec<String>,
     pending: Vec<Pending>,
+    /// The QLab ids and the numbers of the file's cue lists and carts, which no cue here can target.
+    list_ids: HashSet<String>,
+    list_numbers: HashSet<String>,
     /// QLab id, new id, cue outputs.
     patches: Vec<(String, PatchId, u32)>,
     net_patches: Vec<(String, NetworkPatchId, bool)>,
@@ -836,7 +841,9 @@ impl Converter<'_, '_> {
         f: &Fields<'_>,
     ) -> Result<(Option<String>, ListSettings), QlabError> {
         let ar = self.ar;
+        self.list_ids.insert(cut_id(ar.string(f.get("uniqueID"))?));
         let common = self.common(f)?;
+        self.list_numbers.insert(common.number.clone());
         let mut cue = base_cue(CueId(uuid::Uuid::nil()), &common);
         cue.color = colour(ar.string(f.get("colorName"))?.as_deref());
         cue.flagged = ar.boolean(f.get("flagged"))?.unwrap_or(false);
@@ -2170,7 +2177,15 @@ impl Converter<'_, '_> {
                     }
                 }
                 (_, None) => {
-                    let detail = "Its target is not in the file, so it has none.";
+                    let list = match &pending {
+                        Pending::Target { qlab, .. } => self.list_ids.contains(qlab),
+                        Pending::NewTarget { number, .. } => self.list_numbers.contains(number),
+                    };
+                    let detail = if list {
+                        "Its target is a cue list or cart, which openLab cannot target yet, so it has none."
+                    } else {
+                        "Its target is not in the file, so it has none."
+                    };
                     let note = QlabNote {
                         qlab_id: self
                             .cue_order
