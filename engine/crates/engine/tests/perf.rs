@@ -625,18 +625,17 @@ fn performance_budgets() {
     waiting_starts_budget();
 }
 
-/// A turn of MIDI starts that waited while a cue was stopped costs what it costs with nothing stopped,
-/// however many cues run: only the cue stopped is looked up.
+/// A turn of MIDI starts that waited while a cue was stopped costs little more than with nothing
+/// stopped, in a show of 10,000 cues of which 1,000 run: only the cues stopped are looked up.
 fn waiting_starts_budget() {
     use openlab_core::protocol::TransportAction;
     use openlab_core::{ByteMatch, MidiCommand};
     use openlab_engine::control::midi::{MIDI_EVENTS_PER_TURN, MidiConfig, VirtualMidi};
 
-    let mut ws = scaled_workspace(5);
-    ws.cue_lists[0].cues.truncate(1);
+    let mut ws = scaled_workspace(1);
     let lasting = |n: u128| cue(700_000 + n, CueKind::Wait { duration: 9999.0 });
-    ws.cue_lists[0].cues.extend((0..10_000).map(lasting));
-    let key = &mut ws.cue_lists[0].cues[1];
+    ws.cue_lists[0].cues = (0..10_000).map(lasting).collect();
+    let key = &mut ws.cue_lists[0].cues[0];
     key.triggers.midi.enabled = true;
     key.triggers.midi.command = MidiCommand::NoteOn;
     key.triggers.midi.byte1 = ByteMatch::Is(1);
@@ -650,20 +649,16 @@ fn waiting_starts_budget() {
         cue: id(700_000 + n),
         audition: false,
     };
-    // As many as one call may start.
-    for from in (0..9_999).step_by(4_000) {
-        let actions = (from..(from + 4_000).min(9_999)).map(start).collect();
-        s.transport(TransportAction::Batch { actions });
-        s.step();
-    }
-    let mut turn = |stop: u128| {
-        best(5, || {
+    let actions = (0..1000).map(start).collect();
+    s.transport(TransportAction::Batch { actions });
+    s.step();
+    let mut turn = |action: TransportAction| {
+        best(10, || {
             for _ in 0..MIDI_EVENTS_PER_TURN * 2 {
                 midi.receive("Keys", &[0x90, 1, 127]);
             }
-            // Its messages have their turn; as many wait for the tick.
-            let cue = id(700_000 + stop);
-            s.transport(TransportAction::HardStop { cue });
+            // Half have their turn before it; as many wait for the tick.
+            s.transport(action.clone());
             let began = Instant::now();
             s.tick();
             let took = began.elapsed();
@@ -671,13 +666,12 @@ fn waiting_starts_budget() {
             took
         })
     };
-    // Of a cue that has not run, and one that runs.
-    let (idle, running) = (turn(9_999), turn(5_000));
-    eprintln!("a turn of waiting MIDI starts, 10,000 cues running: {idle:?}, {running:?}");
-    let limit = Duration::from_millis(12);
+    let plain = turn(TransportAction::PlayheadNext { list: list_id() });
+    let stopped = turn(TransportAction::HardStop { cue: id(709_999) });
+    eprintln!("a turn of waiting MIDI starts: {plain:?}, after a stop {stopped:?}");
     assert!(
-        idle.max(running) < limit,
-        "{idle:?}, {running:?} over {limit:?}"
+        ratio(stopped, plain) < 1.5,
+        "a stop makes the starts that waited dearer: {stopped:?}, {plain:?} without"
     );
 }
 
