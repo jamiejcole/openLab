@@ -530,6 +530,8 @@ pub(super) struct Ring {
     pub(super) slots: Vec<u16>,
     /// The outputs it was given levels for.
     pub(super) levelled: usize,
+    /// See [`VoiceRec::on_primary`].
+    pub(super) on_primary: bool,
 }
 
 /// A run whose own voice is over: the cue engine is told when what it left ringing is too.
@@ -1149,6 +1151,7 @@ impl Voices {
             preview: r.preview,
             slots: r.slot.iter().chain(&r.former).copied().collect(),
             levelled: r.levelled,
+            on_primary: r.on_primary,
         };
         self.rings.insert(voice, ring);
     }

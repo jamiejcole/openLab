@@ -266,7 +266,7 @@ impl Voices {
         let Some(r) = (self.recs.get(&id)).filter(|r| matches!(r.phase, Phase::Playing)) else {
             return Vec::new();
         };
-        let at = floor.map_or(now, |f| now.min(f));
+        let at = (floor.filter(|_| r.on_primary)).map_or(now, |f| now.min(f));
         let at = at.max(r.start_at).max(r.resumed_at.unwrap_or(0));
         let fade = Fade::NONE;
         (std::iter::once(id).chain(r.prev_id))

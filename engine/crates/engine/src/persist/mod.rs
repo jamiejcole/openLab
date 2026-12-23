@@ -56,8 +56,8 @@ pub use templates::{
 };
 pub(crate) use threads::BoundedThreads;
 pub use writer::{
-    Autosaved, BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS,
-    MAX_WRITERS, SaveWriter,
+    Autosaved, BeforeWrite, DROP_WAIT, DocRevision, JobKind, MAX_FORCED_TARGETS,
+    MAX_PENDING_TARGETS, MAX_WRITERS, SaveWriter,
 };
 
 /// `<app-support>/openLab`, and where the logs and crash reports go.

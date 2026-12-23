@@ -10,10 +10,11 @@ use std::thread;
 
 use crate::common::*;
 use openlab_core::Workspace;
+use openlab_core::protocol::DocId;
 use openlab_engine::control::MAX_DOCS;
 use openlab_engine::persist::{
-    JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS, MAX_WRITERS, PersistError, SaveReport,
-    SaveWriter,
+    DocRevision, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS, MAX_WRITERS, PersistError,
+    SaveReport, SaveWriter,
 };
 
 struct Gate {
@@ -46,14 +47,30 @@ fn named(name: &str) -> Workspace {
     ws
 }
 
+/// Edit count `revision` of doc `doc`.
+pub fn of_doc(doc: u64, revision: u64) -> DocRevision {
+    DocRevision {
+        doc: DocId(doc),
+        revision,
+    }
+}
+
+/// Edit count `revision` of one and the same doc.
+pub fn at_rev(revision: u64) -> DocRevision {
+    of_doc(0, revision)
+}
+
 type AutosaveAnswer = Receiver<Result<Option<openlab_engine::persist::Autosaved>, PersistError>>;
 type SaveAnswer = Receiver<Result<SaveReport, PersistError>>;
 
 /// Starts a save and waits until the writer is stuck inside it.
 fn occupy(gate: &Gate, env: &Env) -> SaveAnswer {
-    let answer = gate
-        .writer
-        .save(named("first"), env.show_dir().join("first.openlab"), 1, 1);
+    let answer = gate.writer.save(
+        named("first"),
+        env.show_dir().join("first.openlab"),
+        1,
+        at_rev(1),
+    );
     assert_eq!(gate.started.recv().unwrap(), JobKind::Save);
     answer
 }
@@ -65,8 +82,12 @@ fn pending_autosaves_coalesce_to_the_newest() {
     let first = occupy(&gate, &env);
     let a: Vec<_> = (2..5)
         .map(|rev| {
-            gate.writer
-                .autosave(named(&format!("a{rev}")), Some(env.show_path()), rev, 1_000)
+            gate.writer.autosave(
+                named(&format!("a{rev}")),
+                Some(env.show_path()),
+                at_rev(rev),
+                1_000,
+            )
         })
         .collect();
     // Replaced autosaves are answered at once, without having run.
@@ -91,9 +112,9 @@ fn pending_saves_of_one_file_coalesce_but_other_files_do_not() {
     let gate = gated(&env);
     let first = occupy(&gate, &env);
     let (p, q) = (env.show_path(), env.show_dir().join("Other.openlab"));
-    let s2 = gate.writer.save(named("s2"), p.clone(), 10, 2);
-    let s3 = gate.writer.save(named("s3"), p.clone(), 11, 3);
-    let other = gate.writer.save(named("other"), q.clone(), 12, 3);
+    let s2 = gate.writer.save(named("s2"), p.clone(), 10, at_rev(2));
+    let s3 = gate.writer.save(named("s3"), p.clone(), 11, at_rev(3));
+    let other = gate.writer.save(named("other"), q.clone(), 12, at_rev(3));
     assert!(matches!(
         s2.try_recv().unwrap(),
         Err(PersistError::Superseded)
@@ -116,8 +137,8 @@ fn autosave_covered_by_a_manual_save_never_recreates_the_recovery_file() {
     // Revision 5 is autosaved, then manually saved, while the writer is busy.
     let auto = gate
         .writer
-        .autosave(named("r5"), Some(env.show_path()), 5, 1_000);
-    let save = gate.writer.save(named("r5"), env.show_path(), 2, 5);
+        .autosave(named("r5"), Some(env.show_path()), at_rev(5), 1_000);
+    let save = gate.writer.save(named("r5"), env.show_path(), 2, at_rev(5));
     gate.release.send(()).unwrap();
     gate.release.send(()).unwrap();
     first.recv().unwrap().unwrap();
@@ -130,7 +151,7 @@ fn autosave_covered_by_a_manual_save_never_recreates_the_recovery_file() {
     gate.release.send(()).unwrap();
     let later = gate
         .writer
-        .autosave(named("r6"), Some(env.show_path()), 6, 1_000);
+        .autosave(named("r6"), Some(env.show_path()), at_rev(6), 1_000);
     assert!(later.recv().unwrap().unwrap().is_some());
     assert!(recovery.exists());
 }
@@ -141,10 +162,10 @@ fn a_failed_manual_save_does_not_cancel_the_autosave() {
     let gate = gated(&env);
     let first = occupy(&gate, &env);
     let bad = env.root.path().join("nope/x.openlab");
-    let save = gate.writer.save(named("r5"), bad, 2, 5);
+    let save = gate.writer.save(named("r5"), bad, 2, at_rev(5));
     let auto = gate
         .writer
-        .autosave(named("r5"), Some(env.show_path()), 5, 1_000);
+        .autosave(named("r5"), Some(env.show_path()), at_rev(5), 1_000);
     for _ in 0..3 {
         gate.release.send(()).unwrap();
     }
@@ -158,10 +179,12 @@ fn drop_finishes_manual_saves_and_discards_pending_autosaves() {
     let env = env();
     let gate = gated(&env);
     let first = occupy(&gate, &env);
-    let second = gate.writer.save(named("second"), env.show_path(), 2, 2);
+    let second = gate
+        .writer
+        .save(named("second"), env.show_path(), 2, at_rev(2));
     let auto = gate
         .writer
-        .autosave(named("auto"), Some(env.show_path()), 9, 1_000);
+        .autosave(named("auto"), Some(env.show_path()), at_rev(9), 1_000);
     let Gate {
         writer, release, ..
     } = gate;
@@ -206,7 +229,7 @@ fn queue_stays_bounded_under_a_stuck_disk() {
     let answers: Vec<_> = (2..2002_u64)
         .map(|rev| {
             gate.writer
-                .autosave(named("x"), Some(env.show_path()), rev, 1_000)
+                .autosave(named("x"), Some(env.show_path()), at_rev(rev), 1_000)
         })
         .collect();
     // Every autosave but the last was dropped on arrival.
@@ -234,8 +257,8 @@ fn autosaves_of_different_targets_are_both_written() {
     let first = occupy(&gate, &env);
     let (a, pa) = target(&env, 1);
     let (b, pb) = target(&env, 2);
-    let ra = gate.writer.autosave(a, pa, 2, 1_000);
-    let rb = gate.writer.autosave(b, pb, 2, 1_000);
+    let ra = gate.writer.autosave(a, pa, at_rev(2), 1_000);
+    let rb = gate.writer.autosave(b, pb, at_rev(2), 1_000);
     assert!(ra.try_recv().is_err() && rb.try_recv().is_err());
     for _ in 0..3 {
         gate.release.send(()).unwrap();
@@ -254,9 +277,9 @@ fn a_newer_autosave_replaces_only_its_own_target() {
     let (b, pb) = target(&env, 2);
     let mut a2 = a.clone();
     a2.name = "a-new".into();
-    let ra = gate.writer.autosave(a, pa.clone(), 2, 1_000);
-    let rb = gate.writer.autosave(b, pb, 2, 1_000);
-    let ra2 = gate.writer.autosave(a2, pa, 3, 1_000);
+    let ra = gate.writer.autosave(a, pa.clone(), at_rev(2), 1_000);
+    let rb = gate.writer.autosave(b, pb, at_rev(2), 1_000);
+    let ra2 = gate.writer.autosave(a2, pa, at_rev(3), 1_000);
     assert!(matches!(ra.try_recv().unwrap(), Ok(None)));
     assert!(rb.try_recv().is_err());
     for _ in 0..3 {
@@ -276,10 +299,16 @@ fn clear_for_one_target_leaves_another_targets_pending_and_in_flight_autosaves()
     let (b, pb) = target(&env, 2);
     let (c, pc) = target(&env, 3);
     // B is in flight (stuck in the hook), A and C are pending, then A's is cleared.
-    let rb = gate.writer.autosave(b.clone(), pb.clone(), 2, 1_000);
+    let rb = gate
+        .writer
+        .autosave(b.clone(), pb.clone(), at_rev(2), 1_000);
     assert_eq!(gate.started.recv().unwrap(), JobKind::Autosave);
-    let ra = gate.writer.autosave(a.clone(), pa.clone(), 2, 1_000);
-    let rc = gate.writer.autosave(c.clone(), pc.clone(), 2, 1_000);
+    let ra = gate
+        .writer
+        .autosave(a.clone(), pa.clone(), at_rev(2), 1_000);
+    let rc = gate
+        .writer
+        .autosave(c.clone(), pc.clone(), at_rev(2), 1_000);
     let clear = gate.writer.discard_recovery(a.id, pa.clone());
     assert!(matches!(ra.try_recv().unwrap(), Ok(None)));
     for _ in 0..2 {
@@ -298,7 +327,9 @@ fn clear_runs_after_the_in_flight_write_of_its_own_target() {
     let env = env();
     let gate = gated(&env);
     let (a, pa) = target(&env, 1);
-    let ra = gate.writer.autosave(a.clone(), pa.clone(), 2, 1_000);
+    let ra = gate
+        .writer
+        .autosave(a.clone(), pa.clone(), at_rev(2), 1_000);
     assert_eq!(gate.started.recv().unwrap(), JobKind::Autosave);
     let clear = gate.writer.discard_recovery(a.id, pa.clone());
     // The in-flight write is not cancelled; it finishes and is then removed.
@@ -315,8 +346,12 @@ fn a_manual_save_of_one_workspace_does_not_cover_anothers_autosave() {
     let first = occupy(&gate, &env);
     let (a, pa) = target(&env, 1);
     let (b, _) = target(&env, 2);
-    let ra = gate.writer.autosave(a.clone(), pa.clone(), 5, 1_000);
-    let save = gate.writer.save(b, env.show_dir().join("B.openlab"), 2, 9);
+    let ra = gate
+        .writer
+        .autosave(a.clone(), pa.clone(), at_rev(5), 1_000);
+    let save = gate
+        .writer
+        .save(b, env.show_dir().join("B.openlab"), 2, of_doc(1, 9));
     for _ in 0..3 {
         gate.release.send(()).unwrap();
     }
@@ -333,7 +368,7 @@ fn overflowed(env: &Env, gate: &Gate, n: u64) -> (SaveAnswer, Vec<AutosaveAnswer
     let answers = (1..=n)
         .map(|i| {
             let (w, p) = target(env, i);
-            gate.writer.autosave(w, p, 2, 1_000)
+            gate.writer.autosave(w, p, at_rev(2), 1_000)
         })
         .collect();
     (first, answers)
@@ -372,7 +407,7 @@ fn a_newer_autosave_replaces_one_waiting_in_the_write_through_queue() {
     // Target 1 sits in the write-through queue.
     let (mut w, p) = target(&env, 1);
     w.name = "one-new".into();
-    let newer = gate.writer.autosave(w, p, 3, 1_000);
+    let newer = gate.writer.autosave(w, p, at_rev(3), 1_000);
     assert!(matches!(answers[0].try_recv().unwrap(), Ok(None)));
     gate.release.send(()).unwrap();
     first.recv().unwrap().unwrap();
@@ -441,26 +476,30 @@ fn the_write_through_queue_is_capped_and_sheds_the_oldest_with_a_count() {
 }
 
 #[test]
-fn saved_revisions_are_remembered_for_the_most_recent_workspaces_only() {
+fn saved_revisions_are_remembered_for_the_most_recent_docs_only() {
     let env = env();
     let writer = SaveWriter::spawn(env.dirs.clone()).unwrap();
     let n = MAX_PENDING_TARGETS as u64 + 1;
     for i in 1..=n {
         let (w, _) = target(&env, i);
         let path = env.show_dir().join(format!("S{i}.openlab"));
-        writer.save(w, path, 1, 5).recv().unwrap().unwrap();
+        writer
+            .save(w, path, 1, of_doc(i, 5))
+            .recv()
+            .unwrap()
+            .unwrap();
     }
     // The newest is covered: no recovery file for already-saved state.
     let (w, p) = target(&env, n);
     assert!(matches!(
-        writer.autosave(w, p, 5, 1_000).recv().unwrap(),
+        writer.autosave(w, p, of_doc(n, 5), 1_000).recv().unwrap(),
         Ok(None)
     ));
     // The oldest was evicted: the worst case is one redundant autosave, never a lost one.
     let (w, p) = target(&env, 1);
     assert!(
         writer
-            .autosave(w, p, 5, 1_000)
+            .autosave(w, p, of_doc(1, 5), 1_000)
             .recv()
             .unwrap()
             .unwrap()
@@ -497,9 +536,9 @@ fn a_stalled_save_does_not_stop_other_shows_and_its_show_saves_again_after() {
     let (a, pa) = target(&env, 1);
     let (b, pb) = target(&env, 2);
     let pa = pa.unwrap();
-    let stuck = writer.save(a.clone(), pa.clone(), 1, 1);
+    let stuck = writer.save(a.clone(), pa.clone(), 1, at_rev(1));
     assert_eq!(entered.recv().unwrap(), JobKind::Save);
-    let other = writer.autosave(b, pb, 2, 1_000);
+    let other = writer.autosave(b, pb, at_rev(2), 1_000);
     let t0 = std::time::Instant::now();
     let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
     assert!(writer.check_stalled(at(0), TIMEOUT).is_empty());
@@ -527,7 +566,7 @@ fn a_stalled_save_does_not_stop_other_shows_and_its_show_saves_again_after() {
     newer.name = "newer".into();
     assert!(matches!(
         writer
-            .save(newer.clone(), pa.clone(), 2, 2)
+            .save(newer.clone(), pa.clone(), 2, at_rev(2))
             .try_recv()
             .unwrap(),
         Err(PersistError::Stalled { .. })
@@ -538,7 +577,7 @@ fn a_stalled_save_does_not_stop_other_shows_and_its_show_saves_again_after() {
     crate::spin::spin_until("the stale thread to end", || writer.stalled_threads() == 0);
     assert_eq!(writer.stalled_threads(), 0);
     writer
-        .save(newer, pa.clone(), 3, 3)
+        .save(newer, pa.clone(), 3, at_rev(3))
         .recv_timeout(hang_guard)
         .unwrap()
         .unwrap();
@@ -556,7 +595,7 @@ fn a_stalled_save_still_lets_its_workspace_be_saved_elsewhere_and_autosaved() {
     let (mut writer, entered, release) = stall_first(&env);
     let (w, stuck_path) = target(&env, 1);
     let stuck_path = stuck_path.unwrap();
-    let stuck = writer.save(w.clone(), stuck_path.clone(), 1, 1);
+    let stuck = writer.save(w.clone(), stuck_path.clone(), 1, at_rev(1));
     assert_eq!(entered.recv().unwrap(), JobKind::Save);
     let t0 = std::time::Instant::now();
     assert!(writer.check_stalled(t0, TIMEOUT).is_empty());
@@ -568,7 +607,7 @@ fn a_stalled_save_still_lets_its_workspace_be_saved_elsewhere_and_autosaved() {
     let mut newer = w.clone();
     newer.name = "newer".into();
     let recovery = writer
-        .autosave(newer.clone(), Some(stuck_path.clone()), 2, 1_000)
+        .autosave(newer.clone(), Some(stuck_path.clone()), at_rev(2), 1_000)
         .recv_timeout(hang_guard)
         .unwrap()
         .unwrap()
@@ -576,7 +615,7 @@ fn a_stalled_save_still_lets_its_workspace_be_saved_elsewhere_and_autosaved() {
         .path;
     let elsewhere = env.show_dir().join("Elsewhere.openlab");
     writer
-        .save(newer, elsewhere.clone(), 2, 3)
+        .save(newer, elsewhere.clone(), 2, at_rev(3))
         .recv_timeout(hang_guard)
         .unwrap()
         .unwrap();
@@ -589,7 +628,7 @@ fn a_stalled_save_still_lets_its_workspace_be_saved_elsewhere_and_autosaved() {
     let mut newest = w.clone();
     newest.name = "newest".into();
     writer
-        .autosave(newest, Some(stuck_path.clone()), 4, 1_000)
+        .autosave(newest, Some(stuck_path.clone()), at_rev(4), 1_000)
         .recv_timeout(hang_guard)
         .unwrap()
         .unwrap()
@@ -634,7 +673,7 @@ fn every_open_show_stuck_still_leaves_a_thread_for_the_others() {
     let mut clock = 0;
     let mut stall = |writer: &mut SaveWriter, n: u64| {
         let (w, p) = target(&env, n);
-        let reply = writer.save(w, p.unwrap(), 1, 1);
+        let reply = writer.save(w, p.unwrap(), 1, at_rev(1));
         assert!(reply.try_recv().is_err(), "save {n} refused at once");
         entered.recv_timeout(hang_guard).unwrap();
         assert!(
@@ -657,14 +696,14 @@ fn every_open_show_stuck_still_leaves_a_thread_for_the_others() {
     let (other, other_path) = target(&env, 100);
     let other_path = other_path.unwrap();
     writer
-        .save(other.clone(), other_path.clone(), 1, 2)
+        .save(other.clone(), other_path.clone(), 1, at_rev(2))
         .recv_timeout(hang_guard)
         .unwrap()
         .unwrap();
     assert!(other_path.exists());
     assert!(
         writer
-            .autosave(other, Some(other_path), 3, 1_000)
+            .autosave(other, Some(other_path), at_rev(3), 1_000)
             .recv_timeout(hang_guard)
             .unwrap()
             .unwrap()
@@ -679,7 +718,7 @@ fn every_open_show_stuck_still_leaves_a_thread_for_the_others() {
     let (late, late_path) = target(&env, 101);
     assert!(matches!(
         writer
-            .save(late, late_path.unwrap(), 1, 4)
+            .save(late, late_path.unwrap(), 1, at_rev(4))
             .try_recv()
             .unwrap(),
         Err(PersistError::Stalled { .. })
@@ -687,4 +726,30 @@ fn every_open_show_stuck_still_leaves_a_thread_for_the_others() {
     for _ in 0..MAX_WRITERS {
         release.send(()).unwrap();
     }
+}
+
+/// Another doc's saves say nothing about a doc's edits, though both hold the same workspace at
+/// the same path: not one saved before it was opened, nor one stuck then that finishes later.
+#[test]
+fn a_save_of_an_earlier_doc_never_covers_a_later_ones_autosave() {
+    let env = env();
+    let gate = gated(&env);
+    // The earlier doc's save is under way (the later one is open by the time it is written).
+    let save = gate
+        .writer
+        .save(named("first doc"), env.show_path(), 1, of_doc(0, 9));
+    assert_eq!(gate.started.recv().unwrap(), JobKind::Save);
+    let auto = gate.writer.autosave(
+        named("second doc"),
+        Some(env.show_path()),
+        of_doc(1, 2),
+        1_000,
+    );
+    for _ in 0..2 {
+        gate.release.send(()).unwrap();
+    }
+    save.recv().unwrap().unwrap();
+    let path = auto.recv().unwrap().unwrap().unwrap().path;
+    let text = std::fs::read_to_string(path).unwrap();
+    assert!(text.contains("\"second doc\""));
 }

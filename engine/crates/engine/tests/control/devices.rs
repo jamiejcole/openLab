@@ -4796,6 +4796,91 @@ fn the_same_while_the_cue_is_paused_it_resumes_on_the_new_device() {
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
 }
 
+/// What a cue does on the second device while the primary is away, in the tests of a pause then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PausedAway {
+    /// It is paused and resumed where it is.
+    Stays,
+    /// It is paused, then its patch is moved to a third device.
+    Moves,
+    /// Its patch is moved, and it is paused before the moved voice has taken over.
+    MovesFirst,
+}
+
+/// With the primary unplugged, a cue playing on the second device and paused goes on from where
+/// it was paused: nothing heard twice or skipped, whether its patch is moved to a third device
+/// before or after the pause or not at all, and whether or not the primary is back by the
+/// resume; and it ends when its sound does.
+#[test]
+fn a_cue_paused_while_the_primary_is_away_goes_on_from_where_it_was_paused() {
+    const DEV3: &str = "fake:3";
+    for back in [false, true] {
+        for case in [PausedAway::Stays, PausedAway::Moves, PausedAway::MovesFirst] {
+            let what = format!("{case:?}, primary back {back}");
+            let frames = 20_000;
+            let path = wav(&ramp(frames));
+            let mut s = two_patch_show_with(
+                vec![audio_b(2, &path, 0)],
+                DEV2_NAME,
+                vec![
+                    listed(DEV, DEV_NAME, 2),
+                    listed(DEV2, DEV2_NAME, 2),
+                    listed(DEV3, "Fake 3", 2),
+                ],
+                |_| {},
+            );
+            s.wait_output(DEV2_NAME);
+            start(&mut s, 2);
+            s.run(BLOCK * 10);
+            unplug(&mut s, DEV);
+            assert!(s.control().clock_on_wall());
+            s.play(6400);
+            if case == PausedAway::MovesFirst {
+                map_b(&mut s, "Fake 3");
+                s.wait_output("Fake 3");
+            }
+            s.transport(TransportAction::Pause { cue: id(2) });
+            s.play(BLOCK * 8);
+            if case == PausedAway::Moves {
+                map_b(&mut s, "Fake 3");
+                s.wait_output("Fake 3");
+            }
+            s.play(BLOCK * 8);
+            assert_eq!(s.control().engine().state(id(2)), CueState::Paused);
+            if back {
+                s.fake.plug(listed(DEV, DEV_NAME, 2));
+                s.wait_wall(Duration::from_secs(1), 2);
+                assert!(!s.control().device_down());
+                s.run(BLOCK * 4);
+            }
+            let two = s.device_channel(DEV2, 0);
+            s.transport(TransportAction::Resume { cue: id(2) });
+            let first = unity_positions(&two);
+            let stopped = first.last().unwrap().1;
+            assert!(stopped > 6400, "{what}: {stopped}");
+            let left = frames as u64 - stopped as u64;
+            let on = |s: &mut DeviceShow, n: u64| if back { s.run(n) } else { s.play(n) };
+            on(&mut s, left - BLOCK * 4);
+            assert_eq!(s.control().engine().state(id(2)), CueState::Running);
+            on(&mut s, BLOCK * 12);
+            assert_eq!(s.control().engine().state(id(2)), CueState::Idle, "{what}");
+            let rest = match case {
+                PausedAway::Stays => s.device_channel(DEV2, 0)[two.len()..].to_vec(),
+                _ => s.device_channel(DEV3, 0),
+            };
+            let rest = unity_positions(&rest);
+            let gap = rest.first().unwrap().1 - stopped;
+            // Within the fades of the pause and the resume, and never back.
+            assert!(
+                (0..128).contains(&gap),
+                "{what}: went on {gap} from the pause"
+            );
+            assert_eq!(rest.last().unwrap().1, frames as i64 - 1, "{what}");
+            assert!(rest.windows(2).all(|w| w[1].1 == w[0].1 + 1), "{what}");
+        }
+    }
+}
+
 #[test]
 fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
     let a = wav(&dc(16_000, 0.5));

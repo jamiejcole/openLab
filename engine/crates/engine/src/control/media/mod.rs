@@ -105,7 +105,32 @@ enum Job {
     },
 }
 
+/// What a job does with its file: jobs of two kinds for one file never stand for each other (a
+/// file Audio and Video cues both play is probed as each).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobKind {
+    /// Probed as an Audio cue's file.
+    Audio,
+    /// Probed as a Video cue's file.
+    Picture,
+    Preload,
+}
+
+impl JobKind {
+    /// The probe of a Video cue's file (`picture`), or of an Audio cue's.
+    fn probe(picture: bool) -> Self {
+        if picture { Self::Picture } else { Self::Audio }
+    }
+}
+
 impl Job {
+    fn kind(&self) -> JobKind {
+        match self {
+            Self::Probe { picture, .. } => JobKind::probe(*picture),
+            Self::Preload { .. } => JobKind::Preload,
+        }
+    }
+
     fn key(&self) -> (&str, u64) {
         match self {
             Self::Probe { key, ticket, .. } | Self::Preload { key, ticket, .. } => (key, *ticket),

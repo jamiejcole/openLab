@@ -4920,3 +4920,71 @@ fn undo_redo(s: &mut OfflineShow, undo: bool) {
     };
     ok_result(&s.send(message));
 }
+
+/// The name of cue 1 in the recovery file of the rig's first doc, if it has one.
+fn recovered_name(r: &Rig) -> Option<String> {
+    let doc = r.s.control();
+    let id = doc.workspace().id;
+    let path = doc
+        .doc(doc.doc_ids()[0])
+        .unwrap()
+        .show_path()
+        .map(Path::to_path_buf);
+    let file = r.env.dirs.recovery_path(id, path.as_deref());
+    file.exists().then(|| match &path {
+        Some(path) => recovered_at(r, id, path),
+        None => {
+            let text = fs::read_to_string(&file).unwrap();
+            let ws = load_show(&text).unwrap().workspace;
+            ws.find_cue(self::id(1)).unwrap().name.clone()
+        }
+    })
+}
+
+/// A show edited and saved, closed and opened again counts its edits from 1 again: an edit then
+/// is autosaved, and kept at quit, though the first opening saved a higher count. The same with
+/// a restored autosave, after a Save As, and for a copy of the file with the same workspace id.
+#[test]
+fn a_show_saved_closed_and_opened_again_is_autosaved_from_its_first_edit() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let path = r.env.show_path();
+    for n in 0..5 {
+        rename(&mut r.s, 1, &format!("edit {n}"));
+    }
+    ok_result(&request(&mut r.s, Request::Save));
+    let blank = r.s.open_doc(DocSource::New).unwrap();
+    let first = r.s.control().doc_ids()[0];
+    r.s.close_doc(first, false).unwrap();
+
+    // Opened again: one edit, autosaved when due.
+    ok_result(&request(&mut r.s, open(&path)));
+    assert!(!r.s.control().doc_ids().contains(&blank));
+    rename(&mut r.s, 1, "after reopening");
+    r.s.tick();
+    r.advance(30_000);
+    r.s.settle_docs();
+    assert_eq!(recovered_name(&r).as_deref(), Some("after reopening"));
+
+    // Saved elsewhere, closed and opened there: the same.
+    let moved = r.env.show_dir().join("moved.openlab");
+    save_as(&mut r.s, &moved);
+    ok_result(&request(&mut r.s, Request::New {}));
+    ok_result(&request(&mut r.s, open(&moved)));
+    rename(&mut r.s, 1, "after save as");
+    r.s.tick();
+    r.advance(30_000);
+    r.s.settle_docs();
+    assert_eq!(recovered_name(&r).as_deref(), Some("after save as"));
+    ok_result(&request(&mut r.s, Request::Save));
+
+    // A copy of the file (the same workspace id), opened once the other is closed, and at quit.
+    let copy = r.env.show_dir().join("copy.openlab");
+    fs::copy(&moved, &copy).unwrap();
+    ok_result(&request(&mut r.s, Request::New {}));
+    ok_result(&request(&mut r.s, open(&copy)));
+    rename(&mut r.s, 1, "at quit");
+    assert_eq!(recovered_name(&r), None);
+    r.s.shutdown();
+    let id = memo_ws("one", &[1]).id;
+    assert_eq!(recovered_at(&r, id, &copy), "at quit");
+}

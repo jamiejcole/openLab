@@ -2265,7 +2265,11 @@ fn status_input(ws: &Workspace, p: &Pick) -> Input {
                     reason: "no".into(),
                 },
                 MediaStatus::Unknown,
-            ][p.d as usize % 4]
+                MediaStatus::ByKind {
+                    audio: Box::new(MediaStatus::Missing),
+                    video: Box::new(MediaStatus::Available),
+                },
+            ][p.d as usize % 5]
                 .clone(),
         },
         6 => Input::PatchStatus {

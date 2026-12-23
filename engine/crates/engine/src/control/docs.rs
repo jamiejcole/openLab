@@ -59,10 +59,10 @@ use super::{
     Scope, fail, notice, ok,
 };
 use crate::persist::{
-    AppDirs, Autosaved, BeforeWrite, Holder, Holdings, JobKind, Key, MAX_RECOVERY_ENTRIES,
-    PersistError, RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery,
-    file_key, find_in_folder, lexical_key, media_path, modified_ms, path_key, read_text,
-    scan_recovery,
+    AppDirs, Autosaved, BeforeWrite, DocRevision, Holder, Holdings, JobKind, Key,
+    MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter,
+    ScanLimits, check_recovery, file_key, find_in_folder, lexical_key, media_path, modified_ms,
+    path_key, read_text, scan_recovery,
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
@@ -1983,7 +1983,7 @@ impl DocCx<'_> {
             copy,
             path.clone(),
             self.config_clock_ms(),
-            self.doc.revision,
+            self.doc.doc_revision(),
             others,
             Key::clone(&key),
             before,
@@ -2364,7 +2364,7 @@ impl DocCx<'_> {
         let rx = writer.autosave(
             self.doc.saved_workspace(),
             self.doc.show_path.clone(),
-            self.doc.revision,
+            self.doc.doc_revision(),
             self.config_clock_ms(),
         );
         self.doc.file.autosave = Some(rx);
@@ -3507,6 +3507,14 @@ impl Doc {
     pub(super) fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
     }
+
+    /// Its revision as the save writer compares it: the doc's own.
+    fn doc_revision(&self) -> DocRevision {
+        DocRevision {
+            doc: self.id,
+            revision: self.revision,
+        }
+    }
 }
 
 /// What the final recovery writes at shutdown came to ([`Control::shutdown`]), counted in docs
@@ -3541,6 +3549,7 @@ impl Control {
             }
             let name = doc.model.ws().name.clone();
             let copy = doc.saved_workspace();
+            let revision = doc.doc_revision();
             let file = &mut doc.file;
             let current = file.autosaved_revision == Some(doc.revision);
             match (file.autosave.take(), current) {
@@ -3551,7 +3560,7 @@ impl Control {
                         let rx = writer.autosave(
                             copy,
                             doc.show_path.clone(),
-                            doc.revision,
+                            revision,
                             self.eng.config.clock.now_ms(),
                         );
                         file.autosaved_revision = Some(doc.revision);
@@ -3600,7 +3609,7 @@ impl Control {
                     let rx = writer.autosave(
                         doc.saved_workspace(),
                         doc.show_path.clone(),
-                        doc.revision,
+                        doc.doc_revision(),
                         self.eng.config.clock.now_ms(),
                     );
                     waiting.push_back((index, name, rx, true));

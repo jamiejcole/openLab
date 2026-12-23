@@ -1307,7 +1307,7 @@ impl DocCx<'_> {
         let Some(ready) = self.doc.media.picture(key) else {
             // Not probed yet, or being probed again after it failed (the file came back, or
             // was changed): the answer decides.
-            return Err(match self.doc.media.get(key) {
+            return Err(match self.doc.media.picture_state(key) {
                 None | Some(Probe::Pending) => Refused::Pending,
                 Some(_) if self.doc.media.probing(key) => Refused::Pending,
                 Some(_) => Refused::Failed("its file cannot be played"),
