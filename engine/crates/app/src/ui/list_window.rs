@@ -127,10 +127,12 @@ impl ListWindow {
     }
 
     /// Forgets chosen cues that are gone, and notes when the playhead's was among them.
-    fn keep_existing(&mut self, store: &Store) {
-        self.head_removed |= self
-            .followed
-            .is_some_and(|head| store.cue(head).is_none() && self.selection.contains(head));
+    fn keep_existing(&mut self, store: &Store, asked: Option<CueId>) {
+        let heads = [asked, self.followed];
+        if let Some(head) = super::window::removed_head(store, &self.selection, heads) {
+            self.head_removed = true;
+            self.followed = Some(head);
+        }
         self.selection.keep_existing(store);
     }
 
@@ -181,7 +183,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         let title = strings::list_window_title(view.doc.name(), list, view.doc.show_mode());
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
-        lw.keep_existing(&view.doc.store);
+        lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
         let asked = view.win.playhead_asked.contains_key(&lw.list);
         lw.follow(&view.doc.store, asked);
         if lw.select_made(&view.doc.store) {
@@ -361,5 +363,26 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             rect.y_range(),
         );
         ui.put(cell, egui::Label::new(words).selectable(false));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::window::head_tests::{store, workspace};
+
+    /// A list window's selected cue that goes while the playhead's move to it is still asked for
+    /// was the head: its move on is not followed.
+    #[test]
+    fn a_cue_gone_while_the_playhead_was_asked_to_it_was_the_head() {
+        let list = CueListId(uuid::Uuid::from_u128(2));
+        let store = store(workspace(list));
+        let gone = CueId(uuid::Uuid::from_u128(9));
+        let mut window = ListWindow::new(1, list);
+        window.selection.set(gone);
+        window.keep_existing(&store, Some(gone));
+        assert!(window.head_removed);
+        assert_eq!(window.followed, Some(gone));
+        assert!(window.selection.in_order(&store).is_empty());
     }
 }
