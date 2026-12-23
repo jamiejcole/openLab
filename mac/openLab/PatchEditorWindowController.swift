@@ -599,7 +599,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// A field shows `text` unless it is being typed in.
     private func set(_ field: NSTextField, _ text: String, enabled: Bool) {
-        field.isEnabled = enabled
+        field.enable(enabled)
         if field !== typedField { field.stringValue = text }
     }
 

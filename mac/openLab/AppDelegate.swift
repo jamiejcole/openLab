@@ -189,8 +189,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor private func onSelection(_ edit: @escaping @MainActor @Sendable (CueEditor, [ModelID]) async -> Void) {
         guard let front = appController.frontController else { return }
         let editor = front.keyEditor
-        let cues = front.keyList.selectedIDs()
-        Task { await edit(editor, cues) }
+        let (cues, list) = (front.keyList.selectedIDs(), front.keyList.listID)
+        Task {
+            // Another list came up first: its place and its cues are not what the command was for.
+            guard editor.cueList?.listID == list else { return NSSound.beep() }
+            await edit(editor, cues)
+        }
     }
 
     /// Text being edited (a field editor) keeps its own Undo and Cmd-Delete.
@@ -311,7 +315,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @MainActor @objc func shuffleGroupOrder(_ sender: Any?) {
         guard let front = appController.frontController, let group = front.keyList.selectedPlaylist else { return }
-        Task { await front.editor.shuffleChildren(of: group.id) }
+        let editor = front.keyEditor
+        Task { await editor.shuffleChildren(of: group.id) }
     }
 
     @MainActor @objc func openTargetFileExternally(_ sender: Any?) {
@@ -377,6 +382,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor private var canEditFront: Bool { appController.frontController.map { !$0.isEditLocked } ?? false }
     /// The front workspace is another computer's show, whose settings and tools are that computer's.
     @MainActor private var frontIsRemote: Bool { appController.frontController?.store.isRemote == true }
+
+    /// A list in a window of its own is key: the main window's bars (Find, Load to Time) act on the main
+    /// window's list, which is not the one the operator is in.
+    @MainActor private var listWindowIsKey: Bool {
+        appController.frontController?.isListWindow(appController.keyWindow()) ?? false
+    }
 
     /// The front workspace's list has at least one cue selected: the items that act on the selection.
     @MainActor private var hasSelection: Bool {
@@ -479,7 +490,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return front.isVisible(.inspector) && !appController.isTextEditing()
         case #selector(loadToTime(_:))?:
             // Cycles the bar; off in Show Mode with Find and the toolbar (QLab manual p. 96).
-            return appController.frontController?.isShowMode == false
+            return appController.frontController?.isShowMode == false && !listWindowIsKey
         case #selector(jumpToTargets(_:))?:
             // Not while a text field is edited: the jump would take its focus.
             return (appController.frontController?.canJumpToTargets ?? false) && !appController.isTextEditing()
@@ -499,7 +510,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return canEditFront && kind != nil && !frontIsRemote
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
-            return appController.frontController?.isShowMode == false  // off in Show Mode, as in QLab
+            // Off in Show Mode, as in QLab.
+            return appController.frontController?.isShowMode == false && !listWindowIsKey
         case #selector(newCue(_:))?: return canEditFront
         case #selector(renumberCues(_:))?, #selector(moveCuesUp(_:))?, #selector(moveCuesDown(_:))?:
             return canEditFront && hasSelection

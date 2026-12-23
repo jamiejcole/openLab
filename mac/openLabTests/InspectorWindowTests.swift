@@ -58,7 +58,7 @@ final class InspectorWindowTests: ListWindowHarness {
         _ = await store.client.send({ .request(id: $0, .listPatchMappings) })
         await assertEventually { self.store.engineHeads[self.list] == self.intro }
         keyDoc = app.windows.keys.first
-        await app.perform(.go)
+        await app.perform(.go).value
         try await real.advance(seconds: 0.05)
         await assertEventually {
             self.store.cueStates[self.intro]?.state == .running && self.store.playheads[self.list] == self.fade

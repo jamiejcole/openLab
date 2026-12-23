@@ -445,6 +445,39 @@ final class RemoteShowTests: XCTestCase {
         }
     }
 
+    /// Space and Esc in the remote window at once: the GO is called off, and Esc stops both computers' shows.
+    /// Space there, then Esc in a window of ours: the GO is not ours to call off, and the next one there does not
+    /// wait for our engine's answer to the panic.
+    func testEscCallsOffAGoOfTheShowItsWindowIsInAndHoldsUpNoOther() async throws {
+        let (host, remote) = try await joined(control: true)
+        let own = try await laptop.open("Second")
+        func panics() -> [ModelID?] {
+            laptop.wire.sentOn.filter { if case .panic = $0.message { return true } else { return false } }.map(\.doc)
+        }
+        laptop.wire.forgetSent()
+        laptop.key = remote.window
+        try laptop.pressSpace()
+        try laptop.pressEscape()
+        await assertEventually("both are stopped") { self.laptop.transports == [.panic] && panics() == [nil] }
+        await settle()
+        XCTAssertEqual(laptop.transports, [.panic], "no GO")
+        XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
+
+        laptop.wire.forgetSent()
+        laptop.wire.holdResults = true
+        try laptop.pressSpace()
+        laptop.key = own.window
+        try laptop.pressEscape()
+        laptop.key = remote.window
+        try laptop.pressSpace()
+        let go = TransportAction.go(list: list)
+        await assertEventually("both GOs go") { self.laptop.transports == [go, go] }
+        XCTAssertEqual(panics(), [nil], "ours alone")
+        await assertEventually { host.store.cueStates[self.intro]?.state == .running }
+        laptop.wire.holdResults = false
+        laptop.wire.releaseResults()
+    }
+
     func testGivingTheMissingRightTakesTheRefusalAwayAtOnceAndAnEventStays() async throws {
         let (host, remote) = try await joined()
         try laptop.pressSpace()

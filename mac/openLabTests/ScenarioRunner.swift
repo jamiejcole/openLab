@@ -963,15 +963,16 @@ final class ScenarioRunner {
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
         app.beep = { [unowned self] in self.note("  the app beeped") }
         self.app = app
-        wc.onGo = { Task { await app.go(store) } }
-        wc.onPauseAll = { Task { await app.run(.pauseAll, on: store) } }
-        wc.onResumeAll = { Task { await app.run(.resumeAll, on: store) } }
+        wc.onGo = { app.go(store) }
+        wc.onPauseAll = { app.run(.pauseAll, on: store) }
+        wc.onResumeAll = { app.run(.resumeAll, on: store) }
         wc.onPanic = { [unowned self] in Task { await self.panic() } }
-        wc.onResetAll = { Task { await app.run(.resetAll, on: store) } }
+        wc.onResetAll = { app.run(.resetAll, on: store) }
         wc.onCommand = { [unowned self] command, cues in
-            Task { await app.perform(command, on: self.wc, cues: cues) }
+            app.perform(command, on: self.wc, cues: cues)
         }
-        wc.onCueAction = { action in Task { await app.run(action, on: store) } }
+        wc.onCueAction = { action in app.run(action, on: store) }
+        wc.inspector.onSend = { action, text in app.run(action, on: store, after: text) }
         wc.onShowTimecodeStatus = { [unowned self] in self.note("  the Timecode Status window was asked for") }
     }
 

@@ -4226,6 +4226,21 @@ final class AudioEffectsTests: XCTestCase {
         await assertEventually("GO in Show Mode") { front.store.anyPlaying() }
     }
 
+    /// A value typed in an effect's window and not entered, then Save → the cue has it and the caret is still in
+    /// the box: the next Space is no GO.
+    func testSaveTakesAValueTypedInAnEffectWindowAndLeavesTheCaretThere() async throws {
+        let front = try await startApp()
+        let window = try await openEffect("reverb", of: Self.plain, in: front)
+        try type(try XCTUnwrap(window.editor.controls["mix"]?.field), "40", then: nil)
+        let saved = await app?.saveWorkspace(front.store)
+        XCTAssertEqual(saved, true)
+        XCTAssertEqual(CueEffect.list(of: front.store.model?.cue(Self.plain)).first?.value("mix")?.doubleValue, 40)
+        XCTAssertTrue(caret)
+        try space()
+        await settle()
+        XCTAssertFalse(front.store.anyPlaying())
+    }
+
     /// Esc in a value box puts the stored value back, in the box as in the slider, and it stays so.
     func testEscPutsAValueBoxBack() async throws {
         await show(Self.full)

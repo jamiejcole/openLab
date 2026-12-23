@@ -214,8 +214,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if !touched.isEmpty { changes.send(.runtime(cues: touched, playheads: [])) }
     }
 
-    init(client: EngineClient) {
+    /// What the operator fires here waits its turn in it, with what is fired in the other workspaces.
+    let line: PressLine
+
+    init(client: EngineClient, line: PressLine = PressLine()) {
         self.client = client
+        self.line = line
         client.delegate = self
         connectionState = client.state
         stateSub = client.$state.sink { [weak self] state in
@@ -395,14 +399,45 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return result
     }
 
-    /// Several actions sent together (Start Selected and the like); one result each, in order.
-    func transport(_ actions: [TransportAction]) async -> [Result<OkBody, EngineError>] {
+    /// What one press of the operator's fires, in the order pressed (`PressLine`): the actions go together,
+    /// one result each, in order. `text`: what the engine must have taken first; false sends nothing. The
+    /// task gives nil when the press was called off.
+    @discardableResult
+    func press(
+        _ actions: [TransportAction], after text: (@MainActor () async -> Bool)? = nil
+    ) -> Task<[Result<OkBody, EngineError>]?, Never> {
+        let (answers, answer) = AsyncStream.makeStream(of: [Result<OkBody, EngineError>].self)
+        // Counted from the press, not from its turn: a list the operator goes to while it waits is a later
+        // choice than what it fires (`goTo`).
         let sent = actions.map { _ in beginTransport() }
-        let results = await client.sendAll(actions.map { action in { .transport(id: $0, action) } })
-        for (n, id) in sent.enumerated() {
-            endTransport(id, results.indices.contains(n) ? results[n] : .failure(.notConnected))
+        let end: (Bool) -> Void = { [self] goes in
+            guard goes else {
+                for id in sent { endTransport(id, .failure(.notConnected)) }
+                return answer.finish()
+            }
+            client.sendAllNow(actions.map { action in { .transport(id: $0, action) } }) { [self] results in
+                for (id, result) in zip(sent, results) { endTransport(id, result) }
+                answer.yield(results)
+                answer.finish()
+            }
         }
-        return results
+        if actions.contains(where: \.stopsEverything) {
+            line.stop(in: self)
+            end(true)
+        } else {
+            line.add(in: self, movesPlayhead: actions.allSatisfy(\.movesPlayhead), after: text, end: end)
+        }
+        return Task {
+            for await results in answers { return results }
+            return nil
+        }
+    }
+
+    /// `press` for one action.
+    @discardableResult
+    func press(_ action: TransportAction) -> Task<Result<OkBody, EngineError>?, Never> {
+        let answers = press([action])
+        return Task { await answers.value?.first }
     }
 
     func go(list: ModelID) async -> Result<OkBody, EngineError> { await transport(.go(list: list)) }

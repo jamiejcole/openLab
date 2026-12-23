@@ -20,20 +20,20 @@ extension AppController {
             }
             wc.onGo = { [weak self, weak wc] in
                 // The button fires the list the GO area names, wherever the keys are.
-                let target = wc.flatMap { $0.standbyList }
-                Task { await self?.go(store, list: wc?.cueList, target: target) }
+                self?.go(store, list: wc?.cueList, target: wc?.standbyList)
             }
-            wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }
-            wc.onResumeAll = { [weak self] in Task { await self?.run(.resumeAll, on: store) } }
-            wc.onPanic = { [weak self] in Task { _ = await self?.panicAll(and: store) } }
-            wc.onResetAll = { [weak self] in Task { await self?.run(.resetAll, on: store) } }
+            wc.onPauseAll = { [weak self] in self?.run(.pauseAll, on: store) }
+            wc.onResumeAll = { [weak self] in self?.run(.resumeAll, on: store) }
+            wc.onPanic = { [weak self] in self?.panicNow(and: store) }
+            wc.onResetAll = { [weak self] in self?.run(.resetAll, on: store) }
             wc.onCommand = { [weak self, weak wc] command, cues in
-                Task { await self?.perform(command, on: wc, cues: cues, list: wc?.cueList) }
+                self?.perform(command, on: wc, cues: cues, list: wc?.cueList)
             }
             wc.onListWindowCommand = { [weak self, weak wc] command, cues, list in
-                Task { await self?.perform(command, on: wc, cues: cues, list: list) }
+                self?.perform(command, on: wc, cues: cues, list: list)
             }
-            wc.onCueAction = { [weak self] action in Task { await self?.run(action, on: store) } }
+            wc.onCueAction = { [weak self] action in self?.run(action, on: store) }
+            wc.inspector.onSend = { [weak self] action, text in self?.run(action, on: store, after: text) }
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }
             wc.keyWindow = { [weak self] in self?.keyWindow() }
             wc.showElsewhere = { [weak self, weak wc] in

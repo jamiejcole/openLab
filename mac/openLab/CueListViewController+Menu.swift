@@ -277,7 +277,9 @@ extension CueListViewController: NSMenuDelegate {
     // The editor's own methods, as the Edit menu calls them, but never the text field in focus.
     @objc func rowCut(_ sender: Any?) { Task { [rowMenuCues] in await editor?.cutSelection(of: rowMenuCues) } }
     @objc func rowCopy(_ sender: Any?) { Task { [rowMenuCues] in await editor?.copySelection(of: rowMenuCues) } }
-    @objc func rowPaste(_ sender: Any?) { Task { [rowMenuCues] in await editor?.paste(after: rowMenuCues) } }
+    @objc func rowPaste(_ sender: Any?) {
+        Task { [rowMenuCues, listID] in await editor?.paste(after: rowMenuCues, in: listID) }
+    }
     @objc func rowPasteProperties(_ sender: Any?) { onPasteProperties?(rowMenuCues ?? selectedIDs()) }
     @objc func rowDelete(_ sender: Any?) { Task { [rowMenuCues] in await editor?.deleteSelection(of: rowMenuCues) } }
 
@@ -333,15 +335,18 @@ extension CueListViewController: NSMenuDelegate {
         return find(roots)
     }
 
+    /// The cue the playhead of the list shown stands by on.
+    var playheadCue: ModelID? { listID.flatMap { store.playheads[$0] } }
+
     /// The engine's `set_playhead` for the current list: the one place the menus, the row menu and
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {
         guard let list = listID, !store.refuses(store.controlRefusal) else { return }
         store.goTo(list: list)
+        let answer = store.press(.setPlayhead(list: list, cue: id))
+        guard store.isRemote else { return }
         Task { [store] in
-            if case .failure(let e) = await store.transport(.setPlayhead(list: list, cue: id)), store.isRemote {
-                store.tellRefusal(e)
-            }
+            if case .failure(let e)? = await answer.value { store.tellRefusal(e) }
         }
     }
 

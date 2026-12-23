@@ -10,7 +10,7 @@ import Combine
 /// are this Mac's, never the show's, so the page works in Show Mode too: letting someone go must not wait.
 /// Drawn from what the engine last said; nothing here ever comes up by itself.
 @MainActor
-final class CollaborationPane: NSObject {
+final class CollaborationPane: NSObject, SettingsPane {
     static let id = "settings-collab"
     let store: WorkspaceStore
     let view = PageStack()
@@ -44,6 +44,8 @@ final class CollaborationPane: NSObject {
     private var unavailable: String?
     /// What was asked and not answered yet, one after another.
     private(set) var pending: Task<Void, Never>?
+    private(set) var refusals = 0
+    func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
     private var codeEnds: TimeInterval?
@@ -315,6 +317,7 @@ final class CollaborationPane: NSObject {
             let result = await request(store)
             guard let self else { return }
             if case .failure(let e) = result {
+                refusals += 1
                 messageLabel.stringValue = e.detailText
                 show(store.collaboration)
             } else {

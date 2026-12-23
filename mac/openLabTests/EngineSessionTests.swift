@@ -278,7 +278,8 @@ final class EngineSessionTests: XCTestCase {
         _ = await store.go(list: list)
         try await runs.advance(0.1)
         await assertEventually { store.cueStates[self.intro]?.state == .running }
-        guard case .success = await s.panicAll() else { return XCTFail() }
+        let answer = await withCheckedContinuation { done in s.panicAll { done.resume(returning: $0) } }
+        guard case .success = answer else { return XCTFail() }
         try await runs.advance(1)  // past the show's 0.5 s panic fade
         await assertEventually { store.cueStates[self.intro]?.state != .running }
     }
@@ -298,7 +299,10 @@ final class EngineSessionTests: XCTestCase {
         else {
             return XCTFail("set the hotkey")
         }
-        guard case .success = await s.hotkey(key: "j", modifiers: none, up: false) else { return XCTFail() }
+        let answer = await withCheckedContinuation { done in
+            s.hotkey(key: "j", modifiers: none, up: false) { done.resume(returning: $0) }
+        }
+        guard case .success = answer else { return XCTFail() }
         try await runs.advance(0.1)
         await assertEventually { store.cueStates[self.intro]?.state == .running }
     }

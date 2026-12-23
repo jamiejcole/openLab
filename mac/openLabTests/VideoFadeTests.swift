@@ -283,15 +283,15 @@ extension VideoCueTests {
         try await play(0.5)
         // A new Fade's S-curve: a quarter of the way through it has made (1 − cos 45°) / 2 of its move.
         try await expectOpacity(full, 0.854, 0.05, "a quarter way down")
-        await app.perform(.pauseAll, on: wc, cues: [])
+        await app.perform(.pauseAll, on: wc, cues: []).value
         try await play(1)
         try await expectOpacity(full, 0.854, 0.05, "held while paused")
-        await app.perform(.resumeAll, on: wc, cues: [])
+        await app.perform(.resumeAll, on: wc, cues: []).value
         try await play(0.5)
         // The rest of the fade's curve from where it held: a third of 1.5 s, (1 − cos 60°) / 2 of it.
         try await expectOpacity(full, 0.64, 0.05, "carries on from where it held")
         // Panic: from where they are, over the workspace's panic time (1 s).
-        await app.perform(.panic, on: wc, cues: [])
+        await app.perform(.panic, on: wc, cues: []).value
         try await play(0.4)
         let fading = try await loudest(.cue(Self.movie), over: 0.1)
         XCTAssertLessThan(fading, sound * 0.7, "the sound on its way out")

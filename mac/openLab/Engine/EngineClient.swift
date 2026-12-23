@@ -125,6 +125,14 @@ final class EngineClient: ObservableObject {
     private var endWaiters: [CheckedContinuation<Void, Never>] = []
     private typealias Completion = @MainActor (Result<OkBody, EngineError>) -> Void
     private var pending: [UInt64: Completion] = [:]
+    /// The starts sent on this connection that the engine has not answered, by request. One whose deadline
+    /// passed stays: the engine may still have to read it.
+    private var starts: [UInt64: SentStart] = [:]
+    var unansweredStarts: [SentStart] { Array(starts.values) }
+    /// The last thing the operator fired on this connection (a transport action, a hotkey, the panic).
+    private var lastPress: UInt64?
+    /// The engine has not answered it yet, so it may still have to read it.
+    var awaitsPress: Bool { lastPress.map { pending[$0] != nil } ?? false }
     /// Requests that take the start of their answer while it is made (`waveform_partial`).
     private var partials: [UInt64: @MainActor (WaveformPartial) -> Void] = [:]
     /// The one snapshot-answering request in flight, if any.
@@ -196,20 +204,22 @@ final class EngineClient: ObservableObject {
 
     /// Sends every message, in order, before waiting for any `result` (cues the operator acts on
     /// together must not start a round trip apart). One result per message, in the same order.
-    func sendAll(_ makes: [(UInt64) -> ClientMessage]) async -> [Result<OkBody, EngineError>] {
-        guard !makes.isEmpty else { return [] }
-        let batch = Batch(count: makes.count)
-        return await withCheckedContinuation { cont in
-            batch.cont = cont
-            for (i, make) in makes.enumerated() { submit(make, completion: { batch.set(i, $0) }) }
-        }
+    /// Sent before this returns; `completion` gets the results.
+    func sendAllNow(
+        _ makes: [(UInt64) -> ClientMessage],
+        completion: @escaping @MainActor ([Result<OkBody, EngineError>]) -> Void
+    ) {
+        guard !makes.isEmpty else { return completion([]) }
+        let batch = Batch(count: makes.count, completion: completion)
+        for (i, make) in makes.enumerated() { submit(make, completion: { batch.set(i, $0) }) }
     }
 
     @MainActor private final class Batch {
-        var cont: CheckedContinuation<[Result<OkBody, EngineError>], Never>?
+        private let completion: @MainActor ([Result<OkBody, EngineError>]) -> Void
         private var results: [Result<OkBody, EngineError>?]
         private var left: Int
-        init(count: Int) {
+        init(count: Int, completion: @escaping @MainActor ([Result<OkBody, EngineError>]) -> Void) {
+            self.completion = completion
             results = Array(repeating: nil, count: count)
             left = count
         }
@@ -217,10 +227,7 @@ final class EngineClient: ObservableObject {
             guard results.indices.contains(i), results[i] == nil else { return }
             results[i] = r
             left -= 1
-            if left == 0 {
-                cont?.resume(returning: results.map { $0 ?? .failure(.disconnected) })
-                cont = nil
-            }
+            if left == 0 { completion(results.map { $0 ?? .failure(.disconnected) }) }
         }
     }
 
@@ -275,6 +282,11 @@ final class EngineClient: ObservableObject {
         do { text = try message.text() } catch { return completion(.failure(.encoding("\(error)"))) }
         pending[id] = completion
         partials[id] = partial
+        switch message {
+        case .transport, .hotkey, .panic: lastPress = id
+        default: break
+        }
+        if let start = SentStart(message) { starts[id] = start }
         if answersWithSnapshot { snapshotRequest = id }
         if message.hasDeadline, !waitsForAnotherComputer {
             deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
@@ -308,6 +320,8 @@ final class EngineClient: ObservableObject {
         pending = [:]
         partials = [:]
         snapshotRequest = nil
+        for start in starts.values { start.isAnswered = true }
+        starts = [:]
         for (_, timer) in deadlines { timer.cancel() }
         deadlines = [:]
         for (_, completion) in all { completion(.failure(error)) }
@@ -356,6 +370,7 @@ final class EngineClient: ObservableObject {
         }
         connection = conn
         nextRequestID = 1
+        lastPress = nil
         timeoutsInARow = 0
         handshakeTimedOut = false
         workspaceClosed = false
@@ -435,6 +450,7 @@ final class EngineClient: ObservableObject {
         guard let stub = try? JSONDecoder().decode(ResultStub.self, from: Data(text.utf8)), stub.type == "result"
         else { return }
         if snapshotRequest == stub.id { snapshotRequest = nil }
+        starts.removeValue(forKey: stub.id)?.isAnswered = true
         deadlines.removeValue(forKey: stub.id)?.cancel()
         partials[stub.id] = nil
         pending.removeValue(forKey: stub.id)?(.failure(.encoding("undecodable result")))
@@ -445,6 +461,7 @@ final class EngineClient: ObservableObject {
     private func handle(_ message: ServerMessage) {
         switch message {
         case .result(let id, let outcome):
+            starts.removeValue(forKey: id)?.isAnswered = true
             if snapshotRequest == id { snapshotRequest = nil }
             timeoutsInARow = 0
             deadlines.removeValue(forKey: id)?.cancel()
@@ -482,6 +499,23 @@ final class EngineClient: ObservableObject {
             _ = delegate?.engineClient(self, didReceive: message)
         default:
             if delegate?.engineClient(self, didReceive: message) == .gap { requestSnapshot() }
+        }
+    }
+}
+
+/// A message that can set cues going (a GO, a start, a cue hotkey), from its sending to the engine's answer or
+/// the end of its connection.
+@MainActor
+final class SentStart {
+    /// A hotkey: it starts cues in every workspace, whichever connection it went on.
+    let isInEveryWorkspace: Bool
+    fileprivate(set) var isAnswered = false
+
+    fileprivate init?(_ message: ClientMessage) {
+        switch message {
+        case .transport(_, let action) where action.starts: isInEveryWorkspace = false
+        case .hotkey(_, _, _, up: false): isInEveryWorkspace = true
+        default: return nil
         }
     }
 }

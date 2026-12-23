@@ -1,0 +1,18 @@
+# The order of what the operator fires
+
+- GO (key and button, from a list, inspector or effect window too), the transport and selection commands, the hotkeys of cues, lists and carts, playhead moves, Active Cues' buttons, previews and the Network and MIDI cues' Send take a place in the one `PressLine` as they are pressed, with the list, selection and cue states of that moment. Each is sent on a turn of the main queue, so an edit begun before it (typed text, a delete) goes to the engine first.
+- Text a press needs taken first is its `after:` closure (Send: the inspector's `commitPendingEdits`): later presses wait behind it, and a refusal drops the press.
+- Stops of everything (Esc, Stop All, Hard Stop All, Reset All: `stopsEverything`) never wait: they are sent in the press and call off what still waits (Esc in every workspace, the others in their own). A called-off press gives nil: no beep, a log line. Playhead moves still go, and with one workspace's stop so do hotkeys, ahead of the stop.
+- The engine reads each connection on its own and stops reading one with 64 messages unanswered, so what goes on a workspace's connection waits behind the edits of a drag, and presses on two connections can be handled in either order.
+  - Every app-wide panic (Esc, the button, the command; `EngineSession.panicAll`) goes in the press on the app's own connection, whatever waits elsewhere; only with that one down, or ended before the answer, on a workspace's.
+  - There it can overtake a start (`TransportAction.starts`, a hotkey) sent before it. Once it is answered, each workspace whose start is still unanswered (`EngineClient.unansweredStarts`) gets a `transport` `panic` behind it on its own connection (an app-scope `panic` for a hotkey). Never otherwise: a second panic during the fade stops everything hard. With an alert up (`isModalUp`) no answer is seen, so it goes in the press.
+  - What is pressed after an Esc waits in the line until that panic is answered (`PressLine.hold`): read first, it would be stopped by it.
+  - A cue hotkey goes on a workspace's connection (`pressClient`): one whose last press is unanswered, else the front workspace's, else the app's own; never that of a show on another computer.
+- A show on another computer has a `PressLine` of its own: a slow link, or our engine's unanswered panic, holds up only the presses of the show it concerns.
+  - Esc in one of its windows (`panicNow(and:)`, `remoteInFront`) sends that show's `transport` `panic` and ours in the same press, each calling off its own line; Esc in a window of ours calls off nothing pressed there.
+  - What is known to be refused there takes no place in the line (`controlRefusal`, asked at the press).
+- `press` counts its messages for the GO list (`beginTransport`) at the press, not at its turn: a list the operator goes to while one waits is the later choice (references/list-triggers.md). `go` reads the list (`goTarget`) at the press too.
+- A template's effect window and the settings window fire nothing but Esc and cue hotkeys, which are sent like any other. The audition keys send nothing yet.
+- Save leaves the caret in the box typed in, in the inspector and in an effect's window (`NSWindow.commitTypingInPlace`): with it gone the next Space would be GO.
+- Stop All, Hard Stop All and Reset All go on their workspace's connection and wait behind its unanswered edits: the engine takes them on no other (an app connection's only transport is the panic).
+- The cues that start as a workspace opens or closes are no presses and stay on `store.transport`.

@@ -113,6 +113,7 @@
 "edit.drop.skipped.one" = "1 dropped file was not a sound, movie or image and was left out.";
 "edit.drop.skipped" = "%d dropped files were not sounds, movies or images and were left out.";
 "edit.error.dropNotMedia" = "Only audio, video and image files can be dropped here. Folders and other files were not added.";
+"edit.error.dropPlaceGone" = "The files were not added: the list or group they were dropped in no longer exists.";
 "edit.error.notAPicture" = "A Video cue plays a movie or a still image, not a sound file.";
 "edit.error.notASound" = "An Audio cue plays a sound file, not a movie or an image.";
 "edit.error.replaceBusy" = "The file of a cue that is running, paused or fading cannot be replaced. Stop it first.";

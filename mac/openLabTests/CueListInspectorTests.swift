@@ -476,6 +476,27 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         await assertEventually("Space fired the list on screen") { self.store.played.contains(self.intro) }
     }
 
+    /// Flow: Space, K (the second list's key) and Esc pressed before any is sent: Esc calls both off; K pressed
+    /// again after it starts the list.
+    func testEscCallsOffAListsKeyPressedJustBeforeItAndNotTheNext() async throws {
+        try await giveSecondTheKeyK()
+        let before = await hotkeyMessages()
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        XCTAssertNil(app.handleKeyDown(try event("k", code: 40)))
+        _ = app.handleKeyDown(try event("\u{1B}", code: 53))
+        app.handleKeyUp(try event("k", code: 40, type: .keyUp))
+        await assertEventually("the key let go") { await self.hotkeyMessages() == before + 1 }
+        try await real.advance(seconds: 0.05)
+        await settle()
+        XCTAssertFalse(running(wait))
+        XCTAssertFalse(store.played.contains(intro))
+        XCTAssertNil(app.handleKeyDown(try event("k", code: 40)))
+        await assertEventually("the list starts") {
+            try? await self.real.advance(seconds: 0.05)
+            return self.running(self.wait)
+        }
+    }
+
     /// Flow: the key typed in a text field, with a question up and while a hotkey waits: no list starts.
     func testAListsKeyIsLeftToTypingQuestionsAndKeyCapture() async throws {
         try await giveSecondTheKeyK()

@@ -289,5 +289,11 @@ final class EffectWindows {
 
     func owns(_ window: NSWindow?) -> Bool { window != nil && open.contains { $0.window === window } }
     func commitTyping() { for window in open { window.commitTyping() } }
+    /// As `commitTyping`, the caret left where it is.
+    func commitTypingInPlace() {
+        for case let window? in open.map(\.window) {
+            if let content = window.contentView { window.commitTypingInPlace(in: content) }
+        }
+    }
     func closeAll() { for window in open { window.window?.close() } }
 }

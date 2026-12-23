@@ -284,6 +284,7 @@ final class AppController {
                 self?.goKeysDown.removeAll()
             }
         }
+        session.frontStore = { [weak self] in self?.frontController?.store }
         launcher.onNew = { [weak self] in Task { await self?.newWorkspace() } }
         launcher.onOpen = { [weak self] in Task { await self?.openWorkspace() } }
         launcher.onOpenRecent = { [weak self] url in
@@ -332,7 +333,8 @@ final class AppController {
     func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         frontController?.endLostGesture()
         if Self.isPanicKey(event) {
-            firePanic()
+            // With the show the keys are in as the key goes down.
+            panicNow(and: remoteInFront)
             return event
         }
         guard !isRecordingKey(), let chord = KeyChord(event: event) else { return event }
@@ -344,7 +346,7 @@ final class AppController {
             if command == .go, frontController?.store.isOn(.goNeedsKeyUp) == true {
                 if isRepeat || !goKeysDown.insert(event.keyCode).inserted { return nil }
             }
-            performNow(command, isRepeat: isRepeat)
+            perform(command, isRepeat: isRepeat)
             return nil
         }
         // The list's own keys (edit a cell, flag, continue mode, `=`/`-`) only while a window showing the
@@ -449,7 +451,7 @@ final class AppController {
         // A repeat is the held key; a fresh press always fires (a lost key-up must not mute the key).
         if event.isARepeat { return true }
         heldHotkeys[event.keyCode] = hotkey
-        Task { await sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: false) }
+        sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: false)
         return true
     }
 
@@ -460,9 +462,12 @@ final class AppController {
             alt: m?["alt"] == .bool(true), command: m?["command"] == .bool(true))
     }
 
-    /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all).
-    private func sendHotkey(key: String, modifiers: HotkeyModifiers, up: Bool) async {
-        if case .failure(let e) = await session.hotkey(key: key, modifiers: modifiers, up: up) {
+    /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all). The key
+    /// let go with an alert up is sent before this returns: an alert opened from a task holds the main queue,
+    /// and the cue would play on until it is closed.
+    private func sendHotkey(key: String, modifiers: HotkeyModifiers, up: Bool) {
+        session.hotkey(key: key, modifiers: modifiers, up: up, now: up && isModalUp()) { [weak self] result in
+            guard case .failure(let e) = result, let self else { return }
             beep()
             for (_, store) in session.orderedStores where !store.isRemote { log(e, on: store) }
         }
@@ -491,13 +496,7 @@ final class AppController {
         goKeysDown.remove(event.keyCode)
         guard let hotkey = heldHotkeys.removeValue(forKey: event.keyCode), let key = hotkey["key"]?.stringValue
         else { return }
-        Task { await sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: true) }
-    }
-
-    private func firePanic() {
-        // The show the keys are in as the key goes down.
-        let far = remoteInFront
-        Task { _ = await panicAll(and: far) }
+        sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: true)
     }
 
     private nonisolated static func isPanicKey(_ event: NSEvent) -> Bool {

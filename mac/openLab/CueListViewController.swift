@@ -1103,10 +1103,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// Shows another cue list (the sidebar's selection). Unknown ids are ignored. The operator going to a
     /// list takes GO there with them; `takingGo` false only shows it (a Warnings row's cue), and GO stays.
+    /// What is typed in a cell goes to its cue first: the cue is only out of view.
     func showList(_ id: ModelID, takingGo: Bool = true) {
         guard store.model?.isList(id) == true else { return }
         if takingGo { store.goTo(list: id) }
         guard id != listID else { return }
+        if let typed = takeCellEdit() { send(typed) }
         chosenList = id
         rebuild()
         followAfterLoad()
@@ -1312,13 +1314,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         store.showPlayheadAhead(list: list, cue: id)
         // The store, not this controller, is held while the engine answers: a window closed meanwhile
         // is not kept alive by its answer.
+        let answer = store.press(.setPlayhead(list: list, cue: id))
         Task { [weak self, store] in
-            let result = await store.transport(.setPlayhead(list: list, cue: id))
             var seq: UInt64?
-            if case .success(let ok) = result {
+            let result = await answer.value
+            if case .success(let ok)? = result {
                 // An answer without a seq (none is expected) settles at once.
                 if case .transport(let s)? = ok.data { seq = s } else { seq = store.runtimeSeq }
-            } else if case .failure(let e) = result, store.isRemote {
+            } else if case .failure(let e)? = result, store.isRemote {
                 store.tellRefusal(e)
             }
             store.playheadAnswered(list: list, seq: seq)

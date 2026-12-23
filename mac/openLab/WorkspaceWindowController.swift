@@ -20,6 +20,7 @@ final class WorkspaceWindow: NSWindow {
     /// Takes the keys when nothing else is focused (typing ended, a focused control went): the window
     /// itself would leave the arrow keys driving nothing.
     weak var keyTarget: NSView?
+    private var passingToTarget = false
 
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -42,6 +43,15 @@ final class WorkspaceWindow: NSWindow {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { return }
+        // Up and Down that the focused view has no use for (a waveform, a fade graph) move the selection, as
+        // with nothing focused. One the list has no use for either comes back here and goes on.
+        if event.keyCode == 125 || event.keyCode == 126, !passingToTarget, let keyTarget, keyTarget.window === self,
+            firstResponder !== keyTarget, event.modifierFlags.isDisjoint(with: [.command, .option, .control])
+        {
+            passingToTarget = true
+            defer { passingToTarget = false }
+            return keyTarget.keyDown(with: event)
+        }
         super.keyDown(with: event)
     }
 }
@@ -336,11 +346,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             inspector.beginField(field, of: ids)
         }
         cueList.onFileDrop = { [weak self] drop, skipped in
+            let list = self?.cueList.listID
             Task {
                 switch drop {
                 case .replace(let id, let url): await self?.editor.replaceFile(of: id, with: url)
                 case .insert(let urls, let parent, let index):
-                    await self?.editor.addFiles(urls, parent: parent, index: index, skipped: skipped)
+                    await self?.editor.addFiles(urls, parent: parent, index: index, skipped: skipped, in: list)
                 }
             }
         }
@@ -363,11 +374,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onOpenInputSettings = { [weak self] in _ = self?.showSettings(page: .audioInputs) }
         cueList.onChooseFile = chooseFile
         cueList.onKindDrop = { [weak self] kind, parent, index in
-            Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, at: (parent, index), in: list) }
         }
         cueToolbar.onAdd = { [weak self] kind in
-            let cues = self?.cueList.selectedIDs()
-            Task { await self?.editor.add(kind, after: cues) }
+            let (cues, list) = (self?.cueList.selectedIDs(), self?.cueList.listID)
+            Task { await self?.editor.add(kind, after: cues, in: list) }
         }
         // A row of the Toolbox adds as the toolbar's button does; its order is a setting of the show.
         toolbox.onAdd = cueToolbar.onAdd
@@ -735,10 +747,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Asks for the first number, the increment and an optional prefix and suffix, then renumbers the
-    /// selected cues (ED-08).
+    /// selected cues of the list the keys are in (ED-08), in a sheet on that list's window.
     func promptRenumber() {
-        let cues = cueList.selectedIDs()
-        guard !isShowMode, let window, !cues.isEmpty else { return NSSound.beep() }
+        let (list, editor) = (keyList, keyEditor)
+        let cues = list.selectedIDs()
+        guard !isShowMode, let window = list.view.window, !cues.isEmpty else { return NSSound.beep() }
         let settings = store.model?.settings
         let start = NSTextField(string: "1")
         let step = NSTextField(string: Self.plain(settings?["auto_number_increment"]?.doubleValue ?? 1))
@@ -765,7 +778,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 return self.showNotice(loc("edit.error.renumberValues"))
             }
             Task {
-                await self.editor.renumberSelection(
+                await editor.renumberSelection(
                     of: cues, start: a, increment: b, prefix: prefix.stringValue, suffix: suffix.stringValue)
             }
         }
@@ -773,33 +786,46 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// View > Select Cue... / Move Playhead to Cue...: asks for a cue number and then selects that
     /// cue as a click would (the playhead follows), or only moves the playhead. A button fills in the
-    /// playhead's cue.
+    /// playhead's cue (in this window the one the GO area names, whichever list GO is on). It is for the list the
+    /// keys are in as the command is chosen, in a sheet on its window: moved in another list, the playhead would
+    /// leave the next GO here on the wrong cue.
     func promptCue(movePlayhead: Bool) {
-        guard let window else { return }
+        let list = keyList
+        guard let window = list.view.window else { return }
         let sheet = CuePromptSheet(
             titleKey: movePlayhead ? "menu.view.movePlayheadToCue" : "menu.view.selectCue",
-            hasPlayhead: !movePlayhead, playheadAvailable: standingByCue != nil)
+            hasPlayhead: !movePlayhead,
+            playheadAvailable: (list === cueList ? standingByCue : list.playheadCue) != nil)
         cuePrompt = sheet
         sheet.window.appearance = window.appearance
-        sheet.onDone = { [weak self] number, usePlayhead in
+        sheet.onDone = { [weak self, weak list] number, usePlayhead in
             guard let self else { return }
             cuePrompt = nil
+            guard let list else { return }
             if usePlayhead {
-                if let head = standingByCue { choose(cue: head) }
+                if list !== cueList {
+                    if let head = list.playheadCue { list.selectAsUser([head]) }
+                } else if let head = standingByCue {
+                    choose(cue: head)
+                }
                 return
             }
-            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead) else { return }
+            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead, in: list) else {
+                return
+            }
             // A footer notice in Edit Mode too: a modal alert here would swallow Space while it is up.
             quietNotice(problem, error: false)
         }
         if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
     }
 
-    /// The dialog's answer for Select Cue / Move Playhead to Cue. Nil: done; else the notice to show.
-    func applyCueNumber(_ text: String, movePlayhead: Bool) -> String? {
+    /// The dialog's answer for Select Cue / Move Playhead to Cue in `list` (this window's when nil). Nil:
+    /// done; else the notice to show.
+    func applyCueNumber(_ text: String, movePlayhead: Bool, in list: CueListViewController? = nil) -> String? {
+        let list = list ?? cueList
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return loc("cue.prompt.empty") }
-        guard let id = cueList.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
-        if movePlayhead { cueList.setPlayhead(id) } else { cueList.selectAsUser([id]) }
+        guard let id = list.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
+        if movePlayhead { list.setPlayhead(id) } else { list.selectAsUser([id]) }
         return nil
     }
 
@@ -955,26 +981,27 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         setVisible(.sidebar, true)
     }
 
-    /// The selected cues' targets that exist in the workspace.
+    /// The targets, that exist in the workspace, of the cues selected in the list the keys are in.
     private var existingTargets: [ModelID] {
-        cueList.selectedTargets.filter { target in
+        keyList.selectedTargets.filter { target in
             store.model?.cueLists.contains { Self.contains(target, in: $0.cues) } == true
         }
     }
 
     var canJumpToTargets: Bool { !existingTargets.isEmpty }
 
-    /// Tools > Jump to Targets of Selected Cues. The targets become the selection as a click would
-    /// make it, so the inspector and the playhead follow; Show Mode allows it (it fires and edits
-    /// nothing).
+    /// Tools > Jump to Targets of Selected Cues, in the window of the list the keys are in. The targets
+    /// become the selection as a click would make it, so the inspector and the playhead follow; Show Mode
+    /// allows it (it fires and edits nothing).
     /// Targets spread over several lists: the first one's list is shown, the others there are kept.
     func jumpToTargets() {
         let targets = existingTargets
+        let shown = keyList
         guard let first = targets.first,
             let list = store.model?.cueLists.first(where: { Self.contains(first, in: $0.cues) })
         else { return }
-        if cueList.listID != list.id { cueList.showList(list.id) }
-        cueList.selectAsUser(targets.filter { cueList.node($0) != nil })
+        if shown.listID != list.id { shown.showList(list.id) }
+        shown.selectAsUser(targets.filter { shown.node($0) != nil })
     }
 
     private func syncSidebarList() {
@@ -992,14 +1019,17 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     @objc private func panicClicked() { onPanic?() }
     @objc private func resetAllClicked() { onResetAll?() }
 
-    /// Commits what is typed in the inspector. False: it was invalid or refused, so the caller
-    /// (Save, Close, Quit) must stop.
-    /// Commits what is typed in the inspector and in the cue list's cell being edited and the masthead notes, and waits for the
-    /// engine's answers; false when an edit was invalid or refused (Save, Close, Quit stop).
+    /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
+    /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or
+    /// refused (Save, Close, Quit stop).
     func commitPendingEdits() async -> Bool {
         endLostGesture()
         var ok = true
         if let edit = cueList.takeCellEdit() { ok = await editor.setCell(edit.column, of: edit.id, text: edit.text) }
+        for open in listWindows {
+            guard let edit = open.cueList.takeCellEdit() else { continue }
+            ok = await open.editor.setCell(edit.column, of: edit.id, text: edit.text) && ok
+        }
         if let notes = masthead.pendingNotes() {
             // Refused notes raise their notice there and are not held: Close and Save go on. An
             // edit that never started (another typed edit is invalid) stops them.

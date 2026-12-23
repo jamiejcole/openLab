@@ -598,6 +598,25 @@ extension VideoCueTests {
         XCTAssertEqual(pictures(Self.ghost)[1], tint)
     }
 
+    /// A number typed for an effect and not entered, on a Video cue and on a Fade, then Save → the show has it and
+    /// the caret is still in the box, so that the next Space is not GO.
+    func testSaveTakesANumberTypedForAnEffectAndLeavesTheCaretInItsBox() async throws {
+        try await openVideoShow("VideoEffects")
+        for (id, text) in [(Self.ghost, "2.5"), (Self.oddFade, "0.7")] {
+            try await showFx(id)
+            let settings = try (id == Self.ghost ? fx.controls.controls : fadeSettings(0).controls)
+            let field = try XCTUnwrap(settings["contrast"]?.field)
+            XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            let saved = await app.saveWorkspace(store)
+            XCTAssertTrue(saved)
+            XCTAssertEqual(value(id, 0, "contrast"), Double(text), "in the show saved")
+            XCTAssertNotNil(field.currentEditor(), "the caret stays in the box")
+        }
+    }
+
     /// Fades shown, then the cue with a long name again and again → its row is as wide as the list, the name cut
     /// with its whole in the tooltip, what is wrong readable, and the button whole: it takes the effect off.
     func testALongNamesRowKeepsItsButtonAfterFadesWereShown() async throws {

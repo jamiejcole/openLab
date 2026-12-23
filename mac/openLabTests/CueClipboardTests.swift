@@ -54,6 +54,31 @@ final class CueClipboardTests: XCTestCase {
         XCTAssertEqual(h.vc.roots.count, before)
     }
 
+    /// The disk is not asked anything while files are dragged (a share that has stopped answering would hold
+    /// GO at each move of the mouse): the name decides. At the drop folders are looked for away from the main
+    /// thread, left out and counted; a disk that does not answer in time does not lose the drop.
+    func testAFolderNamedLikeASoundIsLeftOutAtTheDropAndADeadDiskDoesNotHoldIt() async throws {
+        let (h, editor, log) = try await harness()
+        let files = try tempFiles(["a.wav"], directories: ["Stems.wav"])
+        // As a drag names a folder it has not looked at: no slash at the end.
+        let folder = try XCTUnwrap(URL(string: files[1].absoluteString.trimmingCharacters(in: ["/"])))
+        XCTAssertEqual(
+            h.vc.fileDropPlan([files[0], folder], item: nil, index: 0), .insert([files[0], folder], nil, 0),
+            "nothing on the disk is looked at during the drag")
+        let ids = await editor.addFiles([files[0], folder], parent: nil, index: 0)
+        XCTAssertEqual(ids.count, 1, "the sound alone")
+        XCTAssertEqual(log.notices, [loc("edit.drop.skipped.one").replacingOccurrences(of: "%d", with: "1")])
+
+        let waits = ManualScheduler()
+        editor.folderFinder.scheduler = waits
+        editor.folderFinder.run = { _, _ in }  // the disk never answers
+        let drop = Task { await editor.addFiles([files[0]], parent: nil, index: 0) }
+        await assertEventually { await waits.waitingCount == 1 }
+        await waits.fire()
+        let kept = await drop.value
+        XCTAssertEqual(kept.count, 1)
+    }
+
     func testFileDropPlan() async throws {
         let h = try await H(collapsed: false)
         let wav = try tempFiles(["a.wav", "b.flac"])
