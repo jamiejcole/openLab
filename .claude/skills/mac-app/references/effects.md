@@ -44,5 +44,6 @@ The effects tabs, the effect windows, a Fade's effects, blend modes and the mark
   - A ticked number out of the range of the Fade's mode is flagged by a line under it saying what the Fade uses instead (`CueEffect.outOfRange`).
 - Paste Cue Properties has them as a category, the effects and the blend mode (`videoEffects`, `blendMode`): between Video and Text cues, and the effects from Fade to Fade.
 - A Fade that moves nothing is told by the tabs it has that tick something (`InspectorTabs.ticking`, `ProblemText.problem(tabs:)`).
+- Effects on a patch's output that are not heard (`ProblemText.isOutputEffects`: a `patch`, no `cue`) have words of their own (`.output`) and are listed from `warnings` alone, so they go once heard again.
 - Notices: `video_effects_unavailable`, `_off` and `_failed` are on their cue; `video_effects_overloaded` names no cue and is one entry of the workspace.
 - Tests: `VideoEffectsTests.swift` (in `VideoCueTests`). Scenarios `video-effects*` (show `VideoEffects`).
