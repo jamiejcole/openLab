@@ -455,6 +455,7 @@ fn render_voice(
         }
     }
     v.fresh = false;
+    v.hushed = false;
 
     let mut end = match outcome {
         ReadOutcome::Ended(r) => Some((t0 + got as u64, r)),

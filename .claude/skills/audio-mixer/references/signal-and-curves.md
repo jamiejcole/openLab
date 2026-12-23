@@ -63,7 +63,7 @@ out[d]       = dev[d] * global_master(t)
 ## De-zipper
 - Gain changes without an explicit ramp (`Ramp`/`RampSet` with `fade.frames == 0`, `SetPatchRouting`, `SetMaster`) move linearly over 5 ms (240 frames at 48 kHz), so no change can click. A polarity flip passes through zero.
 - Exception: `Ramp`/`RampSet` gain changes scheduled on a voice's start sample take effect immediately, because nothing has been heard yet.
-- The core cue engine's level maths (`core/cue_engine/level.rs`, `run.rs`) depends on these two rules: a new ramp starts from the current gain, and a 0-frame ramp is the de-zipper.
+- The core cue engine's level maths (`core/cue_engine/level.rs`, `run.rs`) depends on these two rules: a new ramp starts from the current gain, and a 0-frame ramp is the de-zipper (at once on a voice's start sample, or on a resume from silence).
 
 ## Ganging (AUD-08)
 - Gangs exist only on the control side. `MixerController::ramp_gang(at, voice, members, delta_db, fade)` moves every member by the same dB offset, keeping relative levels.

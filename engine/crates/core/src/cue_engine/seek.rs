@@ -143,7 +143,7 @@ impl CueEngine {
                 run.action_offset = from;
                 run.length = None;
                 run.phase = Phase::Action { start, end: None };
-                regive_levels(cue, run, at, cx);
+                regive_levels(cue, run, at, None, cx);
                 // A pending devamp goes to the moved voice (a paused one gets it on its resume,
                 // as any paused voice does).
                 if run.paused_at.is_none()
@@ -265,7 +265,7 @@ impl CueEngine {
         // A devamp is answered or none was sent (`device_moved` holds the move until then): an
         // answered one keeps its leave deadline, and the binary gives the moved voice that
         // leave from the old voice's, so nothing is sent again.
-        regive_levels(cue, run, at, cx);
+        regive_levels(cue, run, at, None, cx);
     }
 
     /// A preview of `cue` (an audio cue's own) jumps to `position`, playing or paused.
@@ -291,14 +291,30 @@ impl CueEngine {
     }
 }
 
-/// The moved voice starts with the model's levels: it is given what Fade cues have set or are
-/// still moving, and its duck, on its first sample, as a voice restarted there needs.
-fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
+/// Gives the run's voice, on sample `at`, what Fade cues have set or are still moving by then,
+/// and its duck. A voice moved there (`since` is `None`) starts with the model's levels and is
+/// given all of it. One that resumes there is given what changed on or after sample `since`: the
+/// mixer moves no gain of a paused voice, so its gains are still where they stood on the pause,
+/// while the cues that move them went on. A picture's values are not among those: the stage host
+/// moves them on the clock, paused or not. A ramp still moving goes on from its value then, with
+/// its curve over the frames it has left.
+pub(super) fn regive_levels(
+    cue: CueId,
+    run: &mut Run,
+    at: SampleTime,
+    since: Option<SampleTime>,
+    cx: &mut Ctx,
+) {
     let voice: RunId = run.run;
-    for (&param, level) in &run.levels {
-        // The moved voice goes on at the rate of the one before it, and to where that was going:
-        // the binary hands it on.
+    // Every value first, then what still moves: each lot is one command to the mixer.
+    let mut rest = Vec::new();
+    for (&param, level) in &mut run.levels {
+        // The voice goes on at the rate it plays at, and to where that was going: the binary
+        // sees to it (`follow_rates`).
         if param == LevelParam::Rate {
+            continue;
+        }
+        if since.is_some_and(|s| !param.is_gain() || level.end() < s) {
             continue;
         }
         let now = level.value(at);
@@ -313,7 +329,16 @@ fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
         };
         cx.out.push(level::with_shape(held, level, now));
         if let Some(frames) = moving(level, at) {
-            let rest = Action::Ramp {
+            let on = Level {
+                from: now,
+                start: at,
+                frames,
+                // A path goes on from the share of the way it has come.
+                path: (level.path.as_ref())
+                    .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start)))),
+                ..level.clone()
+            };
+            let ramp = Action::Ramp {
                 cue,
                 run: voice,
                 at,
@@ -322,19 +347,19 @@ fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
                 frames,
                 curve: level.curve.clone(),
             };
-            // A path goes on from the share of the way it has come.
-            let on = Level {
-                path: (level.path.as_ref())
-                    .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start)))),
-                ..level.clone()
-            };
-            cx.out.push(level::with_shape(rest, &on, now));
+            rest.push(level::with_shape(ramp, &on, now));
+            *level = on;
         }
     }
+    cx.out.extend(rest);
     let duck = run.duck;
     let value = duck.value(at);
     let left = duck.start.saturating_add(duck.frames).saturating_sub(at);
-    if value == 1.0 && !duck.moving(at) {
+    let nothing = match since {
+        None => value == 1.0 && !duck.moving(at),
+        Some(s) => duck == DuckLevel::NONE || duck.start.saturating_add(duck.frames) < s,
+    };
+    if nothing {
         return;
     }
     cx.out.push(Action::DuckVoice {

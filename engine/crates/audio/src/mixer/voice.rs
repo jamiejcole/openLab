@@ -397,6 +397,9 @@ pub(super) struct Voice {
     pub(super) slip_gap: u64,
     /// Not yet rendered: gain sets apply without de-zipper.
     pub(super) fresh: bool,
+    /// Resumed from silence (its tails over) and not rendered since: nothing of it is heard, so
+    /// a gain set with no fade of its own is there at once, as on its start sample.
+    pub(super) hushed: bool,
     pub(super) underrunning: bool,
     /// Frames missed to underruns and not yet told (`Event::UnderrunEnded`).
     pub(super) missed: u64,
@@ -491,6 +494,7 @@ impl Voice {
             slip: 0,
             slip_gap: 0,
             fresh: false,
+            hushed: false,
             underrunning: false,
             missed: 0,
             paused: None,
@@ -809,6 +813,7 @@ impl Voice {
         self.used = width.max(trims);
         meters.widen(self.slot, width);
         self.fresh = true;
+        self.hushed = false;
         self.underrunning = false;
         self.missed = 0;
         self.paused = None;
@@ -1197,9 +1202,11 @@ impl Voice {
         scratch: &mut [f32],
         outbox: &mut Outbox,
     ) {
+        let silent = self.tail_over();
         let Some(p) = self.paused.take() else {
             return;
         };
+        self.hushed |= silent;
         self.stop_end = self
             .stop_end
             .map(|e| e.saturating_add(t.saturating_sub(p.at)));

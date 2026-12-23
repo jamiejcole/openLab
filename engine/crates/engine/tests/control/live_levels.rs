@@ -23,6 +23,7 @@ use openlab_core::{
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
+use proptest::prelude::*;
 
 /// The edit ramp at [`RATE`].
 const EDIT: usize = 80;
@@ -1910,4 +1911,128 @@ fn two_fades_of_one_patchs_levels_each_end_on_time() {
         main[at + 10_100]
     );
     assert!(max_jump(&main[at..]) <= LEVEL / 1000.0 * 2.0 + 1e-6);
+}
+
+/// A Fade of cue 1's master and its first output, by `db` each when `relative`.
+fn both_fade(n: u128, frames: u64, db: f64, curve: FadeCurve, relative: bool) -> openlab_core::Cue {
+    let mut c = master_fade(n, 1, frames, db);
+    if let CueKind::Fade {
+        levels,
+        curve: c,
+        mode,
+        ..
+    } = &mut c.kind
+    {
+        levels.output_db = vec![Some(db)];
+        *c = openlab_core::FadeCueCurve::like(curve);
+        if relative {
+            *mode = openlab_core::FadeMode::Relative;
+        }
+    }
+    c
+}
+
+/// The simple model of a level: where it is on any sample, whatever is paused. A resume of its
+/// cue while it moves starts the rest of the way on the same curve.
+#[derive(Clone, Copy)]
+struct Moving {
+    from: f64,
+    to: f64,
+    start: u64,
+    frames: u64,
+    s_curve: bool,
+}
+
+impl Moving {
+    fn at(&self, t: u64) -> f64 {
+        if t >= self.start + self.frames {
+            return self.to;
+        }
+        let x = (t - self.start) as f64 / self.frames as f64;
+        let x = if self.s_curve {
+            (1.0 - (x * std::f64::consts::PI).cos()) / 2.0
+        } else {
+            x
+        };
+        self.from + (self.to - self.from) * x
+    }
+
+    fn on_from(self, t: u64) -> Self {
+        let end = (self.start + self.frames).max(t);
+        Moving {
+            from: self.at(t),
+            start: t,
+            frames: end - t,
+            ..self
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 96, failure_persistence: None, ..ProptestConfig::default() })]
+
+    /// Fades of a cue paused and resumed at any moments around them (QLab check F3): while it
+    /// plays, its sound is at the level the Fades say on that sample, from the first after the
+    /// resume's 5 ms fade-in on, and it never steps.
+    #[test]
+    fn a_fade_goes_on_over_a_pause_of_its_target(
+        fades in prop::collection::vec(
+            (200u64..1_600, -20.0f64..0.0, any::<bool>(), any::<bool>()), 1..5),
+        steps in prop::collection::vec((any::<bool>(), 1u64..900), 2..12),
+    ) {
+        const DEZIP: u64 = 40;
+        let path = wav(&dc(30_000, LEVEL));
+        let mut cues = vec![audio(1, &path, 0)];
+        for (n, &(frames, db, s_curve, relative)) in fades.iter().enumerate() {
+            let curve = if s_curve { FadeCurve::SCurve } else { FadeCurve::Linear };
+            cues.push(both_fade(n as u128 + 2, frames, db, curve, relative));
+        }
+        let mut s = show(workspace(cues));
+        let t0 = start(&mut s, 1);
+        s.run(300);
+        // The levels as (from sample, each level), and whether the cue plays from a sample.
+        let still = Moving { from: 1.0, to: 1.0, start: t0, frames: 0, s_curve: false };
+        let mut levels = vec![(0, still)];
+        let mut plays = vec![(t0, true)];
+        let mut next = fades.iter().enumerate();
+        for &(toggle, frames) in &steps {
+            let now = s.now();
+            let playing = plays.last().unwrap().1;
+            let level = levels.last().unwrap().1;
+            if toggle {
+                if playing {
+                    s.transport(TransportAction::Pause { cue: id(1) });
+                } else {
+                    s.transport(TransportAction::Resume { cue: id(1) });
+                    levels.push((now, level.on_from(now)));
+                }
+                plays.push((now, !playing));
+            } else if let Some((n, &(frames, db, s_curve, relative))) = next.next() {
+                let gain = f64::from(db_to_gain(db));
+                let from = level.at(now);
+                start(&mut s, n as u128 + 2);
+                let to = if relative { from * gain } else { gain };
+                levels.push((now, Moving { from, to, start: now, frames, s_curve }));
+            }
+            s.run(frames);
+        }
+        let heard = s.channel(0);
+        for t in t0 + 1..heard.len() as u64 {
+            let &(since, playing) = plays.iter().rev().find(|p| p.0 <= t).unwrap();
+            // A pause fades out from up to a block before it.
+            let next = plays.iter().find(|p| p.0 > t).map_or(u64::MAX, |p| p.0);
+            if t < since + DEZIP + 1 || t + BLOCK >= next {
+                continue;
+            }
+            let x = f64::from(heard[t as usize]) / f64::from(LEVEL);
+            // The master and the output move alike, each from its own level.
+            let level = levels.iter().rev().find(|l| l.0 <= t).unwrap().1.at(t);
+            let want = if playing { level * level } else { 0.0 };
+            prop_assert!((x - want).abs() < 2e-3, "at {}: {} for {}", t - t0, x, want);
+        }
+        let step = heard[t0 as usize + 1..].windows(2).map(|w| (w[1] - w[0]).abs());
+        let most = step.fold(0.0f32, f32::max) / LEVEL;
+        // The two fade slopes at their steepest beside a declick's.
+        prop_assert!(most < 1.0 / DEZIP as f32 + 0.02, "a step of {}", most);
+    }
 }

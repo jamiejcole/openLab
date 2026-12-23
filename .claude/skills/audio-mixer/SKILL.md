@@ -154,6 +154,7 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - **Other commands while paused.**
   - `StopVoice`, with or without a fade, after the tail (and every kept tail) is over ends it at once: `VoiceFinished { Stopped }` on the stop's sample. While a tail still sounds, the tail is the stop's fade: the voice ends when the last tail does, `VoiceFinished { Stopped }` on the first sample after it (P+D for a full tail), and a resume sent meanwhile is ignored.
   - `Ramp` applies and is heard from the resume (its de-zipper or fade starts there).
+  - A `Ramp` with no fade that comes after a resume from silence (every tail over), before the voice is rendered again, is there at once, as on a voice's start sample (`Voice::hushed`): the cue engine puts the levels moved during the pause there. While a tail still sounds it is de-zippered.
   - `Devamp` is accepted as for a playing voice (the disk stream may cut at once). Its answer waits for the resume, which sends exactly one `DevampScheduled { voice: new_id, at }` however many devamps came in while paused.
   - A devamp answered before the pause is not announced again by the resume (its `at` is stale); the cue engine re-sends the pending devamp for the fresh id after the resume and that repeat gets the corrected `at`.
 - **Ignored, no event:** pausing an unknown or already-paused voice; resuming a voice that is unknown, not paused, or stopped in its tail (no re-key either).

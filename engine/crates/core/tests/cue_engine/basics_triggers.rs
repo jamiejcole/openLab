@@ -1090,6 +1090,27 @@ fn a_ducking_cue_paused_keeps_its_duck_and_stopped_or_hard_stopped_lets_it_go() 
     assert_eq!(ducks(&out), vec![(id(1), 900, 1.0, 1000)]);
 }
 
+/// A duck begun or let go while the ducked cue was paused is there on its resume, as a Fade is.
+#[test]
+fn a_cue_resumes_at_the_duck_it_has_by_then() {
+    let mut rig = Rig::new(vec![sound(1), ducking_others(sound(2), -12.0, 1.0)]);
+    rig.start(0, 1);
+    rig.pause(100, 1);
+    rig.start(200, 2);
+    let down = db_to_gain(-12.0);
+    let out = rig.resume(1500, 1);
+    assert_eq!(ducks(&out), vec![(id(1), 1500, down, 0)]);
+    rig.pause(2000, 1);
+    rig.stop(2100, 2);
+    let out = rig.resume(2600, 1);
+    let sent = ducks(&out);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!((sent[0].2 - db_to_gain(-6.0)).abs() < 1e-5);
+    assert_eq!(sent[1], (id(1), 2600, 1.0, 500));
+    rig.pause(4000, 1);
+    assert!(ducks(&rig.resume(5000, 1)).is_empty());
+}
+
 #[test]
 fn a_ducking_cue_that_fails_to_start_or_breaks_lets_the_duck_go() {
     let mut rig = Rig::new(vec![sound(1), ducking_others(sound(2), -12.0, 1.0)]);

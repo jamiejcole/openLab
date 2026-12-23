@@ -811,6 +811,129 @@ fn pausing_the_target_keeps_the_fade_running() {
     assert_eq!(rig.state(1), CueState::Running);
 }
 
+/// QLab check F3: a Fade that ran while its target was paused is there on the resume. The mixer
+/// moves no gain of a paused voice, so the resumed one is given the level, at once.
+#[test]
+fn a_fade_that_ended_while_its_target_was_paused_is_there_on_the_resume() {
+    for (pause, fade) in [(500, 600), (600, 500)] {
+        let mut rig = Rig::new(vec![sound(1), master_fade(2, 1.0, SILENCE_DB)]);
+        rig.start(0, 1);
+        if fade < pause {
+            rig.start(fade, 2);
+        }
+        rig.pause(pause, 1);
+        if fade > pause {
+            rig.start(fade, 2);
+        }
+        rig.tick(fade + 1000);
+        let resume = rig.resume(3000, 1);
+        assert_eq!(ramps(&resume), vec![ramp(1, 3000, M, 0.0, 0)]);
+        // It comes after the resume, for the resumed voice.
+        let run = rig.run(1);
+        let order: Vec<_> = (resume.iter())
+            .filter(|a| matches!(a, Action::ResumeVoice { .. } | Action::Ramp { .. }))
+            .collect();
+        assert!(matches!(order[0], Action::ResumeVoice { .. }));
+        assert!(matches!(order[1], Action::Ramp { run: r, .. } if *r == run));
+        assert_eq!(rig.level(1, M, 3000), Some(0.0));
+        // Paused and resumed again: nothing has moved since.
+        rig.pause(4000, 1);
+        assert!(ramps(&rig.resume(5000, 1)).is_empty());
+    }
+}
+
+/// One still moving on the resume goes on from where it has come to by then, to its own end; what
+/// the engine tracks is what the mixer is told.
+#[test]
+fn a_fade_still_running_when_its_target_resumes_goes_on_from_where_it_is() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        fade_to(2, 1, 2.0, FadeCurve::SCurve, master(SILENCE_DB), false),
+    ]);
+    rig.start(0, 1);
+    rig.start(500, 2);
+    rig.pause(1000, 1);
+    let resume = rig.resume(1500, 1);
+    let sent = ramps(&resume);
+    let s_curve = RampCurve::from(FadeCurve::SCurve);
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let now = sent[0].gain;
+    assert!((now - 0.5).abs() < 1e-6, "{now}");
+    assert_eq!(sent[0], ramp(1, 1500, M, now, 0));
+    let rest = R {
+        curve: s_curve.clone(),
+        ..ramp(1, 1500, M, 0.0, 1000)
+    };
+    assert_eq!(sent[1], rest);
+    for at in [1500, 1700, 2100, 2499, 2500] {
+        let want = s_curve.gain(now, 0.0, at - 1500, 1000);
+        assert_eq!(rig.level(1, M, at), Some(want));
+    }
+    assert_eq!(rig.state(1), CueState::Fading);
+    rig.tick(2500);
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// The levels a Fade of a paused group moves by its dB, on every child in it, in
+/// two lots of one date: the values, then the ramps.
+#[test]
+fn a_group_fade_over_a_pause_is_there_on_every_childs_resume() {
+    let mut rig = Rig::new(vec![
+        cue(1, group(vec![sound(2), sound(3)])),
+        fade_to(4, 1, 2.0, FadeCurve::Linear, master(-20.0), false),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.start(0, 3);
+    rig.pause(100, 1);
+    rig.start(500, 4);
+    let resume = rig.resume(1500, 1);
+    let to = db_to_gain(-20.0);
+    let now = (1.0 + to) / 2.0;
+    for n in [2, 3] {
+        let sent: Vec<R> = (ramps(&resume).into_iter())
+            .filter(|r| r.cue == id(n))
+            .collect();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!((sent[0].gain - now).abs() < 1e-6);
+        assert_eq!((sent[0].at, sent[0].frames), (1500, 0));
+        assert_eq!((sent[1].gain, sent[1].frames), (to, 1000));
+    }
+}
+
+/// A Fade that stops its target when done, ended while the target was paused, ends it: a resume
+/// then starts nothing. A stop, with a fade or not, and a panic end a paused cue at once.
+#[test]
+fn a_paused_target_is_stopped_by_its_fades_end_a_stop_or_a_panic() {
+    let out = fade_to(2, 1, 1.0, FadeCurve::Linear, master(SILENCE_DB), true);
+    let mut rig = Rig::new(vec![sound(1), out]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.pause(500, 1);
+    assert_eq!(voice_stops(&rig.tick(1000)), vec![(id(1), 1000, None)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert!(voice_starts(&rig.resume(2000, 1)).is_empty());
+
+    let fade_out = Some(FadeSpec {
+        duration: 1.0,
+        curve: FadeCurve::Linear,
+    });
+    for input in [
+        Input::Panic,
+        Input::Stop {
+            cue: id(1),
+            fade_out,
+        },
+    ] {
+        let mut rig = Rig::new(vec![sound(1), master_fade(2, 1.0, -6.0)]);
+        rig.start(0, 1);
+        rig.start(0, 2);
+        rig.pause(500, 1);
+        assert_eq!(voice_stops(&rig.at(700, input)), vec![(id(1), 700, None)]);
+        assert_eq!(rig.state(1), CueState::Idle);
+    }
+}
+
 #[test]
 fn second_trigger_on_a_fading_cue_is_ignored() {
     let mut rig = Rig::new(vec![sound(1), master_fade(2, 2.0, SILENCE_DB)]);

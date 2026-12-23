@@ -453,6 +453,44 @@ fn resume_during_the_declick_fade_out_never_jumps_the_gain() {
     );
 }
 
+/// A gain set with no fade on the sample a voice resumes on, from silence, is there at once (then
+/// a ramp goes on from it): nothing of the old gain is heard under the fade-in. While its tail
+/// still sounds it takes the de-zipper, as any gain of a sounding voice.
+#[test]
+fn a_gain_set_on_the_resume_sample_is_there_at_once() {
+    let (len, ramped) = (6000, 1000);
+    for resumed in [900u64, 560] {
+        let (mut ctl, mut r) = setup(config(1));
+        start(&mut ctl, 0, 1, source(&vec![1.0; len]), 1);
+        ctl.send(500, pause(1));
+        ctl.send(resumed, resume(1, 2));
+        ctl.send(resumed, master(2, 0.0, Fade::NONE));
+        let out = render(&mut r, 4000, BLOCKS);
+        let heard = out[resumed as usize..]
+            .iter()
+            .fold(0.0f32, |a, x| a.max(x.abs()));
+        let step = out.windows(2).skip(1).map(|w| (w[1] - w[0]).abs());
+        assert!(step.fold(0.0f32, f32::max) <= 2.0 / D as f32 + 1e-6);
+        assert_eq!(
+            heard == 0.0,
+            resumed == 900,
+            "resumed at {resumed}: {heard}"
+        );
+        assert!(out[(resumed + D) as usize..].iter().all(|&x| x == 0.0));
+    }
+    let (mut ctl, mut r) = setup(config(1));
+    start(&mut ctl, 0, 1, source(&vec![1.0; len]), 1);
+    ctl.send(500, pause(1));
+    ctl.send(900, resume(1, 2));
+    ctl.send(900, master(2, 0.5, Fade::NONE));
+    ctl.send(900, master(2, 0.0, Fade::new(ramped, Curve::Linear)));
+    let out = render(&mut r, 4000, BLOCKS);
+    for j in D..ramped {
+        let want = 0.5 * (1.0 - j as f32 / ramped as f32);
+        assert!((out[(900 + j) as usize] - want).abs() < 1e-5, "{j}");
+    }
+}
+
 /// The declick tail and the resume crossfade peek frames ahead without consuming them; in a
 /// ring whose size is not a whole number of frames those frames wrap mid-frame, at any offset.
 /// The render equals that of the same voice from a ring that never wraps.

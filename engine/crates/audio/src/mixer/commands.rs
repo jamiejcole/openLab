@@ -98,9 +98,9 @@ fn leak_gains(gains: Box<[(GainTarget, f32)]>) {
 }
 
 /// A `fade` of a ramp as a voice takes it: no fade of its own is the de-zipper, or at once on the
-/// voice's start sample.
-fn ramp_shape(fade: Fade, fresh: bool, dezip: u64) -> (u64, Curve) {
-    match (fade.frames, fresh) {
+/// sample a voice starts on or resumes on from silence (`unheard`).
+fn ramp_shape(fade: Fade, unheard: bool, dezip: u64) -> (u64, Curve) {
+    match (fade.frames, unheard) {
         (0, true) => (0, Curve::Linear),
         (0, false) => (dezip, Curve::Linear),
         _ => (fade.frames, fade.curve),
@@ -198,7 +198,7 @@ impl Mixer {
                     ..
                 } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
-                    let (frames, curve) = ramp_shape(fade, v.fresh, dezip);
+                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     v.ramp_gain(
                         target,
                         sanitize_gain(gain),
@@ -218,7 +218,7 @@ impl Mixer {
                     ..
                 } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
-                    let (frames, curve) = ramp_shape(fade, v.fresh, dezip);
+                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     for &(target, gain) in &*gains {
                         v.ramp_gain(
                             target,
@@ -244,8 +244,8 @@ impl Mixer {
                     .iter_mut()
                     .find(|v| v.is_active() && v.id == ramp.voice)
                 {
-                    let (frames, curve) =
-                        ramp_shape(Fade::new(ramp.frames, Curve::Linear), v.fresh, dezip);
+                    let fade = Fade::new(ramp.frames, Curve::Linear);
+                    let (frames, curve) = ramp_shape(fade, v.fresh || v.hushed, dezip);
                     let slot = if frames > 0 {
                         v.own_shape(&ramp.shape)
                     } else {
