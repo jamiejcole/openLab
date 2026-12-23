@@ -31,6 +31,7 @@ mod menus;
 mod midi;
 mod missing_files;
 mod open;
+mod path_canvas;
 mod perform;
 pub mod preferences;
 mod qlab_import;

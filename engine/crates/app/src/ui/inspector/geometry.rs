@@ -205,22 +205,22 @@ pub fn row_label(ui: &mut Ui, width: f32, text: &str) {
 }
 
 /// The two columns of a Geometry tab at their widths and, beyond them, the preview: `add` lays
-/// out the columns in a board `LEFT_W + 1 + middle` wide and at least the tab's height (it
-/// scrolls when the columns need more). Returns where the preview goes.
-pub fn columns(ui: &mut Ui, middle: f32, add: impl FnOnce(&mut Ui, Rect)) -> Rect {
+/// out the columns in a board `LEFT_W + 1 + middle` wide (the left one alone with no `middle`)
+/// and at least the tab's height (it scrolls when the columns need more). Returns where the
+/// preview goes.
+pub fn columns(ui: &mut Ui, middle: Option<f32>, add: impl FnOnce(&mut Ui, Rect)) -> Rect {
     let whole = ui.available_rect_before_wrap();
     let look = Look::from(ui);
-    let width = (LEFT_W + 1.0 + middle).min(whole.width());
+    let board_width = LEFT_W + middle.map_or(0.0, |m| 1.0 + m);
+    let width = board_width.min(whole.width());
     let fields = Rect::from_min_size(whole.min, vec2(width, whole.height()));
     ui.scope_builder(egui::UiBuilder::new().max_rect(fields), |ui| {
         egui::ScrollArea::both()
             .id_salt("geometry-fields")
             .auto_shrink(false)
             .show(ui, |ui| {
-                let (board, _) = ui.allocate_exact_size(
-                    vec2(LEFT_W + 1.0 + middle, whole.height()),
-                    Sense::hover(),
-                );
+                let (board, _) =
+                    ui.allocate_exact_size(vec2(board_width, whole.height()), Sense::hover());
                 let rule = Rect::from_x_y_ranges(
                     board.left() + LEFT_W..=board.left() + LEFT_W + 1.0,
                     board.y_range(),
@@ -304,7 +304,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let chosen = held.as_ref().map_or(chosen, Chosen::one);
     let g = shape(chosen.first());
     let custom = chosen.same(|c| shape(c).fill_stage) == Some(false);
-    let preview_rect = columns(ui, MIDDLE_W, |ui, board| {
+    let preview_rect = columns(ui, Some(MIDDLE_W), |ui, board| {
         ui.add_enabled_ui(free, |ui| {
             within(ui, left_room(board), |ui| left(ui, view, chosen, custom));
             within(ui, middle_room(board), |ui| {

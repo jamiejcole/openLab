@@ -9,6 +9,7 @@ pub mod basics;
 mod controls;
 mod fade;
 mod fade_geometry;
+mod fade_path;
 mod fade_rate;
 mod geometry;
 mod io;
@@ -313,6 +314,8 @@ pub struct State {
     /// The drag of a Geometry tab's number or picture under way.
     scrub: Option<scrub::Scrub>,
     levels: levels::Picked,
+    /// The canvas of a Fade's path: its tool, view and chosen points.
+    path: fade_path::Canvas,
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
     wave: time_loops::WaveState,
@@ -435,6 +438,11 @@ impl State {
         (draft.id == field_id(chosen.key, name)).then_some(draft.text.as_str())
     }
 
+    /// Selects every point of the path whose canvas has the keys, if one does.
+    pub fn select_points(&mut self) -> bool {
+        self.path.select_all()
+    }
+
     fn take_keys(&mut self, id: Id) {
         self.keys.push(id);
     }
@@ -479,6 +487,7 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
     if let Some(popped) = view.win.inspector.pop_asked.take() {
         view.win.inspector.set_popped(popped, ctx);
     }
+    view.win.inspector.path.frame_ended();
     let pass = ctx.cumulative_pass_nr();
     if let Some(draft) = view.win.inspector.draft.take_if(|d| d.pass != pass) {
         send(view, draft);
@@ -1035,11 +1044,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let shown = tabs.iter().position(|t| *t == view.win.inspector.tab);
     // Levels is marked while the cue sends a channel anywhere, as on the Mac.
     let routed = !chosen.many() && routed(chosen.first());
+    // A Fade that follows its path leaves its curve and levels alone.
+    let along_path = !chosen.many() && fade_path::follows(view, chosen.first());
     let parts: Vec<ctl::Tab<'_>> = tabs
         .iter()
         .map(|t| ctl::Tab {
             title: strings::tab(*t),
             marked: *t == Tab::Levels && routed,
+            off: along_path && matches!(t, Tab::Curve | Tab::FadeLevels),
         })
         .collect();
     let (picked, room) = strip(ui, view, whole, &parts, shown);

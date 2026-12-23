@@ -283,6 +283,16 @@ impl Run<'_> {
                 self.click_words(step, &format!("{name} {}", if up { "+" } else { "-" }));
                 return true;
             }
+            ("click", "fade-geometry-curve-path") => {
+                let path = step["at"][0].as_f64().unwrap_or(0.0) > 0.5;
+                let name = if path {
+                    strings::FADE_ALONG_PATH
+                } else {
+                    strings::FADE_ALONG_CURVE
+                };
+                self.click_words(step, name);
+                return true;
+            }
             // The field a double click on a board's box opened has the keys.
             ("type", "levels-field" | "fade-field")
             | ("type", "patch-editor-crosspoint-field" | "patch-editor-main-field") => {
@@ -648,6 +658,21 @@ fn of_fade(id: &str) -> Option<Named> {
         "fade-geometry-set-from-target" => (Role::Button, strings::TAKE_GEOMETRY),
         "fade-geometry-stop-target" => (Role::CheckBox, strings::STOP_TARGET),
         "fade-geometry-scale-lock" => (Role::Button, strings::SCALE_LOCK),
+        "fade-path-canvas" => (Role::Image, strings::PATH_CANVAS),
+        "fade-path-parameters" => (Role::ComboBox, strings::PATH_MOVES),
+        "fade-path-x-axis" => (Role::ComboBox, strings::PATH_X_AXIS),
+        "fade-path-y-axis" => (Role::ComboBox, strings::PATH_Y_AXIS),
+        "fade-path-origin" => (Role::ComboBox, strings::PATH_ORIGIN),
+        "fade-path-tool-select" => (Role::Button, strings::PATH_SELECT),
+        "fade-path-tool-draw" => (Role::Button, strings::PATH_DRAW),
+        "fade-path-tool-circle" => (Role::Button, strings::PATH_CIRCLE),
+        "fade-path-help" => (Role::Button, strings::PATH_HELP),
+        "fade-path-reset-points" => (Role::Button, strings::PATH_RESET),
+        "fade-path-smooth" => (Role::CheckBox, strings::PATH_SMOOTH),
+        "fade-path-loop" => (Role::CheckBox, strings::PATH_LOOP),
+        "fade-path-width" => (Role::TextInput, strings::PATH_WIDTH),
+        "fade-path-height" => (Role::TextInput, strings::PATH_HEIGHT),
+        "fade-path-merge" => (Role::TextInput, strings::PATH_MERGE),
         _ => {
             let field = match id {
                 "fade-geometry-opacity" => Field::Opacity,

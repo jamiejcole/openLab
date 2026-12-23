@@ -37,6 +37,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - Whole values: an edit that sends a whole value (a cue's triggers, duck or fade-and-stop others, the MIDI controls) is held in the window's `ui/sent.rs` `Sent` from when `perform.rs` sends it until the engine answers it in any way (done, refused, timed out, connection lost); the window's held edits go with it.
   Every later edit of that value (a tick, a typed field, a MIDI capture, a recorded hotkey, a paste) starts from the held ones and those in `out`, never from the store alone, or it would undo one the engine has not answered yet: a click that ends typing makes two in one frame, and a slow engine leaves one unanswered across frames.
   A kind's settings (`cues::change`, a `KindFields` edit) are not held: only the fields that change are sent, and of a field core names in `PARTIAL_KIND_FIELDS` (a picture pair or crop, a Fade's rate) only the parts that change, against the field's default (`omitted_kind_field`) when the kind leaves it out, and only the parts that change back to that default when an edit leaves it out again, so a Fade's rate box ticked (or unticked) and its rate typed before the engine answers both hold.
+  A Fade's path is held, since its points go as one list; a later edit of the same parts takes the held one's place, so a drag holds one.
 - The engine does not refuse edits in Show Mode: `Client::edit`, `edit_call`, `undo` and `redo` do (`Failure::ShowMode`). Workspace settings are not locked, as on the Mac, except the two MIDI pages, which Show Mode greys (`ui/settings/mod.rs`).
 - The app sleeps until a message, a key or the pointer wakes it, and draws about 30 times a second only while something plays.
 
@@ -129,6 +130,12 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - Levels (`levels.rs`, `matrix.rs`): faders stand over their boxes at the board's foot, taking the height the boxes leave but never under `LEAST_FADER` (48 pt, the Mac's; a taller board scrolls), the gang letter and colour under each box, then the inputs and crosspoints rows; a mixed level reads a dash.
 - The Levels side column has Set Default Levels, Set All Silent, Gangs, Clear Mutes and Edit Patch (the cue's patch in the settings); a Fade's has Set Levels from Target, Set All Silent and Set Gangs, the chosen level's Fade tick, and at its foot the stop tick, the fade mode and Preview.
 - A Fade's Preview button (Curve, Levels, Geometry, Audio FX) is the workspace's live fade preview switch, as Tools > Live Fade Preview (Ctrl+Shift+P): a red outline and a cross while off. It runs nothing, and works in Show Mode.
+- A Fade's Geometry tab has a Curve and Path switch (`inspector/fade_path.rs`, the Mac's). Path keeps the left column and its foot, and puts the two axes (while the values are chosen one by one), the canvas and the path's settings where the values and the preview were.
+  - While it follows its path the Curve and Levels tabs are off (`Tab::off`): a path does not use them.
+  - `ui/path_canvas.rs` draws the canvas, black in light and dark, and keeps the tool, zoom, pan and chosen points; `src/fade_path.rs` holds the pure rules. Each edit gives back all the points, built on the edits not answered yet; a drag of points is one undo step.
+  - The canvas senses clicks only and follows the pointer itself: with drags too, egui gives it the press on a tool drawn over it.
+  - A path's point may be millions of points off the canvas, so only what is in view is dashed, marked or drawn.
+  - After a press in it the canvas has the arrows, Delete and Ctrl+A (its points, not the cues); Esc chooses no point and panics, as everywhere.
 - In Timing & Loops the chosen fade point is drawn larger and Delete removes it.
 - A value the app or the engine refuses leaves the stored one in its field; the app checks only what it needs to draw (`slices.rs`, `geometry.rs`), and the engine stays the judge.
   A refusal is said as the engine states it, as a sentence (`strings::failure`); a refused edit in the footer after "That change was not made:" (`strings::edit_failure`).

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, the
-//! workspace's MIDI controls, a cue list's timecode settings), held from when they are sent until the
+//! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, a
+//! Fade's path, whose points go as one list, the workspace's MIDI controls, a cue list's timecode
+//! settings), held from when they are sent until the
 //! engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
@@ -11,8 +12,10 @@
 use std::borrow::Cow;
 
 use openlab_core::{
-    Command, Cue, CueListId, CueProperty, MidiControls, TimecodeSync, WorkspaceSetting,
+    Command, Cue, CueId, CueKind, CueListId, CueProperty, FadePath, MidiControls, TimecodeSync,
+    WorkspaceSetting,
 };
+use serde_json::{Map, Value};
 
 use super::window::Do;
 use crate::client::Call;
@@ -25,7 +28,10 @@ pub struct Sent(Vec<(Command, Call)>);
 impl Sent {
     /// Holds `command` until `call` is answered, if it sends a whole value.
     pub fn hold(&mut self, command: Command, call: Call) {
-        self.0.retain(|(_, call)| !call.is_answered());
+        // An edit of the same parts of a path stands in for the one before it, so a drag of many
+        // points on a slow engine holds one list and not one a frame.
+        self.0
+            .retain(|(before, call)| !call.is_answered() && !replaces(&command, before));
         if whole(&command) && !call.is_answered() {
             self.0.push((command, call));
         }
@@ -100,6 +106,10 @@ impl Sent {
 /// Whether the edit sends a whole value, alone or in a transaction.
 pub fn whole(command: &Command) -> bool {
     match command {
+        Command::SetCueProperty {
+            property: CueProperty::KindFields { value },
+            ..
+        } => value.contains_key(PATH),
         Command::SetCueProperty { property, .. } => matches!(
             property,
             CueProperty::Triggers { .. }
@@ -115,12 +125,51 @@ pub fn whole(command: &Command) -> bool {
     }
 }
 
+/// The kind field a Fade's path is in.
+const PATH: &str = "path";
+
+/// The parts of a Fade's path the edit sets, and the Fade; none for an edit of anything more.
+fn path_parts(command: &Command) -> Option<(CueId, &Map<String, Value>)> {
+    match command {
+        Command::SetCueProperty {
+            id,
+            property: CueProperty::KindFields { value },
+        } if value.len() == 1 => Some((*id, value.get(PATH)?.as_object()?)),
+        _ => None,
+    }
+}
+
+/// Whether `command` sets every part of a path that `before` set.
+fn replaces(command: &Command, before: &Command) -> bool {
+    match (path_parts(command), path_parts(before)) {
+        (Some((id, new)), Some((of, old))) => id == of && old.keys().all(|k| new.contains_key(k)),
+        _ => false,
+    }
+}
+
+/// `path` with the parts sent; as it was for parts it cannot be read with.
+fn with_parts(path: &FadePath, parts: &Map<String, Value>) -> Option<FadePath> {
+    let mut all = serde_json::to_value(path).ok()?;
+    let fields = all.as_object_mut()?;
+    fields.extend(parts.iter().map(|(k, v)| (k.clone(), v.clone())));
+    serde_json::from_value(all).ok()
+}
+
 fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
     match command {
         Command::SetCueProperty { id, property } if *id == cue.id => match property {
             CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
             CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
             CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
+            CueProperty::KindFields { value } => {
+                if let Some(parts) = value.get(PATH).and_then(Value::as_object)
+                    && let CueKind::Fade { path, .. } = &cue.kind
+                    && let Some(new) = with_parts(path, parts)
+                    && let CueKind::Fade { path, .. } = &mut cue.to_mut().kind
+                {
+                    **path = new;
+                }
+            }
             _ => {}
         },
         Command::Transaction { commands } => {

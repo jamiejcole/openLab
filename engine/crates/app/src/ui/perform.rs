@@ -1007,6 +1007,8 @@ impl App {
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
+                // The points of a Fade's path while its canvas has the keys, else the cues.
+                Action::SelectAll if window.inspector.select_points() => {}
                 Action::SelectAll => {
                     let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
                     window.selection.set_all(&all);

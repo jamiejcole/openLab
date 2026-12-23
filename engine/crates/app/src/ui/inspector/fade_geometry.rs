@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Fade cue's Geometry: which of its target's picture values it moves and to what. On the left
-//! a button taking the target's own values, the stop tick, how the values are read and Preview;
+//! A Fade cue's Geometry: which of its target's picture values it moves and to what, along the
+//! Fade's curve or along a path (`fade_path`). On the left the switch between the two, a button taking the target's own values, the stop tick, how the values are read and Preview;
 //! in the middle a tick and fields per value, each with a reset, and how the rotation turns; on
 //! the right the target's picture on its stage as the Fade leaves it.
 
 use eframe::egui::{self, Rect, Role, Sense, Ui, WidgetInfo, vec2};
 use openlab_core::{Axis, Cue, CueKind, FadeGeometry, FadeMode};
 
-use super::{Chosen, change, geometry as picture, levels, pick, scrub, typed};
+use super::{Chosen, change, fade_path, geometry as picture, levels, pick, scrub, typed};
 use crate::geometry::{self, Fade, Field};
 use crate::store::Store;
 use crate::strings;
@@ -106,9 +106,29 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let held = view.win.inspector.scrubbed(ui, chosen.first().id);
     let held = held.as_ref();
     let chosen = held.as_ref().map_or(chosen, Chosen::one);
-    let preview_rect = picture::columns(ui, MIDDLE, |ui, board| {
+    // With the path as the edits not answered yet leave it.
+    let sent = view.win.sent.cue(view.out, chosen.first()).into_owned();
+    let sent = &sent;
+    let chosen = if chosen.many() {
+        chosen
+    } else {
+        Chosen::one(&sent)
+    };
+    let along_path = crate::fade_path::on(&chosen.first().kind);
+    let middle_width = (!along_path).then_some(MIDDLE);
+    let preview_rect = picture::columns(ui, middle_width, |ui, board| {
         let room = picture::left_room(board);
         let top = picture::within(ui, room, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            ui.add_enabled_ui(free, |ui| {
+                fade_path::switch(ui, view, chosen.first().id, along_path);
+                if along_path {
+                    fade_path::left(ui, view, chosen);
+                }
+            });
+            if along_path {
+                return ui.min_rect().bottom();
+            }
             let has = !chosen.many() && target(&view.doc.store, chosen.first()).is_some();
             let take = ui
                 .add_enabled_ui(free && has, |ui| {
@@ -134,13 +154,19 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         );
         picture::within(ui, foot, |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
-            levels::foot(ui, view, chosen);
+            ui.spacing_mut().interact_size.y = Size::Small.height();
+            levels::foot(ui, view, chosen, (87.0, 70.0), 8.0);
         });
+        if along_path {
+            return;
+        }
         picture::within(ui, picture::middle_room(board), |ui| {
             ui.add_enabled_ui(free, |ui| middle(ui, view, chosen));
         });
     });
-    if preview_rect.width() > 1.0 {
+    if along_path {
+        ui.scope(|ui| fade_path::show(ui, view, chosen, preview_rect));
+    } else if preview_rect.width() > 1.0 {
         let response = ui.interact(
             preview_rect,
             egui::Id::unique("fade geometry preview"),
