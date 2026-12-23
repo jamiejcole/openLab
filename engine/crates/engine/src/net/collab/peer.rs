@@ -22,6 +22,9 @@ const BYTES_AT_ONCE: u64 = 64 * 1024 * 1024;
 /// What acting on it for a microsecond costs: three times what is earned in one, so that the
 /// whole takes a quarter of a processor at most for long.
 const WORK_COST: u64 = 3 * BYTES_PER_SECOND / 1_000_000;
+/// The longest rest from reading. One message costs less, and the show computer waits longer for
+/// the answer to a ping: work that seems to have taken hours, as the machine slept, costs no more.
+const MAX_REST: Duration = Duration::from_secs(10);
 /// What a frame and a message cost beside their bytes, so that small ones are bounded too.
 const FRAME_COST: u64 = 1024;
 const MESSAGE_COST: u64 = 3 * 1024;
@@ -68,6 +71,7 @@ impl HostTime {
 #[derive(Debug)]
 struct Allowance {
     left: u64,
+    /// Earned until then: ahead of the clock while more was read than that.
     at: Instant,
 }
 
@@ -90,8 +94,9 @@ impl Allowance {
         let owed = cost - self.left;
         self.left = 0;
         let rest = Duration::from_micros(owed.saturating_mul(1_000_000) / BYTES_PER_SECOND);
-        // Paid with the time until then.
-        self.at = now.checked_add(rest).unwrap_or(now);
+        // Paid with the time until then, after what is still owed.
+        let until = |from: Instant, rest| from.checked_add(rest).unwrap_or(from);
+        self.at = until(self.at.max(now), rest).min(until(now, MAX_REST));
         Some(self.at)
     }
 }
@@ -260,5 +265,17 @@ mod tests {
             allowance.take(BYTES_PER_SECOND, later),
             Some(later + second)
         );
+        // What is charged during a rest comes on top of it, also by a clock read earlier.
+        let rest = allowance.take(BYTES_PER_SECOND, later);
+        assert_eq!(rest, Some(later + 2 * second));
+        let rest = allowance.take(BYTES_PER_SECOND / 2, start);
+        assert_eq!(rest, Some(later + 5 * second / 2));
+        // However long something seems to have taken, reading goes on soon, and at the full rate.
+        for _ in 0..3 {
+            let rest = allowance.take(u64::MAX, later);
+            assert_eq!(rest, Some(later + MAX_REST));
+        }
+        let paid = later + MAX_REST + second;
+        assert_eq!(allowance.take(BYTES_PER_SECOND, paid), None);
     }
 }
