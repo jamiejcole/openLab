@@ -7551,3 +7551,107 @@ fn the_help_menu_says_what_it_has_nothing_to_show_for() {
         assert!(!s.shows(says));
     }
 }
+
+/// How a Network cue's 1D graph and 2D canvas are left with a point chosen, and the points they
+/// hold.
+type Chosen = (fn() -> Screen, fn(&Screen) -> usize);
+
+fn chosen_on_network() -> [(&'static str, Chosen); 2] {
+    fn graph() -> Screen {
+        let (mut s, _socket) = network_cue();
+        make_fade(&mut s, "/x #v#", "1D fade", "10");
+        choose_in(&mut s, strings::NET_SHAPE, &["Custom shape"]);
+        s.click_at(graph_at(&s, 0.5, 0.8), NONE);
+        s.settle();
+        s
+    }
+    fn canvas() -> Screen {
+        let (mut s, _socket) = network_cue();
+        draw_two(&mut s);
+        choose_all_points(&mut s);
+        s
+    }
+    [
+        ("1D", (graph, |s| network(s).fade_curve.points.len())),
+        ("2D", (canvas, |s| network(s).path.points.len())),
+    ]
+}
+
+/// Delete never removes a cue while a point is drawn chosen, and removes it while none is,
+/// whatever key or menu came before.
+#[test]
+fn delete_takes_the_chosen_point_and_else_the_cue_on_a_network_fade() {
+    let keys = [
+        Key::ArrowUp,
+        Key::ArrowDown,
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::Tab,
+        Key::Delete,
+        Key::Backspace,
+    ];
+    for (name, (chosen, points)) in chosen_on_network() {
+        for (key, menu) in keys.iter().flat_map(|k| [(*k, false), (*k, true)]) {
+            let told = format!("{name} {key:?} menu={menu}");
+            let mut s = chosen();
+            let rows = s.row_names().len();
+            if menu {
+                open_and_close(&mut s, strings::NET_RATE);
+            }
+            let mut had = points(&s);
+            s.key(NONE, key);
+            if !matches!(key, Key::Delete | Key::Backspace) {
+                had = points(&s);
+                s.key(NONE, Key::Delete);
+            }
+            assert_eq!(s.row_names().len(), rows, "{told}: the cue stays");
+            assert!(points(&s) < had, "{told}: a point goes");
+            if matches!(key, Key::Delete | Key::Backspace) {
+                s.key(NONE, Key::Delete);
+                assert_eq!(s.row_names().len(), rows - 1, "{told}: then the cue");
+            }
+        }
+    }
+}
+
+/// No key acts on a chosen point while a menu is open over it.
+#[test]
+fn an_open_menu_keeps_the_keys_from_a_network_fades_chosen_points() {
+    for (name, (chosen, points)) in chosen_on_network() {
+        for key in [
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::ArrowLeft,
+            Key::ArrowRight,
+            Key::Tab,
+            Key::Delete,
+            Key::Backspace,
+        ] {
+            let mut s = chosen();
+            let rows = s.row_names().len();
+            let before = (points(&s), network(&s).clone());
+            let at =
+                s.h.get_by_role_and_label(Role::ComboBox, strings::NET_RATE)
+                    .rect();
+            s.click_at(at.center(), NONE);
+            s.settle();
+            s.key(NONE, key);
+            assert_eq!(s.row_names().len(), rows, "{name} {key:?}: the cue stays");
+            assert_eq!((points(&s), network(&s).clone()), before, "{name} {key:?}");
+        }
+    }
+}
+
+/// A chosen point an undo took away no longer holds Delete.
+#[test]
+fn delete_removes_the_cue_once_undo_took_the_chosen_point() {
+    for (name, (chosen, points)) in chosen_on_network() {
+        let mut s = chosen();
+        let rows = s.row_names().len();
+        while points(&s) > 0 {
+            s.key(CTRL, Key::Z);
+        }
+        s.key(NONE, Key::Delete);
+        assert_eq!(s.row_names().len(), rows - 1, "{name}");
+    }
+}

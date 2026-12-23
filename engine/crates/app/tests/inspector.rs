@@ -1067,11 +1067,11 @@ fn a_point_put_on_a_built_in_fade_is_chosen_and_delete_removes_it() {
     s.key(PLAIN, Key::Delete);
     s.settle();
     assert_eq!(points(&s), 0);
-    // Nothing is chosen now: Delete again changes nothing.
-    let before = timing(&s);
+    // Nothing is chosen now: Delete is the cue list's.
+    let rows = s.row_names().len();
     s.key(PLAIN, Key::Delete);
     s.settle();
-    assert_eq!(timing(&s), before);
+    assert_eq!(s.row_names().len(), rows - 1);
 }
 
 /// Opens a menu of the menu bar and closes it with Escape.
@@ -3666,4 +3666,116 @@ fn the_stage_pop_up_adds_a_stage_and_opens_the_video_settings() {
         s.window().settings_page,
         openlab_app::ui::settings::Page::Video
     );
+}
+
+/// A Fade's curve graph and a built-in fade's waveform with a point chosen, and the points they
+/// hold.
+type Chosen = (fn() -> Screen, fn(&Screen) -> usize);
+
+fn chosen_fade_points() -> [(&'static str, Chosen); 2] {
+    fn curve() -> Screen {
+        let mut s = Screen::workspace();
+        with_cue(&mut s, "Fade", "Curve");
+        choose(&mut s, "Curve shape", "Custom");
+        let graph = widget(&s, Role::Image, "Curve of a level going up");
+        s.click_at(graph.lerp_inside(egui::vec2(0.25, 0.5)), PLAIN);
+        s.settle();
+        s
+    }
+    fn wave() -> Screen {
+        let mut s = Screen::workspace();
+        audio_cue(&mut s);
+        press(&mut s, Role::Tab, "Timing & Loops");
+        press(&mut s, Role::CheckBox, strings::BUILT_IN_FADES);
+        let wave = widget(&s, Role::Image, "Waveform");
+        let (top, bottom) = (wave.top() + 18.0 + 3.0, wave.bottom() - 3.0);
+        let on_line = egui::pos2(wave.left() + 0.125 * wave.width(), (top + bottom) / 2.0);
+        s.drag(on_line, on_line + egui::vec2(0.0, -10.0));
+        s
+    }
+    [
+        ("Fade curve", (curve, |s| fade_curve(s).rising.points.len())),
+        (
+            "waveform",
+            (wave, |s| {
+                timing(s)
+                    .shape
+                    .flatten()
+                    .map_or(0, |shape| shape.rising.points.len())
+            }),
+        ),
+    ]
+}
+
+const POINT_KEYS: [Key; 7] = [
+    Key::ArrowUp,
+    Key::ArrowDown,
+    Key::ArrowLeft,
+    Key::ArrowRight,
+    Key::Tab,
+    Key::Delete,
+    Key::Backspace,
+];
+
+/// Delete never removes a cue while a point is drawn chosen, and removes it while none is,
+/// whatever key or menu came before.
+#[test]
+fn delete_takes_the_chosen_point_and_else_the_cue_on_a_fade() {
+    for (name, (chosen, points)) in chosen_fade_points() {
+        for (key, menu) in POINT_KEYS.iter().flat_map(|k| [(*k, false), (*k, true)]) {
+            let told = format!("{name} {key:?} menu={menu}");
+            let mut s = chosen();
+            assert_eq!(points(&s), 1, "{told}");
+            let rows = s.row_names().len();
+            if menu {
+                open_and_close_menu(&mut s);
+            }
+            let removes = matches!(key, Key::Delete | Key::Backspace);
+            s.key(PLAIN, key);
+            if !removes {
+                s.key(PLAIN, Key::Delete);
+            }
+            s.settle();
+            assert_eq!(s.row_names().len(), rows, "{told}: the cue stays");
+            assert_eq!(points(&s), 0, "{told}: the point goes");
+            if removes {
+                s.key(PLAIN, Key::Delete);
+                s.settle();
+                assert_eq!(s.row_names().len(), rows - 1, "{told}: then the cue");
+            }
+        }
+    }
+}
+
+/// No key acts on a chosen point while a menu is open over it.
+#[test]
+fn an_open_menu_keeps_the_keys_from_a_fades_chosen_point() {
+    for (name, (chosen, points)) in chosen_fade_points() {
+        for key in POINT_KEYS {
+            let mut s = chosen();
+            let rows = s.row_names().len();
+            let at = widget(&s, Role::Button, strings::menu::VIEW).center();
+            s.click_at(at, PLAIN);
+            s.settle();
+            s.key(PLAIN, key);
+            s.settle();
+            assert_eq!(s.row_names().len(), rows, "{name} {key:?}: the cue stays");
+            assert_eq!(points(&s), 1, "{name} {key:?}");
+        }
+    }
+}
+
+/// A chosen point an undo took away no longer holds Delete.
+#[test]
+fn delete_removes_the_cue_once_undo_took_a_fades_chosen_point() {
+    for (name, (chosen, points)) in chosen_fade_points() {
+        let mut s = chosen();
+        let rows = s.row_names().len();
+        while points(&s) > 0 {
+            s.key(Modifiers::COMMAND, Key::Z);
+        }
+        s.key(PLAIN, Key::Delete);
+        s.settle();
+        assert_eq!(s.row_names().len(), rows - 1, "{name}");
+    }
 }

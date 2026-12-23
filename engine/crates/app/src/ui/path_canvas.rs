@@ -6,8 +6,8 @@
 //! the view and the chosen points; each edit it makes is given back as the whole list of points.
 
 use eframe::egui::{
-    self, Align2, Color32, Event, EventFilter, FontId, Key, Modifiers, Painter, PointerButton,
-    Pos2, Rect, Response, Role, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Event, FontId, Key, Modifiers, Painter, PointerButton, Pos2, Rect,
+    Response, Role, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use openlab_core::{FadePath, MAX_PATH_POINTS, Pair};
 
@@ -296,6 +296,8 @@ impl Canvas {
         let mut made = Vec::new();
         self.pointer(ui, response, path, &mut points, locked, &mut made);
         self.keys(ui, response, &mut points, locked, &mut made);
+        self.chosen.retain(|i| *i < points.len());
+        super::curve::holds_keys(ui, response.id, !self.chosen.is_empty(), true);
         self.menu = eframe::egui::Popup::is_any_open(ui.ctx());
         let shown = FadePath {
             points,
@@ -586,17 +588,10 @@ impl Canvas {
     ) {
         let front = ui.input(|i| i.viewport().focused).unwrap_or(true);
         self.keys = response.has_focus() && front && !locked;
-        if !self.keys {
+        if !self.keys || super::controls::menu_open(ui.ctx()) {
             self.choose_all = false;
             return;
         }
-        let filter = EventFilter {
-            tab: false,
-            horizontal_arrows: true,
-            vertical_arrows: true,
-            escape: true,
-        };
-        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, filter));
         if std::mem::take(&mut self.choose_all) {
             self.chosen = (0..points.len()).collect();
         }

@@ -466,6 +466,7 @@ impl Front {
         let place = |typing, list, sheet, recording| keys::Place {
             typing,
             list,
+            delete: false,
             question: doing.question,
             sheet,
             recording,
@@ -956,6 +957,7 @@ pub(crate) mod tests {
         keys::Place {
             typing,
             list,
+            delete: false,
             question: false,
             sheet: false,
             recording: false,

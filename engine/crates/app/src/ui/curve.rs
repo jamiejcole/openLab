@@ -173,6 +173,27 @@ pub fn keeps_keys(ui: &Ui, id: egui::Id) -> bool {
     }
 }
 
+/// What a widget with points says each time it is drawn, `chosen` being whether one is drawn as
+/// chosen. While it has the keys the arrows are its own (`escape` too), and with a point chosen
+/// Tab, so none of them carries the keys off and leaves the point to lose them; with none chosen
+/// Delete is the cue list's.
+pub fn holds_keys(ui: &Ui, id: egui::Id, chosen: bool, escape: bool) {
+    ui.data_mut(|d| d.insert_temp(id.with("none chosen"), !chosen));
+    let filter = egui::EventFilter {
+        tab: chosen,
+        horizontal_arrows: true,
+        vertical_arrows: true,
+        escape,
+    };
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+}
+
+/// Whether `id` was last drawn with points and none of them chosen.
+pub fn none_chosen(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp(id.with("none chosen")))
+        .unwrap_or(false)
+}
+
 impl Graph<'_> {
     /// Draws it in `rect`; the points as an edit makes them, and how far the edit has got.
     pub fn show(&self, ui: &mut Ui, rect: Rect) -> Option<(Vec<CurvePoint>, Phase)> {
@@ -263,6 +284,7 @@ impl Graph<'_> {
                 }
             }
             if response.has_focus()
+                && !super::controls::menu_open(ui.ctx())
                 && ui.input_mut(|i| {
                     i.consume_key(egui::Modifiers::NONE, Key::Delete)
                         || i.consume_key(egui::Modifiers::NONE, Key::Backspace)
@@ -281,6 +303,7 @@ impl Graph<'_> {
             ..self.shape.clone()
         };
         let chosen = place(ui.data(|d| d.get_temp(chosen_id)), &shape.points).filter(|_| editable);
+        holds_keys(ui, self.id, chosen.is_some(), false);
         let dragging = ui
             .data(|d| d.get_temp::<Held>(held_id))
             .and_then(|h| h.dragging);
