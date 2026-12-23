@@ -1461,6 +1461,31 @@ fn an_end_moved_while_streaming_is_where_voice_and_stream_stop() {
     }
 }
 
+/// A voice that lets go of the ring before its stream finished leaves nothing to wait for: the
+/// waits end at once rather than at their timeout (a voice can end between the stream's last
+/// write and the step that marks it finished).
+#[test]
+fn a_wait_ends_when_the_voice_lets_go_of_the_ring() {
+    let (media, info) = marker_file("let-go.wav", 30_000);
+    let mut d = streamer(50);
+    let p = d
+        .prepare(StreamRequest {
+            media,
+            info,
+            seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
+            slices: plan(0..30_000, &[], &[], 0).unwrap(),
+        })
+        .unwrap();
+    assert!(p.handle.wait_primed(FAILSAFE).unwrap());
+    let (voice, h) = p.into_voice(VoiceId(1), 1);
+    drop(voice);
+    assert!(h.wait_written(30_000, FAILSAFE).unwrap());
+    assert!(h.wait_fed(30_000, FAILSAFE).unwrap());
+    assert!(h.frames_written() < 30_000);
+    assert!(!h.is_finished());
+}
+
 /// A moved end the voice and the stream cannot carry out is left alone by both: a looping
 /// entry keeps its length, and an entry with another after it does not grow. The plan plays as
 /// it was.
