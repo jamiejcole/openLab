@@ -1614,14 +1614,21 @@ final class RegionRowView: NSStackView {
 /// column holds a few letters, and a title's end names its display, so the routes still read apart.
 /// (The pop-up cell truncates at the tail whatever `lineBreakMode` says, so the cut is made here.)
 final class MiddleCutPopUpCell: NSPopUpButtonCell {
+    /// The title as it was last drawn.
+    private(set) var drawnTitle = ""
+
     override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
-        guard title.length > 0 else { return super.drawTitle(title, withFrame: frame, in: controlView) }
+        drawnTitle = title.string
+        // With room to spare the frame is only as wide as the title: a title that fits is drawn as it is.
+        guard title.length > 0, title.size().width > frame.width + 1 else {
+            return super.drawTitle(title, withFrame: frame, in: controlView)
+        }
         let attributes = title.attributes(at: 0, effectiveRange: nil)
         // The text is inset a little inside its frame: without the margin AppKit cuts it again.
-        let short = LevelMatrixView.middleCut(
+        drawnTitle = LevelMatrixView.middleCut(
             title.string, width: frame.width - 4, font: attributes[.font] as? NSFont ?? font ?? .systemFont(ofSize: 11))
         return super.drawTitle(
-            NSAttributedString(string: short, attributes: attributes), withFrame: frame, in: controlView)
+            NSAttributedString(string: drawnTitle, attributes: attributes), withFrame: frame, in: controlView)
     }
 }
 

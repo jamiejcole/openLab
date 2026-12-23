@@ -1027,13 +1027,20 @@ final class VideoSettingsTests: XCTestCase {
     }
 
     /// At the stage editor's least width the route column holds a few letters: the two routes' menus
-    /// still draw differently.
+    /// still draw differently. With room for the whole title nothing is cut.
     func testTheStageEditorsRouteMenusReadApartAtItsLeastWidth() async throws {
         let (_, sc) = try await openG4()
         let editor = sc.openStageEditor(ModelID(stageA))
         let window = try XCTUnwrap(editor.window)
-        window.setContentSize(window.contentMinSize)
         await assertEventually { editor.regionRoutePopups.count == 2 }
+        window.setContentSize(NSSize(width: 1100, height: window.contentMinSize.height))
+        window.contentView?.layoutSubtreeIfNeeded()
+        for popup in editor.regionRoutePopups {
+            _ = try renderView(popup)
+            XCTAssertEqual(
+                (popup.cell as? MiddleCutPopUpCell)?.drawnTitle, popup.titleOfSelectedItem, "whole where it fits")
+        }
+        window.setContentSize(window.contentMinSize)
         window.contentView?.layoutSubtreeIfNeeded()
         let drawn = try editor.regionRoutePopups.map { popup in
             let image = try renderView(popup)
