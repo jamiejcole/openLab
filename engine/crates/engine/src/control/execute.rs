@@ -332,6 +332,7 @@ impl DocCx<'_> {
     fn after(&mut self, fx: Effects) -> Vec<Input> {
         let Effects {
             commands,
+            chains,
             feedback,
             deferred,
             notices,
@@ -341,6 +342,8 @@ impl DocCx<'_> {
             pictured,
             hand_overs,
         } = fx;
+        let mut commands = commands;
+        let mut notices = notices;
         // Of a Video cue's voice only failures are passed on: its run's length, end and
         // devamp are its picture's to tell. Dropped here, where every report of the voices
         // passes, whichever way it was made (an event, a lost event made up for, a device
@@ -364,7 +367,12 @@ impl DocCx<'_> {
         for message in warnings {
             self.log(LogLevel::Warn, message);
         }
+        let chains = self.place_chains(&mut commands, chains, &mut notices);
         self.send_commands(commands);
+        for (at, command) in chains {
+            self.eng.send_effects(at, command);
+        }
+        self.order_chains();
         self.doc.deferred.extend(deferred);
         for key in reprobe {
             self.doc.media.reprobe(&key);

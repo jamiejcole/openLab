@@ -7,6 +7,7 @@ use openlab_audio::CommandKind;
 use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueState, Input, SampleTime, descendants};
 
+use super::voices::Effects;
 use super::{Control, DocCx, voices};
 
 impl DocCx<'_> {
@@ -80,7 +81,8 @@ impl DocCx<'_> {
     /// Stops voices still sounding for cues that no longer own them: a tail an underrun made
     /// longer than the action's known length, after the engine completed the action on its
     /// planned end. The engine has nothing left to stop there, so a
-    /// Panic, a hard stop or a reset would leave it sounding.
+    /// Panic, a hard stop or a reset would leave it sounding. What the engine lets ring of such a
+    /// cue's effects rings on.
     pub(super) fn silence_orphans(&mut self, scope: Scope, now: SampleTime) {
         let engine = self.doc.model.engine();
         let owned = |cue: CueId, run: openlab_core::RunId| {
@@ -118,14 +120,18 @@ impl DocCx<'_> {
             _ => openlab_audio::Fade::NONE,
         };
         let floor = self.stop_floor();
-        let commands = orphans
-            .into_iter()
-            .map(|voice| {
-                let at = self.doc.voices.stop_date(voice, now, floor);
-                (at, CommandKind::StopVoice { voice, fade })
-            })
-            .collect();
-        self.send_commands(commands);
+        let mut fx = Effects::default();
+        for (voice, run, plays) in orphans {
+            let at = self.doc.voices.stop_date(voice, now, floor);
+            if !self.doc.model.engine().lets_ring(run) {
+                fx.commands
+                    .push((at, CommandKind::StopVoice { voice, fade }));
+            } else if plays && fade.frames == 0 {
+                // Its own sound goes; the engine stops what rings where it is to stop.
+                self.doc.voices.release_voice(voice, at, &mut fx);
+            }
+        }
+        self.follow(fx, now);
     }
 }
 
@@ -175,7 +181,8 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Go { list } => Input::Go { list },
         TransportAction::Panic => Input::Panic,
         TransportAction::GoFrom { list, cue } => Input::GoFrom { list, cue },
-        TransportAction::StopAll | TransportAction::HardStopAll => Input::StopAll,
+        TransportAction::StopAll => Input::StopAll,
+        TransportAction::HardStopAll => Input::HardStopAll,
         TransportAction::PanicCue { cue } => Input::PanicCue { cue },
         TransportAction::PauseAll => Input::PauseAll,
         TransportAction::ResumeAll => Input::ResumeAll,
@@ -194,10 +201,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         }
         TransportAction::Start { cue } => Input::Start { cue },
         TransportAction::Stop { cue, fade_out } => Input::Stop { cue, fade_out },
-        TransportAction::HardStop { cue } => Input::Stop {
-            cue,
-            fade_out: None,
-        },
+        TransportAction::HardStop { cue } => Input::HardStop { cue },
         TransportAction::Pause { cue } => Input::Pause { cue },
         TransportAction::Resume { cue } => Input::Resume { cue },
         TransportAction::Load { cue, at } => Input::Load { cue, time: at },

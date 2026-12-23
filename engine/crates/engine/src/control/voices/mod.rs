@@ -19,7 +19,7 @@
 //! sound). The other frame counts of its commands are converted where commands are routed to
 //! the device.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -48,6 +48,8 @@ const GONE_LIMIT: usize = 4096;
 pub struct Effects {
     /// Mixer commands, in the order the actions came (sent as one batch).
     pub commands: Vec<(SampleTime, CommandKind)>,
+    /// What to do to the voices' effects, sent after `commands`, in order.
+    pub chains: Vec<(SampleTime, ChainCommand)>,
     /// Feedback to hand to the engine at once (no sample of its own: failures).
     pub feedback: Vec<Input>,
     /// Feedback dated `at`, handed to the engine only once `now > at`.
@@ -319,6 +321,14 @@ pub struct VoiceRec {
     /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
     /// it moves from): its start, or a move's, plays them.
     fades: Option<Box<Fades>>,
+    /// Its source's channels, once it is in the mixer.
+    channels: u16,
+    /// The effects it plays through; `None` for a cue that never had any.
+    rack: Option<Box<chains::Rack>>,
+    /// It was told to stop, its effects ringing on.
+    released: bool,
+    /// The mixer lists it as only ringing, though its end was not reported yet.
+    rings_untold: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -747,6 +757,8 @@ impl VoiceRec {
 struct Prime {
     ready: Box<Ready>,
     sig: Sig,
+    /// Its effects, their chain made ahead.
+    rack: Option<Box<chains::Rack>>,
 }
 
 /// What a primed stream was built from; it is used only while the cue still matches.
@@ -789,6 +801,17 @@ pub struct Voices {
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
+    /// Voices let go for one that took over their run, which their effects ring on for.
+    trails: HashMap<VoiceId, RunId>,
+    /// Voices that are over and whose effects ring on.
+    rings: HashMap<VoiceId, chains::Ring>,
+    /// Runs with effects whose own voice is over, until the cue engine was told that nothing of
+    /// them sounds any more.
+    left: BTreeMap<RunId, chains::Left>,
+    /// Primed cues whose chains are to be asked for, most urgent first.
+    ahead: Vec<CueId>,
+    /// The sample the values Fade cues move are sent on next.
+    next_step: SampleTime,
 }
 
 /// Why a move could not be made in step (`Voices::give_up_move`).
@@ -939,6 +962,7 @@ impl Voices {
 }
 
 mod actions;
+mod chains;
 mod end_time;
 mod events;
 mod priming;
@@ -947,6 +971,7 @@ mod rate;
 pub(in crate::control) use rate::respeed;
 mod replan;
 
+pub(super) use chains::{ChainCommand, Installed};
 pub(super) use end_time::{Planned, new_end};
 pub(super) use replan::replanned;
 
@@ -1243,6 +1268,10 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         hard_swap: false,
         hands_over: false,
         fades: None,
+        channels: 0,
+        rack: None,
+        released: false,
+        rings_untold: false,
     }
 }
 
@@ -1453,7 +1482,7 @@ pub fn to_curve(c: FadeCurve) -> Curve {
 }
 
 /// The mixer gain `p` names; `None` for a picture's value (VID-05), which no voice has, and for
-/// the rate, which is its stream's, or an effect's value (no voice has effects yet).
+/// the rate, which is its stream's, or an effect's value (`Voices::fade_effect`).
 fn target(p: LevelParam) -> Option<GainTarget> {
     let clamp = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
     Some(match p {

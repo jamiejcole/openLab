@@ -91,6 +91,12 @@ impl Control {
                     d.waveforms.partial(ticket, &partial);
                 }
             }
+            Inbox::Chain { doc, ticket, chain } => {
+                self.eng.chains.answered();
+                if let Some(mut cx) = self.cx_of(doc) {
+                    cx.chain_built(ticket, chain);
+                }
+            }
             Inbox::Doc(answer) => self.doc_answer(answer),
             Inbox::Copy(answer) => self.copy_answer(answer),
             Inbox::Watch(WatchAnswer::Batch(batch)) => self.eng.watch_batches.push(batch),
