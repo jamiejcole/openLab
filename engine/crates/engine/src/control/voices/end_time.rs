@@ -121,6 +121,11 @@ impl Planned {
         self.speed = speed;
     }
 
+    /// An end edited since dropped entries: what it dropped is not in the table any more.
+    pub fn is_cut(&self) -> bool {
+        self.sealed
+    }
+
     /// Whether a table planned from this may grow its last entry.
     pub fn grows(&self) -> bool {
         !self.sealed
@@ -214,6 +219,11 @@ impl VoiceRec {
         }
     }
 
+    /// The table handed on to it was cut to nothing: its cue's end is behind where it starts.
+    pub(super) fn nothing_rests(&self) -> bool {
+        self.rest.as_ref().is_some_and(|(t, _)| t.is_empty())
+    }
+
     /// The action's length, in the core's count, once the voice plays its table from sample
     /// `t` on: where it is then plus what is left of the table (after its devamp cuts).
     /// `None` while what is left loops for ever.
@@ -277,6 +287,7 @@ impl Voices {
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
+        r.freeze(env.now);
         let Some(planned) = r.planned_now().filter(|p| p.end_time != end).cloned() else {
             return;
         };

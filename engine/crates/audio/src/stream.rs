@@ -1440,8 +1440,9 @@ struct Task {
     step_frames: u64,
     handled_cut: Option<u64>,
     cut: Option<Cut>,
-    /// Frames of the last entry already in the ring when a new end put the cursor past it:
-    /// where it is written on from if that entry grows again.
+    /// Frames of the last entry the voice already has (in the ring, or in the exit buffer it
+    /// continues from) when a new end or a cut put the cursor past it: where it is written on
+    /// from if that entry grows again. `None`: as many as the table has.
     last_written: Option<u64>,
     /// A new end dropped entries the ring may already hold: the last entry can no longer grow.
     sealed: bool,
@@ -1932,6 +1933,14 @@ impl Task {
         };
         let (entry, play, off) = self.advance(target, e as u64);
         self.restart_feed(target, e);
+        // What was written of the last entry before the cut is stale now. Where the exit buffer
+        // reaches the table's end, the last entry's frames in it are the ones the voice has: a
+        // buffer made before the end moved earlier holds more of it than the table does.
+        self.last_written = (entry >= self.slices.len()).then(|| {
+            let before = self.slices.get(target..).and_then(|s| s.split_last());
+            let before = before.map_or(0, |(_, b)| crate::plan::total_frames(b).unwrap_or(0));
+            (e as u64).saturating_sub(before)
+        });
         self.cut = None;
         self.entry = entry;
         self.play = play;
@@ -3016,14 +3025,29 @@ mod tests {
 
     /// Reference model: the frames a voice plays for `slices` (frame `i` of the source holds
     /// `mark(i)`), leaving the loop under way at the end of the play that ends on each voice
-    /// frame in `leaves` (`true`: ending there), `n` frames, silence after the end. Panics if a
-    /// leave is not on the end of a loop's play.
-    fn model(slices: &[Slice], leaves: &[(u64, bool)], n: usize) -> Vec<f32> {
+    /// frame in `leaves` (`true`: ending there), `n` frames, silence after the end. From voice
+    /// frame `at` of each of `ends` on, the table ends with entry `k`, `frames` long. Panics if
+    /// a leave is not on the end of a loop's play.
+    fn model(slices: &[Slice], leaves: &[(u64, bool)], ends: &[End], n: usize) -> Vec<f32> {
+        let mut slices = slices.to_vec();
         let mut out = Vec::new();
         let (mut entry, mut play, mut off, mut t) = (0usize, 0u32, 0u64, 0u64);
         let mut used = 0;
         'play: while out.len() < n {
+            for &(_, (k, frames)) in ends.iter().filter(|(at, _)| *at == t) {
+                if entry > k || (entry == k && off >= frames) {
+                    // Over here: a devamp given on this very frame leaves nothing.
+                    used += leaves.iter().filter(|(at, _)| *at == t).count();
+                    break 'play;
+                }
+                slices.truncate(k + 1);
+                slices[k].frames = frames;
+            }
             let Some(s) = slices.get(entry) else { break };
+            if off > 0 && entry + 1 == slices.len() && s.plays == Plays::Times(1) {
+                // A leave announced for the end this slice, the last, had before it moved.
+                used += leaves.iter().filter(|(at, _)| *at == t).count();
+            }
             out.push(mark(s.start + off));
             off += 1;
             t += 1;
@@ -3057,6 +3081,9 @@ mod tests {
         out
     }
 
+    /// A new end: the voice frame it is given on, and the table's last entry and its frames.
+    type End = (u64, (usize, u64));
+
     /// Equal, or the first frame that differs.
     fn same(out: &[f32], want: &[f32]) -> Result<(), String> {
         match out.iter().zip(want).position(|(a, b)| a != b) {
@@ -3073,33 +3100,70 @@ mod tests {
 
     /// Plays `slices` from a hand-stepped worker, sending a devamp (stop?) at the start of the
     /// blocks in `devamps` and holding the worker for the blocks in `held` (64-frame block
-    /// indices); otherwise the worker settles before each block. Returns the output and the
-    /// leaves the mixer announced, for `model`.
+    /// indices); otherwise the worker settles before each block. Each of `ends` (on a block's
+    /// first frame) is given to the voice and the stream; the worker takes one that grows the
+    /// table at once, as the voice may need its frames. Returns the output and the leaves the
+    /// mixer announced, for `model`.
     fn drive(
         slices: &[Slice],
         exit_ms: u32,
         devamps: &[(usize, bool)],
+        ends: &[End],
         held: &dyn Fn(usize) -> bool,
         n: usize,
     ) -> (Vec<f32>, Vec<(u64, bool)>, crate::MixerController) {
-        let frames = slices.iter().map(|s| s.start + s.frames).max().unwrap();
+        drive_at(Speed::ONE, slices, exit_ms, devamps, ends, held, n)
+    }
+
+    /// [`drive`] at `speed` (`slices` in played frames; the file is 60 000 frames long).
+    fn drive_at(
+        speed: Speed,
+        slices: &[Slice],
+        exit_ms: u32,
+        devamps: &[(usize, bool)],
+        ends: &[End],
+        held: &dyn Fn(usize) -> bool,
+        n: usize,
+    ) -> (Vec<f32>, Vec<(u64, bool)>, crate::MixerController) {
+        let frames = if speed.is_one() {
+            slices.iter().map(|s| s.start + s.frames).max().unwrap()
+        } else {
+            60_000
+        };
         let pre =
             crate::decode::Preloaded::from_samples(1, 48_000, (0..frames).map(mark).collect());
         let mut cfg = StreamerConfig::new(48_000);
         cfg.exit_ms = exit_ms;
         cfg.buffer_ms = 200;
-        let (_d, mut t, p) = hand_task(cfg, pre, slices.to_vec());
+        let (_d, mut t, p) = hand_task_at(cfg, pre, slices.to_vec(), speed);
         settle(&mut t);
         let (mut ctl, mut r) = mixer();
-        let _h = play(&mut ctl, p);
+        let h = play(&mut ctl, p);
+        let mut table = slices.to_vec();
         let mut out = Vec::new();
         let mut leaves: Vec<(u64, bool)> = Vec::new();
         let mut block = 0;
         let mut ended = false;
         while out.len() < n {
+            let mut grown = false;
+            for &(at, (entry, frames)) in ends.iter().filter(|(at, _)| *at == out.len() as u64) {
+                let voice = VoiceId(1);
+                ctl.send(
+                    at,
+                    crate::CommandKind::EndAt {
+                        voice,
+                        entry,
+                        frames,
+                    },
+                );
+                h.set_end(entry, frames);
+                grown = frames > table[entry].frames;
+                table.truncate(entry + 1);
+                table[entry].frames = frames;
+            }
             // Steps until idle; a stream whose voice has let go of the ring is done.
             for _ in 0..10_000 {
-                if ended || held(block) {
+                if ended || (held(block) && !grown) {
                     break;
                 }
                 match t.step() {
@@ -3156,14 +3220,94 @@ mod tests {
         // boundary); the worker is held from the first devamp until block 60 (3840).
         let devamps = [(30, false), (36, false), (51, false)];
         let held = |b: usize| (30..60).contains(&b);
-        let (out, leaves, ctl) = drive(&slices, 250, &devamps, &held, 20_000);
+        let (out, leaves, ctl) = drive(&slices, 250, &devamps, &[], &held, 20_000);
         assert_eq!(leaves, vec![(2_000, false), (3_100, false)]);
-        same(&out, &model(&slices, &leaves, out.len())).unwrap();
+        same(&out, &model(&slices, &leaves, &[], out.len())).unwrap();
         assert_eq!(ctl.underrun_frames(), 0);
     }
 
-    /// Random tables and devamp sequences against the reference model, with the worker held
-    /// for stretches shorter than an exit buffer after some devamps.
+    /// An end moved earlier, a devamp out of the loop before it, then the end moved later: the
+    /// stream goes on from what it wrote (or its loop exit has) of the last slice since the
+    /// devamp, so no frame of it is missed or played twice.
+    #[test]
+    fn an_end_moved_later_after_a_devamp_goes_on_from_what_was_written_since() {
+        let slices = crate::plan(0..8_000, &[1_000], &[Plays::Times(8), Plays::Times(1)], 0);
+        let slices = slices.unwrap();
+        // The ring holds the whole plan at the start. The last slice ends inside the 960-frame
+        // exit; past it; and as it did, but shorter than its exit.
+        for (exit_ms, ends) in [
+            (20, vec![(64, (1, 500)), (2_304, (1, 6_000))]),
+            (20, vec![(64, (1, 3_000)), (2_304, (1, 6_000))]),
+            (250, vec![(64, (1, 3_000)), (2_304, (1, 6_000))]),
+        ] {
+            let (out, leaves, ctl) =
+                drive(&slices, exit_ms, &[(20, false)], &ends, &|_| false, 12_032);
+            assert_eq!(leaves, vec![(2_000, false)]);
+            let want = model(&slices, &leaves, &ends, out.len());
+            same(&out, &want).unwrap_or_else(|e| panic!("exit {exit_ms} {ends:?}: {e}"));
+            assert_eq!(ctl.underrun_frames(), 0);
+            // At another rate: as the table that ended at the last end all along.
+            let mut long = slices.clone();
+            long[1].frames = 6_000;
+            for keep_pitch in [false, true] {
+                let speed = Speed::new(1.5, keep_pitch);
+                let play = |table: &[Slice], ends: &[End]| {
+                    drive_at(
+                        speed,
+                        table,
+                        exit_ms,
+                        &[(20, false)],
+                        ends,
+                        &|_| false,
+                        12_032,
+                    )
+                    .0
+                };
+                same(&play(&slices, &ends), &play(&long, &[]))
+                    .unwrap_or_else(|e| panic!("{speed:?} exit {exit_ms} {ends:?}: {e}"));
+            }
+        }
+    }
+
+    /// The order behind a wait that sat out its timeout on a loaded machine: the worker writes
+    /// the last frames, and before its next step (which marks the stream finished) the end is
+    /// moved earlier and the voice ends there and lets go of the ring. That step drops the
+    /// stream, so it must also end every wait for frames.
+    #[test]
+    fn a_voice_that_ends_before_its_stream_is_marked_finished_leaves_no_wait() {
+        let pre = crate::decode::Preloaded::from_samples(1, 48_000, (0..6_000).map(mark).collect());
+        let slices = crate::plan(0..6_000, &[], &[], 0).unwrap();
+        let (_d, mut t, p) = hand_task(StreamerConfig::new(48_000), pre, slices);
+        for _ in 0..10 {
+            if t.written < 6_000 {
+                assert!(matches!(t.step(), Progress::Worked));
+            }
+        }
+        let (mut ctl, mut r) = mixer();
+        let h = play(&mut ctl, p);
+        assert_eq!((h.frames_written(), h.is_finished()), (6_000, false));
+        let end = crate::CommandKind::EndAt {
+            voice: VoiceId(1),
+            entry: 0,
+            frames: 1_000,
+        };
+        ctl.send(640, end);
+        h.set_end(0, 1_000);
+        let mut out = Vec::new();
+        render_to(&mut r, &mut out, 1_024, None);
+        ctl.pump();
+        // Nothing has told a waiter yet that no more is coming.
+        assert!(!h.wait_written(6_001, Duration::ZERO).unwrap());
+        assert!(matches!(t.step(), Progress::Done));
+        assert!(h.wait_written(6_001, Duration::ZERO).unwrap());
+        assert!(h.wait_fed(6_001, Duration::ZERO).unwrap());
+        assert!(h.wait_cut_seen(Duration::ZERO).unwrap());
+        let want: Vec<f32> = (0..1_000).map(mark).chain([0.0; 24]).collect();
+        same(&out, &want).unwrap();
+    }
+
+    /// Random tables, devamp sequences and moved ends against the reference model, with the
+    /// worker held for stretches shorter than an exit buffer after some devamps.
     #[test]
     fn random_devamp_sequences_play_as_the_model() {
         let mut x = 0x9e37_79b9_u32;
@@ -3212,12 +3356,55 @@ mod tests {
                 b += h;
             }
             let held = |blk: usize| holds.iter().any(|h| h.contains(&blk));
-            let (out, leaves, ctl) = drive(&slices, exit_ms, &devamps, &held, 600 * 64);
-            assert_eq!(ctl.underrun_frames(), 0, "case {case}: {slices:?}");
-            let want = std::panic::catch_unwind(|| model(&slices, &leaves, out.len()))
+            // In half the cases the end moves now and then, as the engine moves it: in a slice
+            // played once, and later only while no slice after it was dropped.
+            let mut ends: Vec<End> = Vec::new();
+            let mut table = slices.clone();
+            let whole = table.last().map_or(0, |s| s.frames);
+            let mut dropped = false;
+            let mut b = 1;
+            while case % 2 == 1 && b < 600 {
+                b += 1 + rnd(60) as usize;
+                let last = table.len() - 1;
+                let k = if rnd(12) == 0 {
+                    rnd(last as u32 + 1) as usize
+                } else {
+                    last
+                };
+                let split = k > 0 && table[k - 1].index == table[k].index;
+                if table[k].plays != Plays::Times(1)
+                    || split
+                    || table.get(k + 1).is_some_and(|n| n.index == table[k].index)
+                {
+                    continue;
+                }
+                let drops = dropped || k < last;
+                let most = if drops { table[k].frames } else { whole };
+                let most = if rnd(2) == 0 { most.min(9_000) } else { most };
+                // An exit buffer holds no more than the table had: a last slice cut shorter
+                // than the worker is held (and then lengthened) is an underrun, not a fault.
+                let least = (max_hold as u64 + 1) * 64;
+                if most <= least {
+                    continue;
+                }
+                let frames = least + u64::from(rnd((most - least) as u32));
+                dropped = drops;
+                table.truncate(k + 1);
+                table[k].frames = frames;
+                ends.push((b as u64 * 64, (k, frames)));
+            }
+            let (out, leaves, ctl) = drive(&slices, exit_ms, &devamps, &ends, &held, 600 * 64);
+            assert_eq!(
+                ctl.underrun_frames(),
+                0,
+                "case {case}: {slices:?} {ends:?} {leaves:?}"
+            );
+            let want = std::panic::catch_unwind(|| model(&slices, &leaves, &ends, out.len()))
                 .unwrap_or_else(|_| panic!("case {case}: {slices:?} exit {exit_ms} {devamps:?}"));
             if let Err(e) = same(&out, &want) {
-                panic!("case {case}: {e}: {slices:?} exit {exit_ms} leaves {leaves:?}");
+                panic!(
+                    "case {case}: {e}: {slices:?} exit {exit_ms} leaves {leaves:?} ends {ends:?}"
+                );
             }
         }
     }
@@ -3256,7 +3443,7 @@ mod tests {
             out.extend(buf);
             assert_eq!(ctl.underrun_frames(), 0, "underrun by frame {}", out.len());
         }
-        same(&out, &model(&slices, &[], out.len())).unwrap();
+        same(&out, &model(&slices, &[], &[], out.len())).unwrap();
         // Every exit was still built along the way.
         assert!(
             (1..59)

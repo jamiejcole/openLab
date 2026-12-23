@@ -317,6 +317,9 @@ pub struct VoiceRec {
     /// Taking over from a voice with a devamp answered: frames of its table to where it leaves
     /// that loop, told again as it starts (at another rate that is another sample).
     leaves: Option<u64>,
+    /// Where it is paused, by the plan it had then: what each edit of its cue's times is planned
+    /// from until the resume ([`replan::Frozen`]).
+    frozen: Option<Box<replan::Frozen>>,
     /// The time and loops its table was planned from (`None`: not known, a table handed on
     /// from elsewhere without them), for an end time edited while it plays.
     planned: Option<Box<Planned>>,
@@ -1314,6 +1317,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         release_fade: Fade::NONE,
         relocated: false,
         rest: None,
+        frozen: None,
         swap_limit: 0,
         retry_at: None,
         gave_up: 0,

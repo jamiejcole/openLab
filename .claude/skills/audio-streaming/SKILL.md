@@ -146,6 +146,8 @@ Leaving a loop early (devamp) is the one place the ring cannot be ahead: it is F
 **A new end while it plays** (`StreamHandle::set_end(entry, frames)`, sent with the voice's `CommandKind::EndAt`): entry `entry` becomes the table's last, `frames` long, taken on the worker's next step (it is woken), the same way the voice takes it.
 - Shorter: nothing past it is written; frames already in the ring past it are never read, as the voice stops there.
 - Longer (the last entry, played once, inside the file): written on from what the ring holds of the entry, so a shortening followed by a lengthening neither repeats nor misses a frame (`last_written`).
+- A devamp's cut starts that count afresh: from then on it is what the exit buffer and the ring have of the entry since the cut (`jump`), so shortened, devamped and lengthened again it still neither repeats nor misses a frame.
+- Known limit: an exit buffer is made once. Made while the table ended a few ms after the loop, it stays that short when the end moves later, so a devamp just before the loop's boundary can underrun for as long as the worker takes (silence, counted; no frame lost).
 - A shortening that drops later entries the ring may hold seals the stream: its last entry never grows again (the engine never asks it to). A looping entry never changes length.
 - Until the worker has taken it the stream does not count as finished (`is_finished`, `wait_fed`, `wait_written`), so the offline driver never renders ahead of a lengthening.
 
