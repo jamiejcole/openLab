@@ -1312,6 +1312,8 @@ impl<P: Platform> Host<P> {
                 offset,
                 geometry,
                 text,
+                // Taken and not drawn: blend modes and effects are not drawn yet (VID-10).
+                look: _,
             } => {
                 self.drop_picture(picture);
                 if !self.stages.iter().any(|s| s.id == stage) {
@@ -1433,7 +1435,11 @@ impl<P: Platform> Host<P> {
             }
             ToStage::Unload { picture } => self.drop_picture(picture),
             // Drawn so from the next frame; its run (and the decoder) are untouched.
-            ToStage::Geometry { picture, geometry } => match self.pics.get_mut(&picture) {
+            ToStage::Geometry {
+                picture,
+                geometry,
+                look: _,
+            } => match self.pics.get_mut(&picture) {
                 Some(p) => p.geometry = geometry,
                 None => return,
             },
@@ -2990,6 +2996,10 @@ fn starved_reason() -> String {
 
 /// What the reader thread hands the loop: a message, a warning about a line it skipped, or the
 /// end of input.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one a line, moved straight to the loop"
+)]
 enum Incoming {
     Message(ToStage),
     Skipped(String),
@@ -3393,6 +3403,7 @@ pub(crate) mod tests {
         send(
             host,
             ToStage::Load {
+                look: Default::default(),
                 picture,
                 stage: id(n),
                 file: "clip.mov".into(),
@@ -4309,6 +4320,7 @@ pub(crate) mod tests {
             send(
                 h,
                 ToStage::Geometry {
+                    look: Default::default(),
                     picture,
                     geometry: on_layer(layer),
                 },
@@ -4347,6 +4359,7 @@ pub(crate) mod tests {
         send(
             &mut h,
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 1,
                 geometry: g,
             },
@@ -4446,6 +4459,7 @@ pub(crate) mod tests {
         send(
             &mut h,
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 1,
                 geometry: VideoGeometry {
                     opacity: 0.9,
@@ -4520,6 +4534,7 @@ pub(crate) mod tests {
         let out = send(
             &mut h,
             ToStage::Load {
+                look: Default::default(),
                 picture: 1,
                 stage: id(1),
                 file: "bad".into(),
