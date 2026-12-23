@@ -15977,3 +15977,94 @@ fn warp_while_playing() {
         [RED, GREEN, BLUE, YELLOW]
     );
 }
+
+// Effects and blend modes (VID-10).
+
+/// Two stills over the whole stage: bands left to right with their colours inverted, and above
+/// them bands top to bottom that take the difference.
+fn blended_stills(dir: &Path) -> Vec<Cue> {
+    let wide = make(dir, "wide.png", "wide-png", None);
+    let tall = make(dir, "tall.png", "tall-png", None);
+    let looks = [
+        serde_json::json!({ "picture_effects": [
+            { "id": Uuid::from_u128(1), "kind": "invert", "on": true, "params": {} }
+        ] }),
+        serde_json::json!({ "blend_mode": "difference" }),
+    ];
+    (looks.into_iter().zip([wide, tall]).zip(1..))
+        .map(|((look, file), n)| {
+            let mut cue = placed_still(n, &file, stretched(500));
+            if let CueKind::Video { picture, .. } = &mut cue.kind {
+                *picture = serde_json::from_value(look).unwrap();
+            }
+            cue
+        })
+        .collect()
+}
+
+/// Blue bands over red ones, and red over yellow.
+const BLENDED_AT: [[f32; 2]; 2] = [[0.1, 0.6], [0.9, 0.1]];
+const PLAIN: [[u8; 4]; 2] = [BLUE, RED];
+/// Blue from the inverse of red, and red from the inverse of yellow.
+const BLENDED: [[u8; 4]; 2] = [GREEN, [255, 0, 255, 255]];
+
+/// GO on two cues: the stage shows the first with its effect and the second blended with it,
+/// also when they were up before what draws them was built. A stage host started again after a
+/// crash shows the same.
+#[test]
+fn a_video_cues_effects_and_blend_mode_are_drawn_on_its_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = video_show_args(
+        workspace(blended_stills(dir.path())),
+        &["--effects", "built"],
+    );
+    start(&mut s, 1);
+    start(&mut s, 2);
+    s.run(samples(0.3));
+    // The shader is built on a thread nothing here waits for: looks, each a trip to the stage
+    // host and back, until it is there.
+    let drawn = |s: &mut OfflineShow, what: &str| {
+        for _ in 0..10_000 {
+            if colours(s, &BLENDED_AT) == BLENDED {
+                return;
+            }
+            s.wait_step();
+        }
+        panic!("{what}: {:?}\n{}", colours(s, &BLENDED_AT), seen(s));
+    };
+    drawn(&mut s, "after GO");
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+    kill_stage_host(&mut s);
+    drawn(&mut s, "started again");
+}
+
+/// What draws effects not built yet, impossible to build, or not offered (as shipped): the stage
+/// host starts and opens and shows pictures as ever, plain, and a cue that asks for effects has a
+/// notice only once it is known that they are not drawn.
+#[test]
+fn pictures_are_shown_plain_while_effects_are_not_built_or_cannot_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let extras: [(&str, &[&str]); 3] = [
+        ("held", &["--effects", "held"]),
+        ("broken", &["--effects", "broken"]),
+        ("shipped", &[]),
+    ];
+    for (what, extra) in extras {
+        let mut s = video_show_args(workspace(blended_stills(dir.path())), extra);
+        if what == "broken" {
+            let logged = s.wait_for(|c| {
+                (c.show_log().tail(30).iter()).any(|e| e.message.contains("effects cannot be"))
+            });
+            assert!(logged, "{}", seen(&s));
+        }
+        s.take_outbound();
+        start(&mut s, 1);
+        start(&mut s, 2);
+        s.run(samples(0.3));
+        assert_eq!(colours(&mut s, &BLENDED_AT), PLAIN, "{what}\n{}", seen(&s));
+        expect_state(&s, 2, CueState::Running, what);
+        let told = notices(&mut s);
+        let unavailable = told.iter().any(|c| c == "video_effects_unavailable");
+        assert_eq!(unavailable, what != "held", "{what}: {told:?}");
+    }
+}

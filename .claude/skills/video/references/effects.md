@@ -1,6 +1,6 @@
 # Video effects and blend modes
 
-The model, maths, ranges, packing and shader of video effects and blend modes. Nothing draws with them yet: the engine sends them (below), but the stage host ignores `look` and `effect_ramp` and its `hello` says that it draws none, so every such cue plays plain with a notice.
+The model, maths, ranges, packing, shader and drawing of video effects and blend modes. No show has them yet: the stage host draws a picture's `look`, but it ignores `effect_ramp`, so `Host::offers_effects` is off as shipped: its `hello` says that it draws none, it builds nothing for them, and every such cue plays plain with a notice. Tests turn it on with `--effects built|held|broken` (test-support).
 - Model: `picture_effects` and `blend_mode` on Video and Text cues (core `picture.rs`), `picture_effects` on a Fade with a tick per number (`Effect::ticked`). One catalogue, core's `effects/catalogue.rs`; `effects/catalogue_tests.rs` here holds its names, order and ranges to `effects::ranges` and `BlendMode`.
 - A list holds one medium's effects: `Effects::repair` removes the others. The stage host gets `Effects::drawable` alone.
 - One source for the shader: `shaders/effects.wgsl`; the same maths in Rust is the reference the tests trust (`Chain::apply`, `BlendMode::composite`). Change both together.
@@ -9,6 +9,16 @@ The model, maths, ranges, packing and shader of video effects and blend modes. N
 - At most 8 operations: affine colour (colour, exposure, tint, invert, temperature), power (gamma), key, shutter. Arithmetic is on stored values, on straight colour, clamped after each.
 - A mode other than Normal is blended in the shader with a copy of what is below, then drawn with the usual premultiplied "over": `below + (B - below) x alpha x opacity`. The backdrop is taken as opaque, so what draws it must be too.
 - The shader reads single texels and filters them itself (`naga`'s Direct3D samplers need more than shader model 5.0).
+## Drawing (stage host: `paint.rs`, both `gpu.rs`, `building.rs`, `effects/look.rs`)
+- What draws them is built on a thread of its own (`Building`), asked for on the poll after a `hello` that said `effects`. Until it is there, or if it fails, `Painter::plan` gets `effects: false` and every cue is a plain quad. Never build it without saying so in `hello`: the engine leaves effects out after a crash only of a stage host that said it draws them, so a graphics driver that crashes on the shader would stop every one it starts.
+- `effects_status` goes out when the building ends (`drawn`, `unavailable` with the reason; the stages are then drawn again) and once for a picture blended as Normal because no texture could be made.
+- A plan of cues that are all plain (`Chain::is_plain`) is the same with and without `effects`: no pass, texture or item more.
+- Effects alone: `Item::Look` in place of the cue's quad, where the layer is drawn anyway. Metal takes its 128 bytes (`CoveredQuad`) and the 528 of `ChainBytes` inline.
+- A blend mode: the layer is drawn into a texture of its own, as it lands on the target pixel for pixel, then put there by one plain quad; a warped, masked or edge-blended layer has such a texture already. Its opaque black (or card) comes first, so a mode over nothing meets black, and never a stage below.
+- Before each cue that blends, `Item::Copy` copies the part it can reach to the top left of a second texture of that size (`ChainBytes::origin` says where from). Metal ends its encoder for that and goes on with a load. Both textures count in the draw's pixel bounds.
+- Direct3D: the two shaders keep different things in constant buffer 1 and texture 1, so each mesh and each look binds both. Feature level 11.0 at least, else unavailable. A device made again builds them again.
+- A look cue at opacity 0, or with a corner that is not finite, is left out; `ChainBytes` are finite whatever comes in.
+- Tests: `platform/effect_tests.rs` (plans on a device that only counts; pixels read back against the Rust maths, on Metal here and WARP in CI), `video_cues.rs` `a_video_cues_effects_and_blend_mode_are_drawn_on_its_stage` and `pictures_are_shown_plain_while_effects_are_not_built_or_cannot_be`.
 ## The engine side (`engine/src/stage.rs`, `control/pictures/effects.rs`, `control/pictures.rs`)
 - A picture's `look` is part of its `load`: `Effects::drawable` and the blend mode (`drawn_look`). `follow_picture_geometry` compares and sends it with the geometry after every edit, for loaded, playing, held-back and preview pictures; a picture opened ahead is put right as its run takes it. The cue engine's `SetEffects` and `SwitchEffect` of a picture therefore send nothing.
 - Whether they go out is decided in the supervisor alone (`Supervisor::picture`), as only it knows which stage host a line is written to: one whose `hello` lacks `effects` gets the same messages with no look and no `effect_ramp`. The control thread always sends all.
@@ -19,4 +29,4 @@ The model, maths, ranges, packing and shader of video effects and blend modes. N
 - Tests: engine `tests/control/video_effects.rs` (a shell stand-in for the stage host, its link read back; runs on Linux).
 
 ## Not proven
-- By the maths tests: that the shader computes what the Rust does, and that either system's compiler takes the generated text.
+- On a real Windows graphics card: CI draws with WARP only.

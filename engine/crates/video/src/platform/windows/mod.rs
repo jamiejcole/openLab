@@ -64,8 +64,8 @@ pub use self::gpu::Gpu;
 use self::monitor::{Monitor, Monitors, frame_of};
 use self::output::Output;
 use crate::host::{
-    Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
-    Presented, Refresh, write_all,
+    EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
+    Platform, Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
 #[cfg(feature = "test-support")]
@@ -169,6 +169,8 @@ const REVIVE_EVERY: Duration = Duration::from_secs(1);
 /// The Windows platform: the graphics card, and the output windows (none when offscreen).
 pub struct Win {
     gpu: Result<Gpu, String>,
+    /// What draws effects and blend modes is wanted (`Platform::build_effects`).
+    effects: bool,
     /// When the graphics card was last replaced, or looked for.
     revived_at: Option<Instant>,
     windows: Option<Windows>,
@@ -241,6 +243,7 @@ impl Win {
     fn new(windows: Option<Windows>) -> Self {
         Self {
             gpu: Gpu::new(),
+            effects: false,
             revived_at: None,
             windows,
             media: HashMap::new(),
@@ -315,8 +318,11 @@ impl Win {
         // The old one goes first: the driver may hold one more back while it lives.
         self.gpu = Err("the graphics card is gone".into());
         self.gpu = Gpu::new();
-        if self.gpu.is_err() {
+        let Ok(gpu) = &mut self.gpu else {
             return;
+        };
+        if self.effects {
+            gpu.build_effects();
         }
         let ids: Vec<u64> = self.media.keys().copied().collect();
         for id in ids {
@@ -611,6 +617,17 @@ impl Platform for Win {
 
     fn close_picture(&mut self, picture: u64) {
         self.media.remove(&picture);
+    }
+
+    fn build_effects(&mut self) -> Result<(), String> {
+        // Built again for each graphics card in another's place (`revive`).
+        self.effects = true;
+        self.gpu.as_mut().map_err(|e| e.clone())?.build_effects();
+        Ok(())
+    }
+
+    fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
     }
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
@@ -922,6 +939,8 @@ fn windowed() -> ExitCode {
                 }
             }
             host.draw_due(&mut out);
+            // Before the frame: the engine has `hello` before anything is built after it.
+            send(std::mem::take(&mut out));
         }
         let by_refresh = REFRESHED.swap(false, Ordering::AcqRel);
         if TIMER.swap(false, Ordering::AcqRel) || by_refresh {
@@ -959,6 +978,10 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
     let mut host = Host::new(win);
     if let Some(limit) = options.engine_silence {
         host.set_engine_silence(limit);
+    }
+    if let Some(build) = options.effects {
+        super::building::fault::set(build);
+        host.offer_effects();
     }
     crate::host::serve(
         std::io::BufReader::new(std::io::stdin()),
@@ -1073,6 +1096,7 @@ mod tests {
             pass: 0,
             opacity: 1.0,
             at_refresh: false,
+            look: Default::default(),
             geometry: VideoGeometry::default(),
         };
         let size = (card::WIDTH as u32, card::HEIGHT as u32);

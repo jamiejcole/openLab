@@ -2110,6 +2110,7 @@ mod tests {
                 pass: p.pass,
                 opacity: 1.0,
                 at_refresh: false,
+                look: Default::default(),
                 geometry: Default::default(),
             }
         };
