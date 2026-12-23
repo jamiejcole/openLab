@@ -39,6 +39,8 @@ targets:
         INFOPLIST_KEY_NSHumanReadableCopyright: "Licensed under the GNU GPL v3 or later."
         # Asked when a Mic cue's input is first opened (the engine runs as part of the app).
         INFOPLIST_KEY_NSMicrophoneUsageDescription: "openLab plays live audio inputs through Mic cues."
+        # Asked by macOS 15 and later when this Mac first joins a show on another computer.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: "openLab connects to shows on other computers and sends Network cues."
     # Merged with the generated Info.plist: the keys a build setting cannot hold. A show file is a
     # document of this app, so Finder opens it here and draws it with a document icon the system
     # makes from the app's. It is plain data to the system, not JSON or text: Quick Look then shows

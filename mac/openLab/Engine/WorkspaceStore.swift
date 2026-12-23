@@ -424,6 +424,57 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return span
     }
 
+    // MARK: Collaboration (NET-06)
+
+    /// Who may join this show from other computers, as the engine last said; nil: it has not said, or the
+    /// show is another computer's.
+    @Published private(set) var collaboration: CollaborationState?
+    /// This show is another computer's, as this one has joined it; nil: ours, or not heard of yet.
+    @Published private(set) var remote: RemoteShowState?
+    /// The show is another computer's, known from the moment it is joined: nothing may be done in it
+    /// before its first `remote_show` says what.
+    private(set) var joined = false
+    /// What may be done in another computer's show has changed (its rights, its link or its Show Mode).
+    /// Sent once the store holds the new values.
+    let rightsChanged = PassthroughSubject<Void, Never>()
+    /// Why something the operator asked for in another computer's show was not done, in words for the
+    /// window to say.
+    let refused = PassthroughSubject<String, Never>()
+
+    /// The show is another computer's. Its requests wait as long as the engine's link to that computer
+    /// does: a slow one is no sign that our engine is gone.
+    func markJoined() {
+        joined = true
+        client.waitsForAnotherComputer = true
+    }
+
+    /// The answer to what only the show computer may do.
+    private static let hostOnly: Result<OkBody, EngineError> = .failure(.engine(code: .hostOnly, message: ""))
+
+    /// Asks who may join; later changes come by themselves.
+    func refreshCollaboration() async -> EngineError? {
+        switch await client.send({ .request(id: $0, .collaboration) }) {
+        case .success(let ok):
+            if case .collaboration(let state)? = ok.data { collaboration = state }
+            return nil
+        case .failure(let e): return e
+        }
+    }
+
+    /// Lets other computers join this show, or lets all of them go.
+    func setSharing(_ on: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setSharing(on: on)) }
+    }
+
+    func setGuestRights(_ key: String, _ rights: CollabRights) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGuestRights(key: key, rights: rights)) }
+    }
+
+    /// Lets the computer go; it needs a code to come back.
+    func forgetGuest(_ key: String) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .forgetGuest(key: key)) }
+    }
+
     /// The pre-show check (SM-06): one report of what would keep the show from running.
     func preshowCheck() async -> Result<PreshowReport, EngineError> {
         switch await client.send({ .request(id: $0, .preshowCheck) }) {
@@ -439,6 +490,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The task's value is the engine's answer (tests wait on it).
     @discardableResult
     func setShowMode(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        // Another computer's show enters and leaves Show Mode there.
+        if refuses(isRemote ? .hostOnly : nil) { return Task { Self.hostOnly } }
         showMode = on
         showModeUnsent = true
         return Task { await sendShowMode() }
@@ -447,6 +500,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Turns the live fade preview on or off; the engine answers with its `document`, whose word stands.
     @discardableResult
     func setLiveFadePreview(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        if refuses(isRemote ? .hostOnly : nil) { return Task { Self.hostOnly } }
         liveFadePreview = on
         return Task { [client] in
             let result = await client.send { .request(id: $0, .setLiveFadePreview(on: on)) }
@@ -477,6 +531,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// Asks the engine for its MIDI device lists; later changes come by themselves.
     func refreshMidiDevices() async {
+        // On another computer's show the answer would be this Mac's devices, which that show never reads.
+        guard !isRemote else { return }
         if case .success(let ok) = await client.send({ .request(id: $0, .listMidiDevices) }),
             case .midiDevices(let inputs, let outputs)? = ok.data
         {
@@ -486,6 +542,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// CT-02: asks for the audio input devices and the microphone access.
     func refreshInputDevices() async {
+        guard !isRemote else { return }  // as `refreshMidiDevices`
         if case .success(let ok) = await client.send({ .request(id: $0, .listInputDevices) }),
             case .inputDevices(let devices, let access)? = ok.data
         {
@@ -538,6 +595,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// or a send failed) is sent again; otherwise the engine's mode is taken (the app restarted
     /// while the engine kept the workspace in Show Mode).
     private func reconcileShowMode(engine: Bool) {
+        // Another computer's show has that computer's mode, never one kept here.
+        if isRemote {
+            showModeUnsent = false
+            if showMode != engine { showMode = engine }
+            return
+        }
         if showModeUnsent || (showMode && !engine) {
             if showMode != engine { Task { _ = await sendShowMode() } } else { showModeUnsent = false }
         } else if showMode != engine {
@@ -628,6 +691,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
+            if engineChanged, isRemote { rightsChanged.send() }
         case .progress(let items, let w, let moved):
             let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
             if patchLevels != livePatchLevels { livePatchLevels = patchLevels }
@@ -706,9 +770,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
-        case .collaboration, .remoteShow:
-            // NET-06: no engine sends these yet, and the app shows none of it.
-            break
+        case .collaboration(let state):
+            collaboration = state
+        case .remoteShow(let state):
+            markJoined()
+            guard state != remote else { break }
+            remote = state
+            rightsChanged.send()
         }
         return .applied
     }
@@ -753,6 +821,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         reconcileShowMode(engine: s.document.showMode)
         liveFadePreview = s.document.liveFadePreview
         changes.send(.reset)
+        if isRemote { rightsChanged.send() }
     }
 
     private func applyModelChange(revision rev: UInt64, upserts: [Upsert], deletes: [Delete]) -> ApplyOutcome {

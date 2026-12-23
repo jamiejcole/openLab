@@ -245,7 +245,8 @@ extension InspectorViewController {
         targetFieldWidth.isActive = !isFile
         if isFile {
             // The whole path (manual p. 126); the show file holds one relative to its folder.
-            targetField.stringValue = CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? media
+            targetField.stringValue =
+                CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? RemoteText.fileName(media)
         } else if !isCueTarget {
             targetField.stringValue = ""
         }
@@ -260,7 +261,9 @@ extension InspectorViewController {
         revealTargetButton.isHidden = !isFile
         revealTargetButton.isEnabled = fileURL != nil
         chooseButton.isHidden = !isFile
-        chooseButton.isEnabled = isFile && !isLocked
+        // Another computer's files are chosen there: the button is off and says so.
+        chooseButton.isEnabled = isFile && !isLocked && !store.isRemote
+        chooseButton.toolTip = store.isRemote ? loc("collab.files") : nil
         clearTargetButton.isHidden = !isFile && !isCueTarget
         clearTargetButton.isEnabled = (isFile ? !media.isEmpty : targetID != nil) && !isLocked
         jumpTargetButton.isHidden = !isCueTarget

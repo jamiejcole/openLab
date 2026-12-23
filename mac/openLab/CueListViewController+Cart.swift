@@ -144,7 +144,7 @@ extension CueListViewController {
         menu.autoenablesItems = false
         let paste = menu.addItem(withTitle: loc("menu.edit.paste"), action: #selector(cartPaste(_:)), keyEquivalent: "")
         paste.target = self
-        paste.isEnabled = pasteboard.data(forType: CueEditor.pasteType) != nil && !store.showMode
+        paste.isEnabled = pasteboard.data(forType: CueEditor.pasteType) != nil && !isEditLocked
         menu.addItem(.separator())
         let help = menu.addItem(
             withTitle: loc("menu.help.openLabHelp"), action: #selector(NSApplication.showHelp(_:)), keyEquivalent: "")

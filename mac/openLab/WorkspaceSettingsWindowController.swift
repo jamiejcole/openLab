@@ -169,6 +169,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let midiControlsPane: MidiSettingsPane
     /// The Audio Inputs page.
     let inputsPane: AudioInputsPane
+    /// The Collaboration page: who may join this show from another computer.
+    let collaborationPane: CollaborationPane
     /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
     let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
@@ -225,6 +227,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         midiPane = MidiSettingsPane(store: store, section: .outputs)
         midiControlsPane = MidiSettingsPane(store: store, section: .controls)
         inputsPane = AudioInputsPane(store: store)
+        collaborationPane = CollaborationPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -337,6 +340,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for pane in [videoPane, videoRoutingPane] { pane.messageLabel.stringValue = "" }
         for pane in [midiPane, midiControlsPane] { pane.messageLabel.stringValue = "" }
         inputsPane.messageLabel.stringValue = ""
+        collaborationPane.messageLabel.stringValue = ""
         model.keyRefusal = nil
         render()
     }
@@ -403,6 +407,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             await videoPane.refresh()
             await midiPane.refresh()
             await inputsPane.refresh()
+            await collaborationPane.refresh()
             midiControlsPane.render()
             render()
         }
@@ -438,6 +443,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, "videoRouting"),
             (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, "videoDevices"),
             (loc(SettingsPage.midi.titleKey), midiPane.view, "midi"),
+            (loc(SettingsPage.collaboration.titleKey), collaborationPane.view, "collaboration"),
         ] {
             let item = NSTabViewItem(identifier: id)
             item.label = label
@@ -454,13 +460,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             holder.addSubview(view)
             // The tables take the pane's height.
             if id == "osc" || id == "network" || id.hasPrefix("audio") || id == "cueTemplates" || id.hasPrefix("video")
-                || id == "midi"
+                || id == "midi" || id == "collaboration"
             {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
             if id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
-                || id.hasPrefix("video") || id.hasPrefix("midi")
+                || id.hasPrefix("video") || id.hasPrefix("midi") || id == "collaboration"
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }

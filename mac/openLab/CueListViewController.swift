@@ -1106,6 +1106,17 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             refresh(Set(nodes.keys), columns: ["target"])
         }
     }
+    /// Notes and flags are locked too (`CueEditor.isNotesLocked`).
+    var areNotesLocked = false
+
+    /// The list takes no edits now; in another computer's show the operator is told why. Asked where an edit
+    /// is begun with a click or a key.
+    private func refusesEdit() -> Bool {
+        guard isEditLocked else { return false }
+        _ = store.refuses(store.editRefusal)
+        return true
+    }
+
     /// A validated drop: the cues go before child `index` of the parent (nil: top level).
     var onMove: (([ModelID], ModelID?, Int) -> Void)?
     /// A validated drop on a Target cell: the cues to set, and the cue they now target.
@@ -1238,7 +1249,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// A press in a row's playhead column (QLab 5): the playhead goes to that cue. Locked to the
     /// selection, the row click that follows moves it; unlocked, nothing else would.
     func statusPressed(_ row: Int) {
-        guard !locksPlayhead, let node = outlineView.item(atRow: row) as? CueNode else { return }
+        guard !locksPlayhead, let node = outlineView.item(atRow: row) as? CueNode,
+            !store.refuses(store.controlRefusal)
+        else { return }
         sendPlayhead(node.id)
     }
 
@@ -1252,8 +1265,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Workspace Settings, General, "lock playhead to selection" (on by default): the selection and
     /// the playhead move together. Off, a click or an arrow key moves only the selection and a GO
     /// or an OSC move of the playhead only the playhead. A new workspace window still opens on the
-    /// playhead's cue.
-    private var locksPlayhead: Bool { store.isOn(.lockPlayhead) != false }
+    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing.
+    private var locksPlayhead: Bool { !store.isRemote && store.isOn(.lockPlayhead) != false }
 
     /// Moves the playhead to `id` for the selection. Compared only with what was last sent: A, B, A
     /// within one round trip must still end on A, and the store's playhead can be behind the engine's
@@ -1273,6 +1286,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if case .success(let ok) = result {
                 // An answer without a seq (none is expected) settles at once.
                 if case .transport(let s)? = ok.data { seq = s } else { seq = store.runtimeSeq }
+            } else if case .failure(let e) = result, store.isRemote {
+                store.tellRefusal(e)
             }
             store.playheadAnswered(list: list, seq: seq)
             self?.playheadSendAnswered(list: list)
@@ -1925,6 +1940,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The Target cell's button of an Audio cue was clicked.
     var onChooseFile: ((ModelID) -> Void)?
 
+    /// The drag of files last refused over another computer's show.
+    private var refusedDrag: Int?
+
     /// The file URLs of a drag from Finder (empty for a drag of our own rows).
     private func fileURLs(_ info: NSDraggingInfo) -> [URL] {
         guard dragged.isEmpty else { return [] }
@@ -1966,6 +1984,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             return .copy
         }
         let files = fileURLs(info)
+        // Said once for each drag: this is asked again with every movement.
+        if !files.isEmpty, store.isRemote {
+            if refusedDrag != info.draggingSequenceNumber { _ = store.refusesFiles() }
+            refusedDrag = info.draggingSequenceNumber
+            return []
+        }
         showTargetOutline(targetOutlineFor(dragged, at: outlineView.convert(info.draggingLocation, from: nil)))
         if !files.isEmpty {
             guard let plan = fileDropPlan(files, item: item, index: index) else { return [] }
@@ -2061,7 +2085,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         guard !showsCart else { return true }
         let selected = selectedIDs()
         if selected.count > 1 {
-            if !isEditLocked, let field = Self.editableColumns[column], Self.severalCueFields.contains(field) {
+            if !refusesEdit(), let field = Self.editableColumns[column], Self.severalCueFields.contains(field) {
                 onEditSeveral?(field, selected)
             }
             return true
@@ -2069,7 +2093,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         guard let id = selected.first else { return true }
         // A file cue's target is chosen in the file chooser, a cue target's typed as a cue number.
         if column == "target", store.model?.cue(id)?.takesFile == true {
-            guard !isEditLocked, onChooseFile != nil else { return true }
+            guard !refusesEdit(), onChooseFile != nil else { return true }
             // The chooser is modal: opening it inside the key monitor would nest its loop there.
             Task { @MainActor [weak self] in
                 guard let self, !self.isEditLocked else { return }
@@ -2088,7 +2112,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func beginNotesFromKey() -> Bool {
         guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
-        guard !isEditLocked, !selected.isEmpty, selected.allSatisfy({ nodes[$0] != nil }) else { return true }
+        if areNotesLocked {
+            _ = store.refuses(store.noteRefusal)
+            return true
+        }
+        guard !selected.isEmpty, selected.allSatisfy({ nodes[$0] != nil }) else { return true }
         onEditNotes?(selected)
         return true
     }
@@ -2109,7 +2137,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func performEditKey(_ key: TransportKeys.EditKey) -> Bool {
         guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
-        guard !isEditLocked, let first = selected.first.flatMap({ node($0) })?.cue else { return true }
+        // The editor tells why a flag is refused.
+        guard key == .toggleFlag || !refusesEdit(), let first = selected.first.flatMap({ node($0) })?.cue else {
+            return true
+        }
         let property: CueProperty
         switch key {
         case .cell, .notes: return true
@@ -2149,7 +2180,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         if column == "target", let cue = nodes[id]?.cue, PatchTarget.isPatch(cue) {
             return showPatchMenu(for: id)
         }
-        guard !isEditLocked, let field = Self.editableColumns[column], let node = nodes[id],
+        guard !refusesEdit(), let field = Self.editableColumns[column], let node = nodes[id],
             outlineView.row(forItem: node) >= 0,
             field != .duration || InspectorEdit.editsDuration(node.cue, media: store.mediaDurations[id]),
             field != .target || InspectorEdit.targetKinds.contains(node.cue.kindType),
@@ -2188,7 +2219,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// menu instead of a number field (QLab 5 manual p. 121); choosing one aims the cue at it. False
     /// in Show Mode or with no patch.
     private func showPatchMenu(for id: ModelID) -> Bool {
-        guard !isEditLocked, let model = store.model, let cue = model.cue(id), let node = nodes[id],
+        guard !refusesEdit(), let model = store.model, let cue = model.cue(id), let node = nodes[id],
             !model.patches.isEmpty
         else { return false }
         let row = outlineView.row(forItem: node)
@@ -2544,7 +2575,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let missing = (store.problems[id] ?? []).contains { $0.type == "media_missing" }
         let file = cue.raw["kind"]?["media"]?.stringValue
         cell.showChoose(missing: missing, copying: store.copyingMedia.contains(id), file: file) { [weak self] in
-            guard let self, !self.isEditLocked else { return }
+            guard let self, !self.refusesEdit() else { return }
             self.onChooseFile?(id)
         }
     }

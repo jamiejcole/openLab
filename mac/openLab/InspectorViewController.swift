@@ -277,6 +277,14 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
     }
 
+    /// Locked, but for the shown cues' notes and flag: what View alone allows in another computer's show.
+    var notesOpen = false {
+        didSet { if notesOpen != oldValue, isLocked { applyLock() } }
+    }
+
+    /// The edit sent under `key` is one `notesOpen` leaves open.
+    func opens(_ key: String) -> Bool { notesOpen && (key == "\(InspectorField.notes)" || key == "flagged") }
+
     private(set) var selection: [ModelID] = []
     private var subscription: AnyCancellable?
     /// Fields typed in since their last commit or cancel. Only these count as "being edited": a
@@ -1207,7 +1215,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// the end of what is there. Nothing for other cues than the ones shown, or while locked.
     @discardableResult
     func beginNotes(of ids: [ModelID]) -> Bool {
-        guard !isLocked, shows(ids), let window = view.window else { return false }
+        guard !isLocked || notesOpen, shows(ids), let window = view.window else { return false }
         tabView.selectTabViewItem(withIdentifier: "basics")
         guard window.makeFirstResponder(notesView) else { return false }
         notesView.setSelectedRange(NSRange(location: (notesView.string as NSString).length, length: 0))
@@ -1464,14 +1472,20 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         _ = view
         // Callers commit first (`WorkspaceWindowController.requestShowMode`); text still dirty here
         // is dropped and the model's text put back, never left on screen as if saved.
-        let stale = dirty
+        let kept: Set<InspectorField> = notesOpen ? [.notes] : []
+        let stale = dirty.subtracting(kept)
         if isLocked {
-            dirty = []
-            view.window?.makeFirstResponder(nil)
+            dirty.formIntersection(kept)
+            // Another computer's show is locked with its inspector in view and drawn again all the time: only
+            // typing that is locked ends, not the notes left open nor what is typed elsewhere in the window.
+            let held = view.window?.firstResponder as? NSView
+            let mine = held?.isDescendant(of: view) == true && !(notesOpen && held === notesView)
+            if !store.isRemote || mine { view.window?.makeFirstResponder(nil) }
         }
         for c in lockedControls { c.isEnabled = !isLocked }
         markTemplateNumber()
-        notesView.isEditable = !isLocked
+        notesView.isEditable = !isLocked || notesOpen
+        flaggedCheck.isEnabled = !isLocked || notesOpen
         audioLevels.isLocked = isLocked
         trimLevels.isLocked = isLocked
         fadeLevels.isLocked = isLocked
@@ -1501,9 +1515,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         dirty.remove(f)
         let typedFor = f == .notes ? notesTypedFor : nil
         if f == .notes { notesTypedFor = nil }
-        guard !isLocked, isBatch || cueForEdit != nil, let model = store.model else {
+        let open = !isLocked || (f == .notes && notesOpen)
+        guard open, isBatch || cueForEdit != nil, let model = store.model else {
             // The cue went while its notes were typed: the text is offered, not dropped.
-            if wasDirty, !isLocked, let typedFor {
+            if wasDirty, open, let typedFor {
                 let text = notesView.string
                 onNotesNotSaved?(typedFor, text, .notConnected)
             }
@@ -1538,7 +1553,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The notes typed and not yet committed, for a Quit that cannot reach the engine (they are then
     /// written to the notes file). Taking them clears the pending state.
     func takePendingNotes() -> String? {
-        guard dirty.contains(.notes), !isLocked else { return nil }
+        guard dirty.contains(.notes), !isLocked || notesOpen else { return nil }
         dirty.remove(.notes)
         return notesView.string
     }
@@ -1572,7 +1587,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         _ command: Command, cue: ModelID, key: String, revert: Set<InspectorField>, coalesce: String? = nil,
         kinds: [ModelID: JSONValue] = [:], notes: String? = nil, refusedAs: String? = nil
     ) {
-        guard !isLocked else { return }
+        guard !isLocked || opens(key) else { return }
         // The selection the edit was made for: a several-cue edit's refusal shows their values again
         // only while the same cues are shown.
         let shown = selection
@@ -1802,7 +1817,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     }
 
     @objc private func checkChanged(_ sender: NSButton) {
-        guard !isLocked else { return }
+        guard !isLocked || (notesOpen && sender === flaggedCheck) else { return }
         // A click on a mixed box sets the value on every cue; the box takes two states from then on.
         let on = sender.state != .off
         sender.allowsMixedState = false

@@ -460,7 +460,13 @@ extension InspectorViewController {
         let v = videoIO
         let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
         let url = media.isEmpty ? nil : CueRowMenu.mediaURL(media, showPath: store.document?.path)
-        if url == nil { v.filePath.showNote(loc("inspector.io.noFile")) } else { v.filePath.show(url: url) }
+        if url == nil {
+            // A file on another computer is named and never looked for here.
+            let named = store.isRemote && !media.isEmpty
+            v.filePath.showNote(named ? RemoteText.fileName(media) : loc("inspector.io.noFile"))
+        } else {
+            v.filePath.show(url: url)
+        }
         let problem = (store.problems[cue.id] ?? []).first {
             $0.type == "media_missing" || $0.type == "media_unsupported"
         }
@@ -629,7 +635,11 @@ extension InspectorViewController {
         var titles = [loc("inspector.io.stageNone"), "-", loc("inspector.io.stagesHeading")]
         for stage in model.stages {
             choices.append(.stage(stage.id))
-            titles.append(VideoSettingsPane.stageTitle(stage, routes: model.routes, outputs: outputs))
+            // Where another computer's stage goes is known there only.
+            titles.append(
+                store.isRemote
+                    ? stage.raw["name"]?.stringValue ?? ""
+                    : VideoSettingsPane.stageTitle(stage, routes: model.routes, outputs: outputs))
         }
         choices += [.separator, .settings, .newStage]
         titles += ["-", loc("inspector.io.stageSettings"), loc("inspector.io.newStage")]

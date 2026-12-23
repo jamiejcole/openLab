@@ -1,0 +1,33 @@
+# Collaboration in the macOS app (NET-06)
+
+The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829.
+Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
+
+## Must not break
+- **Nothing comes up on the show computer.** A join, a wrong code, a computer leaving: the Collaboration page and a log line, never an alert, a sheet or a focus change. The one question (a final delete) answers a key of its own operator and is cancelled by Show Mode (`endFinalQuestion`).
+- **What is known to be refused is not sent** (`editRefusal`, `controlRefusal`, `noteRefusal`; all nil for ours). So nothing pressed while the link is down can happen later.
+- **Space and Esc are never silent** in a remote window: they act there, or the strip says why not.
+- **A path of a remote show is never opened here.** `document.path` is `:/name`, so `CueRowMenu.mediaURL` gives nil for every file of it; do not build a path another way.
+- Closing a remote window never closes, stops or asks about the host's show.
+
+## Pieces
+- `Engine/RemoteShow.swift`: the three refusals, `refuses(_:)` (says why, true when refused), `refusesFiles`, `sharesEditing`, and `RemoteText` (all words by `ErrorCode`, `collab.refused.<code>`; `FailureText` asks it first).
+- `WorkspaceStore`: `remote`, `joined` (known from the join, before the first `remote_show`: nothing is allowed until it comes), `collaboration` (ours), `rightsChanged` (sent after the new values are held), `refused` (words for the window).
+- `EngineClient.waitsForAnotherComputer`: a remote connection has no request deadline; a slow link must not read as our engine gone.
+- `EngineSession`: `joinShow` (not in the document-request row), `left`, `remoteShowEnded`. A remote store goes on its own `closed`, not when the `workspaces` list drops it, as the list can overtake the reason. After an engine restart it is joined again by address (`rejoin`), never reopened from an autosave.
+- `WorkspaceWindowController.applyLocks` is the one place that locks a window: Show Mode, and for a remote its rights and link. `isEditLocked` (not `isShowMode`) guards an edit; `isShowMode` guards layout only. A new lockable view goes there.
+- View alone leaves notes and the flag open: `InspectorViewController.notesOpen`, `CueEditor.begin(notes:)`, `areNotesLocked`. Notes half typed when they lock go to the notes file (`keepTypedNotes`).
+- `RemoteStrip`: the strip over a remote window (whose show, or the link down) with the last refusal at its right for 12 s, also a show-log line. The footer has the rights (`rightsLabel`), its mode switch and gear off. A list window shows a refusal in its own footer when it has the keys.
+- `CollaborationPane` (Settings, Collaboration): works in Show Mode, as letting someone go must not wait. `ConnectWindowController`: not modal; off while a show of ours is in Show Mode (`connectBlocked`).
+- `AppController+Collaboration`: `leave`, `remoteInFront` (Esc acts there beside every show of ours, by a `transport` panic of its own), `remoteShowEnded` (a floating alert that takes no keys; with a show of ours in Show Mode a footer line there instead).
+- The engine is started with `--collaboration <Mac name>` (`shippingArguments`).
+
+## Where a remote show differs
+- The selection moves no playhead (`locksPlayhead`); a press in the status column does, with Control.
+- Cue hotkeys, Show Mode, settings, patches, stages, templates, Save As, Find Missing Files, copying media and live fade preview are the show computer's: greyed, or refused with the reason (`refusesSettings`).
+- Save needs Edit and a show that has a file. Files are chosen on the show computer: Choose is off with a tip, a drop is refused; the file is named, a picture is its named outline (`previewLabel`).
+- Its stages, status, overrides and logs never feed anything about this Mac (backstop, Override Controls, Logs page).
+- Cues with files copied from it are not pasted into another show (`isForeignFiles`).
+
+## Tests and shots
+`RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store) and the `connect` and `remote-ended` focuses.

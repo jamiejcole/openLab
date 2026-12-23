@@ -1,0 +1,84 @@
+{
+  "about": "The inspector over another computer's show (#949): View only leaves the notes and the flag open and greys the rest; with Edit the Choose button is greyed (its tip says why), the I/O tab names the file, and a Video cue's Geometry preview is the named outline.",
+  "show": "Video",
+  "media": {
+    "media/clip.mov": 2
+  },
+  "steps": [
+    {
+      "receive": {
+        "type": "document",
+        "document": {
+          "path": ":/Video.openlab",
+          "dirty": false,
+          "can_undo": false,
+          "can_redo": false
+        }
+      }
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": false,
+            "control": false
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "select": "1"
+    },
+    {
+      "tab": "basics"
+    },
+    {
+      "shot": "view-only-basics"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": false
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "edit-basics"
+    },
+    {
+      "tab": "io"
+    },
+    {
+      "shot": "edit-io"
+    },
+    {
+      "tab": "geometry"
+    },
+    {
+      "shot": "edit-geometry"
+    },
+    {
+      "confirm": "final_delete"
+    },
+    {
+      "shot": "final-delete-question"
+    }
+  ]
+}

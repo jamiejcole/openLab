@@ -1,0 +1,138 @@
+{
+  "about": "A show on another computer (#949), fed the messages its link would bring: the strip, title and rights in the footer with View only, Edit, every right and the link down; the greyed GO, transport and editing; the reason for a refused Space; a long computer name.",
+  "show": "Demo",
+  "steps": [
+    {
+      "receive": {
+        "type": "document",
+        "document": {
+          "path": ":/Demo.openlab",
+          "dirty": false,
+          "can_undo": false,
+          "can_redo": false
+        }
+      }
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": false,
+            "control": false
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "select": "1"
+    },
+    {
+      "shot": "remote-view-only"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "shot": "remote-go-refused"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": false
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "remote-edit"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "shot": "remote-edit-go-refused"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": true
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "remote-all-rights"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": false,
+            "control": false
+          },
+          "link": {
+            "type": "retrying"
+          }
+        }
+      }
+    },
+    {
+      "shot": "remote-link-down"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "shot": "remote-link-down-go-refused"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "The rehearsal room's old computer beside the piano",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": true
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "remote-long-host-name"
+    }
+  ]
+}

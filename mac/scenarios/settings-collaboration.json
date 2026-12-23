@@ -1,0 +1,165 @@
+{
+  "about": "Workspace Settings > Collaboration (#949), fed what the engine would say: off, shared with nobody yet (addresses and code), with four computers (here, away, a long name, View taken away), a right's tip, and a port in use.",
+  "show": "Demo",
+  "steps": [
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": false,
+          "guests": []
+        }
+      }
+    },
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "collaboration"
+    },
+    {
+      "shot": "off"
+    },
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "guests": [],
+          "addresses": [
+            "192.168.1.20:53100",
+            "10.0.0.4:53100"
+          ],
+          "code": {
+            "code": "7KQ2MXW9PD",
+            "expires_in": 565
+          }
+        }
+      }
+    },
+    {
+      "shot": "shared-nobody"
+    },
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "guests": [
+            {
+              "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Laptop",
+              "rights": {
+                "view": true,
+                "edit": true,
+                "control": false
+              },
+              "address": "192.168.1.31"
+            },
+            {
+              "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "name": "Stage manager",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              }
+            },
+            {
+              "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "name": "The rehearsal room's old computer beside the piano",
+              "rights": {
+                "view": true,
+                "edit": true,
+                "control": true
+              },
+              "address": "192.168.1.32"
+            },
+            {
+              "key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "name": "Old laptop",
+              "rights": {
+                "view": false,
+                "edit": false,
+                "control": false
+              }
+            }
+          ],
+          "addresses": [
+            "192.168.1.20:53100",
+            "10.0.0.4:53100"
+          ],
+          "code": {
+            "code": "7KQ2MXW9PD",
+            "expires_in": 565
+          }
+        }
+      }
+    },
+    {
+      "shot": "shared-with-computers"
+    },
+    {
+      "hover": "settings-collab-edit-1"
+    },
+    {
+      "shot": "edit-tip"
+    },
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "guests": [
+            {
+              "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Laptop",
+              "rights": {
+                "view": true,
+                "edit": true,
+                "control": false
+              },
+              "address": "192.168.1.31"
+            },
+            {
+              "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "name": "Stage manager",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              }
+            },
+            {
+              "key": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+              "name": "The rehearsal room's old computer beside the piano",
+              "rights": {
+                "view": true,
+                "edit": true,
+                "control": true
+              },
+              "address": "192.168.1.32"
+            },
+            {
+              "key": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+              "name": "Old laptop",
+              "rights": {
+                "view": false,
+                "edit": false,
+                "control": false
+              }
+            }
+          ],
+          "addresses": [
+            "192.168.1.20:53100",
+            "10.0.0.4:53100"
+          ],
+          "error": "could not listen on port 53100: it is already in use"
+        }
+      }
+    },
+    {
+      "shot": "problem"
+    }
+  ]
+}

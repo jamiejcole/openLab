@@ -47,8 +47,8 @@ extension WorkspaceWindowController {
         wireListWindow(made)
         listWindows.append(made)
         place(made)
-        made.workspaceName = workspaceName
-        made.setShowMode(isShowMode)
+        made.workspaceName = titledName
+        made.setLocks(showMode: isShowMode, edits: isEditLocked, notes: isNotesLocked)
         if present { made.window?.makeKeyAndOrderFront(nil) }
         return made
     }
@@ -89,6 +89,9 @@ extension WorkspaceWindowController {
         editor.notify = { [weak self] message in self?.showNotice(message) }
         editor.refuseTarget = { [weak self] message in self?.showNotice(message) }
         editor.notesNotSaved = { [weak self] notice in self?.showNotesNotice(notice) }
+        editor.confirmFinalDelete = { [weak self, weak made] cues in
+            await self?.confirmFinalDelete(cues: cues, over: made?.window) ?? false
+        }
         list.onFileDrop = { [weak editor] drop, skipped in
             Task {
                 switch drop {
@@ -99,7 +102,7 @@ extension WorkspaceWindowController {
             }
         }
         list.onChooseFile = { [weak self, weak editor] id in
-            guard let self, let cue = store.model?.cue(id), cue.takesFile,
+            guard let self, let cue = store.model?.cue(id), cue.takesFile, !store.refusesFiles(),
                 let url = pickFile(cue.kindType == "video" ? .video : .audio)
             else { return }
             Task { await editor?.replaceFile(of: id, with: url) }
@@ -110,10 +113,5 @@ extension WorkspaceWindowController {
     func closeListWindows() {
         for open in listWindows { open.close() }
         listWindows = []
-    }
-
-    /// Show Mode begins or ends in every window of the workspace.
-    func applyShowModeToListWindows(_ on: Bool) {
-        for open in listWindows { open.setShowMode(on) }
     }
 }

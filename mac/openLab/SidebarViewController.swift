@@ -290,6 +290,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             newCartButton.isEnabled = !listEditLocked
         }
     }
+    /// Another computer's show takes no transport from here now: the four buttons are greyed.
+    var transportLocked = false {
+        didSet {
+            for id in [AX.transportReset, AX.transportPanic] { transportButtons[id]?.isEnabled = !transportLocked }
+            updateTransport()
+        }
+    }
     /// Why a list edit was refused (the window shows it as a sheet).
     var onNotice: ((String) -> Void)?
 
@@ -307,8 +314,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// act on the whole workspace, so the strip reads every cue of every list.
     func updateTransport() {
         guard isViewLoaded else { return }
-        let playing = store.anyPlaying()
-        let held = store.anyPaused()
+        let playing = store.anyPlaying() && !transportLocked
+        let held = store.anyPaused() && !transportLocked
         if let pause = transportButtons[AX.transportPause] as? TransportButton {
             pause.isEnabled = playing
             pause.plate = playing ? MarkColour.caution : nil
@@ -705,13 +712,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// The confirmation before a list goes (QLab 5 asks for every list): names the list and how many
     /// cues go with it; an empty list says no count. Delete is the default button.
-    static func deleteAlert(name: String, cues: Int) -> NSAlert {
+    /// `final`: another person can edit the show now, so the list cannot be brought back, and it says so.
+    static func deleteAlert(name: String, cues: Int, final: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = String(format: loc("sidebar.list.delete.prompt"), name)
         alert.informativeText =
             cues == 0
             ? loc("sidebar.list.delete.empty")
             : cues == 1 ? loc("sidebar.list.delete.one") : String(format: loc("sidebar.list.delete.many"), cues)
+        if final { alert.informativeText = loc("collab.delete.list") }
         alert.alertStyle = .warning
         alert.addButton(withTitle: loc("sidebar.list.delete.ok"))
         alert.addButton(withTitle: loc("edit.cancel"))
@@ -838,7 +847,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// as one undo step. Cancel changes nothing.
     func confirmAndDelete(list id: ModelID) async {
         guard !listEditLocked, let list = current(list: id), canRemove(list) else { return }
-        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list), final: store.sharesEditing)
         guard await presentAlert(alert) == .alertFirstButtonReturn else { return }
         await delete(list: id)
     }
@@ -854,7 +863,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     @discardableResult
     func copy(list id: ModelID) -> Bool {
         guard let list = current(list: id) else { return false }
-        return CueEditor.copyCues(list.cues, showPath: store.document?.path, to: pasteboard)
+        return CueEditor.copyCues(
+            list.cues, showPath: store.document?.path, to: pasteboard, from: CueEditor.farShow(store))
     }
 
     /// Cut in the list menu: asks as Delete does, then copies the cues and deletes the list.
@@ -862,7 +872,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard !listEditLocked, let list = current(list: id), canRemove(list),
             !list.cues.isEmpty
         else { return }
-        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list), final: store.sharesEditing)
         guard await presentAlert(alert) == .alertFirstButtonReturn, copy(list: id) else { return }
         await delete(list: id)
     }
@@ -873,6 +883,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard let text = pasteboard.string(forType: CueEditor.pasteType),
             let clipboard = CueEditor.decodeClipboard(text)
         else { return NSSound.beep() }
+        if CueEditor.isForeignFiles(text, in: store) { return onNotice?(loc("collab.paste.files")) ?? () }
         let at = Command.position(list: id, parent: nil, index: list.cues.count)
         report(
             await store.send(

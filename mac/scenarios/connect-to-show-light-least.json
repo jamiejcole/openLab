@@ -1,0 +1,74 @@
+{
+  "about": "Connect to Show (#949): empty with the computers joined before, the code asked for, a wrong code, another version, no answer, several shows to choose from; the alert when the show closes on the other computer; the launcher's button. Light, the least window.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {
+      "focus": "connect"
+    },
+    {
+      "resize": [
+        420,
+        380
+      ]
+    },
+    {
+      "shot": "empty"
+    },
+    {
+      "type": "connect-address",
+      "text": "192.168.1.20",
+      "enter": false
+    },
+    {
+      "click": "connect-connect"
+    },
+    {
+      "shot": "code-needed"
+    },
+    {
+      "type": "connect-code",
+      "text": "7KQ2M-XW9PD",
+      "enter": false
+    },
+    {
+      "click": "connect-connect"
+    },
+    {
+      "shot": "wrong-code"
+    },
+    {
+      "type": "connect-address",
+      "text": "other-version",
+      "enter": false
+    },
+    {
+      "click": "connect-connect"
+    },
+    {
+      "shot": "other-version"
+    },
+    {
+      "type": "connect-address",
+      "text": "nobody",
+      "enter": false
+    },
+    {
+      "click": "connect-connect"
+    },
+    {
+      "shot": "unreachable"
+    },
+    {
+      "type": "connect-address",
+      "text": "several",
+      "enter": false
+    },
+    {
+      "click": "connect-connect"
+    },
+    {
+      "shot": "several-shows"
+    }
+  ]
+}

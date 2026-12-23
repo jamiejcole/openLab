@@ -1,7 +1,7 @@
 # Collaboration link (`net/collab/`)
 
 TLS 1.3 between two engines, by which a second computer joins a show and works on it.
-**Off by default:** both sides exist only in an engine started with `--collaboration NAME` (`host/mod.rs`, `Collaboration`), which neither app does yet; even then no port is open until a show is shared, and no thread or link of the joining side until the app sends `join_show`.
+**Off by default:** both sides exist only in an engine started with `--collaboration NAME` (`host/mod.rs`, `Collaboration`), as the macOS app starts it (skill `mac-app`, `references/collaboration.md`); even then no port is open until a show is shared, and no thread or link of the joining side until the app sends `join_show`.
 Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messages in parts), `link.rs` (TLS, joining side's hello), `wires.rs` (an accepted link in both directions at once).
 - Show computer: `listener.rs`, `door.rs` (what strangers may cost it), `share.rs` (a guest at a show), `broadcasts.rs` (each guest's queue).
 - Joining computer: `relay.rs` (join, retry, the show's task), `peer.rs` (the show computer as heard), `outbox.rs` (what is asked of it), `copy.rs` (its show as known here).

@@ -12,6 +12,13 @@ final class MastheadView: NSView, NSTextViewDelegate {
     private(set) var cueID: ModelID?
     /// Show Mode (or no cue): the notes cannot be typed in.
     var isLocked = false { didSet { applyEditable() } }
+    /// Another computer's show takes no GO from here now: the button is greyed. (Space still says why.)
+    var isGoLocked = false {
+        didSet {
+            goButton.isEnabled = !isGoLocked
+            goButton.alphaValue = isGoLocked ? 0.35 : 1
+        }
+    }
     /// The typed notes for the shown cue; the window sends them the way the inspector does.
     var onCommitNotes: ((ModelID, String) -> Void)?
     /// Show Mode: bigger GO, standby and notes (SM-01), the same colours.

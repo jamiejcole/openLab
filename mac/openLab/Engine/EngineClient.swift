@@ -17,6 +17,8 @@ enum EngineError: Error, Equatable, Sendable {
     /// `open` found an autosave newer than the show file and opened nothing (`recovery_offer`):
     /// ask, then repeat the `open` with a choice.
     case recoveryOffered(path: String, workspaceName: String, modifiedMs: Int64)
+    /// `join_show` reached a computer with another openLab version, this one.
+    case otherVersion(String)
 }
 
 enum ConnectionFailure: Equatable, Sendable {
@@ -113,6 +115,9 @@ final class EngineClient: ObservableObject {
     /// the supervisor asks whether that engine is still alive).
     private(set) var connectedRun: EngineConnectionInfo?
     private var workspaceClosed = false
+    /// The workspace is another computer's: its answers come from there, so a late one says nothing of
+    /// our engine, which ends the wait itself when the link is lost. No request is given up on here.
+    var waitsForAnotherComputer = false
 
     private var runTask: Task<Void, Never>?
     private var connection: (any EngineConnection)?
@@ -271,7 +276,7 @@ final class EngineClient: ObservableObject {
         pending[id] = completion
         partials[id] = partial
         if answersWithSnapshot { snapshotRequest = id }
-        if message.hasDeadline {
+        if message.hasDeadline, !waitsForAnotherComputer {
             deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
                 do { try await requestScheduler.sleep(seconds: timeout) } catch { return }
                 if !Task.isCancelled { self?.timedOut(id, on: connection) }
@@ -452,7 +457,11 @@ final class EngineClient: ObservableObject {
                 if let r = body.revision, let delegate, r > delegate.revision { requestSnapshot() }
                 completion(.success(body))
             case .error(let e):
-                completion(.failure(.engine(code: e.code, message: e.message)))
+                if e.code == .otherVersion, let version = e.version {
+                    completion(.failure(.otherVersion(version)))
+                } else {
+                    completion(.failure(.engine(code: e.code, message: e.message)))
+                }
             }
         case .error(let code, let text, _):
             engineLog.error("engine error \(code.raw, privacy: .public): \(text, privacy: .public)")
