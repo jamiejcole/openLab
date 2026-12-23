@@ -614,32 +614,259 @@ fn a_token_in_the_address_is_replaced_there_too() {
     );
 }
 
-#[test]
-fn a_2d_fade_moves_both_values_together() {
-    let args = vec![
-        OscArg::String {
-            value: X_TOKEN.into(),
-        },
-        OscArg::String {
-            value: Y_TOKEN.into(),
-        },
-    ];
-    let mut c = timed(1, "/pan", args, 1.0, 10);
+/// A 2D fade over one second, ten messages a second, along `points`.
+fn fade_2d(n: u128, points: &[(f64, f64)], set: impl FnOnce(&mut NetworkPath)) -> Cue {
+    let args = [X_TOKEN, Y_TOKEN].map(|t| OscArg::String { value: t.into() });
+    let mut c = timed(n, "/pan", args.to_vec(), 1.0, 10);
     let send = send_of(&mut c);
     send.fade_type = NetworkFadeType::Fade2d;
-    (send.fade_from, send.fade_to) = (0.0, 10.0);
-    (send.fade_from_y, send.fade_to_y) = (100.0, 0.0);
+    send.path.points = points.iter().map(|&(x, y)| Pair { x, y }).collect();
+    set(&mut send.path);
+    c
+}
+
+/// The x and y of each message, to the nearest thousandth.
+fn places(sent: &Sent) -> Vec<(f64, f64)> {
+    let near = |v: f32| (f64::from(v) * 1000.0).round() / 1000.0;
+    sent.iter()
+        .map(|(_, _, args)| match args.as_slice() {
+            [OscArg::Float { value: x }, OscArg::Float { value: y }] => (near(*x), near(*y)),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+/// Flow (#951): a 2D fade along a drawn path sends its x and y together, evenly by the path's
+/// length, whatever its From, To and curve (a 1D fade's) say; the box around it changes nothing.
+#[test]
+fn a_2d_fade_sends_the_points_of_its_path_evenly_by_its_length() {
+    // 30 along x then 20 down y: 5 a message.
+    let mut c = fade_2d(1, &[(-10.0, 40.0), (20.0, 40.0), (20.0, 20.0)], |p| {
+        (p.width, p.height) = (7.0, 3.0);
+        p.origin = PathOrigin::TopLeft;
+    });
+    (send_of(&mut c).fade_from, send_of(&mut c).fade_to) = (500.0, 900.0);
+    send_of(&mut c).fade_curve.points = vec![CurvePoint { t: 0.5, v: 0.9 }];
     let mut rig = Rig::with_lookahead(vec![c], 10);
     let sent = go_sent(&mut rig, 0, 2_000);
-    assert_eq!(sent.len(), 11);
-    for (k, (_, _, args)) in sent.iter().enumerate() {
-        let share = k as f32 / 10.0;
-        let [OscArg::Float { value: x }, OscArg::Float { value: y }] = args.as_slice() else {
-            panic!("{args:?}");
-        };
-        assert!((x - 10.0 * share).abs() < 1e-4, "{x} at {k}");
-        assert!((y - (100.0 - 100.0 * share)).abs() < 1e-4, "{y} at {k}");
+    let expected: Vec<(f64, f64)> = (0..=10)
+        .map(|k| f64::from(k) * 5.0)
+        .map(|d| (d.min(30.0) - 10.0, 40.0 - (d - 30.0).max(0.0)))
+        .collect();
+    assert_eq!(places(&sent), expected);
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+#[test]
+fn a_smooth_2d_fade_leaves_the_straight_lines_between_its_points_but_not_its_ends() {
+    let corners = [(0.0, 0.0), (50.0, 50.0), (100.0, 0.0)];
+    let run = |smooth: bool| {
+        let mut rig = Rig::with_lookahead(vec![fade_2d(1, &corners, |p| p.smooth = smooth)], 10);
+        places(&go_sent(&mut rig, 0, 2_000))
+    };
+    let (straight, smooth) = (run(false), run(true));
+    assert_eq!((straight[0], straight[10]), ((0.0, 0.0), (100.0, 0.0)));
+    assert_eq!((smooth[0], smooth[10]), ((0.0, 0.0), (100.0, 0.0)));
+    assert!((straight[2].1 - straight[2].0).abs() < 0.01);
+    assert!((smooth[2].1 - smooth[2].0).abs() > 1.0, "{smooth:?}");
+}
+
+/// QLab 5 manual p. 369: a looping path goes round, jumping back to its start, until the cue is
+/// stopped; it has no end, so no auto-follow, and its countdown has nothing left to show.
+#[test]
+fn a_looping_2d_fade_goes_round_until_it_is_stopped() {
+    let mut c = fade_2d(1, &[(0.0, 0.0), (100.0, 0.0)], |p| p.looped = true);
+    c.continue_mode = ContinueMode::AutoFollow;
+    let mut rig = Rig::with_lookahead(vec![c, network_to(2, 1, "/two", vec![])], 10);
+    let sent = go_sent(&mut rig, 0, 2_490);
+    let xs: Vec<f64> = places(&sent).iter().map(|p| p.0).collect();
+    let once: Vec<f64> = (1..=10).map(|k| f64::from(k) * 10.0).collect();
+    let expected: Vec<f64> = std::iter::once(0.0)
+        .chain(once.iter().copied())
+        .chain(once.iter().copied())
+        .chain(once[..4].iter().copied())
+        .collect();
+    assert_eq!(xs, expected);
+    assert_eq!(rig.state(1), CueState::Running);
+    let action = (rig.engine.timers(2_490)).find(|t| t.timer == Timer::Action);
+    assert_eq!(action.map(|t| t.remaining), Some(None));
+    // A pause holds it where it is and a resume goes on from there.
+    let at_pause = rig.pause(2_500, 1);
+    assert_eq!(sends(&at_pause).len(), 1, "the message due then");
+    assert!(sent_until(&mut rig, 2_510, 4_000, 10).is_empty());
+    rig.resume(4_010, 1);
+    let after = places(&sent_until(&mut rig, 4_010, 4_200, 10));
+    assert_eq!(after[0], (60.0, 0.0), "{after:?}");
+    rig.stop(4_210, 1);
+    assert!(sent_until(&mut rig, 4_220, 8_000, 10).is_empty());
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+/// A tick an hour late on a looping fade sends the place it is at now, not an hour of messages;
+/// a loop with no time to go round in ends at once.
+#[test]
+fn a_looping_2d_fade_survives_a_late_tick_and_a_duration_under_a_sample() {
+    let looping = |duration: f64| {
+        let mut c = fade_2d(1, &[(0.0, 0.0), (100.0, 0.0)], |p| p.looped = true);
+        send_of(&mut c).duration = duration;
+        Rig::with_lookahead(vec![c], 10)
+    };
+    let mut rig = looping(1.0);
+    go_sent(&mut rig, 0, 100);
+    let late = sends(&rig.tick(3_600_300)).len();
+    assert!((1..=2).contains(&late), "{late}");
+    assert_eq!(rig.state(1), CueState::Running);
+    let mut rig = looping(1.0e-9);
+    assert_eq!(places(&go_sent(&mut rig, 0, 100)), [(100.0, 0.0)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+/// A new 2D fade has no points (QLab 5): it is broken, sends nothing by GO or Send, and the
+/// show goes on, until two are drawn.
+#[test]
+fn a_2d_fade_with_fewer_than_two_points_is_broken_until_they_are_drawn() {
+    let mut rig = Rig::with_lookahead(
+        vec![
+            fade_2d(1, &[(5.0, 5.0)], |_| {}),
+            network_to(2, 1, "/next", vec![]),
+        ],
+        10,
+    );
+    assert_eq!(rig.problems(1), vec![CueProblem::PathTooShort]);
+    assert!(sends(&rig.preview(0, 1)).is_empty());
+    assert!(sends(&rig.go(0)).is_empty());
+    assert_eq!(sends(&rig.go(10)).len(), 1, "the next cue");
+    send_of(&mut rig.ws.cue_lists[0].cues[0])
+        .path
+        .points
+        .push(Pair { x: 6.0, y: 5.0 });
+    rig.engine.model_changed();
+    rig.tick(20);
+    assert!(rig.problems(1).is_empty());
+}
+
+/// Edits the path of the first cue at `now`; what the live preview sends in that call.
+fn edit_path(rig: &mut Rig, now: SampleTime, points: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    send_of(&mut rig.ws.cue_lists[0].cues[0]).path.points =
+        points.iter().map(|&(x, y)| Pair { x, y }).collect();
+    rig.engine.model_changed();
+    places(&sent_until(rig, now, now, 1))
+}
+
+/// QLab 5 manual p. 369: with the live fade preview on, an edit of a 2D fade's path sends the
+/// point that moved or was added; not one taken away, not while the cue is disarmed or has a
+/// problem, and nothing with the preview off.
+#[test]
+fn live_preview_sends_the_point_of_a_2d_path_an_edit_moved_or_added() {
+    let mut rig = Rig::with_lookahead(vec![fade_2d(1, &[(0.0, 0.0), (10.0, 0.0)], |_| {})], 10);
+    assert!(edit_path(&mut rig, 1_000, &[(0.0, 0.0), (11.0, 0.0)]).is_empty());
+    rig.engine.set_live_fade_preview(&rig.ws, true);
+    let moved = [(0.0, 5.0), (11.0, 5.0)];
+    assert_eq!(edit_path(&mut rig, 2_000, &moved), [(0.0, 5.0)]);
+    let added = [(0.0, 5.0), (11.0, 5.0), (20.0, 7.0)];
+    assert_eq!(edit_path(&mut rig, 3_000, &added), [(20.0, 7.0)]);
+    // One taken away sends nothing: the last, or the first (every one after it is then in
+    // another place of the list, but none was moved).
+    assert!(edit_path(&mut rig, 4_000, &moved).is_empty(), "the last");
+    edit_path(&mut rig, 5_000, &added);
+    assert!(
+        edit_path(&mut rig, 6_000, &added[1..]).is_empty(),
+        "the first"
+    );
+    assert!(edit_path(&mut rig, 7_000, &[]).is_empty());
+    assert!(
+        edit_path(&mut rig, 8_000, &[(1.0, 1.0)]).is_empty(),
+        "too short"
+    );
+    edit_path(&mut rig, 9_000, &moved);
+    rig.ws.cue_lists[0].cues[0].armed = false;
+    assert!(edit_path(&mut rig, 10_000, &added).is_empty(), "disarmed");
+    assert!(rig.engine.next_deadline().is_none(), "nothing waits");
+}
+
+/// A cue that runs says itself where it is: an edit then is never previewed, not after it ends
+/// either, and a point still waiting for its turn when the cue starts is dropped.
+#[test]
+fn live_preview_of_a_2d_path_is_silent_while_the_cue_runs() {
+    let mut cue = fade_2d(1, &[(0.0, 0.0), (10.0, 0.0)], |_| {});
+    // Shorter than the time between two messages.
+    send_of(&mut cue).duration = 0.05;
+    let mut rig = Rig::with_lookahead(vec![cue], 10);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
+    let first = edit_path(&mut rig, 1_000, &[(0.0, 0.0), (20.0, 0.0)]);
+    assert_eq!(first, [(20.0, 0.0)]);
+    assert!(edit_path(&mut rig, 1_010, &[(0.0, 0.0), (30.0, 0.0)]).is_empty());
+    rig.go(1_020);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(edit_path(&mut rig, 1_030, &[(0.0, 0.0), (40.0, 0.0)]).is_empty());
+    // The run's own last message, along the path it started with, and nothing of the edits.
+    let rest = places(&sent_until(&mut rig, 1_040, 3_000, 10));
+    assert_eq!(rest, [(30.0, 0.0)]);
+    assert_eq!(rig.state(1), CueState::Idle);
+    // A long one, started while a point waits, then edited well after the last preview.
+    send_of(&mut rig.ws.cue_lists[0].cues[0]).duration = 60.0;
+    rig.set_playhead(3_980, 1);
+    assert_eq!(
+        edit_path(&mut rig, 3_990, &[(0.0, 0.0), (50.0, 0.0)]).len(),
+        1
+    );
+    assert!(edit_path(&mut rig, 4_000, &[(0.0, 0.0), (60.0, 0.0)]).is_empty());
+    let mut sent = places(&go_sent(&mut rig, 4_010, 4_500));
+    assert!(!sent.is_empty());
+    sent.extend(edit_path(&mut rig, 9_000, &[(0.0, 0.0), (90.0, 0.0)]));
+    assert!(sent.iter().all(|&(x, _)| x < 10.0), "{sent:?}");
+}
+
+/// A point dragged edits far faster than the fade sends: the points go out at the fade's rate,
+/// the newest each time, and the place it is let go at always.
+#[test]
+fn live_preview_of_a_dragged_point_keeps_to_the_fades_rate_and_ends_where_it_was_left() {
+    let mut rig = Rig::with_lookahead(vec![fade_2d(1, &[(0.0, 0.0), (0.0, 1.0)], |_| {})], 10);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
+    // An edit every 10 samples for 1 005; 10 messages a second is one every 100.
+    let mut sent = Sent::new();
+    for k in 1..=100_u32 {
+        let now = SampleTime::from(k) * 10;
+        send_of(&mut rig.ws.cue_lists[0].cues[0]).path.points[1].x = f64::from(k);
+        rig.engine.model_changed();
+        sent.extend(sent_until(&mut rig, now, now, 1));
     }
+    assert!((10..=11).contains(&sent.len()), "{}", sent.len());
+    // The last place is still to come, and the engine asks to be woken for it.
+    assert!(rig.engine.next_deadline().is_some());
+    sent.extend(sent_until(&mut rig, 1_010, 5_000, 10));
+    assert!(sent.windows(2).all(|w| w[1].0 - w[0].0 >= 100), "{sent:?}");
+    assert_eq!(places(&sent).last(), Some(&(100.0, 1.0)));
+    assert!(rig.engine.next_deadline().is_none());
+    // Let go, then taken off the path before its turn: nothing more.
+    assert_eq!(
+        edit_path(&mut rig, 6_000, &[(0.0, 0.0), (1.0, 1.0)]).len(),
+        1
+    );
+    assert!(edit_path(&mut rig, 6_010, &[(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)]).is_empty());
+    assert!(edit_path(&mut rig, 6_020, &[(0.0, 0.0), (1.0, 1.0)]).is_empty());
+    assert!(sent_until(&mut rig, 6_030, 8_000, 10).is_empty());
+}
+
+/// A looping 2D fade has no end, so a playlist loaded far past its first time round stands on
+/// it and does not count it as played.
+#[test]
+fn a_playlist_loaded_past_a_looping_2d_fade_plays_it() {
+    let fade = fade_2d(10, &[(0.0, 0.0), (100.0, 0.0)], |p| p.looped = true);
+    let mode = GroupMode::Playlist {
+        loop_: false,
+        shuffle: false,
+    };
+    let children = vec![fade, network(11)];
+    let mut g = cue(1, CueKind::Group { mode, children });
+    g.continue_mode = ContinueMode::AutoFollow;
+    let mut rig = Rig::with_lookahead(vec![g, memo(2)], 10);
+    let time = 100.0;
+    rig.at(0, Input::Load { cue: id(1), time });
+    rig.start(1_000, 1);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.state(10), CueState::Running);
+    assert!(!sent_until(&mut rig, 1_010, 2_000, 10).is_empty());
 }
 
 #[test]

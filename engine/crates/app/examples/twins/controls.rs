@@ -58,6 +58,8 @@ impl Run<'_> {
             _ if id.starts_with("settings-") => self.of_settings(id),
             _ if id.starts_with("patch-editor-") => of_patch_editor(id),
             _ if id.starts_with("fade-") => of_fade(id),
+            // A Network cue's path has the Fade's controls.
+            _ if id.starts_with("network-path-") => of_fade(&id.replacen("network", "fade", 1)),
             _ if id.starts_with("inspector-geometry-") => of_geometry(id),
             _ if id.starts_with("inspector-") => of_inspector(id),
             _ if id.starts_with("log-") => of_log(id),
@@ -719,6 +721,13 @@ fn of_geometry(id: &str) -> Option<Named> {
 
 fn of_inspector(id: &str) -> Option<Named> {
     let (role, name) = match id {
+        "inspector-network-number-type" => (Role::ComboBox, strings::NET_NUMBERS),
+        "inspector-network-rate" => (Role::ComboBox, strings::NET_RATE),
+        "inspector-network-curve" => (Role::ComboBox, strings::NET_SHAPE),
+        "inspector-network-graph" => (Role::Image, strings::NET_GRAPH),
+        "inspector-network-from" => (Role::TextInput, strings::NET_FROM),
+        "inspector-network-to" => (Role::TextInput, strings::NET_TO),
+        "inspector-network-preview" => (Role::Button, strings::PREVIEW),
         "inspector-wall-clock" => (Role::CheckBox, strings::CLOCK_ON),
         "inspector-wall-clock-time" => (Role::TextInput, strings::CLOCK),
         "inspector-wall-clock-format" => (Role::ComboBox, strings::CLOCK_FACE),

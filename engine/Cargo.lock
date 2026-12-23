@@ -2757,6 +2757,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "openlab-adapters"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
 name = "openlab-app"
 version = "0.1.0"
 dependencies = [
@@ -2764,6 +2771,7 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "futures-util",
+ "openlab-adapters",
  "openlab-core",
  "openlab-engine",
  "png",
@@ -2819,6 +2827,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "midir",
+ "openlab-adapters",
  "openlab-audio",
  "openlab-core",
  "openlab-engine",

@@ -118,6 +118,18 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::AddAtIn(id, kind, at, tile) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| {
+                        if !app.locked(key) {
+                            app.add_at(key, kind, at, tile);
+                        }
+                    });
+                }
+                Do::AddAt { kind, at, tile } => {
+                    if !self.locked(key) {
+                        self.add_at(key, kind, at, tile);
+                    }
+                }
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
             }
@@ -357,7 +369,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked.insert(list, (cue, call));
+            window.ask_playhead(list, cue, call);
         }
     }
 
@@ -639,15 +651,27 @@ impl App {
     }
 
     fn add(&mut self, key: DocKey, kind: &str) {
+        self.add_at(key, kind, None, None);
+    }
+
+    /// Adds a cue of `kind` where it was dropped (`at` in a list, `tile` in a cart), else after
+    /// the selection or on the empty tile chosen.
+    fn add_at(
+        &mut self,
+        key: DocKey,
+        kind: &str,
+        at: Option<openlab_core::Position>,
+        tile: Option<openlab_core::CartPosition>,
+    ) {
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            let tile = window.chosen_tile;
+            let tile = tile.or(window.chosen_tile);
             Some(cues::add(
                 &doc.store,
                 window.list,
                 &selected,
                 kind,
-                None,
+                at,
                 tile,
             ))
         });
@@ -702,12 +726,13 @@ impl App {
         action: Action,
     ) -> bool {
         let mut waiting = Vec::new();
+        let mut refused = false;
         // An action that has had its wait is not asked for another.
         if self.waited {
             for &key in keys {
-                self.finish_typing(ctx, key);
+                refused |= self.finish_typing(ctx, key);
             }
-            return false;
+            return refused;
         }
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
@@ -721,7 +746,15 @@ impl App {
                     waiting.push(key);
                 }
             }
-            self.finish_typing(ctx, key);
+            refused |= self.finish_typing(ctx, key);
+        }
+        // A refused value stops the action, and says why.
+        if refused {
+            for window in &mut self.windows {
+                window.settings.forget_end();
+                window.inspector.forget_list_end();
+            }
+            return true;
         }
         if waiting.is_empty() {
             return false;
@@ -768,7 +801,8 @@ impl App {
     }
 
     /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
-    fn finish_typing(&mut self, ctx: &Context, key: DocKey) {
+    /// True when what was typed was refused.
+    fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
         let mut out = Vec::new();
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
@@ -785,7 +819,9 @@ impl App {
                 now: 0.0,
             });
         }
+        let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
+        refused
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
@@ -807,6 +843,12 @@ impl App {
                 }
                 return self.open(path.into(), None);
             }
+            Action::Help => {
+                let title = strings::HELP_ITEM;
+                return self.help_says(key, title, strings::NO_HELP);
+            }
+            Action::CrashReports => return self.show_crash_reports(key),
+            Action::Licences => return self.show_licences(key),
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),

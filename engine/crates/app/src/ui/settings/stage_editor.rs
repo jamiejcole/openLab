@@ -862,9 +862,8 @@ fn foot_row(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, scene: &Scene
     let w = button.fitting(ui).x;
     let mut cell = part(ui, Rect::from_min_size(row.min, vec2(w, row.height())), row);
     let response = button.show(&mut cell);
-    egui::Popup::from_toggle_button_response(&response)
+    controls::popover(&response)
         .align(egui::RectAlign::TOP_START)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| grid_settings(ui, view, editor, scene));
 
     let mut x = row.left() + w + 12.0;

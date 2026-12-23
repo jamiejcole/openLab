@@ -22,15 +22,13 @@
 //! cargo test --release -p openlab-engine --test soak_rt -- --ignored --nocapture
 //! ```
 //!
-//! `OPENLAB_SOAK_RT_SECS=<n>` sets the duration (default 120; CI's nightly run uses 180;
-//! add the final checkpoint's ten seconds or so), `OPENLAB_SOAK_SEED=<n>` the operator.
+//! `OPENLAB_SOAK_RT_SECS=<n>` sets the duration (default 120; add the final checkpoint's ten seconds or so), `OPENLAB_SOAK_SEED=<n>` the operator.
 //!
 //! Each run first measures the host: a host whose one-block sleeps overshoot by more than a
 //! block at p50 (or past the device lateness bound at p99) cannot run the stand-in device on a
 //! block cadence, and the run is skipped with the reason, or fails when
-//! `OPENLAB_SOAK_RT_REQUIRE` is set. GitHub's hosted macOS VMs are such hosts, so CI sets it and
-//! `scripts/soak-rt-ci.sh` reports exactly that refusal as SKIPPED (annotation and job summary),
-//! never as a pass.
+//! `OPENLAB_SOAK_RT_REQUIRE` is set. GitHub's hosted macOS VMs are such hosts, so CI does not run
+//! it: it is run on demand on a Mac, with that variable set.
 //! When a run fails, it prints what the threads measured and the stalls just before.
 //!
 //! The stand-in device is a thread that renders one block every block-length of wall time,
@@ -785,7 +783,11 @@ fn a_stalled_device_fails_the_run() {
         .map(String::as_str)
         .or_else(|| e.downcast_ref::<&str>().copied())
         .unwrap_or("");
-    assert!(what.contains("xruns"), "failed, but not on xruns: {what}");
+    // The engine's own warning of the xruns, which the run meets before it compares the count.
+    assert!(
+        what.contains("dropped out"),
+        "failed, but not on xruns: {what}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

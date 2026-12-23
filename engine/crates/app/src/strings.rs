@@ -333,6 +333,9 @@ pub fn action(action: Action) -> &'static str {
         Action::Overrides => "Output Overrides",
         Action::TimecodeStatus => menu::TIMECODE_STATUS,
         Action::About => "About openLab",
+        Action::Help => HELP_ITEM,
+        Action::CrashReports => menu::CRASH_REPORTS,
+        Action::Licences => menu::LICENCES,
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",
         Action::Save => "Save",
@@ -1322,8 +1325,46 @@ pub const MESSAGE: &str = "Message";
 pub const MESSAGE_HINT: &str = r#"/address 1 2.5 "some words" \T"#;
 pub const BAD_MESSAGE: &str =
     r#"Put words with spaces in double quotes, and write \T or \F for true or false."#;
-pub const TOKEN_1D: &str = "Put #v# in the message where the fade's value goes.";
-pub const TOKEN_2D: &str = "Put #x# and #y# in the message where the fade's two values go.";
+pub const NET_HINT: &str = r#"Type an address and its arguments: /lights/go 5 2.5 "two words""#;
+pub const NET_HINT_1D: &str =
+    "Type an address and its arguments, with #v# where the fade's value goes: /lights/3/level #v#";
+pub const NET_HINT_2D: &str = "Type an address and its arguments, with #x# and #y# where the path's two values go: /source/1/position #x# #y#";
+pub const NET_AS: &str = "as";
+pub const NET_NUMBERS: &str = "How the values are sent";
+/// The fields' names, and the words drawn beside them.
+pub const NET_FROM: &str = "From";
+pub const NET_TO: &str = "To";
+pub const NET_FROM_LABEL: &str = "From:";
+pub const NET_TO_LABEL: &str = "To:";
+pub const NET_SHAPE: &str = "The fade's shape";
+pub const NET_REMOVE_POINTS: &str = "Remove points";
+pub const NET_GRAPH: &str = "Graph of the value over the fade";
+pub const NET_CURVES_DIFFER: &str = "The selected cues' curves differ.";
+pub const NET_PATHS_DIFFER: &str = "The selected cues' paths differ.";
+pub const NET_BAD_VALUE: &str = "From and To are numbers from -1000000000 to 1000000000.";
+pub const NET_DECIMAL_COMMA: &str = "Use a full stop for decimals, as in 1.5.";
+pub const NET_PREVIEW_ON: &str = "Live fade preview is on: a point drawn or moved on the path is sent at once. Click to turn it off.";
+pub const NET_PREVIEW_OFF: &str =
+    "Live fade preview is off: the path is sent only when the cue runs. Click to turn it on.";
+
+pub fn network_numbers(numbers: openlab_core::NetworkNumberType) -> &'static str {
+    match numbers {
+        openlab_core::NetworkNumberType::Floats => "decimals",
+        openlab_core::NetworkNumberType::Integers => "whole numbers",
+    }
+}
+
+pub fn network_shape(shape: CurveType) -> &'static str {
+    match shape {
+        CurveType::Custom => "Custom shape",
+        CurveType::Linear => "Straight line",
+        CurveType::SCurve | CurveType::Parametric => curve_type(shape),
+    }
+}
+
+pub fn network_readout(value: f64, at: &str) -> String {
+    format!("{value:.3} at {at}")
+}
 
 pub fn network_fade(fade: NetworkFadeType, timed: bool) -> &'static str {
     match fade {
@@ -2043,3 +2084,10 @@ pub fn missing_found(found: usize, missing: usize) -> String {
         format!("Found {found} of {missing} missing files.")
     }
 }
+
+pub const NO_CRASH_REPORTS: &str = "There are no crash reports on this computer.";
+pub const NO_LICENCES: &str = "This copy of openLab does not contain its licence texts. They are \
+    in the source repository, in LICENSE and THIRD-PARTY-NOTICES.txt.";
+/// The help item and what it says: openLab has no help pages yet.
+pub const HELP_ITEM: &str = "openLab Help";
+pub const NO_HELP: &str = "There is no help for openLab yet.";

@@ -54,6 +54,7 @@ extension InspectorViewController {
         fadeSettings.onChange = { [weak self] change in self?.sendFade(change) }
         fadeSettings.onInvalid = { [weak self] message in self?.showRefusal(message) }
         fadeSettings.onGestureEnd = { [weak self] in self?.render() }
+        fadeSettings.onHold = { [weak self] in self?.gestureHold($0) }
 
         // Under a Fade's level buttons, at the foot of the column: whether the target stops when the
         // fade is done, then how the levels are read and Preview.

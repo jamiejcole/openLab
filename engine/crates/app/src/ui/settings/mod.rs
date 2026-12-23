@@ -163,6 +163,46 @@ impl Category {
     }
 }
 
+/// What a reading of the adapter list answers.
+type Adapters = std::io::Result<Vec<openlab_adapters::Adapter>>;
+
+/// Starts reading this computer's network adapters, unless a reading is under way: the system
+/// may be slow to answer, and the window must go on drawing.
+fn read_adapters(state: &mut State) {
+    if state.adapters_reading.is_some() {
+        return;
+    }
+    let (send, receive) = std::sync::mpsc::channel();
+    let started = std::thread::Builder::new()
+        .name("network adapters".into())
+        .spawn(move || {
+            // The page may be gone by the time they are known: nobody to tell is fine.
+            let _ = send.send(openlab_adapters::adapters());
+        });
+    state.adapters_reading = started.is_ok().then_some(receive);
+}
+
+/// Takes a finished reading of the adapters. One that failed keeps what was known.
+fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
+    use std::sync::mpsc::TryRecvError;
+    let Some(reading) = &state.adapters_reading else {
+        return;
+    };
+    match reading.try_recv() {
+        Ok(found) => {
+            if let Ok(found) = found {
+                state.adapters = Some(found);
+            }
+            state.adapters_reading = None;
+        }
+        Err(TryRecvError::Empty) => {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        Err(TryRecvError::Disconnected) => state.adapters_reading = None,
+    }
+}
+
 /// What the settings window remembers between frames.
 #[derive(Default)]
 pub struct State {
@@ -210,9 +250,9 @@ pub struct State {
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
     pub osc_state: Option<OscState>,
-    /// This computer's addresses, once read; and the read under way, off this thread.
-    addresses: Option<Vec<std::net::Ipv4Addr>>,
-    addresses_reading: Option<std::sync::mpsc::Receiver<Vec<std::net::Ipv4Addr>>>,
+    /// This computer's network adapters, once read; and the read under way, off this thread.
+    adapters: Option<Vec<openlab_adapters::Adapter>>,
+    adapters_reading: Option<std::sync::mpsc::Receiver<Adapters>>,
     pub displays: Option<Vec<Display>>,
     pub route_displays: Option<(Vec<RouteEntry>, Vec<StageEntry>)>,
     /// The size of the show's backups folder in bytes, once read; and the read under way, off
@@ -405,7 +445,9 @@ impl State {
     /// its own and not the list's.
     pub fn canvas_has_keys(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
-        focused.is_some() && self.editors.iter().any(|e| e.canvas == focused)
+        !super::controls::menu_open(ctx)
+            && focused.is_some()
+            && self.editors.iter().any(|e| e.canvas == focused)
     }
 
     fn editor_mut(&mut self, stage: StageId) -> Option<&mut stage_editor::Editor> {
@@ -713,8 +755,9 @@ fn ask_for(view: &mut View<'_>, page: Page) {
             devices(view);
             mappings(view);
         }
+        Page::Network => read_adapters(&mut view.win.settings),
         Page::Osc => {
-            osc::read_addresses(&mut view.win.settings);
+            read_adapters(&mut view.win.settings);
             // An engine with no OSC listener refuses the question: that is said as the state.
             let port = view.doc.store.workspace().settings.osc_port;
             view.out.push(Do::Ask(

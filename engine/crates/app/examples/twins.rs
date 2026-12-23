@@ -1157,6 +1157,11 @@ impl<'a> Run<'a> {
     }
 
     fn key(&mut self, step: &Value, key: &str) {
+        // The Mac's runner shuts the menu an earlier step left open before it sends a key.
+        if key != "escape" && eframe::egui::Popup::is_any_open(&self.s.h.ctx) {
+            eframe::egui::Popup::close_all(&self.s.h.ctx);
+            self.s.frame();
+        }
         let typed: Vec<char> = key.chars().collect();
         let key = match key {
             "space" | " " => Key::Space,

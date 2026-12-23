@@ -9,6 +9,7 @@ pub mod actions;
 mod alarm;
 mod audio_inputs;
 mod awaited;
+pub mod carry;
 pub mod cart;
 pub mod controls;
 mod cue_fonts;
@@ -18,6 +19,7 @@ pub mod files;
 mod find;
 pub mod first_frames;
 mod footer;
+mod help;
 mod icons;
 pub mod inspector;
 pub mod keys;
@@ -115,6 +117,8 @@ pub struct App {
     wake: Waker,
     windows: Vec<Window>,
     pending: Vec<(Call, AppThen)>,
+    /// Help items looking at the disk: what each has to say, if anything.
+    help_looks: Vec<(Option<DocKey>, help::Look)>,
     dialog: Option<(mpsc::Receiver<Option<PathBuf>>, Purpose)>,
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
@@ -199,6 +203,7 @@ impl App {
             wake: setup.wake,
             windows: Vec::new(),
             pending: Vec::new(),
+            help_looks: Vec::new(),
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
@@ -317,6 +322,7 @@ impl App {
                 then(self, answer);
             }
         }
+        self.take_help_looks();
         if let Some((dialog, purpose)) = self.dialog.take() {
             match dialog.try_recv() {
                 Ok(Some(path)) => self.chosen(path, purpose),
@@ -734,6 +740,10 @@ impl App {
                 copied: self.copied,
                 now,
             };
+            view.win.float = self
+                .timecode_status
+                .float_rect
+                .filter(|_| self.timecode_status.open);
             window::show(ui, &mut view, self.alarm.as_ref());
             if hosts_preferences {
                 self.preferences.own = preferences::Own {

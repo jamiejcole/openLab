@@ -219,7 +219,7 @@ fn odd_workspace() -> Workspace {
     ws.patches[0].outputs[1].name = "bell\u{7}".into();
     ws.network_patches[0].name = "nul\0".into();
     ws.network_patches[0].host = "h".repeat(300);
-    ws.network_patches[0].interface = Some("en 0".into());
+    ws.network_patches[0].interface = Some("en\t0".into());
     ws
 }
 
@@ -465,8 +465,8 @@ fn an_unchanged_odd_name_is_a_no_op_and_a_missing_id_wins_over_a_bad_name() {
     );
 }
 
-/// A network patch's interface: chosen, cleared and undone like any property; a value the
-/// socket layer could not be given by name is refused on every path that sets it.
+/// A network patch's interface: chosen, cleared and undone like any property; a value no
+/// system could name an interface is refused on every path that sets it.
 #[test]
 fn a_network_patchs_interface_is_set_cleared_and_undone() {
     let ws = workspace(vec![]);
@@ -496,26 +496,21 @@ fn a_network_patchs_interface_is_set_cleared_and_undone() {
     assert_eq!(work, ws);
 }
 
+/// A Mac's and a Windows adapter's names are both names, as a show moves between them.
 #[test]
-fn an_interface_name_is_short_and_plain_on_every_path_that_sets_it() {
+fn an_interface_name_is_any_text_a_system_gives_one_on_every_path_that_sets_it() {
     let ws = workspace(vec![]);
+    let longest = "\u{e9}".repeat(MAX_INTERFACE_CHARS);
+    let over = format!("{longest}x");
     let good = [
         "en0",
-        "eth0.100",
-        "wlp3s0",
-        "br-1a2b",
         "vlan0:1",
-        "0123456789abcde",
+        "Ethernet 2",
+        "vEthernet (Default Switch)",
+        "Wi-Fi",
+        &longest,
     ];
-    let bad = [
-        "",
-        "0123456789abcdef",
-        "en 0",
-        "en0\n",
-        "en\u{e9}",
-        "a/b",
-        "en0\0",
-    ];
+    let bad = ["", "en0\n", "en0\0", &over];
     for name in good {
         let mut work = ws.clone();
         let mut net = net_with(9, "N", "10.0.0.9");

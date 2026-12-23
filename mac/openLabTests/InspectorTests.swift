@@ -873,18 +873,18 @@ final class NetworkMessageTests: XCTestCase {
 @MainActor
 final class NetworkInspectorTests: XCTestCase {
     private var app: AppController!
-    private var engine: TestEngine!
+    var engine: TestEngine!
     private let wire = WireTap()
     private let sessionScheduler = ManualScheduler()
     private var doc: ModelID = "none"
-    private var wc: WorkspaceWindowController { app.windows[doc]! }
-    private var store: WorkspaceStore { wc.store }
-    private var inspector: InspectorViewController { wc.inspector }
-    private var list: ModelID { wc.cueList.listID! }
-    private var one: UDPListener!
+    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var store: WorkspaceStore { wc.store }
+    var inspector: InspectorViewController { wc.inspector }
+    var list: ModelID { wc.cueList.listID! }
+    var one: UDPListener!
     private var two: UDPListener!
-    private var net: ModelID = "none"
-    private var memo: ModelID = "none"
+    var net: ModelID = "none"
+    var memo: ModelID = "none"
     private let patch1: ModelID = "00000000-0000-0000-0000-0000000000b1"
     private let patch2: ModelID = "00000000-0000-0000-0000-0000000000b2"
     /// The workspace's own OSC port, for what a console on the network does.
@@ -945,9 +945,31 @@ final class NetworkInspectorTests: XCTestCase {
         engine?.stop()
     }
 
+    /// Shift-Return and Option-Return in the message make a new line and keep the caret; no GO fires.
+    func testShiftAndOptionReturnKeepTheCaretInTheNetworkMessage() async throws {
+        let window = try XCTUnwrap(wc.window)
+        for (name, flags) in [("Shift", NSEvent.ModifierFlags.shift), ("Option", .option)] {
+            XCTAssertTrue(window.makeFirstResponder(inspector.networkMessageField))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("/a", replacementRange: editor.selectedRange())
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: "\r",
+                    charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+            if let passed = app.handleKeyDown(event) { window.sendEvent(passed) }
+            let kept = try XCTUnwrap(window.firstResponder as? NSTextView, "\(name)-Return keeps the caret")
+            XCTAssertEqual(kept.string, "/a\n", "\(name)-Return makes a new line")
+            XCTAssertNotNil(app.handleKeyDown(try key(" ")), "\(name)-Return: Space types, no GO")
+            window.makeFirstResponder(nil)
+        }
+        XCTAssertEqual(store.engineHeads[list], net, "no GO fired")
+    }
+
     // MARK: Doing what the operator does
 
-    private func key(_ chars: String, code: UInt16 = 0) throws -> NSEvent {
+    func key(_ chars: String, code: UInt16 = 0) throws -> NSEvent {
         try XCTUnwrap(
             NSEvent.keyEvent(
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
@@ -956,19 +978,19 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Types `text` one key at a time through the app's key path and the window to its first responder.
-    private func type(_ text: String) throws {
+    func type(_ text: String) throws {
         let window = try XCTUnwrap(wc.window)
         for ch in text {
             if let passed = app.handleKeyDown(try key(String(ch))) { window.sendEvent(passed) }
         }
     }
 
-    private func press(_ chars: String, code: UInt16) throws {
+    func press(_ chars: String, code: UInt16) throws {
         let window = try XCTUnwrap(wc.window)
         if let passed = app.handleKeyDown(try key(chars, code: code)) { window.sendEvent(passed) }
     }
 
-    private func tab() throws { try press("\t", code: 48) }
+    func tab() throws { try press("\t", code: 48) }
     private func returnKey() throws { try press("\r", code: 36) }
 
     /// A click in the message field, then `text` replacing what is there.
@@ -980,16 +1002,16 @@ final class NetworkInspectorTests: XCTestCase {
         if text.isEmpty { try press("\u{7f}", code: 51) } else { try type(text) }
     }
 
-    private func click(_ id: ModelID) { wc.cueList.selectAsUser([id]) }
+    func click(_ id: ModelID) { wc.cueList.selectAsUser([id]) }
 
     /// The Space key as the key monitor gets it, with the focus on the cue list.
-    private func go() throws {
+    func go() throws {
         wc.window?.makeFirstResponder(nil)
         XCTAssertNil(app.handleKeyDown(try key(" ")), "Space is GO")
     }
 
     /// The next message `listener` got, running the engine's clock on until it comes.
-    private func received(_ listener: UDPListener) async -> String? {
+    func received(_ listener: UDPListener) async -> String? {
         var got: String?
         _ = await eventually {
             try? await self.engine.advance(seconds: 0.1)
@@ -1000,7 +1022,7 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Runs the clock on for a while and says whether either socket heard anything.
-    private func quiet() async throws -> Bool {
+    func quiet() async throws -> Bool {
         for _ in 0..<5 { try await engine.advance(seconds: 0.1) }
         await settle()
         return one.receiveMessage() == nil && two.receiveMessage() == nil
@@ -1019,7 +1041,7 @@ final class NetworkInspectorTests: XCTestCase {
         return cell.images[index]
     }
 
-    private func isBroken(_ id: ModelID) -> Bool { status(id, 1)?.accessibilityLabel() == loc("cue.state.broken") }
+    func isBroken(_ id: ModelID) -> Bool { status(id, 1)?.accessibilityLabel() == loc("cue.state.broken") }
 
     private func targetCell(_ id: ModelID) -> String? {
         let ov = wc.cueList.outlineView
@@ -1029,7 +1051,7 @@ final class NetworkInspectorTests: XCTestCase {
             .stringValue
     }
 
-    private var kind: JSONValue? { store.model?.cue(net)?.raw["kind"] }
+    var kind: JSONValue? { store.model?.cue(net)?.raw["kind"] }
 
     private func choosePatch(at index: Int) {
         let popup = inspector.networkPatchPopup
@@ -1038,7 +1060,7 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Types `text` in the message field, ends the typing with Tab and waits for the cue to hold it.
-    private func setMessageAndWait(_ text: String) async throws {
+    func setMessageAndWait(_ text: String) async throws {
         try typeMessage(text)
         try tab()
         let parsed = try NetworkMessage.parse(text).get()
@@ -1062,10 +1084,10 @@ final class NetworkInspectorTests: XCTestCase {
             XCTAssertGreaterThan(content, 300, when)
             XCTAssertEqual(tabArea.frame.width, content, accuracy: 1, "\(when): the tab's view spans the tab")
             XCTAssertEqual(field.frame.width, content - 24, accuracy: 1, "\(when): fills the tab")
-            // And its height: the area runs from under the patch row to the tab's foot (8 pt inset).
+            // And its height: the area runs from under the patch row to the help line's (8 pt inset).
             let area = field.convert(field.bounds, to: tabArea)
             let foot = tabArea.isFlipped ? tabArea.bounds.maxY - area.maxY : area.minY
-            XCTAssertEqual(foot, 8, accuracy: 2, "\(when): reaches the tab's foot")
+            XCTAssertEqual(foot, NetworkFadePanel.footHeight + 9, accuracy: 2, "\(when): reaches the help line")
             XCTAssertGreaterThan(area.height, tabArea.bounds.height / 2, when)
         }
         try assertFilled("first shown")
@@ -1343,7 +1365,7 @@ final class NetworkInspectorTests: XCTestCase {
     }
 
     /// Types `text` in the Settings tab's Duration field and ends the typing with Tab.
-    private func typeDuration(_ text: String) throws {
+    func typeDuration(_ text: String) throws {
         let field = inspector.networkDurationField
         XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
         field.currentEditor()?.selectAll(nil)
@@ -1351,7 +1373,7 @@ final class NetworkInspectorTests: XCTestCase {
         try tab()
     }
 
-    private func choose(_ popup: NSPopUpButton, _ title: String) {
+    func choose(_ popup: NSPopUpButton, _ title: String) {
         popup.selectItem(withTitle: title)
         XCTAssertEqual(popup.titleOfSelectedItem, title)
         XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
@@ -1528,12 +1550,13 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually { self.inspector.networkRatePopup.isEnabled }
         choose(inspector.networkRatePopup, String(format: loc("inspector.network.rate"), 120))
         await assertEventually("the cue holds the rate") { self.kind?["fps"]?.doubleValue == 120 }
-        XCTAssertTrue(inspector.networkTokenHint.isHidden, "no fade: no help line")
+        XCTAssertEqual(inspector.networkTokenHint.stringValue, loc("inspector.network.hint"))
+        XCTAssertEqual(inspector.networkTokenHint.textColor, .secondaryLabelColor)
         choose(inspector.networkFadePopup, loc("inspector.network.fade1d"))
         await assertEventually("the cue holds the fade") { self.kind?["fade_type"]?.stringValue == "fade_1d" }
         await assertEventually("shown broken") { self.isBroken(self.net) }
         await assertEventually("the help line says where the value goes") {
-            !self.inspector.networkTokenHint.isHidden
+            self.inspector.networkTokenHint.textColor == MarkColour.caution
                 && self.inspector.networkTokenHint.stringValue == loc("inspector.network.tokenHint1d")
         }
         inspector.view.window?.contentView?.layoutSubtreeIfNeeded()
@@ -1549,14 +1572,14 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually { self.inspector.cue?.id == self.net }
         try await setMessageAndWait("/x #v#")
         await assertEventually("whole again") { !self.isBroken(self.net) }
-        XCTAssertTrue(inspector.networkTokenHint.isHidden, "the token given: no help line")
+        XCTAssertEqual(inspector.networkTokenHint.textColor, .secondaryLabelColor, "the token given: plain help")
         // A 2D fade wants both of its tokens; one is not enough.
         choose(inspector.networkFadePopup, loc("inspector.network.fade2d"))
         await assertEventually { self.inspector.networkTokenHint.stringValue == loc("inspector.network.tokenHint2d") }
         try await setMessageAndWait("/x #x#")
-        XCTAssertFalse(inspector.networkTokenHint.isHidden, "#y# still missing")
+        XCTAssertEqual(inspector.networkTokenHint.textColor, MarkColour.caution, "#y# still missing")
         try await setMessageAndWait("/x #x# #y#")
-        await assertEventually("both given") { self.inspector.networkTokenHint.isHidden }
+        await assertEventually("both given") { self.inspector.networkTokenHint.textColor == .secondaryLabelColor }
     }
 
     func testShowModeLocksTheSettings() async throws {
@@ -3066,7 +3089,8 @@ final class UserTestFlowTests: XCTestCase {
         guard
             case .failure = await rig.store.send(
                 command: .setNetworkPatch(
-                    try XCTUnwrap(rig.store.model?.networkPatches.first?.id), "interface", .string("not valid")))
+                    try XCTUnwrap(rig.store.model?.networkPatches.first?.id), "interface",
+                    .string(String(repeating: "e", count: 257))))
         else { return XCTFail("the engine accepted a bad interface name") }
         XCTAssertNil(stored())
     }

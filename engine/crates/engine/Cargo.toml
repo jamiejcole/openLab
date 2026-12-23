@@ -40,6 +40,10 @@ tokio-tungstenite = { version = "0.29", default-features = false, features = ["h
 # Parses `/cue_id/{id}` addresses (the id types wrap a Uuid).
 uuid = { version = "1.29.0", default-features = false }
 
+# Which adapter a network patch's messages leave by (Windows).
+[target.'cfg(windows)'.dependencies]
+openlab-adapters = { version = "0.1.0", path = "../adapters" }
+
 # MIDI devices (TRG-02, CT-31) on macOS: CoreMIDI, with one client for the engine's life whose
 # thread runs its run loop, so devices plugged in later are seen; already in the tree through midir.
 [target.'cfg(target_os = "macos")'.dependencies]

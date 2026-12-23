@@ -378,17 +378,18 @@ fn the_fade_fields_are_edited_by_kind_fields_and_undo() {
     let mut history = History::new();
     let edit = serde_json::json!({
         "fade_type": "fade_2d", "fps": 120, "number_type": "integers",
-        "fade_from": -5.0, "fade_to": 5.0, "fade_from_y": 1.0, "fade_to_y": 2.0,
-        "fade_curve": {"type": "custom", "parameter": 1.0, "points": [{"t": 0.5, "v": 0.2}]}
+        "fade_from": -5.0, "fade_to": 5.0,
+        "fade_curve": {"type": "custom", "parameter": 1.0, "points": [{"t": 0.5, "v": 0.2}]},
+        // Some of the path's parts: the others stay.
+        "path": {"points": [{"x": -30.0, "y": -20.0}, {"x": 35.0, "y": 10.0}], "height": 80.0}
     });
     history.execute(&mut w, set(1, fields(edit))).unwrap();
     let s = send(&w);
     assert_eq!(s.fade_type, NetworkFadeType::Fade2d);
     assert_eq!((s.fps, s.number_type), (120, NetworkNumberType::Integers));
-    assert_eq!(
-        (s.fade_from, s.fade_to, s.fade_from_y, s.fade_to_y),
-        (-5.0, 5.0, 1.0, 2.0)
-    );
+    assert_eq!((s.fade_from, s.fade_to), (-5.0, 5.0));
+    assert_eq!((s.path.width, s.path.height), (100.0, 80.0));
+    assert_eq!(s.path.points[1], Pair { x: 35.0, y: 10.0 });
     assert_eq!(s.fade_curve.points.len(), 1);
     history.undo(&mut w).unwrap();
     assert_eq!(w, before);
@@ -405,13 +406,21 @@ fn a_value_out_of_range_is_refused_with_its_range_and_changes_nothing() {
         (serde_json::json!({"fps": 0}), "1 to 120"),
         (serde_json::json!({"fps": 121}), "1 to 120"),
         (serde_json::json!({"fade_from": 2e9}), "1,000,000,000"),
-        (serde_json::json!({"fade_to_y": -2e9}), "1,000,000,000"),
+        (
+            serde_json::json!({"path": {"points": [{"x": 2e7, "y": 0.0}]}}),
+            "path",
+        ),
+        (
+            serde_json::json!({"path": {"points": vec![serde_json::json!({"x": 0.0, "y": 0.0}); MAX_PATH_POINTS + 1]}}),
+            "path",
+        ),
+        (serde_json::json!({"path": {"width": 0.0}}), "path"),
         (bad_curve, "curve"),
     ] {
         let refused = w.apply(set(1, fields(edit.clone())));
         assert!(
             matches!(&refused, Err(e) if e.to_string().contains(words)),
-            "{edit}: {refused:?}"
+            "{words}: {refused:?}"
         );
         assert_eq!(w, before);
     }
@@ -434,6 +443,7 @@ fn a_loaded_value_out_of_range_is_put_in_range_with_a_warning_naming_it() {
         .unwrap()
         .replace("\"fps\": 30", "\"fps\": 500")
         .replace("\"fade_to\": 1.0", "\"fade_to\": 1e12")
+        .replace("\"height\": 100.0", "\"height\": 0.0")
         .replace("\"duration\": 5.0", "\"duration\": -3.0");
     let loaded = load_show(&text).unwrap();
     let s = send(&loaded.workspace);
@@ -442,7 +452,8 @@ fn a_loaded_value_out_of_range_is_put_in_range_with_a_warning_naming_it() {
         (MAX_SEND_RATE, MAX_FADE_VALUE, 0.0)
     );
     let named: Vec<String> = loaded.warnings.iter().map(|w| format!("{w:?}")).collect();
-    for f in ["\"fps\"", "\"fade_to\"", "\"duration\""] {
+    assert_eq!(s.path.height, 1.0);
+    for f in ["\"fps\"", "\"fade_to\"", "\"duration\"", "\"path.height\""] {
         assert!(named.iter().any(|w| w.contains(f)), "{f}: {named:?}");
     }
 }
@@ -458,8 +469,43 @@ fn duration_fade_and_curve_survive_save_and_load() {
         send.fade_from = -2.0;
         send.fade_to = 9.0;
         send.fade_curve.points = vec![CurvePoint { t: 0.25, v: 0.75 }];
+        send.path = NetworkPath {
+            points: vec![Pair { x: 1.5, y: -2.0 }, Pair { x: 3.0, y: 4.0 }],
+            width: 640.0,
+            height: 480.0,
+            origin: PathOrigin::BottomLeft,
+            smooth: true,
+            looped: true,
+        };
     }
     let loaded = load_show(&save_show(&w).unwrap()).unwrap();
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     assert_eq!(send(&loaded.workspace), send(&w));
+}
+
+/// The curve's points are values between From and To: a new From or To alone drops them (QLab 5,
+/// seen 2026-12-23), and an undo brings them back; any other edit, the same value again, and a
+/// curve sent with the new value keep them.
+#[test]
+fn a_new_start_or_end_value_drops_the_curves_points_and_undo_brings_them_back() {
+    let curve = serde_json::json!({
+        "type": "custom", "parameter": 1.0, "points": [{"t": 0.5, "v": 0.2}]
+    });
+    for field in ["fade_from", "fade_to"] {
+        let mut w = ws();
+        let mut history = History::new();
+        let mut edit = |w: &mut Workspace, v: serde_json::Value| {
+            history.execute(w, set(1, fields(v))).unwrap();
+            send(w).fade_curve
+        };
+        edit(&mut w, serde_json::json!({ "fade_curve": curve }));
+        let same = serde_json::json!({"fade_from": 0.0, "fade_to": 1.0, "fps": 10});
+        assert_eq!(edit(&mut w, same).points.len(), 1);
+        let with = serde_json::json!({ field: 3.0, "fade_curve": curve });
+        assert_eq!(edit(&mut w, with).points.len(), 1);
+        let after = edit(&mut w, serde_json::json!({ field: 7.0 }));
+        assert_eq!((after.kind, after.points.len()), (CurveType::Custom, 0));
+        history.undo(&mut w).unwrap();
+        assert_eq!(send(&w).fade_curve.points.len(), 1, "{field}");
+    }
 }

@@ -63,12 +63,18 @@
             "number_type": "floats",
             "fade_from": 0.0,
             "fade_to": 1.0,
-            "fade_from_y": 0.0,
-            "fade_to_y": 1.0,
             "fade_curve": {
               "type": "linear",
               "parameter": 1.0,
               "points": []
+            },
+            "path": {
+              "points": [],
+              "width": 100.0,
+              "height": 100.0,
+              "origin": "centre",
+              "smooth": false,
+              "loop": false
             }
           }
         },

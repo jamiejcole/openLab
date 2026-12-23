@@ -4,9 +4,11 @@
 //! the chosen points, what the two axes stand for. The curve through the points is core's own
 //! `PathTrack`, so what is drawn is what the engine follows.
 
+use std::borrow::Cow;
+
 use openlab_core::{
-    CueKind, FadeMode, FadePath, MAX_PATH_VALUE, Pair, PathAxis, PathOrigin, PathTrack,
-    VideoGeometry,
+    CueKind, FadeMode, FadePath, MAX_PATH_VALUE, NetworkPath, Pair, PathAxis, PathOrigin,
+    PathTrack, VideoGeometry,
 };
 
 /// The axes' choices, in the order they are listed.
@@ -53,19 +55,48 @@ impl Moves {
     }
 }
 
-pub fn of(kind: &CueKind) -> Option<&FadePath> {
+/// The path of a Fade, or of a Network cue's 2D fade as the canvas draws one.
+pub fn of(kind: &CueKind) -> Option<Cow<'_, FadePath>> {
     match kind {
-        CueKind::Fade { path, .. } => Some(path),
+        CueKind::Fade { path, .. } => Some(Cow::Borrowed(path)),
+        CueKind::Network { send, .. } => Some(Cow::Owned(from_network(&send.path))),
         _ => None,
     }
 }
 
-/// Whether the cue is a Fade that follows its path instead of its curve.
-pub fn on(kind: &CueKind) -> bool {
-    of(kind).is_some_and(|path| path.on)
+fn from_network(path: &NetworkPath) -> FadePath {
+    FadePath {
+        points: path.points.clone(),
+        width: path.width,
+        height: path.height,
+        origin: path.origin,
+        smooth: path.smooth,
+        looped: path.looped,
+        ..FadePath::default()
+    }
 }
 
-/// One decimal, within what a point may be.
+/// Makes `apply`'s change to the cue's path. A Network cue's keeps only what it has.
+pub fn update(kind: &mut CueKind, apply: impl FnOnce(&mut FadePath)) {
+    match kind {
+        CueKind::Fade { path, .. } => apply(path),
+        CueKind::Network { send, .. } => {
+            let mut path = from_network(&send.path);
+            apply(&mut path);
+            send.path.points = path.points;
+            (send.path.width, send.path.height) = (path.width, path.height);
+            send.path.origin = path.origin;
+            (send.path.smooth, send.path.looped) = (path.smooth, path.looped);
+        }
+        _ => {}
+    }
+}
+
+/// Whether the cue is a Fade that follows its path.
+pub fn on(kind: &CueKind) -> bool {
+    matches!(kind, CueKind::Fade { path, .. } if path.on)
+}
+
 pub fn tidy(v: f64) -> f64 {
     ((v * 10.0).round() / 10.0).clamp(-MAX_PATH_VALUE, MAX_PATH_VALUE)
 }
