@@ -704,11 +704,12 @@ final class EngineRuns {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
     }
 
-    /// Starts a new run (a new token) and connects `app` to it.
-    func start() async throws {
+    /// Starts a new run (a new token) and connects `app` to it. `collaboration`: it joins shows under that name.
+    func start(collaboration: String? = nil) async throws {
         let processes = SystemEngineProcesses(
             infoURL: infoURL, watchStderr: false,
-            arguments: TestEngineOptions(clock: .stepped, appSupport: support).engineArguments, watchStdin: true)
+            arguments: TestEngineOptions(clock: .stepped, appSupport: support, collaboration: collaboration)
+                .engineArguments, watchStdin: true)
         let pid = try processes.spawnEngine()
         runs.append((processes, pid))
         let found = await eventually {

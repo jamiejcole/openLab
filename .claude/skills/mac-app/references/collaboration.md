@@ -4,7 +4,7 @@ The messages are `docs/protocol.md`, "Collaboration"; the show computer decides 
 Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
 
 ## Must not break
-- **Nothing comes up on the show computer.** A join, a wrong code, a computer leaving: the Collaboration page and a log line, never an alert, a sheet or a focus change. The one question (a final delete) answers a key of its own operator and is cancelled by Show Mode (`endFinalQuestion`).
+- **Nothing comes up on the show computer.** A join, a wrong code, a computer leaving: the Collaboration page and a log line, never an alert, a sheet or a focus change. The one question (a final delete, Cancel first, of cues or of a list) answers a key of its own operator and is cancelled by Show Mode (`endFinalQuestion`).
 - **What is known to be refused is not sent** (`editRefusal`, `controlRefusal`, `noteRefusal`; all nil for ours). So nothing pressed while the link is down can happen later.
 - **Space and Esc are never silent** in a remote window: they act there, or the strip says why not.
 - **A path of a remote show is never opened here.** `document.path` is `:/name`, so `CueRowMenu.mediaURL` gives nil for every file of it; do not build a path another way.
@@ -14,7 +14,7 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - `Engine/RemoteShow.swift`: the three refusals, `refuses(_:)` (says why, true when refused), `refusesFiles`, `sharesEditing`, and `RemoteText` (all words by `ErrorCode`, `collab.refused.<code>`; `FailureText` asks it first).
 - `WorkspaceStore`: `remote`, `joined` (known from the join, before the first `remote_show`: nothing is allowed until it comes), `collaboration` (ours), `rightsChanged` (sent after the new values are held), `refused` (words for the window).
 - `EngineClient.waitsForAnotherComputer`: a remote connection has no request deadline; a slow link must not read as our engine gone.
-- `EngineSession`: `joinShow` (not in the document-request row), `left`, `remoteShowEnded`. A remote store goes on its own `closed`, not when the `workspaces` list drops it, as the list can overtake the reason. After an engine restart it is joined again by address (`rejoin`), never reopened from an autosave.
+- `EngineSession`: `joinShow` (not in the document-request row), `left`, `remoteShowEnded`. A remote store goes on its own `closed`, not when the `workspaces` list drops it, as the list can overtake the reason. After an engine restart it is joined again by address (`startRejoins`, `rejoin`), never reopened from an autosave, each on its own: one that does not answer holds up no show of this Mac, whose reattach goes on beside it.
 - `WorkspaceWindowController.applyLocks` is the one place that locks a window: Show Mode, and for a remote its rights and link. `isEditLocked` (not `isShowMode`) guards an edit; `isShowMode` guards layout only. A new lockable view goes there.
 - View alone leaves notes and the flag open: `InspectorViewController.notesOpen`, `CueEditor.begin(notes:)`, `areNotesLocked`. Notes half typed when they lock go to the notes file (`keepTypedNotes`).
 - `RemoteStrip`: the strip over a remote window (whose show, or the link down) with the last refusal at its right for 12 s, also a show-log line. The footer has the rights (`rightsLabel`), its mode switch and gear off. A list window shows a refusal in its own footer when it has the keys.
