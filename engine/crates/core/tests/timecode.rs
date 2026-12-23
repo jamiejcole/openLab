@@ -1596,3 +1596,128 @@ fn ltc_from_rest_do_not_start_starts_the_cue_on_its_first_word() {
         }]
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The timecode input override: after a real stop, as if the switch had never been touched
+
+#[derive(Clone, Debug)]
+enum Op {
+    /// Code running from `from` frames after 0:59:59:00, for `len` frames.
+    Run { from: u32, len: u32 },
+    /// Silence long enough to be a stop.
+    Stop,
+    /// Cue `cue`'s trigger moved to `second` seconds past 1:00:00:00.
+    Edit { cue: usize, second: u8 },
+}
+
+/// Plays `ops` into a fresh follower, held over the ops in `held`, and returns what it decides
+/// during each op.
+fn play(
+    ops: &[Op],
+    held: std::ops::Range<usize>,
+    on_start: TimecodeStart,
+) -> Vec<Vec<FollowAction>> {
+    let mut list = three();
+    list.timecode.on_start = on_start;
+    list.timecode.lookback = 2.0;
+    let mut cues = Cues::default();
+    for n in 1..=3 {
+        cues.spans.insert(cue_id(n), 0.05);
+    }
+    let mut fol = TimecodeFollower::new(false);
+    let mut at: SampleTime = 0;
+    let mut out = Vec::new();
+    for (i, op) in ops.iter().enumerate() {
+        fol.set_held(held.contains(&i));
+        let mut got = Vec::new();
+        match *op {
+            Op::Run { from, len } => {
+                for k in 0..len {
+                    at += SPF as SampleTime;
+                    let r = TimecodeReading {
+                        frame: f30("0:59:59:00") + from + k,
+                        at,
+                        frame_samples: SPF,
+                        stream: Some((30, false)),
+                        jump: false,
+                        ahead: 0,
+                    };
+                    got.extend(fol.step(&list, &[r], at, at, SR, &cues));
+                }
+            }
+            Op::Stop => {
+                for _ in 0..20 {
+                    at += SampleTime::from(SR / 10);
+                    got.extend(quiet(&mut fol, &list, &cues, at));
+                }
+            }
+            Op::Edit { cue, second } => {
+                list.cues[cue].triggers.timecode = tc_trigger(1, 0, second, 0);
+            }
+        }
+        out.push(got);
+    }
+    out
+}
+
+/// Code stops while held, the switch goes back, and the code returns on cue 1's own frame:
+/// cue 1 fires, as it would have.
+#[test]
+fn after_a_stop_while_held_the_next_code_starts_its_first_frames_cue() {
+    let ops = [
+        Op::Run { from: 0, len: 45 },
+        Op::Stop,
+        Op::Run { from: 30, len: 20 },
+    ];
+    for on_start in [TimecodeStart::AllEarlier, TimecodeStart::DoNotStart] {
+        let never = play(&ops, 0..0, on_start);
+        assert!(!never[2].is_empty(), "{on_start:?}");
+        assert_eq!(play(&ops, 1..2, on_start)[2], never[2], "{on_start:?}");
+    }
+}
+
+/// A trigger set while the code is stopped and the switch off counts when the code returns.
+#[test]
+fn a_trigger_set_during_a_stop_while_held_counts_from_the_next_code() {
+    let ops = [
+        Op::Run { from: 0, len: 45 },
+        Op::Stop,
+        Op::Edit { cue: 1, second: 3 },
+        Op::Run { from: 90, len: 45 },
+    ];
+    let never = play(&ops, 0..0, TimecodeStart::AllEarlier);
+    assert_eq!(never[3].len(), 2, "{never:?}");
+    assert_eq!(play(&ops, 1..3, TimecodeStart::AllEarlier)[3], never[3]);
+}
+
+fn op() -> impl proptest::strategy::Strategy<Value = Op> {
+    use proptest::prelude::*;
+    prop_oneof![
+        3 => (0u32..400, 1u32..90).prop_map(|(from, len)| Op::Run { from, len }),
+        2 => Just(Op::Stop),
+        1 => (0usize..3, 0u8..12).prop_map(|(cue, second)| Op::Edit { cue, second }),
+    ]
+}
+
+proptest::proptest! {
+    /// Any run, stop, jump and edit, held over any part of it: once the code has really
+    /// stopped, what the next code does is what it would have done never held.
+    #[test]
+    fn after_a_real_stop_holding_has_left_no_trace(
+        mut ops in proptest::collection::vec(op(), 0..10),
+        a in 0usize..12,
+        b in 0usize..12,
+        from in 0u32..400,
+        len in 1u32..120,
+        choice in 0usize..3,
+    ) {
+        let on_start = [TimecodeStart::AllEarlier, TimecodeStart::DoNotStart, TimecodeStart::Lookback][choice];
+        ops.push(Op::Stop);
+        let held = a.min(b).min(ops.len())..a.max(b).min(ops.len());
+        ops.push(Op::Run { from, len });
+        proptest::prop_assert_eq!(
+            play(&ops, held, on_start).pop(),
+            play(&ops, 0..0, on_start).pop()
+        );
+    }
+}

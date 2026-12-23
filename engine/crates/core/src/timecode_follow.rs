@@ -228,8 +228,9 @@ impl TimecodeFollower {
     }
 
     /// Holds the cues off the code, or lets them see it again. Held, [`Self::step`] decides
-    /// nothing, and what the pass has taken is kept: released, the cues the code passed
-    /// meanwhile follow the on-start choice, once, and none taken before fires again.
+    /// nothing. Released with the code never stopped, what the pass has taken is kept: the
+    /// cues the code passed meanwhile follow the on-start choice, once, and none taken before
+    /// fires again. Once the code has stopped, the next code is a new pass, as never held.
     pub fn set_held(&mut self, held: bool) {
         self.held = held;
     }
@@ -312,7 +313,14 @@ impl TimecodeFollower {
             return out;
         }
         if std::mem::take(&mut self.behind) {
-            self.catch_up(list, began.take(), raw, sample_rate, cues, &mut out);
+            if self.pass.as_ref().is_some_and(|p| !p.unjudged) {
+                self.catch_up(list, began.take(), raw, sample_rate, cues, &mut out);
+            } else {
+                // Nothing of this code is judged: it begins here, as it would have.
+                self.pass = None;
+                self.landing = None;
+                self.unseen_stop = false;
+            }
         }
         if self.pass.is_none() {
             let first = began.map_or(raw, f64::from);
@@ -372,7 +380,7 @@ impl TimecodeFollower {
     }
 
     /// A step while held: the pass stands as it was, its cues' record with it. A dropout is
-    /// shown as one, and ends the clock without ending the pass or running the on-stop choice.
+    /// shown as one; a stop ends the pass and the clock, and runs no on-stop choice.
     fn hold(
         &mut self,
         freewheel: f64,
@@ -404,17 +412,15 @@ impl TimecodeFollower {
             .freewheel
             .get_or_insert_with(|| freewheel_end(lost_at, freewheel, sample_rate));
         if now >= until {
-            pass.freewheel = None;
-            if pass.unjudged {
-                self.pass = None;
-                self.unseen_stop = false;
-            }
+            self.pass = None;
+            self.unseen_stop = false;
+            self.landing = None;
             self.clock = Clock::Waiting;
         }
     }
 
-    /// Released, with the code at frame `raw`: a pass that was never judged begins now. One
-    /// that was keeps what it took; code further back re-arms the cues from there, and the
+    /// Released, with the code at frame `raw` and never stopped since the pass last judged:
+    /// the pass keeps what it took; code further back re-arms the cues from there, and the
     /// cues the code passed while held follow the on-start choice.
     fn catch_up(
         &mut self,
@@ -429,9 +435,6 @@ impl TimecodeFollower {
         let landing = (began.map(f64::from).into_iter())
             .chain(self.landing.take())
             .reduce(f64::min);
-        if self.pass.as_ref().is_some_and(|p| p.unjudged) {
-            self.pass = None;
-        }
         let fps = self.fps(sample_rate);
         let Some(pass) = self.pass.as_mut() else {
             return;
@@ -441,7 +444,6 @@ impl TimecodeFollower {
         // The frame up to which the cues have been judged.
         let floor = match landing {
             Some(l) if l < pass.reached => {
-                pass.triggers = triggers_of(list);
                 pass.fired
                     .retain(|cue| (pass.triggers.iter()).any(|&(f, c)| c == *cue && f < l));
                 l
