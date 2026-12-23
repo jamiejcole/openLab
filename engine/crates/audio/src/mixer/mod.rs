@@ -6,6 +6,7 @@
 
 mod commands;
 mod faults;
+mod inserts;
 mod render;
 mod voice;
 
@@ -27,6 +28,11 @@ use crate::plan::{Slice, StreamLink};
 use commands::{Outbox, Pending};
 use faults::{DisabledFlags, FaultLog, FaultWindow, Health, Stage, StageTracker};
 pub use faults::{DisabledUnits, FAULT_LIMIT, FAULT_WINDOW, FaultStage};
+use inserts::EffectLoad;
+pub use inserts::{
+    AdmittedEffects, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam, EffectsRefused,
+    VoiceEffects,
+};
 use voice::Voice;
 
 /// Absolute time in frames at the device rate since the mixer started.
@@ -250,6 +256,11 @@ pub struct VoiceStart {
     /// is paused, so the voice goes on taking from it (and dropping it) at its own pace, and a
     /// ring that runs dry is the input's doing, not the disk's (counted apart).
     pub live: bool,
+    /// The effects its sound goes through before its levels (the gains above, a stop's fade
+    /// included); its integrated fades and `crossfade` come before them. For as many channels
+    /// as the voice has, admitted by the mixer it is started in: anything else is taken out and
+    /// reported ([`EffectEvent::Faulted`]), and the voice plays dry.
+    pub effects: Option<Box<AdmittedEffects>>,
 }
 
 impl VoiceStart {
@@ -277,6 +288,7 @@ impl VoiceStart {
             link: None,
             held: Vec::new(),
             live: false,
+            effects: None,
         }
     }
 
@@ -420,6 +432,38 @@ pub(crate) enum Returned {
     Gains(Box<[(GainTarget, f32)]>),
     Shaped(Box<ShapedRamp>),
     Patch(Box<PatchRamp>),
+    Effects(Box<AdmittedEffects>),
+    Values(Box<[EffectParam]>),
+}
+
+/// A command as the queue carries it.
+#[derive(Debug)]
+pub(crate) enum AnyCommand {
+    Mixer(CommandKind),
+    /// Kept apart from [`CommandKind`]: only who gives voices effects has to know these.
+    Effects(EffectCommand),
+}
+
+impl AnyCommand {
+    /// Whether it only ends voices.
+    pub(crate) fn is_stop(&self) -> bool {
+        matches!(
+            self,
+            AnyCommand::Mixer(CommandKind::StopVoice { .. })
+                | AnyCommand::Effects(EffectCommand::Release { .. })
+        )
+    }
+
+    /// Whether it only changes how a voice sounds: it neither starts, resumes nor ends one.
+    pub(crate) fn is_ramp(&self) -> bool {
+        match self {
+            AnyCommand::Mixer(kind) => matches!(
+                kind,
+                CommandKind::Ramp { .. } | CommandKind::RampSet { .. } | CommandKind::ShapedRamp(_)
+            ),
+            AnyCommand::Effects(cmd) => !matches!(cmd, EffectCommand::Release { .. }),
+        }
+    }
 }
 
 /// See [`CommandKind::ShapedRamp`].
@@ -447,7 +491,7 @@ pub struct PatchRamp {
 pub(crate) struct Command {
     pub(crate) at: SampleTime,
     pub(crate) seq: u64,
-    pub(crate) kind: CommandKind,
+    pub(crate) kind: AnyCommand,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -562,6 +606,8 @@ pub(crate) struct Shared {
     pub(crate) shapeless_ramps: AtomicU64,
     pub(crate) pending_full_blocks: AtomicU64,
     pub(crate) xruns: AtomicU64,
+    pub(crate) faulted_effects: AtomicU64,
+    pub(crate) effects: EffectLoad,
     pub(crate) meters: Meters,
 }
 
@@ -573,6 +619,8 @@ struct Scratch {
     master: Vec<f32>,
     /// One voice's contribution to one cue output, for its meter.
     acc: Vec<f32>,
+    /// A second copy of a voice's planar input, while it crossfades between effect chains.
+    twin: Vec<f32>,
     /// The curve progress of the ramps being rendered.
     shapes: Shapes,
     /// Frames summed into `acc` (what metering costs per sample).
@@ -674,6 +722,8 @@ pub struct Mixer {
     /// Earliest `(at, seq)` on top. Never grows past [`PENDING_CAPACITY`].
     pending: BinaryHeap<Pending>,
     pending_full: bool,
+    /// Voices or effects came in on this sample: tails may have to make way.
+    crowded: bool,
     outbox: Outbox,
     voices: Vec<Voice>,
     patches: Vec<Patch>,
@@ -756,12 +806,15 @@ impl Mixer {
 
         let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);
         let (ev_tx, ev_rx) = RingBuffer::new(EVENT_CAPACITY);
-        // Every box the mixer can hold at once: queued, pending, playing, plus one in flight. A
-        // `RampSet`'s list takes the queue or pending slot of its command.
+        let (fx_tx, fx_rx) = RingBuffer::new(EVENT_CAPACITY);
+        // Every box the mixer can hold at once: queued, pending, playing (a voice's start, and the
+        // effect chains it plays, fades out of and waits with), plus one in flight. A `RampSet`'s
+        // list takes the queue or pending slot of its command.
         let (ret_tx, ret_rx) =
-            RingBuffer::new(COMMAND_CAPACITY + PENDING_CAPACITY + max_voices + 1);
+            RingBuffer::new(COMMAND_CAPACITY + PENDING_CAPACITY + 4 * max_voices + 1);
         let shared = Arc::new(Shared {
             meters: Meters::new(outs, max_voices, cue_outputs).with_patches(patches),
+            effects: EffectLoad::new(max_voices),
             ..Shared::default()
         });
 
@@ -777,8 +830,10 @@ impl Mixer {
             commands: cmd_rx,
             pending: BinaryHeap::with_capacity(PENDING_CAPACITY),
             pending_full: false,
+            crowded: false,
             outbox: Outbox {
                 events: ev_tx,
+                effect_events: fx_tx,
                 returns: ret_tx,
                 shared: Arc::clone(&shared),
             },
@@ -815,6 +870,7 @@ impl Mixer {
                 tmp: vec![0.0; block],
                 master: vec![0.0; block],
                 acc: vec![0.0; block],
+                twin: vec![0.0; max_voice_channels * (block + most_slip(block))],
                 shapes: Shapes::new(block),
                 #[cfg(test)]
                 metered: 0,
@@ -839,6 +895,7 @@ impl Mixer {
         let controller = MixerController::new(
             cmd_tx,
             ev_rx,
+            fx_rx,
             ret_rx,
             shared,
             cue_outputs,
@@ -887,6 +944,7 @@ impl Mixer {
         }
         let ch = self.outputs;
         let frames = frames.min(out.len() / ch);
+        self.outbox.shared.effects.called(frames);
         let mut done = 0;
         for chunk in out.chunks_mut(self.block * ch) {
             if done >= frames {
@@ -927,9 +985,15 @@ impl Mixer {
                 if let Some(p) = self.pending.pop() {
                     // Not `enter`: a test makes commands panic with `panic_apply`.
                     self.stage.now = Stage::of(&p.cmd.kind);
-                    self.apply(p.cmd, t);
+                    match p.cmd.kind {
+                        AnyCommand::Mixer(kind) => self.apply(kind, t),
+                        AnyCommand::Effects(cmd) => self.apply_effects(cmd, t),
+                    }
                     self.stage.now = Stage::Idle;
                 }
+            }
+            if std::mem::take(&mut self.crowded) {
+                self.make_way(t);
             }
             let end = match self.pending.peek() {
                 Some(p) if p.at < self.now + n as u64 => (p.at - self.now) as usize,

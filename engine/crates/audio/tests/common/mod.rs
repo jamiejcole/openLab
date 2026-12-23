@@ -5,8 +5,10 @@ pub mod media;
 pub mod wide;
 
 use assert_no_alloc::{AllocDisabler, assert_no_alloc, violation_count};
+use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
-    CommandKind, Mixer, MixerConfig, MixerController, OfflineRenderer, VoiceId, VoiceStart,
+    AdmittedEffects, CommandKind, EffectEvent, EffectsRefused, Mixer, MixerConfig, MixerController,
+    OfflineRenderer, VoiceEffects, VoiceId, VoiceStart,
 };
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -86,4 +88,27 @@ pub fn first_nonzero(samples: &[f32]) -> Option<usize> {
 
 pub fn events(ctl: &mut MixerController) -> Vec<openlab_audio::Event> {
     std::iter::from_fn(|| ctl.poll_event()).collect()
+}
+
+/// An effect with these parameters set, the others at their defaults.
+pub fn effect(kind: EffectKind, values: &[(&str, f32)]) -> EffectSpec {
+    let mut s = EffectSpec::new(kind);
+    for (name, v) in values {
+        assert!(s.set(kind.param(name).unwrap(), *v), "{name}");
+    }
+    s
+}
+
+/// A chain for a voice of `ctl`'s mixer, built and admitted as the engine would.
+pub fn admit(
+    ctl: &mut MixerController,
+    channels: u16,
+    specs: &[EffectSpec],
+) -> Result<Box<AdmittedEffects>, EffectsRefused> {
+    let fx = VoiceEffects::new(ctl.sample_rate(), channels, specs).unwrap();
+    ctl.admit_effects(fx, 0)
+}
+
+pub fn effect_events(ctl: &mut MixerController) -> Vec<EffectEvent> {
+    std::iter::from_fn(|| ctl.poll_effect_event()).collect()
 }

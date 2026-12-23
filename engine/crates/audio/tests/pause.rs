@@ -19,10 +19,12 @@ use std::time::Duration;
 
 use common::media::*;
 use common::*;
+use openlab_audio::effects::{EffectKind, EffectSpec};
 use openlab_audio::{
-    CommandKind, Curve, DiskStreamer, Event, Fade, FinishReason, GainTarget, Media, MediaInfo,
-    MixerController, OfflineRenderer, Plays, RejectReason, Seeking, Slice, StreamHandle,
-    StreamRequest, StreamerConfig, VoiceId, VoiceStart, plan, preload, probe,
+    CommandKind, Curve, DiskStreamer, EffectCommand, EffectEvent, Event, Fade, FinishReason,
+    GainTarget, Media, MediaInfo, MixerConfig, MixerController, OfflineRenderer, Plays,
+    RejectReason, Seeking, Slice, StreamHandle, StreamRequest, StreamerConfig, VoiceId, VoiceStart,
+    plan, preload, probe,
 };
 
 const SR: u32 = 48_000;
@@ -1243,4 +1245,296 @@ fn many_pauses_and_resumes_inside_one_tail_never_jump_the_waveform() {
     assert!(step <= 2.0 * reference, "step {step} at {i}");
     assert!(out[1190 + D as usize - 1..].iter().all(|&s| s == 0.0));
     assert_eq!(ev, vec![finished(7, 1190 + D, FinishReason::Stopped)]);
+}
+
+/// Echoes every 1000 frames, the first as loud as the sound itself, then each half the last.
+fn echo() -> EffectSpec {
+    let values = [
+        ("time", 1000.0 / 48.0),
+        ("feedback", 50.0),
+        ("mix", 50.0),
+        ("high_cut", 20_000.0),
+    ];
+    effect(EffectKind::Delay, &values)
+}
+
+/// A steady voice of 0.4 with [`echo`] on it, and `script`, in one block size and in others.
+fn echoing(
+    frames: usize,
+    script: impl Fn(&mut MixerController),
+) -> (Vec<f32>, Vec<Event>, Vec<EffectEvent>) {
+    let run = |blocks: &[usize]| {
+        let (mut ctl, mut r) = setup(config(1));
+        let mut v = voice(&ctl, 1, source(&vec![0.4; 12_000]), 1);
+        v.fade_in = Fade::new(LEAD_IN, Curve::Linear);
+        v.play_frames = Some(12_000);
+        v.fade_out = Fade::new(LEAD_IN, Curve::Linear);
+        v.effects = Some(admit(&mut ctl, 1, &[echo()]).unwrap());
+        send_start(&mut ctl, 0, v);
+        script(&mut ctl);
+        let out: Vec<f32> = (0..frames.div_ceil(6000))
+            .flat_map(|_| {
+                ctl.pump();
+                render(&mut r, 6000, blocks)
+            })
+            .collect();
+        assert_eq!((ctl.faults(), ctl.leaked_returns()), (0, 0));
+        (out, events(&mut ctl), effect_events(&mut ctl))
+    };
+    let whole = run(&[256]);
+    for blocks in [BLOCKS, &[1031]] {
+        let other = run(blocks);
+        assert!(whole.0 == other.0, "output differs with blocks {blocks:?}");
+        assert_eq!((&whole.1, &whole.2), (&other.1, &other.2), "{blocks:?}");
+    }
+    whole
+}
+
+/// Flow 7: in a pause the echoes die away while the voice stands still, and it plays on from where
+/// it was, also while echoes still sound, without a click.
+#[test]
+fn echoes_die_away_in_a_pause_and_the_voice_plays_on_from_its_place() {
+    for resumed in [5100, 7000, 40_000] {
+        let (out, ev, fx) = echoing(66_000, |ctl| {
+            ctl.send(5000, pause(1));
+            ctl.send(resumed, resume(1, 2));
+        });
+        // Each frame moves by the declick of the dry sound and that of an echo at the most.
+        let (step, at) = worst_step(&out);
+        assert!(step < 1.6 * 0.4 / D as f32, "{step} at {at}, {resumed}");
+        assert_eq!(
+            ev,
+            [finished(2, 12_000 + resumed - 5000, FinishReason::OutPoint)]
+        );
+        let [EffectEvent::TailEnded { voice, at }] = fx[..] else {
+            panic!("{fx:?}")
+        };
+        assert_eq!(voice, VoiceId(2));
+        assert!(at > 7000 + resumed + 5000, "it rings after its end: {at}");
+        if resumed == 40_000 {
+            assert!((out[5500] - 0.4 * 1.94).abs() < 0.03, "{}", out[5500]);
+            assert!(out[8500] > 0.0 && out[8500] < 0.1);
+            assert!(out[30_000..40_000].iter().all(|x| *x == 0.0));
+            // Nothing of the time before the pause comes back: only the dry sound, for one echo.
+            assert!(out[40_300..40_900].iter().all(|x| (x - 0.4).abs() < 1e-4));
+        }
+    }
+}
+
+/// Stopped while paused: a release lets the echoes ring on, a stop (Panic) fades them out, and
+/// one past the echoes ends the voice at once.
+#[test]
+fn a_paused_voice_stopped_while_its_echoes_sound_never_clicks() {
+    let voice = VoiceId(1);
+    let fade = Fade::new(1000, Curve::Linear);
+    let ended = |at| EffectEvent::TailEnded { voice, at };
+    for wait in [100, 2500] {
+        let at = 5000 + wait;
+        let (out, ev, fx) = echoing(12_000, |ctl| {
+            ctl.send(5000, pause(1));
+            ctl.send(at, stop(1, fade));
+        });
+        assert_eq!(ev, [finished(1, at, FinishReason::Stopped)]);
+        assert_eq!(fx, [ended(at + 1000)]);
+        let end = at as usize + 1000;
+        assert!(out[end - 1] != 0.0 && out[end..].iter().all(|x| *x == 0.0));
+        assert!(
+            worst_step(&out).0 < 1.6 * 0.4 / D as f32,
+            "{:?}",
+            worst_step(&out)
+        );
+
+        // Released, it rings as if it had stayed paused.
+        let paused = echoing(36_000, |ctl| ctl.send(5000, pause(1)));
+        let released = echoing(36_000, |ctl| {
+            ctl.send(5000, pause(1));
+            ctl.send_effects(at, EffectCommand::Release { voice, fade });
+        });
+        for (i, (a, b)) in paused.0.iter().zip(&released.0).enumerate() {
+            assert!((a - b).abs() < 1e-6, "frame {i}: {a} {b}");
+        }
+        assert_eq!((paused.1.len(), paused.2.len()), (0, 0));
+        assert_eq!(released.1, [finished(1, at, FinishReason::Stopped)]);
+        assert_eq!(released.2.len(), 1);
+    }
+    // A stop with no fade of its own still has the declick's.
+    let (out, _, fx) = echoing(6000, |ctl| {
+        ctl.send(5000, pause(1));
+        ctl.send(5500, stop(1, Fade::NONE));
+    });
+    assert_eq!(fx, [ended(5500 + D)]);
+    assert!(
+        worst_step(&out).0 < 0.8 / D as f32,
+        "{:?}",
+        worst_step(&out)
+    );
+    let (_, ev, fx) = echoing(42_000, |ctl| {
+        ctl.send(5000, pause(1));
+        ctl.send(40_000, stop(1, fade));
+    });
+    assert_eq!(ev, [finished(1, 40_000, FinishReason::Stopped)]);
+    assert!(fx.is_empty());
+}
+
+/// The fade of a release stands still in a pause, like every other: the voice ends as much later, and
+/// sounds the same until then.
+#[test]
+fn a_release_freezes_in_a_pause() {
+    let play = |paused: bool| {
+        let (mut ctl, mut r) = setup(config(1));
+        let mut v = voice(&ctl, 1, source(&ramp_signal(12_000)), 1);
+        // Effects that change nothing: what is heard is the fade.
+        let flat = EffectSpec::new(EffectKind::Eq);
+        v.effects = Some(admit(&mut ctl, 1, &[flat]).unwrap());
+        send_start(&mut ctl, 0, v);
+        let voice = VoiceId(1);
+        let fade = Fade::new(4000, Curve::Linear);
+        ctl.send_effects(1000, EffectCommand::Release { voice, fade });
+        if paused {
+            ctl.send(2000, pause(1));
+            ctl.send(5000, resume(1, 1));
+        }
+        let out = render(&mut r, 9000, BLOCKS);
+        (out, events(&mut ctl))
+    };
+    let ((whole, _), (out, ev)) = (play(false), play(true));
+    assert_eq!(ev, [finished(1, 8000, FinishReason::Stopped)]);
+    let d = D as usize;
+    assert_eq!(out[5000 + d..], whole[2000 + d..6000]);
+    assert!(whole[4900] != 0.0 && worst_step(&out[2000..6000]).0 < 0.01);
+}
+
+/// Echoes that would go on for minutes are over a minute into the pause, and do not come back with the
+/// voice, nor shorten its tail later.
+#[test]
+fn endless_echoes_end_in_a_long_pause_and_stay_gone() {
+    const RATE: usize = 4000;
+    let (mut ctl, mut r) = setup(MixerConfig {
+        sample_rate: RATE as u32,
+        ..config(1)
+    });
+    let endless = [("time", 2000.0), ("feedback", 95.0), ("mix", 50.0)];
+    let mut v = voice(
+        &ctl,
+        1,
+        source(&[vec![0.4; RATE], vec![0.0; RATE]].concat()),
+        1,
+    );
+    v.effects = Some(admit(&mut ctl, 1, &[effect(EffectKind::Delay, &endless)]).unwrap());
+    send_start(&mut ctl, 0, v);
+    ctl.send(RATE as u64 + 100, pause(1));
+    let mut out = render(&mut r, RATE, &[256]);
+    ctl.pump();
+    out.extend(render(&mut r, 62 * RATE, &[256]));
+    assert_eq!(events(&mut ctl), [], "it stands still");
+    assert!(
+        out[..60 * RATE]
+            .iter()
+            .rev()
+            .take(2 * RATE)
+            .any(|x| *x > 0.01)
+    );
+    assert!(out[61 * RATE + 400..].iter().all(|x| *x == 0.0));
+    ctl.send(63 * RATE as u64, resume(1, 1));
+    let out = render(&mut r, 4 * RATE, &[256]);
+    let end = finished(1, 64 * RATE as u64 - 100, FinishReason::EndOfStream);
+    assert_eq!(events(&mut ctl), [end]);
+    assert_eq!(first_nonzero(&out), None, "the rest of the file is silence");
+}
+
+/// Effects hear a streamed voice exactly as it sounds without them: through its loops, a slip and a
+/// pause, and they ring on from where it is let go.
+#[test]
+fn effects_on_a_streamed_voice_hear_what_it_plays() {
+    let samples: Vec<f32> = (0..3000).map(|i| (i as f32 * 0.03).sin() * 0.3).collect();
+    let (path, info) = file("effects.wav", &samples, SR);
+    let voice = VoiceId(1);
+    let fade = Fade::new(500, Curve::Linear);
+    let play = |wet: bool| {
+        let mut d = streamer(2000);
+        let (mut ctl, mut r) = setup(config(1));
+        let plays = [Plays::Times(1), Plays::Times(4), Plays::Times(1)];
+        let p = d
+            .prepare(StreamRequest {
+                media: Media::Path(path.clone()),
+                info,
+                seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
+                slices: plan(0..3000, &[500, 2500], &plays, 0).unwrap(),
+            })
+            .unwrap();
+        assert!(p.handle.wait_written(9000, FAILSAFE).unwrap());
+        let (mut v, _h) = p.into_voice(voice, 1);
+        v.set_crosspoint(0, 0, 1.0);
+        if wet {
+            v.effects = Some(admit(&mut ctl, 1, &[echo()]).unwrap());
+        }
+        send_start(&mut ctl, 0, v);
+        ctl.send(700, CommandKind::SlipVoice { voice, frames: 3 });
+        ctl.send(4000, pause(1));
+        ctl.send(5500, resume(1, 1));
+        if wet {
+            ctl.send_effects(8000, EffectCommand::Release { voice, fade });
+        } else {
+            ctl.send(8000, stop(1, fade));
+        }
+        let out = render(&mut r, 14_000, &[256, 100]);
+        assert_eq!(ctl.underrun_frames(), 0);
+        (out, events(&mut ctl))
+    };
+    let ((dry, dry_events), (wet, wet_events)) = (play(false), play(true));
+    assert_eq!(wet_events, dry_events);
+    assert!(dry_events.contains(&finished(1, 8500, FinishReason::Stopped)));
+    assert_through_echo(&wet, dry);
+}
+
+/// The same for a live voice, whose input goes on during the pause.
+#[test]
+fn effects_on_a_live_voice_hear_what_it_plays() {
+    let voice = VoiceId(1);
+    let fade = Fade::new(500, Curve::Linear);
+    let play = |wet: bool| {
+        let (mut host, taps) = openlab_audio::InputHost::new(1);
+        let (mut ctl, mut r) = setup(config(1));
+        taps.set_block(256);
+        let mut v = common::voice(&ctl, 1, taps.tap(0, 1, 1.0).unwrap(), 1);
+        v.live = true;
+        if wet {
+            v.effects = Some(admit(&mut ctl, 1, &[echo()]).unwrap());
+        }
+        send_start(&mut ctl, 0, v);
+        ctl.send(3000, pause(1));
+        ctl.send(5000, resume(1, 1));
+        if wet {
+            ctl.send_effects(8000, EffectCommand::Release { voice, fade });
+        } else {
+            ctl.send(8000, stop(1, fade));
+        }
+        let mut out = Vec::new();
+        for block in 0..50 {
+            let at = |i: usize| ((block * 256 + i) as f32 * 0.03).sin() * 0.3;
+            let input: Vec<f32> = (0..256).map(at).collect();
+            no_alloc(|| host.write(&input));
+            out.extend(render(&mut r, 256, &[256]));
+        }
+        assert_eq!(taps.input_monitor().leaked_taps(), 0);
+        let mut ended = events(&mut ctl);
+        ended.retain(|e| matches!(e, Event::VoiceFinished { .. }));
+        assert_eq!(ended, [finished(1, 8500, FinishReason::Stopped)]);
+        out
+    };
+    let (dry, wet) = (play(false), play(true));
+    assert!(dry[5500..7500].iter().any(|x| x.abs() > 0.2));
+    assert_through_echo(&wet, dry);
+}
+
+/// `wet` is what [`echo`] alone makes of `dry`.
+fn assert_through_echo(wet: &[f32], mut dry: Vec<f32>) {
+    let n = dry.len();
+    let mut chain = openlab_audio::effects::Chain::new(SR, 1, &[echo()]).unwrap();
+    chain.process(&mut dry, n, n);
+    assert!(wet[9000..10_000].iter().any(|x| x.abs() > 0.05), "it rings");
+    for (i, (a, b)) in wet.iter().zip(&dry).enumerate() {
+        assert!((a - b).abs() < 1e-5, "frame {i}: {a}, wanted {b}");
+    }
 }
