@@ -2,9 +2,10 @@
 
 //! What the inspector shows for a cue list chosen in the sidebar (the list itself, not a cue in
 //! it), as the macOS app's: the Basics, Triggers and Timecode tabs a QLab 5 cue list has, and for
-//! a cart Basics, Triggers and Grid Size. A list
-//! has a name, a number and its timecode settings, so those are the fields that edit; the others
-//! are drawn off, as a list's are, and the Triggers tab says it has none.
+//! a cart Basics, Triggers and Grid Size. Basics edits what a list has (name, number, notes, colour,
+//! flag, load ahead, armed); what only a cue has is drawn off. The Triggers tab is the cue's own,
+//! shown on a stand-in cue with the list's settings ([`lists::as_cue`]), and so are Basics' boxes,
+//! colour and notes: their edits are a cue's until they are sent ([`lists::rewrite`]).
 //!
 //! The Timecode tab (TRG-04; QLab 5 manual p. 134): the box that has the list follow incoming
 //! timecode, its kind (MTC or LTC) and source (a MIDI input, or an input patch and a channel of
@@ -15,11 +16,16 @@
 
 use eframe::egui::{self, Align, Id, Layout, Sense, TextEdit, Ui, WidgetInfo, vec2};
 use openlab_core::{
-    Command, CueList, CueListId, InputPatchId, MAX_FREEWHEEL_SECONDS, MAX_LOOKBACK_SECONDS,
-    MAX_TIMECODE_CHANNEL, TimecodeFormat, TimecodeKind, TimecodeStart, TimecodeStop, TimecodeSync,
+    Command, CueList, CueListId, CueProperty, InputPatchId, MAX_FREEWHEEL_SECONDS,
+    MAX_LOOKBACK_SECONDS, MAX_TIMECODE_CHANNEL, TimecodeFormat, TimecodeKind, TimecodeStart,
+    TimecodeStop, TimecodeSync,
 };
 
-use super::{caption, label, label_sized, pick_sized, popup_width};
+use super::{
+    Chosen, Entry, basics as cue_basics, caption, entry, label, label_sized, pick_sized,
+    popup_width, set, tick,
+};
+use crate::lists;
 use crate::strings::{self, timecode as words};
 use crate::timecode;
 use crate::times;
@@ -41,6 +47,19 @@ pub enum Page {
 
 const PAGES: [Page; 3] = [Page::Basics, Page::Triggers, Page::Timecode];
 const CART_PAGES: [Page; 3] = [Page::Basics, Page::Triggers, Page::GridSize];
+
+impl Page {
+    /// The tab beside this one, round the ends as a cue's.
+    pub fn beside(self, cart: bool, next: bool) -> Self {
+        let pages = if cart { CART_PAGES } else { PAGES };
+        let now = pages.iter().position(|p| *p == self).unwrap_or(2);
+        let step = if next { 1 } else { pages.len() - 1 };
+        pages
+            .get((now + step) % pages.len())
+            .copied()
+            .unwrap_or(self)
+    }
+}
 
 fn title(page: Page) -> &'static str {
     match page {
@@ -85,15 +104,26 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, whole: egui::Rect, list: CueListId
     if let Some(page) = picked.and_then(|i| pages.get(i)) {
         view.win.inspector.list_page = *page;
     }
+    // The settings on a cue, as the edits sent and not answered yet leave them.
+    let stand_in = lists::as_cue(&shown);
+    let refs = [&stand_in];
+    let Some(chosen) = Chosen::new(&refs) else {
+        return;
+    };
+    if !stand_in.armed {
+        disarmed(ui, view, whole);
+    }
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.set_clip_rect(room.intersect(ui.clip_rect()));
+        if view.win.inspector.list_page == Page::Triggers {
+            super::tab(ui, view, chosen, super::Tab::Triggers);
+            return;
+        }
         match view.win.inspector.list_page {
             Page::Basics => egui::Frame::new()
                 .inner_margin(egui::Margin::symmetric(12, 8))
-                .show(ui, |ui| basics(ui, view, &shown)),
-            Page::Triggers => egui::Frame::new()
-                .inner_margin(egui::Margin::same(12))
-                .show(ui, |ui| caption(ui, words::NO_TRIGGERS)),
+                .show(ui, |ui| basics(ui, view, &shown, chosen)),
+            Page::Triggers => return,
             Page::Timecode => egui::Frame::new()
                 .inner_margin(egui::Margin {
                     left: 12,
@@ -117,6 +147,40 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, whole: egui::Rect, list: CueListId
                 .show(ui, |ui| grid_tab(ui, view, &shown)),
         };
     });
+}
+
+/// The words that say a disarmed list is one, at the right of the strip beside the pop-out button, cut
+/// where the tabs leave too little room.
+fn disarmed(ui: &Ui, view: &View<'_>, whole: egui::Rect) {
+    /// The Mac's tabs' room, and the button's with its margins.
+    const TABS: f32 = 250.0;
+    const POP: f32 = 34.0;
+    let look = view.look;
+    let line = egui::Rect::from_min_max(
+        egui::pos2(
+            whole.left() + super::EDGE + TABS + 8.0,
+            whole.top() + super::EDGE,
+        ),
+        egui::pos2(
+            whole.right() - super::EDGE - POP,
+            whole.top() + super::EDGE + ctl::TAB_HEIGHT,
+        ),
+    );
+    if line.width() < 16.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(
+        strings::LIST_DISARMED.to_owned(),
+        crate::ui::theme::semibold(ctl::font(Size::Small).size),
+        look.caution,
+    );
+    job.wrap = egui::text::TextWrapping::truncate_at_width(line.width());
+    let galley = ui.painter().layout_job(job);
+    let rect = egui::Align2::RIGHT_CENTER.align_size_within_rect(galley.size(), line);
+    ui.painter().galley(rect.min.round(), galley, look.caution);
+    let response = ui.interact(rect, Id::unique("list disarmed"), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, strings::LIST_DISARMED));
+    response.on_hover_text(strings::LIST_DISARMED);
 }
 
 /// A field's width and size, and whether its words are centred.
@@ -231,7 +295,7 @@ const LEFT_LABEL: f32 = 52.0;
 const RIGHT: f32 = 103.0;
 const GAP: f32 = 8.0;
 
-fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
+fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList, chosen: Chosen<'_>) {
     let locked = view.doc.show_mode();
     let height = ui.available_height().max(148.0);
     ui.horizontal_top(|ui| {
@@ -321,27 +385,42 @@ fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
             ui.add_space(6.0);
             caption(ui, words::LIST_NOTES);
             let room = (ui.available_height() - GAP).max(48.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(middle, room), Sense::hover());
-            let mut painter = ui.painter().clone();
-            painter.set_opacity(0.5);
-            ctl::field_bezel(&painter, rect, Size::Regular, false, &look);
+            ui.add_enabled_ui(!locked, |ui| {
+                entry(
+                    ui,
+                    view,
+                    chosen,
+                    strings::NOTES,
+                    |list| list.notes.clone(),
+                    cue_basics::notes_command,
+                    Entry::new(middle).tall(room),
+                );
+            });
         });
         ui.allocate_ui_with_layout(vec2(RIGHT, height), Layout::top_down(Align::Min), |ui| {
             ui.set_width(RIGHT);
             ui.spacing_mut().item_spacing.y = 2.0;
             let top = ui.cursor().top();
             caption(ui, words::LIST_COLOUR);
-            ui.add_enabled_ui(false, |ui| {
-                ctl::popup(ui, "", Some(40.0), Size::Small, false, |_| {});
+            ui.add_enabled_ui(!locked, |ui| {
+                let now = chosen.same(|c| c.color);
+                cue_basics::colour(ui, view, chosen, now, strings::COLOUR, |value| {
+                    CueProperty::Color { value }
+                });
                 ui.add_space(4.0);
-                ctl::check(ui, ctl::Tick::Off, strings::FLAGGED, Size::Small);
+                if let Some(value) = tick(ui, chosen, strings::FLAGGED, |c| c.flagged) {
+                    set(view, chosen, |_| CueProperty::Flagged { value });
+                }
                 let foot = 2.0 * Size::Small.line().max(14.0) + 4.0;
                 let used = ui.cursor().top() - top;
                 ui.add_space((height - GAP - used - foot).max(GAP));
                 ui.spacing_mut().item_spacing.y = 4.0;
-                ctl::check(ui, ctl::Tick::Off, strings::AUTO_LOAD, Size::Small);
-                // A list is armed, as QLab draws it.
-                ctl::check(ui, ctl::Tick::On, strings::ARMED, Size::Small);
+                if let Some(value) = tick(ui, chosen, strings::AUTO_LOAD, |c| c.auto_load) {
+                    set(view, chosen, |_| CueProperty::AutoLoad { value });
+                }
+                if let Some(value) = tick(ui, chosen, strings::ARMED, |c| c.armed) {
+                    set(view, chosen, |_| CueProperty::Armed { value });
+                }
             });
         });
     });

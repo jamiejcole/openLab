@@ -2955,6 +2955,13 @@ fn a_list_in_each_window(s: &mut Screen) -> openlab_core::CueListId {
     other
 }
 
+/// Clicks a row of the workspace window clear of the list window drawn over it.
+fn click_main_row(s: &mut Screen, title: &str) {
+    let row = s.row(title);
+    s.click_at(pos2(row.left() + 100.0, row.center().y), NONE);
+    s.settle();
+}
+
 /// The titles of the cues chosen in the first list window, in the list's order.
 fn theirs(s: &Screen) -> Vec<String> {
     let chosen = s.window().list_windows[0].selection().in_order(s.store());
@@ -2985,6 +2992,8 @@ fn a_redo_in_a_list_window_leaves_the_workspace_windows_standby() {
     assert!(!s.shows("b 1"));
     assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
     assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    // GO follows the operator back from the list window.
+    click_main_row(&mut s, "1 \u{b7} cue 1");
     s.click(strings::action(openlab_app::ui::actions::Action::Go));
     s.settle();
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
@@ -3060,9 +3069,7 @@ fn a_list_shown_before_cues_are_made_in_another_keeps_its_own_standby() {
         rows.next().unwrap().rect().center()
     };
     for what in ["add", "paste", "redo"] {
-        let row = all_at(&s, "1 \u{b7} cue 1")[0];
-        s.click_at(pos2(row.left() + 100.0, row.center().y), NONE);
-        s.settle();
+        click_main_row(&mut s, "1 \u{b7} cue 1");
         s.copy();
         if what == "redo" {
             s.click(strings::kind("memo"));
@@ -9631,4 +9638,399 @@ fn cues_are_renumbered_with_a_prefix_and_a_suffix() {
         .map(|r| s.store().cue(r.cue).unwrap().number.clone().unwrap())
         .collect();
     assert_eq!(numbers, ["A10b", "A15b"]);
+}
+
+// A cue list or cart started by its own triggers (docs/protocol.md, `set_cue_list_property`), and the
+// list GO is on.
+
+/// Three waits in the workspace's list and a second list, "Other", with "b 1" and "b 2" (30 s waits),
+/// the sidebar open, the first list on screen.
+fn two_lists(s: &mut Screen) -> openlab_core::CueListId {
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    let mut commands = vec![Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
+    }];
+    for n in 0..2 {
+        let mut cue = common::cue(n + 101, CueKind::Wait { duration: 30.0 });
+        cue.name = format!("b {}", n + 1);
+        commands.push(Command::AddCue {
+            at: openlab_core::Position {
+                list: other,
+                parent: None,
+                index: n as usize,
+            },
+            cue,
+            auto_number: false,
+        });
+    }
+    s.edit(Command::Transaction { commands });
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    other
+}
+
+fn pick_list(s: &mut Screen, name: &str) {
+    let at = s.h.get_by_role_and_label(Role::ListItem, name).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+}
+
+fn first_list_name(s: &Screen) -> String {
+    s.store().workspace().cue_lists[0].name.clone()
+}
+
+fn settings_of(s: &Screen, list: openlab_core::CueListId) -> openlab_core::ListSettings {
+    (*s.store().list(list).unwrap().settings).clone()
+}
+
+fn go_name() -> &'static str {
+    strings::action(openlab_app::ui::actions::Action::Go)
+}
+
+/// Sets the hotkey of what the Triggers tab shows by pressing `key`.
+fn record_hotkey(s: &mut Screen, key: Key) {
+    s.click(strings::HOTKEY_SET);
+    assert!(s.shows(strings::HOTKEY_PRESS));
+    s.key(NONE, key);
+    s.settle();
+}
+
+#[test]
+fn a_lists_hotkey_is_set_on_its_triggers_tab_and_starts_it_while_another_list_stays_on_screen() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    assert!(!checked(&s, strings::HOTKEY_ON));
+    record_hotkey(&mut s, Key::F5);
+    let set = settings_of(&s, other).triggers;
+    assert_eq!(set.hotkey.unwrap().key, "f5");
+    assert!(set.hotkey_enabled && checked(&s, strings::HOTKEY_ON));
+
+    let first = first_list_name(&s);
+    pick_list(&mut s, &first);
+    let shown = s.window().list;
+    // Held down, its repeats start nothing more.
+    s.key_down(NONE, Key::F5, false);
+    s.key_down(NONE, Key::F5, true);
+    s.key_down(NONE, Key::F5, true);
+    s.settle();
+    assert!(playing(&s, cue_id(101)), "the list's first cue");
+    assert!(!playing(&s, cue_id(102)), "once for one press");
+    assert_eq!(s.window().list, shown, "the operator's list stays");
+    // GO stays with the operator, and nothing says it went.
+    assert!(!s.shows("GO on "));
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(playing(&s, cue_id(1)));
+    // Esc is panic here as everywhere.
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.until("all quiet", |s| !s.store().is_playing());
+}
+
+#[test]
+fn a_carts_hotkey_loads_its_cues() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::NEW_CART);
+    s.settle();
+    let cart = s.window().list;
+    let mut cue = common::cue(201, CueKind::Wait { duration: 9.0 });
+    cue.name = "tile".into();
+    cue.cart_position = Some(openlab_core::CartPosition { row: 0, column: 0 });
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: cart,
+            parent: None,
+            index: 0,
+        },
+        cue,
+        auto_number: false,
+    });
+    let name = s.store().list(cart).unwrap().name.clone();
+    pick_list(&mut s, &name);
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::F6);
+    s.key(NONE, Key::F6);
+    s.settle();
+    assert_eq!(s.store().state(cue_id(201)).state, WireCueState::Loaded);
+}
+
+#[test]
+fn a_key_belongs_to_one_cue_list_or_key_map_row() {
+    use openlab_app::strings::settings as page;
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = first_list_name(&s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::F5);
+    // Set again to the key it has, it is its own.
+    record_hotkey(&mut s, Key::F5);
+    assert!(!s.shows(strings::HOTKEY_TAKEN_LIST));
+
+    // Refused to a cue and to another list, which keep none.
+    select_row(&mut s, cue_id(101));
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::F5);
+    assert!(s.shows(strings::HOTKEY_TAKEN_LIST));
+    assert_eq!(s.store().cue(cue_id(101)).unwrap().triggers.hotkey, None);
+    record_hotkey(&mut s, Key::F7);
+    pick_list(&mut s, &first);
+    record_hotkey(&mut s, Key::F5);
+    let own = s.window().list;
+    assert_eq!(settings_of(&s, own).triggers.hotkey, None);
+
+    // A cue's key is refused to a list, and GO's too.
+    record_hotkey(&mut s, Key::F7);
+    assert!(s.shows(strings::HOTKEY_TAKEN));
+    record_hotkey(&mut s, Key::Space);
+    assert!(s.shows(strings::HOTKEY_WORKSPACE));
+    assert_eq!(settings_of(&s, own).triggers.hotkey, None);
+
+    // The key map refuses a list's key and says whose it is.
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    s.click(page::GROUP_CONTROLS);
+    let capture = all_at(&s, page::CAPTURE)[0].center();
+    s.click_at(capture, NONE);
+    s.key(NONE, Key::F5);
+    s.settle();
+    assert!(s.shows(&page::key_of_list("Other", false)));
+    let go = s.store().workspace().settings.hotkeys.go.clone();
+    assert_ne!(go, settings_of(&s, other).triggers.hotkey);
+}
+
+#[test]
+fn a_lists_key_typed_in_a_field_or_under_a_question_does_not_start_it() {
+    let mut s = Screen::workspace();
+    two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::K);
+    tab(&mut s, "Basics");
+    let at = s.h.get_by_role_and_label(Role::TextInput, tc::LIST_NAME);
+    let at = at.rect().center();
+    s.click_at(at, NONE);
+    s.key(NONE, Key::K);
+    s.settle();
+    assert!(!s.store().is_playing(), "typed");
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::J);
+    s.key(NONE, Key::K);
+    s.settle();
+    assert!(!s.store().is_playing(), "under a question");
+    // While another key is waited for it is that key: refused, and it starts nothing.
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.settle();
+    select_row(&mut s, cue_id(101));
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::K);
+    assert!(!s.store().is_playing(), "captured");
+    s.key(NONE, Key::K);
+    s.settle();
+    assert!(playing(&s, cue_id(101)));
+}
+
+/// Leaving the row a key is waited for in ends the wait: the next key is the show's again.
+#[test]
+fn a_hotkey_waited_for_on_a_tab_left_is_let_go() {
+    let mut s = Screen::workspace();
+    two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    s.click(strings::HOTKEY_SET);
+    tab(&mut s, "Basics");
+    assert_eq!(s.window().inspector.recording, None);
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(s.store().is_playing(), "Space is GO again");
+}
+
+#[test]
+fn a_lists_basics_edit_and_a_disarmed_list_says_so_and_does_not_start() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::F5);
+    tab(&mut s, "Basics");
+    assert!(!s.shows(strings::LIST_DISARMED));
+    for name in [strings::FLAGGED, strings::AUTO_LOAD, strings::ARMED] {
+        let at = s.h.get_by_role_and_label(Role::CheckBox, name).rect();
+        s.click_at(at.center(), NONE);
+        s.settle();
+    }
+    choose_in(&mut s, strings::COLOUR, &[strings::colour(CueColor::Red)]);
+    let notes =
+        s.h.query_all_by_role_and_label(Role::TextInput, strings::NOTES)
+            .map(|n| n.rect())
+            .max_by(|a, b| a.top().total_cmp(&b.top()))
+            .unwrap();
+    s.click_at(notes.center(), NONE);
+    s.type_text("Before the doors");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    let now = settings_of(&s, other);
+    assert!(now.flagged && now.auto_load && !now.armed, "{now:?}");
+    assert_eq!(now.color, CueColor::Red);
+    assert_eq!(now.notes, "Before the doors");
+    assert!(s.shows(strings::LIST_DISARMED));
+
+    s.key(NONE, Key::F5);
+    s.settle();
+    assert!(
+        !s.store().is_playing(),
+        "disarmed: its hotkey starts nothing"
+    );
+    // GO on it works, and undo arms it again.
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(playing(&s, cue_id(101)));
+}
+
+/// Two ticks of one whole value while the engine is too busy to answer: both hold.
+#[cfg(unix)]
+#[test]
+fn two_edits_of_a_lists_triggers_before_the_engine_answers_both_hold() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    let paused = s.pause_engine();
+    for name in [strings::CLOCK_ON, strings::MIDI_TRIGGER_ON] {
+        let at = s.h.get_by_role_and_label(Role::CheckBox, name).rect();
+        s.click_at(at.center(), NONE);
+    }
+    drop(paused);
+    s.settle();
+    let now = settings_of(&s, other).triggers;
+    assert!(now.wall_clock.enabled && now.midi.enabled, "{now:?}");
+}
+
+#[test]
+fn a_lists_typed_triggers_are_kept_or_refused_as_a_cues() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    type_in(&mut s, strings::CLOCK, "19:25:00");
+    assert_eq!(settings_of(&s, other).triggers.wall_clock.hours, 19);
+    type_in(&mut s, strings::CLOCK, "25:00:00");
+    assert!(s.shows(strings::BAD_CLOCK));
+    assert_eq!(field_text(&s, strings::CLOCK), "19:25:00");
+    type_in(&mut s, tc::TRIGGER_TIME, "1000500");
+    let t = settings_of(&s, other).triggers.timecode;
+    assert_eq!((t.hours, t.seconds), (1, 5));
+    // With no code arriving Capture changes nothing and names the list.
+    s.click(tc::CAPTURE_NAME);
+    s.settle();
+    assert!(s.shows(&tc::not_synced("Other")));
+    assert_eq!(settings_of(&s, other).triggers.timecode, t);
+}
+
+/// A GoTo cue takes GO to a cue in another list: the list on screen stays, the GO area names where GO
+/// is, and Space fires there; the list picked again takes GO back.
+#[test]
+fn go_on_another_list_is_said_and_fired_while_the_shown_list_stays() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let shown = s.window().list;
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: shown,
+            parent: None,
+            index: 0,
+        },
+        cue: common::cue(
+            50,
+            CueKind::GoTo {
+                target: Some(cue_id(102)),
+            },
+        ),
+        auto_number: false,
+    });
+    select_row(&mut s, cue_id(50));
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert_eq!(s.window().list, shown);
+    assert_eq!(s.store().go_list.now(), Some(other));
+    let said = strings::standby_elsewhere("Other", "b 2");
+    assert!(s.shows(&said), "the GO area names the list and its cue");
+
+    // With the GO area put away the footer says it.
+    let area = strings::action(openlab_app::ui::actions::Action::ToggleMasthead);
+    s.click(area);
+    s.settle();
+    assert!(!s.shows(&said));
+    assert!(s.shows(&strings::go_elsewhere("Other")));
+    s.click(area);
+    s.settle();
+
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(playing(&s, cue_id(102)), "GO fired the other list");
+    assert!(!playing(&s, cue_id(1)));
+    assert_eq!(s.window().list, shown);
+
+    let first = first_list_name(&s);
+    pick_list(&mut s, &first);
+    assert!(!s.shows("GO on "));
+    s.click(go_name());
+    s.settle();
+    assert!(playing(&s, cue_id(1)), "GO is back with the operator");
+}
+
+/// Coming to a list window takes GO to its list, and coming back brings it back.
+#[test]
+fn go_goes_with_the_window_the_operator_is_in() {
+    let mut s = Screen::workspace();
+    let other = a_list_in_each_window(&mut s);
+    // The list window was clicked last: GO is on its list, and the workspace window says so.
+    assert_eq!(s.store().go_list.now(), Some(other));
+    assert!(s.shows(&strings::standby_elsewhere("Other", "b 1")));
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(playing(&s, cue_id(101)));
+    // The GO button fires what is written beside it, though its press gives this window the keys.
+    assert!(s.shows(&strings::standby_elsewhere("Other", "b 2")));
+    s.click(go_name());
+    s.settle();
+    assert!(playing(&s, cue_id(102)));
+    assert!(!playing(&s, cue_id(1)));
+    // A press on the workspace window's row: its list again, which the list window says.
+    click_main_row(&mut s, "1 \u{b7} cue 1");
+    assert_ne!(s.store().go_list.now(), Some(other));
+    let first = first_list_name(&s);
+    assert!(s.shows(&strings::go_elsewhere(&first)));
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(playing(&s, cue_id(1)));
+}
+
+/// A list in the inspector stays there while its playhead moves by itself, until a cue is chosen.
+#[test]
+fn a_list_in_the_inspector_stays_while_its_playhead_moves() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    pick_list(&mut s, "Other");
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::F5);
+    s.key(NONE, Key::F5);
+    s.settle();
+    assert!(playing(&s, cue_id(101)));
+    assert_eq!(s.selected(), ["b 2"], "the selection followed the playhead");
+    assert_eq!(s.window().inspected_list(), Some(other));
+    s.click_at(s.row("b 1").center(), NONE);
+    s.settle();
+    assert_eq!(s.window().inspected_list(), None);
 }

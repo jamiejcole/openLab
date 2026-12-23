@@ -4,7 +4,7 @@
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueProperty};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
@@ -57,6 +57,7 @@ impl App {
                 }
                 Do::Notes(command, cue, text) => {
                     self.forget_refusals(key, refused);
+                    let command = self.as_sent(key, command);
                     let call = self.client.edit_call(key, command);
                     self.then(call, move |app, answer| {
                         if let Err(why) = answer {
@@ -162,8 +163,45 @@ impl App {
     /// the next edit of that value builds on it.
     fn edit(&mut self, key: DocKey, command: Command, coalesce: Option<String>) {
         let held = sent::whole(&command).then(|| command.clone());
+        let command = self.as_sent(key, command);
         let call = self.client.edit(key, command, coalesce);
         self.hold(key, held, call);
+    }
+
+    /// The command as the engine takes it: an edit of a list's stand-in cue is the list's.
+    fn as_sent(&self, key: DocKey, command: Command) -> Command {
+        match self.doc(key) {
+            Some(doc) => crate::lists::rewrite(&doc.store, command),
+            None => command,
+        }
+    }
+
+    /// The operator has gone to `list`: GO goes there with them.
+    pub(super) fn go_to(&mut self, key: DocKey, list: CueListId) {
+        if let Some(doc) = self.client.doc_mut(key) {
+            doc.store.go_to(list);
+        }
+    }
+
+    /// The operator is in `view` (a list window's number, or the workspace window). Come from
+    /// another of the workspace's windows they are on the list it shows; in the one they were in
+    /// GO stays where the engine has put it since. A press on the GO button is no such coming: it
+    /// fires what the GO area says it does.
+    pub(super) fn come_to(&mut self, key: DocKey, view: Option<u64>, on_go: bool) {
+        let list = self.with(key, |_, window| {
+            let came = std::mem::replace(&mut window.go_view, view) != view;
+            window.list_of_view(view).filter(|_| came && !on_go)
+        });
+        if let Some(list) = list {
+            self.go_to(key, list);
+        }
+    }
+
+    /// GO goes with a list picked in this frame.
+    pub(super) fn go_with_pick(&mut self, key: DocKey) {
+        if let Some(list) = self.window_mut(key).and_then(|w| w.go_to.take()) {
+            self.go_to(key, list);
+        }
     }
 
     fn hold(&mut self, key: DocKey, held: Option<Command>, call: crate::client::Call) {
@@ -326,8 +364,9 @@ impl App {
             }
             Press::Record(hotkey) => {
                 let edit = self.with(key, |doc, window| {
-                    let cue = doc.store.cue(window.inspector.recording.take()?)?;
-                    let cue = window.sent.cue(&[], cue);
+                    let id = window.inspector.recording.take()?;
+                    let cue = crate::lists::subject(&doc.store, id)?;
+                    let cue = window.sent.cue(&[], &cue);
                     Some(inspector::triggers::record(&doc.store, &cue, hotkey))
                 });
                 match edit {
@@ -372,9 +411,13 @@ impl App {
                 Some((asked, _)) => Some(*asked),
                 None => doc.store.playhead(window.list),
             };
-            (locked && now != Some(lead)).then_some(lead)
+            locked.then_some((window.list, (now != Some(lead)).then_some(lead)))
         });
-        self.playhead(key, to);
+        // The operator is on the list they choose in, the cue standing by already or not.
+        if let Some((list, _)) = to {
+            self.go_to(key, list);
+        }
+        self.playhead(key, to.and_then(|(_, to)| to));
     }
 
     fn playhead(&mut self, key: DocKey, to: Option<CueId>) {
@@ -388,6 +431,7 @@ impl App {
         }) else {
             return;
         };
+        self.go_to(key, list);
         let action = TransportAction::SetPlayhead {
             list,
             cue: Some(cue),
@@ -1062,8 +1106,9 @@ impl App {
             }
             Action::SelectCue | Action::MovePlayheadToCue => {
                 let kind = if action == Action::SelectCue {
-                    let standby =
-                        self.with(key, |doc, window| doc.store.playhead(window.own_list()));
+                    let standby = self.with(key, |doc, window| {
+                        doc.store.playhead(doc.store.go_from(window.own_list()))
+                    });
                     Kind::SelectCue {
                         standby: standby.is_some(),
                     }
@@ -1145,7 +1190,9 @@ impl App {
                 let messages = self
                     .with(key, |doc, window| {
                         let store = &doc.store;
-                        Some(transport::messages(store, window.list, &selected, action))
+                        // GO fires the list it is on, which the window need not show.
+                        let list = store.go_from(window.list);
+                        Some(transport::messages(store, list, &selected, action))
                     })
                     .unwrap_or_default();
                 // Previews are stopped with messages of their own: a batch names a cue once.
@@ -1167,77 +1214,80 @@ impl App {
         let mut jump = None;
         let mut live = None;
         let mut file_of = None;
-        let done = self.with(key, |doc, window| {
-            match action {
-                Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
-                // The points of a Fade's path while its canvas has the keys, else the cues.
-                Action::SelectAll if window.inspector.select_points() => {}
-                Action::SelectAll => {
-                    let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
-                    window.selection.set_all(&all);
-                }
-                Action::Warnings | Action::Log => {
-                    super::status::open(window, super::status::Page::Warnings);
-                }
-                Action::About => window.about_open = true,
-                Action::Settings => window.settings.open_in_front(&mut window.settings_open),
-                Action::SettingsPage(page) => {
-                    window.settings_page = page;
-                    window.settings.open_in_front(&mut window.settings_open);
-                }
-                Action::Overrides => {
-                    window.settings.overrides_open = !window.settings.overrides_open
-                }
-                Action::FindMissing => {
-                    window.settings.missing = Some(super::missing_files::State::default());
-                }
-                Action::NextTab | Action::PreviousTab => {
-                    window
-                        .inspector
-                        .step_tab(doc, &window.selection, action == Action::NextTab);
-                }
-                Action::OpenGroups | Action::CloseGroups => {
-                    let open = action == Action::OpenGroups;
-                    for id in doc.store.index().list_order(window.list) {
-                        if doc
-                            .store
-                            .cue(id)
-                            .is_some_and(|c| matches!(c.kind, openlab_core::CueKind::Group { .. }))
-                        {
-                            window.rows.set_open(id, open);
+        let done =
+            self.with(key, |doc, window| {
+                match action {
+                    Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
+                    // The points of a Fade's path while its canvas has the keys, else the cues.
+                    Action::SelectAll if window.inspector.select_points() => {}
+                    Action::SelectAll => {
+                        let all: Vec<CueId> = window.rows.all().iter().map(|r| r.cue).collect();
+                        window.selection.set_all(&all);
+                    }
+                    Action::Warnings | Action::Log => {
+                        super::status::open(window, super::status::Page::Warnings);
+                    }
+                    Action::About => window.about_open = true,
+                    Action::Settings => window.settings.open_in_front(&mut window.settings_open),
+                    Action::SettingsPage(page) => {
+                        window.settings_page = page;
+                        window.settings.open_in_front(&mut window.settings_open);
+                    }
+                    Action::Overrides => {
+                        window.settings.overrides_open = !window.settings.overrides_open
+                    }
+                    Action::FindMissing => {
+                        window.settings.missing = Some(super::missing_files::State::default());
+                    }
+                    Action::NextTab | Action::PreviousTab => {
+                        let inspected = window.inspected_list();
+                        window.inspector.step_tab(
+                            doc,
+                            &window.selection,
+                            inspected,
+                            action == Action::NextTab,
+                        );
+                    }
+                    Action::OpenGroups | Action::CloseGroups => {
+                        let open = action == Action::OpenGroups;
+                        for id in doc.store.index().list_order(window.list) {
+                            if doc.store.cue(id).is_some_and(|c| {
+                                matches!(c.kind, openlab_core::CueKind::Group { .. })
+                            }) {
+                                window.rows.set_open(id, open);
+                            }
                         }
                     }
-                }
-                Action::Edit(field) if window.selection.len() > 1 => {
-                    window.edit_in_inspector(doc, field);
-                }
-                Action::Edit(field) => {
-                    let cue = window.selection.lead()?;
-                    let cart = doc.store.list(window.list)?.is_cart();
-                    let has_media = doc.store.cue(cue)?.kind.has_media();
-                    // A file cue's target is chosen, not typed.
-                    if field == cues::Field::Target && has_media {
-                        file_of = (!cart).then_some(cue);
-                    } else {
-                        window.edit_cell(doc, cue, field);
+                    Action::Edit(field) if window.selection.len() > 1 => {
+                        window.edit_in_inspector(doc, field);
                     }
-                }
-                Action::EditNotes => {
-                    // The inspector shows the workspace window's cues, not a list window's.
-                    if window.acting_in.is_none() {
-                        window.layout.inspector = true;
-                        window.inspector.open(inspector::Tab::Basics);
-                        window.inspector.focus_notes = true;
+                    Action::Edit(field) => {
+                        let cue = window.selection.lead()?;
+                        let cart = doc.store.list(window.list)?.is_cart();
+                        let has_media = doc.store.cue(cue)?.kind.has_media();
+                        // A file cue's target is chosen, not typed.
+                        if field == cues::Field::Target && has_media {
+                            file_of = (!cart).then_some(cue);
+                        } else {
+                            window.edit_cell(doc, cue, field);
+                        }
                     }
+                    Action::EditNotes => {
+                        // The inspector shows the workspace window's cues, not a list window's.
+                        if window.acting_in.is_none() {
+                            window.layout.inspector = true;
+                            window.inspector.open(inspector::Tab::Basics);
+                            window.inspector.focus_notes = true;
+                        }
+                    }
+                    Action::JumpToTargets => {
+                        let cue = doc.store.cue(window.selection.lead()?)?;
+                        jump = Some(cue.kind.cue_target()?);
+                    }
+                    _ => return None,
                 }
-                Action::JumpToTargets => {
-                    let cue = doc.store.cue(window.selection.lead()?)?;
-                    jump = Some(cue.kind.cue_target()?);
-                }
-                _ => return None,
-            }
-            Some(())
-        });
+                Some(())
+            });
         if let Some(target) = jump {
             self.choose_cue(key, target);
         }
@@ -1316,7 +1366,9 @@ impl App {
             // The cue standing by now: a GO may have moved the playhead since it was asked.
             Kind::SelectCue { .. } if reply == Reply::Playhead => {
                 if let Some(key) = doc
-                    && let Some(cue) = self.with(key, |doc, window| doc.store.playhead(window.list))
+                    && let Some(cue) = self.with(key, |doc, window| {
+                        doc.store.playhead(doc.store.go_from(window.list))
+                    })
                 {
                     self.choose_cue(key, cue);
                 }

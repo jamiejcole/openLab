@@ -24,6 +24,7 @@ pub mod fade_path;
 pub mod geometry;
 pub mod instance;
 pub mod levels;
+pub mod lists;
 /// The engine's own: the computer's offset from UTC, which std does not give.
 #[path = "../../engine/src/platform/local_time.rs"]
 pub mod local_time;

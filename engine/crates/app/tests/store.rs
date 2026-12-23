@@ -326,6 +326,32 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     assert_eq!(down(&held, &rows), Some(cue_id(5)));
 }
 
+/// A missed time of day of a list has our words, then the engine's, which name the list; a cue's is
+/// under the cue's title and names no list.
+#[test]
+fn a_missed_time_of_day_of_a_list_names_the_list() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let missed = |cue| RuntimeChange::Warning {
+        warning: WireWarning::Notice {
+            code: "wall_clock_missed".to_owned(),
+            message: "time of day: list \"Doors\" was not started: its time passed".to_owned(),
+            cue,
+            device: None,
+            patch: None,
+            count: None,
+        },
+    };
+    runtime(&mut held, vec![missed(None), missed(Some(first))]);
+    let all = rows(&held);
+    let list = all.iter().find(|r| r.cue.is_none()).unwrap();
+    assert!(list.title.contains("a cue list or cart"), "{list:?}");
+    assert!(list.detail.contains("\u{201c}Doors\u{201d}"), "{list:?}");
+    let cue = all.iter().find(|r| r.cue == Some(first)).unwrap();
+    assert!(!cue.detail.contains("Doors"), "{cue:?}");
+}
+
 /// The Warnings list says each thing once (WarningRows): refusals count on their cue's row, a late
 /// start is one row whatever its lateness, a device's notices are one row per device, and a
 /// warning that comes again carries its count.

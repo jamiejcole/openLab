@@ -202,6 +202,8 @@ struct Pending {
     deadline: Option<f64>,
     report: Report,
     snapshot: bool,
+    /// A transport message, by its number in the workspace's [`crate::lists::GoList`].
+    transport: Option<u64>,
 }
 
 #[derive(Default)]
@@ -569,6 +571,12 @@ impl Client {
                 return Call::answered(Err(failure));
             }
         };
+        let transport = if matches!(message, ClientMessage::Transport { .. }) {
+            let doc = self.docs.iter_mut().find(|d| d.conn == conn);
+            doc.map(|d| d.store.go_list.sent())
+        } else {
+            None
+        };
         let call = Call::default();
         self.pending.insert(
             (conn, id),
@@ -577,6 +585,7 @@ impl Client {
                 deadline: has_deadline(&message).then_some(self.now + REQUEST_WAIT),
                 report,
                 snapshot,
+                transport,
             },
         );
         // A message built without the id it was given could never be matched to its answer, and
@@ -911,6 +920,18 @@ impl Client {
             && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
         {
             doc.snapshot_asked = false;
+        }
+        if let Some(sent) = pending.transport
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            let seq = match &answer {
+                Ok(OkBody {
+                    data: Some(ResultData::Transport { seq }),
+                    ..
+                }) => Some(*seq),
+                _ => None,
+            };
+            doc.store.go_list.answered(sent, seq);
         }
         match &answer {
             Ok(body) => {

@@ -273,6 +273,10 @@ pub fn record(
             store, cue,
         )));
     }
+    let mut lists = workspace.cue_lists.iter();
+    if let Some(list) = lists.find(|l| l.settings.triggers.active_hotkey() == Some(&pressed)) {
+        return Err(words::key_of_list(&list.name, list.is_cart()));
+    }
     let setting = WorkspaceSetting::Hotkey {
         key,
         value: Some(pressed),

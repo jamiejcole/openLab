@@ -723,7 +723,12 @@ impl App {
             };
             (presses, focused.then_some(front))
         };
+        self.go_with_pick(key);
         self.carry_out(&ctx, key, out);
+        if focused && !ctx.embed_viewports() {
+            let on_go = self.on_go(&ctx, key);
+            self.come_to(key, None, on_go);
+        }
         for press in presses {
             self.press(&ctx, key, press);
         }
@@ -734,6 +739,7 @@ impl App {
             .host(|k| self.windows.iter().any(|w| w.key == k), first)
             == Some(key);
         let mut tool_has_keys = false;
+        let mut in_view = None;
         // Asked before the windows below were drawn: their fields end their typing in this pass.
         let ends_typing = self
             .after_typing
@@ -799,10 +805,25 @@ impl App {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
             }
             tool_has_keys = view.win.tool_has_keys;
+            // The windows drawn inside this one have its keys while they were clicked last.
+            in_view = if ctx.embed_viewports() {
+                focused.then_some(view.win.keys_in)
+            } else {
+                match view.win.front.or(main_front) {
+                    Some(tool_window::Front::Main { .. }) => Some(None),
+                    Some(tool_window::Front::List { id, .. }) => Some(Some(id)),
+                    _ => None,
+                }
+            };
             if let Some(front) = view.win.front.or(main_front) {
                 self.fronts.note(key, front);
             }
         }
+        if let Some(view) = in_view {
+            let on_go = self.on_go(&ctx, key);
+            self.come_to(key, view, on_go);
+        }
+        self.go_with_pick(key);
         // A list window or the inspector's in front has this workspace's keys: a hotkey held
         // there is let go when its key comes up there.
         self.held.window(tool_has_keys);
@@ -851,6 +872,15 @@ impl App {
                 if last { Action::Quit } else { Action::Close },
             );
         }
+    }
+
+    /// Whether the pointer is on the workspace window's GO button.
+    fn on_go(&self, ctx: &Context, key: DocKey) -> bool {
+        let button = self.windows.iter().find(|w| w.key == key);
+        let at = ctx.input(|i| i.pointer.latest_pos());
+        button
+            .zip(at)
+            .is_some_and(|(w, at)| w.go_button.contains(at))
     }
 
     /// What the workspace at `at` is doing now that its windows' keys depend on.

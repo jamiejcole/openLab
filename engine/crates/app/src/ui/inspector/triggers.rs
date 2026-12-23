@@ -20,7 +20,7 @@ use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi::{self, Wait};
 use crate::ui::theme::Look;
 use crate::ui::window::{Do, View};
-use crate::{cues, strings, timecode, times};
+use crate::{cues, lists, strings, timecode, times};
 
 /// The height of a row's line: a regular control's.
 const LINE: f32 = 24.0;
@@ -272,6 +272,9 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             });
             view.edit(command);
         }
+        if view.win.inspector.recording.is_some() {
+            view.win.inspector.recording_pass = ui.ctx().cumulative_pass_nr();
+        }
     });
 }
 
@@ -352,6 +355,12 @@ pub fn record(store: &Store, cue: &Cue, key: Option<Hotkey>) -> Result<Command, 
     others.retain(|id| *id != cue.id);
     if !others.is_empty() {
         return Err(strings::HOTKEY_TAKEN);
+    }
+    // A key starts one thing: a list's or cart's is refused to a cue, and a cue's to a list.
+    let mut others = store.workspace().lists_with_hotkey(&key);
+    others.retain(|id| *id != lists::of(cue.id));
+    if !others.is_empty() {
+        return Err(strings::HOTKEY_TAKEN_LIST);
     }
     Ok(set_triggers(cue, |t| {
         t.hotkey = Some(key);
@@ -465,9 +474,9 @@ pub fn captured(view: &mut View<'_>, cues_for: &[CueId], message: VoiceMessage) 
     }
     let commands = cues_for
         .iter()
-        .filter_map(|id| view.doc.store.cue(*id))
+        .filter_map(|id| lists::subject(&view.doc.store, *id))
         .map(|cue| {
-            set_triggers(&view.win.sent.cue(view.out, cue), |t| {
+            set_triggers(&view.win.sent.cue(view.out, &cue), |t| {
                 t.midi.command = message.command;
                 t.midi.channel = TriggerChannel::Channel(message.channel);
                 t.midi.byte1 = ByteMatch::Is(message.data1);
@@ -1326,7 +1335,7 @@ fn capture_timecode(view: &mut View<'_>, chosen: Chosen<'_>) {
     let store = &view.doc.store;
     let mut commands = Vec::new();
     for cue in chosen.iter() {
-        let Some(list) = store.index().list_of(cue.id).and_then(|l| store.list(l)) else {
+        let Some(list) = timecode::list_of(store, cue.id) else {
             continue;
         };
         let status = store.timecode_inputs.get(&list.id);

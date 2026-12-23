@@ -77,6 +77,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
                 list,
                 cue,
             }]));
+        view.win.go_to = Some(list);
     }
     if item(ui, strings::ROW_REVEAL_FILE, file.is_some())
         && let Some(file) = &file

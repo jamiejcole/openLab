@@ -31,7 +31,7 @@ use std::collections::HashMap;
 use eframe::egui::{
     self, Align, Frame, Id, Margin, RichText, Role, ScrollArea, TextEdit, Ui, WidgetInfo,
 };
-use openlab_core::{Command, Cue, CueId, CueKind};
+use openlab_core::{Command, Cue, CueId, CueKind, CueListId};
 
 use super::controls::{self as ctl, Size};
 use super::keys;
@@ -41,7 +41,7 @@ use super::window::{Do, View};
 use crate::client::Doc;
 use crate::rows::Selection;
 use crate::store::Store;
-use crate::{cues, strings};
+use crate::{cues, lists, strings};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Tab {
@@ -354,6 +354,8 @@ pub struct State {
     pub focus_field: Option<crate::cues::Field>,
     /// The next key pressed becomes this cue's hotkey.
     pub recording: Option<CueId>,
+    /// The pass the row that waits for it was last drawn in.
+    recording_pass: u64,
     /// The second colour's lock was opened, and no colour picked yet.
     pub second_unlocked: bool,
     /// A move to the window or back, made once the frame is drawn.
@@ -384,6 +386,11 @@ impl State {
     /// Whether the Triggers tab is the one shown.
     pub fn on_triggers(&self) -> bool {
         self.tab == Tab::Triggers
+    }
+
+    /// Whether a list shown is on its Triggers tab.
+    pub fn on_list_triggers(&self) -> bool {
+        self.list_page == list::Page::Triggers
     }
 
     /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
@@ -417,8 +424,18 @@ impl State {
         self.draft.is_some() || self.list_draft.is_some()
     }
 
-    /// The tab beside the one shown, round the ends.
-    pub fn step_tab(&mut self, doc: &Doc, selection: &Selection, next: bool) {
+    /// The tab beside the one shown, round the ends; of `list`'s while it is shown.
+    pub fn step_tab(
+        &mut self,
+        doc: &Doc,
+        selection: &Selection,
+        list: Option<CueListId>,
+        next: bool,
+    ) {
+        if let Some(list) = list.and_then(|l| doc.store.list(l)) {
+            self.list_page = self.list_page.beside(list.is_cart(), next);
+            return;
+        }
         let all = selected(doc, selection);
         let Some(chosen) = Chosen::new(&all) else {
             return;
@@ -532,6 +549,11 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
     }
     view.win.inspector.path.frame_ended();
     let pass = ctx.cumulative_pass_nr();
+    // The row a key is waited for in is no longer shown: the key goes to the show again.
+    let state = &mut view.win.inspector;
+    if state.recording.is_some() && state.recording_pass != pass {
+        state.recording = None;
+    }
     if let Some(draft) = view.win.inspector.draft.take_if(|d| d.pass != pass) {
         send(view, draft);
     }
@@ -561,7 +583,12 @@ fn send(view: &mut View<'_>, draft: Draft) {
         return;
     }
     let store = &view.doc.store;
-    if draft.notes && !draft.cues.iter().any(|id| store.cue(*id).is_some()) {
+    if draft.notes
+        && !draft
+            .cues
+            .iter()
+            .any(|id| lists::subject(store, *id).is_some())
+    {
         view.out.push(Do::NotesLost(draft.text));
         return;
     }
@@ -579,8 +606,8 @@ fn send(view: &mut View<'_>, draft: Draft) {
     let commands: Result<Vec<Option<Command>>, &'static str> = draft
         .cues
         .iter()
-        .filter_map(|id| store.cue(*id))
-        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, cue), &draft.text))
+        .filter_map(|id| lists::subject(store, *id))
+        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, &cue), &draft.text))
         .collect();
     match commands {
         Ok(commands) => {
@@ -1148,7 +1175,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
         ui.set_clip_rect(room.intersect(ui.clip_rect()));
-        tab(ui, view, chosen);
+        tab(ui, view, chosen, view.win.inspector.tab);
     });
     ui.advance_cursor_after_rect(whole);
 }
@@ -1239,8 +1266,7 @@ fn strip(
 }
 
 /// The chosen tab's contents, in the room under the strip.
-fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let tab = view.win.inspector.tab;
+fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, tab: Tab) {
     if tab.fills() {
         // A Geometry tab's columns and preview run to the tab's edges.
         let edges = matches!(tab, Tab::Geometry | Tab::Network | Tab::FadeGeometry);
