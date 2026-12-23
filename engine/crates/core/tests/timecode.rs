@@ -1704,3 +1704,74 @@ fn a_short_loop_fires_its_trigger_every_round() {
     let labels = (0..10).flat_map(|_| frame - 15..frame + 30);
     assert_eq!(fired_over(&list, labels), 10);
 }
+
+/// Starts of the list and of its cue 1, both due on 1:00:00:00, over `labels` one a frame; with
+/// the on-start choice that starts nothing already passed.
+fn list_and_cue_starts(labels: impl Iterator<Item = Option<u32>>) -> (usize, usize) {
+    let mut list = three();
+    list.cues.truncate(1);
+    list.timecode.on_start = TimecodeStart::DoNotStart;
+    list.timecode.freewheel = 0.0;
+    list.settings.triggers.timecode = tc_trigger(1, 0, 0, 0);
+    let mut cues = Cues::default();
+    cues.spans.insert(cue_id(1), 0.0);
+    let mut fol = TimecodeFollower::new(false);
+    let (mut lists, mut started) = (0, 0);
+    for (k, label) in labels.enumerate() {
+        let at = (k as f64 * SPF) as SampleTime;
+        let reading = label.map(|frame| TimecodeReading {
+            frame,
+            at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: false,
+            ahead: 0,
+        });
+        for a in fol.step(&list, reading.as_slice(), at, at, SR, &cues) {
+            match a {
+                FollowAction::StartList { .. } => lists += 1,
+                FollowAction::Start { .. } => started += 1,
+                _ => {}
+            }
+        }
+    }
+    (lists, started)
+}
+
+#[test]
+fn code_that_skips_a_few_frames_across_a_trigger_fires_the_list_and_the_cue() {
+    let frame = f30("1:00:00:00");
+    for skip in 2..=6 {
+        for before in 1..=skip {
+            let on = frame - before + skip;
+            let labels = (frame - 30..frame - before).chain(on..on + 20);
+            let got = list_and_cue_starts(labels.map(Some));
+            assert_eq!(got, (1, 1), "skips {skip} from {before} before");
+        }
+    }
+    // The code drops out long enough to end the pass and locks again just past the trigger.
+    let labels = (frame - 30..frame - 9).map(Some);
+    let labels = labels.chain((0..12).map(|_| None));
+    let got = list_and_cue_starts(labels.chain((frame + 1..frame + 20).map(Some)));
+    assert_eq!(got, (1, 1), "a dropout across it");
+}
+
+#[test]
+fn jittering_code_neither_loses_a_trigger_nor_fires_it_twice() {
+    let frame = f30("1:00:00:00");
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    for run in 0..3000 {
+        let labels: Vec<Option<u32>> = (frame - 30..frame + 30)
+            .map(|label| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let near = label.abs_diff(frame) <= 5;
+                let by = if near { (seed >> 20) as u32 % 5 } else { 2 };
+                Some(label + by - 2)
+            })
+            .collect();
+        let got = list_and_cue_starts(labels.iter().copied());
+        assert_eq!(got, (1, 1), "run {run}: {labels:?}");
+    }
+}

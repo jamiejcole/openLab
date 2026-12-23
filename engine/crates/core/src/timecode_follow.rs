@@ -60,7 +60,8 @@ pub const RESUME_FRAMES: f64 = 2.0;
 const AGREE_FRAMES: f64 = 1.5;
 /// Code that comes back this close to where it last was has stalled there (a stutter, a dropout), and
 /// a trigger that fired less than [`REPEAT_SECONDS`] ago does not fire again as it runs on: a GO or
-/// a message already sent is not sent twice. Code that comes back anywhere else was moved there (a
+/// a message already sent is not sent twice. Code that lands this little further on has run over the
+/// frames between, so what is due on them fires, cue or list. Code that comes back anywhere else was moved there (a
 /// rewind, a loop) and fires everything it reaches.
 const STALL_FRAMES: f64 = 10.0;
 const REPEAT_SECONDS: f64 = 2.0;
@@ -217,6 +218,8 @@ pub struct TimecodeFollower {
     stream: Option<(u32, bool)>,
     /// Where the code last was.
     last_code: Option<f64>,
+    /// The furthest frame the last pass reached.
+    left: Option<f64>,
     /// When each trigger last fired, the list's own as `None`, while that was less than
     /// [`REPEAT_SECONDS`] ago and the code has not been moved since.
     due: BTreeMap<Option<CueId>, SampleTime>,
@@ -233,6 +236,7 @@ impl TimecodeFollower {
             paused: BTreeMap::new(),
             stream: None,
             last_code: None,
+            left: None,
             due: BTreeMap::new(),
         }
     }
@@ -366,10 +370,11 @@ impl TimecodeFollower {
                 pass.fired
                     .retain(|cue| (pass.triggers.iter()).any(|&(f, c)| c == *cue && f < landing));
                 pass.list_fired &= pass.list.is_some_and(|(f, _)| f < landing);
-            } else {
+                pass.reached = landing;
+            } else if landing - pass.reached > STALL_FRAMES {
                 on_start(pass, sync, landing, p, fps, &mut members, cues, &mut out);
+                pass.reached = landing;
             }
-            pass.reached = landing;
             reach(pass, p, fps, &mut members, cues, &mut out);
         } else if p < pass.reached - pass.day / 2.0 {
             // On through midnight: the day's frames are counted on from its end.
@@ -557,7 +562,13 @@ impl TimecodeFollower {
             cues,
             stopped: &stopped,
         };
-        let (first, p) = (first.rem_euclid(pass.day), raw.rem_euclid(pass.day));
+        let (mut first, p) = (first.rem_euclid(pass.day), raw.rem_euclid(pass.day));
+        // Locked again a little past where the last pass ended: on from just after there.
+        if let Some(left) = self.left.take()
+            && (0.0..=STALL_FRAMES).contains(&(first - left))
+        {
+            first = (left + 1e-6).min(first);
+        }
         // Where the clock is, counted on from the first frame (past the day's end when the run
         // went through midnight); a clock pulled a little back from it starts from there.
         let ahead = nearest(p - first, pass.day);
@@ -596,6 +607,7 @@ impl TimecodeFollower {
             _ => p,
         };
         if let Some(pass) = self.pass.take() {
+            self.left = Some(pass.reached);
             for cue in pass.started {
                 if !cues.active(cue) {
                     continue;
@@ -622,6 +634,9 @@ impl TimecodeFollower {
         self.pass = None;
         self.paused.clear();
         self.stream = None;
+        self.left = None;
+        self.last_code = None;
+        self.due.clear();
     }
 }
 
