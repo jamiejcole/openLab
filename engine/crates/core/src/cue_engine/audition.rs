@@ -253,13 +253,16 @@ impl CueEngine {
     /// Whether `input` concerns the auditions: something auditions, or it asks for one.
     pub(super) fn needs_auditions(&self, input: &Input) -> bool {
         self.awake().is_some()
-            || matches!(
-                input,
-                Input::AuditionGo { .. }
-                    | Input::AuditionGoFrom { .. }
-                    | Input::AuditionStart { .. }
-                    | Input::AuditionPreview { .. }
-            )
+            || match input {
+                Input::Waited { input, .. } => self.needs_auditions(input),
+                input => matches!(
+                    input,
+                    Input::AuditionGo { .. }
+                        | Input::AuditionGoFrom { .. }
+                        | Input::AuditionStart { .. }
+                        | Input::AuditionPreview { .. }
+                ),
+            }
     }
 
     /// A call that concerns the auditions: the show's part of it first, then theirs.
@@ -271,10 +274,21 @@ impl CueEngine {
     ) -> Vec<Action> {
         let before = self.awake().map(Self::own_auditioning).unwrap_or_default();
         let panic = self.panic;
+        let later = match &input {
+            Input::Waited { later, .. } => Some(later.clone()),
+            _ => None,
+        };
         let (show, mut auditions) = self.split(input, ws);
         let shown = self.run(ws, show, now);
         if let Some(cue) = self.begun.take() {
-            auditions = Input::Start { cue };
+            let start = Input::Start { cue };
+            auditions = match later {
+                Some(later) => Input::Waited {
+                    input: Box::new(start),
+                    later,
+                },
+                None => start,
+            };
         }
         let asked = !matches!(auditions, Input::Tick);
         if self.awake().is_none() && !asked {
@@ -367,6 +381,18 @@ impl CueEngine {
             }
             // Always told: it begins the record of a batch (`batch_panicked`).
             Input::PanicCue { cue } if ws.find_cue(cue).is_some() => (input.clone(), input),
+            // What an audition's GO starts comes back in `begun`.
+            Input::Waited { input, later } => {
+                let wrap = |input| match input {
+                    Input::Tick => Input::Tick,
+                    input => Input::Waited {
+                        input: Box::new(input),
+                        later: later.clone(),
+                    },
+                };
+                let (show, auditions) = self.split(*input, ws);
+                (wrap(show), wrap(auditions))
+            }
             // For the show alone, whoever asks.
             Input::InShow(_) => (input, Input::Tick),
             // A cue playing in the show is moved there, also while its audition fades out; one that

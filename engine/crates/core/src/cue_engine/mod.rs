@@ -39,6 +39,7 @@ mod time;
 mod timers;
 mod transport;
 mod types;
+mod waited;
 
 #[cfg(test)]
 mod tests;
@@ -58,6 +59,7 @@ pub use time::*;
 pub use timers::{Timer, TimerProgress};
 pub use transport::PANIC_CURVE;
 pub use types::*;
+pub use waited::{Halt, LaterHalts};
 
 use crate::cue::{Cue, CueKind, LevelLimits};
 use crate::model::{CueId, CueListId, Workspace};
@@ -209,6 +211,12 @@ pub struct CueEngine {
     /// has: what a cue's audition gives way to, also when the run is over at once.
     started: Vec<CueId>,
     faded: Vec<CueId>,
+    /// What this call has stopped or paused (`waited.rs`).
+    halts: Vec<Halt>,
+    /// What was stopped or paused since the command under way arrived, and the cues of those it has
+    /// started.
+    later: Option<LaterHalts>,
+    called_off: Vec<CueId>,
 }
 
 /// One `handle` call's inputs and outputs.
@@ -312,6 +320,9 @@ impl CueEngine {
             begun: None,
             started: Vec::new(),
             faded: Vec::new(),
+            halts: Vec::new(),
+            later: None,
+            called_off: Vec::new(),
         }
     }
 
@@ -408,6 +419,7 @@ impl CueEngine {
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
         self.started.clear();
         self.faded.clear();
+        self.halts.clear();
         if now < self.last_now {
             self.clock_went_back(now);
         }
@@ -496,6 +508,7 @@ impl CueEngine {
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);
+        self.cut_called_off(&mut cx);
         self.settle_groups(&mut cx);
         self.sync_ducks(&mut cx);
         if self.side.is_none() {
@@ -789,6 +802,19 @@ impl CueEngine {
     }
 
     fn apply(&mut self, input: Input, cx: &mut Ctx) {
+        self.halts.extend(match &input {
+            Input::Panic | Input::StopAll | Input::HardStopAll | Input::ResetAll => {
+                Some(Halt::Everything)
+            }
+            Input::PauseAll => Some(Halt::PauseAll),
+            Input::Stop { cue, .. }
+            | Input::HardStop { cue }
+            | Input::Pause { cue }
+            | Input::Reset { cue }
+            | Input::PanicCue { cue }
+            | Input::PanicCueInBatch { cue } => Some(Halt::Cue(*cue)),
+            _ => None,
+        });
         match input {
             Input::Tick => {}
             Input::Go { list } => {
@@ -806,6 +832,10 @@ impl CueEngine {
             // They reach the auditions' engine as a start and a preview (`handle_both`).
             Input::AuditionStart { .. } | Input::AuditionPreview { .. } => {}
             Input::InShow(input) => self.apply(*input, cx),
+            Input::Waited { input, later } => {
+                self.later = Some(later);
+                self.apply(*input, cx);
+            }
             Input::Start { cue } => {
                 if self.known(cue, cx) {
                     self.start(cue, cx.now, self.new_route(), cx);

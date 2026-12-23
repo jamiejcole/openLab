@@ -11,7 +11,7 @@ use super::operations::StopHow;
 use super::run::Slot;
 use super::time::SampleTime;
 use super::types::EngineWarning;
-use super::{Ctx, CueEngine};
+use super::{Ctx, CueEngine, Halt};
 
 impl CueEngine {
     /// A trigger on `cue` at `at` while it is active (not broken, not fading out in a panic),
@@ -25,6 +25,9 @@ impl CueEngine {
         at: SampleTime,
         cx: &mut Ctx,
     ) {
+        if let SecondTrigger::Panic | SecondTrigger::Stop | SecondTrigger::HardStop = option {
+            self.halts.push(Halt::Cue(cue));
+        }
         match option {
             SecondTrigger::Nothing => {
                 let state = self.state(cue);

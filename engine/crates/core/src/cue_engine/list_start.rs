@@ -17,7 +17,7 @@ use super::operations::{StartPath, StopHow};
 use super::others::Duck;
 use super::run::Slot;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
-use super::{Ctx, CueEngine};
+use super::{Ctx, CueEngine, Halt};
 use crate::cue::DevampMode;
 
 /// Most cues that stand loaded, in all open shows together, after a start of a cart. A loaded cue holds an
@@ -156,6 +156,7 @@ impl CueEngine {
     fn cue_runs(&self, cue: CueId, paused: bool) -> bool {
         matches!(self.slots.get(&cue), Some(Slot::Active(run))
             if !run.is_broken() && !run.panicked && (paused || run.paused_at.is_none()))
+            && !self.halted_since(cue)
     }
 
     /// The option on every top-level cue of the list with something active in it. A devamp goes to
@@ -201,6 +202,9 @@ impl CueEngine {
             SecondTrigger::HardStop | SecondTrigger::HardStopAndRestart => StopHow::Cut,
             _ => StopHow::Ring,
         };
+        if option != SecondTrigger::HardStopAndRestart {
+            self.halts.extend(running.iter().map(|cue| Halt::Cue(*cue)));
+        }
         self.with_ducks_held(cx, |e, cx| {
             for cue in running {
                 if option == SecondTrigger::Panic {

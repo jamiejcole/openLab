@@ -413,7 +413,7 @@ impl CueEngine {
     pub(super) fn resume_previews(&mut self, cx: &mut Ctx) {
         let now = cx.now;
         let paused: Vec<CueId> = (self.previews.iter())
-            .filter(|(_, p)| p.paused_at.is_some())
+            .filter(|(cue, p)| p.paused_at.is_some() && !self.halted_since(**cue))
             .map(|(cue, _)| *cue)
             .collect();
         for cue in paused {

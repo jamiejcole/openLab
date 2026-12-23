@@ -22,7 +22,7 @@ use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
-use super::{Ctx, CueEngine};
+use super::{Ctx, CueEngine, Halt};
 
 impl CueEngine {
     /// The action of Fade cue `cue` started on `at`: every playing audio cue it targets ramps
@@ -430,6 +430,7 @@ impl CueEngine {
         };
         let seq = run.seq;
         if let Some(target) = fade.stop_target {
+            self.halts.push(Halt::Cue(target));
             self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
         }
         if fade.retimed {

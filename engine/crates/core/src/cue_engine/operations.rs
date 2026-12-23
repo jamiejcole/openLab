@@ -61,6 +61,13 @@ impl CueEngine {
             return;
         }
         self.touch(cue);
+        if self.halted_since(cue) {
+            if matches!(self.slots.get(&cue), Some(Slot::Active(_) | Slot::Lost(_))) {
+                let state = self.state(cue);
+                return cx.warn(EngineWarning::TriggerIgnored { cue, state });
+            }
+            self.called_off.push(cue);
+        }
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
@@ -349,6 +356,9 @@ impl CueEngine {
     /// left paused by a lost device has nothing to resume: its mark clears and it is idle
     /// (QLab 5; it shows broken while its device is away).
     pub(super) fn resume_one(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+        if self.halted_since(cue) {
+            return;
+        }
         let before = self.state(cue);
         let now = cx.now;
         if matches!(self.slots.get(&cue), Some(Slot::Lost(_))) {
