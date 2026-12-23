@@ -830,21 +830,31 @@ fn popovers() -> eframe::egui::Id {
 /// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
 /// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
 /// reaches the app. One whose window is left for another closes here, as on the Mac: still open
-/// on the way back it would hold the GO key.
+/// on the way back it would hold the GO key. The keys of the pass it closes in are its own still,
+/// whoever asks and however often.
 pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
-    use eframe::egui::{Event, Popup};
+    use eframe::egui::{Event, Id, Popup};
+    let closed_in = Id::unique(("menu-closed-in", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data(|data| data.get_temp::<u64>(closed_in)) == Some(pass) {
+        return true;
+    }
     if !Popup::is_any_open(ctx) {
         return false;
     }
-    let known = ctx.data(|data| data.get_temp::<Vec<eframe::egui::Id>>(popovers()));
+    let known = ctx.data(|data| data.get_temp::<Vec<Id>>(popovers()));
     if known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id))) {
         return false;
     }
-    let left = ctx.input(|i| i.events.contains(&Event::WindowFocused(false)));
-    if left {
-        Popup::close_all(ctx);
+    if ctx.input(|i| i.events.contains(&Event::WindowFocused(false))) {
+        ctx.data_mut(|data| data.insert_temp(closed_in, pass));
+        // `Popup::close_all` closes those of the other windows too: this one's only, by opening
+        // none in its place.
+        let none = Id::unique("no-menu");
+        Popup::open_id(ctx, none);
+        Popup::close_id(ctx, none);
     }
-    !left
+    true
 }
 
 /// The line between two groups of a menu's items.
