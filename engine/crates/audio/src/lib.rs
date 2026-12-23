@@ -59,11 +59,12 @@ pub use ltc::{LTC_LEVEL, LtcSignal, LtcSpec, frame_word};
 pub use ltc_read::{LtcFrame, LtcReader, LtcTap};
 pub use meter::XrunNotifier;
 pub use mixer::{
-    COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, Event, FAULT_LIMIT, FAULT_WINDOW,
+    AdmittedEffects, COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, EFFECTS_BUDGET,
+    EffectCommand, EffectEvent, EffectParam, EffectsRefused, Event, FAULT_LIMIT, FAULT_WINDOW,
     FadeEnvelope, FaultStage, FinishReason, GainTarget, MAX_BLOCK_FRAMES, MAX_CUE_OUTPUTS,
     MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET, MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS, Mixer,
     MixerConfig, PENDING_CAPACITY, PatchRamp, RejectReason, SLIP_EVERY, SLIP_LEAST_SEGMENT,
-    SampleTime, ShapedRamp, VoiceId, VoiceStart, dezip_frames,
+    SampleTime, ShapedRamp, VoiceEffects, VoiceId, VoiceStart, dezip_frames,
 };
 pub use negotiate::{
     BufferChoice, BufferRange, ConfigRange, Latency, NegotiateError, Negotiated, Request,

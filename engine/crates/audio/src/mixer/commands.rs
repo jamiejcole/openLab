@@ -12,14 +12,17 @@ use rtrb::{Producer, PushError};
 use crate::gain::{Curve, Fade, sanitize_gain};
 use crate::plan::{MAX_SLICES, Plays};
 
+use super::inserts::free_slots;
 use super::{
-    Command, CommandKind, Event, FinishReason, GainTarget, Mixer, PENDING_CAPACITY, PatchRamp,
-    RejectReason, Returned, SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
+    AdmittedEffects, Command, CommandKind, EFFECTS_BUDGET, EffectCommand, EffectEvent, Event,
+    FinishReason, GainTarget, Mixer, PENDING_CAPACITY, PatchRamp, RejectReason, Returned,
+    SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
 };
 
 /// Audio-thread side of the queues back to the controller.
 pub(crate) struct Outbox {
     pub(crate) events: Producer<Event>,
+    pub(crate) effect_events: Producer<EffectEvent>,
     pub(crate) returns: Producer<Returned>,
     pub(crate) shared: Arc<Shared>,
 }
@@ -41,6 +44,18 @@ impl Outbox {
         taken
     }
 
+    pub(crate) fn emit_effect(&mut self, e: EffectEvent) {
+        if self.effect_events.push(e).is_err() {
+            self.shared.dropped_events.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Effects of `voice` were taken out, faulted, on sample `at`.
+    pub(crate) fn effects_faulted(&mut self, voice: VoiceId, at: SampleTime) {
+        self.shared.faulted_effects.fetch_add(1, Ordering::Relaxed);
+        self.emit_effect(EffectEvent::Faulted { voice, at });
+    }
+
     pub(crate) fn give_back(&mut self, start: Box<VoiceStart>) {
         self.hand_back(Returned::Start(start));
     }
@@ -57,6 +72,10 @@ impl Outbox {
         self.hand_back(Returned::Patch(ramp));
     }
 
+    pub(crate) fn give_back_effects(&mut self, effects: Box<AdmittedEffects>) {
+        self.hand_back(Returned::Effects(effects));
+    }
+
     fn hand_back(&mut self, item: Returned) {
         if let Err(PushError::Full(item)) = self.returns.push(item) {
             // The return queue is sized so this cannot happen while the controller drains it;
@@ -66,6 +85,8 @@ impl Outbox {
                 Returned::Gains(gains) => leak_gains(gains),
                 Returned::Shaped(ramp) => std::mem::forget(ramp),
                 Returned::Patch(ramp) => std::mem::forget(ramp),
+                Returned::Effects(effects) => std::mem::forget(effects),
+                Returned::Values(values) => std::mem::forget(values),
             }
             self.shared.leaked_returns.fetch_add(1, Ordering::Relaxed);
         }
@@ -159,32 +180,157 @@ impl Mixer {
         }
     }
 
-    pub(super) fn apply(&mut self, cmd: Command, t: SampleTime) {
-        let outs = self.outputs;
-        let dezip = self.dezip;
-        #[cfg(test)]
-        if self.panic_apply.is_some_and(|f| f(&cmd.kind)) {
-            panic!("injected command fault");
+    /// Stops a voice as [`CommandKind::StopVoice`] says.
+    fn stop_voice(&mut self, voice: VoiceId, fade: Fade, t: SampleTime) {
+        let (dezip, block) = (self.dezip, self.block);
+        let Mixer {
+            voices,
+            outbox,
+            scratch,
+            ..
+        } = self;
+        let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
+            return;
+        };
+        let silent = v.silent();
+        if v.paused.is_some() && !silent && v.fx.active() {
+            // Its echoes still sound: they fade out, with the declick at least.
+            v.stop_paused(t, block, &mut scratch.vgain, outbox);
+            v.hush(t, Fade::new(fade.frames.max(dezip), fade.curve));
+        } else if let Some(p) = v.paused.as_mut().filter(|_| !silent) {
+            // Still fading out: any stop, faded or not, ends the voice with its
+            // tail, the fade it is already making.
+            p.stopped = true;
+        } else if fade.frames == 0 || v.paused.is_some() {
+            // A paused voice past its tail is silent already.
+            v.finish(t, FinishReason::Stopped, outbox);
+        } else {
+            v.hush(t, fade);
         }
-        match cmd.kind {
-            CommandKind::StartVoice(s) => self.start_voice(s, t),
-            CommandKind::StopVoice { voice, fade } => {
+    }
+
+    pub(super) fn apply_effects(&mut self, cmd: EffectCommand, t: SampleTime) {
+        let (dezip, block) = (self.dezip, self.block);
+        match cmd {
+            EffectCommand::Release { voice, fade } => {
+                let fade = Fade::new(
+                    if fade.frames == 0 { dezip } else { fade.frames },
+                    fade.curve,
+                );
+                let Mixer {
+                    voices,
+                    outbox,
+                    scratch,
+                    ..
+                } = self;
+                let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
+                    return;
+                };
+                if v.ringing.is_some() {
+                    return;
+                }
+                if !v.fx.active() || v.silent() {
+                    self.stop_voice(voice, fade, t);
+                } else if v.paused.is_some() {
+                    v.stop_paused(t, block, &mut scratch.vgain, outbox);
+                } else {
+                    v.release.ramp_to(0.0, fade.frames, fade.curve);
+                    v.release_end = Some(t.saturating_add(fade.frames));
+                }
+            }
+            EffectCommand::Replace { voice, effects } => {
+                let cost = effects.as_ref().map_or(0, |fx| fx.cost());
                 let Mixer { voices, outbox, .. } = self;
-                if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
-                    let over = v.tail_over();
-                    if let Some(p) = v.paused.as_mut().filter(|_| !over) {
-                        // Still fading out: any stop, faded or not, ends the voice with its
-                        // tail, the fade it is already making.
-                        p.stopped = true;
-                    } else if fade.frames == 0 || v.paused.is_some() {
-                        // A paused voice past its tail is silent already.
-                        v.finish(t, FinishReason::Stopped, outbox);
-                    } else {
-                        v.stop.ramp_to(0.0, fade.frames, fade.curve);
-                        v.stop_end = Some(t.saturating_add(fade.frames));
+                match voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
+                    Some(v) if v.ringing.is_none() || effects.is_none() => {
+                        v.take_effects(effects, t, dezip, outbox);
+                        self.make_room(cost, t);
+                    }
+                    _ => {
+                        if let Some(fx) = effects {
+                            outbox.give_back_effects(fx);
+                        }
                     }
                 }
             }
+            EffectCommand::Set { voice, values } => {
+                if let Some(v) = self.voice_mut(voice) {
+                    let fresh = v.fresh;
+                    v.fx.set(&values, fresh);
+                }
+                self.outbox.hand_back(Returned::Values(values));
+            }
+            EffectCommand::SetOn { voice, effect, on } => {
+                if let Some(v) = self.voice_mut(voice) {
+                    let fresh = v.fresh;
+                    v.fx.set_on(effect, on, fresh);
+                }
+            }
+        }
+    }
+
+    /// Effects of `cost` came in on sample `t`: while those in the mixer together cost more than the
+    /// budget, the oldest tails make way, over the de-zipper. The control thread admitted no more
+    /// than fits without the tails.
+    fn make_room(&mut self, cost: u64, t: SampleTime) {
+        if cost == 0 {
+            return;
+        }
+        let by = t.saturating_add(self.dezip);
+        let mut total: u64 = self
+            .voices
+            .iter()
+            .filter(|v| v.is_active() && !v.gone_by(by))
+            .map(|v| v.fx.cost())
+            .sum();
+        while total > EFFECTS_BUDGET {
+            let Some(freed) = self.end_oldest_tail(t) else {
+                return;
+            };
+            total = total.saturating_sub(freed);
+        }
+    }
+
+    /// Fades out the voice that has only been ringing for the longest, over the de-zipper from `t`
+    /// (none that is over by then anyway). Returns what its effects cost.
+    fn end_oldest_tail(&mut self, t: SampleTime) -> Option<u64> {
+        let fade = Fade::new(self.dezip, Curve::Linear);
+        let by = t.saturating_add(self.dezip);
+        let v = self
+            .voices
+            .iter_mut()
+            .filter(|v| v.ringing.is_some() && !v.gone_by(by))
+            .min_by_key(|v| v.ringing)?;
+        v.hush(t, fade);
+        Some(v.fx.cost())
+    }
+
+    /// With few free slots left after a start, the oldest tails fade out to free some, so that the
+    /// next starts find room.
+    fn keep_slots_free(&mut self, t: SampleTime) {
+        let by = t.saturating_add(self.dezip);
+        let free = self
+            .voices
+            .iter()
+            .filter(|v| !v.is_active() || (v.ringing.is_some() && v.gone_by(by)))
+            .count();
+        for _ in free..free_slots(self.voices.len()) {
+            if self.end_oldest_tail(t).is_none() {
+                return;
+            }
+        }
+    }
+
+    pub(super) fn apply(&mut self, cmd: CommandKind, t: SampleTime) {
+        let outs = self.outputs;
+        let dezip = self.dezip;
+        #[cfg(test)]
+        if self.panic_apply.is_some_and(|f| f(&cmd)) {
+            panic!("injected command fault");
+        }
+        match cmd {
+            CommandKind::StartVoice(s) => self.start_voice(s, t),
+            CommandKind::StopVoice { voice, fade } => self.stop_voice(voice, fade, t),
             CommandKind::Ramp {
                 voice,
                 target,
@@ -458,9 +604,28 @@ impl Mixer {
         } else {
             None
         };
-        let free = self.voices.iter_mut().find(|v| !v.is_active());
+        let Mixer { voices, outbox, .. } = self;
+        if reject.is_none() && voices.iter().all(Voice::is_active) {
+            // Only a burst of starts finds none of the slots kept free: a tail is cut short, the
+            // one nearest its end or else the oldest.
+            let tails = voices.iter_mut().filter(|v| v.ringing.is_some());
+            if let Some(v) = tails.min_by_key(|v| (v.stop_end.unwrap_or(u64::MAX), v.ringing)) {
+                v.finish(t, FinishReason::Stopped, outbox);
+            }
+        }
+        let free = voices.iter_mut().find(|v| !v.is_active());
         match (reject, free) {
-            (None, Some(v)) => v.begin(s, t, &self.outbox.shared.meters),
+            (None, Some(v)) => {
+                let mut s = s;
+                let effects = s.effects.take();
+                v.begin(s, t, &outbox.shared.meters);
+                if effects.is_some() {
+                    v.take_effects(effects, t, self.dezip, outbox);
+                    let cost = v.fx.cost();
+                    self.make_room(cost, t);
+                }
+                self.keep_slots_free(t);
+            }
             (reason, _) => {
                 let voice = s.voice;
                 self.outbox.give_back(s);
@@ -486,6 +651,7 @@ mod tests {
         let shared = Arc::new(Shared::default());
         let mut outbox = Outbox {
             events: ev_tx,
+            effect_events: RingBuffer::new(1).0,
             returns: tx,
             shared: Arc::clone(&shared),
         };

@@ -8,10 +8,13 @@
 mod common;
 
 use common::*;
+use openlab_audio::effects::{Chain, EffectKind, EffectSpec};
 use openlab_audio::{
-    CommandKind, Curve, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
-    MixerController, OfflineRenderer, PatchRamp, RAMP_TOLERANCE, RejectReason, SILENCE_DB,
-    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, VoiceId, VoiceStart, db_to_linear, ramp_value,
+    AdmittedEffects, CommandKind, Curve, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam,
+    EffectsRefused, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
+    MixerController, OfflineRenderer, PatchRamp, Plays, RAMP_TOLERANCE, RejectReason, SILENCE_DB,
+    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
+    db_to_linear, ramp_value,
 };
 use proptest::prelude::*;
 
@@ -1880,4 +1883,489 @@ fn a_slip_never_moves_a_loops_seam() {
         evs.contains(&finished(1, 11_997, FinishReason::OutPoint)),
         "{evs:?}"
     );
+}
+
+// Effects on voices (AUD-16).
+
+/// The de-zipper at 48 kHz.
+const D: u64 = 240;
+
+/// Echoes every 1000 frames, the first as loud as the sound itself, then each half the last.
+fn echo() -> EffectSpec {
+    let values = [
+        ("time", 1000.0 / 48.0),
+        ("feedback", 50.0),
+        ("mix", 50.0),
+        ("high_cut", 20_000.0),
+    ];
+    effect(EffectKind::Delay, &values)
+}
+
+fn wet_voice(ctl: &mut MixerController, id: u64, data: &[f32], specs: &[EffectSpec]) -> VoiceStart {
+    let mut v = voice(ctl, id, source(data), 1);
+    v.effects = Some(admit(ctl, 1, specs).unwrap());
+    v
+}
+
+fn release(voice: u64, frames: u64) -> EffectCommand {
+    EffectCommand::Release {
+        voice: VoiceId(voice),
+        fade: Fade::new(frames, Curve::Linear),
+    }
+}
+
+fn replace(voice: u64, effects: Option<Box<AdmittedEffects>>) -> EffectCommand {
+    EffectCommand::Replace {
+        voice: VoiceId(voice),
+        effects,
+    }
+}
+
+fn tail_ended(voice: u64) -> impl Fn(&EffectEvent) -> Option<u64> {
+    move |e| match e {
+        EffectEvent::TailEnded { voice: v, at } if v.0 == voice => Some(*at),
+        _ => None,
+    }
+}
+
+/// One output of a mixer that `script` has sent commands to, `frames` long, rendered with
+/// allocation forbidden in one block size and in others: sound and events are the same.
+fn scene(
+    frames: usize,
+    script: impl Fn(&mut MixerController),
+) -> (Vec<f32>, Vec<Event>, Vec<EffectEvent>) {
+    let run = |blocks: &[usize]| {
+        let (mut ctl, mut r) = setup(config(1));
+        script(&mut ctl);
+        let mut out = vec![0.0; frames];
+        for part in out.chunks_mut(12_000) {
+            ctl.pump();
+            no_alloc(|| r.render_into(part, blocks));
+        }
+        assert_eq!(
+            (ctl.faults(), ctl.faulted_effects(), ctl.leaked_returns()),
+            (0, 0, 0)
+        );
+        (out, events(&mut ctl), effect_events(&mut ctl))
+    };
+    let whole = run(&[256]);
+    for blocks in [&[1031][..], &[5, 1, 300, 17]] {
+        let other = run(blocks);
+        assert!(whole.0 == other.0, "output differs with blocks {blocks:?}");
+        assert_eq!((&whole.1, &whole.2), (&other.1, &other.2), "{blocks:?}");
+    }
+    whole
+}
+
+/// `data` through a chain by itself.
+fn through(specs: &[EffectSpec], mut data: Vec<f32>) -> Vec<f32> {
+    let n = data.len();
+    let mut chain = Chain::new(48_000, 1, specs).unwrap();
+    chain.process(&mut data, n, n);
+    data
+}
+
+fn close_to(out: &[f32], want: &[f32]) {
+    assert_eq!(out.len(), want.len());
+    for (i, (a, b)) in out.iter().zip(want).enumerate() {
+        assert!((a - b).abs() < 1e-5, "frame {i}: {a}, wanted {b}");
+    }
+}
+
+/// Flows 4 and 5: integrated fades go into the effects, levels come after them, also on the tail,
+/// and the voice is finished where its sound ends though its echoes go on.
+#[test]
+fn a_natural_end_lets_the_effects_ring_under_the_voices_levels() {
+    let sound: Vec<f32> = (0..3000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+    let fade = Fade::new(500, Curve::Linear);
+    let down = Fade::new(4000, Curve::Linear);
+    let (out, ev, fx) = scene(40_000, |ctl| {
+        let mut v = wet_voice(ctl, 1, &sound, &[echo()]);
+        v.play_frames = Some(3000);
+        v.fade_out = fade;
+        v.gain = 0.8;
+        v.inputs = vec![0.5];
+        send_start(ctl, 100, v);
+        ctl.send(2100, ramp(1, GainTarget::Master, 0.2, down));
+    });
+    let mut input = vec![0.0; 40_000];
+    for (i, x) in sound.iter().enumerate() {
+        let f = (i as u64 + 1 + 500).saturating_sub(3000);
+        input[100 + i] = x * ramp_value(1.0, 0.0, f, 500, Curve::Linear);
+    }
+    let ended = fx.iter().find_map(tail_ended(1)).unwrap();
+    let mut want = vec![0.0; 100];
+    want.extend(through(&[echo()], input[100..].to_vec()));
+    for (i, x) in want.iter_mut().enumerate() {
+        let k = (i as u64).saturating_sub(2100);
+        *x *= 0.5 * ramp_value(0.8, 0.2, k, 4000, Curve::Linear);
+        if i as u64 >= ended {
+            assert!(x.abs() < 1e-4, "cut at frame {i} while it sounds: {x}");
+            *x = 0.0;
+        }
+    }
+    close_to(&out, &want);
+    assert_eq!(ev, [finished(1, 3100, FinishReason::OutPoint)]);
+    // Halved every 1000 frames, to under -90 dB, and quiet for a while after that.
+    assert!((15_000..25_000).contains(&ended), "{ended}");
+    assert_eq!(fx.len(), 1);
+}
+
+/// While it only rings a voice can be asked for, has meters and holds its budget; then all of it is
+/// gone.
+#[test]
+fn a_ringing_voice_is_told_apart_and_metered_until_its_tail_ends() {
+    let (mut ctl, mut r) = setup(config(1));
+    let v = wet_voice(&mut ctl, 7, &[0.5; 1000], &[echo()]);
+    send_start(&mut ctl, 0, v);
+    r.render(900, &[]);
+    assert!(!ctl.is_ringing(VoiceId(7)));
+    r.render(1000, &[]);
+    assert_eq!(
+        events(&mut ctl),
+        [finished(7, 1000, FinishReason::EndOfStream)]
+    );
+    assert_eq!(ctl.ringing_voices().collect::<Vec<_>>(), [VoiceId(7)]);
+    assert_eq!(ctl.collect_returns(), 1, "its source is let go at once");
+    let mut last = 1.0;
+    for _ in 0..4 {
+        ctl.voice_meters();
+        r.render(1000, &[]);
+        let [(VoiceId(7), peaks)] = &ctl.voice_meters()[..] else {
+            panic!("the meters of voice 7 only")
+        };
+        assert!(peaks[0] > 0.0 && peaks[0] < last * 0.6, "{peaks:?}");
+        last = peaks[0];
+    }
+    r.render(30_000, &[]);
+    assert!(!ctl.is_ringing(VoiceId(7)));
+    assert_eq!(ctl.collect_returns(), 1, "its effects");
+    assert_eq!(ctl.voice_meters().len(), 1, "its last peaks");
+    assert_eq!(ctl.voice_meters().len(), 0);
+}
+
+/// Flows 4 and 6: a release rings, a stop does not, and a stop ends what rings; none of them
+/// clicks. A voice started over a tail has effects of its own.
+#[test]
+fn a_release_rings_and_a_stop_silences_the_tail_too() {
+    let (out, ev, fx) = scene(9000, |ctl| {
+        let mut v = wet_voice(ctl, 1, &[0.5; 8000], &[echo()]);
+        v.fade_in = Fade::new(D, Curve::Linear);
+        send_start(ctl, 0, v);
+        // 0: the de-zipper.
+        ctl.send_effects(1500, release(1, 0));
+        ctl.send(4000, stop(1, Fade::new(1000, Curve::Linear)));
+    });
+    assert_eq!(ev, [finished(1, 1500 + D, FinishReason::Stopped)]);
+    assert_eq!(
+        fx,
+        [EffectEvent::TailEnded {
+            voice: VoiceId(1),
+            at: 5000
+        }]
+    );
+    let step = 0.5 / D as f32;
+    assert!(max_step(&out) < step * 2.0, "{}", max_step(&out));
+    assert!((out[1400] - 1.0).abs() < 0.01);
+    assert!(out[1800] > 0.3, "the echo of the last sound: {}", out[1800]);
+    assert!(out[4999] != 0.0 && out[5000..].iter().all(|x| *x == 0.0));
+
+    // The hard stop of a playing voice: nothing after it.
+    let hard = |ctl: &mut MixerController| {
+        let v = wet_voice(ctl, 1, &[0.5; 8000], &[echo()]);
+        send_start(ctl, 0, v);
+        ctl.send(1500, stop(1, Fade::new(1000, Curve::Linear)));
+    };
+    let (out, ev, fx) = scene(4000, hard);
+    assert_eq!(ev, [finished(1, 2500, FinishReason::Stopped)]);
+    assert!(fx.is_empty());
+    assert!(out[2499] != 0.0 && out[2500..].iter().all(|x| *x == 0.0));
+
+    // Both together are the sum of each alone.
+    let first = |ctl: &mut MixerController| {
+        let v = wet_voice(ctl, 1, &[0.25; 1000], &[echo()]);
+        send_start(ctl, 0, v);
+    };
+    let second = |ctl: &mut MixerController| {
+        let v = wet_voice(ctl, 2, &[0.25; 1000], &[echo()]);
+        send_start(ctl, 1700, v);
+    };
+    let (a, b) = (scene(5000, first).0, scene(5000, second).0);
+    let sum: Vec<f32> = a.iter().zip(&b).map(|(a, b)| a + b).collect();
+    let both = scene(5000, |ctl| {
+        first(ctl);
+        second(ctl);
+    });
+    close_to(&both.0, &sum);
+}
+
+/// The chain hears a loop as one sound going on, and rings after a devamp has stopped it.
+#[test]
+fn loops_and_devamps_do_not_disturb_the_effects() {
+    let lap: Vec<f32> = (0..700).map(|i| (i as f32 * 0.03).sin() * 0.4).collect();
+    let laps: Vec<f32> = lap.iter().copied().cycle().take(7000).collect();
+    let (out, ev, _) = scene(8000, |ctl| {
+        let mut v = wet_voice(ctl, 1, &laps, &[echo()]);
+        v.slices = vec![Slice {
+            index: 0,
+            start: 0,
+            frames: 700,
+            plays: Plays::Infinite,
+        }];
+        send_start(ctl, 0, v);
+        let voice = VoiceId(1);
+        ctl.send(2500, CommandKind::Devamp { voice, stop: true });
+    });
+    let mut input = laps[..2800].to_vec();
+    input.resize(8000, 0.0);
+    close_to(&out, &through(&[echo()], input));
+    assert_eq!(
+        ev.last(),
+        Some(&finished(1, 2800, FinishReason::OutPoint)),
+        "{ev:?}"
+    );
+}
+
+/// Flows 2 and 3: values, bypass, a new order and taking all effects out change a playing voice
+/// without a step, and commands reach the chain sent last.
+#[test]
+fn effects_change_under_a_playing_voice_without_a_click() {
+    let sound: Vec<f32> = (0..60_000)
+        .map(|i| (i as f32 * 0.02).sin() * 0.25)
+        .collect();
+    let loud = effect(
+        EffectKind::Compressor,
+        &[("threshold", 0.0), ("knee", 0.0), ("makeup", 6.0)],
+    );
+    let makeup = EffectKind::Compressor.param("makeup").unwrap() as u8;
+    let voice = VoiceId(1);
+    let set = |effect, value| EffectCommand::Set {
+        voice,
+        values: [EffectParam {
+            effect,
+            param: makeup,
+            value,
+        }]
+        .into(),
+    };
+    let level = |out: &[f32], from: usize| {
+        let peak = out[from..from + 400]
+            .iter()
+            .fold(0.0f32, |m, x| m.max(x.abs()));
+        20.0 * (peak / 0.25).log10()
+    };
+    let (out, _, fx) = scene(45_000, |ctl| {
+        start(ctl, 0, 1, source(&sound), 1);
+        let flat = EffectSpec::new(EffectKind::Eq);
+        let a = admit(ctl, 1, &[flat, loud]).unwrap();
+        ctl.send_effects(5000, replace(1, Some(a)));
+        ctl.send_effects(10_000, set(1, 12.0));
+        let on = false;
+        ctl.send_effects(
+            15_000,
+            EffectCommand::SetOn {
+                voice,
+                effect: 1,
+                on,
+            },
+        );
+        // The first is still coming in when two more follow: the last one stays, and hears what is
+        // sent after it.
+        let b = admit(ctl, 1, &[loud, flat]).unwrap();
+        ctl.send_effects(20_000, replace(1, Some(b)));
+        let c = admit(ctl, 1, &[flat]).unwrap();
+        ctl.send_effects(20_010, replace(1, Some(c)));
+        let d = admit(ctl, 1, &[loud]).unwrap();
+        ctl.send_effects(20_020, replace(1, Some(d)));
+        ctl.send_effects(20_030, set(0, 3.0));
+        ctl.send_effects(30_000, replace(1, None));
+    });
+    for (at, db) in [
+        (4000, 0.0),
+        (6000, 6.0),
+        (13_500, 12.0),
+        (16_000, 0.0),
+        (24_500, 3.0),
+        (31_000, 0.0),
+    ] {
+        let heard = level(&out, at);
+        assert!((heard - db).abs() < 0.1, "at {at}: {heard} dB, not {db}");
+    }
+    // 12 dB up the sine itself moves by 0.02 a frame, and a crossfade adds 0.75 / 240.
+    assert!(max_step(&out) < 0.024, "{}", max_step(&out));
+    assert!(fx.is_empty());
+}
+
+/// Values sent on the start's sample hold from the first frame.
+#[test]
+fn values_set_on_the_start_sample_hold_from_the_first_frame() {
+    let makeup = EffectKind::Compressor.param("makeup").unwrap() as u8;
+    let plain = effect(EffectKind::Compressor, &[("threshold", 0.0), ("knee", 0.0)]);
+    let (out, ..) = scene(500, |ctl| {
+        let v = wet_voice(ctl, 1, &[0.1; 1000], &[plain]);
+        send_start(ctl, 0, v);
+        let values = [EffectParam {
+            effect: 0,
+            param: makeup,
+            value: 20.0,
+        }];
+        let voice = VoiceId(1);
+        let values = values.into();
+        ctl.send_effects(0, EffectCommand::Set { voice, values });
+    });
+    assert!(out.iter().all(|x| (x - 1.0).abs() < 1e-3), "{}", out[0]);
+}
+
+/// A tail that would go on for minutes is faded out within the longest time one may take.
+#[test]
+fn no_tail_rings_for_more_than_a_minute() {
+    const RATE: usize = 4000;
+    let (mut ctl, mut r) = setup(MixerConfig {
+        sample_rate: RATE as u32,
+        ..config(1)
+    });
+    let endless = effect(
+        EffectKind::Delay,
+        &[
+            ("time", 2000.0),
+            ("feedback", 95.0),
+            ("mix", 50.0),
+            ("high_cut", 20_000.0),
+        ],
+    );
+    // One smooth swell per echo, so that nothing but the end could step.
+    let swell = |i: usize| 0.25 - 0.25 * (i as f32 * std::f32::consts::PI / RATE as f32).cos();
+    let sound: Vec<f32> = (0..2 * RATE).map(swell).collect();
+    let v = wet_voice(&mut ctl, 1, &sound, &[endless]);
+    send_start(&mut ctl, 0, v);
+    let out = r.render(64 * RATE, &[]);
+    let ended = effect_events(&mut ctl)
+        .iter()
+        .find_map(tail_ended(1))
+        .unwrap() as usize;
+    assert!((61 * RATE..=62 * RATE + 64).contains(&ended), "{ended}");
+    let late = out[58 * RATE..60 * RATE]
+        .iter()
+        .fold(0.0, |m: f32, x| m.max(*x));
+    assert!(late > 0.05, "it still sounds: {late}");
+    let end = &out[60 * RATE..];
+    assert!(max_step(end) < 0.0005, "{}", max_step(end));
+}
+
+/// The voice limit takes tails first: new voices find room while anything only rings, and tails
+/// fade before the last slots are needed.
+#[test]
+fn tails_make_way_for_new_voices() {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        max_voices: 8,
+        ..config(1)
+    });
+    for id in 0..8 {
+        let v = wet_voice(&mut ctl, id, &[0.1; 1000], &[echo()]);
+        send_start(&mut ctl, id, v);
+    }
+    r.render(1500, &[]);
+    assert_eq!(ctl.ringing_voices().count(), 8);
+    // The first finds no slot free and cuts a tail; it also makes two more fade out, for the next.
+    let data = vec![0.0; 40_000];
+    start(&mut ctl, 1500, 10, source(&data), 1);
+    r.render(500, &[]);
+    let mut gone = effect_events(&mut ctl);
+    gone.sort_by_key(|e| match e {
+        EffectEvent::TailEnded { voice, at } | EffectEvent::Faulted { voice, at } => (*at, voice.0),
+    });
+    let ended = |voice, at| EffectEvent::TailEnded {
+        voice: VoiceId(voice),
+        at,
+    };
+    assert_eq!(
+        gone,
+        [ended(0, 1500), ended(1, 1500 + D), ended(2, 1500 + D)],
+        "the oldest first"
+    );
+    for id in 11..18 {
+        start(&mut ctl, 2000, id, source(&data), 1);
+    }
+    start(&mut ctl, 2000, 18, source(&data), 1);
+    r.render(500, &[]);
+    assert_eq!(ctl.ringing_voices().count(), 0);
+    let rejected: Vec<_> = events(&mut ctl)
+        .into_iter()
+        .filter(|e| matches!(e, Event::VoiceRejected { .. }))
+        .collect();
+    assert_eq!(
+        rejected,
+        [Event::VoiceRejected {
+            voice: VoiceId(18),
+            at: 2000,
+            reason: RejectReason::PoolFull
+        }],
+        "only once all eight play"
+    );
+}
+
+/// The cost gate: effects past the budget are refused on the control thread, those of voices that
+/// only ring make way, and what is freed can be used again.
+#[test]
+fn effects_past_the_budget_are_refused_and_tails_make_way() {
+    let (mut ctl, mut r) = setup(config(1));
+    let hall = [EffectSpec::new(EffectKind::Reverb); 8];
+    let cost = VoiceEffects::new(48_000, 1, &hall).unwrap().cost();
+    let fit = EFFECTS_BUDGET / cost;
+    let mut all = Vec::new();
+    for id in 0..fit {
+        let mut v = voice(&ctl, id, source(&[0.5; 1000]), 1);
+        v.effects = Some(admit(&mut ctl, 1, &hall).unwrap());
+        all.push(v);
+    }
+    let free = EFFECTS_BUDGET - fit * cost;
+    let refused = EffectsRefused::Budget { cost, free };
+    assert_eq!(admit(&mut ctl, 1, &hall).unwrap_err(), refused);
+    // In place of one of them it fits, and a refusal or a chain never played holds nothing.
+    let other = VoiceEffects::new(48_000, 1, &hall).unwrap();
+    drop(ctl.admit_effects(other, cost).unwrap());
+    let other = VoiceEffects::new(44_100, 1, &hall).unwrap();
+    assert_eq!(
+        ctl.admit_effects(other, 0).unwrap_err(),
+        EffectsRefused::SampleRate
+    );
+    for v in all {
+        let at = v.voice.0;
+        send_start(&mut ctl, at, v);
+    }
+    r.render(900, &[]);
+    assert_eq!(admit(&mut ctl, 1, &hall).unwrap_err(), refused);
+    // All of them only ring now.
+    r.render(1100, &[]);
+    assert_eq!(ctl.ringing_voices().count() as u64, fit);
+    let mut v = voice(&ctl, 100, source(&vec![0.0; 9000]), 1);
+    v.effects = Some(admit(&mut ctl, 1, &hall).unwrap());
+    send_start(&mut ctl, 2000, v);
+    r.render(D as usize + 1, &[]);
+    let gone = effect_events(&mut ctl);
+    assert_eq!(gone.iter().find_map(tail_ended(0)), Some(2000 + D));
+    assert_eq!(gone.len(), 1, "one was enough: {gone:?}");
+}
+
+/// Effects made for other channels or another mixer never reach the sound.
+#[test]
+fn effects_made_for_another_voice_are_taken_out_and_reported() {
+    let (mut ctl, mut r) = setup(config(1));
+    let (mut elsewhere, _r) = setup(config(1));
+    let wide = admit(&mut ctl, 2, &[echo()]).unwrap();
+    let foreign = admit(&mut elsewhere, 1, &[echo()]).unwrap();
+    for (id, fx) in [(1, wide), (2, foreign)] {
+        let mut v = voice(&ctl, id, source(&[0.25; 1000]), 1);
+        v.effects = Some(fx);
+        send_start(&mut ctl, 0, v);
+    }
+    let out = r.render(2000, &[]);
+    assert!(out[..1000].iter().all(|x| *x == 0.5));
+    assert!(out[1000..].iter().all(|x| *x == 0.0));
+    let faulted = |v| EffectEvent::Faulted {
+        voice: VoiceId(v),
+        at: 0,
+    };
+    assert_eq!(effect_events(&mut ctl), [faulted(1), faulted(2)]);
+    assert_eq!(ctl.faulted_effects(), 2);
 }
