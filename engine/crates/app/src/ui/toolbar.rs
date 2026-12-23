@@ -6,6 +6,7 @@
 use eframe::egui::{self, Align, Layout, PointerButton, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::actions::{self, Action};
+use super::carry::{self, Carried};
 use super::controls::{self, Segment, Size};
 use super::window::View;
 use crate::strings;
@@ -153,9 +154,13 @@ fn picked_up(ui: &Ui, view: &mut View<'_>, over: &egui::Response, kind: &'static
 /// takes it where it is let go.
 pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'static str, bool)> {
     let kind = view.win.new_drag?;
+    // In a list window it came from the workspace window, which says when it is let go.
+    if let Some(foreign) = view.win.foreign {
+        return Some((kind, foreign.released));
+    }
     let (released, down, escape, at) = ui.input(|i| {
         (
-            i.pointer.any_released(),
+            i.pointer.button_released(PointerButton::Primary),
             i.pointer.button_down(PointerButton::Primary),
             i.key_pressed(egui::Key::Escape),
             i.pointer.latest_pos(),
@@ -163,16 +168,37 @@ pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'sta
     });
     if escape || (!down && !released) || view.doc.show_mode() {
         view.win.new_drag = None;
+        view.win.carried = None;
         return None;
     }
+    // Where it is on the screen, for the list windows; kept while the system says nothing.
+    let ctx = ui.ctx();
+    let kept = view.win.carried.map(|c| c.at);
+    view.win.carried = at
+        .map(|at| carry::to_screen(ctx, at))
+        .or(kept)
+        .map(|at| Carried {
+            kind,
+            at,
+            home: carry::screen_rect(ctx),
+            released,
+        });
     if released {
         view.win.new_drag = None;
     } else {
-        ui.ctx().set_cursor_icon(if over_target {
-            egui::CursorIcon::Copy
-        } else {
-            egui::CursorIcon::Default
+        let over_list = view.win.carried.is_some_and(|c| {
+            !c.home.is_some_and(|home| home.contains(c.at))
+                && view.win.list_rects.iter().any(|r| r.contains(c.at))
         });
+        ui.ctx().set_cursor_icon(
+            if at.is_some_and(|at| carry::floated_over(ctx, view.win, at)) {
+                egui::CursorIcon::NoDrop
+            } else if over_target || over_list {
+                egui::CursorIcon::Copy
+            } else {
+                egui::CursorIcon::Default
+            },
+        );
         if let Some(at) = at {
             let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("new-cue-drag"));
             let picture = Rect::from_min_size(at - vec2(8.0, 8.0), vec2(16.0, 16.0));

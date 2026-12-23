@@ -800,9 +800,43 @@ pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
     let text = text.into();
     let item = (mark_atom(Some(on)), text.clone());
     let response = ui.add(eframe::egui::Button::new(item));
+    // Chosen by a key too, which closes no menu of itself.
+    if response.clicked() {
+        ui.close();
+    }
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
     response
+}
+
+/// A small window under the button that opened it, with fields or a picture in it: a pop-up, but
+/// no menu, so the panic and GO keys go past it.
+pub fn popover(button: &Response) -> eframe::egui::Popup<'_> {
+    let id = eframe::egui::Popup::default_response_id(button);
+    button.ctx.data_mut(|data| {
+        let known: &mut Vec<eframe::egui::Id> = data.get_temp_mut_or_default(popovers());
+        if !known.contains(&id) {
+            known.push(id);
+        }
+    });
+    let popup = eframe::egui::Popup::from_toggle_button_response(button);
+    popup.close_behavior(eframe::egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+fn popovers() -> eframe::egui::Id {
+    eframe::egui::Id::unique("popovers")
+}
+
+/// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
+/// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
+/// reaches the app.
+pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
+    use eframe::egui::Popup;
+    if !Popup::is_any_open(ctx) {
+        return false;
+    }
+    let known = ctx.data(|data| data.get_temp::<Vec<eframe::egui::Id>>(popovers()));
+    !known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id)))
 }
 
 /// The line between two groups of a menu's items.

@@ -16,6 +16,7 @@ use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
 
 use super::actions::Action;
+use super::carry;
 use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
@@ -205,7 +206,8 @@ fn draw_tile(
         || view.win.new_drag.is_some())
         && cue.is_none()
         && editable
-        && response.contains_pointer();
+        && carry::drag_at(ui, view.win)
+            .is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p));
     let files_here = cue.is_none()
         && editable
         && response.contains_pointer()
@@ -426,7 +428,9 @@ fn tile_press(
     if response.drag_started_by(PointerButton::Primary) && editable && !on_button {
         view.win.drag = Some(vec![cue.id]);
     }
-    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
+        response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    }
 }
 
 /// A press on an empty tile chooses it as where a paste or a new cue goes, and the cues are no
@@ -449,6 +453,9 @@ fn empty_press(
             view.win.selection.clear();
         }
         view.win.chosen_tile = Some(tile);
+    }
+    if view.win.new_drag.is_some() {
+        return;
     }
     response.context_menu(|ui| {
         let paste = egui::Button::new(strings::action(Action::Paste));
@@ -487,11 +494,9 @@ fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
         return;
     };
     let (released, cancelled) = ui.input(|i| {
-        let lost = !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released();
-        (
-            i.pointer.any_released(),
-            lost || i.key_pressed(egui::Key::Escape),
-        )
+        let released = i.pointer.button_released(PointerButton::Primary);
+        let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
+        (released, lost || i.key_pressed(egui::Key::Escape))
     });
     if cancelled || view.doc.show_mode() {
         view.win.drag = None;

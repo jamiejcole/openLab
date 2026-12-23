@@ -9,6 +9,7 @@ use eframe::egui::{self, Context, FontId, Panel, Rect, Ui, UiBuilder, vec2};
 use openlab_core::{CueId, CueListId};
 
 use super::awaited::Awaited;
+use super::carry;
 use super::controls::{self, Size};
 use super::cue_list;
 use super::keys;
@@ -172,6 +173,7 @@ pub(super) fn viewport(key: crate::client::DocKey, id: u64) -> egui::ViewportId 
 pub fn windows(ctx: &Context, view: &mut View<'_>) {
     let mut all = std::mem::take(&mut view.win.list_windows);
     let mut pressed_in = false;
+    view.win.list_rects.clear();
     all.retain(|w| view.doc.store.list(w.list).is_some());
     for lw in &mut all {
         let mut open = true;
@@ -220,6 +222,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
 /// Draws one list window. Whether a press went into it.
 fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
     let look = view.look;
+    view.win.list_rects.extend(carry::screen_rect(ui.ctx()));
     let pressed = ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect());
     // A window of its own has its own input and takes its keys. Windows drawn inside the
     // workspace window share its input: the one last clicked has the keys.
@@ -267,9 +270,18 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             .max_rect(rect),
         |ui| {
             let before = view.out.len();
+            // A type carried here from the workspace window.
+            let handed = carry::handed(ui, view.win);
             lw.trade(view.win);
             view.win.in_list_window = true;
+            if let Some((kind, foreign)) = handed {
+                view.win.new_drag = Some(kind);
+                view.win.foreign = Some(foreign);
+            }
             cue_list::show(ui, view);
+            if view.win.foreign.take().is_some() {
+                view.win.new_drag = None;
+            }
             view.win.in_list_window = false;
             lw.trade(view.win);
             settle(view, lw, before);
@@ -284,6 +296,7 @@ fn settle(view: &mut View<'_>, lw: &mut ListWindow, before: usize) {
     let asked: Vec<Do> = view.out.drain(before..).collect();
     for done in asked {
         match done {
+            Do::AddAt { kind, at, tile } => view.out.push(Do::AddAtIn(lw.id, kind, at, tile)),
             Do::Choose => view.out.push(Do::ChooseIn(lw.id)),
             // A command from the list's menu or keys is about this window's selection.
             Do::Act(action) => view.out.push(Do::ActIn(lw.id, action)),

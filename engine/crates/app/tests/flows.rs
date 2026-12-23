@@ -2399,7 +2399,10 @@ fn the_menu_bar_has_the_macs_menus_and_their_items_in_its_order() {
                 m::BRING_ALL,
             ],
         ),
-        (m::HELP, vec![m::ABOUT]),
+        (
+            m::HELP,
+            vec![strings::HELP_ITEM, m::CRASH_REPORTS, m::LICENCES, m::ABOUT],
+        ),
     ];
     for (menu, items) in &menus {
         let found = menu_items(&mut s, menu, items);
@@ -6651,4 +6654,176 @@ fn the_rate_is_dragged_up_and_down() {
     s.until("undone", |s| (rate(s) - 1.5).abs() < 1e-9);
     type_in(&mut s, strings::PLAYBACK_RATE, "2");
     s.until("typed", |s| (rate(s) - 2.0).abs() < 1e-9);
+}
+
+/// Picks a cue type up from the toolbar and holds it.
+fn pick_up(s: &mut Screen, kind: &str) -> eframe::egui::Pos2 {
+    let from = button(s, kind);
+    s.h.event(Event::PointerMoved(from));
+    s.h.drag_at(from);
+    s.frame();
+    s.h.hover_at(from + eframe::egui::vec2(12.0, 0.0));
+    s.frame();
+    from
+}
+
+/// While a menu is open its keys are its own, as on the Mac: the arrows move in it and leave the
+/// standby cue, Return chooses and closes it, the GO key starts nothing, and Esc closes it
+/// without a panic.
+#[test]
+fn an_open_menu_has_the_keys_to_itself() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let row = s.row("1 \u{b7} cue 1");
+    let cell = pos2(row.right() - 27.0, row.center().y);
+    let standby = s.standby();
+    let selected = s.selected();
+    let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    s.click_at(cell, NONE);
+    s.settle();
+    assert!(s.shows(follow), "the continue menu is open");
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!((s.standby(), s.selected()), (standby.clone(), selected));
+    s.key(NONE, Key::Enter);
+    let mode = s.store().cue(cue_id(1)).unwrap().continue_mode;
+    assert_eq!(mode, ContinueMode::AutoContinue);
+    assert!(!s.shows(follow), "Return closes the menu");
+
+    // The row's menu over a playing cue.
+    s.key(NONE, Key::Space);
+    s.until("cue 1 plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+    let standby = s.standby();
+    s.right_click_at(s.row("3 \u{b7} cue 3").center());
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Space);
+    assert_eq!(s.standby(), standby, "the GO key is the menu's");
+    s.right_click_at(s.row("3 \u{b7} cue 3").center());
+    s.settle();
+    s.key(NONE, Key::Escape);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
+    // With the menu gone Esc is the panic again.
+    s.key(NONE, Key::Escape);
+    s.until("the panic", |s| {
+        s.store().state(cue_id(1)).state != WireCueState::Running
+    });
+}
+
+/// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it
+/// leaves it where it is.
+#[test]
+fn a_drag_scrolls_the_list_only_near_an_edge_inside_it() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 60]);
+    for _ in 0..40 {
+        s.key(NONE, Key::ArrowDown);
+    }
+    let before = s.window().scrolled;
+    assert!(before > 0.0, "scrolled down");
+    pick_up(&mut s, "memo");
+    for _ in 0..30 {
+        s.frame();
+    }
+    assert_eq!(s.window().scrolled, before, "held at the toolbar");
+    let toolbar = button(&s, "memo").y;
+    s.h.hover_at(pos2(500.0, toolbar + 52.0));
+    for _ in 0..10 {
+        s.frame();
+    }
+    assert!(s.window().scrolled < before, "held at its top edge");
+    s.key(NONE, Key::Escape);
+}
+
+/// A right click while a cue type is carried drops nothing: only letting the button that
+/// carries it go does.
+#[test]
+fn only_the_carrying_button_drops_a_dragged_type() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    pick_up(&mut s, "memo");
+    let at = s.row("2 \u{b7} cue 2").center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.h.hover_at(at);
+    s.frame();
+    for pressed in [true, false] {
+        s.h.event(Event::PointerButton {
+            pos: at,
+            button: eframe::egui::PointerButton::Secondary,
+            pressed,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("wait", 0)]);
+    s.h.drop_at(at);
+    s.frame();
+    s.settle();
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("memo", 0), ("wait", 0)]);
+}
+
+/// A cue type dragged onto a list window makes the cue in that window's list, not in the list
+/// the workspace window shows under it.
+#[test]
+fn a_cue_type_is_dragged_into_a_list_window() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let first = s.window().list;
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    s.click(strings::NEW_LIST);
+    s.until("the new list", |s| s.window().list != first);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.settle();
+    let at = all_at(&s, "2 \u{b7} cue 2")[0].center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(button(&s, "memo"), at);
+    let cues = |s: &Screen, list| s.store().list(list).unwrap().cues.len();
+    s.until("the memo", |s| cues(s, first) == 3);
+    assert_eq!(cues(&s, s.window().list), 0);
+    let theirs = s.window().list_windows[0].selection();
+    let made = theirs.one().expect("chosen there");
+    let cue = s.store().cue(made).unwrap();
+    assert!(matches!(cue.kind, CueKind::Memo));
+}
+
+/// A drop on the Timecode Status window lands nowhere, not in the list under it.
+#[test]
+fn a_drop_on_a_window_over_the_list_lands_nowhere() {
+    use openlab_app::strings::timecode as tc;
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0; 8]);
+    s.menu(
+        openlab_app::strings::menu::WINDOW,
+        strings::action(Action::TimecodeStatus),
+    );
+    let float = s.h.get_by_role_and_label(Role::CheckBox, tc::FLOAT).rect();
+    let over = float.center() + eframe::egui::vec2(0.0, 120.0);
+    s.drag(button(&s, "memo"), over);
+    s.settle();
+    assert_eq!(s.window().rows.all().len(), 8);
+}
+
+/// The Help menu has openLab's help, the crash reports and the licences, and each says so where
+/// there is nothing to show.
+#[test]
+fn the_help_menu_says_what_it_has_nothing_to_show_for() {
+    use openlab_app::strings::menu as m;
+    let mut s = Screen::workspace();
+    for (item, says) in [
+        (strings::HELP_ITEM, strings::NO_HELP),
+        (m::CRASH_REPORTS, strings::NO_CRASH_REPORTS),
+        (m::LICENCES, strings::NO_LICENCES),
+    ] {
+        s.menu(m::HELP, item);
+        s.until(says, |s| s.shows(says));
+        s.click(strings::OK);
+        s.settle();
+        assert!(!s.shows(says));
+    }
 }

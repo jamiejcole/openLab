@@ -17,6 +17,7 @@ use openlab_core::{
     Position, RowSize,
 };
 
+use super::carry;
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, View};
@@ -417,9 +418,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 view.win.selection.clear();
             }
             if (view.win.drag.is_some() || view.win.new_drag.is_some())
-                && ui
-                    .input(|i| i.pointer.latest_pos())
-                    .is_some_and(|p| rest.contains(p))
+                && carry::drag_at(ui, view.win).is_some_and(|p| rest.contains(p))
             {
                 drop_at = Some(Drop::Place {
                     to: cues::end_of(&view.doc.store, view.win.list),
@@ -505,7 +504,9 @@ fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
     if view.win.drag.is_none() && view.win.new_drag.is_none() {
         return;
     }
-    if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+    // Only near an edge inside the list, as AppKit's: a drag from the toolbar above it, or one
+    // passing outside, moves nothing.
+    if let Some(p) = carry::drag_at(ui, view.win).filter(|p| area.contains(*p)) {
         let delta = if p.y < area.top() + 24.0 {
             6.0
         } else if p.y > area.bottom() - 24.0 {
@@ -546,11 +547,9 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
         return;
     };
     let (released, cancelled) = ui.input(|i| {
-        let lost = !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released();
-        (
-            i.pointer.any_released(),
-            lost || i.key_pressed(egui::Key::Escape),
-        )
+        let released = i.pointer.button_released(PointerButton::Primary);
+        let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
+        (released, lost || i.key_pressed(egui::Key::Escape))
     });
     if cancelled || view.doc.show_mode() {
         view.win.drag = None;
@@ -1654,7 +1653,10 @@ fn press(
         let cell = Columns::cell(columns.mode, response.rect);
         continue_menu(view, cue, cell, asked, response);
     }
-    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    // No menu comes up while something is carried: its right click does nothing.
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
+        response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    }
 }
 
 use super::window::Window;
@@ -1699,7 +1701,7 @@ fn drop_on(
         None if new => &[],
         None => return None,
     };
-    let p: Pos2 = ui.input(|i| i.pointer.latest_pos())?;
+    let p: Pos2 = carry::drag_at(ui, view.win)?;
     // Only what shows of the row: its part under the header or the inspector takes nothing.
     if !rect.contains(p) || !ui.clip_rect().contains(p) {
         return None;

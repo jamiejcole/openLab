@@ -118,6 +118,13 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::AddAtIn(id, kind, at, tile) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| {
+                        if !app.locked(key) {
+                            app.add_at(key, kind, at, tile);
+                        }
+                    });
+                }
                 Do::AddAt { kind, at, tile } => {
                     if !self.locked(key) {
                         self.add_at(key, kind, at, tile);
@@ -824,6 +831,12 @@ impl App {
                 }
                 return self.open(path.into(), None);
             }
+            Action::Help => {
+                let title = strings::HELP_ITEM;
+                return self.help_says(key, title, strings::NO_HELP);
+            }
+            Action::CrashReports => return self.show_crash_reports(key),
+            Action::Licences => return self.show_licences(key),
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
