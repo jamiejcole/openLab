@@ -953,10 +953,6 @@ extension MidiTests {
         XCTAssertNotEqual(store.timecodeInputs[second]?.state, .running, "B no longer reads code")
     }
 
-    // MARK: LTC, fed to a virtual input by the engine's test-support `input_ltc`
-
-    /// LTC at 30 fps non-drop from `from` on `channel` of the virtual input "Desk In" from now on, running on with
-    /// device time; nil: the steady level again, which carries no code.
     /// Override Controls' timecode input switch: off, MTC starts nothing and the footer says so while the Timecode
     /// Status window still shows the code; on again, the list takes the code up as if it had just begun.
     func testTheTimecodeInputSwitchHoldsIncomingTimecodeBack() async throws {
@@ -983,6 +979,9 @@ extension MidiTests {
         await soon("the status window shows what arrives") {
             self.app.timecodeStatus.incoming.first?.state == .running
         }
+        XCTAssertTrue(
+            incomingCells().first?.contains { $0.hasPrefix(loc("timecodeStatus.inputOff")) } == true,
+            "\(incomingCells())")
         app.overrides.timecodeInputSwitch.performClick(nil)
         await soon("the footer clears") {
             try? await self.play(0.3)
@@ -992,6 +991,10 @@ extension MidiTests {
         await soon("cue 1 starts, by the list's on-start choice") { self.running(one) }
     }
 
+    // MARK: LTC, fed to a virtual input by the engine's test-support `input_ltc`
+
+    /// LTC at 30 fps non-drop from `from` on `channel` of the virtual input "Desk In" from now on, running on with
+    /// device time; nil: the steady level again, which carries no code.
     func ltc(_ from: String?, channel: Int = 1, line: UInt = #line) async {
         let code = from.map { InputLtcCode(rate: .fps30nd, startFrame: TimecodeRate.fps30nd.index(of: $0) ?? -1) }
         guard case .success = await engine.request(.inputLtc(name: "Desk In", channel: channel, code: code)) else {

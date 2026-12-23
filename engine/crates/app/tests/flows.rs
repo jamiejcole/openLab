@@ -4567,7 +4567,18 @@ fn the_timecode_input_switch_holds_incoming_timecode_back() {
         status_of(&s).unwrap().state,
         openlab_core::protocol::TimecodeInputState::Running
     );
+    // The status window says so too, whatever the list reads.
+    let workspace =
+        s.h.state()
+            .client
+            .doc(key_of(&s))
+            .unwrap()
+            .name()
+            .to_owned();
+    let row = |s: &Screen| openlab_app::timecode::incoming(s.store(), &workspace).remove(0);
+    assert!(row(&s).detail.starts_with(tc::INPUT_OFF), "{:?}", row(&s));
     switch(&mut s, false);
+    assert!(!row(&s).detail.contains(tc::INPUT_OFF));
     assert!(!s.shows(strings::FOOTER_TIMECODE_INPUT_OVERRIDE));
     s.mtc(TC_IN, "1:00:01:00", TimecodeFormat::Fps30Nd, 1.0, true);
     assert!(playing(&s, first), "by the list's on-start choice");

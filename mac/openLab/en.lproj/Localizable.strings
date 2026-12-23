@@ -2221,6 +2221,7 @@
 "timecodeTrigger.refused.realTime" = "Type a time as hours:minutes:seconds.hundredths.";
 "timecodeTrigger.noCode" = "No timecode is arriving for the list “%@” now.";
 "timecodeTrigger.notSynced" = "The list “%@” does not follow timecode: turn it on in the list's Timecode tab.";
+"timecodeStatus.inputOff" = "Input off";
 "timecodeStatus.window" = "Timecode Status";
 "timecodeStatus.float" = "Float";
 "timecodeStatus.show" = "Show";
