@@ -72,8 +72,10 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
-    /// Takes the operator to a cue.
+    /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
+    /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
+    ChooseCue(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.

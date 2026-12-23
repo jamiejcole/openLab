@@ -7769,3 +7769,38 @@ fn a_press_on_a_cues_file_cell_is_that_cues_though_the_rows_move() {
     assert!(file(&s, ids[1]).contains("other"), "{}", file(&s, ids[1]));
     assert!(!file(&s, ids[2]).contains("other"), "{}", file(&s, ids[2]));
 }
+
+/// A row chosen in Warnings, and a click on an Active Cues row, never change what GO fires next:
+/// the warning's cue is shown and selected, the playhead stays.
+#[test]
+fn choosing_a_warning_or_clicking_an_active_cue_leaves_the_playhead() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0, 60.0]);
+    // A Fade with no target is broken.
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.settle();
+    s.menu(strings::menu::CUES, "Fade");
+    let broken = s.window().selection.one().unwrap();
+    select_row(&mut s, cue_id(2));
+    s.key(NONE, Key::Space);
+    select_row(&mut s, cue_id(1));
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(&strings::active_count_tab(1));
+    let row = s.at(&format!("{}: 2 \u{b7} cue 2", strings::PANIC_CUE));
+    s.click_at(row.left_center() - egui::vec2(60.0, 0.0), NONE);
+    s.settle();
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "an active cue's row");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let warning = (s.h.get_all_by_role(Role::Row).next())
+        .expect("a warning")
+        .rect()
+        .center();
+    s.click_at(warning, NONE);
+    s.settle();
+    assert_eq!(s.window().selection.one(), Some(broken));
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+}

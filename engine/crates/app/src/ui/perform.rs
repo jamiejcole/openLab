@@ -99,6 +99,7 @@ impl App {
                     self.refuse(key, text);
                 }
                 Do::Reveal(cue) => self.reveal(key, cue),
+                Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
@@ -448,6 +449,10 @@ impl App {
             window.select(doc, &[cue]);
             Some(())
         });
+    }
+
+    fn choose_cue(&mut self, key: DocKey, cue: CueId) {
+        self.reveal(key, cue);
         self.choose(key);
     }
 
@@ -1270,7 +1275,7 @@ impl App {
                 if let Some(key) = doc
                     && let Some(cue) = self.with(key, |doc, window| doc.store.playhead(window.list))
                 {
-                    self.reveal(key, cue);
+                    self.choose_cue(key, cue);
                 }
             }
             // What the pop-up chose stays for the next sheets, whether this one pastes or not.
@@ -1320,7 +1325,7 @@ impl App {
                         Some(cue) if question.kind == Kind::MovePlayhead => {
                             self.playhead(key, Some(cue));
                         }
-                        Some(cue) => self.reveal(key, cue),
+                        Some(cue) => self.choose_cue(key, cue),
                     }
                 }
             }

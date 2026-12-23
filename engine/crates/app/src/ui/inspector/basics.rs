@@ -672,7 +672,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if jump.clicked()
         && let Some(id) = found
     {
-        view.out.push(Do::Reveal(id));
+        view.out.push(Do::ChooseCue(id));
     }
 }
 

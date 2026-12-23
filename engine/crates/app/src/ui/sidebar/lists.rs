@@ -292,7 +292,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             );
             if response.clicked() {
                 view.win.leave_list();
-                view.out.push(Do::Reveal(cue));
+                view.out.push(Do::ChooseCue(cue));
             }
         }
     }
