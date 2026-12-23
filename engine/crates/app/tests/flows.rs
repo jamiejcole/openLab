@@ -6726,6 +6726,7 @@ fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
     s.settle();
     assert!(s.shows(follow), "the continue menu is open");
     for front in [false, true] {
+        s.h.input_mut().focused = front;
         s.h.event(Event::WindowFocused(front));
         s.settle();
         assert!(!s.shows(follow), "the menu is gone");
@@ -6734,6 +6735,26 @@ fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
     s.until("cue 1 plays", |s| {
         s.store().state(cue_id(1)).state == WireCueState::Running
     });
+
+    // A slow frame brings the menu's Esc and the leaving together: the Esc is no panic.
+    s.click_at(pos2(row.right() - 27.0, row.center().y), NONE);
+    s.settle();
+    assert!(s.shows(follow), "the menu is open again");
+    // Pushed as one frame's input: the harness gives each `event` a frame of its own.
+    s.h.input_mut().events.extend([
+        Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: NONE,
+        },
+        Event::WindowFocused(false),
+    ]);
+    s.h.input_mut().focused = false;
+    s.settle();
+    assert!(!s.shows(follow));
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
 }
 
 /// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it

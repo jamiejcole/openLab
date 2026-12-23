@@ -128,7 +128,7 @@ impl ListWindow {
 
     /// Forgets chosen cues that are gone, and notes when the playhead's was among them.
     fn keep_existing(&mut self, store: &Store, asked: Option<CueId>) {
-        let heads = [asked, self.followed];
+        let heads = [store.playhead(self.list), self.followed, asked];
         if let Some(head) = super::window::removed_head(store, &self.selection, heads) {
             self.head_removed = true;
             self.followed = Some(head);
