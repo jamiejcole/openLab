@@ -285,7 +285,11 @@ impl App {
                 }
             }
             Press::GoKeyUp => self.go_down = false,
-            Press::HotkeyDown(_) if self.doc(key).is_some_and(Doc::is_remote) => {
+            // The engine fires it in every show open here, whichever window has the keys; a cue of
+            // another computer's show is fired there.
+            Press::HotkeyDown(hotkey)
+                if self.doc(key).is_some_and(Doc::is_remote) && !self.fires_here(&hotkey) =>
+            {
                 self.refuse_remote(key, strings::collab::HOTKEY.to_owned());
             }
             Press::HotkeyDown(hotkey) => {
@@ -352,6 +356,13 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A cue of a show open here has this hotkey.
+    fn fires_here(&self, hotkey: &openlab_core::Hotkey) -> bool {
+        let ours = self.client.docs().iter().filter(|d| !d.is_remote());
+        ours.map(|d| d.store.workspace())
+            .any(|w| !w.cues_with_hotkey(hotkey).is_empty())
     }
 
     /// A key for the key map is being waited for.

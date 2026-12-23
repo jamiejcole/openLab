@@ -68,6 +68,7 @@ trait Hands {
     fn doc(&self) -> &Doc;
     fn name_of(&self, cue: u128) -> String;
     fn state_of(&self, cue: u128) -> WireCueState;
+    fn store_of(&self, key: DocKey) -> Option<&Store>;
     fn enabled(&self, role: Role, name: &str) -> bool;
     fn rename(&mut self, row: &str, name: &str);
     fn double(&mut self, at: Pos2);
@@ -113,6 +114,10 @@ impl Hands for Screen {
 
     fn state_of(&self, cue: u128) -> WireCueState {
         self.store().state(cue_id(cue)).state
+    }
+
+    fn store_of(&self, key: DocKey) -> Option<&Store> {
+        self.h.state().client.doc(key).map(|d| &d.store)
     }
 
     fn enabled(&self, role: Role, name: &str) -> bool {
@@ -701,6 +706,55 @@ fn edit_buttons_and_items_that_open_the_hosts_settings_and_editors_are_refused_w
         assert_eq!(window.settings.patch, None);
         assert!(window.settings.open_stages().is_empty());
     }
+}
+
+/// Row Q1823: the hotkeys of shows open here fire, whichever window has the keys.
+#[test]
+fn a_hotkey_both_shows_use_starts_the_cue_here_with_the_remote_window_in_front() {
+    let mut pair = Pair::joined(false, true);
+    pair.laptop.key(CTRL, Key::N);
+    pair.until("Laptop's own", |_, l| l.h.state().windows().len() == 2);
+    let hotkey = openlab_core::Hotkey {
+        key: "f5".into(),
+        modifiers: Default::default(),
+    };
+    let with_hotkey = |list, index, n| {
+        let mut cue = common::cue(n, openlab_core::CueKind::Wait { duration: 30.0 });
+        cue.triggers.hotkey = Some(hotkey.clone());
+        cue.triggers.hotkey_enabled = true;
+        let at = openlab_core::Position {
+            list,
+            parent: None,
+            index,
+        };
+        Command::AddCue {
+            at,
+            cue,
+            auto_number: true,
+        }
+    };
+    let list = pair.booth.window().list;
+    pair.booth.edit(with_hotkey(list, 2, 7));
+    let (own, list) = {
+        let window = &pair.laptop.h.state().windows()[1];
+        (window.key, window.list)
+    };
+    let command = with_hotkey(list, 0, 8);
+    pair.laptop.h.state_mut().client.edit(own, command, None);
+    pair.until("both cues", |_, l| {
+        l.store().cue(cue_id(7)).is_some()
+            && l.store_of(own).is_some_and(|s| s.cue(cue_id(8)).is_some())
+    });
+    // Its own window takes none of the keys pressed in the remote one, in front.
+    let _windows = own_windows(&pair.laptop);
+    pair.laptop.key(NONE, Key::F5);
+    pair.until("the cue here", |_, l| {
+        l.store_of(own)
+            .is_some_and(|s| s.state(cue_id(8)).state == WireCueState::Running)
+    });
+    assert_eq!(pair.laptop.doc().refused, None);
+    pair.booth.settle();
+    assert_eq!(pair.booth.state_of(7), WireCueState::Idle);
 }
 
 // Losing and ending
