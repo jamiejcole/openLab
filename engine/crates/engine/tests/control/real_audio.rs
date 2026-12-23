@@ -2698,6 +2698,49 @@ fn a_paused_cue_whose_times_are_edited_and_put_back_resumes_where_it_was() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// Flow: paused cue, a Devamp cue fired at it, its end moved behind it (its later slices go)
+/// and the edit undone → the resume plays on as it does with the devamp alone.
+#[test]
+fn a_devamp_and_an_undone_end_edit_while_paused_resume_as_the_devamp_alone() {
+    let cut = serde_json::json!({ "end_time": 0.1, "slices": [] });
+    let twice = PlayCount::from_stored(2);
+    // Paused in a slice played once, and in the first pass of one played twice.
+    for (counts, played) in [([ONCE; 3], 12_032), ([ONCE, twice, ONCE], 30_016)] {
+        for stop in [false, true] {
+            let run = |edited: bool| {
+                resumed_after(&three_slices(10, counts, false), played, &|s| {
+                    let devamp = cue(
+                        12,
+                        CueKind::Devamp {
+                            target: Some(id(10)),
+                            start_next_cue: false,
+                            stop_target_when_slice_ends: stop,
+                            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+                        },
+                    );
+                    add(s, &devamp, 2);
+                    crate::show::start(s, 12);
+                    s.run(B);
+                    if edited {
+                        set_times(s, &cut);
+                        s.run(B);
+                        undo_edit(s);
+                    }
+                    s.run(B);
+                })
+            };
+            let (want, got) = (run(false), run(true));
+            let what = format!("{counts:?} stop {stop}");
+            let span = |x: &[f32]| (first_nonzero(x), last_nonzero(x));
+            assert_eq!(span(&got.1), span(&want.1), "{what}: the next cue");
+            assert!(span(&want.0).1 > Some(5_000), "{what}: it plays on");
+            // Past the resume's declick.
+            let differs = (480..want.0.len()).find(|&i| want.0[i] != got.0[i]);
+            assert_eq!(differs, None, "{what}");
+        }
+    }
+}
+
 /// Flow: paused cue, its end moved behind it, back and behind it again → it ends on the
 /// resume, once, and its auto-follow starts the next cue there. Playing, an end moved behind
 /// it ends it there and then: moved back, it is over all the same.
