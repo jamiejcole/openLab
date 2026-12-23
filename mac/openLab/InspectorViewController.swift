@@ -1425,8 +1425,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             button.layer?.borderColor = NSColor.systemRed.cgColor
             button.layer?.borderWidth = on ? 0 : 1.5
             button.layer?.cornerRadius = 5
-            let tip = button === networkFade.previewButton ? "inspector.network.preview.tip" : "inspector.preview.tip"
-            button.toolTip = loc("\(tip).\(on ? "on" : "off")")
+            button.toolTip =
+                button === networkFade.previewButton
+                ? loc(on ? "inspector.network.preview.tip.on" : "inspector.network.preview.tip.off")
+                : loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
             button.setAccessibilityValue(on ? "1" : "0")
         }
     }

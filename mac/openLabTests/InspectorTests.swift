@@ -3089,7 +3089,8 @@ final class UserTestFlowTests: XCTestCase {
         guard
             case .failure = await rig.store.send(
                 command: .setNetworkPatch(
-                    try XCTUnwrap(rig.store.model?.networkPatches.first?.id), "interface", .string("not valid")))
+                    try XCTUnwrap(rig.store.model?.networkPatches.first?.id), "interface",
+                    .string(String(repeating: "e", count: 257))))
         else { return XCTFail("the engine accepted a bad interface name") }
         XCTAssertNil(stored())
     }
