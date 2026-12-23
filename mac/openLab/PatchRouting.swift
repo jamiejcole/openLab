@@ -136,9 +136,10 @@ struct PatchRouting: Equatable {
     }
 
     /// The commands (one undo step) that give patch `id` the routing of `source`: the main level,
-    /// each cue output's level, mute and polarity (names stay), the crosspoints and the device
-    /// outputs. Cue outputs `source` lacks are set to 0 dB, unmuted.
-    func copyCommands(_ id: ModelID, from source: PatchRouting, outputsJSON: [JSONValue]) -> Command? {
+    /// each cue output's level, mute and polarity, the crosspoints and each device output's level,
+    /// mute and solo. Whatever else its outputs hold (names, effects, pairs) stays. Cue outputs
+    /// `source` lacks are set to 0 dB, unmuted. `raw`: the model's patch `id`.
+    func copyCommands(_ id: ModelID, from source: PatchRouting, raw: JSONValue?) -> Command? {
         var target = self
         target.master = source.master
         for i in target.outputs.indices {
@@ -146,35 +147,35 @@ struct PatchRouting: Equatable {
         }
         target.crosspoints = crosspoints(copying: source)
         target.deviceOutputs = source.deviceOutputs
-        return commands(id, to: target, outputsJSON: outputsJSON)
+        return commands(id, to: target, raw: raw)
     }
 
-    /// Back to a new patch's routing: main and cue outputs at 0 dB, unmuted, polarity normal (names
-    /// stay), no crosspoints (each cue output to its mapped device output) and device outputs at
-    /// 0 dB, unmuted.
-    func defaultsCommands(_ id: ModelID, outputsJSON: [JSONValue]) -> Command? {
+    /// Back to a new patch's routing: main and cue outputs at 0 dB, unmuted, polarity normal, no
+    /// crosspoints (each cue output to its mapped device output) and device outputs at 0 dB, unmuted.
+    /// Whatever else its outputs hold stays, as in a copy.
+    func defaultsCommands(_ id: ModelID, raw: JSONValue?) -> Command? {
         var target = self
         target.master = 0
         target.outputs = outputs.map { _ in CueOutput() }
         target.crosspoints = [:]
         target.deviceOutputs = [:]
-        return commands(id, to: target, outputsJSON: outputsJSON)
+        return commands(id, to: target, raw: raw)
     }
 
     /// Every cue output and device output unmuted, levels kept.
-    func unmuteCommands(_ id: ModelID, outputsJSON: [JSONValue]) -> Command? {
+    func unmuteCommands(_ id: ModelID, raw: JSONValue?) -> Command? {
         var target = self
         for i in target.outputs.indices { target.outputs[i].mute = false }
         target.deviceOutputs = deviceOutputs.mapValues { DeviceOutput(level: $0.level, mute: false, solo: $0.solo) }
-            .filter { !$0.value.isDefault }
-        return commands(id, to: target, outputsJSON: outputsJSON)
+        return commands(id, to: target, raw: raw)
     }
 
     var hasMutes: Bool { outputs.contains { $0.mute } || deviceOutputs.values.contains { $0.mute } }
 
     /// The commands that turn this routing into `target`, as one step; nil when they are the same.
-    private func commands(_ id: ModelID, to target: PatchRouting, outputsJSON: [JSONValue]) -> Command? {
+    private func commands(_ id: ModelID, to target: PatchRouting, raw: JSONValue?) -> Command? {
         var commands: [Command] = []
+        let outputsJSON = raw?["outputs"]?.arrayValue ?? []
         if target.master != master { commands.append(.setPatchLevel(id, output: nil, db: target.master)) }
         if target.outputs != outputs {
             let json: [JSONValue] = target.outputs.enumerated().map { i, o in
@@ -189,8 +190,10 @@ struct PatchRouting: Equatable {
         if target.crosspoints != crosspoints {
             commands.append(.setPatchCrosspoints(id, target.crosspoints))
         }
-        if target.deviceOutputs != deviceOutputs {
-            commands.append(.setPatchDeviceOutputs(id, target.deviceOutputs))
+        // One at 0 dB, unmuted and not soloed is the same listed (for its effects) as not listed.
+        if target.deviceOutputs.filter({ !$0.value.isDefault }) != deviceOutputs.filter({ !$0.value.isDefault }) {
+            let entries = raw?["device_outputs"]?.arrayValue ?? []
+            commands.append(.setPatchDeviceOutputs(id, target.deviceOutputs, keeping: entries))
         }
         return Command.transaction(commands)
     }
@@ -249,17 +252,30 @@ extension Command {
             ])
     }
 
-    /// `SetPatchProperty { device_outputs }`: every device output's level and mute, sorted.
-    static func setPatchDeviceOutputs(_ patch: ModelID, _ outputs: [Int: PatchRouting.DeviceOutput]) -> Command {
-        let list: [JSONValue] = outputs.keys.sorted().map { d in
+    /// `SetPatchProperty { device_outputs }`: every device output's level, mute and solo, sorted. What
+    /// else the patch's own `entries` hold (effects, a pair, a field this app does not know) stays in
+    /// them, so an entry with any is sent even at 0 dB, unmuted and not soloed.
+    static func setPatchDeviceOutputs(
+        _ patch: ModelID, _ outputs: [Int: PatchRouting.DeviceOutput], keeping entries: [JSONValue]
+    ) -> Command {
+        let routing: Set<String> = ["device_output", "level_db", "mute", "solo"]
+        var list: [Int: JSONValue] = [:]
+        for entry in entries {
+            guard let d = entry["device_output"]?.doubleValue else { continue }
+            list[Int(d)] = entry
+        }
+        let kept = list.filter { !routing.isSuperset(of: ($0.value.objectValue ?? [:]).keys) }
+        let changed = outputs.filter { !$0.value.isDefault }
+        let value: [JSONValue] = Set(changed.keys).union(kept.keys).sorted().map { d in
             let o = outputs[d] ?? PatchRouting.DeviceOutput()
-            var entry: JSONValue = .object([
-                "device_output": .int(Int64(d)), "level_db": .double(o.level), "mute": .bool(o.mute),
-            ])
-            if o.solo { entry["solo"] = .bool(true) }
+            var entry = kept[d] ?? .object([:])
+            entry["device_output"] = .int(Int64(d))
+            entry["level_db"] = .double(o.level)
+            entry["mute"] = .bool(o.mute)
+            entry["solo"] = o.solo ? .bool(true) : nil
             return entry
         }
-        return setPatchProperty(patch, ["type": .string("device_outputs"), "value": .array(list)])
+        return setPatchProperty(patch, ["type": .string("device_outputs"), "value": .array(value)])
     }
 }
 
