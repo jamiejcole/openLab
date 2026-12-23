@@ -1,0 +1,708 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Collaboration (NET-06): what a guest, a person at another computer working on this
+//! computer's show, may do to it and see of it. Pure decisions; the engine asks them.
+//!
+//! - [`admit`] judges every message a guest sends: its class ([`GuestClass`]) against the guest's
+//!   rights, Show Mode and its age, then the files it names. What has no class is refused: the
+//!   class functions list every variant with no default, so a new one does not compile until it
+//!   is given one.
+//! - [`guest_message`] is what a guest is sent in place of a message of the engine's (`view`).
+//! - The path rule: a guest is told where a file is only inside the show folder
+//!   ([`guest_media`]) and may name a file only there ([`is_in_show_folder`]), or the one the cue
+//!   it edits holds already.
+
+mod pairing;
+mod view;
+
+use std::collections::HashMap;
+
+pub use pairing::*;
+pub use view::*;
+
+use crate::command::{Command, CueProperty};
+use crate::cue::{Cue, CueKind, MediaRef};
+use crate::media_path::{PathStyle, is_absolute, normalize_nfc, to_portable};
+use crate::model::{CueId, Workspace};
+use crate::osc_access::{OscRight, OscRights};
+use crate::protocol::{ClientMessage, ErrorBody, ErrorCode, Request, TransportAction};
+use crate::tree::walk_mut;
+use crate::validate::visit;
+
+/// What a guest may do: QLab 5's three rights (manual p. 327), which OSC passcodes have too.
+/// View is to watch, and to flag cues and write their notes; Edit and Control need it.
+pub type CollabRights = OscRights;
+/// One of the [`CollabRights`].
+pub type CollabRight = OscRight;
+
+/// The rights of a computer that joins for the first time.
+pub const NEW_GUEST_RIGHTS: CollabRights = CollabRights {
+    view: true,
+    edit: false,
+    control: false,
+};
+
+/// A guest's message that would start or move something is refused when it is older than this,
+/// milliseconds: held up by the network, it would act long after the press.
+pub const MAX_GUEST_START_AGE_MS: u64 = 1000;
+
+/// Longest path a guest may name, bytes.
+const MAX_GUEST_PATH_BYTES: usize = 4096;
+
+/// What a guest's message does to the show, which says what it needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuestClass {
+    /// Reads the show: View.
+    Watch,
+    /// Flags a cue or writes its notes: View.
+    Annotate,
+    /// Changes the show: Edit.
+    Edit,
+    /// Starts or moves something, or changes what the next GO does: Control, and not late.
+    Run,
+    /// Only stops or pauses: Control, however late.
+    Stop,
+    /// For the show computer alone, whatever the guest's rights.
+    HostOnly,
+}
+
+impl GuestClass {
+    /// The right it needs; `None`: no right is enough.
+    pub fn right(self) -> Option<CollabRight> {
+        match self {
+            Self::Watch | Self::Annotate => Some(CollabRight::View),
+            Self::Edit => Some(CollabRight::Edit),
+            Self::Run | Self::Stop => Some(CollabRight::Control),
+            Self::HostOnly => None,
+        }
+    }
+
+    /// The class of two things sent as one. Edits and cue actions never travel together, so
+    /// that is no class a guest may send.
+    fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (a, b) if a == b => a,
+            (Self::HostOnly, _) | (_, Self::HostOnly) => Self::HostOnly,
+            (Self::Run, Self::Stop) | (Self::Stop, Self::Run) => Self::Run,
+            (Self::Run | Self::Stop, _) | (_, Self::Run | Self::Stop) => Self::HostOnly,
+            (Self::Edit, _) | (_, Self::Edit) => Self::Edit,
+            _ => Self::Annotate,
+        }
+    }
+}
+
+/// Why a guest's message is refused; nothing was changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum GuestRefusal {
+    #[error("only the show computer can do that")]
+    HostOnly,
+    #[error("this computer may not see the show")]
+    NoAccess,
+    #[error("this computer may not edit the show")]
+    NeedsEdit,
+    #[error("this computer may not run cues")]
+    NeedsControl,
+    #[error("the show is in Show Mode: other computers can only watch")]
+    ShowModeViewOnly,
+    #[error("the message reached the show computer too late to act on")]
+    TooLate,
+    #[error("another computer can only choose files inside the show folder")]
+    FileOutsideShow,
+}
+
+impl GuestRefusal {
+    pub fn code(self) -> ErrorCode {
+        match self {
+            Self::HostOnly => ErrorCode::HostOnly,
+            Self::NoAccess => ErrorCode::NoAccess,
+            Self::NeedsEdit => ErrorCode::NeedsEdit,
+            Self::NeedsControl => ErrorCode::NeedsControl,
+            Self::ShowModeViewOnly => ErrorCode::ShowModeViewOnly,
+            Self::TooLate => ErrorCode::TooLate,
+            Self::FileOutsideShow => ErrorCode::FileOutsideShow,
+        }
+    }
+}
+
+impl From<GuestRefusal> for ErrorBody {
+    fn from(refusal: GuestRefusal) -> Self {
+        Self::new(refusal.code(), refusal.to_string())
+    }
+}
+
+/// The rights a guest has now: those it was given, and in Show Mode View alone.
+pub fn rights_in_force(given: CollabRights, show_mode: bool) -> CollabRights {
+    CollabRights {
+        view: given.view,
+        edit: given.allows(CollabRight::Edit) && !show_mode,
+        control: given.allows(CollabRight::Control) && !show_mode,
+    }
+}
+
+/// Who sent a message and the show it is for.
+#[derive(Clone, Copy, Debug)]
+pub struct GuestCx<'a> {
+    /// The rights the guest was given.
+    pub rights: CollabRights,
+    /// The show is in Show Mode.
+    pub show_mode: bool,
+    /// How long ago the guest sent it, milliseconds; `u64::MAX` when that is not known.
+    pub age_ms: u64,
+    /// The show has a file, so it has a show folder.
+    pub saved: bool,
+    pub workspace: &'a Workspace,
+}
+
+/// A guest's message the engine may carry out.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Admitted {
+    /// The message, each file it was only shown the name of put back as the cue holds it.
+    pub message: ClientMessage,
+    /// The files it names that their cue does not hold already. By their names they are inside
+    /// the show folder; a link in it can lead out, which only the file system knows. The engine
+    /// refuses the message ([`GuestRefusal::FileOutsideShow`]) unless each file's real path passes
+    /// [`real_path_inside`].
+    pub new_files: Vec<MediaRef>,
+}
+
+/// Whether the engine may carry out `message` of a guest, and as what.
+pub fn admit(mut message: ClientMessage, cx: &GuestCx<'_>) -> Result<Admitted, GuestRefusal> {
+    let class = message_class(&message);
+    let Some(right) = class.right() else {
+        return Err(GuestRefusal::HostOnly);
+    };
+    if !cx.rights.allows(CollabRight::View) {
+        return Err(GuestRefusal::NoAccess);
+    }
+    if !rights_in_force(cx.rights, cx.show_mode).allows(right) {
+        return Err(match right {
+            _ if cx.rights.allows(right) => GuestRefusal::ShowModeViewOnly,
+            CollabRight::View => GuestRefusal::NoAccess,
+            CollabRight::Edit => GuestRefusal::NeedsEdit,
+            CollabRight::Control => GuestRefusal::NeedsControl,
+        });
+    }
+    if class == GuestClass::Run && cx.age_ms > MAX_GUEST_START_AGE_MS {
+        return Err(GuestRefusal::TooLate);
+    }
+    let mut files = Files {
+        cx,
+        held: None,
+        new: Vec::new(),
+    };
+    if let ClientMessage::Command { command, .. } = &mut message {
+        files.command(command)?;
+    }
+    Ok(Admitted {
+        new_files: files.new,
+        message,
+    })
+}
+
+/// The class of a guest's message.
+pub fn message_class(message: &ClientMessage) -> GuestClass {
+    match message {
+        ClientMessage::Command { command, .. } => command_class(command),
+        ClientMessage::Transport { action, .. } => transport_class(action),
+        // The guest's own steps: each person has a history of their own.
+        ClientMessage::Undo { .. } | ClientMessage::Redo { .. } => GuestClass::Edit,
+        ClientMessage::Request { request, .. } => request_class(request),
+        ClientMessage::Goodbye { shutdown: false } => GuestClass::Watch,
+        // These act on every show open here, not only the one shared: a guest's Esc and its
+        // hotkeys come as `transport` actions on its show.
+        ClientMessage::Panic { .. } | ClientMessage::Hotkey { .. } => GuestClass::HostOnly,
+        ClientMessage::Goodbye { shutdown: true }
+        | ClientMessage::Hello { .. }
+        | ClientMessage::Close { .. } => GuestClass::HostOnly,
+    }
+}
+
+fn transport_class(action: &TransportAction) -> GuestClass {
+    match action {
+        TransportAction::Panic
+        | TransportAction::StopAll
+        | TransportAction::HardStopAll
+        | TransportAction::PanicCue { .. }
+        | TransportAction::PauseAll
+        | TransportAction::Stop { .. }
+        | TransportAction::HardStop { .. }
+        | TransportAction::Pause { .. }
+        | TransportAction::StopPreview { .. } => GuestClass::Stop,
+        TransportAction::Go { .. }
+        | TransportAction::GoFrom { .. }
+        | TransportAction::ResumeAll
+        // A reset also moves the playhead or unloads the cue: late, the next GO is another one.
+        | TransportAction::ResetAll
+        | TransportAction::Reset { .. }
+        | TransportAction::SetPlayhead { .. }
+        | TransportAction::SetPlayheadByNumber { .. }
+        | TransportAction::PlayheadNext { .. }
+        | TransportAction::PlayheadPrevious { .. }
+        | TransportAction::PlayheadNextSequence { .. }
+        | TransportAction::PlayheadPreviousSequence { .. }
+        | TransportAction::Start { .. }
+        | TransportAction::Resume { .. }
+        | TransportAction::Load { .. }
+        | TransportAction::Seek { .. }
+        | TransportAction::RevertFade { .. }
+        // A release can start the cue again (its second trigger).
+        | TransportAction::TriggerReleased { .. }
+        | TransportAction::Preview { .. } => GuestClass::Run,
+        TransportAction::Batch { actions } => actions
+            .iter()
+            .map(|action| match action {
+                TransportAction::Batch { .. } => GuestClass::HostOnly,
+                action => transport_class(action),
+            })
+            .reduce(GuestClass::with)
+            .unwrap_or(GuestClass::HostOnly),
+    }
+}
+
+fn request_class(request: &Request) -> GuestClass {
+    match request {
+        Request::Snapshot | Request::SequenceSpan { .. } | Request::Waveform { .. } => {
+            GuestClass::Watch
+        }
+        Request::Save => GuestClass::Edit,
+        // Other shows and files of this computer.
+        Request::New {}
+        | Request::Open { .. }
+        | Request::OpenRecovery { .. }
+        | Request::ScanRecovery
+        | Request::DiscardRecovery { .. }
+        | Request::InspectQlab { .. }
+        | Request::ImportQlab { .. }
+        | Request::SaveAs { .. }
+        | Request::Relink { .. }
+        | Request::CopyMedia
+        // This computer's devices, displays, ports and preferences, and what its operator sees.
+        | Request::ListDevices
+        | Request::SetOutputDevice { .. }
+        | Request::SetBufferSize { .. }
+        | Request::ListMidiDevices
+        | Request::ListInputDevices
+        | Request::ListPatchMappings
+        | Request::SetPatchMapping { .. }
+        | Request::StorePatchMapping { .. }
+        | Request::ListDisplays
+        | Request::ListRouteDisplays
+        | Request::SetRouteDisplay { .. }
+        | Request::StoreRouteDisplay { .. }
+        | Request::SetStageMonitor { .. }
+        | Request::SetRouteGuides { .. }
+        | Request::SetRegionGrids { .. }
+        | Request::SetGridShade { .. }
+        | Request::SetGridBlends { .. }
+        | Request::SetStandBack { .. }
+        | Request::Preferences
+        | Request::SetPreferences { .. }
+        | Request::OscState
+        | Request::PreshowCheck
+        | Request::LogTail { .. }
+        // How the show runs for everyone. A capture takes the next message meant for the show.
+        | Request::SetOutputOverrides { .. }
+        | Request::SetShowMode { .. }
+        | Request::SetLiveFadePreview { .. }
+        | Request::SetOscCapture { .. }
+        | Request::SetMidiCapture { .. }
+        // Who else may join, and the shows this computer has joined.
+        | Request::Collaboration
+        | Request::SetSharing { .. }
+        | Request::SetGuestRights { .. }
+        | Request::ForgetGuest { .. }
+        | Request::JoinShow { .. }
+        | Request::ListHosts
+        | Request::ForgetHost { .. } => GuestClass::HostOnly,
+        #[cfg(feature = "test-support")]
+        Request::Advance { .. }
+        | Request::LoseDevice { .. }
+        | Request::RestoreDevice { .. }
+        | Request::DropOut { .. }
+        | Request::SetDefaultDevice { .. }
+        | Request::MidiPlug { .. }
+        | Request::MidiUnplug { .. }
+        | Request::MidiPlay { .. }
+        | Request::MidiSent
+        | Request::InputPlug { .. }
+        | Request::InputUnplug { .. }
+        | Request::InputAccess { .. }
+        | Request::InputLtc { .. }
+        | Request::StageTestCard { .. }
+        | Request::StageProbe { .. }
+        | Request::DisplayProbe { .. }
+        | Request::MonitorProbe { .. } => GuestClass::HostOnly,
+    }
+}
+
+fn command_class(command: &Command) -> GuestClass {
+    match command {
+        Command::SetCueProperty { property, .. } | Command::BatchSet { property, .. } => {
+            property_class(property)
+        }
+        Command::AddCue { .. }
+        | Command::Paste { .. }
+        | Command::PasteClipboard { .. }
+        | Command::RemoveCue { .. }
+        | Command::MoveCue { .. }
+        | Command::ReparentCue { .. }
+        | Command::SetCueNumbers { .. }
+        | Command::Renumber { .. }
+        | Command::AddCueList { .. }
+        | Command::RemoveCueList { .. }
+        | Command::MoveCueList { .. }
+        | Command::RenameCueList { .. }
+        | Command::SetCueListNumber { .. }
+        | Command::SetCueListTimecode { .. }
+        | Command::AddCart { .. }
+        | Command::SetCartGrid { .. }
+        | Command::MoveCartCue { .. }
+        | Command::SwapCartCues { .. } => GuestClass::Edit,
+        // Workspace settings, OSC passcodes among them: not for a guest.
+        Command::SetWorkspaceSetting { .. }
+        | Command::RenameWorkspace { .. }
+        | Command::SetCueTemplate { .. }
+        | Command::SetCueTemplateProperty { .. }
+        | Command::AddOscPasscode { .. }
+        | Command::RemoveOscPasscode { .. }
+        | Command::SetOscRights { .. }
+        | Command::AddPatch { .. }
+        | Command::RemovePatch { .. }
+        | Command::MovePatch { .. }
+        | Command::SetPatchProperty { .. }
+        | Command::AddNetworkPatch { .. }
+        | Command::RemoveNetworkPatch { .. }
+        | Command::MoveNetworkPatch { .. }
+        | Command::SetNetworkPatchProperty { .. }
+        | Command::AddMidiPatch { .. }
+        | Command::RemoveMidiPatch { .. }
+        | Command::MoveMidiPatch { .. }
+        | Command::SetMidiPatchProperty { .. }
+        | Command::AddInputPatch { .. }
+        | Command::RemoveInputPatch { .. }
+        | Command::MoveInputPatch { .. }
+        | Command::SetInputPatchProperty { .. }
+        | Command::AddStage { .. }
+        | Command::RemoveStage { .. }
+        | Command::MoveStage { .. }
+        | Command::SetStageProperty { .. }
+        | Command::AddRoute { .. }
+        | Command::RemoveRoute { .. }
+        | Command::MoveRoute { .. }
+        | Command::SetRouteProperty { .. }
+        | Command::AddRegion { .. }
+        | Command::RemoveRegion { .. }
+        | Command::SetRegionProperty { .. } => GuestClass::HostOnly,
+        Command::Transaction { commands } => commands
+            .iter()
+            .map(|command| match command {
+                Command::Transaction { .. } => GuestClass::HostOnly,
+                command => command_class(command),
+            })
+            .reduce(GuestClass::with)
+            .unwrap_or(GuestClass::Edit),
+    }
+}
+
+fn property_class(property: &CueProperty) -> GuestClass {
+    match property {
+        CueProperty::Flagged { .. } | CueProperty::Notes { .. } => GuestClass::Annotate,
+        CueProperty::Name { .. }
+        | CueProperty::Color { .. }
+        | CueProperty::SecondColor { .. }
+        | CueProperty::Armed { .. }
+        | CueProperty::AutoLoad { .. }
+        | CueProperty::SkipIfDisarmed { .. }
+        | CueProperty::PreWait { .. }
+        | CueProperty::PostWait { .. }
+        | CueProperty::ContinueMode { .. }
+        | CueProperty::Triggers { .. }
+        | CueProperty::SecondTrigger { .. }
+        | CueProperty::SecondTriggerOnRelease { .. }
+        | CueProperty::FadeAndStopOthers { .. }
+        | CueProperty::DuckOthers { .. }
+        | CueProperty::Target { .. }
+        | CueProperty::GroupMode { .. }
+        | CueProperty::Kind { .. }
+        | CueProperty::KindFields { .. }
+        | CueProperty::Media { .. }
+        | CueProperty::Stage { .. }
+        | CueProperty::Effects { .. }
+        | CueProperty::EditEffects { .. }
+        | CueProperty::Destination { .. }
+        | CueProperty::Address { .. }
+        | CueProperty::Args { .. }
+        | CueProperty::Duration { .. }
+        | CueProperty::LoadToTime { .. } => GuestClass::Edit,
+    }
+}
+
+/// The file a cue's kind names. Every kind is listed, so one that gains a file is looked at.
+fn media_mut(kind: &mut CueKind) -> Option<&mut MediaRef> {
+    match kind {
+        CueKind::Audio { media, .. } | CueKind::Video { media, .. } => media.as_mut(),
+        CueKind::Fade { .. }
+        | CueKind::Group { .. }
+        | CueKind::Start { .. }
+        | CueKind::Stop { .. }
+        | CueKind::Pause { .. }
+        | CueKind::Load { .. }
+        | CueKind::Reset { .. }
+        | CueKind::Devamp { .. }
+        | CueKind::GoTo { .. }
+        | CueKind::Arm { .. }
+        | CueKind::Disarm { .. }
+        | CueKind::Target { .. }
+        | CueKind::Wait { .. }
+        | CueKind::Memo
+        | CueKind::Network { .. }
+        | CueKind::Text { .. }
+        | CueKind::Timecode { .. }
+        | CueKind::Mic { .. }
+        | CueKind::Midi { .. } => None,
+    }
+}
+
+/// The path rule over the files one guest command names.
+struct Files<'a> {
+    cx: &'a GuestCx<'a>,
+    /// The file each cue of the show holds, collected once when the command names one.
+    held: Option<HashMap<CueId, &'a MediaRef>>,
+    new: Vec<MediaRef>,
+}
+
+impl Files<'_> {
+    fn command(&mut self, command: &mut Command) -> Result<(), GuestRefusal> {
+        match command {
+            Command::AddCue { cue, .. } => self.cues(std::slice::from_mut(cue)),
+            Command::Paste { cues, .. } => self.cues(cues),
+            Command::PasteClipboard {
+                cues, source_dir, ..
+            } => {
+                // Files of a show on the guest's own computer. The folder of the show it is a
+                // guest of, as it was told it, says nothing.
+                let elsewhere = source_dir.take().is_some_and(|dir| dir != WITHHELD_FOLDER);
+                let mut has_file = false;
+                walk_mut(cues, &mut |cue| {
+                    has_file |= media_mut(&mut cue.kind).is_some_and(|m| !m.as_str().is_empty());
+                });
+                if elsewhere && has_file {
+                    return Err(GuestRefusal::FileOutsideShow);
+                }
+                self.cues(cues)
+            }
+            Command::SetCueProperty { id, property } => self.property(Some(*id), property),
+            Command::BatchSet { property, .. } => self.property(None, property),
+            Command::Transaction { commands } => {
+                commands.iter_mut().try_for_each(|c| self.command(c))
+            }
+            Command::RemoveCue { .. }
+            | Command::MoveCue { .. }
+            | Command::ReparentCue { .. }
+            | Command::SetCueNumbers { .. }
+            | Command::Renumber { .. }
+            | Command::AddCueList { .. }
+            | Command::RemoveCueList { .. }
+            | Command::MoveCueList { .. }
+            | Command::RenameCueList { .. }
+            | Command::SetCueListNumber { .. }
+            | Command::SetCueListTimecode { .. }
+            | Command::AddCart { .. }
+            | Command::SetCartGrid { .. }
+            | Command::MoveCartCue { .. }
+            | Command::SwapCartCues { .. } => Ok(()),
+            // Refused by their class before this; some name files (a stage's mask, a template's).
+            Command::SetWorkspaceSetting { .. }
+            | Command::RenameWorkspace { .. }
+            | Command::SetCueTemplate { .. }
+            | Command::SetCueTemplateProperty { .. }
+            | Command::AddOscPasscode { .. }
+            | Command::RemoveOscPasscode { .. }
+            | Command::SetOscRights { .. }
+            | Command::AddPatch { .. }
+            | Command::RemovePatch { .. }
+            | Command::MovePatch { .. }
+            | Command::SetPatchProperty { .. }
+            | Command::AddNetworkPatch { .. }
+            | Command::RemoveNetworkPatch { .. }
+            | Command::MoveNetworkPatch { .. }
+            | Command::SetNetworkPatchProperty { .. }
+            | Command::AddMidiPatch { .. }
+            | Command::RemoveMidiPatch { .. }
+            | Command::MoveMidiPatch { .. }
+            | Command::SetMidiPatchProperty { .. }
+            | Command::AddInputPatch { .. }
+            | Command::RemoveInputPatch { .. }
+            | Command::MoveInputPatch { .. }
+            | Command::SetInputPatchProperty { .. }
+            | Command::AddStage { .. }
+            | Command::RemoveStage { .. }
+            | Command::MoveStage { .. }
+            | Command::SetStageProperty { .. }
+            | Command::AddRoute { .. }
+            | Command::RemoveRoute { .. }
+            | Command::MoveRoute { .. }
+            | Command::SetRouteProperty { .. }
+            | Command::AddRegion { .. }
+            | Command::RemoveRegion { .. }
+            | Command::SetRegionProperty { .. } => Err(GuestRefusal::HostOnly),
+        }
+    }
+
+    fn property(
+        &mut self,
+        cue: Option<CueId>,
+        property: &mut CueProperty,
+    ) -> Result<(), GuestRefusal> {
+        match property {
+            CueProperty::Media { value } => match value {
+                Some(media) => self.file(cue, media),
+                None => Ok(()),
+            },
+            CueProperty::Kind { value } => match media_mut(value) {
+                Some(media) => self.file(cue, media),
+                None => Ok(()),
+            },
+            // A file has a property of its own; the edit is refused with one in here as well.
+            CueProperty::KindFields { value } if value.contains_key("media") => {
+                Err(GuestRefusal::FileOutsideShow)
+            }
+            CueProperty::KindFields { .. }
+            | CueProperty::Name { .. }
+            | CueProperty::Notes { .. }
+            | CueProperty::Flagged { .. }
+            | CueProperty::Color { .. }
+            | CueProperty::SecondColor { .. }
+            | CueProperty::Armed { .. }
+            | CueProperty::AutoLoad { .. }
+            | CueProperty::SkipIfDisarmed { .. }
+            | CueProperty::PreWait { .. }
+            | CueProperty::PostWait { .. }
+            | CueProperty::ContinueMode { .. }
+            | CueProperty::Triggers { .. }
+            | CueProperty::SecondTrigger { .. }
+            | CueProperty::SecondTriggerOnRelease { .. }
+            | CueProperty::FadeAndStopOthers { .. }
+            | CueProperty::DuckOthers { .. }
+            | CueProperty::Target { .. }
+            | CueProperty::GroupMode { .. }
+            | CueProperty::Stage { .. }
+            | CueProperty::Effects { .. }
+            | CueProperty::EditEffects { .. }
+            | CueProperty::Destination { .. }
+            | CueProperty::Address { .. }
+            | CueProperty::Args { .. }
+            | CueProperty::Duration { .. }
+            | CueProperty::LoadToTime { .. } => Ok(()),
+        }
+    }
+
+    fn cues(&mut self, cues: &mut [Cue]) -> Result<(), GuestRefusal> {
+        let mut result = Ok(());
+        walk_mut(cues, &mut |cue| {
+            let id = cue.id;
+            if result.is_ok()
+                && let Some(media) = media_mut(&mut cue.kind)
+            {
+                result = self.file(Some(id), media);
+            }
+        });
+        result
+    }
+
+    /// `media` as a guest sent it for `cue`: the file that cue holds, as the guest was told it,
+    /// is that file; any other has to be inside the show folder.
+    fn file(&mut self, cue: Option<CueId>, media: &mut MediaRef) -> Result<(), GuestRefusal> {
+        // "No file yet".
+        if media.as_str().is_empty() {
+            return Ok(());
+        }
+        let workspace = self.cx.workspace;
+        let held = self.held.get_or_insert_with(|| {
+            let mut held = HashMap::new();
+            for list in &workspace.cue_lists {
+                visit(&list.cues, &mut |cue| {
+                    if let Some(media) = cue.kind.media() {
+                        held.insert(cue.id, media);
+                    }
+                });
+            }
+            held
+        });
+        if let Some(held) = cue.and_then(|cue| held.get(&cue))
+            && guest_media(held) == *media
+        {
+            *media = (*held).clone();
+            return Ok(());
+        }
+        if !self.cx.saved || !is_in_show_folder(media.as_str()) {
+            return Err(GuestRefusal::FileOutsideShow);
+        }
+        self.new.push(media.clone());
+        Ok(())
+    }
+}
+
+/// Whether `path`, in the show file's spelling, names a file inside the show folder by its text
+/// alone: relative, and with nothing in it that either system reads as a way out. One rule for
+/// every host, so a show made on one opens on the other: a backslash (a separator on Windows), a
+/// colon (a drive, or a file's hidden stream), a name of dots, spaces and invisible characters
+/// only, a name ending in a dot or a space (Windows drops those) and Windows' device names
+/// (`NUL`, `COM1.wav`) are refused on a Mac too. A link inside the folder is
+/// [`real_path_inside`]'s question.
+pub fn is_in_show_folder(path: &str) -> bool {
+    // As the engine stores it.
+    let path = normalize_nfc(path);
+    path.len() <= MAX_GUEST_PATH_BYTES && path.split('/').all(is_plain_name)
+}
+
+fn is_plain_name(name: &str) -> bool {
+    let blank = |c: char| c == '.' || c.is_whitespace() || is_invisible(c);
+    !name.chars().all(blank)
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && !is_device_name(name)
+}
+
+/// Characters that show nothing, which some file systems leave out when they compare names.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
+        | '\u{feff}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// Whether Windows reads `name` as a device, with any extension: opening one can wait for ever.
+fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let port = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    let mut number = port.unwrap_or_default().chars();
+    matches!(
+        (number.next(), number.next()),
+        (Some('0'..='9' | '\u{b9}' | '\u{b2}' | '\u{b3}'), None)
+    )
+}
+
+/// Whether the file at `file` lies inside the folder at `folder`, both the real paths the file
+/// system gives (absolute, links followed), so compared byte for byte.
+pub fn real_path_inside(file: &str, folder: &str, style: PathStyle) -> bool {
+    let (file, folder) = (to_portable(file, style), to_portable(folder, style));
+    is_absolute(&folder)
+        && file
+            .strip_prefix(folder.trim_end_matches('/'))
+            .and_then(|rest| rest.strip_prefix('/'))
+            .is_some_and(|rest| !rest.split('/').any(|c| matches!(c, "" | "." | "..")))
+}
+
+#[cfg(test)]
+mod tests;

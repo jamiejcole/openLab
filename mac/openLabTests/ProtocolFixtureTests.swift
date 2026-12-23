@@ -33,6 +33,8 @@ final class ProtocolFixtureTests: XCTestCase {
         case .midiDevices: return "midi_devices"
         case .inputDevices: return "input_devices"
         case .waveformPartial: return "waveform_partial"
+        case .collaboration: return "collaboration"
+        case .remoteShow: return "remote_show"
         case .unknown(_): return "?"
         }
     }
@@ -675,7 +677,8 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertNil(list.first?.pathHash, "an engine before path_hash: no hash")
         guard case .workspaces(let listed) = try ServerMessage.decode(try Fixtures.text("server", "workspaces"))
         else { return XCTFail("workspaces") }
-        XCTAssertEqual(listed.map(\.pathHash), ["0123456789abcdef", nil])
+        XCTAssertEqual(listed.map(\.pathHash), ["0123456789abcdef", nil, nil])
+        XCTAssertEqual(listed.map(\.host), [nil, nil, "Booth"], "the last is another computer's show")
         let closed = try ServerMessage.decode(#"{"type":"closed","doc":4}"#)
         guard case .closed(let d) = closed else { return XCTFail() }
         XCTAssertEqual(d, "4")
@@ -687,6 +690,41 @@ final class ProtocolFixtureTests: XCTestCase {
         let close = ClientMessage.close(id: 5, doc: "4", discardChanges: true)
         let again = try JSONDecoder().decode(ClientMessage.self, from: Data(try close.text().utf8))
         XCTAssertEqual(again, close)
+    }
+
+    /// NET-06: who may join, the state of a joined show and the answers to joining one decode from
+    /// their fixtures.
+    func testCollaborationMessagesDecodeFromTheirFixtures() throws {
+        guard case .collaboration(let state) = try ServerMessage.decode(try Fixtures.text("server", "collaboration"))
+        else { return XCTFail("collaboration") }
+        XCTAssertTrue(state.sharing)
+        XCTAssertEqual(state.code, JoinCode(code: "7KQ2M9XTB4", expiresIn: 540))
+        XCTAssertEqual(state.guests.map(\.name), ["Front of house", "Stage manager"])
+        XCTAssertEqual(state.guests.map(\.address), ["192.0.2.20", nil])
+        XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
+        for (fixture, link) in [
+            ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
+            ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),
+            ("remote_show_forgotten", .ended(.forgotten)),
+        ] {
+            guard case .remoteShow(let show) = try ServerMessage.decode(try Fixtures.text("server", fixture))
+            else { return XCTFail(fixture) }
+            XCTAssertEqual(show.link, link, fixture)
+        }
+        let otherVersion = try Fixtures.text("server", "result_other_version")
+        guard case .result(_, .error(let refused)) = try ServerMessage.decode(otherVersion)
+        else { return XCTFail("other_version") }
+        XCTAssertEqual(refused.code, .otherVersion)
+        XCTAssertEqual(refused.version, "0.2.0")
+        for (fixture, expected) in [("result_shared_shows", "Hamlet"), ("result_hosts", "Booth")] {
+            guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", fixture))
+            else { return XCTFail(fixture) }
+            switch ok.data {
+            case .sharedShows(let shows): XCTAssertEqual(shows.map(\.name), [expected])
+            case .hosts(let hosts): XCTAssertEqual(hosts.map(\.name), [expected])
+            default: XCTFail(fixture)
+            }
+        }
     }
 
     /// The Basics and Triggers properties encode as core's fixtures (`command_set_cue_*`).

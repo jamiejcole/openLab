@@ -558,6 +558,19 @@ impl Control {
                         },
                     );
                 }
+                // Shows are not shared by this engine yet (#949): nothing listens or joins.
+                Request::Collaboration
+                | Request::SetSharing { .. }
+                | Request::SetGuestRights { .. }
+                | Request::ForgetGuest { .. }
+                | Request::JoinShow { .. }
+                | Request::ListHosts
+                | Request::ForgetHost { .. } => fail(
+                    to,
+                    id,
+                    ErrorCode::Unsupported,
+                    "this engine cannot share a show with other computers yet",
+                ),
                 #[cfg(feature = "test-support")]
                 Request::Advance { frames } => return Ok(self.advance(id, frames, to)),
                 #[cfg(feature = "test-support")]

@@ -9,6 +9,7 @@
 mod backup;
 mod cart;
 mod changes;
+mod collab;
 mod command;
 mod command_model;
 mod command_prepare;
@@ -58,6 +59,7 @@ mod weight;
 pub use backup::*;
 pub use cart::*;
 pub use changes::*;
+pub use collab::*;
 pub use command::*;
 pub use command_model::{
     HotkeyClash, InputPatchProperty, MidiPatchProperty, NetworkPatchProperty, OscRightsTarget,

@@ -1695,6 +1695,13 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetRegionGrids { .. } => "set_region_grids",
         Request::SetGridShade { .. } => "set_grid_shade",
         Request::SetGridBlends { .. } => "set_grid_blends",
+        Request::Collaboration => "collaboration",
+        Request::SetSharing { .. } => "set_sharing",
+        Request::SetGuestRights { .. } => "set_guest_rights",
+        Request::ForgetGuest { .. } => "forget_guest",
+        Request::JoinShow { .. } => "join_show",
+        Request::ListHosts => "list_hosts",
+        Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]
         Request::StageTestCard { .. } => "stage_test_card",
         #[cfg(feature = "test-support")]

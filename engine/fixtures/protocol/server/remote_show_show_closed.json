@@ -1,0 +1,16 @@
+{
+  "type": "remote_show",
+  "state": {
+    "host": "Booth",
+    "address": "192.0.2.10",
+    "rights": {
+      "view": true,
+      "edit": false,
+      "control": false
+    },
+    "link": {
+      "type": "ended",
+      "reason": "show_closed"
+    }
+  }
+}

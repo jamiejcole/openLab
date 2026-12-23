@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 98,
+  "request": {
+    "type": "join_show",
+    "address": "192.0.2.10",
+    "code": "7KQ2M9XTB4"
+  }
+}
