@@ -11,7 +11,7 @@ use super::{Control, DocCx, voices};
 
 /// The refusal of everything that auditions (PB-09, #692): the engine has no audition outputs to
 /// play on, and the show's must not be used in their place.
-pub(super) const NO_AUDITION: &str = "this openLab cannot audition cues; nothing was started";
+pub(crate) const NO_AUDITION: &str = "this openLab cannot audition cues; nothing was started";
 
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).

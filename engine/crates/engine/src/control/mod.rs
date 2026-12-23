@@ -101,6 +101,7 @@ pub use netout::{
     Destination, LINK_QUEUE, LookupThreads, NetAnswer, NetTransport, SystemTransport, Transport,
 };
 pub use outputs::MAX_OUTPUTS;
+pub(crate) use transport::NO_AUDITION;
 pub use transport::transport_input;
 pub use wake::{stall_floor, wake_frames};
 

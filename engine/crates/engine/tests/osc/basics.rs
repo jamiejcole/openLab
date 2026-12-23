@@ -4914,7 +4914,22 @@ fn a_custom_audition_address_is_refused_and_starts_nothing() {
         let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(&address, vec![]));
         assert!(out.inputs.is_empty(), "{action:?}");
         assert_eq!(out.replies.len(), 1, "{action:?}");
+        assert!(
+            matches!(out.warnings.as_slice(), [w] if w.contains(action.words())),
+            "{:?}",
+            out.warnings
+        );
     }
+    // Repeated by a device, it does not fill the log.
+    let address = show.controls.get(OscControlAction::AuditionGo).unwrap();
+    let mut osc = quiet_osc();
+    let mut warned = |at| {
+        let out = send(&mut osc, &show, udp(), at, &msg(address, vec![]));
+        out.warnings.len()
+    };
+    assert_eq!(warned(T0), 1);
+    assert_eq!(warned(T0 + Duration::from_secs(9)), 0);
+    assert_eq!(warned(T0 + Duration::from_secs(10)), 1);
 }
 
 /// Playhead Previous Sequence and Playhead Next Sequence by custom address move the active

@@ -62,6 +62,17 @@ final class MidiSpecTests: XCTestCase {
         XCTAssertEqual(read.json, value)
     }
 
+    /// An edit sends the controls whole, so a row the page does not show must be read and sent back.
+    func testTheAuditionControlsSurviveAnEditOfAnotherRow() {
+        var spec = MidiControlsSpec()
+        spec.controls[.auditionGo] = MidiControlSpec(command: .noteOn, byte1: .value(61), byte2: .any)
+        spec.controls[.auditionPreview] = MidiControlSpec(command: .noteOn, byte1: .value(62), byte2: .any)
+        var edited = MidiControlsSpec(json: spec.json)
+        edited.controls[.go] = MidiControlSpec(command: .noteOn, byte1: .value(60), byte2: .any)
+        XCTAssertEqual(edited.json["controls"]?.arrayValue?.count, 3)
+        XCTAssertEqual(MidiControlsSpec(json: edited.json).controls[.auditionGo], spec.controls[.auditionGo])
+    }
+
     func testAMidiCueReadsItsKindWithCoreDefaults() throws {
         let spec = try XCTUnwrap(MidiCueSpec(kind: JSONValue.parse(#"{"type":"midi","patch":null}"#)))
         XCTAssertEqual(spec.command, .noteOn)
@@ -712,7 +723,7 @@ final class MidiTests: XCTestCase {
         window.layoutIfNeeded()
         let pane = sc.midiControlsPane
         let page = pane.view.convert(pane.view.bounds, to: nil)
-        for action in OscControlAction.allCases {
+        for action in OscControlAction.listed {
             let views: [NSView] = [
                 pane.commandPopups[action], pane.byte1Fields[action], pane.byte2Fields[action],
                 pane.captureButtons[action],

@@ -1416,6 +1416,52 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     assert!(!s.shows(words::IMPORT_KEYS));
 }
 
+/// A settings file from before a key existed still brings its keys in: the missing one gets its
+/// default, or none where the file gives that key to another action.
+#[test]
+fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    let file: PathBuf = s.dir.path().join("older.openlabsettings");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |s| s.shows(words::EXPORTED));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let keys = json["settings"]["hotkeys"].as_object_mut().unwrap();
+    let preview = keys.remove("audition_preview").unwrap();
+    let go = keys.remove("audition_go").unwrap();
+    keys.insert("pause_all".into(), preview);
+    std::fs::write(&file, json.to_string()).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::IMPORT);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    s.click(words::group(
+        openlab_app::ui::settings::transfer::Group::Keys,
+    ));
+    s.click(words::IMPORT_GO);
+    s.settle();
+    let keys = s.store().workspace().settings.hotkeys.clone();
+    let default = openlab_core::TransportHotkeys::default();
+    assert_eq!(keys.pause_all, default.audition_preview);
+    assert_eq!(keys.audition_preview, None);
+    assert_eq!(serde_json::to_value(keys.audition_go).unwrap(), go);
+}
+
+/// The audition actions cannot be carried out yet, so neither controls page offers a row for one.
+#[test]
+fn the_controls_pages_have_no_audition_rows() {
+    for page in [words::PAGE_OSC_CONTROLS, words::PAGE_MIDI_CONTROLS] {
+        let s = settings(page);
+        assert!(s.shows(OscControlAction::PreviewSelected.words()), "{page}");
+        for action in [
+            OscControlAction::AuditionGo,
+            OscControlAction::AuditionPreview,
+        ] {
+            assert!(!s.shows(action.words()), "{page}");
+        }
+    }
+}
+
 /// The Audio group brings a patch the workspace already has the effects and pairs of its cue
 /// outputs and device outputs with their levels, and takes away what the file does not list.
 #[test]

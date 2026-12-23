@@ -18,9 +18,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use openlab_core::protocol::DocId;
-use openlab_core::{OscAccess, OscRight, OscRights};
+use openlab_core::{OscAccess, OscControlAction, OscRight, OscRights};
 use rosc::OscMessage;
 use serde_json::json;
+
+use crate::control::NO_AUDITION;
 
 pub use codec::{
     DecodeError, EncodeError, HIDDEN_PASSCODE, MAX_ARRAY_DEPTH, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
@@ -169,6 +171,8 @@ pub fn named_workspaces(packet: &[u8]) -> Option<Vec<String>> {
     Some(named)
 }
 
+/// How often a doc's refused auditions are put in the show log.
+const AUDITION_WARNING_EVERY: Duration = Duration::from_secs(10);
 /// Most (peer, name) pairs remembered as warned about an ambiguous name.
 const MAX_AMBIGUOUS_WARNED: usize = 64;
 
@@ -208,6 +212,8 @@ pub struct Osc {
     /// Per doc, the capture wait that already took its message: the copy says a wait is on
     /// until the engine's answer comes back, and a second message must not fill it again.
     captured: HashMap<DocId, u64>,
+    /// When a refused audition was last put in the show log for a doc.
+    audition_warned: HashMap<DocId, Duration>,
 }
 
 impl Default for Osc {
@@ -264,6 +270,7 @@ impl Osc {
             call_match_budget: MATCH_BUDGET,
             log_received: false,
             captured: HashMap::new(),
+            audition_warned: HashMap::new(),
         }
     }
 
@@ -412,6 +419,7 @@ impl Osc {
     pub fn close_doc(&mut self, doc: DocId) {
         self.docs.remove(&doc);
         self.captured.remove(&doc);
+        self.audition_warned.remove(&doc);
     }
 
     /// Handles one UDP datagram from `peer` (`now` is monotonic time since the engine started),
@@ -588,6 +596,8 @@ impl Osc {
         self.docs
             .retain(|doc, _| docs.iter().any(|d| d.doc == *doc));
         self.captured
+            .retain(|doc, _| docs.iter().any(|d| d.doc == *doc));
+        self.audition_warned
             .retain(|doc, _| docs.iter().any(|d| d.doc == *doc));
     }
 
@@ -807,6 +817,26 @@ impl Osc {
         ));
     }
 
+    /// Says in the show log why an audition control did nothing, at most once in
+    /// [`AUDITION_WARNING_EVERY`] for each doc: a device may repeat it many times a second.
+    fn warn_audition(
+        &mut self,
+        peer: Peer,
+        now: Duration,
+        doc: DocId,
+        action: OscControlAction,
+        out: &mut Outcome,
+    ) {
+        let last = self.audition_warned.get(&doc);
+        if last.is_some_and(|t| now.saturating_sub(*t) < AUDITION_WARNING_EVERY) {
+            return;
+        }
+        self.audition_warned.insert(doc, now);
+        let (ip, words) = (peer.ip(), action.words());
+        out.warnings
+            .push(format!("OSC from {ip}: {words}: {NO_AUDITION}"));
+    }
+
     fn wrong_workspace(
         &mut self,
         peer: Peer,
@@ -901,6 +931,12 @@ impl Osc {
             self.stats.denied += 1;
             self.push_reply(&ask, &Reply::denied(), out);
             return false;
+        }
+        if let Address::Control(
+            action @ (OscControlAction::AuditionGo | OscControlAction::AuditionPreview),
+        ) = &parsed.address
+        {
+            self.warn_audition(peer, now, doc, *action, out);
         }
         let resolved = resolve(show, parsed, args, &mut self.call_match_budget);
         if resolved.unknown {

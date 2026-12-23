@@ -601,7 +601,9 @@
 "settings.oscControls.captureFor" = "Take the address of the next OSC message for %@";
 "settings.oscControls.refused" = "The address “%@” was not kept. %@";
 "settings.oscControls.action.go" = "GO";
+"settings.oscControls.action.audition_go" = "Audition GO";
 "settings.oscControls.action.preview_selected" = "Preview Selected";
+"settings.oscControls.action.audition_preview" = "Audition Preview";
 "settings.oscControls.action.load_selected" = "Load";
 "settings.oscControls.action.panic_selected" = "Panic Selected";
 "settings.oscControls.action.pause_resume_selected" = "Pause or Resume Selected";
@@ -632,6 +634,8 @@
 "keymap.action.cycle_continue" = "Continue mode";
 "keymap.action.toggle_flag" = "Flag or unflag";
 "keymap.action.cycle_target_type" = "Switch target type";
+"keymap.action.audition_go" = "Audition GO";
+"keymap.action.audition_preview" = "Audition Preview";
 "cuelist.target.noPatch" = "No output patch to aim at: add one in Workspace Settings > Audio.";
 "settings.tab.audio" = "Audio";
 "settings.tab.osc" = "OSC";

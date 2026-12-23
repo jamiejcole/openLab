@@ -490,13 +490,13 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             Self.header("settings.midiControls.col.byte1"), Self.header("settings.midiControls.col.byte2"),
             NSGridCell.emptyContentView, NSGridCell.emptyContentView, NSGridCell.emptyContentView,
         ])
-        for action in OscControlAction.allCases { rows.addRow(with: controlRow(action)) }
-        let selected = OscControlAction.allCases.filter { !$0.isWorkspaceWide }
-        let wide = OscControlAction.allCases.filter(\.isWorkspaceWide)
+        for action in OscControlAction.listed { rows.addRow(with: controlRow(action)) }
+        let selected = OscControlAction.listed.filter { !$0.isWorkspaceWide }
+        let wide = OscControlAction.listed.filter(\.isWorkspaceWide)
         for (actions, key) in [
             (selected, "settings.oscControls.note.selected"), (wide, "settings.oscControls.note.all"),
         ] {
-            guard let first = OscControlAction.allCases.firstIndex(of: actions[0]) else { continue }
+            guard let first = OscControlAction.listed.firstIndex(of: actions[0]) else { continue }
             let at = first + 1
             let range = NSRange(location: at, length: actions.count)
             let line = NSBox()
@@ -591,7 +591,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         musicalCheck.state = spec.musical ? .on : .off
         if force || mscDeviceField.currentEditor() == nil { mscDeviceField.stringValue = String(spec.mscDeviceID) }
         for c in [channelPopup, mscCheck, musicalCheck, mscDeviceField] as [NSControl] { c.isEnabled = editable }
-        for action in OscControlAction.allCases {
+        for action in OscControlAction.listed {
             let row = spec.controls[action]
             let waiting = captureAction == action
             if let popup = commandPopups[action] {
