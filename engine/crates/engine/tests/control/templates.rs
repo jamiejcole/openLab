@@ -1132,3 +1132,77 @@ fn a_new_workspace_from_a_template_is_in_edit_mode_with_full_paths() {
             .show_mode
     );
 }
+
+/// A show opened, or saved, through a link to a template is that template's file.
+#[cfg(unix)]
+#[test]
+fn a_template_open_through_a_link_of_another_name_is_not_changed() {
+    let mut r = rig(memos(&[1]));
+    let changes = || {
+        [
+            delete("Tour"),
+            Request::RenameTemplate {
+                name: "Tour".into(),
+                new_name: "Other".into(),
+            },
+            Request::SaveTemplate {
+                name: "Tour".into(),
+                replace: true,
+            },
+        ]
+    };
+    put(&r, "Tour", &memos(&[5]));
+    let link = r.env.show_dir().join("My Show.openlab");
+    std::os::unix::fs::symlink(file(&r, "Tour"), &link).unwrap();
+    let path = link.to_string_lossy().into_owned();
+    let open = Request::Open {
+        path: path.clone(),
+        recovery: None,
+    };
+    for how in [open, Request::SaveAs { path }] {
+        let first = r.s.control().doc_ids()[0];
+        let doc = match how {
+            Request::Open { .. } => opened(request(&mut r.s, how)),
+            how => {
+                ok(request(&mut r.s, how));
+                first
+            }
+        };
+        let bytes = fs::read(file(&r, "Tour")).unwrap();
+        for change in changes() {
+            assert_eq!(code(request(&mut r.s, change)), ErrorCode::AlreadyOpen);
+        }
+        assert_eq!(fs::read(file(&r, "Tour")).unwrap(), bytes);
+        if doc != first {
+            r.s.close_doc(doc, true).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_template_is_not_opened_while_it_is_being_changed() {
+    let mut d = disk(memos(&[1]));
+    put(&d.r, "Tour", &memos(&[5]));
+    d.held.armed.store(true, Ordering::SeqCst);
+    let mut deleting = post(&mut d.r, delete("Tour"));
+    assert!(d.r.s.wait_for(|_| d.held.entered.load(Ordering::SeqCst)));
+    let path = file(&d.r, "Tour").to_string_lossy().into_owned();
+    let id = d.r.s.request_id();
+    let message = ClientMessage::Request {
+        id,
+        request: Request::Open {
+            path,
+            recovery: None,
+        },
+    };
+    let (reply, mut opening) = openlab_engine::control::reply_channel();
+    d.r.s
+        .control_mut()
+        .handle(openlab_engine::control::Inbox::Client { message, reply });
+    assert!(d.r.s.wait_for(|c| c.doc_answers_posted() == 1));
+    assert!(d.r.s.wait_for(|c| c.docs_busy() == 1), "the delete only");
+    assert_eq!(code(answer(&mut opening)), ErrorCode::AlreadyOpen);
+    d.held.release();
+    assert!(d.r.s.wait_for(|c| c.docs_busy() == 0));
+    ok(answer(&mut deleting));
+}

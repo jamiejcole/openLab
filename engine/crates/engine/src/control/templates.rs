@@ -26,8 +26,8 @@ use super::docs::{MAX_STUCK_WORKERS, load_show_text, random_id, read_show_text, 
 use super::inbox::reply;
 use super::{Control, DocId, Inbox, ReplyTx, fail, ok};
 use crate::persist::{
-    AppDirs, PersistError, Template, file_key, find_template, lexical_key, list_templates,
-    media_path, rename_template, write_template,
+    AppDirs, PersistError, Template, file_key, find_template, list_templates, media_path,
+    rename_template, write_template,
 };
 
 /// Templates a listing answers with.
@@ -75,19 +75,22 @@ pub(super) fn existing(folder: &Path, name: &str) -> Result<Template, Failure> {
         })
 }
 
-/// Refuses to change the file of an open workspace (`claimed`: their show files).
-fn unclaimed(template: &Template, claimed: &[PathBuf]) -> Result<(), Failure> {
+/// The show files of the open workspaces.
+pub(super) struct Claims {
+    /// Resolved already ([`file_key`]), so nothing is asked of their volumes.
+    keys: Vec<String>,
+    /// Being opened or saved: resolved here.
+    unresolved: Vec<PathBuf>,
+}
+
+/// Refuses to change the file of an open workspace.
+fn unclaimed(template: &Template, claimed: &Claims) -> Result<(), Failure> {
     // A link is renamed or deleted itself, whatever it points at.
     if !fs::symlink_metadata(&template.path).is_ok_and(|m| m.is_file()) {
         return Ok(());
     }
-    // Only a show file of the same name is looked up on its disk: one elsewhere, on a volume
-    // that may not answer, must not hold this up.
-    let name = |p: &Path| p.file_name().and_then(|n| n.to_str()).map(template_key);
-    let held = claimed.iter().any(|p| {
-        lexical_key(p) == lexical_key(&template.path)
-            || (name(p) == name(&template.path) && file_key(p) == file_key(&template.path))
-    });
+    let key = file_key(&template.path);
+    let held = claimed.keys.contains(&key) || claimed.unresolved.iter().any(|p| file_key(p) == key);
     if held {
         return Err((
             ErrorCode::AlreadyOpen,
@@ -176,12 +179,18 @@ pub(super) enum Job {
 }
 
 impl Job {
+    /// The templates whose files it changes.
+    fn at(&self) -> Vec<String> {
+        match self {
+            Self::Save { name, .. } | Self::Delete { name } => vec![name.clone()],
+            Self::Rename { name, new_name } => vec![name.clone(), new_name.clone()],
+            Self::List | Self::SetDefault { .. } => Vec::new(),
+        }
+    }
+
     /// Whether it changes a template file.
     fn changes(&self) -> bool {
-        matches!(
-            self,
-            Self::Save { .. } | Self::Rename { .. } | Self::Delete { .. }
-        )
+        !self.at().is_empty()
     }
 }
 
@@ -249,7 +258,7 @@ fn save(
     name: &str,
     replace: bool,
     from: SaveFrom,
-    claimed: &[PathBuf],
+    claimed: &Claims,
     fault: bool,
     commit: &dyn Fn() -> bool,
 ) -> Result<Done, Failure> {
@@ -292,7 +301,7 @@ fn save(
 fn run(
     folder: &Path,
     job: Job,
-    claimed: &[PathBuf],
+    claimed: &Claims,
     fault: bool,
     commit: &dyn Fn() -> bool,
 ) -> Result<Done, Failure> {
@@ -357,7 +366,7 @@ struct Order {
     ticket: u64,
     folder: PathBuf,
     job: Job,
-    claimed: Vec<PathBuf>,
+    claimed: Claims,
     fault: bool,
     state: Arc<AtomicU8>,
 }
@@ -373,6 +382,8 @@ struct Running {
     id: RequestId,
     reply: ReplyTx,
     started: Instant,
+    /// The templates it saves over, renames or deletes.
+    at: Vec<String>,
     changes: bool,
     state: Arc<AtomicU8>,
 }
@@ -480,6 +491,14 @@ impl Control {
             .app_dirs
             .as_ref()
             .map(AppDirs::templates_dir)
+    }
+
+    /// The files the change under way is at, until it is answered.
+    pub(super) fn templates_changing(&self) -> Vec<PathBuf> {
+        let at = self.eng.templates.running.iter().flat_map(|r| &r.at);
+        self.templates_folder()
+            .map(|folder| at.map(|n| folder.join(format!("{n}.openlab"))).collect())
+            .unwrap_or_default()
     }
 
     /// The name check every request that takes a template name makes; answers a refusal.
@@ -612,7 +631,9 @@ impl Control {
                 }
                 continue;
             };
-            let claimed = self.claimed_paths(None);
+            let (keys, unresolved) = self.show_claims();
+            let claimed = Claims { keys, unresolved };
+            let at = job.at();
             #[cfg(any(test, feature = "test-support"))]
             let fault = self
                 .eng
@@ -652,6 +673,7 @@ impl Control {
                     id,
                     reply: to,
                     started: self.eng.config.stall_clock.now(),
+                    at,
                     changes,
                     state,
                 });

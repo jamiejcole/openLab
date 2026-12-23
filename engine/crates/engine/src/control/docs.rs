@@ -232,6 +232,8 @@ pub struct DocParts {
     weight: openlab_core::Weight,
     /// The show file it came from or is bound to; `None` for an autosave restored as untitled.
     path: Option<PathBuf>,
+    /// [`file_key`] of `path`.
+    show_key: Option<String>,
     /// Has changes the show file lacks (restored from an autosave).
     dirty: bool,
     notices: Vec<WireWarning>,
@@ -286,6 +288,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
     DocParts {
         weight: openlab_core::Weight::of(model.ws()),
         model,
+        show_key: path.as_deref().map(file_key),
         path,
         dirty,
         notices,
@@ -641,6 +644,9 @@ pub(super) struct Docs {
 
 /// One workspace's file state: its saves and autosave in flight, autosave pacing, load notices.
 pub(super) struct DocFile {
+    /// The show file itself ([`file_key`]), resolved off the control thread at open and at
+    /// each save: what the templates thread compares with.
+    show_key: Option<String>,
     saves: Vec<PendingSave>,
     autosave: Option<AutosaveRx>,
     /// The show path the autosave in flight writes the recovery file of.
@@ -690,6 +696,7 @@ impl DocFile {
     pub(super) fn new() -> Self {
         Self {
             moves_taken_up: 0,
+            show_key: None,
             saves: Vec::new(),
             autosave: None,
             autosave_path: None,
@@ -1997,7 +2004,7 @@ impl DocCx<'_> {
                 for warning in report.warnings {
                     self.log(LogLevel::Warn, warning);
                 }
-                self.saved(&save, report.prepared);
+                self.saved(&save, report.key, report.prepared);
                 for (id, to) in &save.waiters {
                     reply(to, ok(*id, None));
                 }
@@ -2017,7 +2024,12 @@ impl DocCx<'_> {
 
     /// A save of this workspace is on disk; `prepared` is what the writer thread made of a Save
     /// As into another folder ([`prepare_move`]).
-    fn saved(&mut self, save: &PendingSave, prepared: Option<Box<dyn std::any::Any + Send>>) {
+    fn saved(
+        &mut self,
+        save: &PendingSave,
+        key: Option<String>,
+        prepared: Option<Box<dyn std::any::Any + Send>>,
+    ) {
         // A copy that answered while this save was written still has parts waiting: they go in
         // before the move re-spells the cues, which their check of each cue's file relies on.
         if self.doc.show_path.as_deref() != Some(save.path.as_path()) {
@@ -2067,6 +2079,7 @@ impl DocCx<'_> {
         if let Some(unused) = moved {
             self.eng.docs.discard(unused);
         }
+        self.doc.file.show_key = key;
         // The save removed the recovery file of its path (and wrote none).
         self.doc
             .file
@@ -2667,7 +2680,9 @@ impl Control {
             );
             return;
         }
-        let others = self.claimed_paths(None);
+        let mut others = self.claimed_paths(None);
+        // A template being saved, renamed or deleted is not opened until that is answered.
+        others.extend(self.templates_changing());
         let config = match self.eng.engine_config(DocId(self.eng.next_doc)) {
             Ok(config) => config,
             Err(e) => {
@@ -2782,6 +2797,22 @@ impl Control {
             blank,
             config,
         }
+    }
+
+    /// The open shows for the templates thread: the files already resolved, and the paths
+    /// that are not (an open or a save in flight), which it resolves itself.
+    pub(super) fn show_claims(&self) -> (Vec<String>, Vec<PathBuf>) {
+        let mut keys = Vec::new();
+        let mut unresolved = Vec::new();
+        for doc in &self.docs {
+            match &doc.file.show_key {
+                Some(key) => keys.push(key.clone()),
+                None => unresolved.extend(doc.show_path.clone()),
+            }
+            unresolved.extend(doc.file.saves.iter().map(|s| s.path.clone()));
+        }
+        unresolved.extend(self.eng.docs.pending.as_ref().and_then(|p| p.path.clone()));
+        (keys, unresolved)
     }
 
     /// The show files docs other than `except` hold or are writing (saves in flight), and the
@@ -3107,6 +3138,7 @@ impl Control {
             mut model,
             weight,
             path,
+            show_key,
             mut dirty,
             notices,
             repairs,
@@ -3151,6 +3183,7 @@ impl Control {
         let mut doc = Doc::new(&self.eng, doc_id, model, weight, path, media);
         doc.checks = checks;
         doc.show_mode = show_mode;
+        doc.file.show_key = show_key;
         doc.file.notices = notices;
         doc.file.restored_from = restored_from;
         doc.revision = 1;
@@ -3581,11 +3614,12 @@ impl Control {
         self.eng.docs.answered.load(Ordering::SeqCst)
     }
 
-    /// Document workers abandoned in a stalled read that have not returned yet.
+    /// Templates threads abandoned on a stalled volume that have not ended yet.
     pub fn stuck_templates(&self) -> usize {
         self.eng.templates.stuck_threads()
     }
 
+    /// Document workers abandoned in a stalled read that have not returned yet.
     pub fn stuck_doc_workers(&self) -> usize {
         self.eng.docs.stuck.load(Ordering::SeqCst)
     }
