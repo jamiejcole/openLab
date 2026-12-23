@@ -6713,6 +6713,28 @@ fn an_open_menu_has_the_keys_to_itself() {
     });
 }
 
+/// A menu left open while another program comes to the front is closed on the way back, as on the
+/// Mac, so the GO key starts the show.
+#[test]
+fn a_menu_closes_when_its_window_is_left_and_go_works_on_the_way_back() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let row = s.row("1 \u{b7} cue 1");
+    let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    s.click_at(pos2(row.right() - 27.0, row.center().y), NONE);
+    s.settle();
+    assert!(s.shows(follow), "the continue menu is open");
+    for front in [false, true] {
+        s.h.event(Event::WindowFocused(front));
+        s.settle();
+        assert!(!s.shows(follow), "the menu is gone");
+    }
+    s.key(NONE, Key::Space);
+    s.until("cue 1 plays", |s| {
+        s.store().state(cue_id(1)).state == WireCueState::Running
+    });
+}
+
 /// A drag scrolls the list only from inside it, near an edge: one begun at the toolbar above it
 /// leaves it where it is.
 #[test]

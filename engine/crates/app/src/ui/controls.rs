@@ -829,14 +829,22 @@ fn popovers() -> eframe::egui::Id {
 
 /// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
 /// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
-/// reaches the app.
+/// reaches the app. One whose window is left for another closes here, as on the Mac: still open
+/// on the way back it would hold the GO key.
 pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
-    use eframe::egui::Popup;
+    use eframe::egui::{Event, Popup};
     if !Popup::is_any_open(ctx) {
         return false;
     }
     let known = ctx.data(|data| data.get_temp::<Vec<eframe::egui::Id>>(popovers()));
-    !known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id)))
+    if known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id))) {
+        return false;
+    }
+    let left = ctx.input(|i| i.events.contains(&Event::WindowFocused(false)));
+    if left {
+        Popup::close_all(ctx);
+    }
+    !left
 }
 
 /// The line between two groups of a menu's items.
