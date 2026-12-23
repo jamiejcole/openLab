@@ -95,6 +95,10 @@ extension AppController {
     /// selection can move with the playhead before the Task runs, and the command is for what the
     /// operator saw.
     func performNow(_ command: TransportCommand, isRepeat: Bool) {
+        if command == .panic {
+            if !isRepeat { panicNow() }
+            return
+        }
         let front = frontController
         let cues = front?.keyList.selectedIDs()
         Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues) }
@@ -228,31 +232,53 @@ extension AppController {
     }
 
     /// Takes the guides off every route of `store` that shows them, and the test grids off every
-    /// region (both cover a display); nil when none shows.
+    /// region (both cover a display), sent before this returns; the task ends with the answers. Nil when
+    /// none shows.
     static func hideGuides(on store: WorkspaceStore) -> Task<Void, Never>? {
         let routes = store.videoOutputs.routes.filter(\.guides).map(\.route)
         let grids = store.videoOutputs.stages.filter { !$0.grids.isEmpty }
-        guard !routes.isEmpty || !grids.isEmpty else { return nil }
-        return Task {
-            if !routes.isEmpty { _ = await store.setRouteGuides(routes, show: false) }
-            for s in grids { _ = await store.setRegionGrids(s.stage, regions: s.grids, show: false) }
+        var asks = grids.map { Request.setRegionGrids(stage: $0.stage, regions: $0.grids, show: false) }
+        if !routes.isEmpty { asks.insert(.setRouteGuides(routes: routes, show: false), at: 0) }
+        guard !asks.isEmpty else { return nil }
+        let (answers, answered) = AsyncStream.makeStream(of: Void.self)
+        for ask in asks {
+            store.client.sendNow({ .request(id: $0, ask) }, completion: { _ in answered.yield() })
+        }
+        return Task { [count = asks.count] in
+            var left = count
+            for await _ in answers {
+                left -= 1
+                if left == 0 { return }
+            }
         }
     }
 
     /// Esc: every workspace, by the engine's app-scope panic. The app's own black over the stages'
     /// displays goes at once, whether or not an engine answers: the operator is never locked out.
-    func panicAll() async -> Result<OkBody, EngineError> {
+    func panicAll() async -> Result<OkBody, EngineError> { await panicNow().value }
+
+    /// `panicAll`, everything sent before this returns: an alert opened from a task holds the main queue
+    /// while it is up, and a panic queued there as a task would go out only once the alert is closed.
+    @discardableResult
+    func panicNow() -> Task<Result<OkBody, EngineError>, Never> {
         backstop.dismiss()
-        // Alignment guides cover their display like a stage does: Esc takes them off too (each
-        // workspace's ticked routes, sent while the panic is), so they never lock the operator out.
-        let hides = session.orderedStores.compactMap { Self.hideGuides(on: $0.store) }
-        let result = await session.panicAll()
-        for hide in hides { await hide.value }
-        if case .failure(let e) = result {
-            beep()
-            for (_, store) in session.orderedStores { log(e, on: store) }
+        let (answers, answer) = AsyncStream.makeStream(of: Result<OkBody, EngineError>.self)
+        session.panicAll { [weak self] result in
+            if case .failure(let e) = result, let self {
+                beep()
+                for (_, store) in session.orderedStores { log(e, on: store) }
+            }
+            answer.yield(result)
+            answer.finish()
         }
-        return result
+        // Alignment guides cover their display like a stage does: Esc takes them off too (each
+        // workspace's ticked routes, sent with the panic), so they never lock the operator out.
+        let hides = session.orderedStores.compactMap { Self.hideGuides(on: $0.store) }
+        return Task {
+            for hide in hides { await hide.value }
+            for await result in answers { return result }
+            return .failure(.disconnected)
+        }
     }
 
     /// Sends a transport action. A refused or undeliverable one (not connected, timeout, refusal)

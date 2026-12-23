@@ -319,7 +319,7 @@ final class AppController {
     func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         frontController?.endLostGesture()
         if Self.isPanicKey(event) {
-            firePanic()
+            panicNow()
             return event
         }
         guard !isRecordingKey(), let chord = KeyChord(event: event) else { return event }
@@ -424,7 +424,7 @@ final class AppController {
         // A repeat is the held key; a fresh press always fires (a lost key-up must not mute the key).
         if event.isARepeat { return true }
         heldHotkeys[event.keyCode] = hotkey
-        Task { await sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: false) }
+        sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: false)
         return true
     }
 
@@ -435,9 +435,11 @@ final class AppController {
             alt: m?["alt"] == .bool(true), command: m?["command"] == .bool(true))
     }
 
-    /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all).
-    private func sendHotkey(key: String, modifiers: HotkeyModifiers, up: Bool) async {
-        if case .failure(let e) = await session.hotkey(key: key, modifiers: modifiers, up: up) {
+    /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all). Sent
+    /// before this returns: the key let go with an alert up ends its cue then, not when the alert closes.
+    private func sendHotkey(key: String, modifiers: HotkeyModifiers, up: Bool) {
+        session.hotkey(key: key, modifiers: modifiers, up: up) { [weak self] result in
+            guard case .failure(let e) = result, let self else { return }
             beep()
             for (_, store) in session.orderedStores { log(e, on: store) }
         }
@@ -466,10 +468,8 @@ final class AppController {
         goKeysDown.remove(event.keyCode)
         guard let hotkey = heldHotkeys.removeValue(forKey: event.keyCode), let key = hotkey["key"]?.stringValue
         else { return }
-        Task { await sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: true) }
+        sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: true)
     }
-
-    private func firePanic() { Task { _ = await panicAll() } }
 
     private nonisolated static func isPanicKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .function])

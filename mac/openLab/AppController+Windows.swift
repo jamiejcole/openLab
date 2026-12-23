@@ -21,7 +21,7 @@ extension AppController {
             wc.onGo = { [weak self, weak wc] in Task { await self?.go(store, list: wc?.cueList) } }
             wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }
             wc.onResumeAll = { [weak self] in Task { await self?.run(.resumeAll, on: store) } }
-            wc.onPanic = { [weak self] in Task { _ = await self?.panicAll() } }
+            wc.onPanic = { [weak self] in _ = self?.panicNow() }
             wc.onResetAll = { [weak self] in Task { await self?.run(.resetAll, on: store) } }
             wc.onCommand = { [weak self, weak wc] command, cues in
                 Task { await self?.perform(command, on: wc, cues: cues, list: wc?.cueList) }

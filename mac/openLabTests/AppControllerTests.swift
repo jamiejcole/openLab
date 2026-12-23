@@ -5658,6 +5658,47 @@ final class AppControllerTests: XCTestCase {
         assertNoBeep(tap, 1, beeps, "nothing running")
     }
 
+    /// Esc with an alert up that a task opened (a save that failed, with cues playing): the main queue then
+    /// serves nothing until the alert closes, so the panic, and the end of the guides, are sent by the press
+    /// itself. Esc leaves the alert, whose one button is not a Cancel, where it is.
+    func testEscPanicsWhileAnAlertOpenedByATaskIsUp() async throws {
+        let (wc, _) = try keyWindow { $0.cueList.outlineView }
+        final class Seen: @unchecked Sendable {
+            var panics = 0
+            var pressed = false
+        }
+        let seen = Seen()
+        nonisolated(unsafe) let test = self
+        // Each turn of the run loop until the alert is up.
+        let esc = Timer(timeInterval: 0.01, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard !seen.pressed, let window = NSApp.modalWindow else { return }
+                seen.pressed = true
+                try? test.pressEsc(in: window)
+                seen.panics = test.panics().count
+                NSApp.stopModal()  // the alert's one button, as the operator presses it later
+            }
+        }
+        let deadline = Timer(timeInterval: 5, repeats: false) { _ in
+            MainActor.assumeIsolated { NSApp.stopModal() }
+        }
+        await Task { @MainActor in
+            for timer in [esc, deadline] {
+                RunLoop.main.add(timer, forMode: .common)
+                RunLoop.main.add(timer, forMode: .modalPanel)
+            }
+            app.alerts = AppKitAlerts()
+            saveURL = URL(fileURLWithPath: "/no-such-folder/Show.openlab")
+            _ = await app.saveWorkspace(wc.store, asNew: true)
+        }.value
+        esc.invalidate()
+        deadline.invalidate()
+        XCTAssertTrue(seen.pressed, "the alert was up")
+        XCTAssertEqual(seen.panics, 1, "the panic was sent by the press, with the alert still up")
+        try await real.advance(seconds: 1)  // past the show's 0.5 s panic time
+        await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
+    }
+
     func testDoubleEscStopsAtOnceWithoutABeep() async throws {
         let tap = try CancelTap()
         defer { tap.restore() }

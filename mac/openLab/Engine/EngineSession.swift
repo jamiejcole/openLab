@@ -197,9 +197,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         return result.map { _ in () }
     }
 
-    /// App-scope panic (Esc): every open workspace.
-    func panicAll() async -> Result<OkBody, EngineError> {
-        await appClient.send { .panic(id: $0) }
+    /// App-scope panic (Esc): every open workspace, sent before this returns.
+    func panicAll(answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
+        appClient.sendNow({ .panic(id: $0) }, completion: answered)
     }
 
     /// Engine-wide: with `networkDisabled`, Network cues run but send nothing (PB-10); `midi` the MIDI
@@ -219,9 +219,12 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         await appClient.send { .request(id: $0, .setTimecodeInputOverride(disabled: disabled)) }
     }
 
-    /// App-scope cue hotkey: the engine matches it in every open workspace.
-    func hotkey(key: String, modifiers: HotkeyModifiers, up: Bool) async -> Result<OkBody, EngineError> {
-        await appClient.send { .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }
+    /// App-scope cue hotkey: the engine matches it in every open workspace. Sent before this returns.
+    func hotkey(
+        key: String, modifiers: HotkeyModifiers, up: Bool,
+        answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void
+    ) {
+        appClient.sendNow({ .hotkey(id: $0, key: key, modifiers: modifiers, up: up) }, completion: answered)
     }
 
     /// Set once `shutdown` began: the engine's end that follows is not a crash.
