@@ -9422,6 +9422,7 @@ fn a_fade_cue_fades_a_video_cues_sound() {
         cue(
             n,
             CueKind::Fade {
+                effects: Default::default(),
                 target: Some(id(1)),
                 duration: 0.5,
                 curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -11942,6 +11943,7 @@ fn picture_fade(
     cue(
         n,
         CueKind::Fade {
+            effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: openlab_core::FadeCueCurve::like(curve),
