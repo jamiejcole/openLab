@@ -628,7 +628,8 @@ fn performance_budgets() {
 /// as the budgets' (10,550 cues): no wake that does one of them, and so no GO that comes
 /// meanwhile, takes longer than an edit may. The show computer's own stop of 4,096 cues, by name
 /// or by Stop All, is one piece and has twice that (by name it took 660 ms, when each stop looked
-/// at every cue that runs).
+/// at every cue that runs). Four people who send all they can of everything make no wake longer
+/// than one does.
 fn guest_budget(limit: Duration) {
     use openlab_core::protocol::{Request, RequestId, TransportAction};
     use openlab_core::{
@@ -692,30 +693,34 @@ fn guest_budget(limit: Duration) {
     };
     s.send(request(Request::SetSharing { on: true }));
     let door = GuestDoor::new(&guests, s.inbox());
-    let key = CollabKey::from_hash([1; 32]);
-    let asks = {
-        let (door, key) = (door.clone(), key.clone());
-        std::thread::spawn(move || door.remember(&key, "Desk"))
-    };
-    while !asks.is_finished() {
-        s.wait_step();
+    let join = |s: &mut OfflineShow, n: u8| {
+        let key = CollabKey::from_hash([n; 32]);
+        let asks = {
+            let (door, key) = (door.clone(), key.clone());
+            std::thread::spawn(move || door.remember(&key, "Desk"))
+        };
+        while !asks.is_finished() {
+            s.wait_step();
+            s.tick();
+        }
+        let rights = CollabRights::ALL;
+        s.send(request(Request::SetGuestRights {
+            key: key.clone(),
+            rights,
+        }));
+        let mut answer = door.join(openlab_engine::control::guests::JoinRequest {
+            key,
+            name: "Desk".into(),
+            address: "192.0.2.1".into(),
+            workspace: None,
+        });
         s.tick();
-    }
-    let rights = CollabRights::ALL;
-    s.send(request(Request::SetGuestRights {
-        key: key.clone(),
-        rights,
-    }));
-    let mut answer = door.join(openlab_engine::control::guests::JoinRequest {
-        key,
-        name: "Desk".into(),
-        address: "192.0.2.1".into(),
-        workspace: None,
-    });
-    s.tick();
-    let JoinAnswer::Joined(line, mut feed) = answer.try_recv().unwrap() else {
-        panic!("did not join");
+        let JoinAnswer::Joined(line, feed) = answer.try_recv().unwrap() else {
+            panic!("did not join");
+        };
+        (line, feed)
     };
+    let (line, mut feed) = join(&mut s, 1);
 
     let spread = |n: usize| -> Vec<CueId> { (0..n).map(|i| ids[i * (ids.len() / n)]).collect() };
     // The largest of its kind that is let in.
@@ -752,6 +757,9 @@ fn guest_budget(limit: Duration) {
     };
     let list = s.control().workspace().cue_lists[0].id;
     let top = s.control().workspace().cue_lists[0].cues.len();
+    let ws_cues: Vec<CueId> = (s.control().workspace().cue_lists[0].cues.iter())
+        .map(|c| c.id)
+        .collect();
     let added = |round: usize, n: usize| {
         let mut c = cue(1_000_000 + (round * 5000 + n) as u128, CueKind::Memo);
         c.number = None;
@@ -774,6 +782,28 @@ fn guest_budget(limit: Duration) {
     let paste = |round: usize, n: usize| Command::Paste {
         at: at(top / 2),
         cues: (0..n).map(|i| added(round, 2500 + i)).collect(),
+    };
+    // Cues of the main list that play nothing, other ones each round.
+    let last = |round: usize, n: usize| {
+        let row = &ws_cues[ws_cues.len() - 300 * round..];
+        row[..n.min(300)].to_vec()
+    };
+    let removes = |round: usize, n: usize| Command::Transaction {
+        commands: (last(round, n).into_iter())
+            .map(|id| Command::RemoveCue { id })
+            .collect(),
+    };
+    let moves = |round: usize, n: usize| Command::Transaction {
+        commands: (last(round + RUNS, n).into_iter())
+            .map(|id| Command::MoveCue { id, index: 0 })
+            .collect(),
+    };
+    let numbers = |round: usize, n: usize| Command::Renumber {
+        ids: last(round + 2 * RUNS, n),
+        start: 10_000.0 * round as f64,
+        increment: 1.0,
+        prefix: String::new(),
+        suffix: String::new(),
     };
     let batch = |of: &[CueId], action: fn(CueId) -> TransportAction| TransportAction::Batch {
         actions: of.iter().map(|id| action(*id)).collect(),
@@ -850,8 +880,11 @@ fn guest_budget(limit: Duration) {
         for (what, make) in [
             ("spread adds", &adds as &dyn Fn(usize, usize) -> Command),
             ("paste", &paste),
+            ("removes", &removes),
+            ("moves", &moves),
+            ("numbers", &numbers),
         ] {
-            let command = largest(&|n| make(round, n), &ws);
+            let command = largest(&|n| make(round, n), s.control().workspace());
             send(&mut s, what, &|id| ClientMessage::Command {
                 id,
                 command: Box::new(command.clone()),
@@ -880,8 +913,23 @@ fn guest_budget(limit: Duration) {
             id,
             action: batch(&waits[..1000], stop),
         });
+        for (what, action) in [
+            ("pause of 3,096", TransportAction::PauseAll),
+            ("resume of 3,096", TransportAction::ResumeAll),
+            ("panic of 3,096", TransportAction::Panic),
+            ("reset of 3,096", TransportAction::ResetAll),
+        ] {
+            send(&mut s, what, &|id| ClientMessage::Transport {
+                id,
+                action: action.clone(),
+            });
+        }
         s.transport(TransportAction::HardStopAll);
         s.tick();
+        send(&mut s, "sequence span", &|id| ClientMessage::Request {
+            id,
+            request: Request::SequenceSpan { cue: waits[0] },
+        });
         send(&mut s, "load of a cart", &|id| ClientMessage::Transport {
             id,
             action: TransportAction::StartList { list: cart_id },
@@ -920,6 +968,78 @@ fn guest_budget(limit: Duration) {
             let least = best.entry(what).or_insert(took);
             *least = took.min(*least);
             s.take_outbound();
+        }
+    }
+
+    // Four of them send all they can of everything, and nobody's message waits for another: the
+    // show computer's GO takes the wake it comes in, and no wake is longer than one piece.
+    drop((line, feed));
+    let mut flood: Vec<_> = (1..=4).map(|n| join(&mut s, n)).collect();
+    let ws = s.control().workspace().clone();
+    let list = s.control().workspace().cue_lists[0].id;
+    for round in 1..=RUNS {
+        s.transport(TransportAction::HardStopAll);
+        let (mut longest, mut go) = (Duration::ZERO, Duration::ZERO);
+        let edit = largest(&|n| name(round, n), &ws);
+        for wake in 0..100 {
+            for (line, feed) in &mut flood {
+                while feed.try_next().is_some() {}
+                let mut send = |make: &dyn Fn(RequestId) -> ClientMessage| {
+                    next_id += 1;
+                    let sent = Some(door.clock().now_ms());
+                    let _ = line.send(make(RequestId(next_id)), sent);
+                };
+                send(&|id| ClientMessage::Command {
+                    id,
+                    command: Box::new(edit.clone()),
+                    coalesce: None,
+                });
+                for request in [
+                    Request::Snapshot,
+                    Request::Save,
+                    Request::Waveform {
+                        cue: CueId(uuid::Uuid::from_u128(910_000)),
+                        start: 0.0,
+                        end: 1.0,
+                        buckets: 1000,
+                    },
+                ] {
+                    send(&|id| ClientMessage::Request {
+                        id,
+                        request: request.clone(),
+                    });
+                }
+                for action in [
+                    batch(&waits[..90], start),
+                    batch(&waits[..1000], stop),
+                    TransportAction::Go {
+                        list,
+                        audition: false,
+                    },
+                    TransportAction::PauseAll,
+                ] {
+                    send(&|id| ClientMessage::Transport {
+                        id,
+                        action: action.clone(),
+                    });
+                }
+            }
+            let t = Instant::now();
+            if wake % 10 == 0 {
+                s.transport(start(waits[4000 + wake / 10]));
+                go = go.max(t.elapsed());
+            }
+            s.tick();
+            longest = longest.max(t.elapsed());
+            s.take_outbound();
+            time.advance(Duration::from_millis(5));
+        }
+        for (what, took) in [
+            ("four flood: a wake", longest),
+            ("four flood: the show computer's GO", go),
+        ] {
+            let least = best.entry(what).or_insert(took);
+            *least = took.min(*least);
         }
     }
     let limit_of = |what: &str| limit * if what.starts_with("host") { 2 } else { 1 };
