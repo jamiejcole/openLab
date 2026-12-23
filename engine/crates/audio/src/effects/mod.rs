@@ -21,7 +21,8 @@ mod smoothing;
 #[cfg(test)]
 pub(crate) use chain::Sabotage;
 pub use chain::{
-    BuildError, Chain, MAX_CHANNELS, MAX_EFFECTS, MAX_LINE_BYTES, MAX_TAIL_SECONDS, OUTPUT_LIMIT,
+    BuildError, Chain, ChainState, MAX_CHANNELS, MAX_EFFECTS, MAX_LINE_BYTES, MAX_TAIL_SECONDS,
+    OUTPUT_LIMIT,
 };
 pub use params::{EffectKind, EffectSpec, ParamSpec};
 pub use smoothing::TICK_FRAMES;

@@ -371,6 +371,11 @@ pub(super) struct Voice {
     /// See [`super::EffectCommand::Release`]: like `stop`, but on what goes into the effects.
     pub(super) release: Param,
     pub(super) release_end: Option<SampleTime>,
+    /// Frames it still waits for its effects without a sound ([`VoiceStart::effects_within`]):
+    /// `declick` is 0 meanwhile.
+    pub(super) waits: u64,
+    /// Its effects came in after such a wait, and nothing went through them yet.
+    pub(super) fresh_fx: bool,
     pub(super) fx: Inserts,
     /// Its sound is over and it was reported finished (`start` is gone): only its effects
     /// ring, since this sample.
@@ -491,6 +496,8 @@ impl Voice {
             stop_end: None,
             release: Param::new(1.0),
             release_end: None,
+            waits: 0,
+            fresh_fx: false,
             fx: Inserts::new(),
             ringing: None,
             ring_cost: 0,
@@ -834,7 +841,13 @@ impl Voice {
         self.underrunning = false;
         self.missed = 0;
         self.paused = None;
-        self.declick.set(1.0);
+        self.waits = if s.effects.is_none() {
+            s.effects_within
+        } else {
+            0
+        };
+        self.fresh_fx = false;
+        self.declick.set(if self.waits > 0 { 0.0 } else { 1.0 });
         (self.xdone, self.xlen) = (0, 0);
         self.moving = None;
         self.next_patch = None;
@@ -1231,7 +1244,9 @@ impl Voice {
                 self.keep_tail(p, block, scratch);
             }
             self.declick.set(0.0);
-            self.declick.ramp_to(1.0, dezip, Curve::Linear);
+            if self.waits == 0 {
+                self.declick.ramp_to(1.0, dezip, Curve::Linear);
+            }
         }
         if id != self.id {
             // Peaks so far belong to the old id; from here on they are the new id's.
@@ -1320,7 +1335,17 @@ impl Voice {
         dezip: u64,
         outbox: &mut Outbox,
     ) {
-        let silent = self.fresh || self.silent();
+        let waited = self.waits > 0;
+        let silent = self.fresh || waited || self.silent();
+        if waited {
+            self.waits = 0;
+            if self.fresh {
+                self.declick.set(1.0);
+            } else {
+                self.declick.ramp_to(1.0, dezip, Curve::Linear);
+                self.fresh_fx = true;
+            }
+        }
         if self.paused.is_some() && silent {
             // New effects hold nothing until it resumes.
             self.fx.idle = true;

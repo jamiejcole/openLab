@@ -5,7 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::gain::{Param, Shapes};
+use crate::gain::{Curve, Param, Shapes};
 use crate::meter::track_all;
 
 use super::inserts::Sound;
@@ -329,8 +329,18 @@ fn render_voice(
     }
     // The declick acts on the input, so the tails it crossfades with share the voice's gains.
     let stride = v.stride;
-    if v.declick.is_ramping() || v.declick.current() != 1.0 {
-        v.declick.fill(tmp, shapes);
+    if v.waits > 0 || v.declick.is_ramping() || v.declick.current() != 1.0 {
+        // Its effects are awaited: silence up to the sample the wait is over on.
+        let quiet = usize::try_from(v.waits).unwrap_or(len).min(len);
+        let (still, moving) = tmp.split_at_mut(quiet);
+        still.fill(0.0);
+        if quiet > 0 {
+            v.waits -= quiet as u64;
+            if v.waits == 0 {
+                v.declick.ramp_to(1.0, v.dezip, Curve::Linear);
+            }
+        }
+        v.declick.fill(moving, shapes);
         for inp in v.input.chunks_mut(stride).take(v.channels) {
             inp.iter_mut().zip(tmp.iter()).for_each(|(x, d)| *x *= d);
         }
@@ -500,7 +510,7 @@ fn render_voice(
             s.metered += acc.len() as u64;
         }
     }
-    v.fresh = false;
+    (v.fresh, v.fresh_fx) = (false, false);
 
     match outcome {
         ReadOutcome::Ended(_) => {}

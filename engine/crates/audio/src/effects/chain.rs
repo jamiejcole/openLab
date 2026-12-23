@@ -2,8 +2,11 @@
 
 //! Effects in a row on one voice's channels: bypass, faults, and when the tail is over.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::delay::Delay;
-use super::dynamics::Dynamics;
+use super::dynamics::{Dynamics, Held, LET_GO};
 use super::eq::Eq;
 use super::filled;
 use super::params::{EffectKind, EffectSpec, Params};
@@ -160,6 +163,34 @@ struct Slot {
     effect: Effect,
 }
 
+/// How far each compressor of a chain holds the sound down, for a chain that goes on from it
+/// ([`Chain::follow`]), on whichever thread that plays.
+#[derive(Clone, Debug)]
+pub struct ChainState(Arc<[[AtomicU64; 3]; MAX_EFFECTS]>);
+
+impl ChainState {
+    fn new() -> Self {
+        let state = ChainState(Arc::default());
+        (0..MAX_EFFECTS).for_each(|place| state.store(place, LET_GO));
+        state
+    }
+
+    fn store(&self, place: usize, held: Held) {
+        let cells = self.0.get(place).into_iter().flatten();
+        for (cell, x) in cells.zip(held) {
+            cell.store(x.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn load(&self, place: usize) -> Held {
+        self.0.get(place).map_or(LET_GO, |cells| {
+            cells
+                .each_ref()
+                .map(|c| f64::from_bits(c.load(Ordering::Relaxed)))
+        })
+    }
+}
+
 /// Up to [`MAX_EFFECTS`] effects, each fed by the one before. Everything but [`Chain::new`] is for the
 /// audio thread: no allocation, no locks, a bounded cost.
 ///
@@ -183,6 +214,9 @@ pub struct Chain {
     quiet: u64,
     /// The most frames the effects can hold sound back, as of the last tick.
     held: u64,
+    state: ChainState,
+    /// The chain this one goes on from, and for each effect its place there.
+    follows: Option<(ChainState, [Option<u8>; MAX_EFFECTS])>,
     #[cfg(test)]
     panics: bool,
 }
@@ -250,6 +284,8 @@ impl Chain {
             since_end: 0,
             quiet: 0,
             held: 0,
+            state: ChainState::new(),
+            follows: None,
             #[cfg(test)]
             panics: false,
         };
@@ -310,6 +346,41 @@ impl Chain {
     pub fn begin_softly(&mut self) {
         for slot in &mut self.slots {
             slot.effect.begin_softly(self.switch_frames);
+        }
+    }
+
+    /// How far its compressors hold the sound down, as it plays.
+    pub fn state(&self) -> ChainState {
+        self.state.clone()
+    }
+
+    /// It will take the place of the chain of `state` in the middle of a sound. `places`: where each
+    /// of its effects is in that one, if it is. Its compressors go on from the reduction they have
+    /// there when it comes in ([`Chain::take_over`]): afresh, they would let the sound through
+    /// at full level for as long as their attack. Off the audio thread.
+    pub fn follow(&mut self, state: ChainState, places: [Option<u8>; MAX_EFFECTS]) {
+        self.follows = Some((state, places));
+    }
+
+    /// It comes in now, in place of the chain it follows, if any.
+    pub fn take_over(&mut self) {
+        let Some((state, places)) = &self.follows else {
+            return;
+        };
+        for (slot, place) in self.slots.iter_mut().zip(places) {
+            if let (Effect::Compressor(e), Some(place)) = (&mut slot.effect, place) {
+                e.hold(state.load(usize::from(*place)));
+            }
+        }
+    }
+
+    fn tell_state(&self) {
+        for (place, slot) in self.slots.iter().enumerate() {
+            if let Effect::Compressor(e) = &slot.effect {
+                let plays = slot.on || slot.faded > 0;
+                self.state
+                    .store(place, if plays { e.held() } else { LET_GO });
+            }
         }
     }
 
@@ -405,6 +476,7 @@ impl Chain {
             self.phase = (self.phase + n) % TICK_FRAMES;
             done += n;
         }
+        self.tell_state();
     }
 
     pub fn channels(&self) -> usize {

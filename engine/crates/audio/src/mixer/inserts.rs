@@ -16,7 +16,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use crate::effects::{BuildError, Chain, EffectKind, EffectSpec, MAX_TAIL_SECONDS};
+use crate::effects::{
+    BuildError, Chain, ChainState, EffectKind, EffectSpec, MAX_EFFECTS, MAX_TAIL_SECONDS,
+};
 use crate::gain::{Curve, Fade, Param, Shapes};
 
 use super::commands::Outbox;
@@ -92,6 +94,11 @@ impl VoiceEffects {
     pub fn cost(&self) -> u64 {
         self.cost
     }
+
+    /// It goes on from the chain of `state` ([`Chain::follow`]).
+    pub fn follow(&mut self, state: ChainState, places: [Option<u8>; MAX_EFFECTS]) {
+        self.chain.follow(state, places);
+    }
 }
 
 /// Why a mixer does not take a chain. The voice can play without it.
@@ -161,6 +168,11 @@ impl AdmittedEffects {
         self.cost
     }
 
+    /// See [`Chain::state`].
+    pub fn state(&self) -> ChainState {
+        self.chain.state()
+    }
+
     /// Whether a voice of `channels` channels in the mixer of `shared` can play through it.
     fn fits(&self, channels: usize, shared: &Arc<Shared>) -> bool {
         self.chain.channels() == channels && Arc::ptr_eq(&self.shared, shared)
@@ -216,7 +228,9 @@ pub enum EffectCommand {
     Release { voice: VoiceId, fade: Fade },
     /// The voice plays through these effects from now on (none: dry), crossfading over the
     /// de-zipper from what it played through. The new chain starts empty, so what the old one
-    /// held fades with it. One that comes during such a crossfade waits for its end (the latest
+    /// held fades with it; its compressors go on from the ones it follows
+    /// ([`VoiceEffects::follow`]). A voice that waits for its effects
+    /// ([`VoiceStart::effects_within`]) comes in with these, or dry, over the same time. One that comes during such a crossfade waits for its end (the latest
     /// wins). A voice that is only ringing keeps its effects, but lets `None` take them out.
     Replace {
         voice: VoiceId,
@@ -363,7 +377,9 @@ struct Insert {
 }
 
 impl Insert {
-    fn new(fx: Box<AdmittedEffects>) -> Self {
+    /// `fx` comes in on this sample.
+    fn new(mut fx: Box<AdmittedEffects>) -> Self {
+        fx.chain.take_over();
         let faults = fx.chain.faults();
         Insert {
             fx,
@@ -565,7 +581,7 @@ impl Inserts {
         }
     }
 
-    /// `fresh`: nothing of the voice has been heard, so the values hold at once.
+    /// `fresh`: nothing of the voice has been heard through them, so the values hold at once.
     pub(super) fn set(&mut self, values: &[EffectParam], fresh: bool) {
         let Some(chain) = self.latest() else { return };
         for v in values {
@@ -573,6 +589,7 @@ impl Inserts {
         }
         if fresh {
             chain.reset();
+            chain.take_over();
         }
     }
 
@@ -581,6 +598,7 @@ impl Inserts {
         chain.set_on(usize::from(effect), on);
         if fresh {
             chain.reset();
+            chain.take_over();
         }
     }
 

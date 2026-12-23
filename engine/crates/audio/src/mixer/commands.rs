@@ -254,14 +254,14 @@ impl Mixer {
             }
             EffectCommand::Set { voice, values } => {
                 if let Some(v) = self.voice_mut(voice) {
-                    let fresh = v.fresh;
+                    let fresh = v.fresh || v.fresh_fx;
                     v.fx.set(&values, fresh);
                 }
                 self.outbox.hand_back(Returned::Values(values));
             }
             EffectCommand::SetOn { voice, effect, on } => {
                 if let Some(v) = self.voice_mut(voice) {
-                    let fresh = v.fresh;
+                    let fresh = v.fresh || v.fresh_fx;
                     v.fx.set_on(effect, on, fresh);
                 }
             }
