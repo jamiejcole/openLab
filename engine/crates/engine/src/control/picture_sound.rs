@@ -132,13 +132,14 @@ impl DocCx<'_> {
         if makes && !(self.is_video(cue) && self.run_has_sound(cue, run)) {
             return;
         }
-        self.on_sound(fx, |voices, env, own| voices.apply(action, env, own));
+        self.on_sound(run, fx, |voices, env, own| voices.apply(action, env, own));
     }
 
     /// Whether Video cue `cue`'s sound is open ahead, as a start from the top would take it.
     pub(super) fn sound_prime_open(&mut self, cue: CueId) -> bool {
         let mut open = false;
-        self.on_sound(&mut Effects::default(), |voices, env, _| {
+        // No run's: only the show opens ahead.
+        self.on_sound(RunId(0), &mut Effects::default(), |voices, env, _| {
             open = voices.prime_open(cue, env);
         });
         open
@@ -151,7 +152,7 @@ impl DocCx<'_> {
             return false;
         }
         let mut took = false;
-        self.on_sound(fx, |voices, env, _| {
+        self.on_sound(run, fx, |voices, env, _| {
             took = voices.load_primed(cue, run, env)
         });
         took
@@ -181,7 +182,7 @@ impl DocCx<'_> {
             return;
         }
         let started = self.picture_sound(cue, run);
-        self.on_sound(fx, |voices, env, own| {
+        self.on_sound(run, fx, |voices, env, own| {
             voices.seek(cue, run, from, at, to, started, env, own);
         });
     }
@@ -195,21 +196,23 @@ impl DocCx<'_> {
     /// Lets go of the hand-over waiting for the sound of a Video cue's run `run`
     /// (`Voices::withdraw_hand_over`).
     pub(super) fn withdraw_sound_hand_over(&mut self, run: RunId, retry: bool, fx: &mut Effects) {
-        self.on_sound(fx, |voices, env, own| {
+        self.on_sound(run, fx, |voices, env, own| {
             voices.withdraw_hand_over(run, retry, env, own);
         });
     }
 
-    /// Runs `act` on the doc's voices; of what it reports, the run's length, end and devamp
-    /// are left to the picture.
+    /// Runs `act` on the doc's voices, any it makes for run `run` going where that run's sound
+    /// does; of what it reports, the run's length, end and devamp are left to the picture.
     fn on_sound(
         &mut self,
+        run: RunId,
         fx: &mut Effects,
         act: impl FnOnce(&mut Voices, &mut Env<'_>, &mut Effects),
     ) {
         let mut own = Effects::default();
         let now = self.now();
         let floor = self.stop_floor();
+        let outlet = self.sound_outlet(run);
         let mut env = Env {
             doc: self.doc.id,
             ws: self.doc.model.ws(),
@@ -225,7 +228,9 @@ impl DocCx<'_> {
             window: self.eng.block,
             floor,
         };
-        act(&mut self.doc.voices, &mut env, &mut own);
+        self.doc.voices.going_to(outlet, |voices| {
+            act(voices, &mut env, &mut own);
+        });
         own.feedback.retain(|i| lifecycle(i).is_none());
         own.deferred.retain(|(_, i)| lifecycle(i).is_none());
         fx.commands.append(&mut own.commands);
@@ -241,7 +246,9 @@ impl DocCx<'_> {
     /// Whether `input` tells the length, end or devamp of a run that a picture tells them
     /// for: a Video cue's, or one whose picture is still up though its cue was edited since.
     pub(super) fn pictures_report(&self, input: &Input) -> bool {
-        lifecycle(input).is_some_and(|cue| self.is_video(cue) || self.has_picture(cue))
+        lifecycle(input).is_some_and(|cue| {
+            self.is_video(cue) || self.has_picture(cue) || self.has_audition_picture(cue)
+        })
     }
 
     /// The voices of Video cues whose action is over (`StateChanged` to idle, post-wait or
@@ -262,12 +269,11 @@ impl DocCx<'_> {
             {
                 continue;
             }
-            let engine = self.doc.model.engine();
             let over = matches!(
-                engine.state(cue),
+                self.side_state(cue),
                 CueState::Idle | CueState::PostWaiting | CueState::Broken
             );
-            let current = engine.run_of(cue).filter(|_| !over);
+            let current = self.side_run_of(cue).filter(|_| !over);
             for (voice, of, run) in self.doc.voices.sounding() {
                 if of == cue && Some(run) != current {
                     commands.push((

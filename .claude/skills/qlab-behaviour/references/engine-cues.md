@@ -110,6 +110,9 @@ Q1773 | An auditioning cue shows its time and its level meter as a playing one d
 Q1774 | Always audition turns only the app's own GO and Preview into auditions; cue hotkeys, cart tiles, triggers, MIDI GO and OSC `/go` play in the show, and what runs when it is switched goes on where it is | assumed 2026-12-23 (#692 design; searched: always audition)
 Q1775 | While always audition is on, a warning stands in the workspace's warnings and the pre-show check counts it as a problem, in Show Mode or not | assumed 2026-12-23 (searched: always audition, show mode)
 Q1776 | Audition GO and Audition Preview by MIDI or a custom OSC address act on the active list as GO and Preview Selected do, with the right GO needs, whether always audition is on or off | assumed 2026-12-23 (searched: audition, osc controls)
+Q1777 | An auditioning picture stays on its window or stage when its cue is put on another; deleting the stage it shows on ends it with a notice. An audition on the show's own stages does not keep a stage from being deleted | assumed 2026-12-23 (searched: audition, stage, delete)
+Q1778 | An audition window stays open after its cue ends; closed, it opens again with the next audition on its stage. Showing the windows from the menu opens those of the stages auditioned since the workspace was opened, and their places are not kept | assumed 2026-12-23 (searched: audition window)
+Q1779 | A movie on the video clock follows the audio clock while auditioned in a window, with no warning; the first audition in a window starts, with its sequence, once the window's process is up | assumed 2026-12-23 (searched: audition, video clock)
 
 ## Basics and Triggers fields
 Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarmed, broken, already loaded or running is left alone; a group auto-loads as Load does | manual p. 128 + assumed

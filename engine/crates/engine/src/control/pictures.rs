@@ -62,6 +62,7 @@ use openlab_core::{
     plan_point, seconds_to_samples,
 };
 
+use super::audition_pictures::Place;
 use super::plan::{PlanSpec, cue_slices, picture_info};
 
 use super::voices::{
@@ -411,7 +412,7 @@ impl Live {
 }
 
 /// The stage a Video or Text cue shows its picture on.
-fn cue_stage(kind: &CueKind) -> Option<StageId> {
+pub(super) fn cue_stage(kind: &CueKind) -> Option<StageId> {
     match kind {
         CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage,
         _ => None,
@@ -436,6 +437,11 @@ pub(super) struct Pictures {
     /// Pictures the stage host reported failed, for their doc's next tick, and whether their
     /// start was still waiting for the open (nothing seen or heard: the cue was only skipped).
     failed: Vec<(DocId, CueId, RunId, String, bool)>,
+    /// What its picture ids and sequences are numbered from ([`Pictures::numbered`]).
+    first: u64,
+    /// Those let go with their stage host ([`Pictures::lose_all`]): the next may have been sent one
+    /// before the engine heard that the last had stopped, and is told to drop it.
+    lost: Vec<u64>,
     /// This stage host reported a picture or prime failed, or the engine dropped a picture
     /// whose open it had not answered: a decoder stuck past its limit is let go, never stopped,
     /// and may bring the process down later, so a crash of this stage host may be that
@@ -443,7 +449,139 @@ pub(super) struct Pictures {
     let_go: bool,
 }
 
+/// Ids of a table of pictures: a table of auditions has its own range, so a picture or a sequence
+/// says which it is of.
+const IDS: u32 = 48;
+
 impl Pictures {
+    /// The table of auditions `n`, from 1; the show's is 0.
+    pub(super) fn numbered(n: u64) -> Self {
+        let first = n << IDS;
+        Self {
+            next: first,
+            sequence: sequence::Sequences::numbered(first),
+            first,
+            ..Self::default()
+        }
+    }
+
+    /// Whether picture or sequence `id` is one of this table's.
+    pub(super) fn numbers(&self, id: u64) -> bool {
+        id >> IDS == self.first >> IDS
+    }
+
+    /// Goes on from the clock `other` told the stage host they share.
+    pub(super) fn share_clock(&mut self, other: &mut Self) {
+        self.clock_told = self.clock_told.max(other.clock_told);
+        other.clock_told = self.clock_told;
+        self.clock_sent = other.clock_sent;
+    }
+
+    /// Nothing is up, held or left to tell.
+    pub(super) fn is_empty(&self) -> bool {
+        self.live.is_empty() && self.held.is_empty() && self.failed.is_empty()
+    }
+
+    pub(super) fn up(&self) -> usize {
+        self.live.len()
+    }
+
+    /// Starts waiting for their picture's open, not paused.
+    pub(super) fn waiting(&self) -> usize {
+        (self.live.values())
+            .filter(|l| l.wait.as_ref().is_some_and(|w| !w.paused))
+            .count()
+    }
+
+    /// Whether `doc` has a picture here, up or waiting for its probe, a stop held, or one of the
+    /// sequences `gates`.
+    pub(super) fn concerns(&self, doc: DocId, gates: &[u64]) -> bool {
+        self.runs(doc).next().is_some()
+            || self.sequence.holds_stops_of(doc)
+            || gates.iter().any(|g| self.numbers(*g))
+    }
+
+    pub(super) fn has_failed(&self, doc: DocId) -> bool {
+        self.failed.iter().any(|(d, ..)| *d == doc)
+    }
+
+    /// The runs of `doc` with a picture up or waiting for its probe.
+    pub(super) fn runs(&self, doc: DocId) -> impl Iterator<Item = RunId> + '_ {
+        let live = (self.live.values().filter(move |l| l.doc == doc)).map(|l| l.run);
+        live.chain((self.held.iter().filter(move |h| h.doc == doc)).map(|h| h.run))
+    }
+
+    pub(super) fn holds(&self, doc: DocId, run: RunId) -> bool {
+        self.runs(doc).any(|r| r == run)
+    }
+
+    /// Whether a picture of `cue` is up.
+    pub(super) fn shows(&self, doc: DocId, cue: CueId) -> bool {
+        self.live.values().any(|l| l.doc == doc && l.cue == cue)
+    }
+
+    pub(super) fn held_cues(&self, doc: DocId) -> impl Iterator<Item = CueId> + '_ {
+        (self.held.iter().filter(move |h| h.doc == doc)).map(|h| h.cue)
+    }
+
+    /// The file run `run`'s picture was loaded from.
+    pub(super) fn file_of(&self, doc: DocId, run: RunId) -> Option<&Arc<PictureReady>> {
+        self.live.get(&self.find(doc, run)?)?.file.as_ref()
+    }
+
+    /// The pictures of `doc` on none of `stages`.
+    pub(super) fn off_stage(&self, doc: DocId, stages: &[openlab_core::Stage]) -> Vec<u64> {
+        let there = |l: &Live| stages.iter().any(|s| Some(s.id) == l.stage());
+        (self.live.iter())
+            .filter(|(_, l)| l.doc == doc && !there(l))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Lets go of every picture up, its stage host gone: their runs, and whether their start still
+    /// waited (nothing seen or heard). The second value: a decoder of one may be why it is gone.
+    pub(super) fn lose_all(&mut self) -> (Vec<(DocId, CueId, RunId, bool)>, bool) {
+        let let_go = std::mem::take(&mut self.let_go);
+        let suspect = let_go || self.live.values().any(decoding);
+        self.clock_sent = None;
+        self.sequence.drop_picture_stops();
+        self.lost = self.live.keys().copied().collect();
+        let gone = std::mem::take(&mut self.live).into_values();
+        let runs = gone.map(|l| (l.doc, l.cue, l.run, l.wait.is_some()));
+        (runs.collect(), suspect)
+    }
+
+    /// See [`Engine::picture_progress`].
+    pub(super) fn progress(
+        &self,
+        doc: DocId,
+        rendered: SampleTime,
+        rate: u32,
+    ) -> Vec<(CueId, f64, Option<f64>, Option<f64>)> {
+        (self.live.values())
+            .filter(|l| l.doc == doc)
+            .filter_map(|l| {
+                let (from, offset) = l.motion?;
+                let elapsed = match from {
+                    Some(at) => offset + seconds(rendered.saturating_sub(at), rate),
+                    None => offset,
+                };
+                let elapsed = match l.length {
+                    Some(length) => elapsed.min(length),
+                    None => elapsed,
+                };
+                let remaining = l.length.map(|length| (length - elapsed).max(0.0));
+                // A movie's place in its file: where its plan is (inside a loop, the loop's
+                // pass), held on its last frame once the plan is over.
+                let position = match &l.plan {
+                    Some(p) => Some(p.position(elapsed)),
+                    None => (!l.still).then_some(elapsed),
+                };
+                Some((l.cue, elapsed, remaining, position))
+            })
+            .collect()
+    }
+
     fn find(&self, doc: DocId, run: RunId) -> Option<u64> {
         self.live
             .iter()
@@ -729,6 +867,11 @@ fn edited_plans(
 impl Engine {
     /// Sends a picture message to the stage host, if one runs.
     fn picture(&self, message: ToStage) {
+        // One of the auditions' that is not known to be up is sent every picture once it is: what
+        // reached it between its `hello` and the word of it here would be opened twice.
+        if self.place() == Place::Windows && !self.stages.link.up {
+            return;
+        }
         if let Some(host) = self.stages_host() {
             host.picture(message);
         }
@@ -775,6 +918,9 @@ impl Engine {
 
     /// A stage host started: it is sent the clock and every picture again.
     pub(super) fn resend_pictures(&mut self) {
+        for picture in std::mem::take(&mut self.pictures.lost) {
+            self.picture(ToStage::Unload { picture });
+        }
         if self.pictures.live.is_empty() {
             return;
         }
@@ -1135,31 +1281,7 @@ impl Engine {
         doc: DocId,
         rendered: SampleTime,
     ) -> Vec<(CueId, f64, Option<f64>, Option<f64>)> {
-        let rate = self.rate.get();
-        self.pictures
-            .live
-            .values()
-            .filter(|l| l.doc == doc)
-            .filter_map(|l| {
-                let (from, offset) = l.motion?;
-                let elapsed = match from {
-                    Some(at) => offset + seconds(rendered.saturating_sub(at), rate),
-                    None => offset,
-                };
-                let elapsed = match l.length {
-                    Some(length) => elapsed.min(length),
-                    None => elapsed,
-                };
-                let remaining = l.length.map(|length| (length - elapsed).max(0.0));
-                // A movie's place in its file: where its plan is (inside a loop, the loop's
-                // pass), held on its last frame once the plan is over.
-                let position = match &l.plan {
-                    Some(p) => Some(p.position(elapsed)),
-                    None => (!l.still).then_some(elapsed),
-                };
-                Some((l.cue, elapsed, remaining, position))
-            })
-            .collect()
+        self.pictures.progress(doc, rendered, self.rate.get())
     }
 
     /// Where in its file each Video cue's picture that is loaded and not yet played stands (the
@@ -1192,15 +1314,21 @@ impl Engine {
 
     /// Starts waiting for their picture's open, not paused (tests).
     pub(super) fn pictures_waiting(&self) -> usize {
-        (self.pictures.live.values())
-            .filter(|l| l.wait.as_ref().is_some_and(|w| !w.paused))
-            .count()
+        self.pictures.waiting() + self.audition_pictures_waiting()
     }
 
     /// Whether a start may wait for its picture's open: a stage host is up that draws
-    /// pictures. Otherwise nothing would answer, and the cue plays unseen as it would anyway.
+    /// pictures, or the auditions' is on its way. Otherwise nothing would answer, and the cue plays
+    /// unseen as it would anyway.
     fn opens_pictures(&self) -> bool {
-        self.stages_host().is_some() && self.stages.link.up && self.stages.link.video == Some(true)
+        let link = &self.stages.link;
+        (link.host.is_some() && link.up && link.video == Some(true)) || self.stage_host_starting()
+    }
+
+    /// Picture `picture` cannot stay on its stage host: its cue breaks as for a failure there.
+    pub(super) fn fail_and_unload(&mut self, picture: u64, reason: String) {
+        self.picture_failed(picture, reason);
+        self.picture(ToStage::Unload { picture });
     }
 }
 
@@ -1267,18 +1395,16 @@ impl DocCx<'_> {
         // A Text cue has no file to probe: the stage host draws its text. One that cannot be a
         // picture (its size is beyond any stage) is the cue's own problem and never gets here.
         if let Some(CueKind::Text {
-            stage: Some(stage),
-            geometry,
-            style,
-            ..
+            geometry, style, ..
         }) = self.cue(cue).map(|c| &c.kind)
+            && let Some(stage) = self.shown_on(cue)
         {
             let text = TextPicture::of(style).ok_or(Refused::Failed("invalid size"))?;
             return Ok(Plays {
                 path: String::new(),
                 file: None,
                 still: true,
-                stage: *stage,
+                stage,
                 geometry: *geometry,
                 length: None,
                 still_fades: PictureFades::NONE,
@@ -1287,10 +1413,8 @@ impl DocCx<'_> {
             });
         }
         let Some(CueKind::Video {
-            media: Some(media),
-            stage: Some(_),
-            ..
-        }) = self.cue(cue).map(|c| &c.kind)
+            media: Some(media), ..
+        }) = (self.cue(cue).map(|c| &c.kind)).filter(|_| self.shown_on(cue).is_some())
         else {
             return Err(Refused::Failed("the cue has no file or stage"));
         };
@@ -1309,14 +1433,16 @@ impl DocCx<'_> {
 
     /// What `cue`, a Video cue on a stage, plays of the file `ready`.
     fn plays_file(&self, cue: CueId, ready: &Arc<PictureReady>) -> Result<Plays, Refused> {
-        let Some(CueKind::Video {
-            stage: Some(stage),
-            duration,
-            geometry,
-            timing,
-            sound,
-            ..
-        }) = self.cue(cue).map(|c| &c.kind)
+        let (
+            Some(CueKind::Video {
+                duration,
+                geometry,
+                timing,
+                sound,
+                ..
+            }),
+            Some(stage),
+        ) = (self.cue(cue).map(|c| &c.kind), self.shown_on(cue))
         else {
             return Err(Refused::Failed("the cue has no file or stage"));
         };
@@ -1331,7 +1457,7 @@ impl DocCx<'_> {
                 path,
                 file,
                 still: false,
-                stage: *stage,
+                stage,
                 geometry: *geometry,
                 length: None,
                 still_fades: PictureFades::NONE,
@@ -1348,7 +1474,7 @@ impl DocCx<'_> {
                 path,
                 file,
                 still: true,
-                stage: *stage,
+                stage,
                 geometry: *geometry,
                 length: *duration,
                 still_fades: PictureFades {
@@ -1478,9 +1604,14 @@ impl DocCx<'_> {
         )
     }
 
+    /// Whether pictures go to displays, whose clocks may pace them: a window's never do.
+    fn has_display(&self) -> bool {
+        matches!(self.eng.place(), Place::Show | Place::Outputs)
+    }
+
     /// `cue` in the workspace, found through the media catalog's cue index (not a walk of
     /// every cue: this runs for every voice action).
-    fn cue(&self, cue: CueId) -> Option<&openlab_core::Cue> {
+    pub(super) fn cue(&self, cue: CueId) -> Option<&openlab_core::Cue> {
         let ws = self.doc.model.ws();
         let index = self.doc.media.index();
         if index.contains(cue) {
@@ -1523,8 +1654,11 @@ impl DocCx<'_> {
             })
             .collect();
         for (picture, geometry, mut look) in changed {
-            let engine = self.doc.model.engine();
             let clock = self.eng.pictures.clock_told;
+            let Some(cue) = self.eng.pictures.live.get(&picture).map(|l| l.cue) else {
+                continue;
+            };
+            let ramps = self.side_fade_ramps(cue, clock);
             let Some(live) = self.eng.pictures.live.get_mut(&picture) else {
                 continue;
             };
@@ -1542,9 +1676,7 @@ impl DocCx<'_> {
                 // new list is dated ahead). The look has them where they are, or a frame drawn
                 // between the two lines would show the cue's own values.
                 if !effects::same_chain(&was, &look) {
-                    let held: Vec<LevelParam> = (engine.fade_ramps(live.cue, clock).iter())
-                        .map(|l| l.param)
-                        .collect();
+                    let held: Vec<LevelParam> = ramps.iter().map(|l| l.param).collect();
                     live.ramps.retain(|param, _| {
                         param.picture().is_some()
                             || held.contains(param) && effects::same_value(&was, &look, *param)
@@ -1903,8 +2035,7 @@ impl DocCx<'_> {
         if !file.is_finite() {
             return None;
         }
-        let up = (self.doc.model.engine().run_of(cue))
-            .and_then(|run| self.eng.pictures.find(self.doc.id, run));
+        let up = (self.side_run_of(cue)).and_then(|run| self.eng.pictures.find(self.doc.id, run));
         let plays = match up {
             Some(id) => self.run_plays(id, cue),
             None => self.plays(cue),
@@ -2267,7 +2398,7 @@ impl DocCx<'_> {
     /// The probe of `key` answered: the runs of this doc that waited for it load, and start if
     /// they were started (late, from their head, as a held audio start does); a file that
     /// cannot play breaks them.
-    pub(super) fn release_pictures(&mut self, key: &str, now: SampleTime) {
+    pub(super) fn release_pictures(&mut self, key: &str, now: SampleTime, fx: &mut Effects) {
         let doc = self.doc.id;
         let waiting: Vec<RunId> = self
             .eng
@@ -2283,20 +2414,18 @@ impl DocCx<'_> {
             })
             .map(|h| h.run)
             .collect();
-        let mut fx = Effects::default();
         for run in waiting {
             let Some(h) = self.eng.pictures.take_held(doc, run) else {
                 continue;
             };
             match self.load_picture(h.cue, h.run, h.offset) {
-                Ok(()) => self.go_on_held(h, now, &mut fx),
+                Ok(()) => self.go_on_held(h, now, fx),
                 Err(Refused::Pending) => self.eng.pictures.held.push(h),
                 Err(Refused::Failed(why)) => {
-                    self.picture_refused(h.cue, h.run, why, h.start.is_some(), &mut fx);
+                    self.picture_refused(h.cue, h.run, why, h.start.is_some(), fx);
                 }
             }
         }
-        self.follow(fx, now);
     }
 
     /// The run `h`, its picture loaded now, goes on as it was asked to while it waited.
@@ -2474,7 +2603,8 @@ impl DocCx<'_> {
                 still,
                 still_late: 0,
                 plan: None,
-                paced: (!still && self.on_video_clock(cue)).then(Paced::default),
+                paced: (!still && self.on_video_clock(cue) && self.has_display())
+                    .then(Paced::default),
                 plain: None,
                 told: Vec::new(),
             },
@@ -2571,8 +2701,8 @@ impl DocCx<'_> {
     /// moving to where it is going by its end.
     fn seed_picture_ramps(&mut self, id: u64, cue: CueId) {
         let now = self.now();
-        let ramps: Vec<(LevelParam, PictureRamp)> = (self.doc.model.engine())
-            .fade_ramps(cue, now)
+        let ramps: Vec<(LevelParam, PictureRamp)> = self
+            .side_fade_ramps(cue, now)
             .into_iter()
             .filter_map(|l| {
                 let moving = l.end > now;
@@ -2777,7 +2907,7 @@ impl DocCx<'_> {
             }
         }
         // A picture starting on a stage arms its black for after it (if it keeps black).
-        if first {
+        if first && self.has_display() {
             self.eng.arm_stage(plays.stage);
         }
         self.eng.picture_clock(true);
@@ -4084,7 +4214,9 @@ impl DocCx<'_> {
             };
             // A cue its sound's device left (shown paused, owning nothing) loses its picture
             // too, as an Audio cue on that device stops.
-            let lost = state == CueState::Paused && self.doc.model.engine().is_lost(cue);
+            let lost = state == CueState::Paused
+                && self.eng.place() == Place::Show
+                && self.doc.model.engine().is_lost(cue);
             if !lost
                 && !matches!(
                     state,
@@ -4099,12 +4231,11 @@ impl DocCx<'_> {
                 .held
                 .retain(|h| !(lost && h.doc == doc && h.cue == cue));
             // The run the cue has now, if its action is under way again.
-            let engine = self.doc.model.engine();
             let over = matches!(
-                engine.state(cue),
+                self.side_state(cue),
                 CueState::Idle | CueState::PostWaiting | CueState::Broken
             );
-            let current = engine.run_of(cue).filter(|_| !over);
+            let current = self.side_run_of(cue).filter(|_| !over);
             let ids: Vec<u64> = self
                 .eng
                 .pictures
@@ -4125,13 +4256,15 @@ impl DocCx<'_> {
     }
 
     /// Pictures of this doc the stage host reported failed: each breaks its cue, with a
-    /// notice, and nothing else (#643: a decode failure mid-show stops only that cue).
-    pub(super) fn picture_failures(&mut self, now: SampleTime) {
+    /// notice, and nothing else (#643: a decode failure mid-show stops only that cue). What each
+    /// is to do, for the caller to carry out in turn.
+    pub(super) fn picture_failures(&mut self) -> Vec<Effects> {
         let doc = self.doc.id;
         let (mine, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.eng.pictures.failed)
             .into_iter()
             .partition(|(d, ..)| *d == doc);
         self.eng.pictures.failed = others;
+        let mut failures = Vec::new();
         for (_, cue, run, reason, waited) in mine {
             self.log(
                 LogLevel::Warn,
@@ -4150,8 +4283,9 @@ impl DocCx<'_> {
             } else {
                 Input::ActionFailed { cue, run, reason }
             });
-            self.follow(fx, now);
+            failures.push(fx);
         }
+        failures
     }
 }
 

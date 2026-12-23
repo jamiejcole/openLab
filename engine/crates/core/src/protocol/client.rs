@@ -536,8 +536,10 @@ pub enum Request {
         on: bool,
     },
     /// Opens (`open`) or closes the audition windows of the connection's workspace: one per stage
-    /// whose pictures are auditioned in a window (`settings.audition.video`). Closing them stops
-    /// no cue. Not saved. Answers `ok` with no data. Workspace-bound.
+    /// whose pictures were auditioned in a window (`settings.audition.video`) since it was opened;
+    /// one already open comes to the front. Closing them stops no cue. Reported per stage in
+    /// `video_outputs` (`audition_window`), not saved. Answers `ok` with no data; `unsupported` to
+    /// open them where there is no video output. Workspace-bound.
     SetAuditionWindows {
         open: bool,
     },

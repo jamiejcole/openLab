@@ -37,7 +37,7 @@ use openlab_core::protocol::LogLevel;
 use openlab_core::{StageId, seconds_to_samples};
 
 use super::super::voices::{Effects, Env};
-use super::{DocCx, DocId, ToStage, Wait, cue_stage};
+use super::{DocCx, DocId, Place, ToStage, Wait};
 
 /// The most a stop is held for the sequence that replaces it (seconds).
 const STOP_HOLD_LIMIT_S: f64 = 2.0;
@@ -75,6 +75,23 @@ enum HeldStop {
 }
 
 impl Sequences {
+    /// Sequences numbered from after `first`, for a table that has its own.
+    pub(super) fn numbered(first: u64) -> Self {
+        Self {
+            next: first,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn holds_stops_of(&self, doc: DocId) -> bool {
+        self.stops.iter().any(|h| h.doc == doc)
+    }
+
+    /// Forgets the held stops of pictures: their stage host is gone.
+    pub(super) fn drop_picture_stops(&mut self) {
+        (self.stops).retain(|h| matches!(h.stop, HeldStop::Sound(..)));
+    }
+
     pub(super) fn batch(&self) -> Option<u64> {
         self.batch
     }
@@ -122,6 +139,11 @@ impl DocCx<'_> {
             .map(|(a, p)| starts && !p && matches!(a, Action::StartVoice { .. }))
             .collect();
         (seq.batch, hold)
+    }
+
+    /// The sequence of the call being carried out, if it starts a picture.
+    pub(in crate::control) fn sequence_begun(&self) -> Option<u64> {
+        self.eng.pictures.sequence.batch
     }
 
     /// After one call's picture actions: its sequence starts now if every picture in it is
@@ -240,10 +262,9 @@ impl DocCx<'_> {
         let opening = (pictures.live.values())
             .filter(|l| l.doc == doc && l.stage() == Some(stage))
             .filter_map(|l| l.wait.as_ref().filter(|w| !w.paused)?.group);
-        let ws = self.doc.model.ws();
         let probing = (pictures.held.iter())
             .filter(|h| h.doc == doc && h.start.is_some() && !h.paused)
-            .filter(|h| ws.find_cue(h.cue).and_then(|c| cue_stage(&c.kind)) == Some(stage))
+            .filter(|h| self.shown_on(h.cue) == Some(stage))
             .filter_map(|h| h.group);
         opening.chain(probing).min()
     }
@@ -280,6 +301,8 @@ impl DocCx<'_> {
     pub(super) fn start_lone_sounds(&mut self, fx: &mut Effects) {
         let doc = self.doc.id;
         let mut groups = self.doc.voices.gated_groups();
+        // The auditions' sounds wait for pictures of several tables.
+        groups.retain(|g| self.eng.pictures.numbers(*g));
         self.release_stale_stops();
         let stops = &self.eng.pictures.sequence.stops;
         groups.extend((stops.iter()).filter(|h| h.doc == doc).map(|h| h.group));
@@ -358,7 +381,8 @@ impl DocCx<'_> {
             }
         }
         if !commands.is_empty() {
-            self.send_commands(commands);
+            let of_auditions = self.eng.place() != Place::Show;
+            self.eng.send_routed(commands, of_auditions);
         }
     }
 

@@ -722,10 +722,22 @@ impl HandClock {
         s.control().wake_stage_supervisor();
     }
 
+    /// [`Self::advance`] for the stage host of the auditions.
+    pub fn advance_auditions(&self, s: &mut OfflineShow, seconds: u64) {
+        self.ms.fetch_add(seconds * 1000, Ordering::SeqCst);
+        s.control().wake_audition_supervisor();
+    }
+
     /// Moves the clock on by a second and has the supervisor look at it, from inside a
     /// condition [`OfflineShow::wait_for`] waits on.
     pub fn nudge(&self, c: &openlab_engine::control::Control) {
         self.nudge_ms(c, 1000);
+    }
+
+    /// [`Self::nudge`] for the stage host of the auditions.
+    pub fn nudge_auditions(&self, c: &openlab_engine::control::Control) {
+        self.ms.fetch_add(1000, Ordering::SeqCst);
+        c.wake_audition_supervisor();
     }
 
     /// [`Self::nudge`] by `ms` milliseconds.

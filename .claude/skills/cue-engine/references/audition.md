@@ -1,6 +1,6 @@
 # Auditions (PB-09)
 
-A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731, Q1770-Q1776.
+A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731, Q1770-Q1779.
 
 ## Two engines
 - The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks and chain budget. One cue has a run on each side at most.
@@ -35,6 +35,6 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - Only what a client draws is one state of the two, the audition's while it is active and the show's is not: `shown_state`, `shown_states`, merged last, in `RuntimeChange::from_action` and the snapshot (a change may repeat the state drawn). The MIDI Pause or Resume Selected goes by it, as an operator does by the row. Also for display only: `timers`, `previewing`, `is_tailing`.
 - `AuditionChanged` marks a cue that runs or is previewed as an audition. `audition_runs` lists the auditions' runs with their outputs.
 - A cue an auditioned Load cue has loaded shows nothing and stays loaded until it is auditioned, reset, stopped by Stop All or a panic, or started in the show.
-- A binary that does not start or load a run says so with `AuditionRefused { why }` (a picture, or as many auditions as there may be): the cue is skipped as for `StartFailed`. The notice is `AuditionRefused`.
+- A binary that does not start or load a run says so with `AuditionRefused { why }` (no window for its picture, or as many auditions as there may be): the cue is skipped as for `StartFailed`. The notice is `AuditionRefused`.
 - A failed audition ends (`AuditionFailed`), is not shown broken or left paused by a lost device, and can be tried again. No played colour, playlist mark or problem is reported for one.
 - Live fade preview acts on the show's runs only.

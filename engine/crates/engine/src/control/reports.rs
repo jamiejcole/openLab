@@ -215,12 +215,19 @@ impl DocCx<'_> {
                 .into_iter()
                 .chain(auditions.progress(rendered))
                 .chain(auditions.preview_progress(rendered))
+                // A Video cue's sound is where its picture is.
+                .filter(|(cue, ..)| !self.has_audition_picture(*cue))
+                .map(|(cue, pos, left, at)| {
+                    let left = left.map(|l| self.seconds(l));
+                    (cue, self.seconds(pos), left, at.map(|f| self.seconds(f)))
+                })
+                .chain(self.eng.audition_progress(self.doc.id, rendered))
                 .filter(|(cue, ..)| seen.insert(*cue))
-                .map(|(cue, pos, left, at)| ProgressItem {
+                .map(|(cue, elapsed, remaining, position)| ProgressItem {
                     cue,
-                    elapsed: self.seconds(pos),
-                    remaining: left.map(|l| self.seconds(l)),
-                    position: at.map(|f| self.seconds(f)),
+                    elapsed,
+                    remaining,
+                    position,
                 })
                 .collect();
             // Loaded cues stand at a time (Load to Time, a Load cue) or at a point of their file

@@ -685,8 +685,9 @@ impl WireWarning {
             EngineWarning::AuditionRefused { cue, why } => Self::notice(
                 "audition_failed",
                 match why {
-                    AuditionLimit::Picture => {
-                        "not auditioned: this openLab cannot audition Video and Text cues yet"
+                    AuditionLimit::Window => {
+                        "not auditioned: its window cannot be opened, as the video output for \
+                         auditions is not running"
                     }
                     AuditionLimit::Room => {
                         "not auditioned: too many cues are being auditioned at once"

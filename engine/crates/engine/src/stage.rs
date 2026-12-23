@@ -82,6 +82,8 @@ pub struct StageHostConfig {
     pub restart_window: Duration,
     /// The pause after too many starts.
     pub retry_after: Duration,
+    /// Whether the first stage host is asked to draw blend modes and effects.
+    pub effects: bool,
     pub clock: StageClock,
     /// Test support: counts the pings sent, so a test on a hand-moved `clock` knows one went
     /// out before it moves the clock past its answer time.
@@ -202,6 +204,7 @@ impl StageHostConfig {
             max_restarts: 5,
             restart_window: Duration::from_secs(60),
             retry_after: Duration::from_secs(30),
+            effects: true,
             clock: StageClock::system(),
             #[cfg(feature = "test-support")]
             pings_sent: None,
@@ -598,6 +601,7 @@ struct Supervisor {
 impl Supervisor {
     fn new(config: StageHostConfig, commands: Receiver<Order>, events: EventSink) -> Self {
         Self {
+            effects: config.effects,
             config,
             commands,
             events,
@@ -609,7 +613,6 @@ impl Supervisor {
             incompatible: false,
             seq: 0,
             alive: false,
-            effects: true,
             last_failure: None,
         }
     }

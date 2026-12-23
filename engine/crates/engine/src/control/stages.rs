@@ -18,6 +18,7 @@ use openlab_core::stage_link::{
 };
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
+use super::audition_pictures::Place;
 use super::inbox::reply;
 use super::pictures::PaceNews;
 use super::{Control, DocCx, DocId, Engine, Inbox, ReplyTx, failed, ok};
@@ -77,7 +78,10 @@ pub(super) struct Grids {
 /// The file a stage's mask names, as the link carries it: absolute, at most its path limit, no
 /// control characters. One the link would refuse (it would cost the whole stage set) is not sent:
 /// the stage draws unmasked.
-fn mask_file(mask: Option<&openlab_core::MediaRef>, show_dir: Option<&Path>) -> Option<String> {
+pub(super) fn mask_file(
+    mask: Option<&openlab_core::MediaRef>,
+    show_dir: Option<&Path>,
+) -> Option<String> {
     let path = crate::persist::media_path(mask?, show_dir)?;
     let text = path.to_str()?;
     (!text.is_empty()
@@ -186,6 +190,18 @@ pub(super) struct Stages {
     /// Test support: probes waiting for their answer, oldest first.
     #[cfg(feature = "test-support")]
     probes: Vec<(ProbeTarget, RequestId, ReplyTx)>,
+}
+
+impl Stages {
+    /// The operator's app as last heard: connected or not, and its process id.
+    pub(super) fn app(&self) -> Option<(bool, Option<u32>)> {
+        self.app
+    }
+
+    /// Something `video_outputs` carries changed.
+    pub(super) fn push_outputs(&mut self) {
+        self.push_due = true;
+    }
 }
 
 impl Engine {
@@ -464,6 +480,7 @@ impl Engine {
         if let Some(host) = &self.stages.link.host {
             host.set_app(connected, pid);
         }
+        self.audition_host_app(connected, pid);
     }
 
     /// Whether the stages are down for want of an app (`set_app`).
@@ -486,6 +503,7 @@ impl Engine {
             host.alive();
             self.stages.alive_ms = Some(now);
         }
+        self.audition_host_alive();
     }
 
     /// The stage host supervisor, if video output runs.
@@ -832,6 +850,7 @@ impl Control {
                     // app must not put its own black up meanwhile.
                     panicked: !self.eng.stages.armed.contains(&s.id),
                     monitor: self.eng.stages.monitors.contains(&s.id),
+                    audition_window: self.eng.audition_window(s.id),
                     grids: s
                         .regions
                         .iter()
@@ -877,6 +896,7 @@ impl Control {
                 // A new stage host (after a crash too) shows the pictures that are up, and is
                 // sent the pictures opened ahead again, and stands back if the app asks.
                 self.eng.resend_pictures();
+                self.eng.turned(Place::Outputs).resend_pictures();
                 self.fonts_host_started();
                 if self.eng.stages.stand_back {
                     self.eng.set_stand_back(true, None);
@@ -923,8 +943,11 @@ impl Control {
                 s.states.clear();
                 // Its windows are gone with it: nothing of it is over the app's black now.
                 self.eng.stood_back(None);
-                // A crash put down to drawing effects is no picture's doing.
-                self.eng.pictures_host_stopped(crashed && !effects_off);
+                // Auditions drawn on it end: one of them may be why, and none is tried again.
+                let by_audition = self.eng.show_host_stopped();
+                // A crash put down to them, or to drawing effects, is no picture's of the show.
+                let crashed = crashed && !effects_off && !by_audition;
+                self.eng.pictures_host_stopped(crashed);
                 self.reprime();
                 let reason = if effects_off {
                     format!(
@@ -980,7 +1003,8 @@ impl Control {
             } => self.mask_status(stage, problem, missing),
             StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
             StageEvent::PictureOpened { picture } => {
-                if self.eng.picture_opened(picture) {
+                let place = self.eng.place_on_show_host(picture);
+                if self.eng.turned(place).picture_opened(picture) {
                     self.reprime();
                 }
             }
@@ -988,15 +1012,17 @@ impl Control {
                 picture,
                 state,
                 reason,
-            } => self.eng.effects_status(picture, state, reason),
+            } => {
+                let place = picture.map_or(Place::Show, |p| self.eng.place_on_show_host(p));
+                (self.eng.turned(place)).effects_status(picture, state, reason);
+            }
             StageEvent::Fonts { checked, missing } => self.fonts_answered(&checked, &missing),
             StageEvent::Paced {
                 picture,
                 from,
                 at,
                 into,
-            } => self
-                .eng
+            } => (self.eng.turned(self.eng.place_on_show_host(picture)))
                 .picture_paced(picture, PaceNews::At { from, at, into }),
             StageEvent::PaceLost {
                 picture,
@@ -1004,7 +1030,7 @@ impl Control {
                 at,
                 into,
                 reason,
-            } => self.eng.picture_paced(
+            } => (self.eng.turned(self.eng.place_on_show_host(picture))).picture_paced(
                 picture,
                 PaceNews::Lost {
                     from,
@@ -1014,11 +1040,14 @@ impl Control {
                 },
             ),
             StageEvent::PictureFailed { picture, reason } => {
-                self.eng.picture_let_go();
-                if self.eng.prime_failed(picture, &reason) {
+                let place = self.eng.place_on_show_host(picture);
+                let mut on = self.eng.turned(place);
+                on.picture_let_go();
+                if on.prime_failed(picture, &reason) {
+                    drop(on);
                     self.reprime();
                 } else {
-                    self.eng.picture_failed(picture, reason);
+                    on.picture_failed(picture, reason);
                 }
             }
             StageEvent::Log { level, message } => {

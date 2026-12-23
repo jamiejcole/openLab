@@ -1,0 +1,1049 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Pictures of auditions (PB-09): Video and Text cues tried in a window, on a stage of the show or
+//! nowhere while the show's pictures play on. Two stage hosts, the show's and the auditions', are
+//! shell stand-ins that open every picture at once; what each was sent says what it would draw.
+
+use std::path::Path;
+use std::time::Duration;
+
+use crate::devices::patch_b;
+use crate::show::process::{alive, shell};
+use crate::show::*;
+use crate::video_effects::{HOST, line, movie, probe, stage_id, text_cue, video_cue};
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, Outcome, Request, ServerMessage, StageEntry, TransportAction,
+    WireWarning,
+};
+use openlab_core::stage_link::{FromStage, LINK_VERSION, ToStage, decode_to_stage, encode};
+use openlab_core::{
+    AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
+    CueKind, CueProperty, CueState, DeviceInfo, PatchMapping, PictureLook, Stage, StageId,
+    Workspace, WorkspaceSetting,
+};
+use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{Control, ControlConfig, DocSource};
+use openlab_engine::stage::{StageHostConfig, WriterGate};
+use serde_json::json;
+use uuid::Uuid;
+
+const HOUSE: usize = 0;
+const PHONES: usize = 2;
+
+/// One stand-in stage host: what it was sent, its supervisor's clock and the pids it had.
+struct Host {
+    gate: WriterGate,
+    clock: HandClock,
+    dir: tempfile::TempDir,
+    /// How long it may take to answer a ping (its supervisor's).
+    answers: Duration,
+}
+
+impl Host {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let hello = line(&FromStage::Hello {
+            version: LINK_VERSION,
+            pid: 7,
+            video: true,
+            effects: true,
+        });
+        std::fs::write(dir.path().join("hello_of_7"), hello).unwrap();
+        std::fs::write(dir.path().join("say"), "").unwrap();
+        Self {
+            gate: WriterGate::default(),
+            clock: HandClock::new(),
+            dir,
+            answers: Duration::from_secs(5),
+        }
+    }
+
+    fn config(&self) -> StageHostConfig {
+        // Each says its own pid, so a test sees that another is up.
+        let own = r#"sed "s/\"pid\":7/\"pid\":$$/" "$1/hello_of_7" > "$1/hello""#;
+        let script = format!("echo $$ >> \"$1/pids\"\n{own}\n{HOST}");
+        let mut host = StageHostConfig::new(shell());
+        host.args = ["-c", &script, "sh", self.dir.path().to_str().unwrap()]
+            .map(str::to_owned)
+            .to_vec();
+        host.writer_gate = Some(self.gate.clone());
+        host.answer_within = self.answers;
+        self.clock.drive(&mut host);
+        host
+    }
+
+    /// The processes started so far, oldest first.
+    fn pids(&self) -> Vec<u32> {
+        let text = std::fs::read_to_string(self.dir.path().join("pids")).unwrap_or_default();
+        text.lines().map(|l| l.trim().parse().unwrap()).collect()
+    }
+
+    /// Every message it was sent of stages and pictures, over all its processes.
+    fn sent(&self) -> Vec<ToStage> {
+        (self.gate.written().iter())
+            .map(|l| decode_to_stage(l.as_bytes()).unwrap())
+            .filter(|m| {
+                !matches!(
+                    m,
+                    ToStage::Hello { .. }
+                        | ToStage::Ping { .. }
+                        | ToStage::Clock { .. }
+                        | ToStage::App { .. }
+                        | ToStage::TestCard { .. }
+                ) && !matches!(m, ToStage::Unload { picture } if *picture >= MARKER)
+            })
+            .collect()
+    }
+
+    fn loads(&self) -> Vec<(u64, StageId)> {
+        (self.sent().iter())
+            .filter_map(|m| match m {
+                ToStage::Load { picture, stage, .. } => Some((*picture, *stage)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn plays(&self) -> Vec<(u64, u64)> {
+        (self.sent().iter())
+            .filter_map(|m| match m {
+                ToStage::Play { picture, at, .. } => Some((*picture, *at)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What it was sent from its first play on, each picture by the file it shows (which of those
+    /// opened ahead has which number is the probes' speed).
+    fn since_play(&self) -> Vec<String> {
+        let sent = self.sent();
+        let mut files = Vec::new();
+        for m in &sent {
+            if let ToStage::Load { picture, file, .. } = m {
+                files.push((format!("picture: {picture},"), format!("picture: {file},")));
+            }
+        }
+        let play = |m: &ToStage| matches!(m, ToStage::Play { .. });
+        let from = sent.iter().position(play).expect("a play");
+        (sent[from..].iter())
+            .map(|m| {
+                (files.iter()).fold(format!("{m:?}"), |text, (id, file)| text.replace(id, file))
+            })
+            .collect()
+    }
+
+    /// The titles of the windows of the last stage set.
+    fn windows(&self) -> Vec<String> {
+        (self.sent().iter().rev())
+            .find_map(|m| match m {
+                ToStage::Stages { stages, .. } => {
+                    Some(stages.iter().filter_map(|s| s.monitor.clone()).collect())
+                }
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Unloads of pictures from here on are a test's, to know what was written before them.
+const MARKER: u64 = 1 << 60;
+
+struct Rig {
+    s: OfflineShow,
+    show: Host,
+    trial: Host,
+    markers: u64,
+}
+
+fn stage_b() -> StageId {
+    StageId(Uuid::from_u128(0x5_0002))
+}
+
+fn text(n: u128) -> Cue {
+    text_cue(n, PictureLook::default())
+}
+
+fn film(n: u128) -> Cue {
+    video_cue(n, &movie(), json!([]))
+}
+
+/// Auditions' pictures on `video`, their sound on the headphones.
+fn outputs(video: AuditionVideo) -> AuditionOutputs {
+    AuditionOutputs {
+        audio: AuditionOutput::Patch(patch_b()),
+        video,
+        ..AuditionOutputs::default()
+    }
+}
+
+/// `cues` with two stages, the house on patch A and the headphones on patch B.
+fn show_of(cues: Vec<Cue>, video: AuditionVideo) -> (Workspace, ControlConfig) {
+    let mut ws = workspace(cues);
+    ws.stages = vec![
+        Stage::new(stage_id(), "Front", 640, 360),
+        Stage::new(stage_b(), "Back", 640, 360),
+    ];
+    let mut patch = ws.patches[0].clone();
+    (patch.id, patch.name) = (patch_b(), "Phones".into());
+    ws.patches.push(patch);
+    ws.settings.audition = outputs(video);
+    let mut c = config(&ws);
+    c.devices = vec![DeviceInfo {
+        name: "Offline".into(),
+        output_channels: 4,
+    }];
+    map(&mut c, &ws);
+    c.mixer_patches = 4;
+    c.picture_probe = Some(probe);
+    (ws, c)
+}
+
+fn map(c: &mut ControlConfig, ws: &Workspace) {
+    for (patch, channels) in [(patch_id(), vec![0, 1]), (patch_b(), vec![2, 3])] {
+        let mapping = PatchMapping {
+            device: "Offline".into(),
+            channels,
+            system: false,
+        };
+        c.machine.set_patch_mapping(ws.id, patch, mapping).unwrap();
+    }
+}
+
+fn open((ws, c): (Workspace, ControlConfig)) -> OfflineShow {
+    let mut m = mixer_config();
+    (m.output_channels, m.patches) = (4, 4);
+    let mut s = OfflineShow::new(ws, m, c).unwrap();
+    s.settle_media();
+    s
+}
+
+impl Rig {
+    fn new(cues: Vec<Cue>, video: AuditionVideo) -> Self {
+        Self::beside(cues, video, Host::new())
+    }
+
+    /// With `trial` for the auditions.
+    fn beside(cues: Vec<Cue>, video: AuditionVideo, trial: Host) -> Self {
+        let show = Host::new();
+        let shown = |c: &&Cue| match &c.kind {
+            CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => stage.is_some(),
+            _ => false,
+        };
+        let ahead = cues.iter().filter(shown).count().min(4);
+        let (ws, mut c) = show_of(cues, video);
+        c.stage_host = Some(show.config());
+        c.audition_host = Some(trial.config());
+        let mut s = open((ws, c));
+        // Opened ahead too, so what the show's is sent next is of what the test does.
+        let primed = |c: &Control| match c.pictures_primed() {
+            (0, _) => c.picture_opens_ahead() == 0,
+            (asked, open) => asked == open && asked == ahead,
+        };
+        assert!(s.wait_for(|c| c.stage_host_pid().is_some() && primed(c)));
+        Self {
+            s,
+            show,
+            trial,
+            markers: 0,
+        }
+    }
+
+    fn window(cues: Vec<Cue>) -> Self {
+        Self::new(cues, AuditionVideo::Window)
+    }
+
+    /// Waits until each stage host that is up was written all it was sent.
+    fn written(&mut self) {
+        self.markers += 1;
+        let picture = MARKER + self.markers;
+        let unload = ToStage::Unload { picture };
+        self.s.control().send_stage_picture(unload.clone());
+        let marker = encode(&unload).unwrap().trim_end().to_owned();
+        let mut gates = vec![self.show.gate.clone()];
+        if self.s.control().audition_host_pid().is_some() {
+            self.s.control().send_audition_picture(unload);
+            gates.push(self.trial.gate.clone());
+        }
+        let done = |g: &WriterGate| g.written().contains(&marker);
+        assert!(self.s.wait_for(|_| gates.iter().all(done)));
+    }
+
+    fn act(&mut self, action: TransportAction) {
+        let done = result(&self.s.transport(action));
+        assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+    }
+
+    fn audition(&mut self, n: u128) {
+        let (cue, audition) = (id(n), true);
+        self.act(TransportAction::Start { cue, audition });
+    }
+
+    /// Auditions cue `n` and runs until its picture is on the stage host of the auditions.
+    fn audition_in_window(&mut self, n: u128) {
+        self.audition(n);
+        self.s.run(2 * BLOCK);
+        assert!(self.auditioning(n));
+        assert!(self.s.control().audition_host_pid().is_some());
+        self.written();
+    }
+
+    fn auditioning(&self, n: u128) -> bool {
+        self.s.control().engine().is_auditioning(id(n))
+    }
+
+    fn state(&self, n: u128) -> CueState {
+        self.s.control().engine().state(id(n))
+    }
+
+    fn command(&mut self, command: Command) {
+        let id = self.s.request_id();
+        let done = result(&self.s.send(ClientMessage::Command {
+            id,
+            command: Box::new(command),
+            coalesce: None,
+        }));
+        assert!(matches!(done, Outcome::Ok(_)), "{done:?}");
+    }
+
+    fn set_video(&mut self, value: AuditionVideo) {
+        let value = AuditionRow::Video { value };
+        let setting = WorkspaceSetting::Audition { row: value };
+        self.command(Command::SetWorkspaceSetting { setting });
+    }
+
+    fn windows(&mut self, open: bool) -> Outcome {
+        let id = self.s.request_id();
+        let request = Request::SetAuditionWindows { open };
+        result(&self.s.send(ClientMessage::Request { id, request }))
+    }
+
+    /// The operator closes the window of `stage`.
+    fn close_window(&mut self, stage: StageId) {
+        let closed = line(&FromStage::MonitorClosed { stage });
+        std::fs::write(self.trial.dir.path().join("say"), closed).unwrap();
+        let frame = 1;
+        let say = ToStage::TestCard { stage, frame };
+        self.s.control().send_audition_picture(say);
+        assert!(self.s.wait_for(|c| !c.audition_window_open(stage)));
+    }
+
+    /// The stage host of the auditions crashes, or hangs until it is killed.
+    fn lose_trial(&mut self, hangs: bool) {
+        let marker = self.trial.dir.path().join("hangs");
+        if hangs {
+            std::fs::write(&marker, "").unwrap();
+        } else {
+            let _ = std::fs::remove_file(&marker);
+        }
+        let was = self.s.control().audition_host_pid();
+        assert!(was.is_some());
+        self.s.control().hang_audition_host();
+        let (s, trial) = (&mut self.s, &self.trial);
+        assert!(s.wait_for(|c| {
+            // The first second sends the ping it does not answer; the rest is its answer time.
+            if hangs && c.audition_host_pid() == was {
+                trial.clock.nudge_auditions(c);
+            }
+            c.audition_host_pid().is_some_and(|pid| Some(pid) != was)
+        }));
+    }
+
+    /// The show's stage host crashes, and the next is up.
+    fn lose_show(&mut self) {
+        let was = self.s.control().stage_host_pid();
+        assert!(was.is_some());
+        self.s.control_mut().hang_stage_host();
+        let next = |c: &Control| c.stage_host_pid().is_some_and(|pid| Some(pid) != was);
+        assert!(self.s.wait_for(next));
+    }
+
+    fn notices(&mut self) -> Vec<String> {
+        notices(&self.s.take_outbound())
+    }
+
+    fn heard(&self, channel: usize) -> bool {
+        first_nonzero(&self.s.channel(channel)).is_some()
+    }
+}
+
+fn result(replies: &[ServerMessage]) -> Outcome {
+    (replies.iter())
+        .find_map(|m| match m {
+            ServerMessage::Result { outcome, .. } => Some(outcome.clone()),
+            _ => None,
+        })
+        .expect("no result")
+}
+
+fn notices(msgs: &[ServerMessage]) -> Vec<String> {
+    (warnings(msgs).into_iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, .. } => Some(code),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #692 flow 13: a movie plays in the show; a Video and a Text cue auditioned in windows are drawn
+/// on a stage host of their own, on copies of the stages with no output, in a window named for the
+/// stage, the movie's sound on the headphones in step with its picture. What the show's stage host
+/// is sent and what the house hears are to the message and the sample what they are without.
+#[test]
+fn an_audition_in_a_window_leaves_the_shows_pictures_and_sound_as_they_are() {
+    let cues = vec![film(1), film(2), text(3)];
+    let run = |auditions: bool| {
+        let mut rig = Rig::window(cues.clone());
+        start(&mut rig.s, 1);
+        rig.s.run(1000);
+        if auditions {
+            rig.audition_in_window(2);
+            rig.audition_in_window(3);
+        } else {
+            rig.s.run(4 * BLOCK);
+        }
+        rig.s.run_until(6000);
+        rig.written();
+        rig
+    };
+    let (tried, plain) = (run(true), run(false));
+    assert_eq!(tried.show.since_play(), plain.show.since_play());
+    assert_eq!(tried.s.channel(HOUSE), plain.s.channel(HOUSE));
+    assert!(plain.trial.pids().is_empty(), "started without need");
+    assert_eq!(tried.trial.pids().len(), 1);
+
+    assert_eq!(tried.trial.windows(), ["Front"]);
+    for m in tried.trial.sent() {
+        if let ToStage::Stages { stages, routes } = m {
+            assert!(routes.is_empty());
+            assert!(stages.iter().all(|s| s.regions.is_empty() && !s.keep_black));
+        }
+    }
+    let on: Vec<StageId> = tried.trial.loads().iter().map(|(_, s)| *s).collect();
+    assert_eq!(on, [stage_id(), stage_id()]);
+    let (_, at) = tried.trial.plays()[0];
+    let phones = first_nonzero(&tried.s.channel(PHONES)).unwrap() as u64;
+    let house = first_nonzero(&plain.s.channel(HOUSE)).unwrap() as u64;
+    let (_, shown) = plain.show.plays()[0];
+    assert_eq!(phones - at, house - shown, "its sound is not in step");
+}
+
+/// #692 flow 14: the stage host of the auditions crashes, or hangs: its auditions end with a
+/// notice each and are not sent to the next one, where the next audition plays; the show's stage
+/// host gets no message more, and nothing is held against it.
+#[test]
+fn a_lost_audition_host_ends_its_auditions_and_nothing_of_the_show() {
+    for hangs in [false, true] {
+        let mut rig = Rig::window(vec![film(1), text(2), film(3), text(4)]);
+        start(&mut rig.s, 1);
+        for n in [2, 3] {
+            rig.audition_in_window(n);
+        }
+        rig.notices();
+        let (before, loads) = (rig.show.sent(), rig.trial.loads().len());
+        rig.lose_trial(hangs);
+        rig.s.run(2 * BLOCK);
+        let from = rig.s.channel(PHONES).len();
+        rig.s.run(2 * BLOCK);
+        assert!(rig.s.channel(PHONES)[from..].iter().all(|x| *x == 0.0));
+        assert!(!rig.auditioning(2) && !rig.auditioning(3), "{hangs}");
+        assert_eq!(rig.notices(), ["audition_failed", "audition_failed"]);
+        rig.written();
+        assert_eq!(rig.trial.loads().len(), loads, "sent again");
+        // The next one may have been sent a picture before the engine knew the last was gone.
+        let dropped = |m: &&ToStage| matches!(m, ToStage::Unload { .. });
+        assert_eq!(rig.trial.sent().iter().filter(dropped).count(), 2);
+        assert_eq!(rig.show.sent(), before);
+        assert_eq!(rig.show.pids().len(), 1);
+        assert_eq!(rig.state(1), CueState::Running);
+        assert_eq!(rig.s.control().picture_trials(), 0);
+        assert!(rig.s.control().engine().broken_cues().is_empty());
+        rig.audition_in_window(4);
+        assert_eq!(rig.trial.loads().len(), loads + 1);
+    }
+}
+
+/// A stage host of the auditions that crashes over and over is given a pause: an audition then says
+/// so and is skipped. The show's is started at once after a crash of its own, its picture back.
+#[test]
+fn the_crashes_of_one_stage_host_do_not_count_against_the_other() {
+    let mut rig = Rig::window(vec![text(1), text(2)]);
+    start(&mut rig.s, 1);
+    rig.audition_in_window(2);
+    for _ in 0..4 {
+        rig.lose_trial(false);
+    }
+    rig.s.control().hang_audition_host();
+    let paused = |c: &Control| c.audition_host_paused();
+    assert!(rig.s.wait_for(paused));
+    rig.s.run(BLOCK);
+    rig.notices();
+    rig.audition(2);
+    rig.s.run(BLOCK);
+    assert!(!rig.auditioning(2));
+    assert_eq!(rig.notices(), ["audition_failed"]);
+    assert_eq!(rig.show.pids().len(), 1);
+
+    let played = rig.show.plays()[0];
+    rig.lose_show();
+    rig.s.run(BLOCK);
+    rig.written();
+    assert_eq!(rig.show.plays(), [played, played], "not sent back");
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+fn entry(rig: &mut Rig, stage: StageId) -> StageEntry {
+    let id = rig.s.request_id();
+    let request = Request::ListRouteDisplays;
+    match result(&rig.s.send(ClientMessage::Request { id, request })) {
+        Outcome::Ok(body) => match body.data {
+            Some(openlab_core::protocol::ResultData::RouteDisplays { stages, .. }) => {
+                stages.into_iter().find(|s| s.stage == stage).unwrap()
+            }
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #692 flow 13: the operator closes the window mid-cue: the cue runs on, its picture kept; the next
+/// audition on that stage opens it again. `set_audition_windows` hides and shows the windows of
+/// the stages auditioned, and clients are told which are open.
+#[test]
+fn a_closed_window_stops_nothing_and_opens_again() {
+    let mut rig = Rig::window(vec![text(1), text(2)]);
+    assert!(matches!(rig.windows(true), Outcome::Ok(_)));
+    assert!(rig.trial.pids().is_empty(), "nothing to show yet");
+    rig.audition_in_window(1);
+    assert!(entry(&mut rig, stage_id()).audition_window);
+    assert!(!entry(&mut rig, stage_b()).audition_window);
+    rig.close_window(stage_id());
+    rig.s.run(4 * BLOCK);
+    rig.written();
+    assert!(rig.auditioning(1));
+    assert_eq!(rig.s.control().audition_pictures(), 1);
+    assert!(rig.trial.windows().is_empty());
+    assert!(!entry(&mut rig, stage_id()).audition_window);
+    rig.audition_in_window(2);
+    assert_eq!(rig.trial.windows(), ["Front"]);
+    for (open, titles) in [
+        (false, vec![]),
+        (true, vec!["Front"]),
+        (true, vec!["Front"]),
+    ] {
+        assert!(matches!(rig.windows(open), Outcome::Ok(_)));
+        rig.written();
+        assert_eq!(rig.trial.windows(), titles);
+        assert!(rig.auditioning(1) && rig.auditioning(2));
+    }
+    let raised = |m: &ToStage| matches!(m, ToStage::RaiseMonitor { .. });
+    assert!(
+        rig.trial.sent().iter().any(raised),
+        "one open comes forward"
+    );
+    let gone = |m: &ToStage| matches!(m, ToStage::Unload { .. } | ToStage::Stop { .. });
+    assert!(!rig.trial.sent().iter().any(gone));
+}
+
+/// Every choice of the picture row: the show's own stage, another stage of the show, nowhere, a
+/// window. The cue runs to its end on time with each, its sound where the sound row says.
+#[test]
+fn each_choice_sends_the_picture_where_it_says() {
+    let choices = [
+        (AuditionVideo::Unchanged, Some(stage_id())),
+        (AuditionVideo::Stage(stage_b()), Some(stage_b())),
+        (AuditionVideo::None, None),
+        (AuditionVideo::Window, None),
+    ];
+    for (choice, on_show) in choices {
+        for own_stage in [true, false] {
+            // Only a cue shown elsewhere can do without a stage of its own.
+            let redirected = matches!(choice, AuditionVideo::Stage(_) | AuditionVideo::None);
+            if !own_stage && !redirected {
+                continue;
+            }
+            let mut cue = film(1);
+            if let (CueKind::Video { stage, .. }, false) = (&mut cue.kind, own_stage) {
+                *stage = None;
+            }
+            let mut rig = Rig::new(vec![cue], choice);
+            let at = rig.s.now();
+            rig.audition(1);
+            rig.s.run(2 * BLOCK);
+            assert!(rig.auditioning(1), "{choice:?} {own_stage}");
+            rig.written();
+            let shown: Vec<_> = rig.show.plays().iter().map(|(p, _)| *p).collect();
+            let on: Vec<_> = (rig.show.loads().iter())
+                .filter(|(p, _)| shown.contains(p))
+                .map(|(_, stage)| *stage)
+                .collect();
+            assert_eq!(on, Vec::from_iter(on_show), "{choice:?}");
+            let windowed = usize::from(choice == AuditionVideo::Window);
+            assert_eq!(rig.trial.plays().len(), windowed, "{choice:?}");
+            assert_eq!(rig.trial.pids().len(), windowed, "{choice:?}");
+            // The movie lasts a second from when its picture was ready.
+            rig.s.run_until(at + 7000);
+            assert!(rig.auditioning(1), "{choice:?}");
+            rig.s.run_until(at + 9500);
+            assert!(!rig.auditioning(1), "{choice:?}");
+            assert!(rig.heard(PHONES) && !rig.heard(HOUSE), "{choice:?}");
+            assert_eq!(rig.notices(), Vec::<String>::new(), "{choice:?}");
+            assert_eq!(rig.s.control().audition_pictures(), 0);
+        }
+    }
+}
+
+/// A cue whose stage is gone is skipped with a notice, shown nowhere, and the next cue of its
+/// sequence starts on time.
+#[test]
+fn an_audition_with_no_stage_is_skipped_and_its_sequence_keeps_time() {
+    for choice in [AuditionVideo::Window, AuditionVideo::Unchanged] {
+        let mut first = text(1);
+        if let CueKind::Text { stage, .. } = &mut first.kind {
+            *stage = None;
+        }
+        first.continue_mode = ContinueMode::AutoContinue;
+        first.post_wait = secs(1000);
+        let tone = wav(&[0.5; 4000]);
+        let mut rig = Rig::new(vec![first, audio(2, &tone, 0)], choice);
+        rig.written();
+        let ahead = rig.show.sent();
+        let at = rig.s.now();
+        rig.audition(1);
+        rig.s.run(3000);
+        rig.written();
+        assert_eq!(rig.notices(), ["audition_output_unusable"]);
+        assert_eq!(
+            first_nonzero(&rig.s.channel(PHONES)),
+            Some(at as usize + 1000)
+        );
+        assert_eq!(rig.show.sent(), ahead);
+        assert!(rig.trial.loads().is_empty());
+        assert!(!rig.heard(HOUSE));
+    }
+}
+
+/// An auditioning cue started in the show leaves its window and starts afresh on its stage; an
+/// audition of a cue playing there starts nothing; an auditioned Fade or Stop aimed at one leaves
+/// its picture alone.
+#[test]
+fn an_audition_and_a_run_of_the_show_leave_each_other_alone() {
+    let fade = |n, target| {
+        let mut c = crate::live_levels::master_fade(n, target, 800, 0.0);
+        if let CueKind::Fade { geometry, .. } = &mut c.kind {
+            *geometry =
+                serde_json::from_value(json!({ "fade_opacity": true, "opacity": 0.0 })).unwrap();
+        }
+        c
+    };
+    let stop = cue(
+        4,
+        CueKind::Stop {
+            target: Some(id(1)),
+        },
+    );
+    let mut rig = Rig::window(vec![text(1), text(2), fade(3, 1), stop, fade(5, 2)]);
+    start(&mut rig.s, 1);
+    rig.audition_in_window(2);
+    let shown = rig.show.plays().len();
+    for n in [3, 4, 1] {
+        rig.audition(n);
+        rig.s.run(1000);
+    }
+    rig.written();
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.show.plays().len(), shown);
+    let moved = |m: &&ToStage| matches!(m, ToStage::Ramp { .. } | ToStage::Stop { .. });
+    assert_eq!(rig.show.sent().iter().filter(moved).count(), 0);
+    // The Fade of the one auditioning moves it, in its window.
+    rig.audition(5);
+    rig.s.run(1000);
+    rig.written();
+    assert_eq!(rig.trial.sent().iter().filter(moved).count(), 1);
+    assert_eq!(rig.show.sent().iter().filter(moved).count(), 0);
+
+    start(&mut rig.s, 2);
+    rig.s.run(1000);
+    rig.written();
+    assert!(!rig.auditioning(2));
+    assert_eq!(rig.state(2), CueState::Running);
+    assert_eq!(rig.show.plays().len(), shown + 1);
+    assert_eq!(rig.s.control().audition_pictures(), 0);
+    assert_eq!(rig.show.sent().iter().filter(moved).count(), 0);
+}
+
+/// Edits of an auditioning cue's look are seen in its window; put on another stage or patch, it
+/// stays where it is, and the next audition goes where the cue is now. Its stage deleted, it ends.
+#[test]
+fn an_auditioning_picture_stays_where_it_is() {
+    let mut rig = Rig::window(vec![film(1), text(2)]);
+    let on = |stage| CueProperty::Stage { value: Some(stage) };
+    let set = |rig: &mut Rig, n: u128, property| {
+        let id = id(n);
+        rig.command(Command::SetCueProperty { id, property });
+        rig.s.run(2 * BLOCK);
+        rig.written();
+    };
+    for n in [1, 2] {
+        rig.audition_in_window(n);
+        set(&mut rig, n, on(stage_b()));
+    }
+    let value = openlab_core::BlendMode::Add;
+    set(&mut rig, 2, CueProperty::BlendMode { value });
+    rig.set_video(AuditionVideo::Stage(stage_id()));
+    rig.s.run(2 * BLOCK);
+    assert!(rig.auditioning(1) && rig.auditioning(2));
+    assert_eq!(rig.trial.plays().len(), 2);
+    let edits = |m: &&ToStage| matches!(m, ToStage::Geometry { .. });
+    assert_eq!(rig.trial.sent().iter().filter(edits).count(), 1);
+    assert!(rig.heard(PHONES) && !rig.heard(HOUSE));
+    rig.set_video(AuditionVideo::Window);
+    rig.command(Command::RemoveStage { id: stage_id() });
+    rig.s.run(2 * BLOCK);
+    assert!(!rig.auditioning(2), "shown on a stage that is gone");
+    assert_eq!(rig.s.control().audition_pictures(), 0);
+    rig.audition_in_window(2);
+    assert_eq!(rig.trial.loads().last().unwrap().1, stage_b());
+    assert_eq!(rig.trial.windows(), ["Back"]);
+}
+
+/// Panic fades and Stop All cuts the pictures of auditions with the show's, on the same sample; a
+/// pause holds both.
+#[test]
+fn panic_stop_all_and_pause_all_reach_the_pictures_of_auditions() {
+    for all in [
+        TransportAction::Panic,
+        TransportAction::StopAll,
+        TransportAction::PauseAll,
+    ] {
+        let mut rig = Rig::window(vec![text(1), text(2)]);
+        start(&mut rig.s, 1);
+        rig.audition_in_window(2);
+        rig.act(all.clone());
+        rig.s.run(BLOCK);
+        rig.written();
+        let last = |host: &Host| {
+            (host.sent().into_iter().rev())
+                .find_map(|m| match m {
+                    ToStage::Stop { at, fade, .. } => Some((at, fade)),
+                    ToStage::Pause { at, .. } => Some((at, 0)),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(last(&rig.show), last(&rig.trial), "{all:?}");
+    }
+}
+
+/// The stage host of the auditions ends with the engine, with the last workspace that auditioned
+/// on it, and when it was not used for long; none is left behind.
+#[test]
+fn no_audition_host_is_left_behind() {
+    for how in ["quit", "close", "idle"] {
+        // An hour that passes at once is no hang.
+        let mut trial = Host::new();
+        trial.answers = Duration::from_secs(1_000_000);
+        let mut rig = Rig::beside(vec![text(1), text(2)], AuditionVideo::Window, trial);
+        rig.audition_in_window(1);
+        let (cue, audition) = (id(1), true);
+        let pid = rig.trial.pids()[0];
+        assert!(alive(pid));
+        match how {
+            "close" => {
+                let doc = rig.s.control().doc_ids()[0];
+                rig.s.control_mut().close_doc(doc, true).unwrap();
+                rig.s.settle_media();
+            }
+            "idle" => {
+                let stop = TransportAction::Stop {
+                    cue,
+                    fade_out: None,
+                };
+                rig.act(stop);
+                rig.s.run(2 * BLOCK);
+                rig.trial.clock.advance_auditions(&mut rig.s, 3600);
+                rig.s.run(2 * BLOCK);
+                assert!(alive(pid), "its window is open");
+                assert!(matches!(rig.windows(false), Outcome::Ok(_)));
+                rig.s.run(2 * BLOCK);
+                rig.trial.clock.advance_auditions(&mut rig.s, 240);
+                rig.s.run(2 * BLOCK);
+                assert!(alive(pid), "used a moment ago");
+                rig.trial.clock.advance_auditions(&mut rig.s, 120);
+                rig.s.run(2 * BLOCK);
+            }
+            _ => {}
+        }
+        if how != "quit" {
+            assert!(rig.s.wait_for(|_| !alive(pid)), "{how}");
+            assert_eq!(rig.s.control().audition_host_pid(), None);
+            assert!(rig.s.control().stage_host_pid().is_some(), "{how}");
+        }
+        if how == "idle" {
+            rig.act(TransportAction::Start { cue, audition });
+            rig.s.run(2 * BLOCK);
+            assert_eq!(rig.trial.pids().len(), 2, "started again");
+        }
+        let Rig { s, show, trial, .. } = rig;
+        drop(s);
+        for pid in show.pids().into_iter().chain(trial.pids()) {
+            // Each look starts a process of its own: far longer than the second a host is given.
+            assert!((0..20_000).any(|_| !alive(pid)), "{how}: {pid} left");
+        }
+    }
+}
+
+/// Two workspaces audition on the one stage host; one closed takes its own pictures and windows
+/// and leaves the other's.
+#[test]
+fn two_workspaces_audition_beside_each_other() {
+    let mut rig = Rig::window(vec![text(1)]);
+    let (mut second, mut c) = show_of(vec![text(1)], AuditionVideo::Window);
+    second.id = openlab_core::WorkspaceId(Uuid::from_u128(77));
+    map(&mut c, &second);
+    let other = StageId(Uuid::from_u128(0x5_0003));
+    second.stages = vec![Stage::new(other, "Other", 640, 360)];
+    if let CueKind::Text { stage, .. } = &mut second.cue_lists[0].cues[0].kind {
+        *stage = Some(other);
+    }
+    let one = rig.s.control().doc_ids()[0];
+    let source = DocSource::Workspace(Box::new(second));
+    let two = rig.s.open_doc(source).unwrap();
+    rig.audition_in_window(1);
+    let (cue, audition) = (id(1), true);
+    rig.s
+        .transport_doc(two, TransportAction::Start { cue, audition });
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.trial.pids().len(), 1);
+    let mut titles = rig.trial.windows();
+    titles.sort();
+    assert_eq!(titles, ["Front", "Other"]);
+    rig.s.control_mut().close_doc(one, true).unwrap();
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.trial.windows(), ["Other"]);
+    assert_eq!(rig.s.control().audition_pictures(), 1);
+    let left = rig.s.control().doc(two).unwrap();
+    assert!(left.engine().is_auditioning(cue));
+    let gone = |m: &&ToStage| matches!(m, ToStage::Unload { .. });
+    assert_eq!(rig.trial.sent().iter().filter(gone).count(), 1);
+}
+
+/// No stage host program, or one that cannot be started: an audition in a window is skipped with a
+/// notice, the rest of its sequence heard in time, and the windows cannot be shown.
+#[test]
+fn without_a_stage_host_program_an_audition_in_a_window_says_so() {
+    for missing in [true, false] {
+        let mut first = text(1);
+        first.continue_mode = ContinueMode::AutoContinue;
+        let tone = wav(&[0.5; 2000]);
+        let cues = vec![first, audio(2, &tone, 0)];
+        let (ws, mut c) = show_of(cues, AuditionVideo::Window);
+        let show = Host::new();
+        if !missing {
+            let program = Path::new("/nonexistent/openlab-stage").to_path_buf();
+            c.stage_host = Some(show.config());
+            c.audition_host = Some(StageHostConfig::new(program));
+        }
+        let mut s = open((ws, c));
+        let (cue, audition) = (id(1), true);
+        s.transport(TransportAction::Start { cue, audition });
+        s.run(4000);
+        let told = notices(&s.take_outbound());
+        assert_eq!(told, ["audition_failed"], "{missing}");
+        assert!(!s.control().engine().is_auditioning(cue));
+        assert!(first_nonzero(&s.channel(PHONES)).is_some(), "{missing}");
+        assert!(first_nonzero(&s.channel(HOUSE)).is_none());
+        let sent = s.request_id();
+        let request = Request::SetAuditionWindows { open: true };
+        let answer = result(&s.send(ClientMessage::Request { id: sent, request }));
+        if missing {
+            let Outcome::Error(e) = answer else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(e.code, ErrorCode::Unsupported);
+        }
+        // The show's is not concerned.
+        assert!(missing || s.wait_for(|c| c.stage_host_pid().is_some()));
+    }
+}
+
+/// An audition on the show's own output ends when the show's stage host is lost, and its file is
+/// not sent to the next one; the show's picture is, and is not taken for the cause.
+#[test]
+fn an_audition_on_the_shows_output_never_costs_the_show_its_picture() {
+    let mut rig = Rig::new(vec![film(1), film(2)], AuditionVideo::Unchanged);
+    for round in 1..=3 {
+        if rig.state(1) != CueState::Running {
+            start(&mut rig.s, 1);
+        }
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        assert!(rig.auditioning(2));
+        rig.lose_show();
+        rig.s.run(2 * BLOCK);
+        assert!(!rig.auditioning(2));
+        assert_eq!(rig.state(1), CueState::Running, "{round}");
+        assert_eq!(rig.s.control().picture_trials(), 0);
+        rig.written();
+        let after = |m: &&ToStage| matches!(m, ToStage::Play { .. });
+        let all = rig.show.gate.written();
+        let from = all.iter().rposition(|l| l.contains("\"hello\"")).unwrap();
+        let plays = (all[from..].iter())
+            .map(|l| decode_to_stage(l.as_bytes()).unwrap())
+            .filter(|m| after(&m))
+            .count();
+        assert_eq!(plays, 1, "the show's alone");
+    }
+}
+
+/// At most sixteen cues audition at once, pictures and sounds together, and what the show has
+/// opened ahead stays open.
+#[test]
+fn pictures_count_among_the_most_auditions_there_may_be() {
+    let tone = wav(&[0.5; 8000]);
+    let mut cues: Vec<Cue> = (1..=18).map(text).collect();
+    cues[0] = audio(1, &tone, 0);
+    cues.insert(0, text(40));
+    let mut rig = Rig::window(cues);
+    let primed = rig.s.control().pictures_primed();
+    for n in 1..=18 {
+        rig.audition(n);
+    }
+    rig.s.run(2 * BLOCK);
+    let playing = (1..=18).filter(|n| rig.auditioning(*n)).count();
+    assert_eq!(playing, 16);
+    assert_eq!(rig.notices(), ["audition_failed", "audition_failed"]);
+    assert_eq!(rig.s.control().pictures_primed(), primed);
+}
+
+/// A movie auditioned, paused, sought and resumed goes on in step with its sound, and clients see
+/// where it is.
+#[test]
+fn an_auditioned_movie_pauses_and_seeks_as_in_the_show() {
+    let mut rig = Rig::window(vec![film(1)]);
+    rig.audition_in_window(1);
+    let cue = id(1);
+    rig.act(TransportAction::Pause { cue });
+    rig.s.run(1000);
+    rig.act(TransportAction::Seek { cue, position: 0.2 });
+    rig.s.run(1000);
+    let from = rig.s.channel(PHONES).len();
+    rig.act(TransportAction::Resume { cue });
+    rig.s.run(1000);
+    rig.written();
+    let (_, at) = *rig.trial.plays().last().unwrap();
+    let phones = first_nonzero(&rig.s.channel(PHONES)[from..]).unwrap() + from;
+    assert!((phones as u64).abs_diff(at) < 40, "{phones} {at}");
+    let shown = rig
+        .s
+        .take_outbound()
+        .into_iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMessage::Progress { items, .. } => items.into_iter().find(|i| i.cue == cue),
+            _ => None,
+        });
+    let position = shown.unwrap().position.unwrap();
+    assert!((0.2..0.4).contains(&position), "{position}");
+    rig.s.run(8000);
+    assert!(!rig.auditioning(1));
+    assert_eq!(rig.s.control().audition_pictures(), 0);
+}
+
+/// Audition Preview of a movie with a pre-wait and an auto-continue: at once in its window and on the
+/// headphones, no next cue, the playhead where it was; stopped, it goes.
+#[test]
+fn an_audition_preview_shows_a_movie_at_once() {
+    let mut first = film(1);
+    first.pre_wait = secs(4000);
+    first.continue_mode = ContinueMode::AutoContinue;
+    let mut rig = Rig::window(vec![first, text(2)]);
+    let (cue, audition) = (id(1), true);
+    rig.act(TransportAction::Preview { cue, audition });
+    rig.s.run(1000);
+    rig.written();
+    assert!(rig.auditioning(1) && !rig.auditioning(2));
+    assert_eq!(rig.trial.plays().len(), 1);
+    assert!(rig.heard(PHONES) && !rig.heard(HOUSE));
+    assert_eq!(rig.s.control().engine().playhead(list_id()), Some(cue));
+    rig.act(TransportAction::StopPreview { cue: Some(cue) });
+    rig.s.run(1000);
+    assert!(!rig.auditioning(1));
+    assert_eq!(rig.s.control().audition_pictures(), 0);
+}
+
+/// The first audition in a window waits for its stage host to come up, and a sound started with it
+/// waits too: both start on one sample. A movie still being probed waits for that likewise.
+#[test]
+fn what_starts_together_waits_for_the_window() {
+    let tone = wav(&[0.5; 4000]);
+    let mut sound = audio(1, &tone, 0);
+    sound.continue_mode = ContinueMode::AutoContinue;
+    let mut rig = Rig::window(vec![sound, text(2)]);
+    rig.s.wait_for_pictures(false);
+    rig.trial.gate.pause();
+    rig.audition(1);
+    rig.s.run(2000);
+    assert!(!rig.heard(PHONES), "ahead of its picture");
+    rig.trial.gate.resume();
+    assert!(rig.s.wait_for(|c| c.pictures_waiting() == 0));
+    rig.s.run(1000);
+    rig.written();
+    let (_, at) = rig.trial.plays()[0];
+    assert_eq!(first_nonzero(&rig.s.channel(PHONES)), Some(at as usize));
+
+    let path = movie();
+    let mut rig = Rig::window(vec![text(1)]);
+    gate(&path);
+    let cue = video_cue(2, &path, json!([]));
+    let at = openlab_core::Position {
+        list: list_id(),
+        parent: None,
+        index: 1,
+    };
+    let auto_number = false;
+    rig.command(Command::AddCue {
+        at,
+        cue,
+        auto_number,
+    });
+    rig.audition(2);
+    rig.s.run(500);
+    assert!(rig.auditioning(2) && rig.trial.loads().is_empty());
+    release(&path);
+    rig.s.settle_media();
+    rig.s.run(1000);
+    rig.written();
+    let (_, at) = rig.trial.plays()[0];
+    let phones = first_nonzero(&rig.s.channel(PHONES)).unwrap() as u64;
+    assert!(phones.abs_diff(at) < 40, "{phones} {at}");
+}
+
+/// A picture that fails to open in its window ends its audition alone, unbroken in the show.
+#[test]
+fn a_picture_that_fails_ends_its_audition_alone() {
+    let mut rig = Rig::window(vec![text(1), text(2)]);
+    rig.audition_in_window(1);
+    rig.audition_in_window(2);
+    rig.notices();
+    let (picture, _) = rig.trial.loads()[0];
+    let reason = "a test said so".to_owned();
+    let failed = line(&FromStage::PictureFailed { picture, reason });
+    std::fs::write(rig.trial.dir.path().join("say"), failed).unwrap();
+    let (stage, frame) = (stage_id(), 1);
+    let say = ToStage::TestCard { stage, frame };
+    rig.s.control().send_audition_picture(say);
+    assert!(rig.s.wait_for(|c| c.audition_pictures() == 1));
+    rig.s.run(BLOCK);
+    assert!(!rig.auditioning(1) && rig.auditioning(2));
+    assert_eq!(rig.notices(), ["video_decode_failed", "audition_failed"]);
+    assert_eq!(rig.state(1), CueState::Idle);
+}

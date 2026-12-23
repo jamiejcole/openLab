@@ -587,6 +587,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var panicked: Bool = false
     /// Its monitor window is open (absent: false).
     var monitor: Bool = false
+    /// The window its pictures are auditioned in is open (absent: false).
+    var auditionWindow = false
     /// The regions whose test grid shows (absent: none).
     var grids: [ModelID] = []
     /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
@@ -600,7 +602,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
 
     init(
         stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
-        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false,
+        auditionWindow: Bool = false
     ) {
         self.stage = stage
         self.panicked = panicked
@@ -610,10 +613,12 @@ struct StageEntry: Hashable, Sendable, Decodable {
         self.gridBlendsOff = gridBlendsOff
         self.maskProblem = maskProblem
         self.maskMissing = maskMissing
+        self.auditionWindow = auditionWindow
     }
 
     private enum CodingKeys: String, CodingKey {
         case stage, panicked, monitor, grids
+        case auditionWindow = "audition_window"
         case gridShade = "grid_shade"
         case gridBlendsOff = "grid_blends_off"
         case maskProblem = "mask_problem"
@@ -625,6 +630,7 @@ struct StageEntry: Hashable, Sendable, Decodable {
         stage = try c.decode(ModelID.self, forKey: .stage)
         panicked = try c.decodeIfPresent(Bool.self, forKey: .panicked) ?? false
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
+        auditionWindow = try c.decodeIfPresent(Bool.self, forKey: .auditionWindow) ?? false
         grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
         gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
         gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false

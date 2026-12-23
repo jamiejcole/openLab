@@ -33,7 +33,6 @@ fn osc_result(
     }
 }
 use super::inbox::reply;
-use super::transport::NO_AUDITION;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -125,9 +124,11 @@ impl Control {
             Inbox::Midi(news) => self.midi_news(news),
             Inbox::Input(answer) => self.input_answer(answer),
             Inbox::Stage(event) => self.stage_event(event),
+            Inbox::AuditionStage(started, event) => self.audition_stage_event(started, event),
             Inbox::AppConnected { pid } => self.eng.set_app(true, pid),
             Inbox::AppsGone => {
                 self.close_monitors();
+                self.close_audition_windows();
                 // No app is left to take a question down: the stage covers its display again.
                 if self.eng.stages.stand_back {
                     self.eng.set_stand_back(false, None);
@@ -745,12 +746,6 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
-                if let Some(why) = self.audition_refusal(&action) {
-                    // An OSC device has no one to read the answer.
-                    self.eng.observe_refused_audition(why.to_owned());
-                    fail(to, id, ErrorCode::Unsupported, why);
-                    return Flow::Continue;
-                }
                 self.transport(action, now);
                 reply(
                     to,
@@ -901,9 +896,10 @@ impl DocCx<'_> {
                     }
                     reply(to, ok(id, None));
                 }
-                Request::SetAuditionWindows { .. } => {
-                    fail(to, id, ErrorCode::Unsupported, NO_AUDITION);
-                }
+                Request::SetAuditionWindows { open } => match self.set_audition_windows(open) {
+                    Ok(()) => reply(to, ok(id, None)),
+                    Err(e) => reply(to, failed(id, e)),
+                },
                 Request::SetMidiCapture { on: true } if self.doc.show_mode => {
                     // A wait in a running show would swallow the next GO a desk sends.
                     let message = "a MIDI message cannot be captured in Show Mode";

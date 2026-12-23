@@ -132,6 +132,8 @@ pub enum Inbox {
     Input(super::inputs::InputAnswer),
     /// The stage host supervisor's report (video output).
     Stage(crate::stage::StageEvent),
+    /// The same of the auditions' stage host (PB-09), and which of its supervisors said it.
+    AuditionStage(u64, crate::stage::StageEvent),
     /// An app connection (one bound to no workspace) said `hello`, naming its process `pid` if it
     /// gave one: the stages are up again if they were down for want of an app, and a click on a
     /// stage brings that app forward.
