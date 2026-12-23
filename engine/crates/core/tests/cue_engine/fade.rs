@@ -21,6 +21,7 @@ fn fade_to(
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(curve),
@@ -184,6 +185,7 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 5.12,
             curve,
@@ -677,6 +679,7 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
         cue(
             3,
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: None,
                 duration: 1.0,
                 curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -1114,6 +1117,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -1782,6 +1786,7 @@ fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
 
 const TIME: LevelParam = LevelParam::Effect {
     effect: EffectId(uuid::Uuid::from_u128(1)),
+    kind: EffectKind::Delay,
     param: "time",
 };
 
@@ -1807,6 +1812,7 @@ fn a_fade_glides_the_ticked_effects_of_its_target() {
     };
     let param = |param| LevelParam::Effect {
         effect: effect_id(1),
+        kind: EffectKind::Eq,
         param,
     };
     // The same in either mode, and whether the target's effect is on or not.
@@ -1910,6 +1916,7 @@ fn a_fade_goes_on_when_the_effects_of_its_target_are_moved_or_removed() {
             cue: id(1),
             run,
             at: 500,
+            list: Medium::Sound,
             effects: effects(moved),
         })
     );

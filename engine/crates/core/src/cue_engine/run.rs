@@ -171,6 +171,8 @@ pub(super) struct Run {
     pub faders: BTreeSet<CueId>,
     /// Audio cues with a started voice: what the voice has been given (`live_levels.rs`).
     pub given: Option<Given>,
+    /// The effects its sound and its picture go through, from the voice's start (`effects.rs`).
+    pub effects: super::effects::RunEffects,
     /// Video cues whose picture a Fade has moved: the cue's geometry in the model as of the
     /// last comparison, so an edit of a value a Fade holds takes it over (`live_levels.rs`).
     pub geometry: Option<crate::video_geometry::VideoGeometry>,
@@ -248,9 +250,6 @@ pub(super) struct Given {
     /// The rate its file plays at from the start (no Fade has moved it yet); an edit of the
     /// cue's is heard from its next start.
     pub rate: Option<f32>,
-    /// The model's effects as of the last comparison: what the voice's sound goes through, but
-    /// for the values Fade cues hold or move (`Run::levels`).
-    pub effects: crate::effects::Effects,
     /// Its sound has gone through an effect that is on: something may sound on after its end,
     /// also when an edit has taken the effect away since (the edit may have come too late).
     pub may_ring: bool,
@@ -428,6 +427,7 @@ impl Run {
             levels: BTreeMap::new(),
             faders: BTreeSet::new(),
             given: None,
+            effects: Default::default(),
             geometry: None,
             devamp: None,
             move_pending: false,

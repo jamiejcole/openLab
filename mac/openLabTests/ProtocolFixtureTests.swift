@@ -467,8 +467,17 @@ final class ProtocolFixtureTests: XCTestCase {
         else { return XCTFail("welcome effects") }
         XCTAssertEqual(effects.maxPerCue, 8)
         XCTAssertEqual(effects.maxPerOutput, 4)
-        XCTAssertEqual(effects.kinds.map(\.kind), ["eq", "compressor", "delay", "reverb"])
-        XCTAssertEqual(Set(effects.kinds.map(\.medium)), ["sound"])
+        XCTAssertEqual(
+            effects.kinds.map(\.kind),
+            [
+                "eq", "compressor", "delay", "reverb", "colour", "exposure", "gamma", "tint", "invert",
+                "temperature", "key", "shutter",
+            ])
+        XCTAssertEqual(
+            effects.kinds.map(\.medium),
+            Array(repeating: "sound", count: 4) + Array(repeating: "picture", count: 8))
+        let tint = try XCTUnwrap(effects.kinds.first { $0.kind == "tint" }).params
+        XCTAssertEqual(tint.filter { $0.group == "colour" }.map(\.key), ["red", "green", "blue"])
         let eq = try XCTUnwrap(effects.kinds.first).params
         func range(_ key: String) -> EffectParam.Range? { eq.first { $0.key == key }?.range }
         XCTAssertEqual(range("high_pass.on"), .toggle(initial: false))
@@ -717,6 +726,10 @@ final class ProtocolFixtureTests: XCTestCase {
             let encoded = normalised(JSONValue.parse(try Command.setProperty(cue, property).json.text()))
             XCTAssertEqual(encoded, normalised(try Fixtures.json("client", name)["command"]), name)
         }
+        let blend = Command.setProperty("00000000-0000-0000-0000-00000000000a", .blendMode("multiply"))
+        XCTAssertEqual(
+            normalised(JSONValue.parse(try blend.json.text())),
+            normalised(try Fixtures.json("client", "command_set_cue_blend_mode")["command"]))
         XCTAssertEqual(
             normalised(JSONValue.parse(try Command.setNewCuesAutoLoad(true).json.text())),
             normalised(try Fixtures.json("client", "command_set_workspace_setting_new_cues_auto_load")["command"]))

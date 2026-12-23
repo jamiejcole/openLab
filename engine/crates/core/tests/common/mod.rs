@@ -160,6 +160,7 @@ pub fn stage_id(n: u128) -> StageId {
 /// Video cue on stage 1 (which a test adds to the workspace: [`workspace`] has no stage).
 pub fn video() -> CueKind {
     CueKind::Video {
+        picture: Default::default(),
         media: Some(MediaRef::new("media/v.mov")),
         stage: Some(stage_id(1)),
         duration: None,
@@ -172,6 +173,7 @@ pub fn video() -> CueKind {
 /// A Text cue on stage 1 with the default text and style.
 pub fn text() -> CueKind {
     CueKind::Text {
+        picture: Default::default(),
         stage: Some(stage_id(1)),
         geometry: Default::default(),
         style: Default::default(),
@@ -191,6 +193,7 @@ pub fn timecode(channel: u16) -> CueKind {
 
 pub fn fade(target: u128) -> CueKind {
     CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(cue_id(target)),
         duration: 5.0,
         curve: Default::default(),
@@ -654,6 +657,29 @@ pub fn set_effects(kind: &mut CueKind, new: Effects) {
         CueKind::Audio { effects, .. } | CueKind::Mic { effects, .. } => *effects = new,
         CueKind::Fade { effects, .. } => **effects = new,
         CueKind::Video { sound, .. } => sound.effects = new,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Effect `n` of a picture, of `kind`, with these `params`; in a Fade cue `ticks` are the
+/// numbers it moves.
+pub fn picture_effect(
+    n: u128,
+    kind: &str,
+    params: serde_json::Value,
+    ticks: &[&str],
+) -> serde_json::Value {
+    serde_json::json!({ "id": effect_id(n), "kind": kind, "params": params, "fade": ticks })
+}
+
+pub fn set_picture_effects(kind: &mut CueKind, new: Effects) {
+    match kind {
+        CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
+            picture.picture_effects = new;
+        }
+        CueKind::Fade {
+            picture_effects, ..
+        } => **picture_effects = new,
         other => panic!("{other:?}"),
     }
 }

@@ -87,6 +87,7 @@ fn fade(n: u128, target: u128, secs: f64, curve: FadeCurve, master_db: f64, stop
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: secs,
             curve: openlab_core::FadeCueCurve::like(curve),

@@ -43,6 +43,7 @@ use crate::model::{
 };
 use crate::network::MessageIssue;
 use crate::osc_access::OscRights;
+use crate::picture::BlendMode;
 use crate::tree::{find_path, height, walk_mut};
 use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
@@ -166,7 +167,7 @@ pub enum CueProperty {
     /// Only for Audio, Mic, Video and Fade cues: every effect, in order (AUD-16). Ids need only
     /// differ within the list, so several cues may be given the same one.
     Effects {
-        /// Which of the cue's lists. Left out: the sound's.
+        /// Which of the cue's lists (a Text cue has only the picture's). Left out: the sound's.
         #[serde(default, skip_serializing_if = "Medium::is_sound")]
         list: Medium,
         value: Effects,
@@ -178,6 +179,10 @@ pub enum CueProperty {
         #[serde(default, skip_serializing_if = "Medium::is_sound")]
         list: Medium,
         edit: EffectEdit,
+    },
+    /// Only for Video and Text cues: how the picture blends with what is below it (VID-10).
+    BlendMode {
+        value: BlendMode,
     },
     /// Only for Network cues. A new value must name an existing network patch.
     Destination {

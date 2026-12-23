@@ -13,6 +13,7 @@ use crate::cue_engine::{
     Action, BrokenReason, CueEngine, CueProblem, CueState, EngineWarning, GoIgnoredReason,
     PreviewIgnoredReason, SampleTime,
 };
+use crate::effects::Medium;
 use crate::model::{CueId, CueListId, EffectId, NetworkPatchId, PatchId, StageId};
 use crate::settings::PatchResolution;
 
@@ -205,8 +206,12 @@ pub enum WireProblem {
         target: CueId,
     },
     NothingToFade,
-    /// A Fade cue has an effect ticked that its target does not have: `effect` is its id.
+    /// A Fade cue has an effect ticked, or a number of one, that its target does not have:
+    /// `effect` is its id, in the lists of effects of their sound or (`list`) their picture.
+    /// Absent: sound.
     EffectMissing {
+        #[serde(default, skip_serializing_if = "Medium::is_sound")]
+        list: Medium,
         effect: EffectId,
     },
     PathTooShort,
@@ -327,7 +332,10 @@ impl From<&CueProblem> for WireProblem {
                 Self::NewTargetUnnumbered { target: *target }
             }
             CueProblem::NothingToFade => Self::NothingToFade,
-            CueProblem::EffectMissing { effect } => Self::EffectMissing { effect: *effect },
+            CueProblem::EffectMissing { list, effect } => Self::EffectMissing {
+                list: *list,
+                effect: *effect,
+            },
             CueProblem::PathTooShort => Self::PathTooShort,
             CueProblem::NoMedia => Self::NoMedia,
             CueProblem::MediaMissing { media } => Self::MediaMissing {

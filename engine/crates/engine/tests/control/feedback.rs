@@ -510,6 +510,7 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
     let nothing = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -1139,6 +1140,7 @@ fn a_video_cues_effects_ring_after_its_picture_ends_and_when_it_is_stopped() {
             geometry: Default::default(),
             timing: Default::default(),
             sound: Default::default(),
+            picture: Default::default(),
         };
         let mut c = cue(1, kind);
         if let CueKind::Video { sound, timing, .. } = &mut c.kind {
@@ -1231,6 +1233,7 @@ fn any_mix_of_actions_on_cues_with_effects_ends_in_silence() {
             rate: Box::new(openlab_core::FadeRate { on: true, to: 1.3 }),
             target_patch: None,
             target_type: Default::default(),
+            picture_effects: Default::default(),
             effects: Default::default(),
         },
     );

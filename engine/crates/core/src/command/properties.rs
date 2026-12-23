@@ -7,9 +7,10 @@ use crate::cue::{
     ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, PatchFadeLevels, SecondTrigger,
     TargetType, Triggers,
 };
-use crate::effects::{EffectIssue, Effects, Medium};
+use crate::effects::{EffectIssue, Medium};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
+use crate::picture::BlendMode;
 use crate::playback_rate::{FadeRate, hold_rate};
 use crate::tree::{cue_at, cue_at_mut, find_path};
 use crate::validate::{
@@ -98,7 +99,10 @@ impl CueProperty {
             },
             Self::Effects { list, .. } | Self::EditEffects { list, .. } => Self::Effects {
                 list: *list,
-                value: effects_in(&cue.kind, *list)?.clone(),
+                value: cue.kind.effects_in(*list)?.clone(),
+            },
+            Self::BlendMode { .. } => Self::BlendMode {
+                value: cue.kind.picture_look()?.blend_mode,
             },
             Self::Destination { .. } => match &cue.kind {
                 CueKind::Network { destination, .. } => Self::Destination {
@@ -201,12 +205,21 @@ impl CueProperty {
                 CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage = *value,
                 _ => return false,
             },
-            Self::Effects {
-                list: Medium::Sound,
-                value,
-            } => match cue.kind.effects_mut() {
-                Some(effects) => effects.clone_from(value),
-                None => return false,
+            Self::Effects { list, value } => {
+                let effects = match list {
+                    Medium::Sound => cue.kind.effects_mut(),
+                    Medium::Picture => cue.kind.picture_effects_mut(),
+                };
+                match effects {
+                    Some(effects) => effects.clone_from(value),
+                    None => return false,
+                }
+            }
+            Self::BlendMode { value } => match &mut cue.kind {
+                CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
+                    picture.blend_mode = *value;
+                }
+                _ => return false,
             },
             // Resolved to an `Effects` by `set_property` before anything is written.
             Self::EditEffects { .. } => return false,
@@ -279,16 +292,12 @@ fn sized(cue: &[Cue; 1], field: &str) -> usize {
     }
 }
 
-/// The list of effects of `kind` that `list` names, if the kind has one.
-fn effects_in(kind: &CueKind, list: Medium) -> Option<&Effects> {
-    match list {
-        Medium::Sound => kind.effects(),
-    }
-}
-
 /// As [`sized`], for the effects past a size limit.
 fn effects_oversize([cue]: &[Cue; 1]) -> usize {
-    cue.kind.effects().map_or(0, Effects::oversize)
+    [cue.kind.effects(), cue.kind.picture_effects()]
+        .into_iter()
+        .flatten()
+        .fold(0, |sum: usize, e| sum.saturating_add(e.oversize()))
 }
 
 /// A cue with every field valid, to check one new value on its own.
@@ -338,7 +347,7 @@ pub const PARTIAL_KIND_FIELDS: [&str; 7] = [
 
 /// Kind fields, by kind, a file leaves out at their default (so they are missing from the kind
 /// as it is now) that a `KindFields` edit may still name.
-const OMITTED_FIELDS: [(&str, &str); 11] = [
+const OMITTED_FIELDS: [(&str, &str); 16] = [
     ("audio", "effects"),
     ("mic", "effects"),
     ("video", "effects"),
@@ -350,6 +359,12 @@ const OMITTED_FIELDS: [(&str, &str); 11] = [
     ("reset", "target_type"),
     ("reset", "target_patch"),
     ("text", "runs"),
+    // Pictures' blend modes and effects (VID-10).
+    ("video", "picture_effects"),
+    ("video", "blend_mode"),
+    ("text", "picture_effects"),
+    ("text", "blend_mode"),
+    ("fade", "picture_effects"),
 ];
 
 /// What a kind field a file leaves out at its default stands for, for a kind of `kind_type`
@@ -363,7 +378,8 @@ pub fn omitted_kind_field(kind_type: &str, key: &str) -> Option<serde_json::Valu
             "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
             "target_type" => serde_json::to_value(TargetType::default()).unwrap_or_default(),
             "patch_levels" => serde_json::to_value(PatchFadeLevels::default()).unwrap_or_default(),
-            "runs" | "effects" => Value::Array(Vec::new()),
+            "runs" | "effects" | "picture_effects" => Value::Array(Vec::new()),
+            "blend_mode" => serde_json::to_value(BlendMode::default()).unwrap_or_default(),
             _ => Value::Null,
         })
 }
@@ -485,7 +501,9 @@ pub(super) fn set_property(
         CueProperty::EditEffects { list, edit } => CueProperty::Effects {
             list,
             value: edited_effects(
-                effects_in(&cue.kind, list).ok_or(CommandError::PropertyNotApplicable(id))?,
+                cue.kind
+                    .effects_in(list)
+                    .ok_or(CommandError::PropertyNotApplicable(id))?,
                 &edit,
             )?,
         },
@@ -545,7 +563,10 @@ pub(super) fn set_property(
     // A value inside the kind is judged in a copy of the cue's kind, so the probe has the field.
     let in_kind = matches!(
         property,
-        CueProperty::Duration { .. } | CueProperty::LoadToTime { .. } | CueProperty::Effects { .. }
+        CueProperty::Duration { .. }
+            | CueProperty::LoadToTime { .. }
+            | CueProperty::Effects { .. }
+            | CueProperty::BlendMode { .. }
     );
     let blank = || {
         let mut c = blank_cue(id);

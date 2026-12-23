@@ -128,6 +128,7 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
         cues.push(cue(
             take(),
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: Some(id(targets[(i as usize * 7) % targets.len()])),
                 duration: 2.0,
                 curve: openlab_core::FadeCueCurve::like(FadeCurve::EqualPower),

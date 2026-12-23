@@ -179,10 +179,11 @@ fn a_fader_drag_of_100_edits_in_a_second_is_smooth_and_ends_on_the_last() {
     assert!(states(&s.take_outbound(), id(1)).is_empty());
 }
 
-fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue {
+pub(crate) fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: secs(frames),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -942,6 +943,7 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(400),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -987,6 +989,7 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(400),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -1279,6 +1282,7 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
         };
         let mut fade = cue(3, CueKind::Memo);
         fade.kind = CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 0.2,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),

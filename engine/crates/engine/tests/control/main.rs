@@ -37,6 +37,7 @@ mod timecode;
 mod timecode_in;
 mod timing;
 mod undo_active;
+mod video_effects;
 mod wall_clock;
 mod watch;
 mod wide_media;

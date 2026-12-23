@@ -1,0 +1,26 @@
+{
+  "type": "command",
+  "id": 3,
+  "command": {
+    "type": "set_cue_property",
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "property": {
+      "type": "effects",
+      "list": "picture",
+      "value": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "on": true,
+          "kind": "tint",
+          "params": {
+            "mode": 0.0,
+            "red": 1.0,
+            "green": 1.0,
+            "blue": 1.0,
+            "amount": 1.0
+          }
+        }
+      ]
+    }
+  }
+}

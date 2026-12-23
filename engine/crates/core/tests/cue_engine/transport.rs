@@ -17,6 +17,7 @@ fn master_fade(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),

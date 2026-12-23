@@ -25,6 +25,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | unicode-normalization | NFC normalisation of media paths (core; pure) | MIT/Apache-2.0 |
 | tempfile (dev) | temp dirs in persistence tests | MIT/Apache-2.0 |
 | proptest (dev) | property tests | MIT/Apache-2.0 |
+| naga (dev; `openlab-video`) | validates the video effects' WGSL and makes its checked-in Metal and Direct3D texts (`crates/video` `effects`), so the two are written once; not in the stage host or the engine. Already in the tree through wgpu (the Windows app), so it adds no crate | MIT OR Apache-2.0 |
 | objc2, objc2-foundation, objc2-core-foundation, dispatch2 | Objective-C runtime, Foundation, CoreFoundation and the main queue for the stage host (`crates/video`, macOS only); already in the tree through cpal | MIT / Zlib OR Apache-2.0 OR MIT |
 | objc2-app-kit | stage host output windows, screens, accessory activation policy (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-graphics | display list, display UUIDs and pixel sizes, display reconfiguration callback (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |

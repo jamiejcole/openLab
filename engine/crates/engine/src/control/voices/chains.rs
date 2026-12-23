@@ -123,26 +123,38 @@ impl Knob {
 struct Unit {
     id: EffectId,
     kind: EffectKind,
+    /// `kind` as the mixer has it.
+    dsp: dsp::EffectKind,
     on: bool,
     knobs: Vec<Knob>,
 }
 
-pub(in crate::control) fn dsp_kind(kind: EffectKind) -> dsp::EffectKind {
-    match kind {
+/// The mixer's effect for `kind`; `None` for a picture's, which the stage host draws.
+pub(in crate::control) fn dsp_kind(kind: EffectKind) -> Option<dsp::EffectKind> {
+    Some(match kind {
         EffectKind::Eq => dsp::EffectKind::Eq,
         EffectKind::Compressor => dsp::EffectKind::Compressor,
         EffectKind::Delay => dsp::EffectKind::Delay,
         EffectKind::Reverb => dsp::EffectKind::Reverb,
-    }
+        EffectKind::Colour
+        | EffectKind::Exposure
+        | EffectKind::Gamma
+        | EffectKind::Tint
+        | EffectKind::Invert
+        | EffectKind::Temperature
+        | EffectKind::Key
+        | EffectKind::Shutter => return None,
+    })
 }
 
 impl Unit {
-    /// `None` for an effect openLab does not have, which is not heard.
+    /// `None` for an effect openLab does not have or one of a picture, which is not heard.
     fn of(effect: &Effect) -> Option<Self> {
         let kind = effect.kind()?;
+        let dsp = dsp_kind(kind)?;
         let knobs = effect.params().filter_map(|(spec, value)| {
             let key: &'static str = spec.key.as_ref();
-            let param = dsp_kind(kind).param(key)?;
+            let param = dsp.param(key)?;
             Some(Knob {
                 key,
                 param: u8::try_from(param).ok()?,
@@ -156,6 +168,7 @@ impl Unit {
         Some(Unit {
             id: effect.id,
             kind,
+            dsp,
             on: effect.on,
             knobs: knobs.collect(),
         })
@@ -310,7 +323,7 @@ impl Rack {
         let mut effects = Vec::with_capacity(self.units.len());
         let mut fit = Vec::with_capacity(self.units.len());
         for unit in &self.units {
-            let mut spec = EffectSpec::new(dsp_kind(unit.kind));
+            let mut spec = EffectSpec::new(unit.dsp);
             spec.on = unit.on;
             let values: Vec<f32> = unit.knobs.iter().map(|k| k.at(at)).collect();
             for (knob, value) in unit.knobs.iter().zip(&values) {
@@ -1234,7 +1247,7 @@ impl Voices {
                 continue;
             };
             let format = (rate_for(env, cue), ready.probed.info.channels);
-            let kinds = list.iter().filter_map(|e| Some(dsp_kind(e.kind()?)));
+            let kinds = list.iter().filter_map(|e| dsp_kind(e.kind()?));
             let takes = Chain::line_bytes(format.0, usize::from(format.1), kinds);
             if bytes > 0.0 && bytes + takes > AHEAD_BYTES {
                 continue;
@@ -1292,10 +1305,15 @@ mod tests {
     #[test]
     fn every_value_of_the_catalogue_is_one_the_mixer_has_in_the_same_range() {
         use openlab_core::ParamRange;
-        assert_eq!(EffectKind::ALL.len(), dsp::EffectKind::ALL.len());
+        let sound = |k: &EffectKind| k.medium() == openlab_core::Medium::Sound;
+        let ours: Vec<EffectKind> = EffectKind::ALL.into_iter().filter(sound).collect();
+        assert_eq!(ours.len(), dsp::EffectKind::ALL.len());
         for kind in EffectKind::ALL {
+            assert_eq!(dsp_kind(kind).is_some(), sound(&kind), "{kind:?}");
+        }
+        for kind in ours {
             let unit = Unit::of(&Effect::new(EffectId(uuid::Uuid::from_u128(1)), kind)).unwrap();
-            let theirs = dsp_kind(kind).params();
+            let theirs = unit.dsp.params();
             assert_eq!(unit.knobs.len(), theirs.len(), "{kind:?}");
             for (spec, knob) in kind.params().iter().zip(&unit.knobs) {
                 let p = theirs[usize::from(knob.param)];

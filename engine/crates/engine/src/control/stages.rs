@@ -111,6 +111,8 @@ pub(super) struct Stages {
     pid: Option<u32>,
     /// What its `hello` said; `None` before the first.
     pub(super) video: Option<bool>,
+    /// What becomes of blend modes and effects on it.
+    pub(super) effects: super::pictures::StageEffects,
     pub(super) displays: Vec<Display>,
     /// A stage host has listed its displays (an empty list too) since the engine started.
     listed: bool,
@@ -287,7 +289,7 @@ impl Engine {
     /// A log line from the stage host's reports (states, displays, its own log): at most
     /// [`MAX_REPORT_LINES_PER_SECOND`] a second, the rest counted and said once the second
     /// is over, so a stage host cannot flood the log or the clients.
-    fn report_line(&mut self, level: LogLevel, message: String) {
+    pub(super) fn report_line(&mut self, level: LogLevel, message: String) {
         self.flush_report_lines();
         let (_, lines, dropped) = self.stages.report_lines;
         if lines >= MAX_REPORT_LINES_PER_SECOND {
@@ -843,11 +845,16 @@ impl Control {
         let reported = !matches!(event, StageEvent::Log { .. });
         self.eng.stages.push_due |= reported;
         match event {
-            StageEvent::Started { pid, video } => {
+            StageEvent::Started {
+                pid,
+                video,
+                effects,
+            } => {
                 let s = &mut self.eng.stages;
                 s.up = true;
                 s.pid = Some(pid);
                 s.video = Some(video);
+                s.effects.started(effects);
                 s.states.clear();
                 self.eng.log(
                     LogLevel::Info,
@@ -900,15 +907,26 @@ impl Control {
                 reason,
                 restarting,
                 crashed,
+                effects_off,
             } => {
                 let s = &mut self.eng.stages;
+                s.effects.crashed |= effects_off;
                 s.up = false;
                 s.pid = None;
                 s.states.clear();
                 // Its windows are gone with it: nothing of it is over the app's black now.
                 self.eng.stood_back(None);
-                self.eng.pictures_host_stopped(crashed);
+                // A crash put down to drawing effects is no picture's doing.
+                self.eng.pictures_host_stopped(crashed && !effects_off);
                 self.reprime();
+                let reason = if effects_off {
+                    format!(
+                        "{reason}; blend modes and video effects are not drawn until openLab is \
+                         restarted"
+                    )
+                } else {
+                    reason
+                };
                 if restarting {
                     self.eng.log(
                         LogLevel::Warn,
@@ -959,6 +977,11 @@ impl Control {
                     self.reprime();
                 }
             }
+            StageEvent::Effects {
+                picture,
+                state,
+                reason,
+            } => self.eng.effects_status(picture, state, reason),
             StageEvent::Fonts { checked, missing } => self.fonts_answered(&checked, &missing),
             StageEvent::Paced {
                 picture,

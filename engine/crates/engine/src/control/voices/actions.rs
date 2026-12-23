@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use openlab_core::Medium;
+
 use super::*;
 
 impl Voices {
@@ -60,6 +62,7 @@ impl Voices {
             Action::SetEffects {
                 run,
                 at,
+                list: Medium::Sound,
                 ref effects,
                 ..
             } => self.set_effects(run, at, effects, fx),
@@ -67,9 +70,10 @@ impl Voices {
                 run,
                 at,
                 effect,
+                kind,
                 on,
                 ..
-            } => self.switch_effect(run, at, (effect, on), fx),
+            } if kind.medium() == Medium::Sound => self.switch_effect(run, at, (effect, on), fx),
             Action::PauseVoice { run, at, .. } => self.pause(run, at, env, fx),
             Action::ResumeVoice {
                 cue,
@@ -91,7 +95,16 @@ impl Voices {
                     let to = (at, f64::from(gain), frames, curve);
                     return self.fade_rate(run, to, env, fx);
                 }
-                if let LevelParam::Effect { effect, param } = param {
+                // A picture's effect may have the id of one of the sound's.
+                if let LevelParam::Effect {
+                    effect,
+                    kind,
+                    param,
+                } = param
+                {
+                    if kind.medium() != Medium::Sound {
+                        return;
+                    }
                     let to = (at, gain, frames);
                     return self.fade_effect(run, (effect, param), to, curve, env, fx);
                 }

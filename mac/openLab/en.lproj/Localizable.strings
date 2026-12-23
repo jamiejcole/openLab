@@ -1100,6 +1100,7 @@
 "problem.target_wrong_kind" = "{target} is a kind of cue this cue cannot act on. Choose another target on the Basics tab.";
 "problem.nothing_to_fade" = "Nothing is ticked to fade. Tick a level or picture setting on the Levels tab.";
 "problem.effect_missing" = "It fades an effect its target no longer has. Untick it on the Audio FX tab.";
+"problem.effect_missing.picture" = "It fades a picture effect its target no longer has. Untick it on the Video FX tab.";
 "problem.path_too_short" = "Its path has fewer than two points. Draw at least two on the Geometry tab, or a Network cue's Settings tab.";
 "problem.no_media" = "No file is chosen yet. Choose one on the Basics tab.";
 "problem.media_missing" = "The file “{media}” cannot be found. Choose it again on the Basics tab, or use Find Missing Files.";
@@ -1973,6 +1974,10 @@
 "warning.notice.recovery_unusable" = "An autosave could not be used and was skipped. The workspace opened as last saved.";
 "warning.notice.video_clock_lost" = "Its display stopped giving the video clock, so the cue follows the audio clock from there. It plays on.";
 "warning.notice.video_decode_failed" = "Its picture could not be decoded, so the cue stopped. Try a different copy of the file.";
+"warning.notice.video_effects_failed" = "Its blend mode and video effects could not be drawn, so it plays without them.";
+"warning.notice.video_effects_off" = "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows.";
+"warning.notice.video_effects_overloaded" = "A display cannot keep up, so cues play without their blend modes and video effects for now.";
+"warning.notice.video_effects_unavailable" = "The video output on this computer cannot draw blend modes and video effects, so it plays without its own.";
 "warning.notice.video_unplayable" = "openLab cannot show this file. Try a different copy of it.";
 "cuelist.empty" = "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
 "cuelist.empty.window" = "This cue list is empty. Add cues in the workspace window, or drop audio or video files here.";

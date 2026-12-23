@@ -31,6 +31,25 @@ fn lifecycle(input: &Input) -> Option<CueId> {
     }
 }
 
+/// The cue and run whose sound `action` is for, if it is one a voice carries out.
+fn sound_run(action: &Action) -> Option<(CueId, RunId)> {
+    match action {
+        Action::LoadVoice { cue, run, .. }
+        | Action::UnloadVoice { cue, run, .. }
+        | Action::StartVoice { cue, run, .. }
+        | Action::SeekVoice { cue, run, .. }
+        | Action::StopVoice { cue, run, .. }
+        | Action::PauseVoice { cue, run, .. }
+        | Action::ResumeVoice { cue, run, .. }
+        | Action::Ramp { cue, run, .. }
+        | Action::SetEffects { cue, run, .. }
+        | Action::SwitchEffect { cue, run, .. }
+        | Action::DuckVoice { cue, run, .. }
+        | Action::DevampVoice { cue, run, .. } => Some((*cue, *run)),
+        _ => None,
+    }
+}
+
 impl DocCx<'_> {
     fn video_kind(&self, cue: CueId) -> Option<&CueKind> {
         let ws = self.doc.model.ws();
@@ -97,18 +116,8 @@ impl DocCx<'_> {
 
     /// Carries out a voice action of a Video cue's run on its sound, if its movie has any.
     pub(super) fn sound_action(&mut self, action: &Action, fx: &mut Effects) {
-        let (cue, run) = match action {
-            Action::LoadVoice { cue, run, .. }
-            | Action::UnloadVoice { cue, run, .. }
-            | Action::StartVoice { cue, run, .. }
-            | Action::SeekVoice { cue, run, .. }
-            | Action::StopVoice { cue, run, .. }
-            | Action::PauseVoice { cue, run, .. }
-            | Action::ResumeVoice { cue, run, .. }
-            | Action::Ramp { cue, run, .. }
-            | Action::DuckVoice { cue, run, .. }
-            | Action::DevampVoice { cue, run, .. } => (*cue, *run),
-            _ => return,
+        let Some((cue, run)) = sound_run(action) else {
+            return;
         };
         // A voice is made only for a movie with sound; one already there is seen through
         // whatever its cue was edited into since.
@@ -285,5 +294,34 @@ impl DocCx<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlab_core::{EffectId, EffectKind, Effects as List, Medium};
+
+    /// An edit of the list or of a tick of a Video cue's sound effects is passed on to its voice.
+    #[test]
+    fn a_sounds_effect_edits_are_its_voices() {
+        let (cue, run) = (CueId(uuid::Uuid::from_u128(1)), RunId(2));
+        let set = Action::SetEffects {
+            cue,
+            run,
+            at: 3,
+            list: Medium::Sound,
+            effects: List::default(),
+        };
+        let switch = Action::SwitchEffect {
+            cue,
+            run,
+            at: 3,
+            effect: EffectId(uuid::Uuid::from_u128(4)),
+            kind: EffectKind::Delay,
+            on: false,
+        };
+        assert_eq!(sound_run(&set), Some((cue, run)));
+        assert_eq!(sound_run(&switch), Some((cue, run)));
     }
 }
