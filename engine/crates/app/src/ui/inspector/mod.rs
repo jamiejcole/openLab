@@ -1301,7 +1301,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     );
     view.win.tools = frames;
     // The whole panic: it also ends the typing and a hotkey's recording there.
-    if shown.escape {
+    for _ in 0..shown.escapes {
         let panic = super::actions::Action::Panic;
         view.out.push(Do::Press(keys::Press::Act(panic)));
     }

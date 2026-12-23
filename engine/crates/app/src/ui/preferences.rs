@@ -133,7 +133,7 @@ pub(super) fn window(ctx: &Context, view: &mut View<'_>, shared: &mut Shared) {
     if shown.focused {
         view.win.front = Some(tool_window::Front::Keyless);
     }
-    if shown.escape {
+    for _ in 0..shown.escapes {
         view.out.push(Do::Act(super::actions::Action::Panic));
     }
     shared.open = open;
