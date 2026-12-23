@@ -98,6 +98,7 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 ## Live fade preview (`preview_fade.rs`, Q1230-Q1234)
 - `CueEngine::set_live_fade_preview(on)` (per workspace, runtime only; `preview_seen` holds each Fade as last seen). After a call's level edits are followed, a Fade cue not running whose target, mode, levels or ticked picture values changed moves its playing target (a started, unbroken Audio, Video or Text cue, in a group too) to the Fade's absolute values: a linear `Ramp` of `EDIT_RAMP_SECONDS` per level, kept in `Run::levels` with no owner. Picture values go through `picture_moves`, no path.
 - A change of the workspace limits (and its undo) moves the baseline silently (`preview_limits`): its clamps of Fade levels are not edits. An undo of a Fade edit is previewed (Q1234).
+- A Network cue's 2D fade (`Seen::Path`): an edit of its path's points sends its message with the first point that differs (`edited_point`, `preview_point`); none for a point taken away, a running, disarmed or broken cue.
 - Not previewed: relative Fades, Fades of a group, paths, a running Fade, a target that is not playing, switching the preview on, a new Fade cue. Work: one comparison per Fade cue, only on a model change with the preview on.
 
 ## Duck or boost others

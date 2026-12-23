@@ -9,6 +9,9 @@
 //! Only an edit does anything: switching the preview on, a new Fade cue, or a Fade that is
 //! running (it keeps what it started with) change nothing. A target that is not playing is
 //! left alone, the edit only stored.
+//!
+//! An edit of a Network cue's 2D path sends its message with the point that moved or was added
+//! (QLab 5 manual p. 369), so the place is seen on what the cue controls as it is dragged.
 
 use std::collections::BTreeMap;
 
@@ -16,43 +19,61 @@ use crate::cue::{Cue, CueKind, FadeLevels, FadeMode};
 use crate::fade_curve::RampCurve;
 use crate::fade_path::FadePath;
 use crate::model::{CueId, Workspace};
-use crate::video_geometry::FadeGeometry;
+use crate::network_send::NetworkFadeType;
+use crate::video_geometry::{FadeGeometry, Pair};
 
 use super::level::{self, Level, LevelParam};
 use super::run::{Slot, Voice};
 use super::types::Action;
 use super::{Ctx, CueEngine};
 
-/// What of a Fade cue the preview follows: a change in it is an edit to preview.
+/// What of a cue the preview follows: a change in it is an edit to preview.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Seen {
+pub(super) enum Seen {
+    Fade(Box<SeenFade>),
+    /// The points of a Network cue's 2D fade.
+    Path(Vec<Pair>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SeenFade {
     target: Option<CueId>,
     mode: FadeMode,
     levels: FadeLevels,
     picture: FadeGeometry,
 }
 
-/// A Fade cue as the preview follows it.
+/// A Fade cue, or a Network cue's 2D fade, as the preview follows it.
 fn seen_of(cue: &Cue) -> Option<(CueId, Seen)> {
-    let CueKind::Fade {
-        levels,
-        mode,
-        geometry,
-        ..
-    } = &cue.kind
-    else {
-        return None;
-    };
-    Some((
-        cue.id,
-        Seen {
+    let seen = match &cue.kind {
+        CueKind::Fade {
+            levels,
+            mode,
+            geometry,
+            ..
+        } => Seen::Fade(Box::new(SeenFade {
             // A Fade aimed at a patch keeps its cue for switching back, but acts on no cue.
             target: cue.kind.target(),
             mode: *mode,
             levels: levels.clone(),
             picture: **geometry,
-        },
-    ))
+        })),
+        CueKind::Network { send, .. } if send.fade_type == NetworkFadeType::Fade2d => {
+            Seen::Path(send.path.points.clone())
+        }
+        _ => return None,
+    };
+    Some((cue.id, seen))
+}
+
+/// The point an edit of a path from `was` to `now` moved or added (the first of several);
+/// `None` when it only took points away.
+fn edited_point(was: &[Pair], now: &[Pair]) -> Option<Pair> {
+    if now.len() < was.len() {
+        return None;
+    }
+    let kept = now.iter().zip(was).take_while(|(n, w)| n == w).count();
+    now.get(kept).copied()
 }
 
 impl CueEngine {
@@ -92,16 +113,48 @@ impl CueEngine {
             let previous = seen.remove(&cue.id);
             // A Fade that is running keeps what it started with.
             let running = matches!(self.slots.get(&cue.id), Some(Slot::Active(_)));
-            if !limits_moved && previous.as_ref().is_some_and(|p| *p != key) && !running {
-                self.preview_edit(&key, cx);
+            match (&previous, &key) {
+                _ if limits_moved || running => {}
+                (Some(was), Seen::Fade(fade)) if *was != key => self.preview_edit(fade, cx),
+                (Some(Seen::Path(was)), Seen::Path(points)) => {
+                    if let Some(point) = edited_point(was, points) {
+                        self.preview_point(cue, point, cx);
+                    }
+                }
+                _ => {}
             }
             now_seen.insert(cue.id, key);
         }
         self.preview_seen = Some(now_seen);
     }
 
+    /// Sends the message of a Network cue's 2D fade with `point` in it. A disarmed cue or one
+    /// with a problem sends nothing.
+    fn preview_point(&self, cue: &Cue, point: Pair, cx: &mut Ctx) {
+        let CueKind::Network {
+            destination,
+            address,
+            args,
+            send,
+        } = &cue.kind
+        else {
+            return;
+        };
+        if !self.is_armed(cue) || self.has_problems(cue.id) {
+            return;
+        }
+        let (address, args) = send.fill(address, args, [point.x, point.y]);
+        cx.out.push(Action::SendOsc {
+            cue: cue.id,
+            at: cx.now,
+            destination: *destination,
+            address,
+            args,
+        });
+    }
+
     /// Moves the playing target of an edited Fade to the Fade's values.
-    fn preview_edit(&mut self, fade: &Seen, cx: &mut Ctx) {
+    fn preview_edit(&mut self, fade: &SeenFade, cx: &mut Ctx) {
         // A relative Fade moves by its amounts, which a preview would stack at every edit.
         if fade.mode == FadeMode::Relative {
             return;

@@ -2221,8 +2221,8 @@ fn a_network_cues_integer_values_come_through_and_an_out_of_range_rate_is_clampe
 }
 
 /// Flow: a 2D fade, and a fade whose message has no token, import with their message and
-/// duration. The 2D fade keeps its type and X values and a note names the path left out; the
-/// fade without a token resends instead and a note says so. Both workspaces open.
+/// duration. The 2D fade keeps its type, has no path to follow until one is drawn, and a note
+/// says so; the fade without a token resends instead and a note says so. Both workspaces open.
 #[test]
 fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
     let mut a = Archive::new();
@@ -2258,7 +2258,7 @@ fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
     assert_eq!(address, "/pos");
     assert_eq!(send.duration, 3.0);
     assert_eq!(send.fade_type, NetworkFadeType::Fade2d);
-    assert_eq!((send.fade_from, send.fade_to), (0.25, 0.75));
+    assert!(send.path.points.is_empty() && send.path_too_short());
     let CueKind::Network { address, send, .. } = &by_number(ws, "N3").kind else {
         panic!("not a Network cue");
     };

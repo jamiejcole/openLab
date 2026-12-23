@@ -1095,3 +1095,60 @@ fn a_rate_set_over_osc_is_the_rate_a_one_second_fade_sends_at() {
     assert!((value(&sent[0].1) - 0.25).abs() < 1e-6);
     assert!((value(&sent[30].1) - 0.75).abs() < 1e-6);
 }
+
+/// Flow (#951): a 2D fade edited as the inspector edits it (its type, then the path's points),
+/// broken while it has no path; then GO: both values arrive together, along the path, in whole
+/// numbers.
+#[test]
+fn a_2d_fades_two_values_arrive_together_along_its_drawn_path() {
+    let fake = Arc::new(Fake::default());
+    let token = |t: &str| OscArg::String { value: t.into() };
+    let mut cue = osc(1, "/pan", vec![token("#x#"), token("#y#")]);
+    if let CueKind::Network { send, .. } = &mut cue.kind {
+        send.duration = 1.0;
+        send.fps = 10;
+        send.number_type = openlab_core::NetworkNumberType::Integers;
+    }
+    let mut s = show_of(
+        vec![cue],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    let edit = |s: &mut OfflineShow, fields: serde_json::Value| {
+        let serde_json::Value::Object(value) = fields else {
+            panic!("{fields}")
+        };
+        let rid = s.request_id();
+        s.send(ClientMessage::Command {
+            id: rid,
+            command: Box::new(openlab_core::Command::SetCueProperty {
+                id: id(1),
+                property: openlab_core::CueProperty::KindFields { value },
+            }),
+            coalesce: None,
+        });
+        s.run(u64::from(RATE) / 20);
+    };
+    edit(&mut s, serde_json::json!({"fade_type": "fade_2d"}));
+    assert_eq!(
+        s.control().engine().problems(id(1)),
+        [CueProblem::PathTooShort]
+    );
+    // 30 along x, then 20 down: 5 a message.
+    let points = [(-10, 40), (20, 40), (20, 20)].map(|(x, y)| serde_json::json!({"x": x, "y": y}));
+    edit(&mut s, serde_json::json!({"path": {"points": points}}));
+    assert!(s.control().engine().problems(id(1)).is_empty());
+    go(&mut s);
+    run_answered(&mut s, 2);
+    let sent: Vec<(i32, i32)> = (fake.sent().iter())
+        .map(|(_, p)| {
+            let int = |at: usize| i32::from_be_bytes(p[at..at + 4].try_into().unwrap());
+            (int(p.len() - 8), int(p.len() - 4))
+        })
+        .collect();
+    let expected: Vec<(i32, i32)> = (0..=10)
+        .map(|k| k * 5)
+        .map(|d: i32| (d.min(30) - 10, 40 - (d - 30).max(0)))
+        .collect();
+    assert_eq!(sent, expected);
+}
