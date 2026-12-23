@@ -135,7 +135,9 @@ pub enum ToStage {
     /// with the same names. Asked for the fonts Text cues name.
     CheckFonts { fonts: Vec<String> },
     /// The picture's geometry, blend mode or effects changed (an edit while it is up): it is
-    /// drawn so from the next frame, its run untouched.
+    /// drawn so from the next frame, its run untouched. Its `effect_ramp`s go on over it while
+    /// its effects are the same ones in the same order (by id and kind, whatever their values
+    /// and switches); otherwise all sent before it are over, and those still wanted follow.
     Geometry {
         picture: u64,
         geometry: VideoGeometry,
@@ -609,6 +611,10 @@ pub enum FromStage {
         version: u32,
         pid: u32,
         video: bool,
+        /// It draws blend modes and effects (VID-10), and was not asked to leave them out.
+        /// Absent: no; it is then sent none.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        effects: bool,
     },
     /// The connected displays, sent right after `hello` (an empty list too) and again on every
     /// change.
@@ -639,7 +645,9 @@ pub enum FromStage {
         picture: u64,
     },
     /// Whether pictures can be drawn with their blend modes and effects (VID-10): of the whole
-    /// stage host (no `picture`), or of one picture. Sent when it changes; until then they can.
+    /// stage host (no `picture`), or of one picture. A stage host whose `hello` has `effects`
+    /// says `drawn` or `unavailable` of itself once it has built what draws them, and a crash
+    /// before that counts as the building's; after that, sent when it changes.
     EffectsStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         picture: Option<u64>,
@@ -1018,8 +1026,9 @@ fn settle_to_stage(message: &mut ToStage) -> Result<(), LinkError> {
     Ok(())
 }
 
-/// The range of number `param` of a picture's effect of `kind`; `None`: it has no such number.
-fn effect_range(kind: EffectKind, param: &str) -> Option<(f64, f64)> {
+/// The range of number `param` of a picture's effect of `kind`; `None`: it has no such number,
+/// so no `effect_ramp` may name it.
+pub fn effect_range(kind: EffectKind, param: &str) -> Option<(f64, f64)> {
     let spec = (kind.medium() == Medium::Picture)
         .then(|| kind.params().iter().find(|spec| spec.key == param))??;
     match spec.range {
@@ -1750,6 +1759,7 @@ mod tests {
                 version: 1,
                 pid: 42,
                 video: true,
+                effects: true,
             },
             FromStage::Displays {
                 displays: vec![Display {
@@ -2868,5 +2878,15 @@ mod tests {
             assert_eq!(line.contains("effects"), !effects, "{line}");
             assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), hello(effects));
         }
+    }
+
+    /// A stage host that says nothing of effects in its `hello` draws none.
+    #[test]
+    fn a_stage_host_draws_effects_only_if_its_hello_says_so() {
+        let line = br#"{"type":"hello","version":26,"pid":1,"video":true}"#;
+        assert!(matches!(
+            decode_from_stage(line),
+            Ok(FromStage::Hello { effects: false, .. })
+        ));
     }
 }

@@ -179,7 +179,7 @@ fn a_fader_drag_of_100_edits_in_a_second_is_smooth_and_ends_on_the_last() {
     assert!(states(&s.take_outbound(), id(1)).is_empty());
 }
 
-fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue {
+pub(crate) fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue {
     cue(
         n,
         CueKind::Fade {

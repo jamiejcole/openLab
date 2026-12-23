@@ -42,6 +42,7 @@
 //! comes back by itself. A picture the stage host cannot decode breaks only its own cue, with a
 //! notice. The control thread never waits on the stage host.
 
+mod effects;
 mod primes;
 mod sequence;
 
@@ -49,14 +50,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use openlab_core::protocol::LogLevel;
-use openlab_core::stage_link::{PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
+use openlab_core::stage_link::{EffectsState, PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
 use openlab_core::video_probe::ProbeReport;
 
 use super::media::{PictureReady, Probe};
 use openlab_audio::{MediaInfo, Plays as Passes, Slice, Speed, VoiceId, total_frames};
 use openlab_core::{
     Action, BrokenReason, CueId, CueKind, CueState, FileFades, Glide, Input, LevelParam,
-    MAX_PLAN_PASSES, PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass,
+    MAX_PLAN_PASSES, Medium, PREVIEW_RUN_BASE, PictureFades, PictureLook, PictureRamp, PlanPass,
     RampCurve, RateWarp, RunId, SampleTime, StageId, VideoClock, VideoGeometry, VideoTiming,
     plan_point, seconds_to_samples,
 };
@@ -68,6 +69,7 @@ use super::voices::{
     new_end, replanned, respeed, rest_of_table,
 };
 use super::{DocCx, DocId, Engine};
+pub(super) use effects::StageEffects;
 
 /// How far the engine's clock may move before the stage host is told it again (it moves the
 /// picture on by its own clock in between).
@@ -129,9 +131,10 @@ struct Live {
     /// Its `stop`, likewise, sent after `now`: a stop never takes the place of the play or
     /// pause before it, so a stopping picture comes back where it was (a pause counted).
     stop: Option<ToStage>,
-    /// The last ramp of each geometry value Fade cues move (VID-05), likewise: each starts from
-    /// where the one before it is on its sample, as the mixer starts a gain's.
-    ramps: BTreeMap<PictureParam, PictureRamp>,
+    /// The last ramp of each value of its geometry (VID-05) and of its effects (VID-10) that
+    /// Fade cues move, likewise: each starts from where the one before it is on its sample, as
+    /// the mixer starts a gain's.
+    ramps: BTreeMap<LevelParam, PictureRamp>,
     /// It is stopping: gone from the stage host after this sample.
     ends: Option<SampleTime>,
     /// The stage host said its file is open (since the load was last sent).
@@ -163,6 +166,11 @@ struct Live {
     hand_over: Option<Box<HandOverPlan>>,
     /// A movie on the video clock (QLab 5 manual p. 211): paced by its stage's display.
     paced: Option<Paced>,
+    /// The stage host leaves out its blend mode and effects, and why, as it last said.
+    plain: Option<(EffectsState, Option<String>)>,
+    /// Why its blend mode and effects were not drawn, as far as the operator was told: once a
+    /// run for each reason.
+    told: Vec<effects::NotDrawn>,
 }
 
 /// A movie run on the video clock: its picture moves on by its stage's display's clock, which
@@ -287,11 +295,8 @@ impl Live {
             ToStage::Load { picture, .. } => *picture,
             _ => 0,
         };
-        let ramps = self.ramps.iter().map(|(&param, ramp)| ToStage::Ramp {
-            picture,
-            param,
-            ramp: ramp.clone(),
-        });
+        let ramps = (self.ramps.iter())
+            .filter_map(|(&param, ramp)| effects::ramp_message(picture, param, ramp.clone()));
         std::iter::once(self.load.clone())
             .chain(ramps)
             .chain(self.first.clone())
@@ -775,6 +780,7 @@ impl Engine {
         }
         for l in self.pictures.live.values_mut() {
             l.opened = false;
+            l.plain = None;
         }
         self.pictures.clock_sent = None;
         self.picture_clock(true);
@@ -1443,6 +1449,8 @@ impl DocCx<'_> {
             | Action::ResumeVoice { cue, .. }
             | Action::Ramp { cue, .. }
             | Action::Picture { cue, .. }
+            | Action::SetEffects { cue, .. }
+            | Action::SwitchEffect { cue, .. }
             | Action::DuckVoice { cue, .. }
             | Action::DevampVoice { cue, .. } => *cue,
             _ => return false,
@@ -1482,45 +1490,81 @@ impl DocCx<'_> {
         }
     }
 
-    /// After an edit: each of this doc's pictures whose cue's geometry changed is sent its new
-    /// geometry, so the stage follows at once without restarting the picture (VID-04). Its
-    /// `load` is kept up to date too, so a stage host that starts again draws it so. Costs
-    /// one index lookup per picture up, whatever the show's size.
+    /// After an edit: each of this doc's pictures whose cue's geometry, blend mode or effects
+    /// changed is sent them as they are now, so the stage follows at once without restarting the
+    /// picture (VID-04, VID-10), loaded, playing or a preview alike. Its `load` is kept up to
+    /// date too, so a stage host that starts again draws it so. This is the one comparison: the
+    /// cue engine's word of an edited effect (`picture_action`) only says what its Fades hold.
+    /// Costs one index lookup per picture up, whatever the show's size.
     pub(super) fn follow_picture_geometry(&mut self) {
         let doc = self.doc.id;
-        let changed: Vec<(u64, VideoGeometry)> = self
+        let changed: Vec<(u64, VideoGeometry, PictureLook)> = self
             .eng
             .pictures
             .live
             .iter()
             .filter(|(_, l)| l.doc == doc)
             .filter_map(|(id, l)| {
-                let ToStage::Load { geometry: sent, .. } = &l.load else {
+                let ToStage::Load {
+                    geometry: sent,
+                    look: was,
+                    ..
+                } = &l.load
+                else {
                     return None;
                 };
-                match self.cue(l.cue).map(|c| &c.kind) {
-                    Some(CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. })
-                        if geometry != sent =>
-                    {
-                        Some((*id, *geometry))
-                    }
-                    _ => None,
-                }
+                let (CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. }) =
+                    &self.cue(l.cue)?.kind
+                else {
+                    return None;
+                };
+                let look = self.drawn_look(l.cue);
+                (geometry != sent || look != *was).then_some((*id, *geometry, look))
             })
             .collect();
-        for (picture, geometry) in changed {
+        for (picture, geometry, mut look) in changed {
+            let engine = self.doc.model.engine();
+            let clock = self.eng.pictures.clock_told;
             let Some(live) = self.eng.pictures.live.get_mut(&picture) else {
                 continue;
             };
-            if let ToStage::Load { geometry: sent, .. } = &mut live.load {
+            let mut again = Vec::new();
+            if let ToStage::Load {
+                geometry: sent,
+                look: was,
+                ..
+            } = &mut live.load
+            {
                 *sent = geometry;
+                let was = std::mem::replace(was, look.clone());
+                // Another list of effects: the stage host drops the ramps of the one before, so
+                // it is sent again, at once, those that go on (the cue engine's own word of the
+                // new list is dated ahead). The look has them where they are, or a frame drawn
+                // between the two lines would show the cue's own values.
+                if !effects::same_chain(&was, &look) {
+                    let held: Vec<LevelParam> = (engine.fade_ramps(live.cue, clock).iter())
+                        .map(|l| l.param)
+                        .collect();
+                    live.ramps.retain(|param, _| {
+                        param.picture().is_some()
+                            || held.contains(param) && effects::same_value(&was, &look, *param)
+                    });
+                    for (&param, ramp) in &live.ramps {
+                        if effects::set_value(&mut look, param, ramp.value(clock)) {
+                            again.extend(effects::ramp_message(picture, param, ramp.clone()));
+                        }
+                    }
+                }
             }
             if !live.held_back {
                 self.eng.picture(ToStage::Geometry {
                     picture,
                     geometry,
-                    look: Default::default(),
+                    look,
                 });
+                for message in again {
+                    self.eng.picture(message);
+                }
             }
         }
     }
@@ -1785,15 +1829,16 @@ impl DocCx<'_> {
                     self.glide_picture(run, ask, false, fx);
                 }
             }
+            // By the medium of its kind, never its id: a sound's effect may have the same one.
             Action::Ramp {
                 run,
                 at,
-                param: LevelParam::Picture(param),
+                param,
                 gain,
                 frames,
                 ref curve,
                 ..
-            } => self.ramp_picture(
+            } if effects::is_drawn(param) => self.ramp_picture(
                 run,
                 param,
                 (at, frames),
@@ -1814,7 +1859,7 @@ impl DocCx<'_> {
                 ..
             } => self.ramp_picture(
                 run,
-                param,
+                LevelParam::Picture(param),
                 (at, frames),
                 (Some(f64::from(from)), f64::from(to)),
                 curve.clone(),
@@ -1838,7 +1883,15 @@ impl DocCx<'_> {
                 };
                 self.glide_picture(run, ask, true, fx);
             }
-            // Levels and ducks act on its sound.
+            // The picture has the list, its ticks and its values from the edit itself, which also
+            // ended the ramps of the list before (`follow_picture_geometry`); the ramps that
+            // follow this take over those that go on.
+            Action::SetEffects {
+                list: Medium::Picture,
+                ..
+            } => {}
+            Action::SwitchEffect { kind, .. } if kind.medium() == Medium::Picture => {}
+            // Levels, ducks and the sound's effects act on its sound.
             _ => self.sound_action(action, fx),
         }
     }
@@ -2349,7 +2402,7 @@ impl DocCx<'_> {
             offset: at_file.min(openlab_core::MAX_TIME),
             geometry: plays.geometry,
             text: plays.text.take(),
-            look: Default::default(),
+            look: self.drawn_look(cue),
         };
         Ok((load, plays))
     }
@@ -2422,6 +2475,8 @@ impl DocCx<'_> {
                 still_late: 0,
                 plan: None,
                 paced: (!still && self.on_video_clock(cue)).then(Paced::default),
+                plain: None,
+                told: Vec::new(),
             },
         );
         // A file suspected of a crash while it was opened ahead stays suspected in the run.
@@ -2433,15 +2488,23 @@ impl DocCx<'_> {
             l.suspected_at = Some(since);
         }
         match primed {
-            // Already on the stage host: only a geometry edited since it was opened goes.
-            Some((_, _, ToStage::Load { geometry: was, .. })) => {
-                if let ToStage::Load { geometry, .. } = load
-                    && geometry != was
+            // Already on the stage host: only what was edited since it was opened goes.
+            Some((
+                _,
+                _,
+                ToStage::Load {
+                    geometry: was,
+                    look: seen,
+                    ..
+                },
+            )) => {
+                if let ToStage::Load { geometry, look, .. } = load
+                    && (geometry != was || look != seen)
                 {
                     self.eng.picture(ToStage::Geometry {
                         picture: id,
                         geometry,
-                        look: Default::default(),
+                        look,
                     });
                 }
             }
@@ -2451,14 +2514,16 @@ impl DocCx<'_> {
         Ok(())
     }
 
-    /// A Fade cue moves one of the run's picture values (VID-05): from `from` (none: where it is
-    /// on `at`, the last ramp's value then, else the cue's own) to `to` over `frames` with
-    /// `curve`; a turn's angle (`Rotation`) turns its `turn`. A run whose picture waits for its
-    /// probe has none yet: it is given the Fade's values when it loads (`seed_picture_ramps`).
+    /// A Fade cue, or an edit, moves one of the run's picture values (VID-05), a number of one of
+    /// its effects among them (VID-10): from `from` (none: where it is on `at`, the last ramp's
+    /// value then, else the cue's own) to `to` over `frames` with `curve`; a turn's angle
+    /// (`Rotation`) turns its `turn`. A run whose picture waits for its probe has none yet: it is
+    /// given the Fade's values when it loads (`seed_picture_ramps`). An effect's switch or choice
+    /// has no ramp: it goes with the edit.
     fn ramp_picture(
         &mut self,
         run: RunId,
-        param: PictureParam,
+        param: LevelParam,
         (at, frames): (SampleTime, SampleTime),
         (from, to): (Option<f64>, f64),
         curve: RampCurve,
@@ -2470,15 +2535,23 @@ impl DocCx<'_> {
         let Some(live) = self.eng.pictures.live.get_mut(&id) else {
             return;
         };
-        let own = match &live.load {
-            ToStage::Load { geometry, .. } => param.of(geometry),
-            _ => param.of(&VideoGeometry::default()),
+        let Some(own) = effects::own_value(&live.load, param) else {
+            return;
         };
-        let from = from.unwrap_or_else(|| live.ramps.get(&param).map_or(own, |r| r.value(at)));
+        let last = live.ramps.get(&param);
+        // The edit itself has brought an effect's number to its new value, unless a ramp holds it.
+        if last.is_none() && param.picture().is_none() && to as f32 == own as f32 {
+            return;
+        }
+        let from = from.unwrap_or_else(|| last.map_or(own, |r| r.value(at)));
         // Within range on the link whatever the arithmetic: a value out of it is refused there.
+        let (Some(from), Some(to)) = (effects::within(param, from), effects::within(param, to))
+        else {
+            return;
+        };
         let ramp = PictureRamp {
-            from: param.clamp(from),
-            to: param.clamp(to),
+            from,
+            to,
             at,
             frames,
             curve,
@@ -2486,12 +2559,10 @@ impl DocCx<'_> {
             path,
         };
         live.ramps.insert(param, ramp.clone());
-        if !live.held_back {
-            self.eng.picture(ToStage::Ramp {
-                picture: id,
-                param,
-                ramp,
-            });
+        if !live.held_back
+            && let Some(message) = effects::ramp_message(id, param, ramp)
+        {
+            self.eng.picture(message);
         }
     }
 
@@ -2500,17 +2571,16 @@ impl DocCx<'_> {
     /// moving to where it is going by its end.
     fn seed_picture_ramps(&mut self, id: u64, cue: CueId) {
         let now = self.now();
-        let ramps: Vec<(PictureParam, PictureRamp)> = (self.doc.model.engine())
+        let ramps: Vec<(LevelParam, PictureRamp)> = (self.doc.model.engine())
             .fade_ramps(cue, now)
             .into_iter()
             .filter_map(|l| {
-                let param = l.param.picture()?;
                 let moving = l.end > now;
                 Some((
-                    param,
+                    l.param,
                     PictureRamp {
-                        from: param.clamp(f64::from(l.value)),
-                        to: param.clamp(f64::from(l.to)),
+                        from: effects::within(l.param, f64::from(l.value))?,
+                        to: effects::within(l.param, f64::from(l.to))?,
                         at: now,
                         frames: if moving { l.end - now } else { 0 },
                         curve: l.curve,
@@ -2527,12 +2597,8 @@ impl DocCx<'_> {
         if live.held_back {
             return;
         }
-        for (param, ramp) in ramps {
-            self.eng.picture(ToStage::Ramp {
-                picture: id,
-                param,
-                ramp,
-            });
+        for message in (ramps.into_iter()).filter_map(|(p, r)| effects::ramp_message(id, p, r)) {
+            self.eng.picture(message);
         }
     }
 

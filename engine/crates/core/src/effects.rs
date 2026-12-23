@@ -529,6 +529,17 @@ impl Effects {
         self.list.iter().find(|e| e.id == id)
     }
 
+    /// Sets number `key` of effect `id`, if it is of `kind` and has one, to the nearest it may be.
+    pub fn set_number(&mut self, id: EffectId, kind: EffectKind, key: &str, value: f64) {
+        let own = (self.list.iter_mut()).find(|e| e.id == id && e.kind() == Some(kind));
+        let spec = kind.params().iter().find(|s| s.key == key);
+        if let (Some(own), Some(spec)) = (own, spec)
+            && matches!(spec.range, ParamRange::Number { .. })
+        {
+            own.set_param(key, spec.nearest(ParamValue::Number(value)));
+        }
+    }
+
     pub(crate) fn list_mut(&mut self) -> &mut Vec<Effect> {
         &mut self.list
     }

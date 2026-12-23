@@ -14,6 +14,10 @@
 //!   last stage set, so picture comes back by itself. More than
 //!   [`StageHostConfig::max_restarts`] starts within [`StageHostConfig::restart_window`] and the
 //!   supervisor waits [`StageHostConfig::retry_after`] before trying again (logged).
+//! - **Blend modes and effects** (VID-10) go only to a stage host whose `hello` says it draws
+//!   them; any other is sent the plain pictures. One that crashes before it has built what draws
+//!   them, or a second crash within the restart window with some sent to it, and every stage
+//!   host after it is asked to leave them out, for as long as the engine runs.
 //! - **Never an orphan.** The stage host exits when its stdin ends, which happens when this
 //!   process ends however it ends; [`StageHost`]'s drop also asks it to quit.
 //!
@@ -28,11 +32,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, never, select};
-use openlab_core::StageId;
 use openlab_core::stage_link::{
-    Display, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState, StageOutput,
-    ToStage, decode_from_stage, encode, read_line,
+    Display, EffectsState, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState,
+    StageOutput, ToStage, decode_from_stage, encode, read_line,
 };
+use openlab_core::{PictureLook, StageId};
 
 /// Where the supervisor reads the time for its deadlines and restart counts: the system's
 /// monotonic clock, or a test's.
@@ -212,9 +216,18 @@ impl StageHostConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StageEvent {
     /// A stage host answered `hello`. `video` is false where it has no video output.
+    /// `effects`: it draws blend modes and effects, and is sent them.
     Started {
         pid: u32,
         video: bool,
+        effects: bool,
+    },
+    /// Whether blend modes and effects are drawn now: of every picture (`picture` `None`), or
+    /// of one.
+    Effects {
+        picture: Option<u64>,
+        state: EffectsState,
+        reason: Option<String>,
     },
     Displays(Vec<Display>),
     Status {
@@ -229,6 +242,9 @@ pub enum StageEvent {
         /// It ended by itself in a crash (a fault signal, or a failing exit status), not
         /// killed by the supervisor or from outside: something it was doing may have caused it.
         crashed: bool,
+        /// It crashed where blend modes and effects may be why, so those started after it leave
+        /// them out: the crash is taken for theirs, not for any picture's.
+        effects_off: bool,
     },
     /// The stage host did the `stand_back` with this `seq` (and every one before it).
     StoodBack {
@@ -504,6 +520,12 @@ struct Running {
     stalled_since: Option<Instant>,
     started: Instant,
     hello: bool,
+    /// Its `hello` said it draws blend modes and effects.
+    effects: bool,
+    /// It said what became of building what draws them.
+    effects_built: bool,
+    /// It was sent a picture that is seen with some.
+    effects_used: bool,
     ping: Option<(u64, Instant)>,
     next_ping: Instant,
     window: Instant,
@@ -560,6 +582,10 @@ struct Supervisor {
     seq: u64,
     /// The control thread said it runs since the last ping went (`Order::Alive`).
     alive: bool,
+    /// Stage hosts are to draw blend modes and effects: until one crashed over them.
+    effects: bool,
+    /// When a stage host last crashed.
+    last_crash: Option<Instant>,
 }
 
 impl Supervisor {
@@ -576,6 +602,8 @@ impl Supervisor {
             incompatible: false,
             seq: 0,
             alive: false,
+            effects: true,
+            last_crash: None,
         }
     }
 
@@ -629,11 +657,7 @@ impl Supervisor {
                     Ok(Order::Alive) => self.alive = true,
                     // Only once it has its stages: the engine sends every picture again when
                     // a stage host starts.
-                    Ok(Order::Picture(message)) => {
-                        if self.running.as_ref().is_some_and(|r| r.hello) {
-                            self.write(&message);
-                        }
-                    }
+                    Ok(Order::Picture(message)) => self.picture(message),
                     Ok(Order::Clock(message)) => {
                         if self
                             .running
@@ -733,6 +757,9 @@ impl Supervisor {
                     stalled_since: None,
                     started: now,
                     hello: false,
+                    effects: false,
+                    effects_built: false,
+                    effects_used: false,
                     ping: None,
                     next_ping: now + self.config.ping_every,
                     window: now,
@@ -742,11 +769,31 @@ impl Supervisor {
                 });
                 self.write(&ToStage::Hello {
                     version: LINK_VERSION,
-                    effects: true,
+                    effects: self.effects,
                 });
             }
             Err(e) => self.stopped(format!("could not be started ({e})")),
         }
+    }
+
+    /// Writes a picture message to the stage host, if one answered `hello`: without the
+    /// picture's blend mode and effects to one that does not draw them. Here, not where the
+    /// messages are made, as only here is it known which stage host one goes to.
+    fn picture(&mut self, mut message: ToStage) {
+        let Some(r) = self.running.as_mut().filter(|r| r.hello) else {
+            return;
+        };
+        match &mut message {
+            ToStage::Load { look, .. } | ToStage::Geometry { look, .. } => {
+                if !r.effects {
+                    *look = PictureLook::default();
+                }
+                r.effects_used |= look.is_seen();
+            }
+            ToStage::EffectRamp { .. } if !r.effects => return,
+            _ => {}
+        }
+        self.write(&message);
     }
 
     fn write(&mut self, message: &ToStage) {
@@ -818,6 +865,7 @@ impl Supervisor {
                 version,
                 pid,
                 video,
+                effects,
             } => {
                 if version != LINK_VERSION {
                     self.incompatible = true;
@@ -826,7 +874,13 @@ impl Supervisor {
                     ));
                 }
                 r.hello = true;
-                (self.events)(StageEvent::Started { pid, video });
+                r.effects = effects && self.effects;
+                let effects = r.effects;
+                (self.events)(StageEvent::Started {
+                    pid,
+                    video,
+                    effects,
+                });
                 if let Some(app) = self.app.clone() {
                     self.write(&app);
                 }
@@ -842,8 +896,18 @@ impl Supervisor {
                 return;
             }
             FromStage::StoodBack { seq } => StageEvent::StoodBack { seq },
-            // Taken, and nothing done with it: the engine sends no blend mode or effects yet.
-            FromStage::EffectsStatus { .. } => return,
+            FromStage::EffectsStatus {
+                picture,
+                state,
+                reason,
+            } => {
+                r.effects_built |= picture.is_none();
+                StageEvent::Effects {
+                    picture,
+                    state,
+                    reason,
+                }
+            }
             FromStage::Displays { displays } => StageEvent::Displays(displays),
             // Only the routes it was given: an id it made up is dropped, so what it sends cannot
             // grow the engine's memory.
@@ -1019,12 +1083,19 @@ impl Supervisor {
         let Some(r) = self.running.take() else {
             return self.stopped("it exited".into());
         };
+        let (building, used) = (r.effects && !r.effects_built, r.effects_used);
         let mut child = r.child;
         let status = exit_status(&mut child);
         reap(child, status.is_none());
         match status {
             Some(status) if crashed(status) => {
-                self.stopped_how(format!("it crashed ({status})"), true);
+                let now = self.config.clock.now();
+                let again = (self.last_crash.replace(now)).is_some_and(|last| {
+                    now.saturating_duration_since(last) <= self.config.restart_window
+                });
+                let effects_off = self.effects && (building || (again && used));
+                self.effects &= !effects_off;
+                self.stopped_how(format!("it crashed ({status})"), true, effects_off);
             }
             Some(status) => self.stopped(format!("it exited ({status})")),
             None => self.stopped("it closed its output".into()),
@@ -1032,10 +1103,10 @@ impl Supervisor {
     }
 
     fn stopped(&mut self, reason: String) {
-        self.stopped_how(reason, false);
+        self.stopped_how(reason, false, false);
     }
 
-    fn stopped_how(&mut self, reason: String, crashed: bool) {
+    fn stopped_how(&mut self, reason: String, crashed: bool, effects_off: bool) {
         // Starts long ago (a crash loop at load-in, then an hour's healthy run) do not count
         // against a crash now: it is relaunched at once.
         let now = self.config.clock.now();
@@ -1048,6 +1119,7 @@ impl Supervisor {
             reason,
             restarting,
             crashed,
+            effects_off,
         });
     }
 

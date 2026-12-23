@@ -365,6 +365,18 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_decode_failed" => {
             "Its picture could not be decoded, so the cue stopped. Try a different copy of the file."
         }
+        "video_effects_failed" => {
+            "Its blend mode and video effects could not be drawn, so it plays without them."
+        }
+        "video_effects_off" => {
+            "Blend modes and video effects are off because the video output crashed, so it plays without its own. Restart openLab when the show allows."
+        }
+        "video_effects_overloaded" => {
+            "A display cannot keep up, so cues play without their blend modes and video effects for now."
+        }
+        "video_effects_unavailable" => {
+            "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
+        }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
     })

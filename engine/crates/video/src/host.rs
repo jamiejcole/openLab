@@ -2088,6 +2088,8 @@ impl<P: Platform> Host<P> {
                     version: LINK_VERSION,
                     pid: std::process::id(),
                     video: self.platform.video(),
+                    // So the engine sends none, and says that they are not drawn.
+                    effects: false,
                 });
                 if version != LINK_VERSION {
                     return Flow::Quit;

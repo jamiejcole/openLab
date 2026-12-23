@@ -27,6 +27,13 @@ impl PictureLook {
     pub fn is_plain(&self) -> bool {
         self.blend_mode.is_normal() && self.picture_effects.is_empty()
     }
+
+    /// Whether the picture is seen otherwise than plain: a mode other than normal, or an effect
+    /// openLab has that is switched on (whatever its values are).
+    pub fn is_seen(&self) -> bool {
+        !self.blend_mode.is_normal()
+            || (self.picture_effects.iter()).any(|e| e.on && e.kind().is_some())
+    }
 }
 
 /// How a picture blends with what is below it, in menu order (the stage host's numbers).

@@ -2310,7 +2310,7 @@ fn a_workspace_created_during_an_outage_is_mapped_when_the_device_is_back() {
 
 // AUD-02: a device per output patch, several devices at once.
 
-const DEV2: &str = "fake:2";
+pub(super) const DEV2: &str = "fake:2";
 pub(super) const DEV2_NAME: &str = "Fake 2";
 
 fn patch_b() -> openlab_core::PatchId {
@@ -2343,7 +2343,16 @@ fn two_patch_show_with(
     devices: Vec<devices::ListedDevice>,
     tweak: impl FnOnce(&mut ControlConfig),
 ) -> DeviceShow {
-    let mut ws = workspace(cues);
+    two_patch_show_of(workspace(cues), b, devices, tweak)
+}
+
+/// [`two_patch_show_with`] of the whole workspace `ws`.
+fn two_patch_show_of(
+    mut ws: Workspace,
+    b: &str,
+    devices: Vec<devices::ListedDevice>,
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> DeviceShow {
     let mut patch = ws.patches[0].clone();
     patch.id = patch_b();
     patch.name = "B".into();
@@ -2367,10 +2376,19 @@ fn two_patch_show_with(
 
 /// Patch A on "Fake 1", patch B on "Fake 2", both open and playing.
 pub(super) fn two_device_show(cues: Vec<openlab_core::Cue>) -> DeviceShow {
-    let mut s = two_patch_show(
-        cues,
+    two_device_show_of(workspace(cues), |_| {})
+}
+
+/// [`two_device_show`] of the whole workspace `ws`, with the config changed by `tweak` first.
+pub(super) fn two_device_show_of(
+    ws: Workspace,
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> DeviceShow {
+    let mut s = two_patch_show_of(
+        ws,
         DEV2_NAME,
         vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        tweak,
     );
     s.wait_output(DEV2_NAME);
     s.take_outbound();
