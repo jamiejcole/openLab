@@ -7919,3 +7919,25 @@ fn a_press_in_the_status_column_moves_an_unlocked_playhead() {
     assert_eq!(s.standby().as_deref(), Some("3 \u{b7} cue 3"));
     assert_eq!(s.selected(), ["3 \u{b7} cue 3"]);
 }
+
+/// T on an Audio cue opens the file chooser, since its target is a file and not a number to type;
+/// in Show Mode it opens nothing.
+#[test]
+fn t_on_an_audio_cue_opens_the_file_chooser() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "other"], 1.0);
+    s.drop_files(&files[..1]);
+    let id = list_cues(&s)[0];
+    select_row(&mut s, id);
+    s.picks.borrow_mut().push_back(files[1].clone());
+    s.key(NONE, Key::T);
+    s.settle();
+    assert!(s.picks.borrow().is_empty(), "no file dialog came up");
+    assert!(s.window().editing.is_none());
+    let kind = format!("{:?}", s.store().cue(id).unwrap().kind);
+    assert!(kind.contains("other"), "{kind}");
+    s.key(CTRL.plus(SHIFT), Key::CloseBracket);
+    s.picks.borrow_mut().push_back(files[0].clone());
+    s.key(NONE, Key::T);
+    assert_eq!(s.picks.borrow().len(), 1, "a dialog in Show Mode");
+}

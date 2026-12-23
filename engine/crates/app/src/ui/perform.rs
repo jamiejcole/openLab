@@ -1134,6 +1134,7 @@ impl App {
     fn in_window(&mut self, key: DocKey, action: Action) -> bool {
         let mut jump = None;
         let mut live = None;
+        let mut file_of = None;
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
@@ -1180,7 +1181,14 @@ impl App {
                 }
                 Action::Edit(field) => {
                     let cue = window.selection.lead()?;
-                    window.edit_cell(doc, cue, field);
+                    let cart = doc.store.list(window.list)?.is_cart();
+                    let has_media = doc.store.cue(cue)?.kind.has_media();
+                    // A file cue's target is chosen, not typed.
+                    if field == cues::Field::Target && has_media {
+                        file_of = (!cart).then_some(cue);
+                    } else {
+                        window.edit_cell(doc, cue, field);
+                    }
                 }
                 Action::EditNotes => {
                     // The inspector shows the workspace window's cues, not a list window's.
@@ -1199,7 +1207,10 @@ impl App {
             Some(())
         });
         if let Some(target) = jump {
-            self.reveal(key, target);
+            self.choose_cue(key, target);
+        }
+        if let Some(cue) = file_of {
+            self.choose_file(key, cue);
         }
         if let Some(on) = live {
             self.client.tell(key, Request::SetLiveFadePreview { on });
