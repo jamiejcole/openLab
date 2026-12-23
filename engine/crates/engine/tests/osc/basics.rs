@@ -4942,8 +4942,9 @@ fn a_custom_sequence_address_moves_the_playhead_one_cue_sequence() {
 /// idle one alone, and with no cue at the playhead answers as `/cue/selected/resume` does.
 #[test]
 fn pause_or_resume_selected_by_custom_address_follows_the_cue_state() {
-    let address = "/my/4";
     let mut show = show_with_controls();
+    let address = show.controls.get(OscControlAction::PauseResumeSelected);
+    let address = &address.unwrap().to_owned();
     let input = |show: &Show| {
         let out = send(&mut quiet_osc(), show, udp(), T0, &msg(address, vec![]));
         (out.inputs, out.replies.len())
