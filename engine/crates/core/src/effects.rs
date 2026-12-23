@@ -9,8 +9,8 @@
 //!
 //! An effect this version does not have (another `kind`, or `plugin`) is held as it was read and
 //! written back whole, so a show passes through an older openLab, or a computer without the
-//! plug-in, unharmed. Reading is lenient: whatever `effects` holds, the show opens, and
-//! [`Effects::repair`] says what was wrong.
+//! plug-in, unharmed. Reading is lenient: any JSON value in `effects` opens, and
+//! [`Effects::repair`] says what was wrong with it.
 
 mod catalogue;
 
