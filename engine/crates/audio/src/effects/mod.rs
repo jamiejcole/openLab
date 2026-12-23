@@ -18,6 +18,8 @@ mod params;
 mod reverb;
 mod smoothing;
 
+#[cfg(test)]
+pub(crate) use chain::Sabotage;
 pub use chain::{
     BuildError, Chain, MAX_CHANNELS, MAX_EFFECTS, MAX_LINE_BYTES, MAX_TAIL_SECONDS, OUTPUT_LIMIT,
 };

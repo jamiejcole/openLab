@@ -174,6 +174,14 @@ pub struct Chain {
     quiet: u64,
     /// The most frames the effects can hold sound back, as of the last tick.
     held: u64,
+    #[cfg(test)]
+    panics: bool,
+}
+
+#[cfg(test)]
+pub(crate) enum Sabotage {
+    Panic,
+    NotFinite,
 }
 
 impl Chain {
@@ -228,6 +236,8 @@ impl Chain {
             since_end: 0,
             quiet: 0,
             held: 0,
+            #[cfg(test)]
+            panics: false,
         };
         chain.held = chain.longest_delay();
         Ok(chain)
@@ -289,6 +299,23 @@ impl Chain {
         }
     }
 
+    /// The input goes on after all ([`Chain::end_input`] taken back): what the effects hold rings on
+    /// under it.
+    pub fn resume_input(&mut self) {
+        self.ended = false;
+    }
+
+    /// Frames processed since the input ended (0 while it goes on).
+    pub fn tail_frames(&self) -> u64 {
+        if self.ended { self.since_end } else { 0 }
+    }
+
+    /// Frames to the next tick, at most [`TICK_FRAMES`]. A caller that asks [`Chain::is_quiet`]
+    /// only on a tick gets an answer that does not depend on its block size.
+    pub fn frames_to_tick(&self) -> usize {
+        TICK_FRAMES - self.phase
+    }
+
     /// Whether the tail is over: the input has ended, and since then the output has stayed under
     /// -90 dB for longer than the effects can hold sound back (counted afresh when one goes out or its
     /// delay gets shorter), or [`MAX_TAIL_SECONDS`] have passed
@@ -323,6 +350,10 @@ impl Chain {
     /// Processes `frames` frames in place. Channel `c` is at `planar[c * stride..][..frames]`. Channels
     /// or frames missing from `planar` are left out.
     pub fn process(&mut self, planar: &mut [f32], stride: usize, frames: usize) {
+        #[cfg(test)]
+        if self.panics {
+            panic!("injected effect fault");
+        }
         let frames = frames.min(stride);
         let mut done = 0;
         while done < frames {
@@ -350,6 +381,20 @@ impl Chain {
 
     pub fn channels(&self) -> usize {
         self.channels
+    }
+
+    /// Makes the first effect give samples that are not numbers (it must be an equaliser with a
+    /// filter on), or the next [`Chain::process`] panic.
+    #[cfg(test)]
+    pub(crate) fn sabotage(&mut self, how: Sabotage) {
+        match how {
+            Sabotage::Panic => self.panics = true,
+            Sabotage::NotFinite => {
+                if let Some(Effect::Eq(e)) = self.slots.first_mut().map(|s| &mut s.effect) {
+                    e.poison();
+                }
+            }
+        }
     }
 
     /// `n` frames of [`Chain::block`], all within one tick.
