@@ -1875,6 +1875,7 @@ impl DocCx<'_> {
             .collect();
         self.send_commands(stops);
         self.drop_auditions(self.doc.auditions.ids(), now);
+        self.eng.sweep(self.doc.id, now);
         self.eng.auditions.remove(&self.doc.id);
         self.doc.voices.forget_all();
         self.doc.auditions.forget_all();
@@ -3385,6 +3386,7 @@ impl Control {
         self.eng.copies.stop_doc(doc);
         let mut closed = self.docs.remove(index);
         self.eng.drop_doc_pictures(doc);
+        self.eng.drop_audition_pictures(doc);
         self.eng.forget_unplaced(closed.model.ws().id);
         self.docs_changed();
         // Dated after the stops the panic sent (at `now` too): the slots go silent as the

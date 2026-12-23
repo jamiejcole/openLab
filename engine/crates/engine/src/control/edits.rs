@@ -203,6 +203,7 @@ impl DocCx<'_> {
         // meanwhile must not find them pending).
         self.doc.media.sync(self.doc.model.ws());
         self.follow_picture_geometry();
+        self.follow_audition_looks();
         let inputs = self.sync_workspace(false);
         self.document();
         for input in inputs {
@@ -223,6 +224,7 @@ impl DocCx<'_> {
         // the cost of the edit's cues. The walk is the fallback.
         self.doc.media.sync_cues(self.doc.model.ws(), footprint);
         self.follow_picture_geometry();
+        self.follow_audition_looks();
         self.touch_fonts(
             footprint
                 .added

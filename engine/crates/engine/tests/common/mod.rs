@@ -268,3 +268,99 @@ pub fn test_port(hold_udp: bool) -> TestPort {
     }
     panic!("no loopback port free for both TCP and UDP within 100 tries");
 }
+
+/// What a [`cable`] does with what is sent over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cable {
+    Plugged,
+    /// Nothing arrives until it changes; nothing is lost.
+    Stalled,
+    /// As `Stalled`, but for what goes to the port: the other way nothing is read.
+    Deaf,
+    /// The next bytes to the port arrive twice.
+    Repeats,
+    /// Every connection is closed, and each new one at once.
+    Cut,
+}
+
+/// A network between two computers: a loopback port whose connections go on to `port`. What it
+/// carries is kept in the second.
+pub async fn cable(
+    port: u16,
+) -> (
+    u16,
+    tokio::sync::watch::Sender<Cable>,
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    use tokio::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let near = listener.local_addr().unwrap().port();
+    let (state, now) = tokio::sync::watch::channel(Cable::Plugged);
+    let carried = std::sync::Arc::<std::sync::Mutex<Vec<u8>>>::default();
+    let (kept, set) = (std::sync::Arc::clone(&carried), state.clone());
+    tokio::spawn(async move {
+        while let Ok((here, _)) = listener.accept().await {
+            if *now.borrow() == Cable::Cut {
+                continue;
+            }
+            let Ok(there) = TcpStream::connect(("127.0.0.1", port)).await else {
+                continue;
+            };
+            let ((from_here, to_here), (from_there, to_there)) =
+                (here.into_split(), there.into_split());
+            let mut cut = now.clone();
+            let (there_way, here_way) = (
+                carry(from_here, to_there, true, set.clone(), kept.clone()),
+                carry(from_there, to_here, false, set.clone(), kept.clone()),
+            );
+            tokio::spawn(async move {
+                tokio::select! {
+                    () = there_way => {}
+                    () = here_way => {}
+                    _ = cut.wait_for(|c| *c == Cable::Cut) => {}
+                }
+            });
+        }
+    });
+    (near, state, carried)
+}
+
+/// One direction of a [`cable`]; `out`: to the port.
+async fn carry(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    out: bool,
+    state: tokio::sync::watch::Sender<Cable>,
+    kept: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let mut now = state.subscribe();
+    let mut chunk = vec![0; 16 * 1024];
+    loop {
+        let moves = |c: &Cable| *c != Cable::Stalled && (out || *c != Cable::Deaf);
+        if now.wait_for(moves).await.is_err() {
+            return;
+        }
+        let Ok(n @ 1..) = from.read(&mut chunk).await else {
+            return;
+        };
+        let bytes = chunk.get(..n).unwrap();
+        if now.wait_for(moves).await.is_err() {
+            return;
+        }
+        kept.lock().unwrap().extend_from_slice(bytes);
+        let again = out
+            && state.send_if_modified(|c| {
+                let repeats = *c == Cable::Repeats;
+                if repeats {
+                    *c = Cable::Plugged;
+                }
+                repeats
+            });
+        for _ in 0..=usize::from(again) {
+            if to.write_all(bytes).await.is_err() {
+                return;
+            }
+        }
+    }
+}

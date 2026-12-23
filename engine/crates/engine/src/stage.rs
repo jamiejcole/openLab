@@ -30,6 +30,7 @@ use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, never, select};
@@ -82,6 +83,8 @@ pub struct StageHostConfig {
     pub restart_window: Duration,
     /// The pause after too many starts.
     pub retry_after: Duration,
+    /// Whether the first stage host is asked to draw blend modes and effects.
+    pub effects: bool,
     pub clock: StageClock,
     /// Test support: counts the pings sent, so a test on a hand-moved `clock` knows one went
     /// out before it moves the clock past its answer time.
@@ -202,6 +205,7 @@ impl StageHostConfig {
             max_restarts: 5,
             restart_window: Duration::from_secs(60),
             retry_after: Duration::from_secs(30),
+            effects: true,
             clock: StageClock::system(),
             #[cfg(feature = "test-support")]
             pings_sent: None,
@@ -241,11 +245,18 @@ pub enum StageEvent {
         reason: String,
         restarting: bool,
         /// It ended by itself in a crash (a fault signal, or a failing exit status), not
-        /// killed by the supervisor or from outside: something it was doing may have caused it.
+        /// killed by the supervisor or from outside, that is not put down to drawing effects: a
+        /// picture may have caused it.
         crashed: bool,
         /// It crashed or hung where blend modes and effects may be why, so those started after
-        /// it leave them out: that is taken for theirs, not for any picture's.
+        /// it leave them out.
         effects_off: bool,
+        /// It was killed as it hung.
+        hung: bool,
+        /// An audition drawn there may be why: a decoder of one ran ([`StageHost::set_guests`]),
+        /// or one was shown with a blend mode or effects. Then nothing of the stop counts for the
+        /// show: not among the starts, nor towards leaving effects out.
+        by_guest: bool,
     },
     /// The stage host did the `stand_back` with this `seq` (and every one before it).
     StoodBack {
@@ -333,6 +344,8 @@ pub type EventSink = Arc<dyn Fn(StageEvent) + Send + Sync>;
 /// The handle the control thread holds. Dropping it asks the stage host to quit.
 pub struct StageHost {
     commands: Sender<Order>,
+    /// See [`StageHost::set_guests`].
+    guests: Arc<AtomicBool>,
 }
 
 /// Every stage and output route of every open workspace, as the stage host is given them.
@@ -378,10 +391,12 @@ impl StageHost {
     /// Starts the supervisor thread, which starts the stage host.
     pub fn start(config: StageHostConfig, events: EventSink) -> std::io::Result<Self> {
         let (commands, rx) = crossbeam_channel::unbounded();
+        let guests = Arc::new(AtomicBool::new(false));
+        let of = Arc::clone(&guests);
         std::thread::Builder::new()
             .name("openlab-stage-link".into())
-            .spawn(move || Supervisor::new(config, rx, events).run())?;
-        Ok(Self { commands })
+            .spawn(move || Supervisor::new(config, rx, events, of).run())?;
+        Ok(Self { commands, guests })
     }
 
     /// Sets the stages and routes the stage host shows (every open workspace's), replacing the
@@ -435,6 +450,14 @@ impl StageHost {
             .commands
             .send(Order::Send(message, Some(Arc::clone(&queued))));
         queued
+    }
+
+    /// Whether a decoder of an audition on the show's stage host may be why it stops, if it does
+    /// (`by_guest` of [`StageEvent::Stopped`]): such a stop is not counted among the starts that
+    /// make the supervisor pause, so auditions never use up the show's (what makes one stop after
+    /// another is refused by the control thread).
+    pub fn set_guests(&self, may_crash: bool) {
+        self.guests.store(may_crash, Ordering::SeqCst);
     }
 
     /// The control thread is running. Pings go only after this was said since the last one,
@@ -527,14 +550,14 @@ struct Running {
     effects: bool,
     /// It said what became of building what draws them.
     effects_built: bool,
-    /// It was sent a picture that is seen with some, opened ahead or not.
-    effects_sent: bool,
-    /// It played a picture seen with some.
-    effects_shown: bool,
-    /// It was sent a picture.
-    loaded: bool,
-    /// The pictures it has that are not stopping: seen with some, and played.
-    looks: BTreeMap<u64, (bool, bool)>,
+    /// It has shown a picture seen with some since it last answered a ping.
+    shown_since_answer: bool,
+    /// The same of a picture of an audition.
+    guest_since_answer: bool,
+    /// The pictures it has, those that go until a moment after they are gone.
+    pictures: BTreeMap<u64, Given>,
+    /// The engine's clock as it was last told, if it was: the sample and its rate.
+    told: Option<(u64, u32)>,
     ping: Option<(u64, Instant)>,
     next_ping: Instant,
     window: Instant,
@@ -543,7 +566,107 @@ struct Running {
     bad: u32,
 }
 
+/// A picture a stage host was given.
+#[derive(Clone, Copy, Default)]
+struct Given {
+    /// It is seen with a blend mode or effects.
+    seen: bool,
+    /// It is an audition's, beside the show's.
+    guest: bool,
+    /// It was played.
+    played: bool,
+    /// It is gone from its stage, and from the graphics card's work, by then.
+    gone: Option<Instant>,
+}
+
+/// How long after a picture is gone a crash may still be its last frame's.
+const GONE_FOR: Duration = Duration::from_millis(250);
+
+/// Stage hosts in a row that crashed or hung before they had built what draws effects, whatever
+/// they showed, after which none builds it: a graphics driver that cannot would take the video
+/// of a show without effects with it.
+const MAX_UNBUILT: u32 = 3;
+
 impl Running {
+    /// The pictures it has at `now`.
+    fn pictures(&self, now: Instant) -> impl Iterator<Item = &Given> {
+        (self.pictures.values()).filter(move |p| p.gone.is_none_or(|gone| now < gone))
+    }
+
+    /// Whether it draws effects and has yet to say that it built what draws them.
+    fn is_building(&self) -> bool {
+        self.effects && !self.effects_built
+    }
+
+    /// Whether it shows a picture seen with a blend mode or effects.
+    fn shows_effects(&self, now: Instant) -> bool {
+        self.pictures(now).any(|p| p.seen && p.played)
+    }
+
+    /// The same of a picture of an audition.
+    fn guest_shows_effects(&self, now: Instant) -> bool {
+        self.pictures(now).any(|p| p.guest && p.seen && p.played)
+    }
+
+    /// Notes what `message` makes of the pictures it has.
+    fn follow(&mut self, message: &ToStage, now: Instant) {
+        self.pictures
+            .retain(|_, p| p.gone.is_none_or(|gone| now < gone));
+        match message {
+            ToStage::Load {
+                picture,
+                look,
+                guest,
+                ..
+            } => {
+                let seen = look.is_seen();
+                let given = Given {
+                    seen,
+                    guest: *guest,
+                    ..Given::default()
+                };
+                self.pictures.insert(*picture, given);
+            }
+            ToStage::Geometry { picture, look, .. } => {
+                if let Some(p) = self.pictures.get_mut(picture) {
+                    p.seen = look.is_seen();
+                }
+            }
+            ToStage::Play { picture, .. } => {
+                if let Some(p) = self.pictures.get_mut(picture) {
+                    p.played = true;
+                }
+            }
+            ToStage::Stop {
+                picture,
+                at,
+                fade,
+                cut,
+            } => {
+                let end = at.saturating_add(*fade).min(cut.unwrap_or(u64::MAX));
+                let left = self.told.map_or(0.0, |(sample, rate)| {
+                    end.saturating_sub(sample) as f64 / f64::from(rate.max(1))
+                });
+                // A fade longer than any cue's is as good as no end.
+                let left = Duration::from_secs_f64(left.min(openlab_core::MAX_TIME));
+                self.goes(*picture, now + left);
+            }
+            ToStage::Unload { picture } => self.goes(*picture, now),
+            // One that must arrive, before a play and what a new stage host is sent again.
+            ToStage::Clock { sample, rate } => self.told = Some((*sample, *rate)),
+            _ => {}
+        }
+        self.shown_since_answer |= self.shows_effects(now);
+        self.guest_since_answer |= self.guest_shows_effects(now);
+    }
+
+    /// Picture `picture` leaves its stage at `at`.
+    fn goes(&mut self, picture: u64, at: Instant) {
+        if let Some(p) = self.pictures.get_mut(&picture) {
+            p.gone = Some(at + GONE_FOR);
+        }
+    }
+
     /// Moves waiting lines into the writer's queue while it has room. Any moved means the
     /// writer took some since the last look (only this fills its queue), so the stall clock
     /// starts again; none waiting stops it.
@@ -593,13 +716,23 @@ struct Supervisor {
     alive: bool,
     /// Stage hosts are to draw blend modes and effects: until one crashed over them.
     effects: bool,
-    /// When a stage host last crashed or was killed.
+    /// When a stage host last crashed or hung with effects shown.
     last_failure: Option<Instant>,
+    /// Stage hosts in a row that crashed or hung before they had built what draws effects.
+    unbuilt: u32,
+    /// See [`StageHost::set_guests`].
+    guests: Arc<AtomicBool>,
 }
 
 impl Supervisor {
-    fn new(config: StageHostConfig, commands: Receiver<Order>, events: EventSink) -> Self {
+    fn new(
+        config: StageHostConfig,
+        commands: Receiver<Order>,
+        events: EventSink,
+        guests: Arc<AtomicBool>,
+    ) -> Self {
         Self {
+            effects: config.effects,
             config,
             commands,
             events,
@@ -611,8 +744,9 @@ impl Supervisor {
             incompatible: false,
             seq: 0,
             alive: false,
-            effects: true,
             last_failure: None,
+            unbuilt: 0,
+            guests,
         }
     }
 
@@ -668,6 +802,11 @@ impl Supervisor {
                     // a stage host starts.
                     Ok(Order::Picture(message)) => self.picture(message),
                     Ok(Order::Clock(message)) => {
+                        if let (Some(r), ToStage::Clock { sample, rate }) =
+                            (self.running.as_mut(), &message)
+                        {
+                            r.told = Some((*sample, *rate));
+                        }
                         if self
                             .running
                             .as_ref()
@@ -768,10 +907,10 @@ impl Supervisor {
                     hello: false,
                     effects: false,
                     effects_built: false,
-                    effects_sent: false,
-                    effects_shown: false,
-                    loaded: false,
-                    looks: BTreeMap::new(),
+                    shown_since_answer: false,
+                    guest_since_answer: false,
+                    pictures: BTreeMap::new(),
+                    told: None,
                     ping: None,
                     next_ping: now + self.config.ping_every,
                     window: now,
@@ -800,35 +939,10 @@ impl Supervisor {
         {
             *look = PictureLook::default();
         }
-        match &message {
-            ToStage::Load { picture, look, .. } => {
-                r.loaded = true;
-                r.looks.insert(*picture, (look.is_seen(), false));
-            }
-            ToStage::Geometry { picture, look, .. } => {
-                if let Some((seen, _)) = r.looks.get_mut(picture) {
-                    *seen = look.is_seen();
-                }
-            }
-            ToStage::Play { picture, .. } => {
-                if let Some((_, played)) = r.looks.get_mut(picture) {
-                    *played = true;
-                }
-            }
-            ToStage::EffectRamp { .. } if !r.effects => return,
-            _ => {}
+        if matches!(message, ToStage::EffectRamp { .. }) && !r.effects {
+            return;
         }
-        if let ToStage::Load { picture, .. }
-        | ToStage::Geometry { picture, .. }
-        | ToStage::Play { picture, .. } = &message
-            && let Some((true, played)) = r.looks.get(picture)
-        {
-            r.effects_sent = true;
-            r.effects_shown |= played;
-        }
-        if let ToStage::Stop { picture, .. } | ToStage::Unload { picture } = &message {
-            r.looks.remove(picture);
-        }
+        r.follow(&message, self.config.clock.now());
         self.write(&message);
     }
 
@@ -862,7 +976,7 @@ impl Supervisor {
         r.flush(now);
         if r.backlog.len() > BACKLOG_LINES || r.backlog_bytes > BACKLOG_BYTES {
             let behind = r.backlog.len();
-            self.stop(format!(
+            self.stop_hung(format!(
                 "it stopped reading its input ({behind} messages waiting for it)"
             ));
         }
@@ -928,6 +1042,8 @@ impl Supervisor {
             FromStage::Pong { seq } => {
                 if r.ping.is_some_and(|(s, _)| s == seq) {
                     r.ping = None;
+                    r.shown_since_answer = r.shows_effects(now);
+                    r.guest_since_answer = r.guest_shows_effects(now);
                 }
                 return;
             }
@@ -937,7 +1053,10 @@ impl Supervisor {
                 state,
                 reason,
             } => {
-                r.effects_built |= picture.is_none();
+                if picture.is_none() {
+                    r.effects_built = true;
+                    self.unbuilt = 0;
+                }
                 StageEvent::Effects {
                     picture,
                     state,
@@ -1001,6 +1120,7 @@ impl Supervisor {
                 StageEvent::PictureOpened { picture, file }
             }
             FromStage::PictureFailed { picture, reason } => {
+                r.goes(picture, now);
                 StageEvent::PictureFailed { picture, reason }
             }
             FromStage::Paced {
@@ -1078,7 +1198,7 @@ impl Supervisor {
         if r.stalled_since
             .is_some_and(|since| now.saturating_duration_since(since) > self.config.answer_within)
         {
-            return self.stop("it stopped reading its input".into());
+            return self.stop_hung("it stopped reading its input".into());
         }
         if !r.hello {
             if now.duration_since(r.started) > self.config.hello_within {
@@ -1088,7 +1208,7 @@ impl Supervisor {
         }
         match r.ping {
             Some((_, sent)) if now.duration_since(sent) > self.config.answer_within => {
-                self.stop("it stopped answering".into());
+                self.stop_hung("it stopped answering".into());
             }
             Some(_) => {}
             None if now >= r.next_ping && self.alive => {
@@ -1107,67 +1227,126 @@ impl Supervisor {
         }
     }
 
-    /// Kills the running stage host and reports it.
+    /// Kills the running stage host and reports it: it broke the link's rules, which nothing it
+    /// draws makes it do.
     fn stop(&mut self, reason: String) {
+        if let Some(r) = self.running.take() {
+            reap(r.child, true);
+        }
+        self.stopped(reason);
+    }
+
+    /// Kills the running stage host, which hangs, and reports it.
+    fn stop_hung(&mut self, reason: String) {
         let Some(r) = self.running.take() else {
             return self.stopped(reason);
         };
+        // It hung at some time since it last answered, whatever it has been sent since.
+        let by_guest = self.guests.swap(false, Ordering::SeqCst) || r.guest_since_answer;
+        let (effects_off, _) = match by_guest {
+            true => (false, false),
+            false => self.effects_off(r.is_building(), r.shown_since_answer, false),
+        };
         reap(r.child, true);
-        let effects_off = self.effects_off(false, r.effects_shown);
-        self.stopped_how(reason, false, effects_off);
+        self.stopped_how(Stop {
+            reason,
+            effects_off,
+            hung: true,
+            by_guest,
+            ..Stop::default()
+        });
     }
 
     /// The stage host's output ended: it exited by itself (or closed its output, and is then
     /// killed). How it exited says whether it crashed.
     fn ended(&mut self) {
-        let Some(r) = self.running.take() else {
+        let Some(mut r) = self.running.take() else {
             return self.stopped("it exited".into());
         };
-        // With pictures up and none of them seen with any, a crash is a picture's as ever.
-        let building = r.effects && !r.effects_built && (r.effects_sent || !r.loaded);
-        let shown = r.effects_shown;
-        let mut child = r.child;
-        let status = exit_status(&mut child);
-        reap(child, status.is_none());
+        let now = self.config.clock.now();
+        let shown = r.shows_effects(now);
+        let by_guest = self.guests.swap(false, Ordering::SeqCst) || r.guest_shows_effects(now);
+        // With pictures up and none of them seen with any, a crash is a picture's as ever. One of an
+        // audition that cannot be why says nothing of it.
+        let blamed = {
+            let mut own = r.pictures(now).filter(|p| !p.guest);
+            own.next().is_none_or(|p| p.seen || own.any(|p| p.seen))
+        };
+        let building = r.is_building();
+        let status = exit_status(&mut r.child);
+        reap(r.child, status.is_none());
         match status {
             Some(status) if crashed(status) => {
-                let effects_off = self.effects_off(building, shown);
-                self.stopped_how(format!("it crashed ({status})"), true, effects_off);
+                let (effects_off, theirs) = match by_guest {
+                    true => (false, false),
+                    false => self.effects_off(building, shown, blamed),
+                };
+                self.stopped_how(Stop {
+                    reason: format!("it crashed ({status})"),
+                    crashed: !theirs,
+                    effects_off,
+                    by_guest,
+                    ..Stop::default()
+                });
             }
-            Some(status) => self.stopped(format!("it exited ({status})")),
-            None => self.stopped("it closed its output".into()),
+            Some(status) => self.stopped_beside(format!("it exited ({status})"), by_guest),
+            None => self.stopped_beside("it closed its output".into(), by_guest),
         }
     }
 
-    /// A stage host crashed or hung, having `shown` effects or not: whether they are off from
-    /// now on for it, at once if it was `building` what draws them.
-    fn effects_off(&mut self, building: bool, shown: bool) -> bool {
+    /// A stage host crashed or hung, with effects `shown` or not: whether they are off from now
+    /// on for it. They are after the second within the restart window that showed some, and at
+    /// once after one still `building` what draws them if that is to be `blamed`. One that showed
+    /// plain pictures alone counts for nothing, but for [`MAX_UNBUILT`]. Then whether the crash
+    /// is theirs and no picture's: after `MAX_UNBUILT` it may be either's. Not asked of a stop an
+    /// audition may be why of: the show's effects never go for one, and a fault of the show's own
+    /// comes again without the audition, which ends with the stop.
+    fn effects_off(&mut self, building: bool, shown: bool, blamed: bool) -> (bool, bool) {
         let now = self.config.clock.now();
-        let again = (self.last_failure.replace(now))
-            .is_some_and(|last| now.saturating_duration_since(last) <= self.config.restart_window);
-        let off = self.effects && (building || (again && shown));
+        let window = self.config.restart_window;
+        let again = shown
+            && (self.last_failure.replace(now))
+                .is_some_and(|last| now.saturating_duration_since(last) <= window);
+        self.unbuilt = if building { self.unbuilt + 1 } else { 0 };
+        let theirs = self.effects && (again || (building && blamed));
+        let off = theirs || (self.effects && self.unbuilt >= MAX_UNBUILT);
         self.effects &= !off;
-        off
+        (off, theirs)
     }
 
     fn stopped(&mut self, reason: String) {
-        self.stopped_how(reason, false, false);
+        let by_guest = self.guests.swap(false, Ordering::SeqCst);
+        self.stopped_beside(reason, by_guest);
     }
 
-    fn stopped_how(&mut self, reason: String, crashed: bool, effects_off: bool) {
+    fn stopped_beside(&mut self, reason: String, by_guest: bool) {
+        self.stopped_how(Stop {
+            reason,
+            by_guest,
+            ..Stop::default()
+        });
+    }
+
+    fn stopped_how(&mut self, stop: Stop) {
         // Starts long ago (a crash loop at load-in, then an hour's healthy run) do not count
         // against a crash now: it is relaunched at once.
         let now = self.config.clock.now();
+        // The auditions there end with it: the next stop is the show's until another is opened.
+        if stop.by_guest {
+            self.starts.pop_back();
+        }
         self.forget_old_starts(now);
         let restarting = !self.incompatible && self.starts.len() < self.config.max_restarts;
         if !restarting && !self.incompatible {
             self.paused_until = Some(now + self.config.retry_after);
         }
         (self.events)(StageEvent::Stopped {
-            reason,
+            reason: stop.reason,
             restarting,
-            crashed,
-            effects_off,
+            crashed: stop.crashed,
+            effects_off: stop.effects_off,
+            hung: stop.hung,
+            by_guest: stop.by_guest,
         });
     }
 
@@ -1180,6 +1359,16 @@ impl Supervisor {
             reap(r.child, false);
         }
     }
+}
+
+/// How a stage host stopped, as [`StageEvent::Stopped`] says it.
+#[derive(Default)]
+struct Stop {
+    reason: String,
+    crashed: bool,
+    effects_off: bool,
+    hung: bool,
+    by_guest: bool,
 }
 
 /// How long the supervisor waits, once a stage host's output has closed, for it to have

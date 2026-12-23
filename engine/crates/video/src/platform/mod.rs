@@ -15,6 +15,14 @@ mod windows;
 #[cfg(all(windows, test))]
 use self::windows as native;
 #[cfg(any(target_os = "macos", windows))]
+mod building;
+#[cfg(test)]
+#[cfg(all(
+    any(target_os = "macos", target_os = "windows"),
+    feature = "test-support"
+))]
+mod effect_tests;
+#[cfg(any(target_os = "macos", windows))]
 mod first_frame;
 #[cfg(all(any(target_os = "macos", windows), feature = "test-support"))]
 mod offscreen;
