@@ -5643,10 +5643,10 @@ fn a_cue_paused_or_stopped_before_its_sound_finds_another_movie_keeps_to_that() 
         assert!(silent(&s, at, s.rendered()), "nothing heard yet");
         s.wait_for_pictures(true);
         s.transport(TransportAction::Resume { cue: id(1) });
-        s.run(samples(0.5));
+        s.run(samples(0.4));
         let sound = in_step(&mut s, RATE, 50.0, "resumed");
-        assert!((0.9..1.1).contains(&sound), "the sound is at {sound} s");
-        s.run(samples(1.2));
+        assert!((0.8..1.0).contains(&sound), "the sound is at {sound} s");
+        s.run(samples(1.3));
         expect_state(&s, 1, CueState::Idle, "ends with the new movie");
         assert_eq!(s.stalls(), 0);
     }
