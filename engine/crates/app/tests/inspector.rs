@@ -415,8 +415,12 @@ fn several_audio_cues_selected_show_no_number_and_mixed_files() {
 
 /// An Audio cue of a 2-second stereo file, selected.
 fn audio_cue(s: &mut Screen) {
+    audio_cue_of(s, 2.0);
+}
+
+fn audio_cue_of(s: &mut Screen, seconds: f64) {
     let file = s.dir.path().join("tone.wav");
-    common::wav(&file, 2.0);
+    common::wav(&file, seconds);
     s.drop_files(&[file]);
     s.until("its length", |s| !s.store().durations.is_empty());
     let first = s.row_names()[0].clone();
@@ -3780,4 +3784,70 @@ fn delete_leaves_the_cue_once_undo_took_a_fades_chosen_point() {
         s.settle();
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
+}
+
+#[test]
+fn a_click_on_a_built_in_fades_line_adds_a_point_and_never_moves_the_playing_cue() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 20.0);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    press(&mut s, Role::CheckBox, strings::BUILT_IN_FADES);
+    let command = {
+        let value = serde_json::json!({ "fade_in": { "duration": 4.0, "curve": "linear" } });
+        let serde_json::Value::Object(value) = value else {
+            panic!()
+        };
+        openlab_app::cues::set(cue(&s).id, openlab_core::CueProperty::KindFields { value })
+    };
+    s.edit(command);
+    s.settle();
+    assert_eq!(timing(&s).fade_in.duration, 4.0);
+    s.key(PLAIN, Key::Space);
+    s.advance(10.0);
+    let id = row(&s, 0).id;
+    let position = |s: &Screen| s.store().progress.get(&id).and_then(|p| p.position);
+    let before = position(&s).expect("it plays");
+    assert!(before > 9.0, "{before}");
+    select(&mut s, &[0]);
+    let wave = widget(&s, Role::Image, "Waveform");
+    let (top, bottom) = (wave.top() + 21.0, wave.bottom() - 3.0);
+    let on_line = egui::pos2(
+        wave.left() + 2.0 / 20.0 * wave.width(),
+        (top + bottom) / 2.0,
+    );
+    s.click_at(on_line, PLAIN);
+    s.settle();
+    s.advance(0.5);
+    let after = position(&s).expect("it still plays");
+    assert!(after >= before, "moved from {before} to {after}");
+    let shape = timing(&s).shape.flatten().expect("a shape of its own");
+    assert_eq!(shape.rising.points.len(), 1, "a point on the line");
+}
+
+/// A press on a menu that lies over the graph is the menu's.
+#[test]
+fn an_item_of_a_menu_over_a_fades_curve_adds_no_point() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, strings::CURVE_SHAPE, "Custom");
+    let points = |s: &Screen| match &row(s, 0).kind {
+        CueKind::Fade { curve, .. } => curve.rising.points.len(),
+        _ => panic!("a Fade"),
+    };
+    assert_eq!(points(&s), 0);
+    let graph = widget(&s, Role::Image, strings::CURVE_RISING);
+    let title = s.row_names()[0].clone();
+    let at = egui::pos2(graph.center().x, s.row(&title).center().y);
+    s.right_click_at(at);
+    let over: Vec<Rect> =
+        s.h.query_all_by_role(Role::Button)
+            .chain(s.h.query_all_by_role(Role::MenuItem))
+            .filter(|n| n.rect().width() > 80.0 && n.rect().height() < 40.0)
+            .map(|n| n.rect())
+            .filter(|r| graph.shrink(4.0).contains(r.center()))
+            .collect();
+    let item = over.first().copied().expect("the menu reaches the graph");
+    s.click_at(item.center(), PLAIN);
+    s.settle();
+    assert_eq!(points(&s), 0, "a point was added through the menu");
 }

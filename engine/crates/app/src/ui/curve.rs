@@ -231,7 +231,9 @@ impl Graph<'_> {
         };
         let mut edit = None;
         if editable {
-            let pressed = ui.input(|i| i.pointer.primary_pressed());
+            // On the graph itself: not on a menu's item that lies over it.
+            let pressed =
+                response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed());
             let pointer = ui.input(|i| i.pointer.interact_pos());
             if pressed && let Some(pos) = pointer.filter(|p| rect.contains(*p)) {
                 response.request_focus();
