@@ -215,6 +215,8 @@ struct Draft {
     /// What the field held when typing began: text left as it was is not sent.
     shown: String,
     text: String,
+    /// What was sent of it as it was typed, for a field whose every change is an edit.
+    sent: Option<String>,
     commit: Commit,
     /// The pass it was last drawn in.
     pass: u64,
@@ -324,6 +326,8 @@ pub struct State {
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
     wave: time_loops::WaveState,
+    /// Peaks are asked for and have not come, for whatever cue was shown then.
+    wave_reading: bool,
     counts: time_loops::Counts,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
@@ -540,7 +544,7 @@ pub fn commit_now(view: &mut View<'_>) {
 
 /// What is typed goes to every cue it was typed for, or, refused for one, to none.
 fn send(view: &mut View<'_>, draft: Draft) {
-    if draft.text == draft.shown {
+    if draft.text == *draft.sent.as_ref().unwrap_or(&draft.shown) {
         return;
     }
     let store = &view.doc.store;
@@ -575,6 +579,26 @@ fn send(view: &mut View<'_>, draft: Draft) {
             }
         }
         Err(why) => view.out.push(Do::Refuse(why.to_owned())),
+    }
+}
+
+/// Sends what is typed in a field now, without ending the typing; `join` makes the edits one undo
+/// step. `make` gives the edit whatever the cue holds: it may have the edit before still to come.
+fn send_as_typed(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    name: &str,
+    join: String,
+    make: impl Fn(&Cue, &str) -> Option<Command>,
+) {
+    let id = field_id(chosen.key, name);
+    let Some(draft) = view.win.inspector.draft.as_mut().filter(|d| d.id == id) else {
+        return;
+    };
+    draft.sent = Some(draft.text.clone());
+    let commands = chosen.iter().filter_map(|cue| make(cue, &draft.text));
+    if let Some(command) = cues::all(commands.collect()) {
+        view.out.push(Do::Edit(command, Some(join)));
     }
 }
 
@@ -858,7 +882,9 @@ fn typed_in(
     let mixed = same.is_none();
     let now = same.unwrap_or_default();
     let (shown, mut typing) = match &mine {
-        Some(draft) if draft.text != draft.shown => (draft.shown.clone(), draft.text.clone()),
+        Some(draft) if draft.sent.is_some() || draft.text != draft.shown => {
+            (draft.shown.clone(), draft.text.clone())
+        }
         _ => (now.clone(), now),
     };
     let response = add(ui, &mut typing, id, mixed);
@@ -873,6 +899,7 @@ fn typed_in(
             cues: chosen.iter().map(|c| c.id).collect(),
             shown,
             text: typing,
+            sent: mine.and_then(|d| d.sent),
             commit: Box::new(commit),
             pass,
             template: view.win.inspector.template.clone(),

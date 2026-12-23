@@ -276,10 +276,10 @@ impl Wave<'_> {
             let t = round_ms(t_at(pointer.x).max(0.0));
             let file = self.file.unwrap_or(f64::INFINITY);
             match drag {
-                Some(Drag::Start(at)) => *at = t.min(file),
-                Some(Drag::End(at)) => *at = t.min(file),
-                Some(Drag::Slice { to, out, .. }) => {
-                    *to = t;
+                Some(Drag::Start(at)) => *at = self.seen.start_near(t, self.file),
+                Some(Drag::End(at)) => *at = self.seen.end_near(t, file),
+                Some(Drag::Slice { from, to, out }) => {
+                    *to = self.seen.marker_near(*from, t, self.file);
                     *out = pointer.y < waves.top() - TEAR || pointer.y > waves.bottom() + TEAR;
                 }
                 Some(Drag::FadeIn(at)) => *at = t,

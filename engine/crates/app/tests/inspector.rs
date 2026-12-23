@@ -3851,3 +3851,234 @@ fn an_item_of_a_menu_over_a_fades_curve_adds_no_point() {
     s.settle();
     assert_eq!(points(&s), 0, "a point was added through the menu");
 }
+
+/// Opens a field and types over what it holds; typing is not ended.
+fn type_unended(s: &mut Screen, name: &str, text: &str) {
+    let at = widget(s, Role::TextInput, name).center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text(text);
+}
+
+/// As in every box of several lines: Return ends the typing, and Shift-Return is a new line.
+#[test]
+fn return_ends_the_typing_of_a_sysex_message_and_space_is_go() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "MIDI", "Settings");
+    choose(&mut s, strings::MIDI_MESSAGE, "System exclusive (SysEx)");
+    s.add_waits(&[30.0]);
+    select(&mut s, &[0]);
+    let first = s.standby();
+    type_unended(&mut s, strings::MIDI_SYSEX, "43 10 3E 0D");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    s.key(PLAIN, Key::Space);
+    s.settle();
+    let sent = match &row(&s, 0).kind {
+        CueKind::Midi { message, .. } => message.sysex.clone(),
+        _ => panic!("a MIDI cue"),
+    };
+    assert!(
+        s.standby() != first && sent == "43 10 3E 0D",
+        "standing by {:?}, sent {sent:?}, in the box {:?}",
+        s.standby(),
+        field(&s, strings::MIDI_SYSEX)
+    );
+}
+
+/// The stage shows them as they are typed; all the typing is one undo step.
+#[test]
+fn a_text_cues_words_are_sent_as_they_are_typed() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    type_unended(&mut s, strings::TEXT_FIELD, "Act One");
+    s.settle();
+    assert_eq!(field(&s, strings::TEXT_FIELD), "Act One", "it is typed");
+    let CueKind::Text { style, .. } = &cue(&s).kind else {
+        panic!("a Text cue")
+    };
+    assert_eq!(style.text, "Act One", "what the engine has");
+    s.key(PLAIN, Key::Escape);
+    s.settle();
+    undo(&mut s);
+    let CueKind::Text { style, .. } = &cue(&s).kind else {
+        panic!("a Text cue")
+    };
+    assert_ne!(style.text, "Act One", "one undo step");
+}
+
+#[test]
+fn two_text_cues_colours_are_two_undo_steps() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    with_cue(&mut s, "Text", strings::TEXT_TAB);
+    let colour = |s: &Screen, at: usize| match &row(s, at).kind {
+        CueKind::Text { style, .. } => style.text_colour.clone(),
+        _ => panic!("a Text cue"),
+    };
+    // The test machine's fonts lack a glyph of egui's picker; the app itself draws a box for one.
+    s.h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let was = colour(&s, 0);
+    let paint = |s: &mut Screen, at: usize| {
+        select(s, &[at]);
+        let well = widget(s, Role::ColorWell, strings::TEXT_COLOUR);
+        s.click_at(well.center(), PLAIN);
+        s.settle();
+        // The picker's first number is dragged down.
+        let red = s.h.get_all_by_role(Role::SpinButton).next().unwrap().rect();
+        s.drag(red.center(), red.center() - egui::vec2(60.0, 0.0));
+        s.settle();
+        assert_ne!(colour(s, at), was, "a colour is picked");
+        s.key(PLAIN, Key::Escape);
+        s.settle();
+    };
+    paint(&mut s, 0);
+    paint(&mut s, 1);
+    let first = colour(&s, 0);
+    s.key(CONTROL, Key::Z);
+    s.settle();
+    assert_eq!(colour(&s, 1), was, "the second is undone");
+    assert_eq!(colour(&s, 0), first, "the first cue keeps its colour");
+}
+
+/// Audio cues of files `seconds` long, the last one selected.
+fn audio_cues(s: &mut Screen, names: &[String], seconds: f64) {
+    let files: Vec<_> = names
+        .iter()
+        .map(|n| {
+            let file = s.dir.path().join(format!("{n}.wav"));
+            common::wav(&file, seconds);
+            file
+        })
+        .collect();
+    s.drop_files(&files);
+    let n = names.len();
+    s.until("the lengths", |s| s.store().durations.len() == n);
+}
+
+/// Steps down `n` sounds with the key repeating while the engine is busy, Timing & Loops shown:
+/// whether the last one's waveform comes.
+fn last_waveform_comes(n: usize) -> bool {
+    let mut s = Screen::workspace();
+    let names: Vec<String> = (0..n).map(|n| format!("s{n:02}")).collect();
+    audio_cues(&mut s, &names, 20.0);
+    for _ in 0..n {
+        s.key(PLAIN, Key::ArrowUp);
+    }
+    s.settle();
+    let first = row(&s, 0).id;
+    assert_eq!(s.window().selection.one(), Some(first));
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let busy = s.pause_engine();
+    for _ in 1..n {
+        s.key_unanswered(PLAIN, Key::ArrowDown);
+    }
+    let last = row(&s, n - 1).id;
+    assert_eq!(s.window().selection.one(), Some(last), "no answer needed");
+    drop(busy);
+    let wave = widget(&s, Role::Image, "Waveform");
+    for _ in 0..100 {
+        s.settle();
+        if wave_columns(&s, wave) > 200 {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
+/// One read is out at a time: more cues passed than the engine queues reads for lose none.
+#[test]
+fn stepping_quickly_through_cues_still_draws_the_last_ones_waveform() {
+    assert!(last_waveform_comes(6), "few enough for the engine's queue");
+    assert!(last_waveform_comes(16), "more than the engine's queue");
+}
+
+/// A read decodes the whole file, which a running show must not pay for.
+#[test]
+fn show_mode_reads_no_waveform() {
+    let mut s = Screen::workspace();
+    audio_cues(&mut s, &["a".to_owned(), "b".to_owned()], 4.0);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Timing & Loops");
+    press(&mut s, Role::Button, strings::POP_OUT);
+    let key = s.window().key;
+    let client = &mut s.h.state_mut().client;
+    client.tell(
+        key,
+        openlab_core::protocol::Request::SetShowMode { on: true },
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.key(PLAIN, Key::Space);
+    s.settle();
+    let second = row(&s, 1).id;
+    assert_eq!(s.window().selection.one(), Some(second), "GO moved on");
+    let wave = widget(&s, Role::Image, "Waveform");
+    for _ in 0..20 {
+        s.settle();
+        s.advance(0.05);
+    }
+    let columns = wave_columns(&s, wave);
+    assert!(
+        columns < 50,
+        "{columns} columns of a file read in Show Mode"
+    );
+}
+
+#[test]
+fn a_slice_marker_dragged_past_its_neighbour_stops_beside_it() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 10.0);
+    s.settle();
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let wave = widget(&s, Role::Image, "Waveform");
+    let x = |t: f32| wave.left() + t / 10.0 * wave.width();
+    let y = wave.center().y;
+    for t in [2.0, 5.0] {
+        s.click_at(egui::pos2(x(t), y), PLAIN);
+        press(&mut s, Role::Button, "New Slice");
+    }
+    assert_eq!(timing(&s).slices.len(), 2);
+    let second = timing(&s).slices[1].time;
+    s.drag(egui::pos2(x(2.0), y), egui::pos2(x(6.0), y));
+    s.settle();
+    let first = timing(&s).slices[0].time;
+    assert!((first - (second - 0.05)).abs() < 0.002, "{first}");
+}
+
+#[test]
+fn a_start_trim_dragged_past_a_slice_stops_beside_it() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 10.0);
+    s.settle();
+    press(&mut s, Role::Tab, "Timing & Loops");
+    let wave = widget(&s, Role::Image, "Waveform");
+    let x = |t: f32| wave.left() + t / 10.0 * wave.width();
+    let y = wave.center().y;
+    s.click_at(egui::pos2(x(5.0), y), PLAIN);
+    press(&mut s, Role::Button, "New Slice");
+    let mark = timing(&s).slices[0].time;
+    s.drag(egui::pos2(x(0.0) + 1.0, y), egui::pos2(x(6.0), y));
+    s.settle();
+    let start = timing(&s).start;
+    let refused = s.shows(strings::TRIM_SLICES);
+    assert!(
+        (start - (mark - 0.05)).abs() < 0.002,
+        "{start}, refused: {refused}"
+    );
+}
+
+/// Silence is typed as the field shows it.
+#[test]
+fn minus_inf_is_a_duck_level() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Triggers");
+    press(&mut s, Role::CheckBox, strings::DUCK_OTHERS);
+    type_unended(&mut s, strings::DUCK_LEVEL, "-inf");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(row(&s, 0).duck_others.db, openlab_core::SILENCE_DB);
+}
