@@ -733,6 +733,8 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
         ("video_effects_failed", Some(1))
     );
     assert!(told[0].1.contains(no_memory));
+    // The stage host may still draw its effects: the words must not say that they are gone.
+    assert!(told[0].1.contains("not all drawn"), "{}", told[0].1);
 
     let flap =
         status(None, EffectsState::Overloaded, None) + &status(None, EffectsState::Drawn, None);

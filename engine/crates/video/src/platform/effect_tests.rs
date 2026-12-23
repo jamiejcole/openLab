@@ -4,12 +4,13 @@
 //! device that only counts, and what this machine's GPU draws, read back and held against the
 //! maths in Rust (`effects`).
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 
 use openlab_core::{Crop, FillStyle, Orientation, Pair, RouteScaling, StageId, VideoGeometry};
 
 use super::native::{Gpu, Texture};
-use super::paint::{Colour, Graphics, Item, Painter, Plan, TextureFormat};
+use super::paint::{BLEND_RETRY, Colour, Graphics, Item, Painter, Plan, TextureFormat};
 use crate::effects::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 use crate::host::{CuePicture, Layer, LayerBlend, Picture, Placement};
 
@@ -119,53 +120,59 @@ fn layer(stage: (u32, u32), first: u64, cues: &[Cue]) -> Layer {
 }
 
 /// A graphics device that draws nothing: a texture is its number, those a pass draws into
-/// counted, or refused past `most`.
+/// counted, or refused while `most` of them are still held.
 struct Counting {
     made: Cell<u32>,
     targets: Cell<u32>,
-    most: Cell<u32>,
+    most: Cell<usize>,
+    held: RefCell<Vec<Weak<u32>>>,
 }
 
 impl Counting {
-    fn painter(most: u32) -> Painter<Self> {
+    fn painter(most: usize) -> Painter<Self> {
         Painter::new(Self {
             made: Cell::new(0),
             targets: Cell::new(0),
             most: Cell::new(most),
+            held: RefCell::default(),
         })
         .unwrap()
     }
 
-    fn next(&self) -> u32 {
+    fn next(&self) -> Rc<u32> {
         self.made.set(self.made.get() + 1);
-        self.made.get()
+        Rc::new(self.made.get())
     }
 }
 
 impl Graphics for Counting {
-    type Texture = u32;
+    type Texture = Rc<u32>;
     type Fence = ();
     fn done((): &()) -> bool {
         true
     }
-    fn empty(&self, _: usize, _: usize, _: TextureFormat) -> Result<u32, String> {
+    fn empty(&self, _: usize, _: usize, _: TextureFormat) -> Result<Rc<u32>, String> {
         Ok(self.next())
     }
-    fn format(_: &u32) -> TextureFormat {
+    fn format(_: &Rc<u32>) -> TextureFormat {
         TextureFormat::Bgra
     }
-    fn replace(&self, _: &u32, _: (u32, u32), _: &mut [u8], _: usize) -> Result<(), String> {
+    fn replace(&self, _: &Rc<u32>, _: (u32, u32), _: &mut [u8], _: usize) -> Result<(), String> {
         Ok(())
     }
-    fn grey(&self, _: usize, _: usize, _: &[u8]) -> Result<u32, String> {
+    fn grey(&self, _: usize, _: usize, _: &[u8]) -> Result<Rc<u32>, String> {
         Ok(self.next())
     }
-    fn target(&self, _: (u32, u32)) -> Result<u32, String> {
-        if self.targets.get() >= self.most.get() {
+    fn target(&self, _: (u32, u32)) -> Result<Rc<u32>, String> {
+        let mut held = self.held.borrow_mut();
+        held.retain(|t| t.strong_count() > 0);
+        if held.len() >= self.most.get() {
             return Err("no memory".into());
         }
         self.targets.set(self.targets.get() + 1);
-        Ok(self.next())
+        let texture = self.next();
+        held.push(Rc::downgrade(&texture));
+        Ok(texture)
     }
     fn label(_: &str, _: u32, _: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String> {
         Err("no text".into())
@@ -173,21 +180,29 @@ impl Graphics for Counting {
 }
 
 /// The plan of `layers`, each cue's picture one of 4 x 4 pixels.
+fn try_planned(
+    painter: &mut Painter<Counting>,
+    size: (u32, u32),
+    layers: &[Layer],
+    effects: bool,
+) -> Result<Plan<Rc<u32>>, String> {
+    painter.plan(size, layers, &[], effects, &mut |c| {
+        let texture = Rc::new(1000 + c.picture as u32);
+        Some((texture, (4, 4), Colour::Premultiplied))
+    })
+}
+
 fn planned(
     painter: &mut Painter<Counting>,
     size: (u32, u32),
     layers: &[Layer],
     effects: bool,
-) -> Plan<u32> {
-    painter
-        .plan(size, layers, &[], effects, &mut |c| {
-            Some((1000 + c.picture as u32, (4, 4), Colour::Premultiplied))
-        })
-        .unwrap()
+) -> Plan<Rc<u32>> {
+    try_planned(painter, size, layers, effects).unwrap()
 }
 
 /// What a list of items is, in a word each.
-fn words(items: &[Item<u32>]) -> Vec<&'static str> {
+fn words(items: &[Item<Rc<u32>>]) -> Vec<&'static str> {
     (items.iter())
         .map(|i| match i {
             Item::Quad(..) => "quad",
@@ -214,16 +229,9 @@ fn a_show_without_effects_is_drawn_by_the_plain_draw_alone() {
         Cue::solid([128; 4], neutral).faded(0.3),
         Cue::solid([9, 9, 9, 255], plain()).faded(0.0),
     ];
-    let mut masked = layer((64, 36), 0, &cues);
-    masked.mask = Some(crate::mask::Mask {
-        width: 1,
-        height: 1,
-        pixels: vec![255].into(),
-        generation: 1,
-    });
-    let layers = [layer((64, 36), 0, &cues), masked];
+    let layers = [layer((64, 36), 0, &cues), masked(layer((64, 36), 0, &cues))];
     let quads = |effects: bool| {
-        let mut painter = Counting::painter(u32::MAX);
+        let mut painter = Counting::painter(usize::MAX);
         let plan = planned(&mut painter, (64, 36), &layers, effects);
         assert_eq!(words(&plan.items), ["quad", "quad", "quad", "quad", "mesh"]);
         assert_eq!(plan.passes.len(), 1, "the mask's own");
@@ -261,7 +269,7 @@ fn what_is_below_is_copied_before_every_cue_that_blends() {
         Cue::solid([255; 4], mode(BlendMode::Screen)).at(half),
         Cue::solid([255; 4], mode(BlendMode::Add)).faded(0.0),
     ];
-    let mut painter = Counting::painter(u32::MAX);
+    let mut painter = Counting::painter(usize::MAX);
     let plan = planned(&mut painter, (64, 36), &[layer((64, 36), 0, &cues)], true);
     assert_eq!(words(&plan.items), ["quad"]);
     assert!(matches!(&plan.items[0], Item::Quad(_, t, clip)
@@ -297,30 +305,132 @@ fn what_is_below_is_copied_before_every_cue_that_blends() {
     assert_eq!(words(&plan.items), ["quad"; 6]);
 }
 
-/// No memory for the textures a blend needs: the cue is drawn as Normal with its effects, its
-/// picture is told once, and the display goes on.
+fn masked(mut layer: Layer) -> Layer {
+    layer.mask = Some(crate::mask::Mask {
+        width: 1,
+        height: 1,
+        pixels: vec![255].into(),
+        generation: 1,
+    });
+    layer
+}
+
+/// Every quad of a plan and where it is cut, the passes' first, with the sizes of what the
+/// passes draw into.
+fn quads(painter: &Painter<Counting>, plan: &Plan<Rc<u32>>) -> Vec<String> {
+    let sizes: Vec<_> = (painter.warp_targets.iter()).map(|k| k.size).collect();
+    let inside = plan.passes.iter().flat_map(|p| &p.1);
+    (inside.chain(&plan.items))
+        .map(|i| match i {
+            Item::Quad(q, _, clip) => format!("{q:?} {clip:?}"),
+            Item::Look { quad, clip, .. } => format!("effects {quad:?} {clip:?}"),
+            Item::Mesh { corners, clip, .. } => format!("{corners:?} {clip:?}"),
+            Item::Copy { from, .. } => format!("copy {from:?}"),
+        })
+        .chain([format!("{sizes:?}")])
+        .collect()
+}
+
+/// No memory for the textures a blend needs, whatever else its layer has a texture of its own
+/// for, and beside a layer that needs one: the cue is drawn as Normal with its effects, exactly
+/// as one with no blend mode is, its picture is told once, and the display fails only where it
+/// would without blend modes. Once there is memory it blends again.
 #[test]
-fn a_blend_without_a_texture_to_blend_with_is_drawn_as_normal_and_told_once() {
-    let cues = [
-        Cue::solid([255; 4], plain()),
-        Cue::solid([255; 4], mode(BlendMode::Multiply)),
-        Cue::solid([255; 4], Chain::new(&[invert()], BlendMode::Add)),
+fn a_blend_without_textures_to_blend_with_is_drawn_as_normal_and_told_once() {
+    let cues = |blend: bool| {
+        let of = |m| if blend { m } else { BlendMode::Normal };
+        [
+            Cue::solid([255; 4], plain()),
+            Cue::solid([255; 4], mode(of(BlendMode::Multiply))),
+            Cue::solid([255; 4], Chain::new(&[invert()], of(BlendMode::Add))),
+        ]
+    };
+    let edges = |mut layer: Layer| {
+        layer.blend = Some(LayerBlend {
+            rects: Vec::new(),
+            own: 0,
+            gamma: 1.0,
+        });
+        layer
+    };
+    let warped = |mut layer: Layer| {
+        let corner = |u: f64, v: f64| openlab_core::WarpVertex {
+            uv: [u, v],
+            at: [u * 0.9, v],
+            q: 1.0,
+        };
+        let corners = [corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0)];
+        layer.warp = Some(corners.to_vec().into());
+        layer
+    };
+    let beside = |mut layer: Layer| {
+        layer.stage = StageId(uuid::Uuid::from_u128(1));
+        layer
+    };
+    type Make<'a> = &'a dyn Fn(Layer) -> Vec<Layer>;
+    let kinds: [(&str, usize, Make<'_>); 5] = [
+        ("masked", 2, &|l| vec![masked(l)]),
+        ("whole", 2, &|l| vec![l]),
+        ("edge blended", 2, &|l| vec![edges(l)]),
+        ("warped", 2, &|l| vec![warped(l)]),
+        ("beside a masked one", 3, &|l| {
+            let other = layer((l.width, l.height), 50, &[Cue::solid([9; 4], plain())]);
+            vec![l, masked(beside(other))]
+        }),
     ];
-    for most in [0, 1] {
-        let mut painter = Counting::painter(most);
-        for frame in 0..3 {
-            let plan = planned(&mut painter, (64, 36), &[layer((64, 36), 5, &cues)], true);
-            assert!(plan.passes.is_empty());
-            assert_eq!(words(&plan.items), ["quad", "quad", "quad", "effects"]);
-            let events = painter.effects_events::<()>(None);
-            let told: Vec<_> = events.iter().map(|(p, b)| (*p, b.is_err())).collect();
-            if frame == 0 {
-                assert_eq!(told, [(Some(6), true), (Some(7), true)]);
-            } else {
-                assert!(told.is_empty());
+    for size in [(1920, 1080), (7680, 4320)] {
+        for (kind, needs, make) in &kinds {
+            let asked = make(layer(size, 5, &cues(true)));
+            let as_normal = make(layer(size, 5, &cues(false)));
+            for most in 0..=*needs {
+                let what = format!("{kind} at {size:?}, {most} textures");
+                let mut normal = Counting::painter(most);
+                let want = try_planned(&mut normal, size, &as_normal, true);
+                let mut painter = Counting::painter(most);
+                let mut told = Vec::new();
+                for frame in 0..3 {
+                    let got = try_planned(&mut painter, size, &asked, true);
+                    assert_eq!(got.is_ok(), want.is_ok(), "{what}, frame {frame}");
+                    if let (Ok(got), Ok(want)) = (&got, &want) {
+                        let same = quads(&painter, got) == quads(&normal, want);
+                        assert_eq!(same, most < *needs, "{what}, frame {frame}");
+                    }
+                    let events = painter.effects_events::<()>(None);
+                    told.extend(events.iter().map(|(p, b)| (*p, b.is_err())));
+                }
+                let both = vec![(Some(6), true), (Some(7), true)];
+                let none = Vec::new();
+                assert_eq!(told, if most < *needs { both } else { none }, "{what}");
+
+                painter.device().most.set(usize::MAX);
+                let blends = |plan: Plan<Rc<u32>>| {
+                    let inside = plan.passes.iter().flat_map(|p| words(&p.1));
+                    inside.filter(|w| *w == "blend").count() == 2
+                };
+                let again =
+                    (0..=BLEND_RETRY).any(|_| blends(planned(&mut painter, size, &asked, true)));
+                assert!(again, "{what}");
+                assert!(painter.effects_events::<()>(None).is_empty(), "{what}");
             }
         }
     }
+}
+
+/// A display with no memory left to blend takes none from another that blends.
+#[test]
+fn a_blend_that_fails_leaves_the_textures_of_one_that_is_drawn() {
+    let blended = layer((64, 36), 0, &[Cue::solid([255; 4], mode(BlendMode::Add))]);
+    let mut other = blended.clone();
+    other.stage = StageId(uuid::Uuid::from_u128(1));
+    let mut painter = Counting::painter(3);
+    for frame in 0..3 {
+        let first = planned(&mut painter, (64, 36), std::slice::from_ref(&blended), true);
+        assert_eq!(first.passes.len(), 1, "frame {frame}");
+        let second = planned(&mut painter, (128, 72), std::slice::from_ref(&other), true);
+        assert!(second.passes.is_empty(), "frame {frame}");
+    }
+    let made = painter.device().targets.get();
+    assert_eq!(made, 3, "none made again at every frame");
 }
 
 /// However many regions blend on one display, their textures and the copies of what is below
@@ -328,11 +438,11 @@ fn a_blend_without_a_texture_to_blend_with_is_drawn_as_normal_and_told_once() {
 #[test]
 fn the_textures_of_many_blending_regions_are_bounded() {
     let blended = layer((16, 9), 0, &[Cue::solid([255; 4], mode(BlendMode::Add))]);
-    let mut painter = Counting::painter(u32::MAX);
+    let mut painter = Counting::painter(usize::MAX);
     let size = (7680, 4320);
     let plan = planned(&mut painter, size, &vec![blended; 6], true);
     let total: u64 = (painter.warp_targets.iter())
-        .map(|((w, h), _)| u64::from(*w) * u64::from(*h))
+        .map(|k| u64::from(k.size.0) * u64::from(k.size.1))
         .sum();
     assert_eq!((plan.passes.len(), painter.warp_targets.len()), (6, 12));
     assert!(total <= 1 << 25, "{total} pixels");
@@ -390,7 +500,7 @@ fn only_finite_numbers_reach_the_graphics_card() {
             ] {
                 let cue = Cue::solid([255; 4], look).at(geometry).faded(v as f32);
                 let whole = Cue::solid([255; 4], look).at(geometry);
-                let mut painter = Counting::painter(u32::MAX);
+                let mut painter = Counting::painter(usize::MAX);
                 let layers = [layer((64, 36), 0, &[cue, whole])];
                 let plan = planned(&mut painter, (64, 36), &layers, true);
                 for item in plan.passes.iter().flat_map(|p| &p.1) {

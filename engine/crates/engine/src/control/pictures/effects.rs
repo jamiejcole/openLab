@@ -123,7 +123,7 @@ pub(super) enum NotDrawn {
     Crashed,
     /// Left out while a display skips frames.
     Overloaded,
-    /// This picture's alone could not be drawn.
+    /// This picture's alone are not all drawn: its effects may be, without its blend mode.
     Picture,
 }
 
@@ -190,7 +190,8 @@ fn notice(why: NotDrawn, reason: Option<&str>) -> (&'static str, String) {
         ),
         NotDrawn::Picture => (
             "video_effects_failed",
-            "the cue's blend mode and video effects could not be drawn, so it plays without them",
+            "the cue's blend mode and video effects are not all drawn, so it plays without what is \
+             missing",
         ),
     };
     match reason {
