@@ -811,24 +811,3 @@ fn a_send_by_an_interface_the_computer_lacks_says_so_and_takes_no_other() {
     }
     assert!(listener.recv(&mut [0; 8]).is_err());
 }
-
-/// A broadcast address is one a patch may name.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_udp_message_to_a_broadcast_address_is_sent() {
-    let listener = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
-    listener
-        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-        .unwrap();
-    let transport = SystemTransport::default();
-    for interface in [None, Some("lo".to_owned())] {
-        let to = Destination {
-            host: "127.255.255.255".into(),
-            port: listener.local_addr().unwrap().port(),
-            protocol: NetworkProtocol::Udp,
-            interface,
-        };
-        transport.send(&to, &[], b"ping").unwrap();
-        assert_eq!(listener.recv(&mut [0; 8]).unwrap(), 4);
-    }
-}

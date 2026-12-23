@@ -37,6 +37,10 @@ impl Interfaces {
         }
         Ok(name.to_owned())
     }
+
+    /// Nothing is kept between sends here.
+    #[allow(clippy::unused_self)]
+    pub(super) fn forget(&self) {}
 }
 
 #[cfg(not(windows))]
@@ -84,14 +88,23 @@ impl Interfaces {
 
     pub(super) fn route(&self, name: &str, to: &SocketAddr) -> io::Result<Route> {
         let mut listed = crate::lock(&self.listed);
-        let fresh = matches!(&*listed, Some((at, _)) if at.elapsed() < self.age);
-        if !fresh {
-            *listed = None;
-            *listed = Some((std::time::Instant::now(), (self.read)()?));
+        if let Some((at, all)) = &*listed
+            && at.elapsed() < self.age
+            && let Ok(route) = openlab_adapters::route(all, name, to.ip())
+        {
+            return Ok(route);
         }
-        let all = listed.as_ref().map_or(&[][..], |(_, all)| all);
-        openlab_adapters::route(all, name, to.ip())
-            .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))
+        // Too old, or without the adapter, which may be back since: read it again.
+        *listed = None;
+        let all = (self.read)()?;
+        let route = openlab_adapters::route(&all, name, to.ip());
+        *listed = Some((std::time::Instant::now(), all));
+        route.map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))
+    }
+
+    /// Has the next send read the adapters again.
+    pub(super) fn forget(&self) {
+        *crate::lock(&self.listed) = None;
     }
 }
 

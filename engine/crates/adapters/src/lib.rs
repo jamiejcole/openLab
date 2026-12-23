@@ -95,9 +95,12 @@ impl std::error::Error for Missing {}
 
 /// The route to `to` by the adapter Windows calls `name`.
 pub fn route(all: &[Adapter], name: &str, to: IpAddr) -> Result<Route, Missing> {
-    let adapter = all
-        .iter()
-        .find(|a| a.name == name)
+    // Of two with one name, the one that can be used, which is the one `listed` shows.
+    let named = || all.iter().filter(|a| a.name == name);
+    let adapter = named()
+        .find(|a| a.up && !a.ipv4.is_empty())
+        .or_else(|| named().find(|a| a.up))
+        .or_else(|| named().next())
         .ok_or_else(|| Missing::Unknown(name.to_owned()))?;
     let down = || Missing::Down(name.to_owned());
     if !adapter.up {
@@ -222,6 +225,17 @@ mod tests {
             route(&pc(), "Ethernet 2", v6),
             Err(Missing::NoIpv6(_))
         ));
+    }
+
+    #[test]
+    fn of_two_adapters_with_one_name_the_one_that_is_up_is_listed_and_used() {
+        let both = [
+            adapter("Ethernet", 3, false, &[([10, 0, 0, 3], 24)]),
+            adapter("Ethernet", 4, true, &[([10, 0, 0, 4], 24)]),
+        ];
+        assert_eq!(listed(&both), [("Ethernet", Ipv4Addr::new(10, 0, 0, 4))]);
+        let route = route(&both, "Ethernet", IpAddr::from([10, 0, 0, 40])).unwrap();
+        assert_eq!(route.index, 4);
     }
 
     #[test]

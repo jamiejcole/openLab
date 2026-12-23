@@ -120,6 +120,29 @@ impl SystemTransport {
 }
 
 impl SystemTransport {
+    /// Sends one datagram by the interface named, or as the system routes it. A socket bound
+    /// to an interface that fails is dropped, so the next one is made afresh.
+    fn send_udp(
+        &self,
+        interface: Option<&str>,
+        to: &SocketAddr,
+        packet: &[u8],
+    ) -> Result<(), String> {
+        // Found before the sockets are locked: looking may wait on the system, and the
+        // destinations that name no interface must not wait with it.
+        let key = (to.is_ipv4(), self.route(interface, to)?);
+        let socket = self.udp(&key)?;
+        socket.send_to(packet, to).map(|_| ()).map_err(|e| {
+            if key.1.is_some() {
+                if let Ok(mut sockets) = self.udp.lock() {
+                    sockets.remove(&key);
+                }
+                self.interfaces.forget();
+            }
+            e.to_string()
+        })
+    }
+
     /// The route of the interface a destination names, if it names one.
     fn route(
         &self,
@@ -169,20 +192,14 @@ impl Transport for SystemTransport {
         match to.protocol {
             NetworkProtocol::Udp => {
                 let first = found.first().ok_or("the host has no address")?;
-                // Found before the sockets are locked: looking may wait on the system, and
-                // the destinations that name no interface must not wait with it.
-                let route = self.route(to.interface.as_deref(), first)?;
-                let key = (first.is_ipv4(), route);
-                let socket = self.udp(&key)?;
-                socket.send_to(packet, first).map(|_| ()).map_err(|e| {
-                    // The interface may have gone and come back under a new number.
-                    if key.1.is_some()
-                        && let Ok(mut sockets) = self.udp.lock()
-                    {
-                        sockets.remove(&key);
-                    }
-                    e.to_string()
-                })
+                let interface = to.interface.as_deref();
+                let sent = self.send_udp(interface, first, packet);
+                if sent.is_ok() || interface.is_none() {
+                    return sent;
+                }
+                // The interface may have gone and come back since its socket was made: once
+                // more, on a new one bound by the same name.
+                self.send_udp(interface, first, packet)
             }
             NetworkProtocol::Tcp => {
                 let mut last = "the host has no address".to_owned();
@@ -230,5 +247,97 @@ impl Default for NetTransport {
 impl fmt::Debug for NetTransport {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("NetTransport")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The loopback interface, by this system's name for it.
+    #[cfg(target_os = "macos")]
+    fn loopback() -> String {
+        "lo0".to_owned()
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn loopback() -> String {
+        "lo".to_owned()
+    }
+    #[cfg(windows)]
+    fn loopback() -> String {
+        let all = openlab_adapters::adapters().unwrap();
+        openlab_adapters::listed(&all)
+            .into_iter()
+            .find(|(_, a)| *a == Ipv4Addr::LOCALHOST)
+            .unwrap()
+            .0
+            .to_owned()
+    }
+
+    fn listening() -> (UdpSocket, Destination) {
+        let listener = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let to = Destination {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            protocol: NetworkProtocol::Udp,
+            interface: Some(loopback()),
+        };
+        (listener, to)
+    }
+
+    /// A socket left from an interface that went away fails its first send: the message still
+    /// goes, on a new socket bound to the same interface.
+    #[test]
+    fn the_first_message_after_an_interface_comes_back_is_not_lost() {
+        let (listener, to) = listening();
+        let transport = SystemTransport::default();
+        let at = listener.local_addr().unwrap();
+        let key = (true, transport.route(to.interface.as_deref(), &at).unwrap());
+        // A socket shut for writing stands for the stale one: its sends fail.
+        let stale = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        stale.connect(at).unwrap();
+        socket2::SockRef::from(&stale)
+            .shutdown(std::net::Shutdown::Write)
+            .unwrap();
+        assert!(stale.send_to(b"lost", at).is_err());
+        crate::lock(&transport.udp).insert(key, Arc::new(stale));
+        transport.send(&to, &[], b"ping").unwrap();
+        let mut buf = [0; 8];
+        assert_eq!(listener.recv(&mut buf).unwrap(), 4);
+        assert_eq!(&buf[..4], b"ping");
+    }
+
+    /// A broadcast address is one a patch may name, with an interface or without.
+    #[test]
+    fn udp_messages_may_go_to_a_broadcast_address() {
+        let (listener, mut to) = listening();
+        let transport = SystemTransport::default();
+        for interface in [None, to.interface.clone()] {
+            to.interface = interface;
+            transport.send(&to, &[], b"ping").unwrap();
+        }
+        let sockets = crate::lock(&transport.udp);
+        assert_eq!(sockets.len(), 2);
+        assert!(sockets.values().all(|s| s.broadcast().unwrap()));
+        drop(sockets);
+        drop(listener);
+        // Only Linux's loopback takes a broadcast to deliver.
+        #[cfg(target_os = "linux")]
+        {
+            let listener = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+            listener
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            to.host = "127.255.255.255".into();
+            to.port = listener.local_addr().unwrap().port();
+            for interface in [None, Some(loopback())] {
+                to.interface = interface;
+                transport.send(&to, &[], b"ping").unwrap();
+                assert_eq!(listener.recv(&mut [0; 8]).unwrap(), 4);
+            }
+        }
     }
 }
