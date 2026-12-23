@@ -25,8 +25,8 @@ pub fn messages(
             .map(|id| TransportAction::StopPreview { cue: Some(*id) })
     };
     // As the GO button shows it: always audition turns the app's own GO and Preview into auditions.
-    let audition = matches!(action, Action::AuditionGo | Action::AuditionPreview)
-        || store.document.always_audition;
+    let audition =
+        matches!(action, Action::AuditionGo | Action::AuditionPreview) || store.always_audition();
     match action {
         // A cart has no playhead: its GO (Space, the GO area's Preview button) starts the selected
         // tiles and moves nothing (QLab 5, manual p. 136).

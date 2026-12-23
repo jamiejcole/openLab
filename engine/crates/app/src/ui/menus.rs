@@ -239,7 +239,7 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         strings::action(Action::AuditionPreview),
         bound && chosen,
     );
-    let always = items.view.doc.store.document.always_audition;
+    let always = items.view.doc.store.always_audition();
     items.ticked(
         ui,
         Action::AlwaysAudition,

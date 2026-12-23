@@ -987,3 +987,41 @@ fn a_key_let_go_ends_what_it_started_where_audition_go_is_the_same_letter_with_a
         assert_eq!(s.standby().as_deref(), Some(next));
     }
 }
+
+/// The GO button reads as auditioning.
+fn go_auditions(s: &Screen) -> bool {
+    let go = strings::action(Action::Go);
+    let node = s.h.get_by_role_and_label(Role::Button, go);
+    node.accesskit_node().value().is_some()
+}
+
+/// GO pressed right after Always Audition is ticked, with an engine too busy to have answered,
+/// auditions; right after it is unticked it plays in the show. The window says so at once.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn go_straight_after_always_audition_is_switched_goes_where_the_window_says() {
+    let mut s = show();
+    in_headphones(&mut s);
+    for on in [true, false] {
+        click(&mut s, RADIO);
+        let paused = s.pause_engine();
+        s.click(menu::TOOLS);
+        let item =
+            (s.h.query_all_by_label_contains(menu::ALWAYS_AUDITION)
+                .next())
+            .unwrap()
+            .rect()
+            .center();
+        s.click_at(item, NONE);
+        let shown = (go_auditions(&s), footer(&s, "Headphones"));
+        s.key_unanswered(NONE, Key::Space);
+        drop(paused);
+        s.settle();
+        assert_eq!(shown, (on, on), "before the engine answered");
+        in_time(&mut s, "it started", |s| !said(s, RADIO).is_empty());
+        let (in_house, in_phones) = heard(&mut s);
+        assert_eq!((in_house > 0.05, in_phones > 0.05), (!on, on));
+        assert_eq!(s.store().document.always_audition, on);
+        quiet(&mut s);
+    }
+}

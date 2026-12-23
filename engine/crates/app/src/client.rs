@@ -505,6 +505,18 @@ impl Client {
         });
     }
 
+    /// Switches always audition: the window shows it, and GO sends it, from now. A refusal goes to
+    /// the footer; the caller gives the answer to [`Store::always_audition_answered`].
+    pub fn set_always_audition(&mut self, doc: DocKey, on: bool) -> Call {
+        if let Some(doc) = self.doc_mut(doc) {
+            doc.store.switch_always_audition(on);
+        }
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Request {
+            id,
+            request: Request::SetAlwaysAudition { on },
+        })
+    }
+
     /// Closes a workspace: refused with `unsaved_changes` unless `discard`. Its [`Doc`] goes when
     /// the engine says it is closed.
     pub fn close(&mut self, doc: DocKey, discard: bool) -> Call {

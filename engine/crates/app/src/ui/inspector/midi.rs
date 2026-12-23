@@ -116,7 +116,7 @@ fn patch(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) -> f32 {
                 .iter()
                 .map(|c| TransportAction::Preview {
                     cue: c.id,
-                    audition: view.doc.store.document.always_audition,
+                    audition: view.doc.store.always_audition(),
                 })
                 .collect();
             view.out.push(Do::Transport(actions));

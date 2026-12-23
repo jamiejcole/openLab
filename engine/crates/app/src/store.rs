@@ -80,6 +80,11 @@ pub struct Store {
     revision: u64,
     runtime_seq: u64,
     pub document: DocumentState,
+    /// Always audition as the window shows it and GO sends it: the operator's switch at once, else
+    /// the engine's word in `document`.
+    always_audition: bool,
+    /// Switches of it not answered yet: until then an earlier `document` does not move it.
+    always_audition_unanswered: usize,
     states: HashMap<CueId, RunState>,
     /// The cues that have ended and still sound: their effects ring on. None of them runs.
     tailing: HashSet<CueId>,
@@ -190,6 +195,8 @@ impl Store {
             edits: 0,
             revision: snapshot.revision,
             runtime_seq: snapshot.runtime_seq,
+            always_audition: snapshot.document.always_audition,
+            always_audition_unanswered: 0,
             document: snapshot.document,
             states: HashMap::new(),
             tailing: HashSet::new(),
@@ -277,6 +284,10 @@ impl Store {
     fn replace(&mut self, snapshot: Snapshot) {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
+        if self.always_audition_unanswered > 0 {
+            new.always_audition = self.always_audition;
+            new.always_audition_unanswered = self.always_audition_unanswered;
+        }
         new.effects = self.effects.take();
         new.tail_stands = std::mem::take(&mut self.tail_stands);
         new.edits = self.edits + 1;
@@ -310,7 +321,26 @@ impl Store {
         *self = new;
     }
 
+    /// Always audition was switched, and the engine is being told.
+    pub fn switch_always_audition(&mut self, on: bool) {
+        self.always_audition = on;
+        self.always_audition_unanswered += 1;
+    }
+
+    /// The engine answered a switch of always audition: with none left to answer, one it did not
+    /// take goes back to what the engine holds.
+    pub fn always_audition_answered(&mut self, taken: bool) {
+        self.always_audition_unanswered = self.always_audition_unanswered.saturating_sub(1);
+        if !taken && self.always_audition_unanswered == 0 {
+            self.always_audition = self.document.always_audition;
+        }
+    }
+
     // Reading
+
+    pub fn always_audition(&self) -> bool {
+        self.always_audition
+    }
 
     pub fn workspace(&self) -> &Workspace {
         &self.workspace
@@ -445,7 +475,12 @@ impl Store {
                 deletes,
             } => return self.model_changed(revision, &upserts, &deletes),
             ServerMessage::Runtime { seq, changes } => return self.runtime(seq, changes),
-            ServerMessage::Document { document } => self.document = document,
+            ServerMessage::Document { document } => {
+                if self.always_audition_unanswered == 0 {
+                    self.always_audition = document.always_audition;
+                }
+                self.document = document;
+            }
             ServerMessage::Progress {
                 items,
                 waits,

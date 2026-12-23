@@ -1173,9 +1173,8 @@ impl App {
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
-                // Of the workspace, off when it is opened: the button and the footer follow the
-                // engine's word, and so does what GO sends.
-                Action::AlwaysAudition => audition = Some(!doc.store.document.always_audition),
+                // Of the workspace, off when it is opened.
+                Action::AlwaysAudition => audition = Some(!doc.store.always_audition()),
                 // The points of a Fade's path while its canvas has the keys, else the cues.
                 Action::SelectAll if window.inspector.select_points() => {}
                 Action::SelectAll => {
@@ -1254,7 +1253,12 @@ impl App {
             self.client.tell(key, Request::SetLiveFadePreview { on });
         }
         if let Some(on) = audition {
-            self.client.tell(key, Request::SetAlwaysAudition { on });
+            let call = self.client.set_always_audition(key, on);
+            self.then(call, move |app, answer| {
+                if let Some(doc) = app.client.doc_mut(key) {
+                    doc.store.always_audition_answered(answer.is_ok());
+                }
+            });
         }
         done.is_some() || matches!(action, Action::Edit(_) | Action::JumpToTargets)
     }

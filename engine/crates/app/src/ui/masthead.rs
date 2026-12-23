@@ -134,7 +134,7 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
         strings::action(Action::Go)
     };
     // Blue while it auditions: what it plays is not heard in the house.
-    let auditions = view.doc.store.document.always_audition;
+    let auditions = view.doc.store.always_audition();
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::Button, on, title);
         info.current_text_value = auditions.then(|| strings::AUDITIONING.to_owned());

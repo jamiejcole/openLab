@@ -128,8 +128,8 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - The Log window carries the two MIDI log ticks.
 
 ## Audition (PB-09)
-- As the macOS app's (skill `mac-app`, its audition reference; decisions in skill `qlab-behaviour`). `transport::messages` gives GO and Preview `audition` for `Action::AuditionGo` and `AuditionPreview`, and for the app's own while `document.always_audition` is on; so do the inspector's preview, Send and Send Now. A cart tile's start and the cue hotkeys never do.
-- The GO button's colour, the footer's words (`footer::audition_text`, in the cue count's place; a list window's footer too) and what is sent all read the engine's `document`, so they agree.
+- As the macOS app's (skill `mac-app`, its audition reference; decisions in skill `qlab-behaviour`). `transport::messages` gives GO and Preview `audition` for `Action::AuditionGo` and `AuditionPreview`, and for the app's own while always audition (`Store::always_audition`) is on; so do the inspector's preview, Send and Send Now. A cart tile's start and the cue hotkeys never do.
+- The GO button's colour, the footer's words (`footer::audition_text`, in the cue count's place; a list window's footer too) and what is sent all read `Store::always_audition`, so they agree: the operator's switch at once, before the engine answers, put back to the engine's `document` when it is refused.
 - `cue_list::cue_mark` is the state mark of the list, the sidebar and a cart tile: the `audition` drawing in the running mark's place where the cue's own run is the audition (`Store::runs_as_audition`), blue bars for a paused one; `audition_beside` puts it in the preview's place for a preview and for a paused or stopping audition. A row is read out with ", auditioning" at its end.
 - `Press::AuditionGoKey` is held to "key up before the next GO" as GO's key is, whatever its letter.
 - Alt+Space: winit takes the character message that would open the window menu (`WM_SYSCHAR`) with the key press, so the system never sees it. No test here can show it: the tests have no system window. Check it on Windows after a winit change.

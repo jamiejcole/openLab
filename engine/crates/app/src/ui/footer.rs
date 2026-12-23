@@ -355,7 +355,7 @@ const AUDITION_NAME: usize = 24;
 
 /// While always audition is on: that it is, and where the sound of an audition goes.
 pub(super) fn audition_text(store: &crate::store::Store) -> Option<String> {
-    if !store.document.always_audition {
+    if !store.always_audition() {
         return None;
     }
     let workspace = store.workspace();

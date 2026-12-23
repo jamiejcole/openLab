@@ -831,7 +831,7 @@ fn buttons(
                 } else {
                     TransportAction::Preview {
                         cue: cue.id,
-                        audition: view.doc.store.document.always_audition,
+                        audition: view.doc.store.always_audition(),
                     }
                 };
                 view.out.push(Do::Transport(vec![action]));
