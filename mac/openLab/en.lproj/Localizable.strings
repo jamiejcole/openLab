@@ -1980,7 +1980,7 @@
 "warning.notice.recovery_unusable" = "An autosave could not be used and was skipped. The workspace opened as last saved.";
 "warning.notice.video_clock_lost" = "Its display stopped giving the video clock, so the cue follows the audio clock from there. It plays on.";
 "warning.notice.video_decode_failed" = "Its picture could not be decoded, so the cue stopped. Try a different copy of the file.";
-"warning.notice.video_effects_failed" = "Its blend mode and video effects could not be drawn, so it plays without them.";
+"warning.notice.video_effects_failed" = "Its blend mode and video effects are not all drawn, so it plays without what is missing.";
 "warning.notice.video_effects_off" = "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows.";
 "warning.notice.video_effects_overloaded" = "A display cannot keep up, so cues play without their blend modes and video effects for now.";
 "warning.notice.video_effects_unavailable" = "The video output on this computer cannot draw blend modes and video effects, so it plays without its own.";

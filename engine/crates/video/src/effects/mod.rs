@@ -14,6 +14,7 @@ mod blend;
 #[cfg(test)]
 mod catalogue_tests;
 mod chain;
+mod look;
 #[cfg(test)]
 mod shader_tests;
 

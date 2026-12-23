@@ -1346,3 +1346,44 @@ fn a_timecode_cue_auditions_on_the_patch_of_its_own_row() {
         assert!(s.control().is_idle());
     }
 }
+
+/// An audition's voices are stopped as the show's are when a new one is on its way: a seek of an
+/// audition, then Hard Stop All or a double Panic on each block around the swap. Neither the
+/// house nor the phones sound on.
+#[test]
+fn a_stop_as_a_seek_gives_an_audition_a_new_voice_silences_it() {
+    let a = tone(40_000);
+    for hard in [false, true] {
+        for blocks in 0..6 {
+            for paused in [false, true] {
+                let mut s = rig(vec![audio(1, &a, 0)]);
+                audition(&mut s, 1);
+                s.run(1600);
+                s.transport(TransportAction::Seek {
+                    cue: id(1),
+                    position: 2.0,
+                });
+                s.run(blocks * BLOCK);
+                if paused {
+                    s.transport(TransportAction::PauseAll);
+                    s.run(3 * BLOCK);
+                    s.transport(TransportAction::ResumeAll);
+                    s.run(BLOCK);
+                }
+                assert!(heard(&s, [2, 3]), "the audition plays");
+                if hard {
+                    s.transport(TransportAction::HardStopAll);
+                } else {
+                    s.transport(TransportAction::Panic);
+                    s.transport(TransportAction::Panic);
+                }
+                let from = (s.now() + BLOCK) as usize;
+                s.run(2400);
+                for c in 0..4 {
+                    let on = last_nonzero(&s.channel(c)[from..]);
+                    assert_eq!(on, None, "{hard} {blocks} {paused}: output {c}");
+                }
+            }
+        }
+    }
+}

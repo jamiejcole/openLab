@@ -7,10 +7,17 @@
 
 #[cfg(all(test, feature = "test-support"))]
 use openlab_core::VideoGeometry;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use openlab_core::stage_link::GridShade;
 use openlab_core::{Quad, RouteScaling, StageId, WarpVertex, quad};
 
+use super::building::Building;
+use super::pictures::Asked;
+use crate::effects::{Chain, ChainBytes};
 use crate::hap::Variant;
+use crate::host::EffectsEvent;
 use crate::host::{CuePicture, Guide, Layer, Picture, Placement, WHOLE_DISPLAY, grid_bars};
 
 /// How a texture's pixels are stored.
@@ -79,6 +86,9 @@ pub trait Graphics {
     /// its pixels in rows of `width * 4` bytes.
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String>;
 
+    /// Gives back the memory of textures let go, where that is put off until asked for.
+    fn free(&self) {}
+
     /// A BGRA texture holding `px` (rows of `width * 4` bytes).
     fn texture(&self, width: usize, height: usize, px: &mut [u8]) -> Result<Self::Texture, String> {
         if px.len() != width * height * 4 {
@@ -131,8 +141,9 @@ pub fn hap_texture(variant: Variant) -> (TextureFormat, Colour) {
 
 /// Where a cue's picture comes from when a stage is drawn: its texture, pixel size and how the
 /// texture holds its colour at the picture's position, or `None` (not drawn; the source has
-/// noted why).
-pub type Pictures<'a, T> = dyn FnMut(&CuePicture) -> Option<(T, (u32, u32), Colour)> + 'a;
+/// noted why). An error: there is no room for its texture now, and it is asked again once there
+/// may be. Asked with `true`, there will be none: the picture is over, which the source notes.
+pub type Pictures<'a, T> = dyn FnMut(&CuePicture, bool) -> Asked<T> + 'a;
 
 /// The bytes of the shader's `Quad`.
 #[repr(C)]
@@ -177,6 +188,90 @@ impl QuadBytes {
             pad: 0.0,
         }
     }
+}
+
+impl QuadBytes {
+    /// The part `cut` of a target of `target` pixels, filled with the whole of a texture.
+    fn filling(cut: Clip, target: (u32, u32), smooth: bool) -> Self {
+        let (w, h) = (f64::from(target.0.max(1)), f64::from(target.1.max(1)));
+        let x = |px: usize| (px as f64 / w * 2.0 - 1.0) as f32;
+        let y = |px: usize| (1.0 - px as f64 / h * 2.0) as f32;
+        let (l, r) = (x(cut.x), x(cut.x + cut.width));
+        let (t, b) = (y(cut.y), y(cut.y + cut.height));
+        Self {
+            pos: [[l, t], [r, t], [l, b], [r, b]].map(|[x, y]| [x, y, 0.0, 1.0]),
+            uv: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]],
+            opacity: 1.0,
+            smooth: if smooth { 1.0 } else { 0.0 },
+            mode: Colour::Premultiplied.mode(),
+            pad: 0.0,
+        }
+    }
+
+    /// The same quad on a target that is only the part `cut` of one of `target` pixels.
+    fn within(mut self, cut: Clip, target: (u32, u32)) -> Self {
+        let (w, h) = (f64::from(target.0), f64::from(target.1));
+        let (across, down) = (cut.width.max(1) as f64, cut.height.max(1) as f64);
+        let (sx, sy) = (w / across, h / down);
+        let tx = (w - 2.0 * cut.x as f64) / across - 1.0;
+        let ty = 1.0 - (h - 2.0 * cut.y as f64) / down;
+        for p in &mut self.pos {
+            let [x, y, _, depth] = p.map(f64::from);
+            // Homogeneous: a shift goes with the corner's depth.
+            *p = [
+                (x * sx + depth * tx) as f32,
+                (y * sy + depth * ty) as f32,
+                0.0,
+                depth as f32,
+            ];
+        }
+        self
+    }
+
+    pub fn is_finite(&self) -> bool {
+        (self.pos.iter().flatten())
+            .chain(self.uv.iter().flatten())
+            .chain([&self.opacity])
+            .all(|v| v.is_finite())
+    }
+
+    /// The pixels of a target of `target` pixels it may draw on: all of them when a corner is
+    /// behind the eye.
+    fn reach(&self, target: (u32, u32)) -> Clip {
+        let (w, h) = (f64::from(target.0), f64::from(target.1));
+        let mut reach = [f64::INFINITY, f64::INFINITY, 0.0, 0.0];
+        for p in &self.pos {
+            let [x, y, _, depth] = p.map(f64::from);
+            let (x, y) = if depth > 0.0 {
+                ((x / depth + 1.0) / 2.0 * w, (1.0 - y / depth) / 2.0 * h)
+            } else {
+                return all_of(target);
+            };
+            let [l, t, r, b] = &mut reach;
+            (*l, *t, *r, *b) = (l.min(x), t.min(y), r.max(x), b.max(y));
+        }
+        // A pixel more all round, for what rounding does to an edge.
+        let [l, t, r, b] = reach;
+        let low = |v: f64, side: f64| (v.floor() - 1.0).clamp(0.0, side) as usize;
+        let high = |v: f64, side: f64| (v.ceil() + 1.0).clamp(0.0, side) as usize;
+        let (x, y) = (low(l, w), low(t, h));
+        Clip {
+            x,
+            y,
+            width: high(r, w).saturating_sub(x),
+            height: high(b, h).saturating_sub(y),
+        }
+    }
+}
+
+/// The bytes of a quad whose texture may hold more than the picture: `quad`, then how much of
+/// the texture the picture covers and the furthest place sampled (all of it: 1 and 1).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoveredQuad {
+    pub quad: QuadBytes,
+    pub covers: [f32; 2],
+    pub edge: [f32; 2],
 }
 
 /// The bytes of the shader's `MeshV`: one corner of a warped region's triangle.
@@ -275,12 +370,37 @@ impl Clip {
     pub fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
+
+    /// What it has in common with `other`.
+    fn cut(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let right = (self.x + self.width).min(other.x + other.width);
+        let bottom = (self.y + self.height).min(other.y + other.height);
+        Self {
+            x,
+            y,
+            width: right.saturating_sub(x),
+            height: bottom.saturating_sub(y),
+        }
+    }
 }
 
 /// One thing a render pass draws, in order.
 pub enum Item<T> {
     /// A quad of a texture, cut to a clip.
     Quad(QuadBytes, T, Clip),
+    /// What the pass has drawn so far in `from` copied to the top left of `to`. Only in a pass
+    /// into a texture of its own: a window cannot be read.
+    Copy { from: Clip, to: T },
+    /// A quad of a picture with its effects, blended with `below` (a [`Item::Copy`] made just
+    /// before; any texture for a chain that blends as Normal).
+    Look {
+        quad: QuadBytes,
+        texture: T,
+        clip: Clip,
+        chain: Box<ChainBytes>,
+        below: T,
+    },
     /// A warped region: what it shows drawn unwarped into `texture`, then drawn through
     /// `corners` (triangles), cut to a clip.
     Mesh {
@@ -310,6 +430,117 @@ const MAX_WARP_DRAW_PIXELS: u64 = 1 << 25;
 /// Most pixels of warp textures kept between draws, every display's together (256 MiB): past
 /// it the oldest not used by the draw going on are dropped.
 const MAX_WARP_KEPT_PIXELS: u64 = 1 << 26;
+
+/// How one layer is drawn on a target.
+struct Room {
+    /// Where its region lands.
+    clip: Clip,
+    /// The size of the texture of its own it is drawn into first: `None`, straight onto the
+    /// target.
+    own: Option<(u32, u32)>,
+    /// That texture is there, or is of that size, only because cues blend.
+    extra: bool,
+    /// A cue on it blends with what is below: it needs a second texture of that size.
+    blends: bool,
+}
+
+/// A layer whose own texture is drawn through triangles: warped, edge blended or masked.
+fn is_meshed(layer: &Layer) -> bool {
+    layer.warp.as_deref().is_some_and(|m| !m.is_empty())
+        || layer.blend.is_some()
+        || layer.mask.is_some()
+}
+
+/// Whether a cue on `layer` blends with what is below it.
+fn has_blend(layer: &Layer) -> bool {
+    layer.cues.iter().any(|c| c.look.blends())
+}
+
+/// How each of `layers` is drawn on a target of `size`: with `blending` its cues' blend modes
+/// drawn, else as if every cue blended as Normal.
+fn rooms(layers: &[Layer], size: (u32, u32), blending: bool) -> Vec<Room> {
+    let mut rooms: Vec<Room> = (layers.iter())
+        .map(|layer| {
+            let clip = scissor(lands_ndc(&layer.place, size), size);
+            let blends = blending && !clip.is_empty() && has_blend(layer);
+            let own = if is_meshed(layer) {
+                Some(warp_target_size(&layer.place, size))
+            } else if blends {
+                // Pixel for pixel, so the layer's other cues look as they do without it.
+                let side = |n: usize| (n as u64).min(MAX_WARP_TARGET_SIDE.into()) as u32;
+                Some((side(clip.width), side(clip.height)))
+            } else {
+                None
+            };
+            Room {
+                clip,
+                own,
+                extra: false,
+                blends,
+            }
+        })
+        .collect();
+    let of = |r: &Room| [r.own, r.own.filter(|_| r.blends)];
+    let mut sizes: Vec<(u32, u32)> = rooms.iter().flat_map(of).flatten().collect();
+    fit_warp_targets(&mut sizes);
+    let mut fitted = sizes.into_iter();
+    for room in &mut rooms {
+        let [own, below] = of(room);
+        room.own = own.and_then(|_| fitted.next());
+        // The second of a pair is the first's size.
+        if below.is_some() {
+            fitted.next();
+        }
+    }
+    if rooms.iter().any(|r| r.blends) {
+        let without = self::rooms(layers, size, false);
+        for (room, without) in rooms.iter_mut().zip(without) {
+            room.extra = room.own != without.own;
+        }
+    }
+    rooms
+}
+
+/// Where a layer's quads go: placed by `place` on a target of `size`, of which only the part
+/// `cut` is drawn (`None`: all of it), cut to `clip` of the `drawn` pixels that makes.
+struct Canvas<'a> {
+    place: &'a Placement,
+    size: (u32, u32),
+    cut: Option<Clip>,
+    drawn: (u32, u32),
+    clip: Clip,
+}
+
+impl<'a> Canvas<'a> {
+    /// The whole target.
+    fn whole(place: &'a Placement, size: (u32, u32), clip: Clip) -> Self {
+        Self {
+            place,
+            size,
+            cut: None,
+            drawn: size,
+            clip,
+        }
+    }
+
+    fn quad(&self, quad: &Quad, opacity: f32, smooth: bool, colour: Colour) -> QuadBytes {
+        let bytes = QuadBytes::placed(quad, self.place, self.size, opacity, smooth, colour);
+        match self.cut {
+            Some(cut) => bytes.within(cut, self.size),
+            None => bytes,
+        }
+    }
+}
+
+/// The whole of a target of `size`.
+fn all_of((w, h): (u32, u32)) -> Clip {
+    Clip {
+        x: 0,
+        y: 0,
+        width: w as usize,
+        height: h as usize,
+    }
+}
 
 /// The pixel size a warped region is drawn at before it is warped: the region's own pixels, or
 /// fewer where its route lands smaller on a target of `size` (turned back to the route's own
@@ -348,14 +579,15 @@ fn pixels(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h)
 }
 
-/// Which kept warp texture to drop (the oldest not `used` by the draw going on) while those
-/// `kept` hold more than [`MAX_WARP_KEPT_PIXELS`]; `None` when they fit.
-fn spare_warp_target(kept: &[(u32, u32)], used: &[usize]) -> Option<usize> {
-    let total: u64 = kept.iter().map(|&(w, h)| pixels(w, h)).sum();
+/// Which of the `kept` textures to drop (the oldest not used by the draw going on) while those
+/// kept for more than blending hold more than [`MAX_WARP_KEPT_PIXELS`]; `None` when they fit.
+fn spare_warp_target<T>(kept: &[Kept<T>]) -> Option<usize> {
+    let lasting = kept.iter().filter(|k| k.extra.is_none());
+    let total: u64 = lasting.map(|k| pixels(k.size.0, k.size.1)).sum();
     if total <= MAX_WARP_KEPT_PIXELS {
         return None;
     }
-    (0..kept.len()).find(|i| !used.contains(i))
+    (kept.iter()).position(|k| k.extra.is_none() && !k.used)
 }
 
 /// A warped region's triangles placed on a target of `size` by `place`, in normalised device
@@ -427,16 +659,86 @@ const MAX_GUIDE_TEXTURES: usize = openlab_core::MAX_ROUTES;
 /// A guide's name as drawn: its text, colour and height in pixels.
 type LabelKey = (String, [u8; 3], u32);
 
+/// A texture layers were drawn into, kept between draws.
+pub struct Kept<T> {
+    pub size: (u32, u32),
+    texture: T,
+    /// The plan being made draws with it.
+    used: bool,
+    /// Kept only for blending: the target that last blended with it. `None`: the same layers
+    /// need it whatever their cues' modes. Neither kind is ever taken for the other, so what a
+    /// show without blend modes keeps is there whether its cues blend or not.
+    extra: Option<u64>,
+}
+
+/// The texture of its own a layer is drawn into, its size, and the one for the copies of what is
+/// below its cues that blend.
+type Own<T> = (T, (u32, u32), Option<T>);
+
+/// Whether there is room for what a target draws.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Fits {
+    /// As far as is known.
+    #[default]
+    Yes,
+    /// Its last plan failed while draws up to this one held textures let go since: it waits for
+    /// them to be done.
+    After(u64),
+    /// Its last plan failed with nothing to wait for.
+    No,
+}
+
+/// What is known of a target drawn on.
+#[derive(Default)]
+struct Target {
+    /// The pictures it blends, or would.
+    blends: Vec<u64>,
+    fits: Fits,
+}
+
+impl Target {
+    /// Whether it waits for room, `draws` sent so far.
+    fn waits(&self, draws: u64) -> bool {
+        matches!(self.fits, Fits::After(n) if draws.saturating_sub(n) < WAITED_ENOUGH)
+    }
+}
+
+fn target_key(target: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    target.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// What a plan could not be made for want of.
+struct Missing {
+    /// It is a cue's picture's own texture.
+    picture: bool,
+    why: String,
+}
+
+impl From<String> for Missing {
+    fn from(why: String) -> Self {
+        Self {
+            picture: false,
+            why,
+        }
+    }
+}
+
 /// Turns what a target shows into a [`Plan`], keeping the textures made for it between draws.
+///
+/// The textures blending needs are the least of what is drawn: the first texture of any kind
+/// there is no room for turns blending off on every target, until what is blended changes, or a
+/// picture or a target goes ([`Painter::plan`]).
 pub struct Painter<G: Graphics> {
     device: G,
     /// One white grey pixel: the mask of a stage without one.
     unmasked: G::Texture,
     /// Each stage's mask drawn lately, by its generation, oldest first.
     masks: Vec<(StageId, u64, G::Texture)>,
-    /// Textures warped regions were drawn into lately, with their sizes, oldest first (at most
-    /// [`MAX_WARP_KEPT_PIXELS`] together, past those one draw uses).
-    warp_targets: Vec<((u32, u32), G::Texture)>,
+    /// Textures layers were drawn into lately, oldest first (at most [`MAX_WARP_KEPT_PIXELS`]
+    /// together, past those one draw uses, and as much again of those only blending needs).
+    pub warp_targets: Vec<Kept<G::Texture>>,
     /// One black pixel: a stage keeping black is a black quad over what is below it.
     black: G::Texture,
     /// Test cards drawn lately, by frame number.
@@ -446,7 +748,29 @@ pub struct Painter<G: Graphics> {
     solids: Vec<([u8; 3], G::Texture)>,
     /// Guide names drawn lately, oldest first, with their size in pixels.
     labels: Vec<(LabelKey, G::Texture, (u32, u32))>,
+    /// Pictures blended as Normal since no texture could be made to blend them with, and why.
+    unblended: Vec<(u64, String)>,
+    /// How many of those [`Painter::effects_events`] has given.
+    told: usize,
+    /// Why every cue is blended as Normal, while there is no room to blend.
+    off: Option<String>,
+    /// There may be room to blend again: tried once no target waits for room.
+    again: bool,
+    /// What is drawn on now ([`Painter::draw_on`]).
+    target: u64,
+    targets: HashMap<u64, Target>,
+    /// The draws the graphics card may still be busy with, numbered, oldest first.
+    sent: Vec<(u64, G::Fence)>,
+    /// Draws sent so far.
+    draws: u64,
 }
+
+/// Most pictures kept as told unblended: more than a stage host holds at once.
+const MAX_UNBLENDED: usize = openlab_core::stage_link::MAX_PICTURES;
+
+/// Draws after which a target that waited for room and was not planned since (a monitor put
+/// away) holds up no other's blending: more than are ever under way, a few seconds of one display.
+const WAITED_ENOUGH: u64 = 256;
 
 impl<G: Graphics> Painter<G> {
     pub fn new(device: G) -> Result<Self, String> {
@@ -462,55 +786,256 @@ impl<G: Graphics> Painter<G> {
             cards: Vec::new(),
             solids: Vec::new(),
             labels: Vec::new(),
+            unblended: Vec::new(),
+            told: 0,
+            off: None,
+            again: false,
+            target: 0,
+            targets: HashMap::new(),
+            sent: Vec::new(),
+            draws: 0,
         })
+    }
+
+    /// Says what the plans that follow are drawn on.
+    pub fn draw_on(&mut self, target: impl Hash) {
+        self.target = target_key(target);
+    }
+
+    /// `draw`, made from the last plan, is on its way to the graphics card, which holds every
+    /// texture of the plan until it is done.
+    pub fn sent(&mut self, draw: G::Fence) {
+        self.sent.retain(|(_, f)| !G::done(f));
+        self.draws += 1;
+        self.sent.push((self.draws, draw));
+    }
+
+    /// Whether the plan that just failed waits only for draws the graphics card is still busy
+    /// with: the target keeps the frame it shows, and is drawn again soon.
+    pub fn may_fit_next(&self) -> bool {
+        (self.targets.get(&self.target)).is_some_and(|t| matches!(t.fits, Fits::After(_)))
+    }
+
+    /// A picture has gone, and its textures: there may be room to blend again.
+    pub fn picture_gone(&mut self) {
+        self.again = true;
+    }
+
+    /// `target` is drawn on no more: there may be room to blend again. One that had none for
+    /// itself leaves none: it is closed for that, tried again and again, and the others must not
+    /// change each time.
+    pub fn target_gone(&mut self, target: impl Hash) {
+        let key = target_key(target);
+        match self.targets.get_mut(&key) {
+            Some(t) if t.fits != Fits::Yes => t.fits = Fits::No,
+            Some(_) => {
+                self.targets.remove(&key);
+                self.again = true;
+            }
+            None => {}
+        }
+        self.drop_extra(|user, _| user == key);
     }
 
     pub fn device(&self) -> &G {
         &self.device
     }
 
+    /// Whether what draws effects was built, once it was or could not be, and each picture
+    /// blended as Normal for want of a texture, each once.
+    pub fn effects_events<T: Send + Sync + 'static>(
+        &mut self,
+        building: Option<&mut Building<T>>,
+    ) -> Vec<EffectsEvent> {
+        let built = building.and_then(Building::ended).map(|b| (None, b));
+        let new = self.unblended.get(self.told..).unwrap_or(&[]);
+        let events = (built.into_iter())
+            .chain(new.iter().map(|(id, why)| (Some(*id), Err(why.clone()))))
+            .collect();
+        self.told = self.unblended.len();
+        events
+    }
+
+    /// Notes that the cues of `layers` with a blend mode are drawn without it.
+    fn note_unblended(&mut self, layers: &[Layer], why: &str) {
+        let cues = layers.iter().flat_map(|l| &l.cues);
+        for cue in cues.filter(|c| c.look.blends()) {
+            if self.unblended.iter().any(|(id, _)| *id == cue.picture) {
+                continue;
+            }
+            if self.unblended.len() >= MAX_UNBLENDED {
+                self.unblended.remove(0);
+                self.told = self.told.saturating_sub(1);
+            }
+            self.unblended.push((cue.picture, why.to_owned()));
+        }
+    }
+
     /// What a target of `size` pixels shows: `layers` (bottom first), each stage's
     /// part placed by the layer's placement (its region filling its route, turned and scaled),
     /// and on each its cues' pictures (bottom first), each placed by its geometry, clipped to
     /// where the region lands, at its opacity; then `guides` over all of it, each placed as its
-    /// route's whole raster.
+    /// route's whole raster. With `effects`, the cues' effects and blend modes are drawn; without
+    /// (what draws them is not built), every cue is drawn plain. A plan of cues with neither is
+    /// the same either way.
+    ///
+    /// The first texture there is no room for, whatever it is for, turns blending off on every
+    /// target at once: its textures are let go and every cue is planned as if it blended as
+    /// Normal, sizes and all. It is tried once more when what is blended on a target changes, or
+    /// after [`Painter::picture_gone`] or [`Painter::target_gone`], once no target waits. A plan that still fails waits
+    /// for the draws that may hold what was let go ([`Painter::may_fit_next`]); one with none to
+    /// wait for fails as it would had no cue a blend mode.
     pub fn plan(
         &mut self,
         size: (u32, u32),
         layers: &[Layer],
         guides: &[Guide],
+        effects: bool,
         pictures: &mut Pictures<'_, G::Texture>,
     ) -> Result<Plan<G::Texture>, String> {
-        let mut items = Vec::with_capacity(layers.len());
-        // Warped, blended or masked regions: each drawn unwarped into its own texture first (one
-        // pass each), every one of them counted in the draw's texture bound.
-        let mut passes: Vec<Pass<G::Texture>> = Vec::new();
-        let mut used: Vec<usize> = Vec::new();
-        let own_pass = |l: &&Layer| {
-            l.warp.as_deref().is_some_and(|m| !m.is_empty())
-                || l.blend.is_some()
-                || l.mask.is_some()
-        };
-        let mut sizes: Vec<(u32, u32)> = (layers.iter().filter(own_pass))
-            .map(|l| warp_target_size(&l.place, size))
+        let cues = layers.iter().flat_map(|l| &l.cues);
+        let blends: Vec<u64> = cues
+            .filter(|c| effects && c.look.blends())
+            .map(|c| c.picture)
             .collect();
-        fit_warp_targets(&mut sizes);
-        let mut sizes = sizes.into_iter();
-        for layer in layers {
+        let target = self.targets.entry(self.target).or_default();
+        if target.blends != blends {
+            target.blends = blends;
+            self.again = true;
+        }
+        if matches!(target.fits, Fits::After(_)) {
+            self.device.free();
+        }
+        // A blend tried again takes the room a target waits for, and it would wait on.
+        if self.again && !self.targets.values().any(|t| t.waits(self.draws)) {
+            self.off = None;
+            self.again = false;
+        }
+        let mut last = false;
+        loop {
+            if let Some(why) = self.off.clone().filter(|_| effects) {
+                self.note_unblended(layers, &why);
+            }
+            let blending = effects && self.off.is_none();
+            let missing =
+                match self.try_plan(size, layers, guides, effects, blending, last, pictures) {
+                    Ok(plan) => {
+                        self.set_fits(Fits::Yes);
+                        // What it blended with before and no longer does.
+                        let target = self.target;
+                        self.drop_extra(|user, used| user == target && !used);
+                        return Ok(plan);
+                    }
+                    Err(missing) => missing,
+                };
+            let blended = self.targets.values().any(|t| !t.blends.is_empty())
+                || self.warp_targets.iter().any(|k| k.extra.is_some());
+            if self.off.is_none() && blended {
+                self.off = Some(missing.why);
+                self.drop_extra(|_, _| true);
+                self.device.free();
+            } else if self.waits() {
+                return Err(missing.why);
+            } else if missing.picture && !last {
+                last = true;
+            } else {
+                return Err(missing.why);
+            }
+        }
+    }
+
+    /// After a plan failed: whether draws are still under way that were when it first did.
+    fn waits(&mut self) -> bool {
+        self.sent.retain(|(_, f)| !G::done(f));
+        let fits = self.targets.get(&self.target).map_or(Fits::Yes, |t| t.fits);
+        let until = match fits {
+            Fits::Yes => self.sent.last().map(|(n, _)| *n),
+            Fits::After(n) => Some(n),
+            Fits::No => None,
+        };
+        let busy = until.filter(|until| self.sent.first().is_some_and(|(n, _)| n <= until));
+        self.set_fits(busy.map_or(Fits::No, Fits::After));
+        busy.is_some()
+    }
+
+    fn set_fits(&mut self, fits: Fits) {
+        self.targets.entry(self.target).or_default().fits = fits;
+    }
+
+    /// Lets go the textures kept only for blending that `goes` picks by the target that last
+    /// blended with each and whether the plan being made does. Draws under way may hold them, so
+    /// a target that waits does so for those of now, and one that failed waits again.
+    fn drop_extra(&mut self, goes: impl Fn(u64, bool) -> bool) {
+        let before = self.warp_targets.len();
+        self.warp_targets
+            .retain(|k| !k.extra.is_some_and(|user| goes(user, k.used)));
+        if self.warp_targets.len() < before {
+            for t in self.targets.values_mut() {
+                t.fits = match t.fits {
+                    Fits::After(_) => Fits::After(self.draws),
+                    Fits::Yes | Fits::No => Fits::Yes,
+                };
+            }
+        }
+    }
+
+    /// [`Painter::plan`] with the cues blended if `blending`, and nothing done about what is
+    /// missing. `last`: a picture with no room for its texture is over.
+    #[allow(clippy::too_many_arguments)]
+    fn try_plan(
+        &mut self,
+        size: (u32, u32),
+        layers: &[Layer],
+        guides: &[Guide],
+        effects: bool,
+        blending: bool,
+        last: bool,
+        pictures: &mut Pictures<'_, G::Texture>,
+    ) -> Result<Plan<G::Texture>, Missing> {
+        let mut items = Vec::with_capacity(layers.len());
+        // Warped, blended or masked regions, and those with a cue that blends: each drawn into
+        // its own texture first (one pass each), every one of them and every copy of what is
+        // below counted in the draw's texture bound.
+        let mut passes: Vec<Pass<G::Texture>> = Vec::new();
+        let textures = self.layer_textures(layers, size, blending)?;
+        for (layer, (clip, own, mask)) in layers.iter().zip(textures) {
+            let pictures = &mut |c: &CuePicture| pictures(c, last);
             let place = &layer.place;
-            let clip = scissor(lands_ndc(place, size), size);
-            let effect = layer.blend.is_some() || layer.mask.is_some();
+            let Some((texture, inner_size, below)) = own else {
+                let canvas = Canvas::whole(place, size, clip);
+                self.layer_items(layer, &canvas, effects, None, pictures, &mut items)?;
+                continue;
+            };
+            let whole = all_of(inner_size);
+            let mut inside = Vec::new();
+            if !is_meshed(layer) {
+                // Only its cues' blending needs the texture: drawn as it lands on the target,
+                // then put there.
+                let canvas = Canvas {
+                    place,
+                    size,
+                    cut: Some(clip),
+                    drawn: inner_size,
+                    clip: whole,
+                };
+                self.layer_items(
+                    layer,
+                    &canvas,
+                    effects,
+                    below.as_ref(),
+                    pictures,
+                    &mut inside,
+                )?;
+                let scaled = (whole.width, whole.height) != (clip.width, clip.height);
+                let quad = QuadBytes::filling(clip, size, scaled);
+                items.push(Item::Quad(quad, texture.clone(), clip));
+                passes.push((texture, inside));
+                continue;
+            }
             let mesh = match layer.warp.as_deref().filter(|m| !m.is_empty()) {
                 Some(mesh) => mesh,
-                None if effect => &WHOLE_REGION[..],
-                None => {
-                    self.layer_items(layer, place, size, clip, pictures, &mut items)?;
-                    continue;
-                }
+                None => &WHOLE_REGION[..],
             };
-            let inner_size = sizes
-                .next()
-                .ok_or("a warped, blended or masked layer without its texture size")?;
             // The region filling the texture, not turned or mirrored: the turn, the mirror and
             // the scaling are the triangles' (placed by `place` below).
             let inner = Placement {
@@ -522,28 +1047,21 @@ impl<G: Graphics> Painter<G> {
                 screen: None,
                 part: WHOLE_DISPLAY,
             };
-            let whole = Clip {
-                x: 0,
-                y: 0,
-                width: inner_size.0 as usize,
-                height: inner_size.1 as usize,
-            };
-            let mut inside = Vec::new();
-            self.layer_items(layer, &inner, inner_size, whole, pictures, &mut inside)?;
+            let canvas = Canvas::whole(&inner, inner_size, whole);
+            self.layer_items(
+                layer,
+                &canvas,
+                effects,
+                below.as_ref(),
+                pictures,
+                &mut inside,
+            )?;
             if let Some(shade) = layer.grid {
                 self.grid_items(layer, shade, &inner, inner_size, whole, &mut inside)?;
             }
-            let texture = self.warp_target(inner_size, &mut used)?;
             let corners = mesh_bytes(mesh, place, size);
-            let effect = if effect {
-                let mask = match &layer.mask {
-                    Some(m) => self.mask_texture(layer.stage, m)?,
-                    None => self.unmasked.clone(),
-                };
-                Some((Box::new(BlendBytes::of(layer)), mask))
-            } else {
-                None
-            };
+            let effect = (layer.blend.is_some() || layer.mask.is_some())
+                .then(|| (Box::new(BlendBytes::of(layer)), mask));
             items.push(Item::Mesh {
                 corners,
                 texture: texture.clone(),
@@ -555,10 +1073,7 @@ impl<G: Graphics> Painter<G> {
         for layer in layers {
             let Some(shade) = layer.grid else { continue };
             // Drawn inside its own texture with the region (warped, blended or masked).
-            if layer.warp.as_deref().is_some_and(|m| !m.is_empty())
-                || layer.blend.is_some()
-                || layer.mask.is_some()
-            {
+            if is_meshed(layer) {
                 continue;
             }
             let place = &layer.place;
@@ -577,14 +1092,13 @@ impl<G: Graphics> Painter<G> {
         stage: StageId,
         mask: &crate::mask::Mask,
     ) -> Result<G::Texture, String> {
-        if let Some((_, _, t)) =
-            (self.masks.iter()).find(|(s, g, _)| *s == stage && *g == mask.generation)
-        {
+        let is = |(s, g, _): &&(StageId, u64, _)| *s == stage && *g == mask.generation;
+        if let Some((.., t)) = self.masks.iter().find(is) {
             return Ok(t.clone());
         }
-        let t = (self.device).grey(mask.width as usize, mask.height as usize, &mask.pixels)?;
         // A stage's older mask is used no more.
-        self.masks.retain(|(s, _, _)| *s != stage);
+        self.masks.retain(|(s, ..)| *s != stage);
+        let t = (self.device).grey(mask.width as usize, mask.height as usize, &mask.pixels)?;
         if self.masks.len() >= MAX_MASK_TEXTURES {
             self.masks.remove(0);
         }
@@ -592,61 +1106,93 @@ impl<G: Graphics> Painter<G> {
         Ok(t)
     }
 
-    /// A texture of `size` to draw a warped region into, one not yet `used` by this draw: kept
-    /// from an earlier frame if one of that size is, else made (the oldest not used dropped while
-    /// those kept hold more than [`MAX_WARP_KEPT_PIXELS`]).
-    fn warp_target(
+    /// Where each of `layers` lands on a target of `size`, the textures it is drawn with, if it
+    /// has any of its own, and its mask (all white without one).
+    #[allow(clippy::type_complexity)]
+    fn layer_textures(
         &mut self,
+        layers: &[Layer],
         size: (u32, u32),
-        used: &mut Vec<usize>,
-    ) -> Result<G::Texture, String> {
-        if let Some(at) = (self.warp_targets.iter().enumerate())
-            .position(|(i, (s, _))| *s == size && !used.contains(&i))
-            && let Some((_, t)) = self.warp_targets.get(at)
-        {
-            used.push(at);
-            return Ok(t.clone());
-        }
-        let t = self.device.target(size)?;
-        self.warp_targets.push((size, t.clone()));
-        used.push(self.warp_targets.len() - 1);
-        let mut kept: Vec<(u32, u32)> = self.warp_targets.iter().map(|(s, _)| *s).collect();
-        while let Some(at) = spare_warp_target(&kept, used) {
-            // A texture a draw in flight still uses stays alive in it.
-            self.warp_targets.remove(at);
-            kept.remove(at);
-            for i in used.iter_mut() {
-                if *i > at {
-                    *i -= 1;
+        blending: bool,
+    ) -> Result<Vec<(Clip, Option<Own<G::Texture>>, G::Texture)>, String> {
+        self.warp_targets.iter_mut().for_each(|k| k.used = false);
+        let mut textures = Vec::with_capacity(layers.len());
+        for (layer, room) in layers.iter().zip(rooms(layers, size, blending)) {
+            let own = match room.own {
+                Some(size) => {
+                    let own = self.warp_target(size, room.extra)?;
+                    let below = (room.blends.then(|| self.warp_target(size, true))).transpose()?;
+                    Some((own, size, below))
                 }
-            }
+                None => None,
+            };
+            let mask = match &layer.mask {
+                Some(m) => self.mask_texture(layer.stage, m)?,
+                None => self.unmasked.clone(),
+            };
+            textures.push((room.clip, own, mask));
         }
-        Ok(t)
+        Ok(textures)
     }
 
-    /// What `layer` shows behind and in its cues' pictures, placed by `place` on a target of
-    /// `size`, cut to `clip`: its picture (black, or the test card), then each cue's picture.
+    /// A texture of `size` to draw a layer into, one not yet used by this plan: kept from an
+    /// earlier frame if one of that size is, else made (the oldest not used dropped while those
+    /// kept hold more than [`MAX_WARP_KEPT_PIXELS`]). `extra`: needed only for blending. Those
+    /// have the same bound for themselves, and past it no room: every one is in use by some
+    /// target, so one dropped would be made again at the next frame.
+    fn warp_target(&mut self, size: (u32, u32), extra: bool) -> Result<G::Texture, String> {
+        let user = extra.then_some(self.target);
+        let kept = |k: &&mut Kept<_>| k.size == size && !k.used && k.extra.is_some() == extra;
+        if let Some(k) = self.warp_targets.iter_mut().find(kept) {
+            (k.used, k.extra) = (true, user);
+            return Ok(k.texture.clone());
+        }
+        let held: u64 = (self.warp_targets.iter().filter(|k| k.extra.is_some()))
+            .map(|k| pixels(k.size.0, k.size.1))
+            .sum();
+        if extra && held + pixels(size.0, size.1) > MAX_WARP_KEPT_PIXELS {
+            return Err("the blended pictures need too much graphics memory".into());
+        }
+        let texture = self.device.target(size)?;
+        self.warp_targets.push(Kept {
+            size,
+            texture: texture.clone(),
+            used: true,
+            extra: user,
+        });
+        while let Some(at) = spare_warp_target(&self.warp_targets) {
+            self.warp_targets.remove(at);
+        }
+        Ok(texture)
+    }
+
+    /// What `layer` shows behind and in its cues' pictures on `canvas`: its picture (black, or
+    /// the test card), then each cue's picture, with its effects if `effects`. A cue that blends
+    /// does so with a copy of what is drawn so far, made in `below`; without one, as Normal.
     fn layer_items(
         &mut self,
         layer: &Layer,
-        place: &Placement,
-        size: (u32, u32),
-        clip: Clip,
-        pictures: &mut Pictures<'_, G::Texture>,
+        canvas: &Canvas<'_>,
+        effects: bool,
+        below: Option<&G::Texture>,
+        pictures: &mut dyn FnMut(&CuePicture) -> Asked<G::Texture>,
         items: &mut Vec<Item<G::Texture>>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Missing> {
+        let clip = canvas.clip;
         let (w, h) = (f64::from(layer.width), f64::from(layer.height));
         let whole = Quad::flat(
             [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
             [0.0, 0.0, 1.0, 1.0],
         );
+        // Opaque under every cue, so a blend mode always has a colour to blend with.
         items.push(Item::Quad(
-            QuadBytes::placed(&whole, place, size, 1.0, false, Colour::Premultiplied),
+            canvas.quad(&whole, 1.0, false, Colour::Premultiplied),
             self.texture_for(layer.picture)?,
             clip,
         ));
         for cue in &layer.cues {
-            let Some((texture, picture, colour)) = pictures(cue) else {
+            let drawn = pictures(cue).map_err(|why| Missing { picture: true, why })?;
+            let Some((texture, picture, colour)) = drawn else {
                 continue;
             };
             let g = &cue.geometry;
@@ -654,11 +1200,39 @@ impl<G: Graphics> Painter<G> {
                 continue;
             };
             let opacity = (cue.opacity * g.opacity as f32).clamp(0.0, 1.0);
-            items.push(Item::Quad(
-                QuadBytes::placed(&quad, place, size, opacity, g.smooth, colour),
+            let quad = canvas.quad(&quad, opacity, g.smooth, colour);
+            let look = match (effects, below) {
+                (false, _) => Chain::default(),
+                (true, None) => cue.look.unblended(),
+                (true, Some(_)) => cue.look,
+            };
+            if look.is_plain() {
+                items.push(Item::Quad(quad, texture, clip));
+                continue;
+            }
+            // Nothing of it shows, whatever its effects and mode.
+            if opacity <= 0.0 || !quad.is_finite() {
+                continue;
+            }
+            let (below, origin) = match below.filter(|_| look.blends()) {
+                Some(below) => {
+                    let from = quad.reach(canvas.drawn).cut(clip);
+                    if from.is_empty() {
+                        continue;
+                    }
+                    let to = below.clone();
+                    items.push(Item::Copy { from, to });
+                    (below.clone(), [from.x as f32, from.y as f32])
+                }
+                None => (self.black.clone(), [0.0; 2]),
+            };
+            items.push(Item::Look {
+                quad,
                 texture,
                 clip,
-            ));
+                chain: Box::new(look.bytes(origin)),
+                below,
+            });
         }
         Ok(())
     }
@@ -854,7 +1428,7 @@ mod tests {
         let points = card::barcode_points();
         let read = |gpu: &mut Gpu, layers: &[Layer]| {
             card::read_frame(
-                &gpu.probe((1920, 1080), layers, &[], &points, &mut |_| None)
+                &gpu.probe((1920, 1080), layers, &[], &points, &mut |_, _| Ok(None))
                     .unwrap(),
             )
         };
@@ -921,31 +1495,32 @@ mod tests {
             "within the bound: as they are"
         );
         // Draws of many sizes, as `Gpu::warp_target` keeps them.
-        let mut kept: Vec<(u32, u32)> = Vec::new();
+        let mut kept: Vec<Kept<()>> = Vec::new();
         for draw in 0..64u32 {
             let mut sizes: Vec<(u32, u32)> = (0..1 + draw % 40)
                 .map(|i| (4000 + draw * 7 + i, 2000 + i))
                 .collect();
             fit_warp_targets(&mut sizes);
-            let mut used = Vec::new();
+            kept.iter_mut().for_each(|k| k.used = false);
+            let drawn = sizes.len();
             for size in sizes {
-                if let Some(at) = (0..kept.len()).find(|&i| kept[i] == size && !used.contains(&i)) {
-                    used.push(at);
+                if let Some(k) = kept.iter_mut().find(|k| k.size == size && !k.used) {
+                    k.used = true;
                     continue;
                 }
-                kept.push(size);
-                used.push(kept.len() - 1);
-                while let Some(at) = spare_warp_target(&kept, &used) {
-                    assert!(!used.contains(&at));
+                kept.push(Kept {
+                    size,
+                    texture: (),
+                    used: true,
+                    extra: None,
+                });
+                while let Some(at) = spare_warp_target(&kept) {
                     kept.remove(at);
-                    for i in &mut used {
-                        if *i > at {
-                            *i -= 1;
-                        }
-                    }
                 }
             }
-            let total: u64 = kept.iter().map(|&(w, h)| pixels(w, h)).sum();
+            let used = kept.iter().filter(|k| k.used).count();
+            assert_eq!(used, drawn, "draw {draw}");
+            let total: u64 = kept.iter().map(|k| pixels(k.size.0, k.size.1)).sum();
             assert!(
                 total <= MAX_WARP_KEPT_PIXELS,
                 "draw {draw}: {total} pixels kept"
@@ -978,16 +1553,16 @@ mod tests {
         let points = card::barcode_points();
         let target = (960, 540);
         let plain = gpu
-            .probe(target, &[layer(None)], &[], &points, &mut |_| None)
+            .probe(target, &[layer(None)], &[], &points, &mut |_, _| Ok(None))
             .unwrap();
         let layers = vec![layer(Some(mesh)); 40];
         let warped = gpu
-            .probe(target, &layers, &[], &points, &mut |_| None)
+            .probe(target, &layers, &[], &points, &mut |_, _| Ok(None))
             .unwrap();
         assert_eq!(card::read_frame(&plain), Some(5));
         assert_eq!(card::read_frame(&warped), Some(5));
         assert_eq!(gpu.painter.warp_targets.len(), 40);
-        assert!(gpu.painter.warp_targets.iter().all(|(s, _)| *s == target));
+        assert!(gpu.painter.warp_targets.iter().all(|k| k.size == target));
     }
 
     #[cfg(feature = "test-support")]
@@ -1020,7 +1595,7 @@ mod tests {
                 grid: None,
                 warp: None,
             };
-            gpu.probe(target, &[layer], &[], &corners, &mut |_| None)
+            gpu.probe(target, &[layer], &[], &corners, &mut |_, _| Ok(None))
                 .unwrap()
         };
         let place = |region, route, rotation, scaling| Placement {
@@ -1073,7 +1648,7 @@ mod tests {
                 grid: None,
                 warp: None,
             };
-            gpu.probe((1080, 1920), &[layer], &[], points, &mut |_| None)
+            gpu.probe((1080, 1920), &[layer], &[], points, &mut |_, _| Ok(None))
                 .unwrap()
         };
         assert_eq!(turned.len(), 4);
@@ -1121,7 +1696,7 @@ mod tests {
                 &[layer],
                 &[],
                 &[[0.5, 0.05], [0.5, 0.95]],
-                &mut |_| None,
+                &mut |_, _| Ok(None),
             )
             .unwrap()
         };
@@ -1154,7 +1729,7 @@ mod tests {
                 &[layer(Picture::Black)],
                 &[],
                 &quads,
-                &mut |_| None,
+                &mut |_, _| Ok(None),
             )
             .unwrap();
         assert_eq!(black, vec![[0, 0, 0, 255]; 4]);
@@ -1166,7 +1741,7 @@ mod tests {
                 &[layer(Picture::TestCard(4242))],
                 &[],
                 &points,
-                &mut |_| None,
+                &mut |_, _| Ok(None),
             )
             .unwrap();
         assert_eq!(card::read_frame(&read[..card::CELLS]), Some(4242));
@@ -1227,7 +1802,7 @@ mod tests {
                 &[layer(rotation, scaling)],
                 &guides,
                 points,
-                &mut |_| None,
+                &mut |_, _| Ok(None),
             )
             .unwrap()
         };
@@ -1298,8 +1873,15 @@ mod tests {
         // Guides alone are drawn see-through (#887): the lines opaque in their colour, between
         // them nothing at all (the window shows what is behind it), the name in its colour.
         let mut see = |points: &[[f32; 2]]| {
-            gpu.probe_clear(display, &[], &[guide(0, fill)], true, points, &mut |_| None)
-                .unwrap()
+            gpu.probe_clear(
+                display,
+                &[],
+                &[guide(0, fill)],
+                true,
+                points,
+                &mut |_, _| Ok(None),
+            )
+            .unwrap()
         };
         assert_eq!(see(&[[0.3, 0.001], [0.5, 0.8]]), [CYAN; 2], "the lines");
         assert_eq!(
@@ -1350,15 +1932,20 @@ mod tests {
                     pass: 0,
                     opacity: 1.0,
                     at_refresh: false,
+                    look: Chain::default(),
                     geometry: *geometry,
                 })
                 .collect(),
             grid: None,
             warp: None,
         };
-        gpu.probe(target, &[layer], &[], points, &mut |c| {
+        gpu.probe(target, &[layer], &[], points, &mut |c, _| {
             let i = c.picture as usize;
-            Some((textures[i].clone(), cues[i].1, Colour::Premultiplied))
+            Ok(Some((
+                textures[i].clone(),
+                cues[i].1,
+                Colour::Premultiplied,
+            )))
         })
         .unwrap()
     }
@@ -1519,6 +2106,7 @@ mod tests {
             place: Placement::whole(64, 64),
             picture: Picture::Black,
             cues: vec![CuePicture {
+                look: Chain::default(),
                 speed: 1.0,
                 picture: 0,
                 position: 0.0,
@@ -1538,8 +2126,8 @@ mod tests {
             grid: None,
             warp: None,
         };
-        gpu.probe((64, 64), &[layer], &[], points, &mut |_| {
-            Some((texture.clone(), size, colour))
+        gpu.probe((64, 64), &[layer], &[], points, &mut |_, _| {
+            Ok(Some((texture.clone(), size, colour)))
         })
         .unwrap()
     }
@@ -1637,6 +2225,7 @@ mod tests {
             .replace(&hap, (4, 4), &mut block, Variant::Hap.row_bytes(4))
             .unwrap();
         let cue = |picture| CuePicture {
+            look: Chain::default(),
             speed: 1.0,
             picture,
             position: 0.0,
@@ -1666,12 +2255,12 @@ mod tests {
             warp: None,
         };
         let read = gpu
-            .probe((64, 64), &[layer], &[], &[[0.5, 0.5]], &mut |c| {
-                Some(if c.picture == 0 {
+            .probe((64, 64), &[layer], &[], &[[0.5, 0.5]], &mut |c, _| {
+                Ok(Some(if c.picture == 0 {
                     (red.clone(), (1, 1), Colour::Premultiplied)
                 } else {
                     (hap.clone(), (4, 4), colour)
-                })
+                }))
             })
             .unwrap();
         assert_eq!(read, vec![[0, 0, 0, 255]]);
@@ -1707,6 +2296,7 @@ mod tests {
             place: Placement::whole(stage.0, stage.1),
             picture: Picture::Black,
             cues: vec![CuePicture {
+                look: Chain::default(),
                 speed: 1.0,
                 picture,
                 position: 0.0,
@@ -1727,9 +2317,9 @@ mod tests {
             layers.push(layer(1, None, None));
         }
         layers.push(layer(0, blend, mask));
-        gpu.probe(target, &layers, &[], points, &mut |c| {
+        gpu.probe(target, &layers, &[], points, &mut |c, _| {
             let t = if c.picture == 0 { &white } else { &green };
-            Some((t.clone(), (1, 1), Colour::Premultiplied))
+            Ok(Some((t.clone(), (1, 1), Colour::Premultiplied)))
         })
         .unwrap()
     }
