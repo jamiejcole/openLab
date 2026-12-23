@@ -330,6 +330,18 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "preload_failed" => {
             "A media file could not be loaded into memory, so it plays from the disk. If it drops out, copy it to the computer\u{2019}s own drive."
         }
+        "effects_late" => {
+            "Its audio effects were not ready when it started, so it began without them; they come in as soon as they are."
+        }
+        "effects_over_budget" => {
+            "There was no room for all of its audio effects. Use fewer effects at once, or a longer buffer on the audio device."
+        }
+        "effects_failed" => {
+            "Its audio effects could not be made ready, so it plays without them. Start it again to try once more."
+        }
+        "effect_fault" => {
+            "Its audio effects failed while it played, so it played on without them. Start it again to have them back."
+        }
         "audio_fault" => "openLab\u{2019}s audio processing had a fault.",
         "realtime_allocation" => {
             "openLab found an internal fault in its audio processing. Playback continues. After the show, send the log to the developers."
@@ -384,7 +396,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 9] = [
+const DETAIL_NOTICES: [&str; 11] = [
+    "effects_over_budget",
+    "effects_failed",
     "damaged_media",
     "preload_over_budget",
     "preload_failed",

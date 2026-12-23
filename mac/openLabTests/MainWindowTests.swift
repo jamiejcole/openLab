@@ -296,7 +296,7 @@ final class MainWindowTests: XCTestCase {
     func testEachApprovedConceptDrawsItsOwnImageSetAndNoSymbolRemains() throws {
         let approved: [Icon: String] = [
             .stateRunning: "state-running", .statePaused: "state-paused", .stateLoaded: "state-loaded",
-            .stateBroken: "state-broken", .stateStopping: "state-stopping",
+            .stateBroken: "state-broken", .stateStopping: "state-stopping", .stateTailing: "state-tailing",
             .flagged: "flagged", .flaggedInside: "flagged-inside", .warningMarker: "warning-marker",
             .outputOverridden: "output-overridden", .preview: "preview", .continueAuto: "continue-auto",
             .continueFollow: "continue-follow", .transportReset: "transport-reset", .transportPause: "transport-pause",
@@ -311,7 +311,7 @@ final class MainWindowTests: XCTestCase {
             .fieldReveal: "field-reveal",
             .inspectorPopOut: "inspector-pop-out", .inspectorPopIn: "inspector-pop-in",
         ]
-        XCTAssertEqual(approved.count, 34)
+        XCTAssertEqual(approved.count, 35)
         for (icon, name) in approved {
             XCTAssertEqual(icon.drawing, name, "\(icon)")
             XCTAssertNil(icon.symbol, "\(icon) keeps a symbol")

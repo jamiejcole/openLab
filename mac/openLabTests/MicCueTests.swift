@@ -291,7 +291,7 @@ final class MicCueTests: XCTestCase {
         XCTAssertEqual(wc.inspector.targetNote.stringValue, loc("inspector.target.notApplicable"))
         XCTAssertEqual(
             wc.inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "levels", "trim"])
+            ["basics", "triggers", "io", "levels", "trim", "audioFx"])
         // The toolbar's button beside Audio adds another after it.
         let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0.contains(.mic) })
         XCTAssertEqual(CueToolbarView.kinds[group], [.audio, .mic])

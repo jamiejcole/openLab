@@ -88,20 +88,22 @@ pub fn title(store: &Store, cue: &Cue) -> String {
     }
 }
 
+/// The first of `cues` with this number, each group's cues after it.
+pub fn numbered<'c>(cues: &'c [Cue], number: &str) -> Option<&'c Cue> {
+    cues.iter().find_map(|c| {
+        if c.number.as_deref() == Some(number) {
+            Some(c)
+        } else {
+            numbered(c.children(), number)
+        }
+    })
+}
+
 pub fn by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<&'s Cue> {
-    fn find<'c>(cues: &'c [Cue], number: &str) -> Option<&'c Cue> {
-        cues.iter().find_map(|c| {
-            if c.number.as_deref() == Some(number) {
-                Some(c)
-            } else {
-                find(c.children(), number)
-            }
-        })
-    }
     workspace
         .cue_lists
         .iter()
-        .find_map(|l| find(&l.cues, number))
+        .find_map(|l| numbered(&l.cues, number))
 }
 
 // Durations
@@ -1001,22 +1003,6 @@ pub fn cycle_target_type(store: &Store, ids: &[CueId]) -> Option<Command> {
         Some(set(*id, CueProperty::KindFields { value }))
     });
     all(edits.collect())
-}
-
-/// The cue an operator means by a number, or else the first whose name holds the text.
-pub fn find(store: &Store, text: &str) -> Option<CueId> {
-    if text.is_empty() {
-        return None;
-    }
-    if let Some(cue) = by_number(store.workspace(), text) {
-        return Some(cue.id);
-    }
-    let text = text.to_lowercase();
-    store
-        .workspace()
-        .cues()
-        .find(|cue| name(store, cue).to_lowercase().contains(&text))
-        .map(|cue| cue.id)
 }
 
 // Typed values

@@ -517,7 +517,7 @@ fn start_cues(
             match typed.trim() {
                 "" if on => out.push(make(false, None)),
                 "" => problem = Some(words::START_CUE_EMPTY.to_owned()),
-                typed => match cues::find(store, typed) {
+                typed => match cues::by_number(store.workspace(), typed).map(|c| c.id) {
                     Some(found) => out.push(make(true, Some(found))),
                     None => problem = Some(words::no_cue_with_number(typed)),
                 },

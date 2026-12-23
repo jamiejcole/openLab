@@ -115,6 +115,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let fadeGeometry = FadeGeometryPanel()
     /// A Fade's Audio FX tab: its rate fade.
     let fadeRate = FadeRatePanel()
+    /// An Audio, Mic or Video cue's effects tab, the edits of effects and the windows opened from here.
+    let cueEffects = CueEffectsPanel()
+    let effectEdits: EffectEdits
+    let effectWindows: EffectWindows
+    var effectSubs: Set<AnyCancellable> = []
     var levelsItem: NSTabViewItem?
     var trimItem: NSTabViewItem?
     var curveItem: NSTabViewItem?
@@ -292,6 +297,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     init(store: WorkspaceStore) {
         self.store = store
+        effectEdits = EffectEdits(store: store)
+        effectWindows = EffectWindows(edits: effectEdits)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -392,6 +399,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         trimLevels.endGesture()
 
         fadeLevels.endGesture()
+        cueEffects.list.letGo()
         gestureHold(false)
     }
 
@@ -691,10 +699,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let fadeGeometryItem = fadeGeometryTab()
         buildLevelsTabs()
         let fadeAudioFxItem = fadeAudioFxTab()
+        let audioFxItem = audioFxTab()
         buildTimeLoopsTab()
         for i in [
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
-            timecodeItem, midiItem, fadeAudioFxItem,
+            timecodeItem, midiItem, fadeAudioFxItem, audioFxItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
             )
@@ -1391,6 +1400,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderLevels(cueForEdit ?? cue, model: model)
         renderFadeGeometry(cueForKindEdit ?? cue, model: model)
         renderTimeLoops(cueForEdit ?? cue)
+        renderEffects(cue)
         updatePreviewButton()
         if isLocked { applyLock() }
     }
@@ -1503,6 +1513,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeGeometry.isLocked = isLocked
         networkFade.isLocked = isLocked
         fadeRate.isLocked = isLocked
+        cueEffects.isLocked = isLocked
+        effectWindows.isLocked = isLocked
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
         geometry.isLocked = isLocked
@@ -1583,6 +1595,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         let failuresBefore = sendFailures
+        effectWindows.commitTyping()
+        ok = await effectEdits.settle() && ok
         for task in Array(inFlight.values) { await task.value }
         return ok && sendFailures == failuresBefore
     }

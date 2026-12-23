@@ -1,0 +1,30 @@
+{
+  "about": "Audio effects (#786), light, at the least window: a cue with no effects and one with five, names cut and buttons whole; the windows of the equaliser and the compressor; a Fade's tab taken from its target and one whose target lost the effect; Show Mode.",
+  "show": "Effects",
+  "media": {"media/a.wav": 30, "media/short.wav": 2},
+  "window": {"width": 800, "height": 500},
+  "appearance": "light",
+  "steps": [
+    {"select": "1"},
+    {"tab": "audioFx"},
+    {"shot": "cue-none"},
+    {"select": "2"},
+    {"shot": "cue-effects"},
+    {"scroll": "effect-list", "dy": -200},
+    {"shot": "cue-effects-scrolled"},
+    {"click": "effect-row-edit-1"},
+    {"focus": "effect-window"},
+    {"shot": "window-eq"},
+    {"focus": "workspace"},
+    {"click": "effect-row-edit-2"},
+    {"focus": "effect-window"},
+    {"shot": "window-compressor"},
+    {"focus": "workspace"},
+    {"select": "3"},
+    {"tab": "fadeAudioFx"},
+    {"click": "fade-effects-take"},
+    {"shot": "fade-taken"},
+    {"select": "6"},
+    {"shot": "fade-effect-gone"}
+  ]
+}

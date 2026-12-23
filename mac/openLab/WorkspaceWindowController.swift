@@ -336,6 +336,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             else { return }
             Task { await self.editor.replaceFile(of: id, with: url) }
         }
+        inspector.effectWindows.beside = { [weak self] in self?.window }
         inspector.onChooseFile = chooseFile
         inspector.onJumpToTarget = { [weak self] id in self?.jumpToTarget(id) }
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
@@ -988,6 +989,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if let window, let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
         pasteSheet = nil
         statusController?.close()
+        inspector.effectWindows.closeAll()
         settingsController?.close()
         missingFilesController?.close()
         closeListWindows()

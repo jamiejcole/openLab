@@ -43,9 +43,13 @@ pub struct ListWindow {
     tile_held: Option<CueId>,
     /// Cues asked for in this window: they are selected here once they are made.
     awaited: Awaited,
-    /// The list's playhead was looked at: the selection follows only a change of it, so the
-    /// window opens on the selection it starts with.
+    /// The list's playhead was looked at: the window opens, and shows another list, on its cue,
+    /// and from then the selection follows only a change of it.
     placed: bool,
+    /// Files dropped on the window so far, as [`Window`]'s.
+    dropped: Vec<std::path::PathBuf>,
+    /// It is asked for again: it comes to the front when next drawn.
+    pub(super) front: bool,
     /// The list's playhead as last seen here.
     followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected, as [`Window`]'s.
@@ -73,6 +77,8 @@ impl ListWindow {
             tile_held: None,
             awaited: Awaited::default(),
             placed: false,
+            dropped: Vec::new(),
+            front: false,
             followed: None,
             head_removed: false,
         }
@@ -145,6 +151,9 @@ impl ListWindow {
             self.placed = true;
             self.head_removed = false;
             self.followed = head;
+            if let Some(cue) = head.filter(|_| self.selection.is_empty()) {
+                self.select_head(store, cue);
+            }
             return;
         }
         if head == self.followed || !self.head_removed && (asked || self.editing.is_some()) {
@@ -155,13 +164,17 @@ impl ListWindow {
             return;
         }
         if let Some(cue) = head {
-            if !self.selection.contains(cue) {
-                self.selection.set(cue);
-            }
-            self.rows.reveal(store, cue);
-            self.rows.update(store, self.list);
-            self.scroll_to = Some(cue);
+            self.select_head(store, cue);
         }
+    }
+
+    fn select_head(&mut self, store: &Store, cue: CueId) {
+        if !self.selection.contains(cue) {
+            self.selection.set(cue);
+        }
+        self.rows.reveal(store, cue);
+        self.rows.update(store, self.list);
+        self.scroll_to = Some(cue);
     }
 }
 
@@ -176,6 +189,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
     let mut all = std::mem::take(&mut view.win.list_windows);
     let mut pressed_in = false;
     view.win.list_rects.clear();
+    view.win.files_over = None;
     all.retain(|w| view.doc.store.list(w.list).is_some());
     for lw in &mut all {
         let mut open = true;
@@ -199,6 +213,11 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
             pressed_in |= contents(ui, view, lw);
         });
+        if std::mem::take(&mut lw.front) {
+            super::settings::to_front(ctx, view.win.key.0, which);
+            view.win.keys_in = ctx.embed_viewports().then_some(lw.id);
+            pressed_in = true;
+        }
         if !open {
             lw.id = 0;
         }
@@ -232,6 +251,13 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
         view.win.keys_in = Some(lw.id);
     }
     let own = !ui.ctx().embed_viewports();
+    if own {
+        if let Some(files) = super::take_dropped(ui.ctx(), &mut lw.dropped, look) {
+            view.out.push(Do::FilesIn(lw.id, files));
+        }
+    } else if ui.rect_contains_pointer(ui.max_rect()) {
+        view.win.files_over = Some(lw.id);
+    }
     if own || view.win.keys_in == Some(lw.id) {
         if own {
             view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
@@ -346,6 +372,7 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
                 lw.editing = None;
                 lw.scroll_to = None;
                 lw.head_removed = false;
+                lw.placed = false;
             }
         });
     });

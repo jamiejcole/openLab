@@ -26,7 +26,9 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     let ids = view.win.selected(view.doc);
     let chosen = !ids.is_empty();
     let previews = !transport::messages(store, list, &ids, Action::PreviewSelected).is_empty();
-    let playing = store.active().next().is_some() || !store.previewing.is_empty();
+    // Panic also silences effects that ring on after their cue.
+    let playing =
+        store.active().next().is_some() || !store.previewing.is_empty() || store.any_tail();
     let problems = store.problems(clicked);
     let missing = problems
         .iter()
