@@ -1764,7 +1764,17 @@ mod tests {
             control: false,
         };
         assert!(s.set_guest_rights(&key(1), edit_only).is_err());
-        for bad in ["", "  ", "a\nb", &"x".repeat(129)] {
+        let hidden = [
+            "a\u{61c}b",
+            "a\u{ad}b",
+            "\u{3164}",
+            "a\u{e0041}b",
+            "a\u{202e}b",
+        ];
+        for bad in ["", "  ", "a\nb", &"x".repeat(129)]
+            .into_iter()
+            .chain(hidden)
+        {
             assert!(s.admit_guest(key(2), bad).is_err(), "{bad:?}");
         }
         assert_eq!(s, before, "a refusal changes nothing");

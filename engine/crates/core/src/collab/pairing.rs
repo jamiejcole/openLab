@@ -8,6 +8,7 @@ use std::net::Ipv6Addr;
 
 use serde::{Deserialize, Serialize};
 
+use super::is_invisible;
 use crate::validate::{host_problem, interface_problem};
 
 /// The TCP port a computer sharing a show listens on for guests; an address without a port means
@@ -179,8 +180,8 @@ pub fn computer_name_problem(name: &str) -> Option<&'static str> {
         Some("a computer's name is not empty")
     } else if name.len() > MAX_COMPUTER_NAME_BYTES {
         Some("a computer's name is at most 128 bytes")
-    } else if name.chars().any(char::is_control) {
-        Some("a computer's name has no control characters")
+    } else if name.chars().any(|c| c.is_control() || is_invisible(c)) {
+        Some("a computer's name has no control or invisible characters")
     } else {
         None
     }
