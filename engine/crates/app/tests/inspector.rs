@@ -3155,6 +3155,40 @@ fn a_trigger_edit_the_engine_refuses_is_not_built_on() {
     assert!(t.enabled);
 }
 
+/// A list's MIDI trigger is captured as a cue's; its Triggers tab left, the wait ends.
+#[test]
+fn midi_capture_a_lists_trigger() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.plug(KEYS, false);
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    let list = s.store().workspace().cue_lists[0].clone();
+    press(&mut s, Role::ListItem, &list.name);
+    press(
+        &mut s,
+        Role::Tab,
+        strings::tab(openlab_app::ui::inspector::Tab::Triggers),
+    );
+    let midi = |s: &Screen| s.store().list(list.id).unwrap().settings.triggers.midi;
+    press(&mut s, Role::Button, strings::MIDI_CAPTURE);
+    assert!(s.window().midi_wait.is_some());
+    s.play(KEYS, &[0x91, 64, 100]);
+    s.until("the trigger is taken", |s| {
+        s.advance(0.05);
+        midi(s).enabled
+    });
+    assert_eq!(midi(&s).byte1, ByteMatch::Is(64));
+    press(&mut s, Role::Button, strings::MIDI_CAPTURE);
+    press(
+        &mut s,
+        Role::Tab,
+        strings::tab(openlab_app::ui::inspector::Tab::Basics),
+    );
+    assert!(s.window().midi_wait.is_none());
+}
+
 #[test]
 fn midi_capture_a_trigger() {
     let mut s = Screen::workspace();

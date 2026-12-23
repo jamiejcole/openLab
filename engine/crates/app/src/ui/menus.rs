@@ -11,6 +11,7 @@ use super::controls;
 use super::settings::Category;
 use super::window::View;
 use crate::strings;
+use crate::strings::collab;
 use crate::strings::menu as words;
 
 /// What the items need to know: whether the workspace can be edited and whether cues are chosen.
@@ -55,7 +56,7 @@ impl Items<'_, '_> {
 
 pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     let toolbox = actions::toolbox(&view.doc.store.workspace().settings.toolbox_order);
-    let edit = !view.doc.show_mode();
+    let edit = !view.doc.edit_locked();
     let chosen = view.win.selection.lead().is_some();
     let mut items = Items {
         view,
@@ -82,7 +83,9 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     };
     let (bound, edit) = (items.view.bound, items.edit);
     items.item(ui, Action::New, words::NEW, true);
-    items.item(ui, Action::NewFromQlab, words::NEW_FROM_QLAB, edit);
+    let ours = !items.view.doc.is_remote();
+    let showing = items.view.doc.show_mode();
+    items.item(ui, Action::NewFromQlab, words::NEW_FROM_QLAB, !showing);
     items.item(ui, Action::Open, words::OPEN, true);
     let recent = items.view.recent;
     ui.menu_button(words::OPEN_RECENT, |ui| {
@@ -106,18 +109,25 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
             !recent.is_empty(),
         );
     });
+    let connect = items.view.connect;
+    items.item(ui, Action::Connect, collab::CONNECT_MENU, connect);
     items.item(ui, Action::Recover, words::RECOVER, bound);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Close, words::CLOSE, true);
     items.item(ui, Action::CloseAll, words::CLOSE_ALL, true);
-    items.item(ui, Action::Save, words::SAVE, dirty || !saved);
-    items.item(ui, Action::SaveAs, words::SAVE_AS, true);
+    items.item(
+        ui,
+        Action::Save,
+        words::SAVE,
+        (dirty || !saved) && (ours || edit),
+    );
+    items.item(ui, Action::SaveAs, words::SAVE_AS, ours);
     ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::SHOW_FILES, |ui| {
         controls::menu_rows(ui);
-        items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit);
+        items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit && ours);
     });
-    ui.menu_button(words::WORKSPACE_SETTINGS, |ui| {
+    let settings = |ui: &mut Ui| {
         controls::menu_rows(ui);
         items.item(ui, Action::Settings, words::SETTINGS_WINDOW, true);
         ui.add(egui::Separator::default().spacing(9.0));
@@ -129,6 +139,9 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
                 }
             });
         }
+    };
+    ui.add_enabled_ui(ours, |ui| {
+        ui.menu_button(words::WORKSPACE_SETTINGS, settings)
     });
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Preferences, words::PREFERENCES, true);
@@ -149,7 +162,9 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::Redo, &redo, edit && can_redo);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Cut, words::CUT, edit && chosen);
-    items.item(ui, Action::Copy, words::COPY, edit && chosen);
+    // Copying takes nothing from a show that may only be watched.
+    let copies = !items.view.doc.show_mode() && chosen;
+    items.item(ui, Action::Copy, words::COPY, copies);
     items.item(ui, Action::Paste, words::PASTE, edit);
     items.item(
         ui,
@@ -162,9 +177,10 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::FIND, |ui| {
         controls::menu_rows(ui);
-        items.item(ui, Action::Find, words::FIND_FIND, edit);
-        items.item(ui, Action::FindNext, words::FIND_NEXT, edit);
-        items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, edit);
+        let finds = !items.view.doc.show_mode();
+        items.item(ui, Action::Find, words::FIND_FIND, finds);
+        items.item(ui, Action::FindNext, words::FIND_NEXT, finds);
+        items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, finds);
     });
 }
 
@@ -202,7 +218,10 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         .lead()
         .and_then(|cue| items.view.doc.store.cue(cue))
         .is_some_and(|cue| cue.kind.cue_target().is_some());
-    items.item(ui, Action::LoadToTime, words::LOAD_TO_TIME, edit);
+    let doc = items.view.doc;
+    let runs = doc.control_refusal().is_none();
+    let loads = !doc.show_mode() && runs;
+    items.item(ui, Action::LoadToTime, words::LOAD_TO_TIME, loads);
     items.item(ui, Action::Renumber, words::RENUMBER, edit && chosen);
     items.item(
         ui,
@@ -212,11 +231,16 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
     ui.add(egui::Separator::default().spacing(9.0));
-    items.item(ui, Action::FindMissing, words::FIND_MISSING, edit);
+    items.item(
+        ui,
+        Action::FindMissing,
+        words::FIND_MISSING,
+        edit && !doc.is_remote(),
+    );
     ui.add(egui::Separator::default().spacing(9.0));
     let (live, bound) = (
         items.view.doc.store.document.live_fade_preview,
-        items.view.bound,
+        items.view.bound && !doc.is_remote(),
     );
     items.ticked(
         ui,
@@ -226,18 +250,20 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         bound,
     );
     ui.add(egui::Separator::default().spacing(9.0));
-    // In Show Mode too: the button, the footer and Warnings say when it is on.
+    // In Show Mode too: the button, the footer and Warnings say when it is on. Another computer's
+    // show can be auditioned where it may be run; whether its GO always does is that computer's.
+    let plays = items.view.bound && runs;
     items.item(
         ui,
         Action::AuditionGo,
         strings::action(Action::AuditionGo),
-        bound,
+        plays,
     );
     items.item(
         ui,
         Action::AuditionPreview,
         strings::action(Action::AuditionPreview),
-        bound && chosen,
+        plays && chosen,
     );
     let always = items.view.doc.store.always_audition();
     items.ticked(
@@ -253,6 +279,11 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
     let layout = items.view.win.layout.clone();
     let (edit, chosen) = (items.edit, items.chosen);
+    let doc = items.view.doc;
+    // Show Mode is a look of the window as well as a lock.
+    let plain = !doc.show_mode();
+    let runs = doc.control_refusal().is_none();
+    let ours = !doc.is_remote();
     let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
     let screen = if full {
         words::EXIT_FULL_SCREEN
@@ -267,14 +298,14 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         Action::ToggleInspector,
         words::INSPECTOR,
         layout.inspector,
-        edit,
+        plain,
     );
     items.ticked(
         ui,
         Action::ToggleToolbar,
         words::CUE_TOOLBAR,
         layout.toolbar,
-        edit,
+        plain,
     );
     items.ticked(
         ui,
@@ -288,7 +319,7 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         Action::ToggleToolbox,
         words::TOOLBOX,
         layout.toolbox,
-        edit,
+        plain,
     );
     items.ticked(
         ui,
@@ -315,28 +346,29 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         ui,
         Action::MovePlayheadToCue,
         words::MOVE_PLAYHEAD_TO_CUE,
-        true,
+        runs,
     );
-    items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, true);
-    items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, true);
+    items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, runs);
+    items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, runs);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
     items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);
     ui.add(egui::Separator::default().spacing(9.0));
-    items.item(ui, Action::EditMode, words::EDIT_MODE, !edit);
-    items.item(ui, Action::ShowMode, words::SHOW_MODE, edit);
+    items.item(ui, Action::EditMode, words::EDIT_MODE, !plain && ours);
+    items.item(ui, Action::ShowMode, words::SHOW_MODE, plain && ours);
 }
 
 fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
     let overrides = items.view.win.settings.overrides_open;
+    let ours = !items.view.doc.is_remote();
     items.item(ui, Action::Minimize, words::MINIMIZE, true);
     items.item(ui, Action::Zoom, words::ZOOM, true);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Launcher, words::LAUNCHER, true);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Log, words::STATUS, true);
-    items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, true);
+    items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, ours);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::TimecodeStatus, words::TIMECODE_STATUS, true);
     ui.add(egui::Separator::default().spacing(9.0));

@@ -113,13 +113,21 @@ pub fn key_of_action(name: &str) -> String {
 
 /// As [`key_of_action`], a cue has it as its hotkey: its title, cut so the sentence stays short.
 pub fn key_of_cue(title: &str) -> String {
+    key_of("cue", title)
+}
+
+pub fn key_of_list(name: &str, cart: bool) -> String {
+    key_of(if cart { "cart" } else { "list" }, name)
+}
+
+fn key_of(what: &str, title: &str) -> String {
     const MOST: usize = 24;
     let mut shown: String = title.chars().take(MOST).collect();
     if title.chars().count() > MOST {
         shown.pop();
         shown.push('\u{2026}');
     }
-    format!("Already the hotkey of cue \u{201c}{shown}\u{201d}.")
+    format!("Already the hotkey of {what} \u{201c}{shown}\u{201d}.")
 }
 
 pub fn capture_for(name: &str) -> String {

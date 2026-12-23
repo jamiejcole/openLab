@@ -236,11 +236,12 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         .inner
     };
     // A cue on its way out has nothing to pause.
-    let pausable = run.state != WireCueState::Stopping;
+    let runs = view.doc.control_refusal().is_none();
+    let pausable = run.state != WireCueState::Stopping && runs;
     if press(ui, pause, drawing, name, pausable) {
         view.out.push(Do::Transport(vec![action]));
     }
-    if press(ui, panic, "active-cue-panic", strings::PANIC_CUE, true) {
+    if press(ui, panic, "active-cue-panic", strings::PANIC_CUE, runs) {
         view.out.push(Do::Transport(vec![TransportAction::PanicCue {
             cue: cue.id,
         }]));

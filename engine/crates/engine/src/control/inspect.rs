@@ -350,6 +350,22 @@ impl Control {
         }
     }
 
+    /// Test support: [`Self::break_effects`] for the first output with effects of `patch`.
+    #[cfg(feature = "test-support")]
+    pub fn break_output_effects(&mut self, patch: openlab_core::PatchId) {
+        let at = self.eng.now();
+        let Some((key, output)) = self.eng.output_chains.first_of(patch) else {
+            return;
+        };
+        let rate = self.eng.outputs.rate_of(key);
+        let chain = openlab_audio::VoiceEffects::new(rate, 7, &[]).ok();
+        let effects = (self.eng.outputs.get_mut(key))
+            .zip(chain)
+            .and_then(|(o, c)| o.mixer.admit_effects(c, 0).ok());
+        let command = openlab_audio::OutputCommand::Replace { output, effects };
+        self.eng.send_outputs(key, at, command);
+    }
+
     /// Test support: no effect chain is built while `hold`, as on a machine too slow for them.
     #[cfg(feature = "test-support")]
     pub fn hold_chains(&mut self, hold: bool) {

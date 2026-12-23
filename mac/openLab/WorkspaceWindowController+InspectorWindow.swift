@@ -31,7 +31,7 @@ extension WorkspaceWindowController {
             width: min(max(window.frame.width * 0.75, InspectorWindowController.leastContentSize.width), 1200),
             height: height + InspectorWindowController.footerHeight)
         let popped = InspectorWindowController(store: store, inspector: inspector, size: size)
-        popped.workspaceName = workspaceName
+        popped.workspaceName = titledName
         popped.onPopIn = { [weak self] in self?.popInInspector() }
         if let target = popped.window as? WorkspaceWindow {
             target.onPress = { [weak inspector, weak cueList] down in

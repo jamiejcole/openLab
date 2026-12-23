@@ -10,7 +10,7 @@ extension WorkspaceWindowController {
     /// The command can be chosen: a saved show (it has a folder), Edit Mode, and no on-demand copy
     /// of this show running.
     var canCopyMedia: Bool {
-        !isShowMode && store.document?.path != nil && !store.copyOnDemandRunning
+        !isShowMode && !store.isRemote && store.document?.path != nil && !store.copyOnDemandRunning
     }
 
     func copyMediaIntoShowFolder() {

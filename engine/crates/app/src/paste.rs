@@ -27,6 +27,7 @@ pub enum Category {
     Devamp,
     Network,
     AudioEffects,
+    VideoEffects,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,10 +69,12 @@ pub enum Prop {
     NetworkDestination,
     NetworkMessage,
     AudioEffects,
+    BlendMode,
+    VideoEffects,
 }
 
 impl Prop {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 39] = [
         Self::Name,
         Self::Notes,
         Self::PreWait,
@@ -109,6 +112,8 @@ impl Prop {
         Self::NetworkDestination,
         Self::NetworkMessage,
         Self::AudioEffects,
+        Self::BlendMode,
+        Self::VideoEffects,
     ];
 
     pub fn category(self) -> Category {
@@ -130,6 +135,7 @@ impl Prop {
             DevampMode | DevampStartNext | DevampStopTarget => Category::Devamp,
             NetworkDestination | NetworkMessage => Category::Network,
             AudioEffects => Category::AudioEffects,
+            BlendMode | VideoEffects => Category::VideoEffects,
         }
     }
 
@@ -158,6 +164,9 @@ impl Prop {
             Category::Network => same("network"),
             // A Fade's say where its target's effects end, so they go only to a Fade.
             Category::AudioEffects => same("fade") || sound(from) && sound(to),
+            // A Fade has no blend mode of its own.
+            Category::VideoEffects if self == Self::BlendMode => picture(from) && picture(to),
+            Category::VideoEffects => same("fade") || picture(from) && picture(to),
         }
     }
 
@@ -445,7 +454,16 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
         // copied cue with none clears the cue's own.
         Prop::AudioEffects => set(CueProperty::Effects {
             list: Medium::Sound,
-            value: effects::of(source).into(),
+            value: effects::of(source, Medium::Sound).into(),
+        }),
+        Prop::VideoEffects => set(CueProperty::Effects {
+            list: Medium::Picture,
+            value: effects::of(source, Medium::Picture).into(),
+        }),
+        Prop::BlendMode => (source.kind.picture_look()).and_then(|look| {
+            set(CueProperty::BlendMode {
+                value: look.blend_mode,
+            })
         }),
         Prop::Rate => kind_fields(&["rate"]),
         Prop::KeepPitch => kind_fields(&["preserve_pitch"]),

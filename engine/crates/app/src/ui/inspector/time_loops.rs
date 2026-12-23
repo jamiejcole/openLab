@@ -215,7 +215,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = seen(&view.win.sent.cue(view.out, cue)) else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     if view.win.inspector.wave.cue != Some(cue.id) {
         view.win.inspector.wave = WaveState {
             cue: Some(cue.id),

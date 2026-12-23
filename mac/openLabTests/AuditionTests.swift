@@ -894,7 +894,7 @@ final class AuditionTests: XCTestCase {
     func testACartsPreviewButtonAuditionsAndATilesStartButtonPlaysInTheShow() async throws {
         try await open()
         try await alwaysAudition(true)
-        await app.perform(.startSelected, on: wc, cues: [radio], audition: true)
+        await app.perform(.startSelected, on: wc, cues: [radio], audition: true).value
         await inTime("a tile's start") { self.plays(self.radio) }
         XCTAssertTrue(store.auditioning.isEmpty)
     }

@@ -345,7 +345,8 @@ fn press(
             };
         }
         if let Some(hotkey) = pressed
-            && !doc.store.workspace().cues_with_hotkey(&hotkey).is_empty()
+            && (!doc.store.workspace().cues_with_hotkey(&hotkey).is_empty()
+                || !doc.store.workspace().lists_with_hotkey(&hotkey).is_empty())
         {
             return once(Press::HotkeyDown(held_as(key, physical), hotkey));
         }

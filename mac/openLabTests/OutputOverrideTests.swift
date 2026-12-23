@@ -305,7 +305,7 @@ final class OutputOverrideTests: XCTestCase {
         await clickSwitch(thenWait: overrideCleared, [wc])
         XCTAssertEqual(app.overrides.networkSwitch.state, .on)
         // Back to the first cue, then GO again.
-        guard case .success = await app.run(.resetAll, on: wc.store) else { return XCTFail("reset") }
+        guard case .success = await app.run(.resetAll, on: wc.store).value else { return XCTFail("reset") }
         await assertEventually { wc.store.cueStates[self.intro]?.state != .running }
         XCTAssertNil(app.handleKeyDown(try space()))
         var received: Data?

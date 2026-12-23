@@ -31,6 +31,8 @@ extension CueListViewController {
             IndexSet(keep.compactMap { nodes[$0] }.map { outlineView.row(forItem: $0) }.filter { $0 >= 0 }),
             byExtendingSelection: false)
         if let row = outlineView.selectedRowIndexes.first { outlineView.scrollRowToVisible(row) }
+        // The inspector shows the cue highlighted; the playhead stays, as the selection was not the operator's.
+        if selectedIDs() != selected { onSelectionChange?(selectedIDs()) }
     }
 
     // MARK: Highlight related cues

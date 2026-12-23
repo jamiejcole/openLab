@@ -2,18 +2,23 @@
 
 //! The effect windows, as the macOS app's: one for an effect of a cue, with a graph of what it
 //! does over its settings. A window follows its cue and closes with it. It has the workspace's
-//! keys as the inspector's window has, and no field has the caret until one is clicked.
+//! keys as the inspector's window has, and no field has the caret until one is clicked. The
+//! controls of a picture's effect (VID-10) are the same ones, in the inspector's Video FX tab
+//! ([`panel`]).
 
 mod graphs;
+pub mod panel;
+
+use std::collections::HashMap;
 
 use eframe::egui::{self, Align2, Context, Id, Rect, Sense, Ui, pos2, vec2};
 use openlab_core::{
-    CueId, CueKind, Effect, EffectEdit, EffectId, EffectKind, ParamRange, ParamSpec, ParamValue,
-    Unit,
+    CueId, CueKind, Effect, EffectEdit, EffectId, EffectKind, Medium, ParamRange, ParamSpec,
+    ParamValue, Unit,
 };
 
 use super::controls::{self as ctl, Size, Tick};
-use super::inspector::{effects as list, fade_rate};
+use super::inspector::{effects as list, fade_rate, video_fx};
 use super::tool_window::{self, Place, Spec, Tool, Which};
 use super::window::{Do, View};
 use crate::strings::effects as words;
@@ -27,6 +32,12 @@ const STEP: f32 = 26.0;
 #[derive(Debug, Default)]
 pub struct State {
     open: Vec<Open>,
+    /// What the Video FX tab holds of each effect whose controls it shows.
+    panel: Vec<Open>,
+    /// The effect just added, until its row is brought into view.
+    pub added: Option<EffectId>,
+    /// The picture's effect chosen on each cue, and its place, which another takes when it goes.
+    chosen: HashMap<CueId, (EffectId, usize)>,
     /// Esc: the field being typed in lets go of the keys.
     unfocus: bool,
 }
@@ -35,6 +46,10 @@ pub struct State {
 struct Open {
     cue: CueId,
     effect: EffectId,
+    /// Which of the cue's lists the effect is in.
+    medium: Medium,
+    /// The pass the tab last drew it in.
+    pass: u64,
     /// What it was when the window first drew it; a window closes when that changes.
     kind: Option<EffectKind>,
     step: usize,
@@ -70,6 +85,22 @@ impl Drag {
 }
 
 impl Open {
+    fn new(cue: CueId, effect: EffectId, medium: Medium, step: usize) -> Self {
+        Self {
+            cue,
+            effect,
+            medium,
+            pass: 0,
+            kind: None,
+            step,
+            front: false,
+            draft: None,
+            message: None,
+            drag: None,
+            let_go: false,
+        }
+    }
+
     /// The drag under way, when the pointer moved since it last changed something.
     fn moved(&mut self, pointer: egui::Pos2) -> Option<Drag> {
         let drag = self.drag.as_mut()?;
@@ -89,12 +120,12 @@ impl State {
             .open
             .iter()
             .find(|o| which(o.cue, o.effect) == window)?;
-        Some(spec(open.kind?)?.size)
+        Some(spec(open.kind?).size)
     }
 
     /// What is typed is dropped.
     pub fn drop_typed(&mut self) {
-        for open in &mut self.open {
+        for open in self.open.iter_mut().chain(&mut self.panel) {
             open.draft = None;
         }
         self.unfocus = true;
@@ -119,17 +150,7 @@ pub fn open(view: &mut View<'_>, cue: CueId, effect: EffectId) {
         return;
     }
     let step = windows.len() % STEPS;
-    windows.push(Open {
-        cue,
-        effect,
-        kind: None,
-        step,
-        front: false,
-        draft: None,
-        message: None,
-        drag: None,
-        let_go: false,
-    });
+    windows.push(Open::new(cue, effect, Medium::Sound, step));
 }
 
 /// The effect a window shows, as it will be once every edit sent is made.
@@ -142,14 +163,18 @@ struct Shown {
     count: usize,
 }
 
-fn shown(view: &View<'_>, cue: CueId, effect: EffectId) -> Option<Shown> {
+fn shown(view: &View<'_>, cue: CueId, effect: EffectId, medium: Medium) -> Option<Shown> {
     let cue = view.doc.store.cue(cue)?;
-    let own = list::current(view, cue);
+    let own = list::current(view, cue, medium);
     let count = own.len();
     if matches!(cue.kind, CueKind::Fade { .. }) {
-        let entry = fade_rate::entries(view, cue)
-            .into_iter()
-            .find(|e| e.entry.id == effect && e.on_target)?;
+        // A picture's entry the target lost stays to be unticked.
+        let (entries, lost) = match medium {
+            Medium::Sound => (fade_rate::entries(view, cue), false),
+            Medium::Picture => (video_fx::entries(view, cue), true),
+        };
+        let entry =
+            (entries.into_iter()).find(|e| e.entry.id == effect && (lost || e.on_target))?;
         return Some(Shown {
             effect: entry.entry,
             stored: entry.stored,
@@ -165,22 +190,37 @@ fn shown(view: &View<'_>, cue: CueId, effect: EffectId) -> Option<Shown> {
     })
 }
 
+/// The settings of an effect of `kind` as `cue` has them: a relative Fade's of a picture are
+/// amounts.
+pub fn specs_of(view: &View<'_>, cue: CueId, kind: EffectKind, medium: Medium) -> Vec<ParamSpec> {
+    let store = &view.doc.store;
+    let specs = (store.effects.as_ref())
+        .and_then(|c| effects::specs(c, kind))
+        .unwrap_or_default();
+    let relative = medium == Medium::Picture
+        && (store.cue(cue)).is_some_and(|c| effects::is_relative(&view.win.sent.cue(view.out, c)));
+    if relative {
+        effects::amounts(specs)
+    } else {
+        specs.to_vec()
+    }
+}
+
 /// Sends the values of `values` that differ from the effect's, as one undo step.
 fn change(
     view: &mut View<'_>,
-    cue: CueId,
-    effect: EffectId,
+    (cue, effect, medium): (CueId, EffectId, Medium),
     values: &[(String, ParamValue)],
     join: Option<String>,
 ) {
-    let Some(now) = shown(view, cue, effect) else {
+    let Some(now) = shown(view, cue, effect, medium) else {
         return;
     };
     let changed: Vec<_> = values
         .iter()
         .filter(|(key, value)| now.effect.param(key) != Some(*value))
         .collect();
-    if changed.is_empty() || view.doc.show_mode() {
+    if changed.is_empty() || view.doc.edit_locked() {
         return;
     }
     let Some(cue) = view.doc.store.cue(cue) else {
@@ -193,6 +233,7 @@ fn change(
                 .map(|(param, value)| {
                     list::edit(
                         cue,
+                        medium,
                         EffectEdit::SetParam {
                             id: effect,
                             param: param.clone(),
@@ -208,6 +249,7 @@ fn change(
         });
         Some(list::edit(
             cue,
+            medium,
             EffectEdit::Add {
                 index: now.count,
                 effect: added,
@@ -220,7 +262,7 @@ fn change(
 }
 
 fn set_on(view: &mut View<'_>, cue: CueId, effect: EffectId, value: bool) {
-    let Some(now) = shown(view, cue, effect) else {
+    let Some(now) = shown(view, cue, effect, Medium::Sound) else {
         return;
     };
     let Some(cue) = view.doc.store.cue(cue) else {
@@ -236,7 +278,7 @@ fn set_on(view: &mut View<'_>, cue: CueId, effect: EffectId, value: bool) {
             effect: added,
         }
     };
-    view.edit(list::edit(cue, edit));
+    view.edit(list::edit(cue, Medium::Sound, edit));
 }
 
 /// Takes what is typed in `open`'s window, saying why when it cannot be.
@@ -244,11 +286,11 @@ fn commit(view: &mut View<'_>, open: &mut Open) {
     let Some((key, text)) = open.draft.take() else {
         return;
     };
-    let Some(now) = shown(view, open.cue, open.effect) else {
+    let Some(now) = shown(view, open.cue, open.effect, open.medium) else {
         return;
     };
     let Some((min, max, unit, kind)) = now.effect.kind().and_then(|kind| {
-        let specs = effects::specs(view.doc.store.effects.as_ref()?, kind)?;
+        let specs = specs_of(view, open.cue, kind, open.medium);
         let spec = specs.iter().find(|s| s.key == key.as_str())?;
         let (min, max, unit) = effects::limits(&spec.range)?;
         Some((min, max, unit, kind))
@@ -256,16 +298,25 @@ fn commit(view: &mut View<'_>, open: &mut Open) {
         return;
     };
     let was = effects::number(&now.effect, &key);
-    if text == effects::text(was, unit) || view.doc.show_mode() {
+    if text == effects::text(was, unit) || view.doc.edit_locked() {
         return;
     }
-    let Some(value) = effects::typed(&text) else {
-        open.message = Some(words::not_a_number(&words::param(kind, &key)));
+    let Some(value) = effects::typed(&text, unit) else {
+        let why = words::not_a_number(&words::param(kind, &key));
+        match open.medium {
+            Medium::Sound => open.message = Some(why),
+            Medium::Picture => view.out.push(Do::Refuse(why)),
+        }
         return;
     };
     open.message = None;
     let value = ParamValue::Number(value.clamp(min, max));
-    change(view, open.cue, open.effect, &[(key, value)], None);
+    change(
+        view,
+        (open.cue, open.effect, open.medium),
+        &[(key, value)],
+        None,
+    );
 }
 
 /// Takes what is typed in every window, before something that must have it.
@@ -275,48 +326,46 @@ pub fn commit_now(view: &mut View<'_>) {
         commit(view, open);
     }
     view.win.effect_windows.open = windows;
+    let mut held = std::mem::take(&mut view.win.effect_windows.panel);
+    for open in &mut held {
+        commit(view, open);
+    }
+    view.win.effect_windows.panel = held;
 }
 
-/// The size of each kind's window, as the macOS app's, and the least it can be made. None: a
-/// picture's effect, which has no window yet.
-fn spec(kind: EffectKind) -> Option<Spec> {
+/// The size of each kind's window, as the macOS app's, and the least it can be made.
+fn spec(kind: EffectKind) -> Spec {
     let (size, least) = match kind {
         EffectKind::Eq => (vec2(870.0, 450.0), vec2(830.0, 430.0)),
         EffectKind::Compressor => (vec2(731.0, 276.0), vec2(691.0, 276.0)),
         EffectKind::Delay => (vec2(480.0, 333.0), vec2(440.0, 313.0)),
-        EffectKind::Reverb => (vec2(490.0, 391.0), vec2(450.0, 371.0)),
-        EffectKind::Colour
-        | EffectKind::Exposure
-        | EffectKind::Gamma
-        | EffectKind::Tint
-        | EffectKind::Invert
-        | EffectKind::Temperature
-        | EffectKind::Key
-        | EffectKind::Shutter => return None,
+        // A picture's effect has no window; it would have the reverb's.
+        _ => (vec2(490.0, 391.0), vec2(450.0, 371.0)),
     };
-    Some(Spec {
+    Spec {
         size,
         least,
         resizable: true,
-    })
+    }
 }
 
 /// Draws every open effect window.
 pub fn windows(ctx: &Context, view: &mut View<'_>) {
+    panel::settle(ctx, view);
     let mut windows = std::mem::take(&mut view.win.effect_windows.open);
     if std::mem::take(&mut view.win.effect_windows.unfocus) {
         ctx.memory_mut(egui::Memory::stop_text_input);
     }
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     windows.retain_mut(|open| {
         let which = which(open.cue, open.effect);
-        let now = shown(view, open.cue, open.effect);
+        let now = shown(view, open.cue, open.effect, open.medium);
         // A window closes with its cue and its effect.
         let Some((kind, spec_of)) = now
             .as_ref()
             .and_then(|s| s.effect.kind())
             .filter(|kind| open.kind.is_none_or(|k| k == *kind))
-            .and_then(|kind| Some((kind, spec(kind)?)))
+            .map(|kind| (kind, spec(kind)))
         else {
             view.win.tools.forget(which);
             return false;
@@ -390,17 +439,11 @@ const TOP: f32 = 10.0;
 const SPACING: f32 = 10.0;
 
 fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind) {
-    let Some(now) = shown(view, open.cue, open.effect) else {
+    let Some(now) = shown(view, open.cue, open.effect, open.medium) else {
         return;
     };
-    let locked = view.doc.show_mode();
-    let specs = view
-        .doc
-        .store
-        .effects
-        .as_ref()
-        .and_then(|c| effects::specs(c, kind))
-        .map_or_else(Vec::new, <[ParamSpec]>::to_vec);
+    let locked = view.doc.edit_locked();
+    let specs = specs_of(view, open.cue, kind, open.medium);
     let look = view.look;
     let whole = super::status::whole(ui).intersect(ui.clip_rect());
     ui.painter().rect_filled(whole, 0.0, look.window);
@@ -453,15 +496,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind)
     match kind {
         EffectKind::Eq => editor.equaliser(ui, body),
         EffectKind::Compressor => editor.compressor(ui, body),
-        EffectKind::Delay | EffectKind::Reverb => editor.over_time(ui, body),
-        EffectKind::Colour
-        | EffectKind::Exposure
-        | EffectKind::Gamma
-        | EffectKind::Tint
-        | EffectKind::Invert
-        | EffectKind::Temperature
-        | EffectKind::Key
-        | EffectKind::Shutter => {}
+        _ => editor.over_time(ui, body),
     }
     ui.allocate_rect(ui.max_rect(), Sense::hover());
 }
@@ -492,7 +527,8 @@ impl Editor<'_, '_> {
 
     fn change(&mut self, values: &[(String, ParamValue)], join: Option<String>) {
         self.open.message = None;
-        change(self.view, self.open.cue, self.open.effect, values, join);
+        let which = (self.open.cue, self.open.effect, self.open.medium);
+        change(self.view, which, values, join);
         for (key, value) in values {
             self.effect = effects::with_param(&self.effect, key, *value);
         }
@@ -617,7 +653,7 @@ impl Editor<'_, '_> {
                 dim,
             );
             self.slider(ui, slider, &spec.key, &label, (min, max, unit), live);
-            self.value(ui, boxed, &spec.key, &label, live);
+            self.value(ui, boxed, &spec.key, &label, live, false);
         }
     }
 
@@ -725,7 +761,8 @@ impl Editor<'_, '_> {
     }
 
     /// A value's box: typed in after a click, or dragged up and down.
-    fn value(&mut self, ui: &mut Ui, rect: Rect, key: &str, label: &str, live: bool) {
+    /// `ticked`: a Fade moves it, so its box is coloured.
+    fn value(&mut self, ui: &mut Ui, rect: Rect, key: &str, label: &str, live: bool, ticked: bool) {
         let Some((min, max, unit)) = self.range(key) else {
             return;
         };
@@ -739,6 +776,10 @@ impl Editor<'_, '_> {
         let id = ui.scope_id().with(("value", key));
         let focused = ui.memory(|m| m.has_focus(id));
         ctl::field_bezel(ui.painter(), rect, Size::Small, focused, &look);
+        if ticked {
+            ui.painter()
+                .rect_filled(rect.shrink(1.0), Size::Small.radius(), super::theme::TICKED);
+        }
         let row = ui.fonts_mut(|f| f.row_height(&ctl::font(Size::Small)));
         let inner = Rect::from_min_size(
             pos2(rect.left() + 6.0, rect.center().y - row / 2.0),
@@ -750,7 +791,11 @@ impl Editor<'_, '_> {
             .id(id)
             .frame(egui::Frame::NONE)
             .font(ctl::font(Size::Small))
-            .text_color(ctl::ink(&look, enabled && live))
+            .text_color(if ticked {
+                egui::Color32::WHITE
+            } else {
+                ctl::ink(&look, enabled && live)
+            })
             .margin(egui::Vec2::ZERO)
             .desired_width(inner.width())
             .align(Align2::RIGHT_TOP);
@@ -878,7 +923,8 @@ impl Editor<'_, '_> {
                 } else if *part == "gain" {
                     // A cut has no gain: its slope stands there.
                     let at = cell.with_max_x(x + COLUMN);
-                    self.choice(ui, at, &format!("{name}.slope"));
+                    let slope = format!("{name}.slope");
+                    self.choice(ui, at, &slope, self.number(&slope), true);
                 }
             }
         }
@@ -913,20 +959,20 @@ impl Editor<'_, '_> {
                 (row.center().y - SLIDER_HEIGHT / 2.0)..=(row.center().y + SLIDER_HEIGHT / 2.0),
             );
             self.slider(ui, slider, "output", &label, (min, max, unit), true);
-            self.value(ui, boxed, "output", &label, true);
+            self.value(ui, boxed, "output", &label, true, false);
         }
     }
 
     /// An equaliser column's box: faint while its filter is off, and still to be typed in.
     fn filter_value(&mut self, ui: &mut Ui, cell: Rect, key: &str, label: &str, on: bool) {
-        self.value(ui, cell, key, label, true);
+        self.value(ui, cell, key, label, true, false);
         if !on {
             let wash = self.view.look.window.gamma_multiply(0.55);
             ui.painter().rect_filled(cell.shrink(1.0), 4.0, wash);
         }
     }
 
-    fn choice(&mut self, ui: &mut Ui, at: Rect, key: &str) {
+    fn choice(&mut self, ui: &mut Ui, at: Rect, key: &str, now: f64, live: bool) {
         let Some(ParamRange::Choice { values, unit, .. }) = self
             .specs
             .iter()
@@ -935,18 +981,35 @@ impl Editor<'_, '_> {
         else {
             return;
         };
-        let now = self.number(key);
-        let said = |v: f64| format!("{} {}", effects::text(v, unit), words::unit(unit));
+        let kind = self.kind;
+        let said = |v: f64| {
+            words::choice(kind, key, v).map_or_else(
+                || format!("{} {}", effects::text(v, unit), words::unit(unit)),
+                str::to_owned,
+            )
+        };
         let mut picked = None;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at));
-        child.add_enabled_ui(!self.locked, |ui| {
-            ctl::popup(ui, &said(now), Some(at.width()), Size::Small, false, |ui| {
+        child.add_enabled_ui(live && !self.locked, |ui| {
+            let shown = said(now);
+            let width = Some(at.width());
+            let (response, _) = ctl::popup(ui, &shown, width, Size::Small, false, |ui| {
                 for &value in values.iter() {
                     if ctl::menu_choice(ui, value == now, said(value)).clicked() {
                         picked = Some(value);
                     }
                 }
             });
+            let enabled = ui.is_enabled();
+            let name = words::param(kind, key);
+            response.widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &name);
+                info.current_text_value = Some(shown.clone());
+                info
+            });
+            if !live {
+                response.on_disabled_hover_text(words::CHOICE_IS_TARGETS);
+            }
         });
         if let Some(value) = picked {
             self.change(&[(key.to_owned(), ParamValue::Number(value))], None);

@@ -32,7 +32,7 @@ extension InspectorViewController {
     }
 
     /// Several cues are selected.
-    var isBatch: Bool { selection.count > 1 }
+    var isBatch: Bool { shownIDs.count > 1 }
 
     /// The selected cues still in the show, each with its unanswered edits (several selected only).
     var batchCues: [Cue] {
@@ -168,7 +168,7 @@ extension InspectorViewController {
             let paths = Set(
                 cues.map { c -> String in
                     let media = c.raw["kind"]?["media"]?.stringValue ?? ""
-                    return CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? media
+                    return CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? RemoteText.fileName(media)
                 })
             targetField.stringValue = paths.count == 1 ? paths.first ?? "" : ""
             targetField.placeholderString = paths.count == 1 ? nil : loc("inspector.mixed")
@@ -385,7 +385,7 @@ extension InspectorViewController {
     func sendEach(
         key: String, revert: Set<InspectorField> = [], coalesce: String? = nil, _ make: (Cue) -> Command?
     ) {
-        guard !isLocked else { return }
+        guard !isLocked || opens(key) else { return }
         let cues = editCues
         let commands = cues.compactMap(make)
         guard let first = cues.first, let command = Command.transaction(commands) else { return }

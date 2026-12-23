@@ -1,0 +1,551 @@
+{
+  "format_version": 9,
+  "workspace": {
+    "id": "00000000-0000-0000-0000-0000000018e1",
+    "name": "List triggers",
+    "settings": {
+      "min_go_interval": 0.5,
+      "panic_duration": 3.0,
+      "autosave_interval": 30.0,
+      "osc_access": {
+        "no_passcode": {
+          "view": false,
+          "edit": false,
+          "control": false
+        },
+        "passcodes": [
+          {
+            "passcode": "1234",
+            "rights": {
+              "view": true,
+              "edit": true,
+              "control": true
+            }
+          }
+        ]
+      },
+      "output_max_db": 12.0,
+      "output_min_db": -60.0,
+      "hotkeys": {
+        "go": {
+          "key": "space",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "stop_all": null,
+        "pause_all": null,
+        "resume_all": {
+          "key": "]",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "load_selected": {
+          "key": "l",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "pause_resume_selected": {
+          "key": "p",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "start_selected": null,
+        "stop_selected": null,
+        "reset_selected": null,
+        "preview_selected": {
+          "key": "v",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "panic_selected": {
+          "key": "s",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_number": {
+          "key": "n",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_name": {
+          "key": "q",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_notes": {
+          "key": "o",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_target": {
+          "key": "t",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_pre_wait": {
+          "key": "e",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_duration": {
+          "key": "d",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "edit_post_wait": {
+          "key": "w",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "cycle_continue": {
+          "key": "c",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        },
+        "toggle_flag": {
+          "key": "f",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": false,
+            "command": false
+          }
+        }
+      },
+      "auto_number_increment": 0.5,
+      "new_cues_auto_load": false
+    },
+    "patches": [
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Main PA",
+        "master_db": 0.0,
+        "outputs": [
+          {
+            "level_db": 0.0,
+            "mute": false,
+            "polarity_inverted": false
+          },
+          {
+            "level_db": -1.5,
+            "mute": false,
+            "polarity_inverted": true
+          }
+        ]
+      }
+    ],
+    "network_patches": [],
+    "routes": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000e3",
+        "name": "Output 1",
+        "width": 1920,
+        "height": 1080,
+        "rotation": 0,
+        "scaling": "fill"
+      }
+    ],
+    "stages": [
+      {
+        "id": "00000000-0000-0000-0000-0000000000e3",
+        "name": "Stage 1",
+        "width": 1920,
+        "height": 1080,
+        "keep_black": true,
+        "layer": 1,
+        "regions": [
+          {
+            "id": "00000000-0000-0000-0000-0000000000c1",
+            "route": "00000000-0000-0000-0000-0000000000e3",
+            "x": 0,
+            "y": 0,
+            "width": 1920,
+            "height": 1080
+          }
+        ]
+      }
+    ],
+    "cue_lists": [
+      {
+        "id": "00000000-0000-0000-0000-0000000018a1",
+        "name": "Main",
+        "cues": [
+          {
+            "id": "00000000-0000-0000-0000-000000001801",
+            "number": "1",
+            "name": "House open",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000001802",
+            "number": "2",
+            "name": "To the interval",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "go_to",
+              "target": "00000000-0000-0000-0000-00000000180c"
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000001803",
+            "number": "3",
+            "name": "Act two",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            }
+          }
+        ]
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000018a2",
+        "name": "Interval music",
+        "cues": [
+          {
+            "id": "00000000-0000-0000-0000-00000000180b",
+            "number": "11",
+            "name": "Bar bell",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-00000000180c",
+            "number": "12",
+            "name": "Interval playlist",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-00000000180d",
+            "number": "13",
+            "name": "Three minutes",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            }
+          }
+        ],
+        "settings": {
+          "triggers": {
+            "hotkey": {
+              "key": "k",
+              "modifiers": {
+                "shift": false,
+                "control": false,
+                "alt": false,
+                "command": false
+              }
+            },
+            "hotkey_enabled": true
+          }
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000018a3",
+        "name": "Spots",
+        "cart": {
+          "rows": 2,
+          "columns": 3
+        },
+        "cues": [
+          {
+            "id": "00000000-0000-0000-0000-000000001815",
+            "number": "21",
+            "name": "Doorbell",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            },
+            "cart_position": {
+              "row": 1,
+              "column": 1
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000001816",
+            "number": "22",
+            "name": "Telephone",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": false
+            },
+            "kind": {
+              "type": "wait",
+              "duration": 120.0
+            },
+            "cart_position": {
+              "row": 1,
+              "column": 2
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

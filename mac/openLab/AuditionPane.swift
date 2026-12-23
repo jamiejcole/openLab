@@ -11,7 +11,7 @@ import Combine
 /// Every choice is one engine command (one undo step) and the page is drawn from what the engine then
 /// holds, so a refused edit shows the old state and the reason under the page.
 @MainActor
-final class AuditionPane: NSObject {
+final class AuditionPane: NSObject, SettingsPane {
     static let id = "settings-audition"
 
     let store: WorkspaceStore
@@ -25,6 +25,8 @@ final class AuditionPane: NSObject {
     var onEdit: ((AuditionRow, AuditionValue) -> Void)?
     /// The edits sent and not answered yet, one after another.
     private(set) var pending: Task<Void, Never>?
+    private(set) var refusals = 0
+    func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
 
     /// An item of a row's pop-up: a choice, or with no value a heading over the workspace's own.
@@ -196,7 +198,9 @@ final class AuditionPane: NSObject {
             guard let self else { return }
             switch await self.store.send(command: .setAudition(row, value)) {
             case .success: self.messageLabel.stringValue = ""
-            case .failure(let e): self.messageLabel.stringValue = e.detailText
+            case .failure(let e):
+                self.messageLabel.stringValue = e.detailText
+                self.refusals += 1
             }
             self.render()
         }

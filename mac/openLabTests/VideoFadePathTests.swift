@@ -658,7 +658,7 @@ extension VideoCueTests {
         XCTAssertEqual(straight.y, 0, accuracy: 8, "straight between the points")
         XCTAssertEqual(straight.x, 330, accuracy: 15)
 
-        await app.perform(.stopAll, on: wc, cues: [])
+        await app.perform(.stopAll, on: wc, cues: []).value
         pathPanel.smoothCheck.state = .on
         fire(pathPanel.smoothCheck)
         await soon("smooth stored") { self.pathModel(id).smooth }
@@ -692,7 +692,7 @@ extension VideoCueTests {
         XCTAssertEqual(status(id), loc("cue.state.running"), "it goes round again")
         // 1 s into the second pass: 275 along the path.
         try await expectPlace(CGPoint(x: 275, y: 0), "a quarter of the way along again")
-        await app.perform(.stopAll, on: wc, cues: [])
+        await app.perform(.stopAll, on: wc, cues: []).value
         pathPanel.loopCheck.state = .off
         fire(pathPanel.loopCheck)
         await soon("loop off") { !self.pathModel(id).looped }

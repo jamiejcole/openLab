@@ -16,13 +16,16 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod collab;
 pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
 pub mod timecode;
 
-pub use problems::{Item, Label, named_detail, problem, reason, warning, warning_detail};
+pub use problems::{
+    Item, Label, named_detail, nothing_to_fade, problem, reason, warning, warning_detail,
+};
 
 pub const APP_NAME: &str = "openLab";
 
@@ -99,6 +102,11 @@ pub fn name_after_target(kind: &str, stops: bool, target: &str) -> String {
 
 /// Why something did not work, as a sentence.
 pub fn failure(failure: &Failure) -> String {
+    if let Failure::Engine(body) = failure
+        && let Some(text) = collab::refused(body)
+    {
+        return text;
+    }
     let words = match failure {
         Failure::NotConnected | Failure::Disconnected => {
             "openLab cannot reach its engine right now. Wait for it to restart, then try again."
@@ -395,6 +403,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Paste => "Paste",
         Action::PasteProperties => "Paste Properties\u{2026}",
         Action::Delete => "Delete",
+        Action::Connect => collab::CONNECT_TITLE,
         Action::SelectAll => "Select All",
         Action::Add(kind) => self::kind(kind),
         Action::Go => "GO",
@@ -484,6 +493,22 @@ pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
 }
 
 // The window
+/// Beside the tabs of a list or cart that its triggers do not start.
+pub const LIST_DISARMED: &str = "Disarmed: its triggers do not start it";
+
+pub fn sidebar_disarmed(list: &str) -> String {
+    format!("{list} is disarmed: its triggers do not start it. GO on it still works.")
+}
+
+/// The standing-by line while GO is on another list than the one shown.
+pub fn standby_elsewhere(list: &str, cue: &str) -> String {
+    format!("GO on {list}: {cue}")
+}
+
+pub fn go_elsewhere(list: &str) -> String {
+    format!("GO is on the list \u{201c}{list}\u{201d}")
+}
+
 pub const NOTHING_STANDING_BY: &str = "No cue standing by";
 pub const MODE_EDIT: &str = "Edit";
 pub const MODE_SHOW: &str = "Show";
@@ -616,6 +641,7 @@ pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace
 pub const HOTKEY_MENU: &str = "That key belongs to a menu command.";
 pub const HOTKEY_UNUSABLE: &str = "That key cannot be a hotkey.";
 pub const HOTKEY_TAKEN: &str = "Another cue already has that hotkey.";
+pub const HOTKEY_TAKEN_LIST: &str = "A cue list or cart already has that hotkey.";
 pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
 pub const CLOCK_FACE: &str = "Clock face";
@@ -638,7 +664,6 @@ pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
 pub const POP_IN: &str = "Pop In Inspector Window";
-pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
 
 pub const INSPECTOR_COLOUR: &str = "Color";
 pub const TAKES_NO_TARGET: &str = "(takes no target)";
@@ -1301,6 +1326,7 @@ pub fn paste_category(category: crate::paste::Category) -> &'static str {
         Category::Devamp => "Devamp",
         Category::Network => "Network message",
         Category::AudioEffects => effects::PASTE_CATEGORY,
+        Category::VideoEffects => effects::PASTE_VIDEO_CATEGORY,
     }
 }
 
@@ -1343,7 +1369,8 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::DevampStopTarget => "Stop target when its slice ends",
         Prop::NetworkDestination => "Destination",
         Prop::NetworkMessage => "Address and arguments",
-        Prop::AudioEffects => effects::PASTE_PROPERTY,
+        Prop::AudioEffects | Prop::VideoEffects => effects::PASTE_PROPERTY,
+        Prop::BlendMode => effects::PASTE_BLEND,
     }
 }
 

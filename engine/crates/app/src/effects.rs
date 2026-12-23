@@ -1,19 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Audio effects as the app shows them (AUD-16), pure: names, what an edit makes of a cue's list,
-//! what a Fade's tab lists, how numbers read, are typed and lie on a slider, and what the graphs
-//! draw.
+//! Effects of sound (AUD-16) and of pictures (VID-10) as the app shows them, pure: names, what an
+//! edit makes of a cue's list, what a Fade's tabs list, how numbers read, are typed and lie on a
+//! slider, and what the graphs draw.
 
 use openlab_core::{
-    Cue, CueKind, Effect, EffectCatalogue, EffectEdit, EffectId, EffectKind, Effects, ParamRange,
-    ParamSpec, ParamValue, TargetType, Unit,
+    Cue, CueKind, Effect, EffectCatalogue, EffectEdit, EffectId, EffectKind, Effects, FadeMode,
+    Medium, ParamRange, ParamSpec, ParamValue, TargetType, Unit,
 };
 use serde_json::Value;
 
 use crate::strings::effects as words;
 
-/// The effects a kind holds, to change.
-fn list_mut(kind: &mut CueKind) -> Option<&mut Effects> {
+/// The effects of `medium` a kind holds, to change.
+pub fn list_mut(kind: &mut CueKind, medium: Medium) -> Option<&mut Effects> {
+    if medium == Medium::Picture {
+        return match kind {
+            CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
+                Some(&mut picture.picture_effects)
+            }
+            CueKind::Fade {
+                picture_effects, ..
+            } => Some(picture_effects),
+            _ => None,
+        };
+    }
     match kind {
         CueKind::Audio { effects, .. } | CueKind::Mic { effects, .. } => Some(effects),
         CueKind::Fade { effects, .. } => Some(effects),
@@ -22,9 +33,13 @@ fn list_mut(kind: &mut CueKind) -> Option<&mut Effects> {
     }
 }
 
-/// A cue's effects, in the order its sound goes through them.
-pub fn of(cue: &Cue) -> Vec<Effect> {
-    cue.kind.effects().map_or_else(Vec::new, |e| e.to_vec())
+/// A cue's effects of `medium`, in the order its sound or its picture goes through them.
+pub fn of(cue: &Cue, medium: Medium) -> Vec<Effect> {
+    match medium {
+        Medium::Sound => cue.kind.effects(),
+        Medium::Picture => cue.kind.picture_effects(),
+    }
+    .map_or_else(Vec::new, |e| e.to_vec())
 }
 
 fn json(effect: &Effect) -> Value {
@@ -82,6 +97,25 @@ pub fn with_param(effect: &Effect, key: &str, value: ParamValue) -> Effect {
     serde_json::from_value(out).unwrap_or_else(|_| effect.clone())
 }
 
+/// `effect` as a Fade's entry that moves its number `key`, or does not.
+pub fn with_tick(effect: &Effect, key: &str, on: bool) -> Effect {
+    let mut ticks: Vec<&str> = effect.ticked().filter(|k| *k != key).collect();
+    if on {
+        ticks.push(key);
+    }
+    with_ticks(effect, &ticks)
+}
+
+/// `effect` as a Fade's entry that moves the numbers `keys` alone.
+fn with_ticks(effect: &Effect, keys: &[&str]) -> Effect {
+    let mut out = json(effect);
+    let Some(fields) = out.as_object_mut() else {
+        return effect.clone();
+    };
+    fields.insert("fade".to_owned(), keys.to_vec().into());
+    serde_json::from_value(out).unwrap_or_else(|_| effect.clone())
+}
+
 /// `list` once the engine has made `edit`; an edit it would refuse changes nothing.
 pub fn apply(list: &mut Vec<Effect>, edit: &EffectEdit) {
     let find = |list: &[Effect], id: EffectId| list.iter().position(|e| e.id == id);
@@ -108,14 +142,17 @@ pub fn apply(list: &mut Vec<Effect>, edit: &EffectEdit) {
                 *effect = with_param(effect, param, *value);
             }
         }
-        // A picture's numbers only, and these lists are of sound.
-        EffectEdit::SetFade { .. } => {}
+        EffectEdit::SetFade { id, param, value } => {
+            if let Some(effect) = find(list, *id).and_then(|i| list.get_mut(i)) {
+                *effect = with_tick(effect, param, *value);
+            }
+        }
     }
 }
 
-/// Makes `edit`, or puts the whole `list` there, on the cue's settings.
-pub fn edit_kind(kind: &mut CueKind, edit: Result<&EffectEdit, &Effects>) {
-    let Some(effects) = list_mut(kind) else {
+/// Makes `edit`, or puts the whole list there, on the cue's effects of `medium`.
+pub fn edit_kind(kind: &mut CueKind, medium: Medium, edit: Result<&EffectEdit, &Effects>) {
+    let Some(effects) = list_mut(kind, medium) else {
         return;
     };
     match edit {
@@ -205,6 +242,129 @@ pub fn from_target(fade: &[Effect], target: &[Effect]) -> Vec<Effect> {
         .collect()
 }
 
+/// Whether the Fade adds its values to its target's.
+pub fn is_relative(cue: &Cue) -> bool {
+    matches!(
+        cue.kind,
+        CueKind::Fade {
+            mode: FadeMode::Relative,
+            ..
+        }
+    )
+}
+
+/// `effect` with every number at 0: what a relative Fade adds to change nothing.
+fn unchanging(effect: &Effect) -> Effect {
+    (effect.params())
+        .filter(|(spec, _)| matches!(spec.range, ParamRange::Number { .. }))
+        .fold(effect.clone(), |e, (spec, _)| {
+            with_param(&e, &spec.key, ParamValue::Number(0.0))
+        })
+}
+
+/// What a Fade's Video FX tab lists: the effects of its target's picture, in the target's order,
+/// each with the Fade's entry for it, and after them every entry the target lacks. Each number has
+/// a tick of its own, so one the Fade holds no entry for starts with none ticked, its numbers at
+/// their defaults (`relative`: at no change) and its choices the target's.
+pub fn fade_pictures(fade: &[Effect], target: &[Effect], relative: bool) -> Vec<FadeEffect> {
+    let mut out: Vec<FadeEffect> = (target.iter())
+        .map(|effect| {
+            let own = (fade.iter())
+                .find(|e| e.id == effect.id && kind_name(e) == kind_name(effect))
+                .cloned();
+            let stored = own.is_some();
+            let entry = own.unwrap_or_else(|| {
+                let Some(kind) = effect.kind() else {
+                    return effect.clone();
+                };
+                let mut start = Effect::new(effect.id, kind);
+                if relative {
+                    start = unchanging(&start);
+                }
+                (effect.params())
+                    .filter(|(spec, _)| matches!(spec.range, ParamRange::Choice { .. }))
+                    .fold(start, |e, (spec, value)| with_param(&e, &spec.key, value))
+            });
+            FadeEffect {
+                entry,
+                stored,
+                on_target: true,
+            }
+        })
+        .collect();
+    let listed: Vec<EffectId> = (out.iter())
+        .filter(|e| e.stored)
+        .map(|e| e.entry.id)
+        .collect();
+    out.extend(
+        (fade.iter())
+            .filter(|e| !listed.contains(&e.id))
+            .map(|e| FadeEffect {
+                entry: e.clone(),
+                stored: true,
+                on_target: false,
+            }),
+    );
+    out
+}
+
+/// The Fade's entries as its target's picture is now, each switched on and keeping its ticks. A
+/// `relative` Fade adds, so there "as it is now" is no change.
+pub fn pictures_from_target(fade: &[Effect], target: &[Effect], relative: bool) -> Vec<Effect> {
+    (target.iter())
+        .filter(|e| e.kind().is_some())
+        .map(|effect| {
+            let own = (fade.iter()).find(|e| e.id == effect.id && e.kind() == effect.kind());
+            let ticks: Vec<&str> = own.map_or_else(Vec::new, |e| e.ticked().collect());
+            let copy = if relative {
+                unchanging(effect)
+            } else {
+                effect.clone()
+            };
+            let mut copy = with_ticks(&copy, &ticks);
+            copy.on = true;
+            copy
+        })
+        .collect()
+}
+
+/// The parameters as a relative Fade holds them: each number an amount added to one, none to
+/// start with, at most the width of its range either way.
+pub fn amounts(specs: &[ParamSpec]) -> Vec<ParamSpec> {
+    (specs.iter().cloned())
+        .map(|mut spec| {
+            if let ParamRange::Number { min, max, unit, .. } = spec.range {
+                spec.range = ParamRange::Number {
+                    min: min - max,
+                    max: max - min,
+                    default: 0.0,
+                    unit,
+                };
+            }
+            spec
+        })
+        .collect()
+}
+
+/// What a Fade uses in place of the number its `entry` holds for `spec` (as the Fade's mode has
+/// it), where it moves it and it is out of range; `None`: it uses the number held.
+pub fn out_of_range(entry: &Effect, spec: &ParamSpec) -> Option<f64> {
+    let (min, max, _) = limits(&spec.range)?;
+    if !entry.on || !entry.ticked().any(|key| key == spec.key) {
+        return None;
+    }
+    let held = number(entry, &spec.key);
+    (held < min || held > max).then(|| held.clamp(min, max))
+}
+
+/// The kinds the add menu of a cue's list of `medium` offers.
+pub fn offered(catalogue: &EffectCatalogue, medium: Medium) -> Vec<EffectKind> {
+    (catalogue.kinds.iter())
+        .filter(|k| k.medium == medium)
+        .map(|k| k.kind)
+        .collect()
+}
+
 /// The catalogue's parameters of `kind`.
 pub fn specs(catalogue: &EffectCatalogue, kind: EffectKind) -> Option<&[ParamSpec]> {
     catalogue
@@ -271,14 +431,14 @@ fn decimals(value: f64, unit: Unit) -> usize {
         Unit::Db => 1,
         Unit::DbPerOctave => 0,
         Unit::Ms => usize::from(size < 10.0),
-        Unit::S | Unit::Ratio | Unit::None => {
+        Unit::S | Unit::Ratio | Unit::None | Unit::Stops => {
             if size < 10.0 {
                 2
             } else {
                 1
             }
         }
-        Unit::Percent | Unit::Degrees | Unit::Stops | Unit::Kelvin => usize::from(size < 100.0),
+        Unit::Percent | Unit::Degrees | Unit::Kelvin => usize::from(size < 100.0),
     }
 }
 
@@ -321,10 +481,13 @@ fn grouped(t: &str) -> bool {
 }
 
 /// A typed number: the unit after it and `k` for thousands are taken. A comma is the decimal
-/// point, but "1,500" is fifteen hundred, never one and a half.
-pub fn typed(text: &str) -> Option<f64> {
+/// point, but "1,500" is fifteen hundred, never one and a half. In kelvin a K after thousands is
+/// the unit.
+pub fn typed(text: &str, unit: Unit) -> Option<f64> {
     let mut t = text.trim().to_lowercase().replace('\u{2212}', "-");
-    for suffix in ["db/oct", "khz", "hz", "db", "ms", "%", ":1", "s"] {
+    for suffix in [
+        "db/oct", "khz", "hz", "db", "ms", "%", ":1", "\u{b0}", "stops", "stop", "ev", "s",
+    ] {
         if let Some(rest) = t.strip_suffix(suffix) {
             t = rest.to_owned() + if suffix == "khz" { "k" } else { "" };
             break;
@@ -344,6 +507,7 @@ pub fn typed(text: &str) -> Option<f64> {
         return None;
     }
     let value: f64 = t.parse().ok()?;
+    let thousands = thousands && !(unit == Unit::Kelvin && value.abs() >= 1000.0);
     value
         .is_finite()
         .then_some(if thousands { value * 1000.0 } else { value })
@@ -568,10 +732,18 @@ mod tests {
             ("-1,500 ms", -1500.0),
             ("0,125", 0.125),
         ] {
-            assert_eq!(typed(text), Some(value), "{text}");
+            assert_eq!(typed(text, Unit::None), Some(value), "{text}");
         }
         for text in ["", "loud", "nan", "inf", "1e9", "--", "k", "1,5,0"] {
-            assert_eq!(typed(text), None, "{text}");
+            assert_eq!(typed(text, Unit::None), None, "{text}");
+        }
+        for (text, unit, value) in [
+            ("6500K", Unit::Kelvin, 6500.0),
+            ("6.5k", Unit::Kelvin, 6500.0),
+            ("-90\u{b0}", Unit::Degrees, -90.0),
+            ("1.5 stops", Unit::Stops, 1.5),
+        ] {
+            assert_eq!(typed(text, unit), Some(value), "{text}");
         }
         assert_eq!(super::text(70.0, Unit::Hz), "70.0");
         assert_eq!(super::text(240.0, Unit::Hz), "240");
@@ -617,6 +789,64 @@ mod tests {
     }
 
     #[test]
+    fn a_fade_lists_its_targets_picture_effects_with_a_tick_a_number() {
+        let set = |e: &Effect, key: &str, v: f64| with_param(e, key, ParamValue::Number(v));
+        let colour = set(&Effect::new(id(1), EffectKind::Colour), "saturation", 0.5);
+        let tint = set(&Effect::new(id(2), EffectKind::Tint), "mode", 1.0);
+        let mut off = with_tick(&colour, "contrast", true);
+        off.on = false;
+        let lost = Effect::new(id(3), EffectKind::Gamma);
+        let fade = [off.clone(), lost];
+        let target = [tint.clone(), colour.clone()];
+
+        let list = fade_pictures(&fade, &target, true);
+        let seen: Vec<_> = (list.iter())
+            .map(|e| (e.entry.id, e.stored, e.on_target))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (id(2), false, true),
+                (id(1), true, true),
+                (id(3), true, false)
+            ]
+        );
+        assert_eq!(number(&list[0].entry, "amount"), 0.0, "no change");
+        assert_eq!(number(&list[0].entry, "mode"), 1.0, "the target's");
+        assert_eq!(list[1].entry, off);
+        let absolute = fade_pictures(&[], &target, false);
+        assert_eq!(number(&absolute[1].entry, "saturation"), 1.0, "a default");
+
+        let taken = pictures_from_target(&fade, &target, false);
+        assert!(taken.iter().all(|e| e.on));
+        assert_eq!(taken[1].ticked().collect::<Vec<_>>(), ["contrast"]);
+        assert_eq!(number(&taken[1], "saturation"), 0.5);
+        let added = pictures_from_target(&fade, &target, true);
+        assert_eq!(number(&added[1], "saturation"), 0.0);
+        assert_eq!(number(&added[0], "mode"), 1.0);
+    }
+
+    #[test]
+    fn a_ticked_number_out_of_the_modes_range_says_what_is_used_instead() {
+        let specs = EffectKind::Colour.params();
+        let contrast = specs.iter().find(|s| s.key == "contrast").unwrap();
+        let held = with_param(
+            &Effect::new(id(1), EffectKind::Colour),
+            "contrast",
+            ParamValue::Number(-0.5),
+        );
+        assert_eq!(out_of_range(&held, contrast), None, "it is not moved");
+        let mut ticked = with_tick(&held, "contrast", true);
+        assert_eq!(out_of_range(&ticked, contrast), Some(0.0));
+        let relative = amounts(specs);
+        let amount = relative.iter().find(|s| s.key == "contrast").unwrap();
+        assert_eq!(limits(&amount.range), Some((-4.0, 4.0, Unit::None)));
+        assert_eq!(out_of_range(&ticked, amount), None);
+        ticked.on = false;
+        assert_eq!(out_of_range(&ticked, contrast), None);
+    }
+
+    #[test]
     fn edits_are_applied_as_the_engine_applies_them() {
         let mut list = vec![Effect::new(id(1), EffectKind::Eq)];
         apply(
@@ -645,6 +875,21 @@ mod tests {
         assert_eq!(list[1].param("band_1.gain"), Some(ParamValue::Number(-6.0)));
         apply(&mut list, &EffectEdit::Remove { id: id(2) });
         assert_eq!(list.len(), 1);
+
+        let mut list = vec![Effect::new(id(1), EffectKind::Colour)];
+        let tick = |param: &str, value| EffectEdit::SetFade {
+            id: id(1),
+            param: param.into(),
+            value,
+        };
+        for edit in [
+            tick("hue", true),
+            tick("contrast", true),
+            tick("hue", false),
+        ] {
+            apply(&mut list, &edit);
+        }
+        assert_eq!(list[0].ticked().collect::<Vec<_>>(), ["contrast"]);
     }
 
     #[test]

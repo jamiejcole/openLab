@@ -362,6 +362,48 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(s.problems["c"])
     }
 
+    /// The engine says which list GO is on: the snapshot, then each playhead move that is `active`; any other
+    /// move leaves it. A list the operator goes to here takes this app's GO until the engine's next word, a
+    /// resync that says what was known keeps it there, and a list that goes gives it back to the main list.
+    func testTheGoListFollowsTheEngineAndTheOperator() throws {
+        let main = TestSnapshots.mainList.raw
+        var snap = try TestSnapshots.show()
+        var lists = snap["workspace"]?["cue_lists"]?.arrayValue ?? []
+        lists.append(.object(["id": .string("B"), "name": .string("Second"), "cues": .array([])]))
+        snap["workspace"]?.set("cue_lists", .array(lists))
+        let rig = try Rig.offline(snap)
+        let s = rig.store
+        XCTAssertEqual(s.goList?.raw, main, "none named: the first that is not a cart")
+        func move(_ list: String, active: Bool) throws {
+            let said = active ? #","active":true"# : ""
+            XCTAssertEqual(
+                s.receive(
+                    try ServerMessage.decode(
+                        #"{"type":"runtime","seq":\#(s.runtimeSeq + 1),"changes":[{"type":"playhead","list":"\#(list)","cue":null\#(said)}]}"#
+                    )), .applied)
+        }
+        try move("B", active: false)
+        XCTAssertEqual(s.goList?.raw, main, "a trigger's move takes no GO")
+        try move("B", active: true)
+        XCTAssertEqual(s.goList, "B")
+        XCTAssertEqual(s.goListName(notShown: ModelID(main)), "Second")
+        XCTAssertNil(s.goListName(notShown: "B"))
+        s.goTo(list: ModelID(main))
+        XCTAssertEqual(s.goList?.raw, main)
+        XCTAssertEqual(s.activeList, "B")
+        snap.set("active_list", .string("B"))
+        s.receive(try ServerMessage.decode(#"{"type":"snapshot","snapshot":\#(try snap.text())}"#))
+        XCTAssertEqual(s.goList?.raw, main, "a resync with nothing new")
+        try move("B", active: true)
+        XCTAssertEqual(s.goList, "B")
+        s.receive(
+            try ServerMessage.decode(
+                #"{"type":"model_changed","revision":\#(s.revision + 1),"upserts":[],"deletes":[{"type":"cue_list","id":"B"}]}"#
+            ))
+        XCTAssertEqual(s.goList?.raw, main)
+        XCTAssertEqual(s.activeList?.raw, main)
+    }
+
     /// Flow: GO with no cue at the playhead does nothing and no warning is listed or counted (QLab shows none).
     func testAGoWithNoCueAtThePlayheadPostsNoWarning() async throws {
         let rig = try await connectedRig()

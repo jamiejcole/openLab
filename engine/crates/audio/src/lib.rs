@@ -67,9 +67,10 @@ pub use mixer::{
     AdmittedEffects, COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, EFFECTS_BUDGET,
     EVENT_CAPACITY, EffectCommand, EffectEvent, EffectParam, EffectsRefused, Event, FAULT_LIMIT,
     FAULT_WINDOW, FadeEnvelope, FaultStage, FinishReason, GainTarget, MAX_BLOCK_FRAMES,
-    MAX_CUE_OUTPUTS, MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET, MAX_SAMPLE_RATE,
-    MAX_VOICE_CHANNELS, Mixer, MixerConfig, PENDING_CAPACITY, PatchRamp, RejectReason, SLIP_EVERY,
-    SLIP_LEAST_SEGMENT, SampleTime, ShapedRamp, VoiceEffects, VoiceId, VoiceStart, dezip_frames,
+    MAX_CUE_OUTPUTS, MAX_OUTPUT_CHAINS, MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET,
+    MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS, Mixer, MixerConfig, OutputCommand, OutputPlace,
+    OutputSide, PENDING_CAPACITY, PatchRamp, RejectReason, SLIP_EVERY, SLIP_LEAST_SEGMENT,
+    SampleTime, ShapedRamp, VoiceEffects, VoiceId, VoiceStart, dezip_frames,
 };
 pub use negotiate::{
     BufferChoice, BufferRange, ConfigRange, Latency, NegotiateError, Negotiated, Request,

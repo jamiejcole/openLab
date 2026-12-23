@@ -96,9 +96,10 @@ impl App {
         });
     }
 
-    /// A workspace in Show Mode: this one, else any.
+    /// A workspace of this computer in Show Mode: this one, else any. Another computer's puts no
+    /// notice away here.
     fn showing(&self, key: Option<DocKey>) -> Option<DocKey> {
-        let showing = |d: &&crate::client::Doc| d.show_mode();
+        let showing = |d: &&crate::client::Doc| d.show_mode() && !d.is_remote();
         let own = key.and_then(|key| self.client.doc(key)).filter(showing);
         own.or(self.client.docs().iter().find(showing))
             .map(|d| d.key)

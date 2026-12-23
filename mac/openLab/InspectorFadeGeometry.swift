@@ -688,7 +688,7 @@ extension InspectorViewController {
         fadeGeometry.path.cueID = cue.id
         fadeGeometry.show(
             kind: kind, target: target.map { VideoGeometry(kind: $0.raw["kind"]) }, stage: stage, picture: picture)
-        fadeGeometry.thumbnail.label = target?.displayName ?? ""
+        fadeGeometry.thumbnail.label = target.map(previewLabel) ?? ""
         fadeGeometry.isLocked = isLocked
         // Path mode leaves the Fade's curve and levels off (QLab 5).
         let pathOn = fadeGeometry.pathOn

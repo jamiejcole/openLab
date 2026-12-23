@@ -24,9 +24,11 @@ enum PasteProperty: String, CaseIterable {
     case devampMode, devampStartNext, devampStopTarget
     case networkDestination, networkMessage
     case audioEffects
+    case blendMode, videoEffects
 
     enum Category: String, CaseIterable {
-        case basics, triggers, io, timeLoops, levels, geometry, text, fade, mode, loadTime, devamp, network, audioEffects
+        case basics, triggers, io, timeLoops, levels, geometry, text, fade, mode, loadTime, devamp, network
+        case audioEffects, videoEffects
 
         var titleKey: String { "paste.category.\(rawValue)" }
         var properties: [PasteProperty] { PasteProperty.allCases.filter { $0.category == self } }
@@ -49,6 +51,7 @@ enum PasteProperty: String, CaseIterable {
         case .devampMode, .devampStartNext, .devampStopTarget: return .devamp
         case .networkDestination, .networkMessage: return .network
         case .audioEffects: return .audioEffects
+        case .blendMode, .videoEffects: return .videoEffects
         }
     }
 
@@ -92,6 +95,10 @@ enum PasteProperty: String, CaseIterable {
         // A Fade's go to another Fade: its entries say where the effects end, not what the cue goes through.
         case .audioEffects:
             return Self.soundKinds.contains(from) && Self.soundKinds.contains(to) || from == "fade" && to == "fade"
+        // A Fade has no blend mode of its own.
+        case .videoEffects:
+            return pictureKinds.contains(from) && pictureKinds.contains(to)
+                || self == .videoEffects && from == "fade" && to == "fade"
         }
     }
 
@@ -294,6 +301,9 @@ enum PasteProperty: String, CaseIterable {
         // They replace the cue's own, and a cue with none clears them. They keep their ids, so a Fade aimed at
         // the one cue finds them in the other.
         case .audioEffects: return set(.kindFields(["effects": .array(kind["effects"]?.arrayValue ?? [])]))
+        case .videoEffects:
+            return set(.kindFields(["picture_effects": .array(kind["picture_effects"]?.arrayValue ?? [])]))
+        case .blendMode: return set(.blendMode(kind["blend_mode"]?.stringValue ?? "normal"))
         }
     }
 }

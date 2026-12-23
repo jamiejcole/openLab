@@ -667,7 +667,7 @@ extension InspectorViewController {
         geometry.render(VideoGeometry(kind: cue.raw["kind"]), stage: stage, picture: picture)
         // A picture not probed yet (no file, missing) is drawn as the stage's shape, named.
         if picture == nil, let stage { geometry.thumbnail.picture = stage }
-        geometry.thumbnail.label = cue.displayName
+        geometry.thumbnail.label = previewLabel(cue)
         geometry.isLocked = isLocked
         if let text {
             // No file to read: the preview is the text drawn.
@@ -678,6 +678,12 @@ extension InspectorViewController {
         } else {
             loadMediaFrame(for: cue, into: geometry.thumbnail, shown: \.geometry.shownMedia)
         }
+    }
+
+    /// What stands in a preview for a picture that is not read: the cue's name, and for a file on another
+    /// computer that its picture is only seen there.
+    func previewLabel(_ cue: Cue) -> String {
+        store.isRemote ? String(format: loc("collab.preview"), cue.displayName) : cue.displayName
     }
 
     /// The Geometry tab is the one shown.

@@ -180,7 +180,12 @@ final class EngineAlarmController {
 
     private func sessionEvent(_ event: SessionEvent) {
         guard case .reattached(let failures, let restored, let editsLost, let editsLostIDs) = event else { return }
-        reattach = (failures, restored, editsLost, editsLostIDs)
+        // Another computer's show that could not be joined again is told later than the shows of this Mac.
+        let told = isShown ? reattach : nil
+        reattach = (
+            (told?.failures ?? []) + failures, (told?.restored ?? []) + restored,
+            (told?.editsLost ?? []) + editsLost, (told?.ids ?? []) + editsLostIDs
+        )
         summary = reattachSummary(setAside: [])
         if !isShown {
             presenter.show(title: loc("engine.alarm.restarted"), message: loc("engine.alarm.restartedMessage"))

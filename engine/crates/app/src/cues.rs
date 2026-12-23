@@ -890,6 +890,9 @@ struct Clipboard {
     cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_dir: Option<String>,
+    /// Copied from this show on another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_show: Option<openlab_core::WorkspaceId>,
 }
 
 /// The cues as clipboard text. Their relative media paths mean the folder of the show they are
@@ -905,7 +908,9 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         .as_deref()
         .and_then(|p| std::path::Path::new(p).parent())
         .and_then(|p| p.to_str())
-        .map(str::to_owned);
+        .map(str::to_owned)
+        // Another computer's folder is no folder here.
+        .filter(|_| store.host.is_none());
     if cues.is_empty() {
         return None;
     }
@@ -913,8 +918,31 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         openlab_cues: CLIPBOARD_VERSION,
         cues,
         source_dir,
+        remote_show: store.host.as_ref().map(|_| store.workspace().id),
     })
     .ok()
+}
+
+/// Whether clipboard text is cues with files copied from a show on another computer, for a
+/// `store` that is not that show: the same path may be another file here, or none.
+pub fn is_foreign_files(store: &Store, text: &str) -> bool {
+    if text.len() > MAX_CLIPBOARD {
+        return false;
+    }
+    let Ok(clipboard) = serde_json::from_str::<Clipboard>(text) else {
+        return false;
+    };
+    let foreign = clipboard
+        .remote_show
+        .is_some_and(|show| show != store.workspace().id);
+    let mut left: Vec<&Cue> = clipboard.cues.iter().collect();
+    while let Some(cue) = left.pop() {
+        if foreign && cue.kind.media().is_some_and(|m| !m.as_str().is_empty()) {
+            return true;
+        }
+        left.extend(cue.children());
+    }
+    false
 }
 
 /// The edit that pastes clipboard text, where a new cue would go; `None` when it is not cues.

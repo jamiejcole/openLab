@@ -56,9 +56,85 @@ struct Window {
     turned_down: HashSet<i64>,
 }
 
+/// A window on another computer's show, being joined again: by its address, never from an
+/// autosave, as the show is that computer's.
+pub(crate) struct Rejoin {
+    pub key: DocKey,
+    call: Call,
+}
+
 impl Client {
+    /// Joins again the other computers' shows whose windows wait for it. Each on its own: one that
+    /// cannot be reached holds up neither the shows of this computer nor the others.
+    fn begin_rejoins(&mut self) {
+        let waiting: Vec<(DocKey, WorkspaceId, Option<String>)> = self
+            .docs()
+            .iter()
+            .filter(|d| d.detached && d.is_remote())
+            .filter(|d| !self.rejoins.iter().any(|r| r.key == d.key))
+            .map(|d| {
+                let address = d.store.remote.as_ref().map(|r| r.address.clone());
+                (d.key, d.store.workspace().id, address)
+            })
+            .collect();
+        for (key, workspace, address) in waiting {
+            let Some(address) = address else {
+                self.drop_doc(key);
+                continue;
+            };
+            let call = self.app_request(Request::JoinShow {
+                address,
+                code: None,
+                workspace: Some(workspace),
+            });
+            self.rejoins.push(Rejoin { key, call });
+        }
+    }
+
+    pub(crate) fn advance_rejoins(&mut self) {
+        let mut done = false;
+        for rejoin in std::mem::take(&mut self.rejoins) {
+            let Some(answer) = rejoin.call.take() else {
+                self.rejoins.push(rejoin);
+                continue;
+            };
+            let failure = match answer {
+                // Its window was closed meanwhile: the show is left again.
+                answer if self.doc(rejoin.key).is_none() => {
+                    if let Ok(Some(ResultData::Opened { doc })) = answer.map(|body| body.data) {
+                        self.leave(doc);
+                    }
+                    done = true;
+                    continue;
+                }
+                Ok(body) => match body.data {
+                    Some(ResultData::Opened { doc }) => {
+                        self.bind(rejoin.key, doc);
+                        done = true;
+                        continue;
+                    }
+                    _ => strings::REATTACH_NOT_OPENED.to_owned(),
+                },
+                // The engine went again: it starts over with the next connection.
+                Err(Failure::NotConnected | Failure::Disconnected) => continue,
+                Err(failure) => strings::failure(&failure),
+            };
+            done = true;
+            let name = self.doc(rejoin.key).map(|d| d.name().to_owned());
+            self.drop_doc(rejoin.key);
+            self.push_event(ClientEvent::Reattached(Reattached {
+                failed: vec![(name.unwrap_or_default(), failure)],
+                ..Reattached::default()
+            }));
+        }
+        if done {
+            self.sync_docs();
+        }
+    }
+
     /// Starts binding the windows that wait for it, if any.
     pub(crate) fn begin_reattach(&mut self) {
+        self.begin_rejoins();
         if self.reattach.is_some() || !self.is_reattaching() {
             return;
         }
@@ -67,7 +143,7 @@ impl Client {
         let (saved, untitled): (Vec<_>, Vec<_>) = self
             .docs()
             .iter()
-            .filter(|d| d.detached)
+            .filter(|d| d.detached && !d.is_remote())
             .map(|d| (d.key, d.store.document.path.is_some()))
             .partition(|(_, has_path)| *has_path);
         self.reattach = Some(Reattach {
