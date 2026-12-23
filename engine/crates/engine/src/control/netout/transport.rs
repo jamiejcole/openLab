@@ -70,10 +70,12 @@ pub(super) fn monotonic_ms() -> u64 {
 pub struct SystemTransport {
     /// By address family (true: IPv4) and interface (none: the system's choice).
     udp: Mutex<UdpSockets>,
+    interfaces: interface::Interfaces,
 }
 
-/// Keyed by address family (true: IPv4) and interface (none: the system's choice).
-type UdpSockets = HashMap<(bool, Option<String>), Arc<UdpSocket>>;
+/// Keyed by address family (true: IPv4) and interface route (none: the system's choice).
+type UdpSockets = HashMap<UdpKey, Arc<UdpSocket>>;
+type UdpKey = (bool, Option<interface::Route>);
 
 /// Sockets kept at once. A show names a handful of interfaces; past this the table starts
 /// again (a sender holding a dropped socket keeps using it).
@@ -82,33 +84,52 @@ const MAX_UDP_SOCKETS: usize = 16;
 impl SystemTransport {
     /// One socket per address family and interface, kept so every UDP message leaves from the
     /// same source port (a receiver that answers, or filters by source, sees one sender).
-    fn udp(&self, to: &SocketAddr, interface: Option<&str>) -> Result<Arc<UdpSocket>, String> {
-        let v4 = to.is_ipv4();
-        let key = (v4, interface.map(str::to_owned));
+    fn udp(&self, key: &UdpKey) -> Result<Arc<UdpSocket>, String> {
+        let (v4, route) = key;
+        let v4 = *v4;
         let mut sockets = self
             .udp
             .lock()
             .map_err(|_| "socket state poisoned".to_owned())?;
-        if let Some(socket) = sockets.get(&key) {
+        if let Some(socket) = sockets.get(key) {
             return Ok(Arc::clone(socket));
         }
-        let socket = match interface {
-            Some(name) => interface::udp_socket(v4, name).map_err(|e| e.to_string())?,
+        let socket = match route {
+            Some(route) => interface::udp_socket(v4, route).map_err(|e| e.to_string())?,
             None => {
                 let bind = if v4 {
                     SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0))
                 } else {
                     SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0))
                 };
-                UdpSocket::bind(bind).map_err(|e| e.to_string())?
+                let socket = UdpSocket::bind(bind).map_err(|e| e.to_string())?;
+                // A patch may name a broadcast address, which a socket must ask to send to.
+                if v4 {
+                    socket.set_broadcast(true).map_err(|e| e.to_string())?;
+                }
+                socket
             }
         };
         let socket = Arc::new(socket);
         if sockets.len() >= MAX_UDP_SOCKETS {
             sockets.clear();
         }
-        sockets.insert(key, Arc::clone(&socket));
+        sockets.insert(key.clone(), Arc::clone(&socket));
         Ok(socket)
+    }
+}
+
+impl SystemTransport {
+    /// The route of the interface a destination names, if it names one.
+    fn route(
+        &self,
+        interface: Option<&str>,
+        to: &SocketAddr,
+    ) -> Result<Option<interface::Route>, String> {
+        interface
+            .map(|name| self.interfaces.route(name, to))
+            .transpose()
+            .map_err(|e| e.to_string())
     }
 }
 
@@ -148,18 +169,30 @@ impl Transport for SystemTransport {
         match to.protocol {
             NetworkProtocol::Udp => {
                 let first = found.first().ok_or("the host has no address")?;
-                let socket = self.udp(first, to.interface.as_deref())?;
-                socket
-                    .send_to(packet, first)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
+                // Found before the sockets are locked: looking may wait on the system, and
+                // the destinations that name no interface must not wait with it.
+                let route = self.route(to.interface.as_deref(), first)?;
+                let key = (first.is_ipv4(), route);
+                let socket = self.udp(&key)?;
+                socket.send_to(packet, first).map(|_| ()).map_err(|e| {
+                    // The interface may have gone and come back under a new number.
+                    if key.1.is_some()
+                        && let Ok(mut sockets) = self.udp.lock()
+                    {
+                        sockets.remove(&key);
+                    }
+                    e.to_string()
+                })
             }
             NetworkProtocol::Tcp => {
                 let mut last = "the host has no address".to_owned();
                 for addr in found {
-                    let connected = match to.interface.as_deref() {
-                        Some(name) => interface::tcp_connect(&addr, name, TCP_TIMEOUT),
-                        None => TcpStream::connect_timeout(&addr, TCP_TIMEOUT),
+                    let connected = match self.route(to.interface.as_deref(), &addr) {
+                        Ok(Some(route)) => interface::tcp_connect(&addr, &route, TCP_TIMEOUT)
+                            .map_err(|e| e.to_string()),
+                        Ok(None) => TcpStream::connect_timeout(&addr, TCP_TIMEOUT)
+                            .map_err(|e| e.to_string()),
+                        Err(e) => Err(e),
                     };
                     match connected {
                         Ok(mut stream) => {
@@ -171,7 +204,7 @@ impl Transport for SystemTransport {
                                 .map_err(|e| e.to_string())?;
                             return Ok(());
                         }
-                        Err(e) => last = e.to_string(),
+                        Err(e) => last = e,
                     }
                 }
                 Err(last)
