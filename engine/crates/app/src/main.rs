@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 
-use eframe::egui::{Context, ViewportBuilder};
+use eframe::egui::Context;
 use openlab_app::client::Client;
 use openlab_app::instance::{self, Claim};
 use openlab_app::prefs::Prefs;
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
         (ui::window::DEFAULT_SIZE, ui::window::MIN_SIZE)
     };
     let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
+        viewport: ui::window_icon::builder()
             .with_title(strings::APP_NAME)
             .with_inner_size(size)
             .with_min_inner_size(least),
