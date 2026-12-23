@@ -152,6 +152,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @MainActor @objc func newWorkspace(_ sender: Any?) { Task { await appController.newWorkspace() } }
+    @MainActor @objc func newWorkspaceFromTemplate(_ sender: Any?) { appController.templates.showNew() }
+    @MainActor @objc func manageTemplates(_ sender: Any?) { appController.templates.showManage() }
+    @MainActor @objc func saveAsTemplate(_ sender: Any?) {
+        guard let front = appController.frontController else { return }
+        appController.templates.showSaveAs(for: front)
+    }
+    @MainActor @objc func newFromListedTemplate(_ sender: NSMenuItem) {
+        let name = sender.representedObject as? String
+        Task { await appController.templates.open(name.map(TemplateChoice.template) ?? .blank) }
+    }
     @MainActor @objc func newWorkspaceFromQlab(_ sender: Any?) { Task { await appController.newWorkspaceFromQlab() } }
     @MainActor @objc func openWorkspace(_ sender: Any?) { Task { await appController.openWorkspace() } }
     @MainActor @objc func saveWorkspace(_ sender: Any?) {
@@ -456,6 +466,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 window.styleMask.contains(.fullScreen) ? "menu.view.exitFullScreen" : "menu.view.enterFullScreen")
             return true
         case #selector(newWorkspaceFromQlab(_:))?: return !appController.qlabImportBlocked
+        case #selector(newWorkspaceFromTemplate(_:))?, #selector(manageTemplates(_:))?:
+            return appController.templates.available
+        case #selector(saveAsTemplate(_:))?:
+            guard let front = appController.frontController else { return false }
+            return appController.templates.available && !front.isShowMode
         case #selector(showWorkspaceInFinder(_:))?: return appController.canShowFrontWorkspaceInFinder
         case #selector(copyMediaIntoShowFolder(_:))?: return appController.frontController?.canCopyMedia ?? false
         case #selector(pasteLevels(_:))?:
@@ -537,6 +552,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 MainMenu.fillRecent(menu, self.appController.openableRecentURLs())
             }
             MainMenu.fillRecent(menu, appController.existingRecentURLs())
+            return
+        }
+        if menu.identifier == MainMenu.templateListID {
+            let templates = appController.templates
+            templates.menuRefill = { [weak menu, weak templates] in
+                guard let menu, let templates else { return }
+                MainMenu.fillTemplates(menu, templates.listing, available: templates.available)
+            }
+            templates.menuRefill?()
+            Task { await templates.refresh() }
             return
         }
         // The new-cue items follow the front workspace's Toolbox order and its number keys.

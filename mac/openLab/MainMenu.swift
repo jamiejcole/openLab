@@ -97,6 +97,7 @@ enum MainMenu {
             "menu.file",
             [
                 item("menu.file.new", #selector(AppDelegate.newWorkspace(_:)), "n"),
+                item("menu.file.newFromTemplate", #selector(AppDelegate.newWorkspaceFromTemplate(_:)), "N"),
                 item("menu.file.newFromQlab", #selector(AppDelegate.newWorkspaceFromQlab(_:))),
                 item("menu.file.open", #selector(AppDelegate.openWorkspace(_:)), "o"),
                 recentItem,
@@ -106,8 +107,10 @@ enum MainMenu {
                 closeAllItem(),
                 item("menu.file.save", #selector(AppDelegate.saveWorkspace(_:)), "s"),
                 item("menu.file.saveAs", #selector(AppDelegate.saveWorkspaceAs(_:)), "S"),
+                item("menu.file.saveAsTemplate", #selector(AppDelegate.saveAsTemplate(_:))),
                 .separator(),
                 showFilesItem(),
+                templatesItem(),
                 workspaceSettingsItem(),
             ]
         )
@@ -124,6 +127,39 @@ enum MainMenu {
         let top = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
         top.submenu = submenu
         return top
+    }
+
+    /// File > Workspace Templates: a new workspace from one, and the window that manages them.
+    /// The list is filled when it opens (`AppDelegate.menuNeedsUpdate`).
+    private static func templatesItem() -> NSMenuItem {
+        let submenu = NSMenu(title: localized("menu.file.templates"))
+        let list = NSMenu(title: localized("menu.file.templates.new"))
+        list.identifier = templateListID
+        let new = NSMenuItem(title: list.title, action: nil, keyEquivalent: "")
+        new.submenu = list
+        submenu.addItem(new)
+        submenu.addItem(.separator())
+        submenu.addItem(item("menu.file.templates.manage", #selector(AppDelegate.manageTemplates(_:))))
+        let top = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+        top.submenu = submenu
+        return top
+    }
+
+    /// Marks the submenu `fillTemplates` fills.
+    static let templateListID = NSUserInterfaceItemIdentifier("menu-template-list")
+
+    /// Blank, then the templates, the default marked; a file that cannot be used is greyed.
+    static func fillTemplates(_ menu: NSMenu, _ listing: TemplateListing, available: Bool) {
+        menu.removeAllItems()
+        menu.autoenablesItems = false
+        for (index, template) in TemplateItem.all(listing).enumerated() {
+            if index == 1 { menu.addItem(.separator()) }
+            let entry = NSMenuItem(
+                title: template.marked, action: #selector(AppDelegate.newFromListedTemplate(_:)), keyEquivalent: "")
+            entry.representedObject = template.choice.name
+            entry.isEnabled = available && template.valid
+            menu.addItem(entry)
+        }
     }
 
     /// File > Workspace Settings: the settings window (Command-comma), then each category with its
@@ -483,10 +519,20 @@ enum MainMenu {
         menu.edit.delegate = delegate
         menu.cues.delegate = delegate
         menu.openRecent.delegate = delegate
+        submenu(templateListID, in: menu.bar)?.delegate = delegate
         app.mainMenu = menu.bar
         app.windowsMenu = menu.windows
         app.servicesMenu = menu.services
         app.helpMenu = menu.help
+    }
+
+    static func submenu(_ id: NSUserInterfaceItemIdentifier, in menu: NSMenu) -> NSMenu? {
+        for item in menu.items {
+            guard let sub = item.submenu else { continue }
+            if sub.identifier == id { return sub }
+            if let found = submenu(id, in: sub) { return found }
+        }
+        return nil
     }
 
     private static func closeAllItem() -> NSMenuItem {

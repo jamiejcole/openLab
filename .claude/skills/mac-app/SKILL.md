@@ -31,7 +31,7 @@ Stack rules (Swift 6, AppKit, macOS 12.0, no SwiftUI/Observation/third-party pac
   - A Command key of a greyed item of the app's own is taken by the key monitor (`isDisabledMenuChord`, `swallowsDisabledMenuChord`), so the press does nothing and the system does not beep; not with a panel or sheet key, nor while text is edited.
 - The app menu's settings item reads "openLab Preferences…". The workspace settings' Import, Export and patch drag: references/settings-transfer.md.
 - Closing a workspace while cues play asks first. Closing the last one shows a launcher window.
-- No `NSDocument` subclass. UI is built in code: no storyboards or XIBs, main menu included.
+- No `NSDocument` subclass. UI is built in code: no storyboards or XIBs, main menu included. Workspace templates (menu, windows, launcher tab): references/templates.md.
 - Main window (UI-07): `topColumn` (GO area, cue toolbar, Find and Load bars, cue list) and the sidebar sit in `horizontalSplit`, which with the inspector forms `verticalSplit`: the sidebar starts at the window's top and ends above the inspector, which spans the width.
   - A press on the inspector's divider is tracked by the window (`InspectorSplitView.onPress`, `pressDivider`, `DividerDrag`): the inspector is hidden the moment the pointer leaves less than half `minInspectorHeight` (`dragClosesInspector`, as QLab 5) while the button is still down, and shown again if the drag goes back up before the release.
   - The release alone makes a closed one stay closed (`setVisible(.inspector, false)`); a divider placed by code never closes it. Dark appearance by default.

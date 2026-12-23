@@ -321,7 +321,7 @@ extension AppController {
     }
 
     /// Typed-in inspector edits go to the engine before a save, close or quit looks at the workspace.
-    private func commitEdits(_ doc: ModelID) async -> Bool {
+    func commitEdits(_ doc: ModelID) async -> Bool {
         await windows[doc]?.commitPendingEdits() ?? true
     }
 

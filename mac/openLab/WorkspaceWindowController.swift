@@ -62,6 +62,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var onPanic: (() -> Void)?
     var onResetAll: (() -> Void)?
     /// A transport command from the cue row menu, for this window.
+    /// Show Mode came on: the app puts away what it has up over this window.
+    var onShowModeStarted: (() -> Void)?
+    /// The settings' Manage Workspace Templates button.
+    var onManageTemplates: (() -> Void)?
     var onCommand: ((TransportCommand, [ModelID]) -> Void)? {
         didSet { cueList.onCommand = onCommand }
     }
@@ -165,6 +169,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let sc = WorkspaceSettingsWindowController(store: store)
         sc.onQuietRefusal = { [weak self] in self?.quietNotice($0, error: true) }
         sc.showElsewhere = { [weak self] in self?.showElsewhere() ?? false }
+        sc.onManageTemplates = { [weak self] in self?.onManageTemplates?() }
         sc.templatesPane.onChooseFile = { [weak self] kind in self?.pickFile(kind) }
         sc.otherWorkspaces = { [weak self] in self?.otherWorkspaces() ?? [] }
         settingsController = sc
@@ -581,6 +586,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
         // Show Mode leaves no sheet up that could change the show: a paste under way is cancelled.
         if on { pasteSheet?.cancel() }
+        if on { onShowModeStarted?() }
         // Find Missing Files is an edit-time tool: Show Mode puts it away.
         missingFilesController?.showModeChanged(on)
         isShowMode = on
@@ -871,6 +877,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         {
             return
         }
+        announceTemplateFallback()
         let rows = WarningRows.make(store: store)
         footerWarned = Set(rows.compactMap(\.cue))
         footer.showWarnings(count: rows.count)
@@ -878,6 +885,19 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private var footerWarned: Set<ModelID> = []
+
+    /// New could not copy the default template and made a blank workspace: the footer says so,
+    /// naming the template, once.
+    private func announceTemplateFallback() {
+        guard !toldTemplateFallback,
+            let notice = store.warnings.first(where: { $0.json["code"]?.stringValue == "template_unavailable" }),
+            let why = ProblemText.namedDetail(notice)
+        else { return }
+        toldTemplateFallback = true
+        footer.showNotice(why, error: true, tooltip: why)
+    }
+
+    private var toldTemplateFallback = false
 
     /// View > Switch Sidebar Between Lists and Active Cues: shows the sidebar on the other of its two tabs.
     func toggleSidebarTab() {

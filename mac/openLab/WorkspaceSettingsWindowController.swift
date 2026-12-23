@@ -187,6 +187,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// Carries a refusal's reason to the workspace's footer and show log while a show runs, when this
     /// window must not come in front of it.
     var onQuietRefusal: (String) -> Void = { _ in }
+    /// Templates > Workspace Templates: the button that opens Manage Templates.
+    var onManageTemplates: (() -> Void)?
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     /// The footer's Import and Export buttons, and what they use (`+Transfer`).
@@ -421,6 +423,20 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     // MARK: Building
 
+    private func buildWorkspaceTemplatesTab() -> NSView {
+        let note = NSTextField(wrappingLabelWithString: loc("settings.workspaceTemplates.note"))
+        let manage = NSButton(
+            title: loc("settings.workspaceTemplates.manage"), target: self, action: #selector(manageTemplatesClicked))
+        manage.setAX(AX.settingsManageTemplates)
+        let column = NSStackView(views: [note, manage])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 12
+        return column
+    }
+
+    @objc private func manageTemplatesClicked() { onManageTemplates?() }
+
     private func buildContent() -> NSView {
         let general = buildGeneralTab()
 
@@ -430,6 +446,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, "midiControls"),
             (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
             (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
+            (loc(SettingsPage.workspaceTemplates.titleKey), buildWorkspaceTemplatesTab(), "workspaceTemplates"),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
             (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, "audioInputs"),
             (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),

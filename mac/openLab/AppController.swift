@@ -27,6 +27,7 @@ final class AppController {
         }
     }
     let launcher = LauncherWindowController()
+    private(set) lazy var templates = TemplateCenter(app: self)
     /// The Override Controls panel and what feeds it (`AppController+Overrides`).
     let overrides = OutputOverridesPanel()
     /// VID-12: black on the output displays of keep-black stages while no stage host draws them.
@@ -289,6 +290,13 @@ final class AppController {
             Task { await self.openWorkspace(url: url) }
         }
         launcher.onForgetRecent = { [weak self] url in self?.forgetRecent(url) }
+        launcher.onNewFromTemplate = { [weak self] choice in Task { await self?.templates.open(choice) } }
+        launcher.onManageTemplates = { [weak self] in self?.templates.showManage() }
+        launcher.onShowTemplates = { [weak self] in Task { await self?.templates.refresh() } }
+        subs.append(
+            session.$connectionState.removeDuplicates().receive(on: RunLoop.main).sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.templates.connectionChanged() }
+            })
         subs.append(session.storesChanged.sink { [weak self] in self?.sync() })
         // $workspaces publishes before the property changes: use the delivered value.
         subs.append(session.$workspaces.sink { [weak self] in self?.updateTitles($0) })

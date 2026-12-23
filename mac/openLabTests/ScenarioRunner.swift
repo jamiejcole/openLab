@@ -207,6 +207,20 @@ final class ScenarioRunner {
         var state = "ready"
         var size: CGSize?
         var notice = false
+        /// The templates listed ("Name!": a file that cannot be used), the default one, and for the
+        /// launcher its tab ("templates").
+        var templates: [String] = []
+        var defaultTemplate: String?
+        var tab = "recent"
+    }
+
+    static let templateFocus = ["template-new", "template-manage", "template-save", "template-rename"]
+
+    private static func listing(_ look: LauncherLook) -> TemplateListing {
+        TemplateListing(
+            entries: look.templates.map {
+                TemplateEntry(name: $0.hasSuffix("!") ? String($0.dropLast()) : $0, valid: !$0.hasSuffix("!"))
+            }, defaultName: look.defaultTemplate)
     }
 
     static let stepKinds = [
@@ -338,7 +352,7 @@ final class ScenarioRunner {
             "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
-            "focus": ["recents", "state", "size", "notice"],
+            "focus": ["recents", "state", "size", "notice", "templates", "default", "tab"],
         ]
         let allowed = options[kind, default: []].union([kind])
         if let extra = o.keys.first(where: { !allowed.contains($0) }) {
@@ -549,14 +563,16 @@ final class ScenarioRunner {
                 "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
                 "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
                 "inspector-window", "timecode-status",
-            ]
+            ] + Self.templateFocus
             guard known.contains(which) else {
                 throw Failure(
                     "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"timecode-status\" or \"sheet\""
                 )
             }
-            guard which == "launcher" else {
-                if let extra = ["recents", "state", "size", "notice"].first(where: { o[$0] != nil }) {
+            guard which == "launcher" || Self.templateFocus.contains(which) else {
+                if let extra = ["recents", "state", "size", "notice", "templates", "default", "tab"].first(where: {
+                    o[$0] != nil
+                }) {
                     throw Failure("\"\(extra)\" is for {\"focus\": \"launcher\"}")
                 }
                 return .focus(which, launcher: nil)
@@ -579,6 +595,9 @@ final class ScenarioRunner {
                 look.size = try size(a[0], a[1], "the launcher's")
             }
             look.notice = o["notice"] as? Bool ?? false
+            look.templates = o["templates"] as? [String] ?? []
+            look.defaultTemplate = o["default"] as? String
+            look.tab = o["tab"] as? String ?? "recent"
             return .focus(which, launcher: look)
         default:
             let name = try string("shot")
@@ -765,6 +784,7 @@ final class ScenarioRunner {
 
     /// The launcher, once a step focused it.
     private var launcherWindow: LauncherWindowController?
+    private var templateWindow: NSWindowController?
     /// The About window, once a step focused it.
     private var aboutWindow: AboutWindowController?
     /// The QLab import steps and their report, once a step focused them.
@@ -1420,9 +1440,32 @@ final class ScenarioRunner {
                 if look.notice, let gone = urls.first(where: { $0.path.hasPrefix("/Volumes/") }) {
                     launcher.showUnreachable(gone)
                 }
+                launcher.reload(templates: Self.listing(look))
+                if look.tab == "templates" { launcher.show(tab: 1) }
                 if let size = look.size { w.setContentSize(size) }
                 launcher.window?.contentView?.layoutSubtreeIfNeeded()
                 launcherWindow = launcher
+                focused = w
+            } else if Self.templateFocus.contains(which), let look {
+                // A template window drawn off screen with a listing of the scenario's own.
+                let w: NSWindow
+                if which == "template-rename" {
+                    let box = TemplateRenameController(name: look.templates.first ?? "Name")
+                    templateWindow = box
+                    w = try XCTUnwrap(box.window)
+                } else {
+                    let mode: TemplateWindowController.Mode =
+                        which == "template-new" ? .new : which == "template-manage" ? .manage : .save
+                    let controller = TemplateWindowController(mode: mode)
+                    templateWindow = controller
+                    w = try XCTUnwrap(controller.window)
+                    if let size = look.size {
+                        w.setContentSize(size)
+                    }
+                    controller.show(Self.listing(look), available: true, busy: false)
+                }
+                w.appearance = wc.window?.appearance
+                w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
             } else if which == "preferences" {
                 // The application preferences on this run's engine, their launch choice kept

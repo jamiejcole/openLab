@@ -21,6 +21,12 @@ Q1700 | A default template that cannot be read at New: a blank workspace opens w
 Q1701 | A template refers to its media where it is (nothing copied); a new workspace keeps the template's OSC passcodes, cue ids and patch ids | user 2026-12-23 (issue #1007)
 Q1702 | Template names differ by more than case; besides path separators and Windows device names, `: < > " | ? *`, characters that look like a separator, and names over 200 bytes are refused | assumed 2026-12-23 (searched: template name)
 Q1703 | A template that is a link is listed invalid and never followed; save, rename and delete are refused for the file of an open workspace | assumed 2026-12-23 (searched: template, alias)
+Q1704 | Save As Template is off in Show Mode, where no sheet may hold the keys; New From Template and Manage Templates stay available there | assumed 2026-12-23 (searched: save as template show mode)
+Q1705 | New From Template and Manage Templates are palettes that never take the keys, so GO, Space and Esc reach the workspace; Esc does not close them | assumed 2026-12-23 (show safety; QLab's are ordinary windows)
+Q1706 | Picking Blank in New From Template opens an empty workspace whatever the default is | assumed 2026-12-23 (searched: blank template default; UI map dialog.new-from-template)
+Q1707 | An unusable template can be renamed or deleted, not opened or made the default (saving over it is allowed) | assumed 2026-12-23 (manual p. 116 lists them as invalid)
+Q1708 | A new name typed in Save As Template that matches a saved one, in any case, asks before replacing, as picking it does | assumed 2026-12-23 (UI map alert.overwrite-template)
+Q1709 | In the launcher Return or a double-click on a template opens a new workspace from it, as the bottom button does | assumed 2026-12-23 (UI map launcher.templates)
 
 ## Media check pages, 2026-10-27
 C-R1 | Renaming or moving a cue's file does not break the cue; an unrenamed cue's name follows the file (also in an unsaved workspace). A file moved to the Trash breaks the cue at once | user

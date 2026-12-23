@@ -34,6 +34,11 @@
 "menu.file.openRecent.clear" = "Clear Recent Workspaces";
 "menu.file.save" = "Save";
 "menu.file.saveAs" = "Save As…";
+"menu.file.saveAsTemplate" = "Save As Template…";
+"menu.file.newFromTemplate" = "New From Template…";
+"menu.file.templates" = "Workspace Templates";
+"menu.file.templates.new" = "New Workspace From";
+"menu.file.templates.manage" = "Manage Templates…";
 
 "menu.edit" = "Edit";
 "menu.edit.undo" = "Undo";
@@ -170,6 +175,11 @@
 "launcher.open" = "Open Workspace";
 "launcher.open.detail" = "Choose a saved file";
 "launcher.recent" = "Recent Workspaces";
+"launcher.recent.open" = "Open Selected";
+"launcher.new.detail.template" = "A copy of “%@”";
+"launcher.templates" = "Templates";
+"launcher.templates.manage" = "Manage";
+"launcher.templates.create" = "New From This Template";
 "launcher.recent.none" = "No recent workspaces";
 "launcher.recent.none.detail" = "Workspaces you open or save will be listed here.";
 "launcher.recent.unreachable" = "Not reachable: %@";
@@ -893,6 +903,9 @@
 "settings.page.general" = "General";
 "settings.page.keys" = "Keyboard";
 "settings.page.cueTemplates" = "Cue Templates";
+"settings.page.workspaceTemplates" = "Workspace Templates";
+"settings.workspaceTemplates.note" = "A new workspace can start as a copy of a saved template.";
+"settings.workspaceTemplates.manage" = "Manage Workspace Templates";
 "settings.templates.intro" = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
 "settings.templates.reset" = "Reset Template";
 "settings.templates.reset.tip" = "Give this type its built-in settings again.";
@@ -1955,6 +1968,7 @@
 "error.common.other" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
 "engine.alarm.autosaves.one" = "1 autosaved workspace can be restored.";
 "warning.cue.untitled" = "%@ cue";
+"warning.notice.template_unavailable" = "The default template could not be opened, so this workspace is blank.";
 "warning.notice.network_send_failed" = "Its message was not sent. Check the destination in Workspace Settings > Network and that the network is connected.";
 "warning.notice.damaged_media" = "A media file is damaged: it plays with gaps or ends early. Replace it with a good copy.";
 "warning.notice.preload_over_budget" = "A media file is too large to hold in memory, so it plays from the disk. This is normal for long files.";
@@ -2278,3 +2292,32 @@
 "inspector.cart.columns" = "Columns";
 "inspector.cart.range" = "A cart has 1 to 15 rows and 1 to 15 columns.";
 "settings.general.cartTileSize" = "Cart tile size";
+
+/* Workspace templates */
+"template.blank" = "Blank Workspace";
+"template.mark.default" = "(Default)";
+"template.mark.invalid" = "(Unusable)";
+"template.new.title" = "New From Template";
+"template.manage.title" = "Manage Templates";
+"template.save.title" = "Save Workspace as Template";
+"template.save.replaceLabel" = "Pick a template to replace:";
+"template.save.nameLabel" = "Or type a new name:";
+"template.save.name" = "Name:";
+"template.save" = "Save";
+"template.select" = "Create";
+"template.cancel" = "Cancel";
+"template.done" = "Done";
+"template.setDefault" = "Make Default";
+"template.delete" = "Delete";
+"template.rename" = "Rename";
+"template.rename.title" = "Rename %@";
+"template.delete.title" = "Delete this template?";
+"template.delete.message" = "“%@” will be removed from this Mac. This cannot be undone.";
+"template.replace" = "Replace";
+"template.replace.title" = "Replace this template?";
+"template.replace.message" = "A template called “%@” is already saved. Replacing it cannot be undone.";
+"template.error.exists" = "A template with that name already exists.";
+"template.error.inUse" = "That template file is open or being saved. Close it, then try again.";
+"template.error.gone" = "That template is no longer there.";
+"template.error.damaged" = "That template is damaged and cannot be opened.";
+"template.error.name" = "That name cannot be used. %@";

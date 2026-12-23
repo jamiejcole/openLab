@@ -114,6 +114,34 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         return result
     }
 
+    /// A new workspace copied from a template, nil for a blank one.
+    func newWorkspace(template name: String?) async -> Result<ModelID, EngineError> {
+        await opened(docRequest(.newFromTemplate(name: name)))
+    }
+
+    func listTemplates() async -> Result<TemplateListing, EngineError> {
+        switch await appClient.send({ .request(id: $0, .listTemplates) }) {
+        case .success(let ok):
+            if case .templates(let entries, let name, _, let warning)? = ok.data {
+                return .success(TemplateListing(entries: entries, defaultName: name, warning: warning))
+            }
+            return .failure(.encoding("list_templates result has no list"))
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    func setDefaultTemplate(_ name: String?) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .setDefaultTemplate(name: name)) }.map { _ in () }
+    }
+
+    func renameTemplate(_ name: String, to newName: String) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .renameTemplate(name: name, newName: newName)) }.map { _ in () }
+    }
+
+    func deleteTemplate(_ name: String) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .deleteTemplate(name: name)) }.map { _ in () }
+    }
+
     /// What a QLab 5 workspace file converts to; opens nothing.
     func inspectQlab(path: String) async -> Result<QlabReport, EngineError> {
         switch await docRequest(.inspectQlab(path: path)) {

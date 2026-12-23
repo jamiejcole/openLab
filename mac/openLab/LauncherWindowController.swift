@@ -7,6 +7,11 @@ extension AX {
     static let launcherStatus = "launcher-status"
     static let launcherEmpty = "launcher-empty"
     static let launcherRemove = "launcher-remove"
+    static let launcherTabs = "launcher-tabs"
+    static let launcherManage = "launcher-manage"
+    static let launcherPrimary = "launcher-primary"
+    static let launcherTemplates = "launcher-templates"
+    static let launcherTemplatePrefix = "launcher-template-"
 }
 
 /// What the launcher says about the engine: New, Open and the recents work only once it is ready.
@@ -108,7 +113,13 @@ private final class RecentCell: NSTableCellView {
 /// dimmed by hand while it is disabled (an attributed title is not dimmed by AppKit).
 private final class LauncherActionButton: NSButton {
     private let heading: String
-    private let detail: String
+    private var detail: String
+
+    func setDetail(_ text: String) {
+        guard text != detail else { return }
+        detail = text
+        refresh()
+    }
 
     init(symbol: String, title: String, detail: String) {
         heading = title
@@ -189,11 +200,25 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     var onOpenRecent: ((URL) -> Void)?
     /// The notice's Clear Recent Show button: forget this recent workspace.
     var onForgetRecent: ((URL) -> Void)?
+    var onNewFromTemplate: ((TemplateChoice) -> Void)?
+    var onManageTemplates: (() -> Void)?
+    /// The Templates tab was chosen: the app reads the list again.
+    var onShowTemplates: (() -> Void)?
+
+    let tabs = NSSegmentedControl(
+        labels: [loc("launcher.recent"), loc("launcher.templates")], trackingMode: .selectOne, target: nil,
+        action: nil)
+    let manageButton = NSButton(title: loc("launcher.templates.manage"), target: nil, action: nil)
+    /// Opens the selected recent workspace, or makes one from the selected template.
+    let primaryButton = NSButton(title: "", target: nil, action: nil)
+    private let templatesTable = RecentsTable()
+    private let templatesScroll = NSScrollView()
+    private(set) var templates: [TemplateItem] = TemplateItem.all(TemplateListing())
+    private var showingTemplates: Bool { tabs.selectedSegment == 1 }
 
     private let table = RecentsTable()
     private let scroll = NSScrollView()
     private var nameLabel: NSTextField?
-    private var recentHeading: NSTextField?
     /// Where the list starts: below the app name's line, level with the bottom of the icon.
     private static let listTop: CGFloat = 76
     private let emptyView = NSStackView()
@@ -259,9 +284,9 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
             right.trailingAnchor.constraint(equalTo: content.trailingAnchor),
         ])
         window.contentView = content
-        // The list's heading sits on the app name's line.
-        if let name = nameLabel, let heading = recentHeading {
-            heading.firstBaselineAnchor.constraint(equalTo: name.firstBaselineAnchor).isActive = true
+        // The list's tabs sit on the app name's line.
+        if let name = nameLabel {
+            tabs.centerYAnchor.constraint(equalTo: name.centerYAnchor).isActive = true
         }
         window.initialFirstResponder = table
         window.center()
@@ -369,9 +394,41 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     private func rightColumn() -> NSView {
-        let heading = NSTextField(labelWithString: loc("launcher.recent"))
-        heading.font = .systemFont(ofSize: 12, weight: .semibold)
-        heading.textColor = .secondaryLabelColor
+        tabs.selectedSegment = 0
+        tabs.controlSize = .small
+        tabs.font = .systemFont(ofSize: 11)
+        tabs.target = self
+        tabs.action = #selector(tabChanged)
+        tabs.setAX(AX.launcherTabs)
+        manageButton.controlSize = .small
+        manageButton.bezelStyle = .rounded
+        manageButton.font = .systemFont(ofSize: 11)
+        manageButton.target = self
+        manageButton.action = #selector(manageClicked)
+        manageButton.setAX(AX.launcherManage)
+        primaryButton.bezelStyle = .rounded
+        primaryButton.target = self
+        primaryButton.action = #selector(primaryClicked)
+        primaryButton.setAX(AX.launcherPrimary)
+
+        let named = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("template"))
+        templatesTable.addTableColumn(named)
+        templatesTable.headerView = nil
+        templatesTable.style = .fullWidth
+        templatesTable.rowHeight = 30
+        templatesTable.intercellSpacing = NSSize(width: 0, height: 0)
+        templatesTable.backgroundColor = .clear
+        templatesTable.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        templatesTable.dataSource = self
+        templatesTable.delegate = self
+        templatesTable.target = self
+        templatesTable.doubleAction = #selector(templateActivated)
+        templatesTable.onReturn = { [weak self] in self?.openSelectedTemplate() }
+        templatesTable.setAX(AX.launcherTemplates)
+        templatesScroll.documentView = templatesTable
+        templatesScroll.hasVerticalScroller = true
+        templatesScroll.drawsBackground = false
+        templatesScroll.autohidesScrollers = true
 
         let only = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("recent"))
         table.addTableColumn(only)
@@ -448,25 +505,33 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         background.boxType = .custom
         background.borderWidth = 0
         background.fillColor = .controlBackgroundColor
-        for v in [background, heading, scroll, emptyView, noticeBox] {
+        for v in [background, tabs, manageButton, scroll, templatesScroll, emptyView, noticeBox, primaryButton] {
             v.translatesAutoresizingMaskIntoConstraints = false
             column.addSubview(v)
         }
-        recentHeading = heading
         NSLayoutConstraint.activate([
             column.widthAnchor.constraint(greaterThanOrEqualToConstant: 280),
             background.topAnchor.constraint(equalTo: column.topAnchor),
             background.bottomAnchor.constraint(equalTo: column.bottomAnchor),
             background.leadingAnchor.constraint(equalTo: column.leadingAnchor),
             background.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            heading.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: 12),
+            tabs.leadingAnchor.constraint(equalTo: column.leadingAnchor, constant: 8),
+            manageButton.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -8),
+            manageButton.centerYAnchor.constraint(equalTo: tabs.centerYAnchor),
+            manageButton.leadingAnchor.constraint(greaterThanOrEqualTo: tabs.trailingAnchor, constant: 4),
+            templatesScroll.topAnchor.constraint(equalTo: scroll.topAnchor),
+            templatesScroll.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            templatesScroll.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            templatesScroll.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            primaryButton.trailingAnchor.constraint(equalTo: column.trailingAnchor, constant: -12),
+            primaryButton.bottomAnchor.constraint(equalTo: column.bottomAnchor, constant: -12),
             scroll.topAnchor.constraint(equalTo: column.topAnchor, constant: Self.listTop),
             scroll.leadingAnchor.constraint(equalTo: column.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: column.trailingAnchor),
             noticeBox.topAnchor.constraint(equalTo: scroll.bottomAnchor),
             noticeBox.leadingAnchor.constraint(equalTo: column.leadingAnchor),
             noticeBox.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            noticeBox.bottomAnchor.constraint(equalTo: column.bottomAnchor),
+            noticeBox.bottomAnchor.constraint(equalTo: primaryButton.topAnchor, constant: -8),
             emptyView.centerXAnchor.constraint(equalTo: column.centerXAnchor),
             emptyView.centerYAnchor.constraint(equalTo: column.centerYAnchor, constant: Self.listTop / 2),
             emptyView.leadingAnchor.constraint(greaterThanOrEqualTo: column.leadingAnchor, constant: 16),
@@ -491,6 +556,11 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         table.selectionHighlightStyle = ready ? .regular : .none
         scroll.alphaValue = ready ? 1 : 0.5
         statusBox.isHidden = ready
+        templatesTable.isEnabled = ready
+        templatesTable.selectionHighlightStyle = ready ? .regular : .none
+        templatesScroll.alphaValue = ready ? 1 : 0.5
+        manageButton.isEnabled = ready
+        refreshPrimary()
         switch state {
         case .ready: spinner.stopAnimation(nil)
         case .starting:
@@ -537,10 +607,77 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         clearMissingNotice()
         recents = next
         table.reloadData()
-        let any = !recents.isEmpty
-        scroll.isHidden = !any
-        emptyView.isHidden = any
-        if any, table.selectedRow < 0 { table.selectRowIndexes([0], byExtendingSelection: false) }
+        if !recents.isEmpty, table.selectedRow < 0 { table.selectRowIndexes([0], byExtendingSelection: false) }
+        showTab()
+    }
+
+    /// The templates tab's rows, and what New Workspace says it starts from.
+    func reload(templates listing: TemplateListing) {
+        newButton.setDetail(
+            listing.defaultName.map { String(format: loc("launcher.new.detail.template"), $0) }
+                ?? loc("launcher.new.detail"))
+        let next = TemplateItem.all(listing)
+        guard next != templates else { return }
+        let chosen = selectedTemplate?.choice
+        templates = next
+        templatesTable.reloadData()
+        let row = templates.firstIndex { $0.choice == chosen } ?? 0
+        templatesTable.selectRowIndexes([row], byExtendingSelection: false)
+        showTab()
+    }
+
+    private var selectedTemplate: TemplateItem? {
+        templates.indices.contains(templatesTable.selectedRow) ? templates[templatesTable.selectedRow] : nil
+    }
+
+    /// Which list, Manage and bottom button the chosen tab shows.
+    private func showTab() {
+        let lists = showingTemplates
+        scroll.isHidden = lists || recents.isEmpty
+        emptyView.isHidden = lists || !recents.isEmpty
+        templatesScroll.isHidden = !lists
+        manageButton.isHidden = !lists
+        primaryButton.title = loc(lists ? "launcher.templates.create" : "launcher.recent.open")
+        refreshPrimary()
+    }
+
+    private func refreshPrimary() {
+        let ready = engineState == .ready
+        primaryButton.isEnabled =
+            ready && (showingTemplates ? selectedTemplate?.valid == true : recents.indices.contains(table.selectedRow))
+    }
+
+    /// Chooses a tab as a click on it does.
+    func show(tab: Int) {
+        tabs.selectedSegment = tab
+        tabChanged()
+    }
+
+    func openSelectedTemplate() {
+        guard engineState == .ready, let template = selectedTemplate, template.valid else { return }
+        onNewFromTemplate?(template.choice)
+    }
+
+    @objc private func tabChanged() {
+        showTab()
+        if showingTemplates {
+            if templatesTable.selectedRow < 0 { templatesTable.selectRowIndexes([0], byExtendingSelection: false) }
+            window?.makeFirstResponder(templatesTable)
+            onShowTemplates?()
+        } else {
+            window?.makeFirstResponder(table)
+        }
+        refreshPrimary()
+    }
+
+    @objc private func manageClicked() { onManageTemplates?() }
+    @objc private func primaryClicked() {
+        if showingTemplates { openSelectedTemplate() } else { openSelected() }
+    }
+    @objc private func templateActivated() {
+        guard templatesTable.clickedRow >= 0 else { return }
+        templatesTable.selectRowIndexes([templatesTable.clickedRow], byExtendingSelection: false)
+        openSelectedTemplate()
     }
 
     /// The app's version as the bundle says it (`dev` for a bundle that says none, as a test's).
@@ -596,9 +733,14 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
 
     // MARK: Table
 
-    func numberOfRows(in tableView: NSTableView) -> Int { recents.count }
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        tableView === templatesTable ? templates.count : recents.count
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { refreshPrimary() }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableView === templatesTable { return templateCell(row) }
         guard recents.indices.contains(row) else { return nil }
         let cell =
             (tableView.makeView(withIdentifier: NSUserInterfaceItemIdentifier("recentCell"), owner: nil) as? RecentCell)
@@ -611,7 +753,28 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let rowView = NSTableRowView()
-        rowView.setAX(AX.launcherRecentPrefix + String(row))
+        rowView.setAX(
+            (tableView === templatesTable ? AX.launcherTemplatePrefix : AX.launcherRecentPrefix) + String(row))
         return rowView
+    }
+
+    private func templateCell(_ row: Int) -> NSView? {
+        guard templates.indices.contains(row) else { return nil }
+        let template = templates[row]
+        let name = NSTextField(labelWithString: template.marked)
+        name.lineBreakMode = .byTruncatingTail
+        name.textColor = template.valid ? .labelColor : .secondaryLabelColor
+        name.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        name.translatesAutoresizingMaskIntoConstraints = false
+        let cell = NSTableCellView()
+        cell.addSubview(name)
+        cell.textField = name
+        cell.toolTip = template.title
+        NSLayoutConstraint.activate([
+            name.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
+            name.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -12),
+            name.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 }
