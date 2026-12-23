@@ -384,6 +384,9 @@ impl DocCx<'_> {
         self.doc
             .voices
             .set_timecode_muted(self.doc.model.ws(), muted, now, &mut fx);
+        // Before a sound opened from another file than its picture's ends (an event) or fails,
+        // which would break its cue.
+        self.part_mixed_pairs(&mut fx);
         // The mixer's events of this doc's voices, routed here by the engine this wake.
         let mut events = std::mem::take(&mut self.doc.events);
         for e in events.drain(..) {

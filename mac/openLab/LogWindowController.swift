@@ -339,6 +339,13 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     /// so with this).
     lazy var isOpen: () -> Bool = { [weak self] in self?.window?.isVisible == true }
 
+    /// Scrolls to the newest record. Laid out first: a page not yet drawn has no rows in view.
+    func showNewest() {
+        guard !visible.isEmpty else { return }
+        scroll.window?.layoutIfNeeded()
+        table.scrollRowToVisible(visible.count - 1)
+    }
+
     private var isViewLoaded: Bool { window?.contentView != nil }
 
     private var isAtBottom: Bool {

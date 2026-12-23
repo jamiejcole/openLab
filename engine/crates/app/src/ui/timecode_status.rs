@@ -208,7 +208,7 @@ pub(super) fn window(
             shared.monitor = Some(section);
             super::settings::to_front(ctx, OWNER, Which::of(Tool::TimecodeMonitor));
         }
-        if shown.escape {
+        for _ in 0..shown.escapes {
             view.out.push(Do::Act(super::actions::Action::Panic));
         }
         shared.open = open;
@@ -235,7 +235,7 @@ pub(super) fn window(
                 monitor(ui, whole, &title, &code);
             },
         );
-        if shown.escape {
+        for _ in 0..shown.escapes {
             view.out.push(Do::Act(super::actions::Action::Panic));
         }
         if !open {

@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, never, select};
 use openlab_core::StageId;
 use openlab_core::stage_link::{
-    Display, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState, StageOutput,
-    ToStage, decode_from_stage, encode, read_line,
+    Display, FileId, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState,
+    StageOutput, ToStage, decode_from_stage, encode, read_line,
 };
 
 /// Where the supervisor reads the time for its deadlines and restart counts: the system's
@@ -242,6 +242,8 @@ pub enum StageEvent {
     /// A Video cue's picture's file is open on the stage host.
     PictureOpened {
         picture: u64,
+        /// Which file it is, for a movie.
+        file: Option<FileId>,
     },
     /// Which of the fonts asked about (`check_fonts`) the stage host does not have.
     Fonts {
@@ -894,7 +896,9 @@ impl Supervisor {
                 problem,
                 missing,
             },
-            FromStage::PictureOpened { picture } => StageEvent::PictureOpened { picture },
+            FromStage::PictureOpened { picture, file } => {
+                StageEvent::PictureOpened { picture, file }
+            }
             FromStage::PictureFailed { picture, reason } => {
                 StageEvent::PictureFailed { picture, reason }
             }

@@ -1281,6 +1281,13 @@ impl MediaCatalog {
         true
     }
 
+    /// Video file `key` was found replaced before the watch said so: as [`Self::recheck`].
+    pub fn replaced(&mut self, key: &str) {
+        if let Some(id) = self.entries.get(key).map(|e| e.watch) {
+            self.recheck(key, id, None);
+        }
+    }
+
     /// The references found to have no place on disk since this was last called.
     pub fn take_unresolved(&mut self) -> Vec<(MediaRef, MediaStatus)> {
         std::mem::take(&mut self.unresolved)

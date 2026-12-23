@@ -2602,6 +2602,7 @@ fn an_imported_patch_whose_device_is_missing_plays_on_nothing() {
     s.click(words::QLAB_CREATE);
     s.until("the notes", |s| s.shows(words::QLAB_NOTES_DONE));
     s.click(words::QLAB_NOTES_DONE);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
     s.settle();
     let patch = first_patch(&mut s);
     assert_eq!(
@@ -3420,4 +3421,148 @@ fn about_opens_from_the_tools_menu_and_esc_closes_it() {
     s.key(NONE, Key::Escape);
     s.settle();
     assert!(!s.window().about_open);
+}
+
+/// Types in a field and leaves the typing unfinished.
+fn left_typing(s: &mut Screen, field: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+}
+
+/// The workspace window's close button, which takes the keys from no field of another window.
+fn close_workspace(s: &mut Screen) {
+    let root = egui::ViewportId::ROOT;
+    let input = s.h.input_mut();
+    let info = input.viewports.get_mut(&root).unwrap();
+    info.events.push(egui::ViewportEvent::Close);
+    s.frame();
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_the_settings_and_stops_once_at_what_is_refused() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    left_typing(&mut s, "GO", "not an address");
+    close_workspace(&mut s);
+    s.settle();
+    s.settle();
+    assert_eq!(s.h.state().windows().len(), 1, "refused: it stays");
+    assert!(s.window().settings.problem.is_some());
+    assert!(!s.shows(strings::UNSAVED_TEXT));
+
+    // Asked again with nothing typed, nothing holds it.
+    go_to(&mut s, strings::PAGE_GENERAL);
+    go_to(&mut s, words::PAGE_OSC_CONTROLS);
+    left_typing(&mut s, "GO", "/show/go");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_stage_editor() {
+    let mut s = stage_editor();
+    left_typing(&mut s, words::COL_LAYER, "3");
+    assert_ne!(s.store().workspace().stages[0].layer, 3);
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(s.store().workspace().stages[0].layer, 3);
+}
+
+#[test]
+fn show_mode_comes_on_at_the_first_ask_and_leaves_an_editors_typing() {
+    let mut s = stage_editor();
+    s.key(CTRL, Key::Comma);
+    while s.window().settings_open {
+        s.click(words::DONE);
+        s.settle();
+    }
+    left_typing(&mut s, words::COL_LAYER, "3");
+    let layer = s.store().workspace().stages[0].layer;
+    s.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::CloseBracket,
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert_eq!(s.store().workspace().stages[0].layer, layer);
+}
+
+#[test]
+fn show_mode_leaves_a_patch_editors_typing_too() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let name = s.store().workspace().patches[0].name.clone();
+    s.until("the devices", |s| s.window().settings.devices.is_some());
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_CUE_OUTPUTS);
+    s.settle();
+    s.key(CTRL, Key::Comma);
+    // Both windows have a Done: the settings window's is the one that closes it.
+    let done = s.h.query_all_by_label(words::DONE);
+    for at in done.map(|n| n.rect().center()).collect::<Vec<_>>() {
+        if s.window().settings_open {
+            s.click_at(at, NONE);
+            s.settle();
+        }
+    }
+    assert!(!s.window().settings_open);
+    left_typing(&mut s, &words::output_name(0), "Sub");
+    s.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::CloseBracket,
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert_ne!(s.store().workspace().patches[0].outputs[0].name, "Sub");
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_list_windows_cell() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 6.0, 7.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    let names = |s: &Screen| [1, 2, 3].map(|i| s.store().cue(cue_id(i)).unwrap().name.clone());
+    let before = names(&s);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(2)).unwrap());
+    // The list window's row is the lower of the two drawn.
+    let mut at: Vec<_> = (s.h.query_all_by_label(&title)).map(|n| n.rect()).collect();
+    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    s.click_at(at.last().unwrap().center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Q);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("typed here");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    let mut expected = before;
+    expected[1] = "typed here".to_owned();
+    assert_eq!(names(&s), expected);
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_cue_lists_field() {
+    let mut s = Screen::workspace();
+    s.click(strings::action(Action::ToggleSidebar));
+    let list = s.store().workspace().cue_lists[0].name.clone();
+    s.settle();
+    // The sidebar's row for the list, which shows it in the inspector.
+    let row = (s.drawn().into_iter())
+        .filter(|(words, _)| *words == list)
+        .map(|(_, rect)| rect)
+        .next_back();
+    s.click_at(row.unwrap().center(), NONE);
+    s.settle();
+    left_typing(&mut s, "Name", "Act two");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(s.store().workspace().cue_lists[0].name, "Act two");
 }

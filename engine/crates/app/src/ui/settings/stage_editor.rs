@@ -70,7 +70,7 @@ pub struct Editor {
     /// Draw mode; not decided until the stage is first shown.
     pub(super) drawing: Option<bool>,
     /// Why something was refused, and what it said when this frame began.
-    message: String,
+    pub(super) message: String,
     message_before: String,
     /// The width and height typed keep the region's shape.
     pub(super) locked: bool,
@@ -438,7 +438,7 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
         let whole = super::inside(ui);
         let least = Tool::StageEditor.spec().least;
         let whole = Rect::from_min_size(whole.min, whole.size().max(least));
-        if closing {
+        if closing || view.win.settings.end_asked == Some(true) {
             let field = ui.ctx().memory(|m| m.focused());
             if let Some(field) = field {
                 ui.ctx().memory_mut(|m| m.surrender_focus(field));

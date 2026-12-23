@@ -1104,6 +1104,91 @@ pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
     }
 }
 
+// A Fade's path
+pub const FADE_CURVE: &str = "Curve";
+pub const FADE_PATH: &str = "Path";
+pub const FADE_ALONG_CURVE: &str = "Fade along the curve";
+pub const FADE_ALONG_PATH: &str = "Fade along a path";
+pub const PATH_MOVES: &str = "Moves";
+pub const PATH_CHOSEN: &str = "Chosen values:";
+pub const PATH_X_AXIS: &str = "X axis:";
+pub const PATH_Y_AXIS: &str = "Y axis:";
+pub const PATH_ORIGIN: &str = "Where the axes cross";
+pub const PATH_CANVAS: &str = "The path's canvas";
+pub const PATH_WIDTH: &str = "Width:";
+pub const PATH_HEIGHT: &str = "Height:";
+pub const PATH_MERGE: &str = "Merge:";
+/// The merge of a path with no length to come onto yet.
+pub const PATH_NO_MERGE: &str = "---";
+pub const PATH_SMOOTH: &str = "Rounded path";
+pub const PATH_LOOP: &str = "Repeat path";
+pub const PATH_ZOOM_OUT: &str = "Zoom the canvas out";
+pub const PATH_ZOOM_IN: &str = "Zoom the canvas in";
+pub const PATH_RESET: &str = "Remove every point of the path";
+pub const PATH_POINT_X: &str = "The selected point's x";
+pub const PATH_POINT_Y: &str = "The selected point's y";
+pub const PATH_MIXED: &str = "(mixed)";
+pub const PATH_TOO_MANY: &str = "A path holds at most 1000 points; no point was added.";
+pub const PATH_BAD_SIZE: &str = "A side of the canvas is a number from 1 to 10000000.";
+pub const PATH_BAD_MERGE: &str = "Merge is a number from 0 to 100 percent.";
+pub const PATH_BAD_POINT: &str = "A point's value is a number between -10000000 and 10000000.";
+pub const PATH_SELECT: &str = "Select: click a point, or drag a box round several";
+pub const PATH_DRAW: &str =
+    "Draw: click to add points, double-click to finish, Alt-click to add a point on the path";
+pub const PATH_CIRCLE: &str = "Circle: drag to set its diameter, with Alt from its centre";
+pub const PATH_FLIP_VERTICAL: &str = "Flip the selected points (all if none) top to bottom";
+pub const PATH_FLIP_HORIZONTAL: &str = "Flip the selected points (all if none) left to right";
+pub const PATH_TURN: &str = "Turn the selected points (all if none) a quarter turn clockwise, \
+     with Alt the other way";
+pub const PATH_REVERSE: &str = "Reverse the order of the selected points (all if none)";
+pub const PATH_HELP: &str = "Keys and tools of the path's canvas";
+pub const PATH_HELP_TITLE: &str = "Path canvas keys";
+pub const PATH_HELP_TEXT: &str = "Select tool: click a point, Shift-click to add or drop one, \
+     drag an empty place to select the points in a box, drag a point to move it with the others \
+     selected, Shift-drag to keep to one direction.\n\
+     Left and Right: the previous or next point. Up and Down: nudge the selected points by 1 \
+     (Shift: 10); with Alt, Left and Right nudge too.\n\
+     Delete: remove the selected points. Ctrl+A: select every point. Escape: select none, and \
+     panic, as everywhere.\n\
+     Draw tool: click to add a point at the end, double-click to finish and go back to the \
+     select tool, Alt-click to add a point on the path.\n\
+     Circle tool: drag to draw a ring of points; with Alt the press is its centre.\n\
+     Scroll pans the canvas; Alt-scroll or the zoom buttons zoom.";
+
+pub fn path_moves(moves: crate::fade_path::Moves) -> &'static str {
+    use crate::fade_path::Moves;
+    match moves {
+        Moves::Nothing => "Nothing",
+        Moves::Position => "Position",
+        Moves::Chosen => "Chosen values",
+    }
+}
+
+pub fn path_axis(axis: openlab_core::PathAxis) -> &'static str {
+    use openlab_core::{PathAxis, RotationType};
+    match axis {
+        PathAxis::None => "Nothing",
+        PathAxis::TranslationX => "Position x",
+        PathAxis::TranslationY => "Position y",
+        PathAxis::RotationX => rotation_type(RotationType::X),
+        PathAxis::RotationY => rotation_type(RotationType::Y),
+        PathAxis::RotationZ => rotation_type(RotationType::Z),
+        PathAxis::ScaleX => "Scale x",
+        PathAxis::ScaleY => "Scale y",
+    }
+}
+
+pub fn path_origin(origin: openlab_core::PathOrigin) -> &'static str {
+    use openlab_core::PathOrigin;
+    match origin {
+        PathOrigin::Centre => "Centre",
+        PathOrigin::TopLeft => "Top left",
+        PathOrigin::TopRight => "Top right",
+        PathOrigin::BottomLeft => "Bottom left",
+        PathOrigin::BottomRight => "Bottom right",
+    }
+}
+
 // Paste Properties
 pub const NOTHING_SELECTED: &str = "Select the cues to paste the properties onto.";
 pub const NO_PROPERTIES: &str = "The selected cues can take none of the copied cue's properties.";

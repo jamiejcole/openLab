@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 
 use eframe::egui::{
-    self, Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportBuilder,
-    ViewportCommand, ViewportId, pos2, vec2,
+    self, Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand,
+    ViewportId, pos2, vec2,
 };
 
 use super::actions::{self, Action};
@@ -199,8 +199,8 @@ const TITLE_BAR: f32 = 31.0;
 pub struct Shown<R> {
     /// What the contents returned; `None` when the window is closed.
     pub inner: Option<R>,
-    /// Esc was pressed while the window had the keys.
-    pub escape: bool,
+    /// How often Esc was pressed while the window had the keys, its repeats not counted.
+    pub escapes: usize,
     /// Undo or Redo asked for by its key, where the window [undoes](Tool::undoes).
     pub undo: Option<Action>,
     /// The window, a window of its own, had the system's keys.
@@ -248,7 +248,7 @@ pub fn show_in<R>(
     } else {
         spec.size
     };
-    let mut builder = ViewportBuilder::default()
+    let mut builder = super::window_icon::builder()
         .with_title(title)
         .with_inner_size(size)
         .with_min_inner_size(spec.least)
@@ -262,11 +262,11 @@ pub fn show_in<R>(
     // The system calls a window's drawing once a pass; `add` is taken by that call.
     let mut add = Some(add);
     let undoes = which.tool.undoes();
-    let (inner, escape, undo, close, seen, focused, typing) =
+    let (inner, escapes, undo, close, seen, focused, typing) =
         ctx.show_viewport_immediate(id, builder, |ui, _| {
             let focused = ui.input(|i| i.viewport().focused).unwrap_or(false);
             let typing = ui.ctx().text_edit_focused();
-            let (escape, undo) = own_keys(ui.ctx(), undoes);
+            let (escapes, undo) = own_keys(ui.ctx(), undoes);
             let (close, seen) = ui.input_mut(|i| {
                 let close = i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::W))
                     || i.viewport().close_requested();
@@ -280,7 +280,7 @@ pub fn show_in<R>(
             let inner = add
                 .take()
                 .map(|add| egui::CentralPanel::default().show(ui, add).inner);
-            (inner, escape, undo, close, seen, focused, typing)
+            (inner, escapes, undo, close, seen, focused, typing)
         });
     if let Some(seen) = seen.filter(|s| s.size.x > 1.0 && s.size.y > 1.0) {
         frames.seen.insert(which, seen);
@@ -291,7 +291,7 @@ pub fn show_in<R>(
     }
     Shown {
         inner,
-        escape,
+        escapes,
         undo,
         focused,
         typing,
@@ -302,7 +302,7 @@ impl<R> Default for Shown<R> {
     fn default() -> Self {
         Self {
             inner: None,
-            escape: false,
+            escapes: 0,
             undo: None,
             focused: false,
             typing: false,
@@ -310,24 +310,28 @@ impl<R> Default for Shown<R> {
     }
 }
 
-/// The keys every window of its own takes first: whether Esc was pressed (not its repeats: each
-/// would be another panic), left in the input so a pop-up it closes or a field it ends sees it
-/// too, and, where `undoes`, Undo or Redo by its key, taken out, unless a field being typed in
-/// keeps it for its own text.
-fn own_keys(ctx: &Context, undoes: bool) -> (bool, Option<Action>) {
+/// The keys every window of its own takes first: how often Esc was pressed (two taps in one slow
+/// pass are two, the panic and the hard stop; its repeats are none, each would be another), left
+/// in the input so a pop-up it closes or a field it ends sees it too, and, where `undoes`, Undo or
+/// Redo by its key, taken out, unless a field being typed in keeps it for its own text.
+fn own_keys(ctx: &Context, undoes: bool) -> (usize, Option<Action>) {
     let typing = ctx.text_edit_focused();
     ctx.input_mut(|i| {
-        let escape = i.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Key {
-                    key: Key::Escape,
-                    pressed: true,
-                    repeat: false,
-                    ..
-                }
-            )
-        });
+        let escapes = i
+            .events
+            .iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+            .count();
         let mut undo = None;
         if undoes && !typing {
             i.events.retain(|event| {
@@ -349,7 +353,7 @@ fn own_keys(ctx: &Context, undoes: bool) -> (bool, Option<Action>) {
                 }
             });
         }
-        (escape, undo)
+        (escapes, undo)
     })
 }
 
@@ -638,7 +642,7 @@ fn show_as<R>(
     );
     view.win.tools = frames;
     // The panic Esc is everywhere: it also ends a capture and the typing in the window.
-    if shown.escape {
+    for _ in 0..shown.escapes {
         view.out.push(Do::Press(Press::Act(Action::Panic)));
     }
     if let Some(action) = shown.undo {
@@ -1207,10 +1211,10 @@ pub(crate) mod tests {
                 &mut open,
                 |ui| ui.input(|i| i.key_pressed(Key::Escape)),
             );
-            seen = Some((shown.escape, shown.inner));
+            seen = Some((shown.escapes, shown.inner));
         });
         done.textures_delta.clear();
-        assert_eq!(seen, Some((true, Some(true))));
+        assert_eq!(seen, Some((1, Some(true))));
     }
 
     /// The Keyboard page's capture takes the next key pressed in the settings window, and Esc
@@ -1270,6 +1274,29 @@ pub(crate) mod tests {
             .filter(|d| matches!(d, Do::Press(Press::Act(Action::Panic))))
             .count();
         assert_eq!(panics, 1);
+    }
+
+    /// Two taps of Esc that fall in one slow pass of a window of its own are two panics, as in the
+    /// workspace window: the second is the hard stop.
+    #[test]
+    fn two_esc_taps_in_one_pass_of_a_window_of_its_own_are_two_panics() {
+        let esc = |pressed: bool| Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let (out, _) = drawn(
+            vec![esc(true), esc(false), esc(true), esc(false)],
+            |w| w.settings_open = true,
+            |ui, view| super::super::settings::window(ui.ctx(), view),
+        );
+        let panics = out
+            .iter()
+            .filter(|d| matches!(d, Do::Press(Press::Act(Action::Panic))))
+            .count();
+        assert_eq!(panics, 2);
     }
 
     /// Esc in a field of the settings window, a window of its own, panics and drops what was
@@ -1360,16 +1387,16 @@ pub(crate) mod tests {
                 key(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT),
             ]
         };
-        let ((escape, undo), left) = pass(undo_keys(), |ctx| own_keys(ctx, true));
-        assert!(escape);
+        let ((escapes, undo), left) = pass(undo_keys(), |ctx| own_keys(ctx, true));
+        assert_eq!(escapes, 1);
         assert_eq!(undo, Some(Action::Redo));
         assert_eq!(left, vec![key(Key::Escape, Modifiers::NONE)]);
         let ((_, undo), _) = pass(vec![key(Key::Z, Modifiers::COMMAND)], |ctx| {
             own_keys(ctx, true)
         });
         assert_eq!(undo, Some(Action::Undo));
-        let ((escape, undo), left) = pass(undo_keys(), |ctx| own_keys(ctx, false));
-        assert!(escape);
+        let ((escapes, undo), left) = pass(undo_keys(), |ctx| own_keys(ctx, false));
+        assert_eq!(escapes, 1);
         assert_eq!(undo, None);
         assert_eq!(left, undo_keys());
         assert!(Tool::Settings.undoes() && Tool::PatchEditor.undoes());

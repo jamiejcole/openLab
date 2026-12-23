@@ -1095,6 +1095,9 @@ final class CartTests: ListWindowHarness {
 
     func testTileSizeScrollingAndNarrowWindow() async throws {
         try await showCart()
+        // A short screen (GitHub's) leaves the cart less than one large tile, which then shrinks to fit:
+        // hidden, the inspector gives it the room.
+        wc.setVisible(.inspector, false)
         let settings = wc.settingsWindow
         await settings.present().value
         settings.show(page: .general)

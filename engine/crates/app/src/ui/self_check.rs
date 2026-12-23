@@ -58,6 +58,10 @@ const HOLD: f64 = 15.0;
 /// time limit and with `main`, which turns it into the exit status.
 pub type Outcome = Arc<Mutex<Option<Result<String, String>>>>;
 
+/// What is wrong with the system's own windows, looked at while the cue plays: the program looks at
+/// their icon; a test draws without the system, so it has no window to look at.
+pub type Look = fn() -> Option<String>;
+
 /// The step the run is at, with what it knows.
 #[derive(Debug)]
 enum Step {
@@ -105,12 +109,14 @@ pub struct SelfCheck {
     outcome: Outcome,
     /// The window's picture, once the system has read it back.
     picture: Arc<Mutex<Option<Arc<ColorImage>>>>,
+    look: Look,
 }
 
 impl SelfCheck {
-    pub fn new(folder: PathBuf, outcome: Outcome) -> Self {
+    pub fn new(folder: PathBuf, outcome: Outcome, look: Look) -> Self {
         Self {
             folder,
+            look,
             step: Step::Connecting,
             own: None,
             outcome,
@@ -227,6 +233,9 @@ impl SelfCheck {
             Step::Picturing { key, seen } => match self.picture.lock().ok().and_then(|p| p.clone())
             {
                 Some(image) => {
+                    if let Some(why) = (self.look)() {
+                        return self.fail(app, why);
+                    }
                     let path = self.folder.join(PICTURE);
                     if let Err(e) = png(&path, &image) {
                         return self.fail(app, format!("could not write {}: {e}", path.display()));

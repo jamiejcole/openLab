@@ -14,6 +14,7 @@
 //! picture is moved back by as much, so the two stay together.
 
 use openlab_audio::{CommandKind, Fade, MediaInfo};
+use openlab_core::stage_link::FileId;
 use openlab_core::{Action, CueId, CueKind, CueState, Input, PatchId, RunId, SampleTime};
 
 use super::DocCx;
@@ -133,6 +134,16 @@ impl DocCx<'_> {
             open = voices.prime_open(cue, env);
         });
         open
+    }
+
+    /// Which file Video cue `cue`'s sound open ahead has open, if a start from the top would take
+    /// it.
+    pub(super) fn primed_sound_file(&mut self, cue: CueId) -> Option<FileId> {
+        let mut file = None;
+        self.on_sound(&mut Effects::default(), |voices, env, _| {
+            file = voices.primed_file(cue, env);
+        });
+        file
     }
 
     /// Loads the sound of run `run` of Video cue `cue` from its top on its primed stream, if it

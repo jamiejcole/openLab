@@ -70,6 +70,14 @@ first_part() { case "${VIDEO_PART:-1/1}" in 1/*) ;; *) return 1 ;; esac; }
 # on, the crate's other tests going with part 1. The parts are cut from cargo's own list, so together they
 # are always the whole.
 video_tests() {
+  # The parts name the other test files, so one not named here would run in none of them.
+  local file
+  for file in crates/video/tests/*.rs crates/video/tests/*/main.rs; do
+    case "$file" in
+      *'*'* | */video_cues.rs | */stages.rs | */output_window.rs) ;;
+      *) echo "$file is in no part of the video tests: add it to video_tests in scripts/rust-checks.sh" >&2; return 1 ;;
+    esac
+  done
   if [ -z "${VIDEO_PART:-}" ]; then
     tests "$@" -p openlab-video
     return
