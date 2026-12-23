@@ -16054,7 +16054,7 @@ fn blended_stills(dir: &Path) -> Vec<Cue> {
     let inverted = json!({ "picture_effects": [effect(1, "invert", json!({}))] });
     vec![
         looking(1, &wide, 500, inverted),
-        looking(2, &tall, 500, json!({ "blend_mode": "difference" })),
+        looking(2, &tall, 501, json!({ "blend_mode": "difference" })),
     ]
 }
 
