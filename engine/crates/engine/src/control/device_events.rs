@@ -737,6 +737,15 @@ impl DocCx<'_> {
             // plays on another device than the lost one: the cue was moved here from there.
             self.silence_orphans(Scope::Cue(cue), now);
         }
+        // What still rang there of cues that had ended goes with it.
+        let outputs = &self.eng.outputs;
+        let rang = (self.doc.voices).ringing_runs(|voice| outputs.output_of(voice) == key);
+        for (cue, run) in rang {
+            if self.doc.model.engine().lets_ring(run) {
+                let reason = BrokenReason::DeviceLost;
+                self.feed(Input::ActionFailed { cue, run, reason }, now);
+            }
+        }
         for item in stood {
             if self.doc.model.engine().is_lost(item.0) {
                 self.doc.lost_progress.retain(|(cue, ..)| *cue != item.0);

@@ -19,6 +19,8 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
+mod chain_builder;
+mod chains;
 mod checks;
 mod client;
 mod copy_media;
@@ -541,6 +543,15 @@ struct Engine {
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
     inbox: Sender<Inbox>,
+    /// Builds the effect chains of voices, on a thread of its own.
+    chains: chain_builder::ChainBuilder,
+    /// The last chain asked for (each has its own number, whichever doc's).
+    chain_ticket: u64,
+    /// The voices the mixers list as only ringing, as of this wake.
+    ringing: std::collections::HashSet<VoiceId>,
+    /// Looks in a row, while it played on, that found an output's effects over what its blocks
+    /// leave room for, and where its clock was.
+    over_budget: std::collections::BTreeMap<OutputKey, (u32, SampleTime)>,
     /// The stage host and what it last said (video output).
     stages: stages::Stages,
     /// The fonts Text cues name, and which this machine lacks (the stage host's word).
@@ -704,6 +715,7 @@ struct Seen {
     faults: u64,
     faulted_voices: u64,
     faulted_stages: u64,
+    faulted_effects: u64,
     /// Each output's mixer's disabled units at the last health check.
     disabled_units: std::collections::BTreeMap<OutputKey, openlab_audio::DisabledUnits>,
     alloc_violations: u64,
@@ -917,6 +929,10 @@ impl Control {
             midi: midi::Midi::start(&midi_config, inbox.clone()),
             inputs: inputs::Inputs::start(&input_config, inbox.clone(), block),
             lookups: LookupThreads::default(),
+            chains: chain_builder::ChainBuilder::start(inbox.clone())?,
+            chain_ticket: 0,
+            ringing: std::collections::HashSet::new(),
+            over_budget: std::collections::BTreeMap::new(),
             inbox,
             stages: stages::Stages::default(),
             fonts: fonts::FontChecks::default(),
@@ -1474,15 +1490,20 @@ impl Doc {
     /// [`Self::snapshot`] with `workspace` as the snapshot's copy of the workspace when given
     /// (the caller made it from the model as it is now, off this thread).
     fn snapshot_with(&self, workspace: Option<Workspace>) -> Snapshot {
-        let cue_states = self
-            .model
-            .engine()
-            .cue_states()
+        let engine = self.model.engine();
+        // A cue whose effects ring on may have no state of its own any more.
+        let mut states: std::collections::BTreeMap<CueId, openlab_core::CueState> =
+            engine.cue_states().collect();
+        for cue in engine.tailing() {
+            states.entry(cue).or_insert_with(|| engine.state(cue));
+        }
+        let cue_states = states
+            .into_iter()
             .map(|(cue, state)| CueStateEntry {
                 cue,
                 state: state.into(),
-                reason: self.model.engine().state_reason(cue, state).map(Into::into),
-                tailing: false,
+                reason: engine.state_reason(cue, state).map(Into::into),
+                tailing: engine.is_tailing(cue),
             })
             .collect();
         let problems = self

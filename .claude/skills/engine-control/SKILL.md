@@ -46,13 +46,14 @@ description: "Load when changing or reviewing the engine control thread, engine/
 | writer `SaveWriter` | serialising/writing saves and autosaves | polled each tick |
 | device, device list | the cpal layer and its stream | via `Inbox::Device`; control never calls the device layer |
 | input `openlab-input` | the audio input streams (Mic cues) and the input list | via `Inbox::Input`; one job at a time, timed out as a device job is (skill `devices`, "Audio inputs") |
+| effect chains `openlab-effects` | `VoiceEffects::new` | builds what allocates megabytes; answers via `Inbox::Chain`; a start's before those built ahead |
 | disk workers (2), openers (4) | decoders, resamplers, rings; openers only open files | `prepare` does no I/O; a hung open stalls only its stream |
 
 While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms::partial` turns each into a `waveform_partial` for every request waiting on that ticket, only when it holds more columns than that request last had, and drops it for a ticket no longer waited on (reset, given up, answered).
 
 ## Inbox and replies
 - `Inbox::Client { message, reply }` is already decoded and authenticated. `reply` is an unbounded tokio channel, outbound is bounded with `try_send`: the control thread only ever sends without blocking.
-- Transport actions map to cue-engine inputs and are handled at once; `result` ok means "handed to the cue engine". `hard_stop` = `Stop` with no fade; `stop_all`/`hard_stop_all` = `StopAll`.
+- Transport actions map to cue-engine inputs and are handled at once; `result` ok means "handed to the cue engine". `stop` and `stop_all` let effects ring, `hard_stop` and `hard_stop_all` (`HardStop`, `HardStopAll`) do not.
 - **Command / undo / redo** order: `History` through the write guard (tells the cue engine `model_changed_cues(footprint)`, or `model_changed()` when `Footprint::is_model_wide`: settings, patches, lists), `MediaCatalog::sync_cues(footprint)`, one `model_changed` broadcast, a `document` broadcast, the `result` with that revision, then one `Tick` so the edit takes effect now. The network layer keeps `model_changed` N before a `result` with `ok.revision = N`.
 - An undo/redo step that removes an active cue is performed and the engine stops the cue as for a delete.
 - `unsignalled_model_changes()` is checked after every engine call; a rise is logged at `error`.
@@ -89,11 +90,12 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `SeekVoice { run, from, at, position }` | see "Seek" below |
 | `UnloadVoice` | stream dropped |
 | `StartVoice { run, at, offset }` | loaded stream, else the cue's primed one (offset 0 only), else a fresh `prepare`; `VoiceStart` with the model's levels; then `ActionLength` (below) |
-| `StopVoice { at, fade }` | mixer `StopVoice` with the curve; record goes with `VoiceFinished` |
+| `StopVoice { at, fade, ring }` | `ring`: the mixer's `Release` for a voice with effects, which ring on; else mixer `StopVoice` with the curve, also for all that rings of the run. The record goes with `VoiceFinished` |
+| `SetEffects`, `SwitchEffect` | a new chain for the voice, or a tick in the one it has (reference `effects`) |
 | `RelocateVoice` | the voice moves to its patch's current device: a new voice there from where the sound is, crossfading `MOVE_LEAD` later (reference `patch-slots`) |
 | `PauseVoice` | native mixer pause (position and ring kept) |
 | `ResumeVoice { run, paused, at }` | mixer resume re-keys the voice to a fresh id for the fresh run |
-| `Ramp` | mixer `Ramp`, or one `RampSet` for a run of ramps of one voice with the same date and fade; no gangs (Fade and level-edit values are already per output). Fade cues and level edits on a playing cue are carried out alike |
+| `Ramp` | mixer `Ramp`, or one `RampSet` for a run of ramps of one voice with the same date and fade; no gangs (Fade and level-edit values are already per output). Fade cues and level edits on a playing cue are carried out alike. Of an effect's value: steps to its chain (reference `effects`) |
 | `DuckVoice` | mixer `Ramp { target: DuckCap }` (its `cap`) then `Ramp { target: Duck }`, both over its frames (0: the de-zipper, or at once on the start sample); the duck stage moves evenly in dB |
 | `DevampVoice { stop }` | mixer `Devamp`. A pending devamp is re-sent for the fresh run after a resume; a native pause keeps the first and answers `DevampScheduled` tagged with the fresh run, not `DevampIgnored` |
 | `PreviewStart` / `PreviewStop` | as start (offset 0, never a primed stream) / stop, on the cue's own patch (no audition output exists) |
@@ -245,5 +247,6 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 
 ## References (read only when the task needs it)
 - `references/feedback.md`: the mixer/stream/probe event to cue-engine input table, orphaned tails and aliases, reconciliation of lost events, mixer stage faults. Read when changing feedback handling, `control/faults.rs`, or anything that ends or fails a run.
+- `references/effects.md`: effect chains built, admitted, changed and taken out, values a Fade moves, what rings after a voice and how the cue engine hears of it. Read when touching effects, tails, or anything that stops a voice or puts one in another's place.
 - `references/patch-slots.md`: slot allocation, retire/resize/follow rules, default mapping, `SetPatchMapping`. Read when touching `control/patches/`, `sync_patches`, or patch mapping.
 - `references/outbound.md`: what the loop sends and when (runtime, warnings, progress, meters, log, status), the slice-plan and length plumbing. Read when adding or changing an outbound message.

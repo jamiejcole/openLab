@@ -11,7 +11,7 @@ impl Voices {
             *action
             && is_timecode(env, cue)
         {
-            return self.stop(run, at, None, env.floor, fx);
+            return self.stop(run, (at, None, false), env.floor, fx);
         }
         if let Action::Ramp { cue, .. } | Action::DuckVoice { cue, .. } = *action
             && is_timecode(env, cue)
@@ -47,9 +47,29 @@ impl Voices {
                 offset,
             } => self.start(cue, run, at, offset, false, env, fx),
             Action::PreviewStart { cue, run, at } => self.start(cue, run, at, 0, true, env, fx),
-            Action::StopVoice { run, at, fade, .. } | Action::PreviewStop { run, at, fade, .. } => {
-                self.stop(run, at, fade, env.floor, fx);
+            Action::StopVoice {
+                run,
+                at,
+                fade,
+                ring,
+                ..
+            } => self.stop(run, (at, fade, ring), env.floor, fx),
+            Action::PreviewStop { run, at, fade, .. } => {
+                self.stop(run, (at, fade, false), env.floor, fx);
             }
+            Action::SetEffects {
+                run,
+                at,
+                ref effects,
+                ..
+            } => self.set_effects(run, at, effects, fx),
+            Action::SwitchEffect {
+                run,
+                at,
+                effect,
+                on,
+                ..
+            } => self.switch_effect(run, at, (effect, on), fx),
             Action::PauseVoice { run, at, .. } => self.pause(run, at, env, fx),
             Action::ResumeVoice {
                 cue,
@@ -70,6 +90,10 @@ impl Voices {
                 if param == LevelParam::Rate {
                     let to = (at, f64::from(gain), frames, curve);
                     return self.fade_rate(run, to, env, fx);
+                }
+                if let LevelParam::Effect { effect, param } = param {
+                    let to = (at, gain, frames);
+                    return self.fade_effect(run, (effect, param), to, curve, env, fx);
                 }
                 // A picture's value is the stage host's: a voice has no such gain.
                 let Some(target) = target(param) else {
@@ -155,6 +179,7 @@ impl Voices {
                 ..rec(cue, run, false)
             },
         );
+        self.rack_up(id, env);
         // A load at a point of the file (a seek) waits its turn in a burst (`advance_seek`).
         if file.is_some() && !self.seek_gate_open(cue, env.now) {
             return;
@@ -252,9 +277,11 @@ impl Voices {
             SeekTo::File(_) => (None, None),
         };
         let mut wish = None;
+        let mut rack = None;
+        self.rekey_rings(from, run);
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
-            let mut drop_old = false;
+            let (mut drop_old, mut cut_old) = (false, false);
             if let Some(r) = self.recs.get_mut(&old) {
                 preview = r.preview;
                 // The moved voice plays the fades the run started with; a run loaded part way
@@ -271,6 +298,7 @@ impl Voices {
                 // moves it the moved voice starts at the rate of now, and then follows it.
                 speed = speed.or_else(|| r.speed_at(at));
                 wish = r.wish.clone();
+                rack = r.rack.as_ref().map(|k| k.handed_on());
                 fades = rate::fades_at(fades, r.speed_now(), speed);
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
@@ -308,9 +336,7 @@ impl Voices {
                         // Paused: silent already, so it goes at once.
                         paused = true;
                         r.retired = true;
-                        let fade = Fade::NONE;
-                        fx.commands
-                            .push((stop_at, CommandKind::StopVoice { voice: old, fade }));
+                        cut_old = true;
                     }
                     Phase::Playing => {
                         // Plays on until the moved voice starts.
@@ -332,6 +358,9 @@ impl Voices {
                 }
             }
             self.by_run.remove(&from);
+            if cut_old {
+                self.let_go(old, run, (stop_at, Fade::NONE), fx);
+            }
             if drop_old {
                 self.remove(old);
             }
@@ -380,9 +409,14 @@ impl Voices {
                 speed,
                 line,
                 wish,
+                rack,
                 ..rec(cue, run, preview)
             },
         );
+        // A run with no voice left to take them from has its cue's.
+        if self.recs.get(&id).is_some_and(|r| r.rack.is_none()) {
+            self.rack_up(id, env);
+        }
         self.advance_seek(id, env, fx);
     }
 
@@ -450,6 +484,7 @@ impl Voices {
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) {
+        self.rekey_rings(from, run);
         let Some(&old) = self.by_run.get(&from) else {
             // Its voice has ended (the report is on its way, under the old run): the run ends.
             fx.deferred.push((at, Input::ActionEnded { cue, run, at }));
@@ -504,6 +539,7 @@ impl Voices {
         let (media, source) = (r.media.clone(), r.source.clone());
         let fades = rate::fades_at(r.fades.clone(), r.speed, plan.speed);
         let wish = r.wish.clone();
+        let rack = r.rack.as_ref().map(|k| k.handed_on());
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
@@ -534,13 +570,7 @@ impl Voices {
         }
         let replaces = match paused {
             Some(_) => {
-                fx.commands.push((
-                    stop_at,
-                    CommandKind::StopVoice {
-                        voice: old,
-                        fade: Fade::NONE,
-                    },
-                ));
+                self.let_go(old, run, (stop_at, Fade::NONE), fx);
                 None
             }
             None => Some(old),
@@ -579,6 +609,7 @@ impl Voices {
                 line: plan.line,
                 leaves: plan.leaves,
                 wish,
+                rack,
                 ..rec(cue, run, false)
             },
         );
@@ -672,8 +703,8 @@ impl Voices {
             _ => {
                 self.release(run);
                 let id = env.ids.next(env.doc);
-                let prepared = if preview {
-                    None
+                let (prepared, rack) = if preview {
+                    (None, None)
                 } else {
                     self.take_prime(cue, offset, env)
                 };
@@ -689,12 +720,14 @@ impl Voices {
                         offset,
                         shown: offset,
                         media: cue_media(env.ws, cue),
+                        rack,
                         ..rec(cue, run, preview)
                     },
                 );
                 id
             }
         };
+        self.rack_up(id, env);
         let gating = self.gating;
         if let Some(r) = self.recs.get_mut(&id) {
             if let Phase::Waiting { start, .. } = &mut r.phase {
@@ -849,7 +882,7 @@ impl Voices {
                     // core dates the end, and a chained successor, on that sample instead of
                     // on the late report below (a `late_start` warning). A seek past the end
                     // lets the voice it moves from go.
-                    self.fade_replaced(id, start.max(env.now), env.floor, fx);
+                    self.fade_replaced(id, start.max(env.now), true, env.floor, fx);
                     if let Some(r) = self.remove(id) {
                         let at = match r.phase {
                             Phase::Waiting { start, .. } => start.unwrap_or(env.now),
@@ -875,7 +908,7 @@ impl Voices {
                 Err(PrepError::Failed) => {
                     // A started voice not yet in the mixer: nothing has played (unless it is a
                     // move of one that has).
-                    self.fade_replaced(id, start.max(env.now), env.floor, fx);
+                    self.fade_replaced(id, start.max(env.now), true, env.floor, fx);
                     if let Some(r) = self.remove(id) {
                         fx.feedback.push(r.failure(BrokenReason::StreamFailed));
                     }
@@ -992,16 +1025,16 @@ impl Voices {
         });
         match started {
             Some(((vs, handle), fades)) => {
-                // The voice it moves from fades out as this one fades in, on the same sample.
+                // The voice it moves from fades out as this one fades in, on the same sample; its
+                // effects ring on under the new one's. On a seam its sound ends within a frame.
                 if let Some(old) = replaces {
                     let old_at = self.stop_date(old, at, env.floor);
-                    fx.commands.push((
-                        old_at,
-                        CommandKind::StopVoice {
-                            voice: old,
-                            fade: swap_fade,
-                        },
-                    ));
+                    let rings = self.recs.get(&old).is_some_and(VoiceRec::chained);
+                    let fade = match swap_fade.frames {
+                        0 if rings => Fade::new(1, Curve::Linear),
+                        _ => swap_fade,
+                    };
+                    self.let_go(old, run, (old_at, fade), fx);
                 }
                 let Some(r) = self.recs.get_mut(&id) else {
                     return;
@@ -1013,6 +1046,7 @@ impl Voices {
                 r.table = table;
                 r.scale = scale;
                 r.speed = Some(speed);
+                r.channels = vs.channels;
                 if planned.is_some() {
                     r.planned = planned;
                 }
@@ -1053,7 +1087,12 @@ impl Voices {
                 } else {
                     queue.into_iter().map(|(t, q)| (t.max(at), q)).collect()
                 };
+                let format = (scale.local_rate(), vs.channels);
                 fx.commands.push((at, CommandKind::StartVoice(vs)));
+                self.chain_start(id, at, format, replaces, fx);
+                let Some(r) = self.recs.get_mut(&id) else {
+                    return;
+                };
                 for (t, q) in queue {
                     fx.commands.push((t, queued(id, q)));
                 }
@@ -1378,11 +1417,13 @@ impl Voices {
     }
 
     /// Lets go of the voice a seek waiting in record `id` was to replace: it fades out over the
-    /// crossfade from `at` (the seek did not happen, or was stopped or paused first).
+    /// crossfade from `at` (the seek did not happen, or was stopped or paused first), its effects
+    /// ringing on if `ring`.
     pub(super) fn fade_replaced(
         &mut self,
         id: VoiceId,
         at: SampleTime,
+        ring: bool,
         floor: Option<SampleTime>,
         fx: &mut Effects,
     ) {
@@ -1392,20 +1433,33 @@ impl Voices {
         let Some(old) = r.replaces.take() else {
             return;
         };
-        let fade = r.release_fade;
+        let (fade, run) = (r.release_fade, r.run);
         let at = self.stop_date(old, at, floor);
+        if ring {
+            return self.let_go(old, run, (at, fade), fx);
+        }
         fx.commands
             .push((at, CommandKind::StopVoice { voice: old, fade }));
     }
 
+    /// Stops run `run` on `at`: with `ring` its effects sound on, else nothing of it does, what
+    /// rings of it already included.
     fn stop(
         &mut self,
         run: RunId,
-        at: SampleTime,
-        fade: Option<StopFade>,
+        (at, fade, ring): (SampleTime, Option<StopFade>, bool),
         floor: Option<SampleTime>,
         fx: &mut Effects,
     ) {
+        let mixer_fade = fade.map_or(Fade::NONE, |f| Fade::new(f.frames, to_curve(f.curve)));
+        if !ring {
+            for voice in self.trailing(run) {
+                let at = self.stop_date(voice, at, floor);
+                let fade = mixer_fade;
+                fx.commands
+                    .push((at, CommandKind::StopVoice { voice, fade }));
+            }
+        }
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
@@ -1415,17 +1469,19 @@ impl Voices {
             .is_some_and(|r| matches!(r.phase, Phase::Playing));
         if playing {
             let at = self.stop_date(id, at, floor);
-            let fade = fade.map_or(Fade::NONE, |f| Fade::new(f.frames, to_curve(f.curve)));
+            if ring {
+                return self.release_voice(id, at, fx);
+            }
+            let fade = mixer_fade;
             fx.commands
                 .push((at, CommandKind::StopVoice { voice: id, fade }));
             // The record goes when the mixer reports the voice finished.
         } else {
             // A seek still waiting: the voice it was to replace is what sounds, and stops so.
             if let Some(r) = self.recs.get_mut(&id) {
-                r.release_fade =
-                    fade.map_or(Fade::NONE, |f| Fade::new(f.frames, to_curve(f.curve)));
+                r.release_fade = mixer_fade;
             }
-            self.fade_replaced(id, at, floor, fx);
+            self.fade_replaced(id, at, ring, floor, fx);
             self.remove(id);
         }
     }
@@ -1451,7 +1507,7 @@ impl Voices {
             .and_then(|o| replan::plan_move(o, date, env));
         // A seek still waiting: the voice it was to replace fades out (as a pause declicks);
         // the moved voice waits for the resume.
-        self.fade_replaced(id, date, floor, fx);
+        self.fade_replaced(id, date, true, floor, fx);
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -1460,6 +1516,7 @@ impl Voices {
                 r.paused_at = Some(date);
                 fx.commands
                     .push((date, CommandKind::PauseVoice { voice: id }));
+                r.hold_values(id, date, fx);
                 let early = at.saturating_sub(date);
                 if early > 0 {
                     r.delay = r.delay.saturating_add(signed_diff(at, date));
@@ -1513,6 +1570,7 @@ impl Voices {
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) {
+        self.rekey_rings(paused, run);
         let Some(old) = self.by_run.get(&paused).copied() else {
             return;
         };
@@ -1538,6 +1596,10 @@ impl Voices {
             Phase::Playing => {
                 if let Some(p) = r.paused_at.take() {
                     r.paused_frames = r.paused_frames.saturating_add(at.saturating_sub(p));
+                    if let Some(rack) = &mut r.rack {
+                        rack.stood_still(p, at);
+                        self.next_step = 0;
+                    }
                 }
                 fx.commands.push((
                     at,
@@ -1565,6 +1627,9 @@ impl Voices {
                 // so the end is reported for the fresh run (M2-E (a)).
                 fx.deferred.push((at, Input::ActionEnded { cue, run, at }));
                 self.drop_aliases(&r);
+                if r.rack.is_some() {
+                    self.leave(cue, run);
+                }
             }
         }
     }
@@ -1626,6 +1691,12 @@ impl Voices {
             fx.commands.push((at, queued(old, cmd)));
             return;
         }
+        // What the run's earlier voices still sound keeps its levels.
+        if let Queued::Ramp { .. } = &cmd {
+            for voice in self.trailing(run) {
+                fx.commands.push((at, queued(voice, cmd.clone())));
+            }
+        }
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -1662,6 +1733,10 @@ impl Voices {
             self.by_run.remove(&r.run);
         }
         self.drop_aliases(&r);
+        self.trails.remove(&id);
+        if r.rack.is_some() && !r.retired {
+            self.leave(r.cue, r.run);
+        }
         self.freed |= !r.preview;
         // A voice a move to another device is taking over, gone (its device lost, a fault)
         // before it answered a devamp sent to it: the moved voice carries the devamp out

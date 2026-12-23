@@ -315,6 +315,33 @@ impl Control {
         self.docs.iter().map(|d| d.media.preloads_pending()).sum()
     }
 
+    /// Test support: the effects of `cue`'s voices fault in the mixer, which takes them out: a
+    /// chain made for another number of channels is put in their place.
+    #[cfg(feature = "test-support")]
+    pub fn break_effects(&mut self, cue: CueId) {
+        let at = self.eng.now();
+        let voices: Vec<openlab_audio::VoiceId> = (self.docs.iter())
+            .flat_map(|d| d.voices.sounding())
+            .filter_map(|(voice, of, _)| (of == cue).then_some(voice))
+            .collect();
+        for voice in voices {
+            let key = self.eng.outputs.output_of(voice);
+            let rate = self.eng.outputs.rate_of(key);
+            let chain = openlab_audio::VoiceEffects::new(rate, 7, &[]).ok();
+            let Some(o) = self.eng.outputs.get_mut(key) else {
+                continue;
+            };
+            let effects = chain.and_then(|c| o.mixer.admit_effects(c, 0).ok());
+            let command = openlab_audio::EffectCommand::Replace { voice, effects };
+            self.eng.send_effects(at, command);
+        }
+    }
+
+    /// Effect chains asked for and not built yet, every doc's.
+    pub fn chains_pending(&self) -> usize {
+        self.eng.chains.pending()
+    }
+
     /// Waveform reads (AUD-14) running or waiting to, every doc's.
     pub fn waveforms_pending(&self) -> usize {
         self.eng.waveform_reader.pending()

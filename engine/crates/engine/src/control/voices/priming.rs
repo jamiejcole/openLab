@@ -171,23 +171,25 @@ impl Voices {
     }
 
     /// A primed stream for a start from the top of `cue`, if one is ready and still matches
-    /// (the rate of its patch's device included).
+    /// (the rate of its patch's device included), and the effects made ahead with it.
     pub(super) fn take_prime(
         &mut self,
         cue: CueId,
         offset: u64,
         env: &Env<'_>,
-    ) -> Option<Box<Ready>> {
+    ) -> (Option<Box<Ready>>, Option<Box<chains::Rack>>) {
         let usable = offset == 0
             && self.primes.get(&cue).is_some_and(|p| {
                 sig_of(env, cue).as_ref() == Some(&p.sig)
                     && p.ready.scale.local_rate() == rate_for(env, cue)
             });
-        let prime = self.primes.remove(&cue)?;
+        let Some(prime) = self.primes.remove(&cue) else {
+            return (None, None);
+        };
         if usable {
             self.prime_hits = self.prime_hits.saturating_add(1);
         }
-        usable.then_some(prime.ready)
+        (usable.then_some(prime.ready), prime.rack)
     }
 
     /// Whether `cue`'s primed stream is open and filled, and [`Self::take_prime`] would take it.
@@ -209,7 +211,7 @@ impl Voices {
     /// keeps the prime a priming pass would otherwise let go once the cue runs. `false` (and
     /// nothing loaded) when there is none.
     pub fn load_primed(&mut self, cue: CueId, run: RunId, env: &mut Env<'_>) -> bool {
-        let Some(ready) = self.take_prime(cue, 0, env) else {
+        let (Some(ready), rack) = self.take_prime(cue, 0, env) else {
             return false;
         };
         self.release(run);
@@ -226,6 +228,7 @@ impl Voices {
                 offset: 0,
                 shown: 0,
                 media: cue_media(env.ws, cue),
+                rack,
                 ..rec(cue, run, false)
             },
         );
@@ -240,13 +243,14 @@ impl Voices {
     pub fn prime(&mut self, wanted: &[CueId], max: usize, burst: usize, env: &mut Env<'_>) -> bool {
         let wanted: Vec<CueId> = wanted.iter().copied().take(max).collect();
         let mut made = 0;
+        let mut cut = false;
         self.primes.retain(|cue, p| {
             wanted.contains(cue)
                 && sig_of(env, *cue).as_ref() == Some(&p.sig)
                 && p.ready.scale.local_rate() == rate_for(env, *cue)
                 && (p.ready.stream.handle.is_primed() || !movie_changing(env, *cue))
         });
-        for cue in wanted {
+        for &cue in &wanted {
             if self.primes.contains_key(&cue)
                 || self.by_run.values().any(|id| {
                     self.recs
@@ -263,7 +267,8 @@ impl Voices {
                 continue;
             }
             if made >= burst {
-                return true;
+                cut = true;
+                break;
             }
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
@@ -271,10 +276,12 @@ impl Voices {
                 self.prepare(cue, StartAt::Offset(0), &Reads::default(), env, &mut quiet)
             {
                 made += 1;
-                self.primes.insert(cue, Prime { ready, sig });
+                let rack = None;
+                self.primes.insert(cue, Prime { ready, sig, rack });
             }
         }
-        false
+        self.chains_ahead(&wanted, env);
+        cut
     }
 
     /// Checks the streams of live voices for failures: each failed run is reported once, a

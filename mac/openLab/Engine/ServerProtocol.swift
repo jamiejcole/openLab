@@ -49,7 +49,7 @@ enum WireBrokenReason: String, Hashable, Sendable, Codable, CaseIterable {
 }
 
 enum RuntimeChange: Sendable, Decodable {
-    /// `tailing`: the cue's effects still sound after it ended (absent: false; always false for now).
+    /// `tailing`: the cue's effects still sound after it ended, whatever its state is now (absent: false).
     case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)

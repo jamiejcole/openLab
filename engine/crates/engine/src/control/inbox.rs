@@ -91,6 +91,13 @@ pub enum Inbox {
         ticket: u64,
         partial: Arc<WaveformPartial>,
     },
+    /// The effect chain doc `doc` asked for as `ticket` (internal feedback). Dropped when nobody
+    /// waits for it any more.
+    Chain {
+        doc: super::DocId,
+        ticket: u64,
+        chain: super::chain_builder::BuiltChain,
+    },
     /// The document worker's answer to an open or a recovery scan (internal feedback).
     /// One read runs at a time engine-wide, so its ticket names
     /// the request, and the request the doc.

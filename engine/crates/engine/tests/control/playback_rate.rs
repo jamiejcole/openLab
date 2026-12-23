@@ -600,3 +600,46 @@ fn a_devamp_that_stops_the_cue_ends_it_with_the_pass_at_a_rate_and_while_it_fade
         assert_eq!(state(&s, 1), CueState::Idle, "gliding {gliding}");
     }
 }
+
+/// A delay's time is the clock's, whatever the rate of its cue; while a Fade moves that rate, one
+/// voice takes over from another and the echoes go on: a steady sound stays steady, and the
+/// cue's stop at the end lets them ring.
+#[test]
+fn effects_go_on_at_any_rate_and_while_it_fades() {
+    let click: Vec<f32> = (0..8000)
+        .map(|i| if i < 1600 { 0.5 } else { 0.0 })
+        .collect();
+    for keep in [false, true] {
+        let c = rated(audio(1, &wav(&click), 0), 2.0, keep);
+        let mut s = show(workspace(vec![with_effects(c, &[echo(1, 1600, 0.0)])]));
+        let t0 = go(&mut s) as usize;
+        s.run(3000);
+        let ch = s.channel(0);
+        assert!(
+            ch[t0 + 300..t0 + 500].iter().all(|v| *v > 0.3),
+            "keep {keep}"
+        );
+        assert!(
+            ch[t0 + 1900..t0 + 2100].iter().all(|v| *v > 0.3),
+            "keep {keep}: its echo"
+        );
+        assert!(
+            ch[t0 + 1100..t0 + 1500].iter().all(|v| v.abs() < 0.05),
+            "keep {keep}"
+        );
+    }
+    let c = audio(1, &wav(&dc(80_000, 0.25)), 0);
+    let c = with_effects(c, &[echo(1, 1600, 0.0)]);
+    let mut s = show(workspace(vec![c, rate_fade(2, 1.5, 1.0, true)]));
+    start(&mut s, 1);
+    s.run(4000);
+    let from = s.now() as usize;
+    start(&mut s, 2);
+    s.run(SEC + 1600);
+    let ch = s.channel(0);
+    let end = from + SEC as usize;
+    assert_level(&ch[from..end], 0.5, 0.01, "while the rate moves");
+    assert_level(&ch[end + 100..end + 1400], 0.25, 0.01, "ringing");
+    s.run(4000);
+    assert!(s.control().is_idle());
+}
