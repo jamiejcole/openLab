@@ -605,7 +605,11 @@ impl Effects {
         for effect in &mut self.list {
             if let Body::Own(kind, values) = &mut effect.body {
                 for (spec, value) in kind.params().iter().zip(values.iter_mut()) {
-                    let nearest = spec.nearest(*value);
+                    let nearest = if of == EffectsOf::Fade && medium == Medium::Picture {
+                        spec.nearest_faded(*value)
+                    } else {
+                        spec.nearest(*value)
+                    };
                     if nearest != *value {
                         *value = nearest;
                         issues.push(EffectIssue::Param {

@@ -1432,3 +1432,70 @@ fn effects_of_the_wrong_medium_are_reported_once_a_kind() {
     );
     assert_eq!(pictures_of(&loaded.workspace, 20).len(), 8);
 }
+
+/// A Fade's number for a picture's effect is what the effect goes to or, in a relative Fade, what
+/// is added to it: it may be either whatever the mode is now, so switching the mode both ways, an
+/// undo and a save lose nothing. Past both it is refused in an edit and held at the end in a file;
+/// a cue's own number keeps to its range.
+#[test]
+fn a_fade_keeps_signed_amounts_of_picture_effects_through_its_modes() {
+    let mut ws = picture_cues();
+    let mut history = History::new();
+    let list = json!([eq_of("colour", 1), eq_of("temperature", 2)]);
+    for n in [20, 22] {
+        history
+            .execute(&mut ws, set(n, pictures(list.clone())))
+            .unwrap();
+    }
+    let number = |effect, key, v| param(effect, key, ParamValue::Number(v));
+    let mode = |mode: &str| {
+        let fields = json!({ "mode": mode });
+        let value = serde_json::from_value(json!({ "type": "kind_fields", "value": fields }));
+        set(22, value.unwrap())
+    };
+    history.execute(&mut ws, mode("relative")).unwrap();
+    // Contrast is 0 to 4, so 4 wide either way; kelvin 4000 to 25000, 21000 wide.
+    for edit in [
+        number(1, "contrast", -4.0),
+        number(2, "kelvin", 25_000.0),
+        number(2, "kelvin", -21_000.0),
+    ] {
+        history.execute(&mut ws, picture_edit(22, edit)).unwrap();
+    }
+    for edit in [
+        number(1, "contrast", -4.1),
+        number(1, "contrast", 4.1),
+        number(2, "kelvin", -21_001.0),
+        number(2, "kelvin", 25_001.0),
+    ] {
+        let error = history
+            .execute(&mut ws, picture_edit(22, edit))
+            .unwrap_err();
+        assert!(refused(&error), "{error:?}");
+    }
+    let own = picture_edit(20, number(1, "contrast", -1.0));
+    assert!(refused(&history.execute(&mut ws, own).unwrap_err()));
+
+    let held = pictures_of(&ws, 22);
+    assert_eq!(held[0].param("contrast"), Some(ParamValue::Number(-4.0)));
+    for m in ["absolute", "relative", "absolute"] {
+        history.execute(&mut ws, mode(m)).unwrap();
+        assert_eq!(pictures_of(&ws, 22), held, "{m}");
+    }
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.warnings, []);
+    assert_eq!(pictures_of(&loaded.workspace, 22), held);
+    history.undo(&mut ws).unwrap();
+    assert_eq!(pictures_of(&ws, 22), held);
+
+    let far = save_show(&ws).unwrap().replace("-4.0", "-40.0");
+    let loaded = load_show(&far).unwrap();
+    assert_eq!(
+        issues(&loaded.warnings),
+        [EffectIssue::Param {
+            kind: EffectKind::Colour,
+            param: "contrast"
+        }]
+    );
+    assert_eq!(pictures_of(&loaded.workspace, 22), held);
+}

@@ -250,6 +250,22 @@ impl ParamSpec {
     }
 }
 
+impl ParamSpec {
+    /// As [`Self::nearest`], for what a Fade cue holds for a number of a picture: what it goes to
+    /// (its range) or, in a relative Fade, what is added to it (from minus to plus the width of
+    /// its range). Both whatever the Fade's mode is now, so a change of the mode loses nothing;
+    /// the Fade holds what comes of it within the range when it runs.
+    pub(crate) fn nearest_faded(&self, value: ParamValue) -> ParamValue {
+        match (&self.range, value) {
+            (ParamRange::Number { min, max, .. }, ParamValue::Number(v)) if !v.is_nan() => {
+                let width = max - min;
+                ParamValue::Number(v.clamp(min.min(-width), max.max(width)))
+            }
+            _ => self.nearest(value),
+        }
+    }
+}
+
 const fn switch(key: &'static str, default: bool) -> ParamSpec {
     ParamSpec {
         key: Cow::Borrowed(key),

@@ -1976,6 +1976,46 @@ fn a_relative_fade_adds_to_a_picture_effect_and_every_target_is_within_range() {
     );
 }
 
+/// A relative Fade lowers a number whose range starts at 0 by a negative amount, and stops at the
+/// range's end; a second one, taking over halfway, adds to where the first has it. In absolute mode
+/// an amount left from the other mode goes no further than the range.
+#[test]
+fn a_relative_fade_lowers_contrast_and_stops_at_the_end_of_its_range() {
+    let fade = |n, mode, contrast: f64| {
+        let params = serde_json::json!({ "contrast": contrast });
+        let list = serde_json::json!([picture_effect(1, "colour", params, &["contrast"])]);
+        effects_fade(n, 1.0, mode, list)
+    };
+    let mut rig = rig(vec![
+        graded(0.0),
+        fade(2, FadeMode::Relative, -0.5),
+        fade(3, FadeMode::Relative, -0.25),
+        fade(4, FadeMode::Relative, -3.0),
+        fade(5, FadeMode::Absolute, -0.5),
+    ]);
+    rig.start(0, 1);
+    assert_eq!(
+        effect_ramps(&rig.start(0, 2)),
+        vec![(CONTRAST, 0, 0.5, 1000)]
+    );
+    assert_eq!(
+        effect_ramps(&rig.start(500, 3)),
+        vec![(CONTRAST, 500, 0.5, 1000)]
+    );
+    assert_eq!(rig.level(1, CONTRAST, 500), Some(0.75));
+    assert!(effect_ramps(&rig.stop(600, 2)).is_empty());
+    rig.tick(1500);
+    assert_eq!(
+        effect_ramps(&rig.start(2000, 4)),
+        vec![(CONTRAST, 2000, 0.0, 1000)]
+    );
+    rig.at(3000, Input::RevertFade { cue: id(4) });
+    assert_eq!(
+        effect_ramps(&rig.start(3000, 5)),
+        vec![(CONTRAST, 3000, 0.0, 1000)]
+    );
+}
+
 /// Flow 9: a Fade of picture effects alone has something to fade, unless none of their numbers is
 /// ticked or its target has no picture; and it is broken, naming the effect and its list, while
 /// its target lacks one it moves. An effect of the sound under the same id is another.
