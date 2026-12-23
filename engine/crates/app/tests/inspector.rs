@@ -168,7 +168,7 @@ fn a_groups_mode_is_chosen_and_undone() {
 fn a_network_cues_message_is_typed_as_one_line_and_its_fade_chosen() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Network", "Settings");
-    // Enter starts a new line in the message: a click elsewhere ends typing.
+    // A click elsewhere ends typing, as Enter does.
     let at = widget(&s, Role::TextInput, "Message").center();
     s.click_at(at, PLAIN);
     s.type_text(r#"/light 3 0.5 "two words" \T"#);
@@ -190,7 +190,7 @@ fn a_network_cues_message_is_typed_as_one_line_and_its_fade_chosen() {
     fill(&mut s, "Duration", "2");
     choose(&mut s, "Fade", "1D fade");
     choose(&mut s, "Messages a second", "60 fps");
-    assert!(s.shows("Put #v# in the message"));
+    assert!(s.shows("with #v# where the fade's value goes"));
     let CueKind::Network { send, .. } = &cue(&s).kind else {
         panic!("not a network cue");
     };

@@ -702,12 +702,13 @@ impl App {
         action: Action,
     ) -> bool {
         let mut waiting = Vec::new();
+        let mut refused = false;
         // An action that has had its wait is not asked for another.
         if self.waited {
             for &key in keys {
-                self.finish_typing(ctx, key);
+                refused |= self.finish_typing(ctx, key);
             }
-            return false;
+            return refused;
         }
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
@@ -721,7 +722,15 @@ impl App {
                     waiting.push(key);
                 }
             }
-            self.finish_typing(ctx, key);
+            refused |= self.finish_typing(ctx, key);
+        }
+        // A refused value stops the action, and says why.
+        if refused {
+            for window in &mut self.windows {
+                window.settings.forget_end();
+                window.inspector.forget_list_end();
+            }
+            return true;
         }
         if waiting.is_empty() {
             return false;
@@ -768,7 +777,8 @@ impl App {
     }
 
     /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
-    fn finish_typing(&mut self, ctx: &Context, key: DocKey) {
+    /// True when what was typed was refused.
+    fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
         let mut out = Vec::new();
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
@@ -785,7 +795,9 @@ impl App {
                 now: 0.0,
             });
         }
+        let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
+        refused
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {

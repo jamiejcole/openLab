@@ -7,7 +7,7 @@
 //! of them.
 
 use eframe::egui::{self, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
-use openlab_core::{Command, Cue, CueId, CueKind, FadeMode, FadePath, MAX_PATH_VALUE, Pair};
+use openlab_core::{Command, Cue, CueId, CueKind, FadePath, MAX_PATH_VALUE, Pair};
 
 use super::{Chosen, Entry, entry, geometry as picture, pick, pick_sized, tick};
 use crate::cues::{self, Field};
@@ -43,7 +43,8 @@ const ZOOM: f64 = 1.25;
 #[derive(Debug, Default)]
 pub struct Canvas {
     canvas: Drawing,
-    cue: Option<CueId>,
+    /// The cue or cues shown, whose points are the ones chosen.
+    cues: Option<u128>,
     by_axis: bool,
 }
 
@@ -56,9 +57,10 @@ impl Canvas {
         self.canvas.frame_ended();
     }
 
-    /// Another Fade shown has none of the last one's points chosen.
-    fn show_cue(&mut self, cue: CueId) {
-        if self.cue.replace(cue) != Some(cue) {
+    /// Another cue shown has none of the last one's points chosen, and a drag begun on the last
+    /// one is over.
+    fn show_cue(&mut self, cues: u128) {
+        if self.cues.replace(cues) != Some(cues) {
             self.by_axis = false;
             self.canvas.forget();
         }
@@ -70,22 +72,24 @@ pub fn follows(view: &View<'_>, cue: &Cue) -> bool {
     rules::on(&view.win.sent.cue(view.out, cue).kind)
 }
 
-/// Changes the path of the Fade `id`, from what the edits before this one leave of it. What was
-/// being typed goes first.
-fn edit(view: &mut View<'_>, id: CueId, join: Option<String>, apply: impl FnOnce(&mut FadePath)) {
+/// Changes the path of each cue of `ids`, from what the edits before this one leave of it, as
+/// one undo step. What was being typed goes first.
+fn edit(view: &mut View<'_>, ids: &[CueId], join: Option<String>, apply: impl Fn(&mut FadePath)) {
     end_typing(view);
-    let Some(stored) = view.doc.store.cue(id) else {
-        return;
-    };
-    let now = view.win.sent.cue(view.out, stored);
-    let command = cues::change(&now, |kind| {
-        if let CueKind::Fade { path, .. } = kind {
-            apply(path);
-        }
-    });
-    if let Some(command) = command {
+    let commands = shown(view, ids)
+        .iter()
+        .filter_map(|cue| cues::change(cue, |kind| rules::update(kind, &apply)))
+        .collect();
+    if let Some(command) = cues::all(commands) {
         view.out.push(Do::Edit(command, join));
     }
+}
+
+/// The cues of `ids` as the edits sent leave them.
+fn shown(view: &View<'_>, ids: &[CueId]) -> Vec<Cue> {
+    let cues = ids.iter().filter_map(|id| view.doc.store.cue(*id));
+    cues.map(|cue| view.win.sent.cue(view.out, cue).into_owned())
+        .collect()
 }
 
 fn end_typing(view: &mut View<'_>) {
@@ -105,7 +109,7 @@ pub fn switch(ui: &mut Ui, view: &mut View<'_>, id: CueId, on: bool) {
     if let Some(to) = ctl::segments(ui, salt, &parts, at, Size::Small, Some(76.0))
         && (to == 1) != on
     {
-        edit(view, id, None, |path| path.on = to == 1);
+        edit(view, &[id], None, |path| path.on = to == 1);
     }
 }
 
@@ -120,7 +124,7 @@ pub fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(path) = rules::of(&cue.kind) else {
         return;
     };
-    view.win.inspector.path.show_cue(cue.id);
+    view.win.inspector.path.show_cue(chosen.key);
     ui.spacing_mut().interact_size.y = Size::Small.height();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -130,15 +134,15 @@ pub fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         let now = if view.win.inspector.path.by_axis {
             Moves::Chosen
         } else {
-            Moves::of(path)
+            Moves::of(&path)
         };
         if let Some(to) = pick(ui, strings::PATH_MOVES, width, Some(&now), &items) {
             use openlab_core::PathAxis::{None as Nothing, TranslationX, TranslationY};
             view.win.inspector.path.by_axis = to == Moves::Chosen;
             match to {
-                Moves::Nothing => edit(view, cue.id, None, |p| (p.x, p.y) = (Nothing, Nothing)),
+                Moves::Nothing => edit(view, &[cue.id], None, |p| (p.x, p.y) = (Nothing, Nothing)),
                 Moves::Position => {
-                    edit(view, cue.id, None, |p| {
+                    edit(view, &[cue.id], None, |p| {
                         (p.x, p.y) = (TranslationX, TranslationY);
                     });
                 }
@@ -169,8 +173,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, whole: Rect) {
     let Some(path) = rules::of(&cue.kind) else {
         return;
     };
-    view.win.inspector.path.show_cue(cue.id);
-    let by_axis = view.win.inspector.path.by_axis || Moves::of(path) == Moves::Chosen;
+    view.win.inspector.path.show_cue(chosen.key);
+    let by_axis = view.win.inspector.path.by_axis || Moves::of(&path) == Moves::Chosen;
     let free = !view.doc.show_mode();
     let line = Look::from(ui).line;
     let from = whole.left() + if by_axis { AXES_W } else { 0.0 };
@@ -187,6 +191,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, whole: Rect) {
         settings(ui, view, chosen, column(to + 1.0, to + 1.0 + SETTINGS_W));
     });
     canvas(ui, view, chosen, column(from, to));
+}
+
+/// A Network cue's 2D path: the canvas in `board`, the settings down `column`.
+pub fn network(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, board: Rect, column: Rect) {
+    view.win.inspector.path.show_cue(chosen.key);
+    let free = !view.doc.show_mode();
+    ui.add_enabled_ui(free, |ui| settings(ui, view, chosen, column));
+    canvas(ui, view, chosen, board);
 }
 
 /// The two values the path moves, chosen one by one.
@@ -209,7 +221,7 @@ fn axes(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, column: Rect) {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 lead(ui, name);
                 if let Some(to) = pick(ui, name, 96.0, Some(&now), &items) {
-                    edit(view, cue.id, None, |p| {
+                    edit(view, &[cue.id], None, |p| {
                         *(if is_x { &mut p.x } else { &mut p.y }) = to;
                     });
                 }
@@ -224,13 +236,9 @@ fn number(text: &str) -> Option<f64> {
     text.trim().parse().ok().filter(|v: &f64| v.is_finite())
 }
 
-/// The edit that sets one part of a Fade's path.
+/// The edit that sets one part of a cue's path.
 fn part(cue: &Cue, set: impl FnOnce(&mut FadePath)) -> Option<Command> {
-    cues::change(cue, |kind| {
-        if let CueKind::Fade { path, .. } = kind {
-            set(path);
-        }
-    })
+    cues::change(cue, |kind| rules::update(kind, set))
 }
 
 fn size_typed(cue: &Cue, text: &str, wide: bool) -> Typed {
@@ -256,9 +264,16 @@ fn merge_text(path: &FadePath) -> String {
 }
 
 /// The path's settings: the canvas's box, the merge, how the path is followed, and at the foot
-/// the zoom and the reset. They scroll in a short tab.
+/// the zoom and the reset. A Network cue's has no merge, and how its path is followed stands at
+/// the foot. They scroll in a short tab.
 fn settings(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, column: Rect) {
-    let cue = chosen.first();
+    let ids = ids(chosen);
+    let network = matches!(chosen.first().kind, CueKind::Network { .. });
+    let high = if network {
+        2.0 * Size::Small.check() + 6.0 + 8.0 + FOOT
+    } else {
+        FOOT
+    };
     ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
         ui.set_clip_rect(column.intersect(ui.clip_rect()));
         ScrollArea::vertical()
@@ -275,10 +290,18 @@ fn settings(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, column: Rect) 
                     settings_rows(ui, view, chosen);
                     ui.min_rect().bottom()
                 });
-                let foot = (top.y + column.height() - 10.0 - FOOT).max(under + 8.0);
+                let foot = (top.y + column.height() - 10.0 - high).max(under + 8.0);
                 let foot =
-                    Rect::from_min_size(pos2(top.x + 10.0, foot), vec2(SETTINGS_W - 20.0, FOOT));
-                settings_foot(ui, view, cue.id, foot);
+                    Rect::from_min_size(pos2(top.x + 10.0, foot), vec2(SETTINGS_W - 20.0, high));
+                if network {
+                    let checks = foot.with_max_y(foot.bottom() - FOOT - 8.0);
+                    picture::within(ui, checks, |ui| {
+                        ui.spacing_mut().item_spacing.y = 6.0;
+                        ui.spacing_mut().interact_size.y = Size::Small.check();
+                        ticks(ui, view, chosen);
+                    });
+                }
+                settings_foot(ui, view, &ids, foot.with_min_y(foot.bottom() - FOOT));
                 // Clear of the column's foot.
                 let whole = Rect::from_min_max(top, foot.max + vec2(0.0, 10.0));
                 ui.expand_to_include_rect(whole);
@@ -286,10 +309,26 @@ fn settings(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, column: Rect) 
     });
 }
 
+/// Rounded and Repeat.
+fn ticks(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let read =
+        |which: fn(&FadePath) -> bool| move |c: &Cue| rules::of(&c.kind).is_some_and(|p| which(&p));
+    if let Some(on) = tick(ui, chosen, strings::PATH_SMOOTH, read(|p| p.smooth)) {
+        edit(view, &ids(chosen), None, |p| p.smooth = on);
+    }
+    if let Some(on) = tick(ui, chosen, strings::PATH_LOOP, read(|p| p.looped)) {
+        edit(view, &ids(chosen), None, |p| p.looped = on);
+    }
+}
+
+fn ids(chosen: Chosen<'_>) -> Vec<CueId> {
+    chosen.iter().map(|c| c.id).collect()
+}
+
 /// The foot's glyphs.
 const FOOT: f32 = 15.0;
 
-fn settings_foot(ui: &mut Ui, view: &mut View<'_>, id: CueId, foot: Rect) {
+fn settings_foot(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], foot: Rect) {
     let at = |x: f32| Rect::from_min_size(pos2(x, foot.top()), vec2(FOOT, FOOT));
     let out = at(foot.left());
     let further = at(out.right() + 4.0);
@@ -307,7 +346,7 @@ fn settings_foot(ui: &mut Ui, view: &mut View<'_>, id: CueId, foot: Rect) {
     }
     if button(at(foot.right() - FOOT), Icon::Reset, strings::PATH_RESET) {
         view.win.inspector.path.canvas.choose(Vec::new());
-        edit(view, id, None, |p| p.points.clear());
+        edit(view, ids, None, |p| p.points.clear());
     }
 }
 
@@ -326,19 +365,19 @@ fn glyph(ui: &mut Ui, icon: Icon, name: &str) -> egui::Response {
 }
 
 fn settings_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let id = chosen.first().id;
+    let network = matches!(chosen.first().kind, CueKind::Network { .. });
     let names = [
         strings::PATH_WIDTH,
         strings::PATH_HEIGHT,
         strings::PATH_MERGE,
     ];
-    let wide = names
+    let names = || names.iter().take(if network { 2 } else { 3 });
+    let wide = names()
         .map(|n| ctl::text_width(ui, n, Size::Small).ceil())
-        .into_iter()
         .fold(0.0, f32::max);
     ui.spacing_mut().item_spacing.y = 8.0;
     ui.spacing_mut().interact_size.y = FIELD_H;
-    for name in names {
+    for &name in names() {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             picture::row_label(ui, wide, name);
@@ -350,7 +389,7 @@ fn settings_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 chosen,
                 name,
                 move |c| match rules::of(&c.kind) {
-                    Some(p) if is_merge => merge_text(p),
+                    Some(p) if is_merge => merge_text(&p),
                     Some(p) => crate::geometry::number(if is_wide { p.width } else { p.height }),
                     None => String::new(),
                 },
@@ -372,14 +411,10 @@ fn settings_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             }
         });
     }
-    ui.add_space(4.0);
-    ui.spacing_mut().item_spacing.y = 6.0;
-    let read = |which: fn(&FadePath) -> bool| move |c: &Cue| rules::of(&c.kind).is_some_and(which);
-    if let Some(on) = tick(ui, chosen, strings::PATH_SMOOTH, read(|p| p.smooth)) {
-        edit(view, id, None, |p| p.smooth = on);
-    }
-    if let Some(on) = tick(ui, chosen, strings::PATH_LOOP, read(|p| p.looped)) {
-        edit(view, id, None, |p| p.looped = on);
+    if !network {
+        ui.add_space(4.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ticks(ui, view, chosen);
     }
 }
 
@@ -387,6 +422,7 @@ fn settings_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// All of it looks as on a dark window, in light too.
 fn canvas(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
     let (id, locked) = (chosen.first().id, view.doc.show_mode());
+    let ids = ids(chosen);
     let ctx = ui.ctx().clone();
     let canvas_id = egui::Id::unique("fade path canvas");
     // Clicks only: a widget that also takes drags gets the press on a button drawn over it. The
@@ -410,22 +446,22 @@ fn canvas(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
         return;
     };
     let made = {
-        let mode = match cue.kind {
-            CueKind::Fade { mode, .. } => mode,
-            _ => FadeMode::Absolute,
+        // Only a Fade has a target whose place to mark.
+        let home = match cue.kind {
+            CueKind::Fade { mode, .. } => super::fade_geometry::target(&view.doc.store, &cue)
+                .and_then(|t| crate::geometry::geometry(&t.kind))
+                .map(|from| rules::home(&path, mode, from)),
+            _ => None,
         };
-        let home = super::fade_geometry::target(&view.doc.store, &cue)
-            .and_then(|t| crate::geometry::geometry(&t.kind))
-            .map(|from| rules::home(path, mode, from));
         let canvas = &mut view.win.inspector.path.canvas;
-        canvas.show(ui, &response, path, home, locked)
+        canvas.show(ui, &response, &path, home, locked)
     };
     for one in made {
         match one {
             Made::Began => view.win.inspector.new_gesture(),
             Made::Points { points, drag } => {
                 let join = drag.then(|| view.win.inspector.gesture_key()).flatten();
-                edit(view, id, join, |p| p.points = points);
+                edit(view, &ids, join, |p| p.points.clone_from(&points));
             }
             Made::Full => view.out.push(Do::Refuse(strings::PATH_TOO_MANY.to_owned())),
         }
@@ -434,14 +470,14 @@ fn canvas(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         *ui.visuals_mut() = ctx.style_of(egui::Theme::Dark).visuals.clone();
-        origin(ui, view, id, rect, locked);
-        point_fields(ui, view, id, rect, locked);
-        tools(ui, view, id, rect, locked);
+        origin(ui, view, &ids, id, rect, locked);
+        point_fields(ui, view, chosen, rect, locked);
+        tools(ui, view, &ids, id, rect, locked);
     });
     view.look = outer;
 }
 
-fn origin(ui: &mut Ui, view: &mut View<'_>, id: CueId, rect: Rect, locked: bool) {
+fn origin(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], id: CueId, rect: Rect, locked: bool) {
     let now = path_now(view, id).origin;
     let items = rules::ORIGINS.map(|o| (o, strings::path_origin(o).to_owned()));
     let width = ctl::popup_width(ui, &items.each_ref().map(|i| i.1.as_str()), Size::Mini);
@@ -456,7 +492,7 @@ fn origin(ui: &mut Ui, view: &mut View<'_>, id: CueId, rect: Rect, locked: bool)
         .inner
     });
     if let Some(to) = picked.inner {
-        edit(view, id, None, |p| p.origin = to);
+        edit(view, ids, None, |p| p.origin = to);
     }
 }
 
@@ -464,24 +500,25 @@ fn origin(ui: &mut Ui, view: &mut View<'_>, id: CueId, rect: Rect, locked: bool)
 fn path_now(view: &View<'_>, id: CueId) -> FadePath {
     let stored = view.doc.store.cue(id);
     stored
-        .and_then(|cue| rules::of(&view.win.sent.cue(view.out, cue).kind).cloned())
+        .and_then(|cue| {
+            rules::of(&view.win.sent.cue(view.out, cue).kind).map(std::borrow::Cow::into_owned)
+        })
         .unwrap_or_default()
 }
 
 /// The chosen points' values, at the canvas's foot: typing sets them all.
-fn point_fields(ui: &mut Ui, view: &mut View<'_>, id: CueId, rect: Rect, locked: bool) {
+fn point_fields(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect, locked: bool) {
     const WIDE: f32 = 64.0;
-    let Some(stored) = view.doc.store.cue(id) else {
+    let cues = shown(view, &ids(chosen));
+    let cues: Vec<&Cue> = cues.iter().collect();
+    let Some(chosen) = Chosen::new(&cues) else {
         return;
     };
-    let cue = view.win.sent.cue(view.out, stored).into_owned();
-    let count = rules::of(&cue.kind).map_or(0, |p| p.points.len());
+    let count = rules::of(&chosen.first().kind).map_or(0, |p| p.points.len());
     let points = view.win.inspector.path.canvas.chosen(count);
     if points.is_empty() {
         return;
     }
-    let cue = &cue;
-    let chosen = Chosen::one(&cue);
     let size = vec2(2.0 * WIDE + 8.0, FIELD_H);
     let room = Rect::from_min_size(rect.right_bottom() - vec2(8.0, 8.0) - size, size);
     ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| {
@@ -513,7 +550,8 @@ fn coordinate(p: &Pair, is_x: bool) -> f64 {
 }
 
 fn point_text(cue: &Cue, chosen: &[usize], is_x: bool) -> String {
-    let points = rules::of(&cue.kind).map_or(&[][..], |p| &p.points);
+    let path = rules::of(&cue.kind);
+    let points = path.as_deref().map_or(&[][..], |p| &p.points);
     let mut values = chosen
         .iter()
         .filter_map(|i| points.get(*i))
@@ -541,7 +579,7 @@ fn point_typed(cue: &Cue, chosen: &[usize], text: &str, is_x: bool) -> Typed {
 }
 
 /// The tools down the canvas's left, and the help button at its foot. They scroll in a short tab.
-fn tools(ui: &mut Ui, view: &mut View<'_>, id: CueId, rect: Rect, locked: bool) {
+fn tools(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], id: CueId, rect: Rect, locked: bool) {
     let picks = [
         (Tool::Select, Icon::SelectBox, strings::PATH_SELECT),
         (Tool::Draw, Icon::Pencil, strings::PATH_DRAW),
@@ -596,7 +634,7 @@ fn tools(ui: &mut Ui, view: &mut View<'_>, id: CueId, rect: Rect, locked: bool) 
                         end_typing(view);
                         let points = path_now(view, id).points;
                         let points = view.win.inspector.path.canvas.changed(change, &points);
-                        edit(view, id, None, |p| p.points = points);
+                        edit(view, ids, None, |p| p.points.clone_from(&points));
                     }
                 }
                 let at = pos2(board.center().x - HELP / 2.0, board.bottom() - 8.0 - HELP);

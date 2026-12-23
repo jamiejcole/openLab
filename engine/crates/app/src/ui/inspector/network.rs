@@ -1,29 +1,72 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Network cue's settings: where it sends, how often over its duration, and its message as one
-//! line of text.
+//! A Network cue's Settings tab, laid out as the macOS app's: the destination row (where it sends,
+//! its fade, the rate, the number type, the duration and Send), its message as one line of text,
+//! beside a fade what the fade needs (`network_fade`), and at the foot what to type.
 
-use eframe::egui::{self, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align, Layout, Rect, TextEdit, Ui, pos2, vec2};
 use openlab_core::protocol::TransportAction;
 use openlab_core::{
-    Cue, CueKind, CueProperty, NetworkFadeType, NetworkPatchId, NetworkSend, VALUE_TOKEN, X_TOKEN,
-    Y_TOKEN,
+    Cue, CueKind, CueProperty, NetworkFadeType, NetworkNumberType, NetworkPatchId, NetworkSend,
+    VALUE_TOKEN, X_TOKEN, Y_TOKEN,
 };
 
-use super::{Chosen, change, pick, pick_sized, popup_width, set, short, typed};
+use super::geometry::within;
+use super::{
+    Chosen, Entry, change, entry, network_fade, notes_keys, pick, pick_sized, popup_width, set,
+    typed_in,
+};
 use crate::cues::{self, Field};
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::window::{Do, View};
 use crate::{message, strings};
 
-/// The rates offered, messages a second.
-const RATES: [u32; 14] = [1, 2, 5, 10, 15, 20, 24, 25, 30, 48, 50, 60, 100, 120];
+/// The rates the pop-up offers, messages a second; a cue's other rate (set by OSC) is one more.
+const RATES: [u32; 7] = [1, 10, 20, 30, 60, 100, 120];
 
-fn send(cue: &Cue) -> Option<&NetworkSend> {
+/// Under the tab's top, and in from its sides.
+const TOP: f32 = 8.0;
+const SIDE_IN: f32 = 12.0;
+/// The destination row's height, and the room between its pieces.
+const ROW: f32 = 24.0;
+const GAP: f32 = 6.0;
+/// The least the destination and the number type give way to.
+const LEAST_POPUP: f32 = 60.0;
+/// The foot's height, the column's width, and the message's beside a fade.
+pub const FOOT: f32 = 36.0;
+pub const COLUMN: f32 = 148.0;
+const MESSAGE: f32 = 324.0;
+const MESSAGE_SHARE: f32 = 0.28;
+const DURATION_W: f32 = 80.0;
+
+/// What stands beside the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fade {
+    /// Nothing: no fade, or cues whose fades differ.
+    None,
+    Curve,
+    Path,
+}
+
+pub fn send(cue: &Cue) -> Option<&NetworkSend> {
     match &cue.kind {
         CueKind::Network { send, .. } => Some(send),
         _ => None,
     }
+}
+
+/// Makes the same change to how each chosen cue sends; `join` names a drag's one undo step.
+pub fn change_send(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    join: Option<String>,
+    edit: impl Fn(&mut NetworkSend),
+) {
+    change(view, chosen, join, |kind| {
+        if let CueKind::Network { send, .. } = kind {
+            edit(send);
+        }
+    });
 }
 
 fn line(cue: &Cue) -> String {
@@ -33,34 +76,188 @@ fn line(cue: &Cue) -> String {
     }
 }
 
-/// Why a cue's fade changes nothing it sends: its message has no place for the values.
-fn misses_token(cue: &Cue) -> Option<&'static str> {
-    let line = line(cue);
-    match send(cue)?.fade_type {
-        NetworkFadeType::Fade1d if !line.contains(VALUE_TOKEN) => Some(strings::TOKEN_1D),
-        NetworkFadeType::Fade2d if !(line.contains(X_TOKEN) && line.contains(Y_TOKEN)) => {
-            Some(strings::TOKEN_2D)
-        }
-        _ => None,
+fn hint_for(fade: Option<NetworkFadeType>) -> &'static str {
+    match fade {
+        Some(NetworkFadeType::Fade1d) => strings::NET_HINT_1D,
+        Some(NetworkFadeType::Fade2d) => strings::NET_HINT_2D,
+        _ => strings::NET_HINT,
     }
 }
 
-pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let store = &view.doc.store;
-    let change_send = |view: &mut View<'_>, edit: &dyn Fn(&mut NetworkSend)| {
-        change(view, chosen, None, |kind| {
-            if let CueKind::Network { send, .. } = kind {
-                edit(send);
-            }
-        });
+/// Whether a cue's message cannot be sent as it is: no address, or no place for its fade's values.
+fn lacking(cue: &Cue) -> bool {
+    let CueKind::Network { address, send, .. } = &cue.kind else {
+        return false;
     };
+    let line = line(cue);
+    !address.starts_with('/')
+        || match send.fade_type {
+            NetworkFadeType::Fade1d => !line.contains(VALUE_TOKEN),
+            NetworkFadeType::Fade2d => !line.contains(X_TOKEN) || !line.contains(Y_TOKEN),
+            NetworkFadeType::None => false,
+        }
+}
+
+pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    // As the edits not answered yet leave the cues, so the next one builds on them.
+    let cues: Vec<Cue> = chosen
+        .iter()
+        .map(|c| view.win.sent.cue(view.out, c).into_owned())
+        .collect();
+    let cues: Vec<&Cue> = cues.iter().collect();
+    let Some(chosen) = Chosen::new(&cues) else {
+        return;
+    };
+    let fade = match chosen.same(|c| send(c).map(|s| s.fade_type)).flatten() {
+        Some(NetworkFadeType::Fade1d) => Fade::Curve,
+        Some(NetworkFadeType::Fade2d) => Fade::Path,
+        _ => Fade::None,
+    };
+    let whole = ui.max_rect();
+    let look = view.look;
+    let from = view.out.len();
+    let row = Rect::from_min_max(
+        whole.min + vec2(SIDE_IN, TOP),
+        pos2(whole.right() - SIDE_IN, whole.top() + TOP + ROW),
+    );
+    let send_now = destination_row(ui, view, chosen, row);
+
+    let rule = |ui: &Ui, rect: Rect| ui.painter().rect_filled(rect, 0, look.line);
+    let top = row.bottom() + TOP;
+    rule(ui, Rect::from_x_y_ranges(whole.x_range(), top..=top + 1.0));
+    let foot = (whole.bottom() - FOOT).max(top + 1.0);
+    let column = whole.right() - COLUMN;
+    let beside = fade != Fade::None;
+    let right = if beside {
+        let wide = MESSAGE.min(whole.width() * MESSAGE_SHARE).floor();
+        whole.left() + SIDE_IN + wide
+    } else {
+        whole.right() - SIDE_IN
+    };
+    let message = Rect::from_min_max(
+        pos2(whole.left() + SIDE_IN, top + 1.0 + TOP),
+        pos2(right, (foot - TOP).max(top + 1.0 + TOP + 20.0)),
+    );
+    message_box(ui, view, chosen, message);
+    let foot_end = if beside { column } else { whole.right() };
+    rule(
+        ui,
+        Rect::from_x_y_ranges(whole.left()..=foot_end, foot..=foot + 1.0),
+    );
+    let board = Rect::from_x_y_ranges(message.right() + SIDE_IN..=column, top + 1.0..=foot);
+    let mut hint_end = if beside { column - 10.0 } else { right };
+    match fade {
+        Fade::None => {}
+        Fade::Curve => {
+            let side = Rect::from_x_y_ranges(column..=whole.right(), top + 1.0..=whole.bottom());
+            network_fade::curve(ui, view, chosen, board, side);
+        }
+        Fade::Path => {
+            let side = Rect::from_x_y_ranges(column..=whole.right(), top + 1.0..=whole.bottom());
+            network_fade::path(ui, view, chosen, board.with_max_x(column - 1.0), side);
+            let centre = whole.bottom() - FOOT / 2.0;
+            hint_end = network_fade::preview(ui, view, column - 10.0, centre) - 10.0;
+        }
+    }
+    hint(
+        ui,
+        view,
+        chosen,
+        whole.left() + SIDE_IN,
+        hint_end,
+        whole.bottom() - FOOT / 2.0,
+    );
+
+    // Last, so that what was being typed goes before it; refused, nothing is sent.
+    let refused = view
+        .out
+        .iter()
+        .skip(from)
+        .any(|d| matches!(d, Do::Refuse(_)));
+    if send_now && !refused && !view.doc.show_mode() {
+        let actions = chosen
+            .iter()
+            .map(|c| TransportAction::Preview { cue: c.id })
+            .collect();
+        view.out.push(Do::Transport(actions));
+    }
+}
+
+/// The row: whether Send was clicked.
+fn destination_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, row: Rect) -> bool {
+    let store = &view.doc.store;
     let look = view.look;
     let lead = |ui: &mut Ui, text: &str| {
         ctl::label(ui, text, ctl::font(Size::Small), look.label_dim, None);
     };
-    ui.spacing_mut().item_spacing.y = 8.0;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
+    let along = |ui: &mut Ui, room: Rect, layout: Layout, add: &mut dyn FnMut(&mut Ui)| {
+        let builder = egui::UiBuilder::new().max_rect(room).layout(layout);
+        ui.scope_builder(builder, |ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            ui.spacing_mut().interact_size.y = Size::Small.height();
+            add(ui);
+            ui.min_rect()
+        })
+        .inner
+    };
+
+    // The duration and Send stand at the row's end.
+    let mut send_now = false;
+    let end = along(ui, row, Layout::right_to_left(Align::Center), &mut |ui| {
+        send_now = ctl::Button::new(strings::SEND).show(ui).clicked();
+        entry(
+            ui,
+            view,
+            chosen,
+            strings::DURATION,
+            |cue| Field::Duration.text(store, cue),
+            |store, cue, text| Field::Duration.command(store, cue, text),
+            Entry::new(DURATION_W),
+        );
+        lead(ui, strings::DURATION);
+    });
+
+    let timed = chosen.iter().all(|c| send(c).is_some_and(|s| s.is_timed()));
+    let fades = [
+        NetworkFadeType::None,
+        NetworkFadeType::Fade1d,
+        NetworkFadeType::Fade2d,
+    ]
+    .map(|f| (f, strings::network_fade(f, timed).to_owned()));
+    let mut rates: Vec<u32> = chosen.iter().filter_map(|c| Some(send(c)?.fps)).collect();
+    rates.extend(RATES);
+    rates.sort_unstable();
+    rates.dedup();
+    let rates: Vec<_> = rates
+        .into_iter()
+        .map(|r| (r, strings::per_second(r)))
+        .collect();
+    let numbers = [NetworkNumberType::Floats, NetworkNumberType::Integers]
+        .map(|n| (n, strings::network_numbers(n).to_owned()));
+    let shows_numbers = chosen
+        .iter()
+        .any(|c| send(c).is_some_and(|s| s.fade_type != NetworkFadeType::None));
+
+    let fade_w = popup_width(ui, fades.iter().map(|f| f.1.as_str()), Size::Small);
+    let rate_w = popup_width(ui, rates.iter().map(|r| r.1.as_str()), Size::Small);
+    let number_full = popup_width(ui, numbers.iter().map(|n| n.1.as_str()), Size::Small);
+    let words = [
+        strings::DESTINATION,
+        strings::NET_FADE,
+        strings::NET_AT,
+        strings::NET_AS,
+    ];
+    let words: f32 = words
+        .iter()
+        .map(|w| ctl::text_width(ui, w, Size::Small).ceil())
+        .sum();
+    let left = row.with_max_x((end.left() - GAP).max(row.left()));
+    let spare = left.width() - words - fade_w - rate_w - 7.0 * GAP;
+    let number_w = number_full.min((spare - LEAST_POPUP).max(LEAST_POPUP));
+    let destination_w = (spare - number_w).max(LEAST_POPUP).floor();
+
+    along(ui, left, Layout::left_to_right(Align::Center), &mut |ui| {
+        ui.set_clip_rect(left.expand(4.0).intersect(ui.clip_rect()));
         lead(ui, strings::DESTINATION);
         let none = NetworkPatchId(uuid::Uuid::nil());
         let patches = store.workspace().network_patches.iter();
@@ -72,11 +269,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             CueKind::Network { destination, .. } => destination,
             _ => none,
         });
-        let width = 160.0;
         if let Some(value) = pick_sized(
             ui,
             strings::DESTINATION,
-            width,
+            destination_w,
             Size::Regular,
             now.as_ref(),
             &items,
@@ -84,97 +280,98 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             set(view, chosen, |_| CueProperty::Destination { value });
         }
         lead(ui, strings::NET_FADE);
-        let timed = chosen.iter().all(|c| send(c).is_some_and(|s| s.is_timed()));
-        let fades = [
-            NetworkFadeType::None,
-            NetworkFadeType::Fade1d,
-            NetworkFadeType::Fade2d,
-        ]
-        .map(|f| (f, strings::network_fade(f, timed).to_owned()));
         let now = chosen.same(|c| send(c).map(|s| s.fade_type)).flatten();
-        let width = popup_width(ui, fades.iter().map(|f| f.1.as_str()), Size::Small);
-        if let Some(to) = pick(ui, strings::NET_FADE, width, now.as_ref(), &fades) {
-            change_send(view, &|s| s.fade_type = to);
+        if let Some(to) = pick(ui, strings::NET_FADE, fade_w, now.as_ref(), &fades) {
+            change_send(view, chosen, None, |s| s.fade_type = to);
         }
         lead(ui, strings::NET_AT);
         let now = chosen.same(|c| send(c).map(|s| s.fps)).flatten();
-        let mut rates = RATES.to_vec();
-        if let Some(now) = now.filter(|r| !RATES.contains(r)) {
-            rates.push(now);
-            rates.sort_unstable();
-        }
-        let rates: Vec<_> = rates
-            .into_iter()
-            .map(|r| (r, strings::per_second(r)))
-            .collect();
-        let width = popup_width(ui, rates.iter().map(|r| r.1.as_str()), Size::Small);
         ui.add_enabled_ui(timed, |ui| {
-            if let Some(to) = pick(ui, strings::NET_RATE, width, now.as_ref(), &rates) {
-                change_send(view, &|s| s.fps = to);
+            if let Some(to) = pick(ui, strings::NET_RATE, rate_w, now.as_ref(), &rates) {
+                change_send(view, chosen, None, |s| s.fps = to);
             }
         });
-        // The duration and Send at the row's end.
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ctl::Button::new(strings::SEND).show(ui).clicked() {
-                // What was being typed went when the button took the focus.
-                let actions = chosen
-                    .iter()
-                    .map(|c| TransportAction::Preview { cue: c.id })
-                    .collect();
-                view.out.push(Do::Transport(actions));
+        // Its place is kept while there is no fade, so choosing one moves nothing.
+        if shows_numbers {
+            lead(ui, strings::NET_AS);
+            let now = chosen.same(|c| send(c).map(|s| s.number_type)).flatten();
+            if let Some(to) = pick(ui, strings::NET_NUMBERS, number_w, now.as_ref(), &numbers) {
+                change_send(view, chosen, None, |s| s.number_type = to);
             }
-            typed(
-                ui,
-                view,
-                chosen,
-                strings::DURATION,
-                |cue| Field::Duration.text(store, cue),
-                |store, cue, text| Field::Duration.command(store, cue, text),
-                |text| short(text).desired_width(80.0),
-            );
-            lead(ui, strings::DURATION);
-        });
+        }
     });
-    let hint = chosen.iter().find_map(misses_token);
-    let below = if hint.is_some() {
-        Size::Small.line() + 8.0
-    } else {
-        0.0
+    send_now
+}
+
+fn message_box(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, room: Rect) {
+    within(ui, room, |ui| {
+        ui.set_clip_rect(room.expand(4.0).intersect(ui.clip_rect()));
+        egui::ScrollArea::vertical()
+            .id_salt("network message")
+            .max_height(room.height())
+            .show(ui, |ui| {
+                typed_in(
+                    ui,
+                    view,
+                    chosen,
+                    strings::MESSAGE,
+                    line,
+                    |_, cue, text| {
+                        let (address, args) = message::parse(text)?;
+                        let commands = [
+                            CueProperty::Address { value: address },
+                            CueProperty::Args { value: args },
+                        ];
+                        let commands = commands.map(|p| cues::set(cue.id, p));
+                        Ok(cues::all(commands.into()))
+                    },
+                    |ui, text, id, mixed| {
+                        let hint = if mixed {
+                            strings::MIXED
+                        } else {
+                            strings::MESSAGE_HINT
+                        };
+                        let edit = TextEdit::multiline(text)
+                            .id(id)
+                            .font(ctl::font(Size::Regular))
+                            .hint_text(hint)
+                            .margin(vec2(6.0, 3.0))
+                            .desired_width(room.width())
+                            .min_size(room.size())
+                            .desired_rows(1);
+                        notes_keys(ui, id, edit, |ui, edit| ui.add(edit))
+                    },
+                );
+            });
+    });
+}
+
+/// What to type, at the foot, in the caution colour while a cue's message lacks what it needs.
+fn hint(ui: &mut Ui, view: &View<'_>, chosen: Chosen<'_>, left: f32, right: f32, middle: f32) {
+    let wanting = chosen.iter().find(|c| lacking(c));
+    let text = match wanting {
+        Some(cue) => hint_for(send(cue).map(|s| s.fade_type)),
+        None => hint_for(chosen.same(|c| send(c).map(|s| s.fade_type)).flatten()),
     };
-    let size = vec2(
-        ui.available_width(),
-        (ui.available_height() - below).max(48.0),
+    let colour = if wanting.is_some() {
+        view.look.caution
+    } else {
+        view.look.label_dim
+    };
+    let mut job = egui::text::LayoutJob::simple(
+        text.to_owned(),
+        ctl::font(Size::Small),
+        colour,
+        (right - left).max(1.0),
     );
-    typed(
-        ui,
-        view,
-        chosen,
-        strings::MESSAGE,
-        line,
-        |_, cue, text| {
-            let (address, args) = message::parse(text)?;
-            let commands = [
-                CueProperty::Address { value: address },
-                CueProperty::Args { value: args },
-            ];
-            let commands = commands.map(|p| cues::set(cue.id, p));
-            Ok(cues::all(commands.into()))
-        },
-        |text| {
-            TextEdit::multiline(text)
-                .font(ctl::font(Size::Regular))
-                .hint_text(strings::MESSAGE_HINT)
-                .margin(egui::vec2(6.0, 3.0))
-                .desired_width(size.x)
-                .min_size(size)
-                .desired_rows(1)
-        },
-    );
-    if let Some(hint) = hint {
-        ui.label(
-            RichText::new(hint)
-                .font(ctl::font(Size::Small))
-                .color(look.label_dim),
-        );
-    }
+    job.wrap.max_rows = 2;
+    let galley = ui.painter().layout_job(job);
+    let rect = Rect::from_min_size(pos2(left, middle - galley.size().y / 2.0), galley.size());
+    ui.painter().galley(rect.min, galley, colour);
+    ui.interact(
+        rect,
+        ui.scope_id().with("network hint"),
+        egui::Sense::hover(),
+    )
+    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
 }
