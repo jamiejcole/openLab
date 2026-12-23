@@ -194,6 +194,17 @@ pub(crate) enum Sabotage {
 }
 
 impl Chain {
+    /// The memory the delay lines of such a chain take, in bytes: nearly all of what it takes.
+    pub fn line_bytes(rate: u32, channels: usize, kinds: impl Iterator<Item = EffectKind>) -> f64 {
+        // Seconds of delay line per channel, a little over what a reverb takes.
+        let seconds = kinds.map(|kind| match kind {
+            EffectKind::Eq | EffectKind::Compressor => 0.0,
+            EffectKind::Delay => 2.0,
+            EffectKind::Reverb => 0.7,
+        });
+        seconds.sum::<f64>() * f64::from(rate) * channels as f64 * size_of::<f32>() as f64
+    }
+
     /// Allocates everything the chain will ever use; call it off the audio thread.
     pub fn new(rate: u32, channels: usize, effects: &[EffectSpec]) -> Result<Self, BuildError> {
         if rate == 0 || rate > MAX_SAMPLE_RATE {
@@ -205,14 +216,8 @@ impl Chain {
         if effects.len() > MAX_EFFECTS {
             return Err(BuildError::TooManyEffects);
         }
+        let bytes = Self::line_bytes(rate, channels, effects.iter().map(|e| e.kind));
         let rate = f64::from(rate);
-        // Seconds of delay line per channel, a little over what a reverb takes.
-        let seconds = effects.iter().map(|e| match e.kind {
-            EffectKind::Eq | EffectKind::Compressor => 0.0,
-            EffectKind::Delay => 2.0,
-            EffectKind::Reverb => 0.7,
-        });
-        let bytes = seconds.sum::<f64>() * rate * channels as f64 * size_of::<f32>() as f64;
         if bytes > MAX_LINE_BYTES {
             return Err(BuildError::TooMuchMemory);
         }
