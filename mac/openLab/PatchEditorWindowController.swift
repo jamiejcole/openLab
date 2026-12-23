@@ -474,7 +474,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         problemLabel.isHidden = problemLabel.stringValue.isEmpty
 
         if rebuild { rebuildRows(count: state.levels.count) }
-        cueRows.setCount(state.names.count, make: makeCueRow)
+        cueRows.setCount(state.names.count) { makeCueRow($0) }
         for (i, (row, name)) in zip(cueRows.rows, state.names).enumerated() {
             guard let field = row.nameField else { continue }
             set(field, name, enabled: editable)
