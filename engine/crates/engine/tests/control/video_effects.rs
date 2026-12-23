@@ -44,7 +44,7 @@ while IFS= read -r line; do
     '{"type":"ping"'*) seq=${line#*'"seq":'}
       printf '{"type":"pong","seq":%s\n' "$seq" ;;
     '{"type":"test_card"'*) cat "$1/say" ;;
-    '{"type":"hang"'*) exit 101 ;;
+    '{"type":"hang"'*) [ -e "$1/hangs" ] && exec sleep 600; exit 101 ;;
     '{"type":"quit"'*) exit 0 ;;
   esac
 done
@@ -200,6 +200,14 @@ fn staged(
     c.stage_host = Some(host);
     c.picture_probe = Some(probe);
     (ws, c)
+}
+
+/// Whether the stage host that is up was asked to draw effects.
+fn asked(rig: &mut Rig) -> bool {
+    match rig.sent()[0] {
+        ToStage::Hello { effects, .. } => effects,
+        ref other => panic!("{other:?}"),
+    }
 }
 
 /// The messages written since the last `hello`, it first.
@@ -752,6 +760,17 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
     rig.say(&flap.repeat(100));
     assert_eq!(rig.told(), vec![]);
 
+    rig.say(&status(None, EffectsState::Overloaded, None));
+    let mut starts = Vec::new();
+    for _ in 0..3 {
+        rig.s.transport(TransportAction::HardStop { cue: id(1) });
+        rig.s.run(BLOCK);
+        start(&mut rig.s, 1);
+        starts.extend(rig.told().into_iter().map(|t| (t.0, t.2)));
+    }
+    let overloaded = ("video_effects_overloaded".to_owned(), None);
+    assert_eq!(starts, vec![overloaded], "once, not at every GO");
+
     rig.say(&status(None, EffectsState::Unavailable, Some("no shader")));
     let mut told = rig.told();
     told.sort_by_key(|t| t.2);
@@ -769,10 +788,6 @@ fn crashes_over_effects_start_the_stage_host_without_them() {
     let cues = || {
         let list = json!([invert(1, true)]);
         vec![text_cue(1, look(BlendMode::Add, list))]
-    };
-    let asked = |rig: &mut Rig| match rig.sent()[0] {
-        ToStage::Hello { effects, .. } => effects,
-        ref other => panic!("{other:?}"),
     };
     let check_off = |mut rig: Rig| {
         assert!(!asked(&mut rig));
@@ -912,4 +927,56 @@ fn a_device_move_leaves_an_effect_where_the_fade_has_it() {
     for t in (at..now).step_by(200) {
         near(p.saturation(1, t), 1.0 - (t - at) as f64 / 16000.0);
     }
+}
+
+/// In a show without effects a movie that crashes the stage host is found as ever, at its second
+/// crash, though the stage host never said that it had built what draws effects: they stay on.
+#[test]
+fn a_crashing_movie_in_a_show_without_effects_breaks_at_its_second_crash() {
+    let mut plain = video_cue(1, &movie(), json!([]));
+    let CueKind::Video { picture, .. } = &mut plain.kind else {
+        panic!("another kind")
+    };
+    **picture = PictureLook::default();
+    let mut rig = Rig::saying(vec![plain], true, "");
+    rig.s.settle_media();
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for state in [CueState::Running, CueState::Broken] {
+        rig.crash();
+        rig.s.run(BLOCK);
+        assert_eq!(rig.state(1), state);
+        assert!(asked(&mut rig));
+    }
+}
+
+/// A cue with effects that is only opened ahead shows none: two crashes leave them on.
+#[test]
+fn effects_opened_ahead_and_not_shown_are_not_in_use_at_a_crash() {
+    let ahead = text_cue(1, look(BlendMode::Add, json!([])));
+    let mut rig = Rig::new(vec![ahead, text_cue(2, PictureLook::default())], true);
+    start(&mut rig.s, 2);
+    for _ in 0..3 {
+        assert!(rig.s.wait_for(|c| c.pictures_primed() == (1, 1)));
+        // What it says is read by now, that it built them too.
+        rig.say("");
+        rig.crash();
+        assert!(asked(&mut rig));
+    }
+}
+
+/// A stage host that hangs twice within a minute with effects shown is started without them.
+#[test]
+fn hangs_with_effects_shown_turn_them_off_too() {
+    let mut rig = Rig::new(vec![text_cue(1, look(BlendMode::Add, json!([])))], true);
+    std::fs::write(rig.dir.path().join("hangs"), "").unwrap();
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for on in [true, false] {
+        rig.clock.hang_until_killed(&mut rig.s, 5);
+        rig.up();
+        assert_eq!(asked(&mut rig), on);
+        rig.s.run(BLOCK);
+    }
+    assert_eq!(rig.state(1), CueState::Running);
 }
