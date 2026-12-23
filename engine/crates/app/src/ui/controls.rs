@@ -1067,8 +1067,12 @@ fn segments_at(
                 WidgetInfo::labeled(Role::Button, live, name)
             }
         });
+        // A button picked up is let go of its pressed face, as the Mac's is.
+        let carried = drags.is_some() && ui.input(|i| i.pointer.is_decidedly_dragging());
         let state = if !live {
             State::Disabled
+        } else if carried {
+            State::Normal
         } else {
             State::of(ui, &response)
         };
