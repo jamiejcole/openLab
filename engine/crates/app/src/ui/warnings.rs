@@ -318,6 +318,14 @@ pub fn rows(store: &Store) -> Vec<Row> {
             }
             continue;
         }
+        // Effects on a patch's output that are not heard: `warnings` lists them while it is so.
+        if prefix == "r"
+            && cue.is_none()
+            && patch.is_some()
+            && strings::problems::output_effects(code).is_some()
+        {
+            continue;
+        }
         if let Some(device) = device {
             if prefix == "r" && code == "device_lost" {
                 continue;

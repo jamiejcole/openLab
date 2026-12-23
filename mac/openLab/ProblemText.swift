@@ -53,9 +53,16 @@ enum ProblemText {
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 
+    /// Whether `w` is about the effects on an output of a patch, not about a cue's own.
+    static func isOutputEffects(_ w: WireWarning) -> Bool {
+        w.type == "notice" && w.json["cue"]?.stringValue == nil && w.json["patch"]?.stringValue != nil
+            && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
+    }
+
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
+            if isOutputEffects(w), let text = text(for: "warning.notice.\(code).output") { return text }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -171,7 +178,7 @@ enum ProblemText {
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
-        "effects_failed",
+        "effects_failed", "effect_fault",
     ]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
@@ -387,6 +394,8 @@ enum WarningRows {
                 }
                 continue
             }
+            // Effects on a patch's output that are not heard: `warnings` lists them while it is so.
+            if prefix == "r", ProblemText.isOutputEffects(w) { continue }
             if w.type == "notice", let device = w.json["device"]?.stringValue {
                 let code = w.json["code"]?.stringValue ?? ""
                 if prefix == "r", code == "device_lost" { continue }

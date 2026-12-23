@@ -458,6 +458,45 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
     assert!(of("engine words").is_empty(), "{all:?}");
 }
 
+/// Effects on a patch's output that are not heard are one row while the engine lists them, in words
+/// about the output, which the engine's sentence names; the same code on a cue keeps the cue's.
+#[test]
+fn effects_of_a_patchs_output_not_heard_are_one_row_while_they_are_listed() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let said = "too many effects at once: cue output 2 of patch \"Main\" plays without its effects";
+    let mut warning = WireWarning::notice("effects_over_budget", said.to_owned(), None);
+    if let WireWarning::Notice { patch, .. } = &mut warning {
+        *patch = Some(openlab_core::PatchId(Uuid::from_u128(0xf0)));
+    }
+    let before = rows(&held).len();
+    let told = RuntimeChange::Warning {
+        warning: warning.clone(),
+    };
+    runtime(&mut held, vec![told]);
+    held.warnings = vec![warning];
+    let all = rows(&held);
+    assert_eq!(all.len(), before + 1, "{all:?}");
+    let row = all.last().unwrap();
+    assert_eq!(row.cue, None);
+    assert!(row.title.contains("on a patch\u{2019}s outputs"), "{row:?}");
+    assert!(
+        row.detail
+            .contains("cue output 2 of patch \u{201c}Main\u{201d}"),
+        "{row:?}"
+    );
+    held.warnings.clear();
+    assert_eq!(rows(&held).len(), before, "heard again");
+    let warning = WireWarning::notice("effects_failed", "m".to_owned(), Some(first));
+    runtime(&mut held, vec![RuntimeChange::Warning { warning }]);
+    let all = rows(&held);
+    assert!(
+        (all.iter()).any(|r| r.cue == Some(first) && r.detail.contains("Start it again")),
+        "{all:?}"
+    );
+}
+
 #[test]
 fn a_lists_timecode_status_is_kept_with_the_order_its_code_began_in() {
     use openlab_core::protocol::{TimecodeInputState as S, TimecodeInputStatus};

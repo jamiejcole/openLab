@@ -245,6 +245,31 @@ final class WarningsTests: XCTestCase {
         XCTAssertFalse(side.rows.contains { ($0.title + $0.detail).contains("engine words") })
     }
 
+    /// Effects on a patch's output that are not heard are one entry while the engine lists them, in words about the
+    /// output, which the engine's sentence names; the same code on a cue keeps the cue's words.
+    func testEffectsOfAPatchsOutputNotHeardAreOneEntryWhileTheyAreListed() async throws {
+        try await make()
+        let before = side.rows.count
+        let said = #"too many effects at once: cue output 2 of patch "Main" plays without its effects"#
+        let notice = JSONValue.object([
+            "type": .string("notice"), "code": .string("effects_over_budget"), "message": .string(said),
+            "patch": .string("00000000-0000-0000-0000-0000000000f0"),
+        ])
+        let text = try notice.text()
+        try runtime(#"{"type":"warning","warning":\#(text)}"#)
+        try receive(#"{"type":"warnings","warnings":[\#(text)]}"#)
+        XCTAssertEqual(side.rows.count, before + 1, "\(side.rows)")
+        let row = try XCTUnwrap(side.rows.last)
+        XCTAssertNil(row.cue)
+        XCTAssertEqual(row.title, loc("warning.notice.effects_over_budget.output"))
+        XCTAssertTrue(row.detail.contains("cue output 2 of patch “Main”"), row.detail)
+        try receive(#"{"type":"warnings","warnings":[]}"#)
+        XCTAssertEqual(side.rows.count, before, "heard again")
+        try runtime(
+            #"{"type":"warning","warning":{"type":"notice","code":"effects_failed","message":"m","cue":"\#(rain)"}}"#)
+        XCTAssertTrue(side.rows.contains { $0.cue == rain && $0.detail.contains(loc("warning.notice.effects_failed")) })
+    }
+
     func testRowsUpdateInPlaceWithoutReloading() async throws {
         try await make()
         let reloads = side.wholeReloads

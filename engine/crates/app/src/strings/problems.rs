@@ -403,9 +403,27 @@ fn notice_text(code: &str) -> Option<&'static str> {
     })
 }
 
+/// What a notice about the effects on an output of a patch says; the engine's sentence under it names the output.
+/// `None`: the code is about no effects. A cue's own effects have [`notice_text`]'s words.
+pub fn output_effects(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "effects_over_budget" => {
+            "There was no room for all of the audio effects on a patch\u{2019}s outputs. Use fewer effects at once, or a longer buffer on the audio device."
+        }
+        "effects_failed" => {
+            "Audio effects on a patch\u{2019}s output could not be made ready, so it plays without them. Change them to try once more."
+        }
+        "effect_fault" => {
+            "Audio effects on a patch\u{2019}s output failed, so it plays without them. Change them to have them back."
+        }
+        _ => return None,
+    })
+}
+
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 11] = [
+const DETAIL_NOTICES: [&str; 12] = [
+    "effect_fault",
     "effects_over_budget",
     "effects_failed",
     "damaged_media",
@@ -661,8 +679,12 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             code,
             message,
             cue: id,
+            patch,
             ..
         } => {
+            if let (None, Some(_), Some(text)) = (id, patch, output_effects(code)) {
+                return text.to_owned();
+            }
             if let Some(text) = notice_text(code) {
                 return text.to_owned();
             }

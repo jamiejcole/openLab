@@ -837,6 +837,9 @@
 "warning.notice.effects_over_budget" = "There was no room for all of its audio effects. Use fewer effects at once, or a longer buffer on the audio device.";
 "warning.notice.effects_failed" = "Its audio effects could not be made ready, so it plays without them. Start it again to try once more.";
 "warning.notice.effect_fault" = "Its audio effects failed while it played, so it played on without them. Start it again to have them back.";
+"warning.notice.effects_over_budget.output" = "There was no room for all of the audio effects on a patch’s outputs. Use fewer effects at once, or a longer buffer on the audio device.";
+"warning.notice.effects_failed.output" = "Audio effects on a patch’s output could not be made ready, so it plays without them. Change them to try once more.";
+"warning.notice.effect_fault.output" = "Audio effects on a patch’s output failed, so it plays without them. Change them to have them back.";
 "warning.notice.underrun" = "The disk could not keep up, so it went silent for a moment and plays on late from there.";
 "warning.notice.disk_behind" = "Disk reads are falling behind: cues playing from disk may drop out or play late.";
 "warning.notice.wall_clock_missed" = "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late.";
