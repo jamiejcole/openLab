@@ -503,6 +503,39 @@ final class RemoteShowTests: XCTestCase {
         laptop.wire.releaseResults()
     }
 
+    /// A cue playing, View > Select Cue in the remote window and then in a list window of it, Esc with the sheet
+    /// up: the show stops as it does without one.
+    func testEscWithASheetUpInARemoteWindowStopsItsShow() async throws {
+        let (host, remote) = try await joined(control: true)
+        let opened = try XCTUnwrap(remote.openListWindow(list))
+        for window in [remote.window, opened.window] {
+            guard case .success = await host.store.transport(.start(cue: intro)) else { return XCTFail("start") }
+            await assertEventually("a cue plays") { host.store.anyActive() }
+            laptop.key = window
+            remote.promptCue(movePlayhead: false)
+            let sheet = try XCTUnwrap(window?.attachedSheet)
+            laptop.key = sheet
+            laptop.wire.forgetSent()
+            try laptop.pressEscape()
+            await assertEventually("the panic goes there") { self.laptop.transports == [.panic] }
+            await assertEventually("it stops") {
+                try? await self.booth.engine.advance(seconds: 0.5)
+                return !host.store.anyActive()
+            }
+            window?.endSheet(sheet)
+        }
+    }
+
+    /// A Fade's action reverted there with an answer that cannot be read: the strip says it went wrong.
+    func testAFailedRevertInARemoteWindowIsSaidOnItsStrip() async throws {
+        let (_, remote) = try await joined(control: true)
+        remote.cueList.selectAsUser(["00000000-0000-0000-0000-00000000000b"])
+        laptop.wire.garbleResults = true
+        remote.revertFade()
+        await assertEventually { !self.refusal(remote).isEmpty }
+        laptop.wire.garbleResults = false
+    }
+
     func testGivingTheMissingRightTakesTheRefusalAwayAtOnceAndAnEventStays() async throws {
         let (host, remote) = try await joined()
         try laptop.pressSpace()

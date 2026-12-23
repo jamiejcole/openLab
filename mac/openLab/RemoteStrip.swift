@@ -59,7 +59,7 @@ final class RemoteStrip: NSView {
         self.state = state
         isDown = state.map { $0.link != .connected } ?? false
         let text = RemoteText.strip(state)
-        stateLabel.toolTip = state.map { "\(text)\n\($0.address)" }
+        stateLabel.toolTip = state.map { "\(text)\n\($0.address)\n\(loc("collab.strip.esc"))" }
         // Dark words on the bright caution colour, white on the strip's own.
         for label in [stateLabel, refusalLabel] { label.textColor = isDown ? MarkColour.onCaution : .white }
         needsDisplay = true

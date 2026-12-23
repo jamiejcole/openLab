@@ -52,12 +52,15 @@ extension AppController {
         return true
     }
 
-    /// The other computer's show whose windows the keys are in, its status window included: where Esc acts
-    /// beside the shows open here.
+    /// The other computer's show whose windows the keys are in, its status window included, or a sheet or
+    /// popover on one of them: where Esc acts beside the shows open here. An alert that holds the whole app
+    /// belongs to the window it came up over.
     var remoteInFront: WorkspaceStore? {
-        guard let key = keyWindow() else { return nil }
-        return controllers.values.first {
-            $0.store.isRemote && ($0.ownsKeys(of: key) || $0.existingStatusWindow?.window === key)
+        guard let front = isModalUp() ? mainWindow() : keyWindow() else { return nil }
+        let windows = front.withHosts()
+        return controllers.values.first { wc in
+            wc.store.isRemote
+                && windows.contains { wc.ownsKeys(of: $0) || wc.existingStatusWindow?.window === $0 }
         }?.store
     }
 
@@ -98,5 +101,16 @@ extension AppController {
             guard state == .connected else { return }
             Task { @MainActor [weak store] in _ = await store?.refreshCollaboration() }
         }
+    }
+}
+
+extension NSWindow {
+    /// This window and those it hangs on, all the way up: a popover's, and a sheet's unless `sheets` is off.
+    func withHosts(sheets: Bool = true) -> [NSWindow] {
+        var all = [self]
+        while let last = all.last, let next = (sheets ? last.sheetParent : nil) ?? last.parent, !all.contains(next) {
+            all.append(next)
+        }
+        return all
     }
 }

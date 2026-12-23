@@ -4,7 +4,7 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 
 ## Pieces
 - `collab.rs`: what is allowed in a show (`edit_locked`, `notes_locked`, `edit_refusal`, `control_refusal`, `link_down`, `shares_editing`), all "yes" for a show of this computer. `Store::host` names the show computer (from the `workspaces` list, kept across snapshots); `Store::remote` and `Store::collaboration` are the engine's last word.
-- `Client::ask_doc` is the one gate: every message for another computer's show is judged there by core's own `message_class`, so what is known to be refused is never sent. The end of a press is left to the show computer.
+- `Client::ask_doc_as` is the one gate: every message for another computer's show is judged there by core's own `message_class`, so what is known to be refused is never sent. The end of a press is left to the show computer.
   A refusal goes to `Doc::refuse` with the code it rests on, which the strip shows, never to a dialog; `Doc::receive` lets it go once a change of the rights, the link or the mode makes it untrue. A connection to such a show has no request deadline; `Client::answering` still knows of what was sent.
 - Such a doc goes on its own connection's `closed`, not on the app connection's, which can overtake the reason (`ClientEvent::RemoteEnded`). After an engine restart it is joined again by its address (`reattach.rs`, `Rejoin`), each on its own, holding up nothing else. A window closed meanwhile stays closed: the show is left as soon as it has been joined (`Client::left`).
 - What opens the settings, a patch's or a stage's editor from a view asks `View::refuses_settings` first; an `Action` is judged in `App::act` (`is_host_only`).

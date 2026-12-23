@@ -7184,6 +7184,92 @@ fn go_and_panic_work_with_an_effect_window_open() {
     assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -5.0);
 }
 
+// The order of GO, the hotkeys and the stops (`press.rs`).
+
+/// More edits than the engine reads ahead on one connection, as a drag leaves behind when the engine is
+/// busy: what is pressed after them waits there with them.
+fn many_edits(s: &mut Screen) {
+    let (key, id) = (s.window().key, cue_id(1));
+    for n in 0..100 {
+        let property = openlab_core::CueProperty::Notes {
+            value: format!("{n}"),
+            runs: Vec::new(),
+        };
+        let command = Command::SetCueProperty { id, property };
+        s.h.state_mut().client.edit(key, command, None);
+    }
+}
+
+/// `start`, then `stop`, before the engine has read either: nothing plays, now or later.
+fn stopped_behind_many_edits(s: &mut Screen, start: Key, stop: impl FnOnce(&mut Screen)) {
+    let paused = s.pause_engine();
+    many_edits(s);
+    s.key_unanswered(NONE, start);
+    stop(s);
+    drop(paused);
+    s.settle();
+    s.advance(6.0);
+    assert_eq!(s.store().cue(cue_id(1)).unwrap().notes, "99");
+    assert!(!s.store().is_playing(), "{start:?}");
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn esc_right_after_go_leaves_nothing_playing_though_the_go_waited_behind_many_edits() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0, 60.0, 60.0]);
+    let names = s.row_names();
+    stopped_behind_many_edits(&mut s, Key::Space, |s| s.key_unanswered(NONE, Key::Escape));
+    assert_eq!(
+        s.standby().as_ref(),
+        names.get(1),
+        "the GO was made, then stopped"
+    );
+    // The show is not left dead: the next GO plays.
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    assert!(playing(&s, cue_id(2)));
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_stop_right_after_a_hotkey_leaves_nothing_playing_though_it_waited_behind_many_edits() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0, 60.0]);
+    choose(&mut s, 0);
+    tab(&mut s, "Triggers");
+    record_hotkey(&mut s, Key::F5);
+    stopped_behind_many_edits(&mut s, Key::F5, |s| s.key_unanswered(NONE, Key::Escape));
+    stopped_behind_many_edits(&mut s, Key::F5, |s| {
+        let key = s.window().key;
+        let stop = openlab_core::protocol::TransportAction::StopAll;
+        s.h.state_mut().client.transport(key, stop);
+    });
+}
+
+/// Esc waits behind what the app asked of the engine before it, and the GO pressed after it has a connection
+/// of its own with nothing on it: read first, it would be stopped.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn go_pressed_right_after_esc_plays() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0, 60.0]);
+    s.key(NONE, Key::Space);
+    s.advance(0.1);
+    assert!(playing(&s, cue_id(1)));
+    let paused = s.pause_engine();
+    for _ in 0..100 {
+        s.h.state_mut().client.app_request(Request::Preferences);
+    }
+    s.key_unanswered(NONE, Key::Escape);
+    s.key_unanswered(NONE, Key::Space);
+    drop(paused);
+    s.settle();
+    s.advance(6.0);
+    assert!(!playing(&s, cue_id(1)), "Esc stopped it");
+    assert!(playing(&s, cue_id(2)), "and the GO after it plays");
+}
+
 // Typing ends as the main button goes down outside its field, whatever is pressed (every window).
 
 /// Puts the main button down at `at`, or lets it go there.

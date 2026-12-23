@@ -662,7 +662,7 @@ impl Screen {
         self.h
             .state_mut()
             .client
-            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down);
+            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down, None);
         let call = self
             .h
             .state_mut()
