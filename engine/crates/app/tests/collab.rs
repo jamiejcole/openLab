@@ -650,6 +650,59 @@ fn show_mode_on_the_host_makes_the_remote_view_only_at_once_with_a_name_and_note
     assert_eq!(pair.booth.store().cue(cue_id(1)).unwrap().notes, "");
 }
 
+#[test]
+fn edit_buttons_and_items_that_open_the_hosts_settings_and_editors_are_refused_with_the_reason() {
+    let mut pair = Pair::joined(true, false);
+    let list = pair.booth.window().list;
+    let mut made = Vec::new();
+    for (index, kind) in ["audio", "video", "midi", "mic"].into_iter().enumerate() {
+        let cue = openlab_app::cues::new_cue(kind, pair.booth.store().workspace(), None).unwrap();
+        made.push(cue.id);
+        let at = openlab_core::Position {
+            list,
+            parent: None,
+            index,
+        };
+        pair.booth.edit(Command::AddCue {
+            at,
+            cue,
+            auto_number: true,
+        });
+    }
+    let all = made.clone();
+    pair.until("the cues", |_, l| {
+        all.iter().all(|c| l.store().cue(*c).is_some())
+    });
+    let key = pair.laptop.window().key;
+    for (cue, tab, button) in [
+        (made[0], "Levels", strings::LEVEL_EDIT_PATCH),
+        (made[0], "I/O", strings::EDIT_PATCH),
+        (made[1], "I/O", strings::EDIT_STAGE),
+        (made[2], "Settings", strings::MIDI_EDIT_PATCHES),
+        (made[3], "I/O", strings::EDIT_PATCH),
+    ] {
+        let s = &mut pair.laptop;
+        s.h.state_mut().window_mut(key).unwrap().selection.set(cue);
+        s.settle();
+        let at = s.by_role(Role::Tab, tab).unwrap();
+        s.click_at(at, NONE);
+        s.settle();
+        if button == strings::MIDI_EDIT_PATCHES {
+            let popup = s.by_role(Role::ComboBox, strings::MIDI_PATCH).unwrap();
+            s.click_at(popup, NONE);
+        }
+        let count = s.doc().refused_count;
+        s.click_button(button);
+        s.settle();
+        assert_eq!(s.doc().refused_count, count + 1, "{tab}, {button}");
+        assert_eq!(s.strip(), refused(ErrorCode::HostOnly));
+        let window = s.window();
+        assert!(!window.settings_open, "{tab}, {button}");
+        assert_eq!(window.settings.patch, None);
+        assert!(window.settings.open_stages().is_empty());
+    }
+}
+
 // Losing and ending
 
 #[test]

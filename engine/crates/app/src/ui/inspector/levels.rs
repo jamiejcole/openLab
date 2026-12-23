@@ -562,6 +562,7 @@ fn left(
     let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
         if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None)
             && let Some(patch) = patch
+            && !view.refuses_settings()
         {
             view.win.settings.open_patch(patch);
         }

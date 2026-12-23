@@ -116,6 +116,9 @@ impl App {
                     refused = true;
                     self.refuse(key, text);
                 }
+                Do::RefuseHostOnly => {
+                    self.refuses(key, Some(ErrorCode::HostOnly));
+                }
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
