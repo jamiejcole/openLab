@@ -9,10 +9,8 @@ use openlab_core::{CueId, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::{Control, DocCx, voices};
 
-/// The refusal of what cannot audition yet (PB-09): always audition and its windows, and the MIDI
-/// and OSC controls. Nothing starts, in the show either.
-pub(crate) const NO_AUDITION: &str =
-    "this openLab cannot audition cues so yet; nothing was started";
+/// The refusal of the audition windows (PB-09): pictures are not auditioned yet.
+pub(super) const NO_AUDITION: &str = "this openLab has no audition windows yet";
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]

@@ -590,6 +590,16 @@ impl DocCx<'_> {
                 Some(cue),
             ));
         }
+        if self.doc.always_audition {
+            // So no one runs a show in it unaware: it is in the pre-show check too.
+            list.push(notice(
+                "always_audition",
+                "always audition is on: GO and Preview in the app play on the audition outputs, \
+                 not in the show"
+                    .to_owned(),
+                None,
+            ));
+        }
         self.device_warnings(&mut list);
         self.input_warnings(&mut list);
         if self.eng.observe.sound.disk_behind {

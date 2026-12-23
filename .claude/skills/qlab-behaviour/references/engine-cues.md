@@ -107,6 +107,9 @@ Q1770 | Clearing the device of the patch an audition plays through ends that aud
 Q1771 | When the voices or disk streams run out, a start in the show ends the oldest audition, with a notice; an audition that finds none fails and nothing in the show changes | assumed 2026-12-23 (searched: audition, limit, voices)
 Q1772 | An audition with no output, while the primary audio device is lost and another plays, ends as one on a lost device does | assumed 2026-12-23 (searched: audition, device lost, no output)
 Q1773 | An auditioning cue shows its time and its level meter as a playing one does; when the cue also plays in the show, those are the show's | assumed 2026-12-23 (searched: audition, meters, progress)
+Q1774 | Always audition turns only the app's own GO and Preview into auditions; cue hotkeys, cart tiles, triggers, MIDI GO and OSC `/go` play in the show, and what runs when it is switched goes on where it is | assumed 2026-12-23 (#692 design; searched: always audition)
+Q1775 | While always audition is on, a warning stands in the workspace's warnings and the pre-show check counts it as a problem, in Show Mode or not | assumed 2026-12-23 (searched: always audition, show mode)
+Q1776 | Audition GO and Audition Preview by MIDI or a custom OSC address act on the active list as GO and Preview Selected do, with the right GO needs, whether always audition is on or off | assumed 2026-12-23 (searched: audition, osc controls)
 
 ## Basics and Triggers fields
 Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarmed, broken, already loaded or running is left alone; a group auto-loads as Load does | manual p. 128 + assumed

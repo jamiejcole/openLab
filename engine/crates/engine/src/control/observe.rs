@@ -229,6 +229,18 @@ impl Engine {
         );
     }
 
+    /// An audition was refused: `why`, a few times a window at most.
+    pub(super) fn observe_refused_audition(&mut self, why: String) {
+        self.limited_many(
+            LogKind::Trigger,
+            LogLevel::Warn,
+            OSC_LOGGED_PER_WINDOW,
+            "audition".to_owned(),
+            Some(why),
+            1,
+        );
+    }
+
     /// Records `detail` as `kind` from `source` unless that source has used its `limit` for the
     /// current window; what is held back is counted and summarised when the window ends (or
     /// the next record of the source opens a new one).

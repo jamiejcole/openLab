@@ -513,27 +513,57 @@ fn workspace_controls_run_by_note_controller_and_program_on_their_channel() {
     assert_eq!(state(&s, 3), CueState::Idle);
 }
 
-/// The audition rows of the MIDI controls start nothing in the show; the log says why.
+/// The audition rows of the MIDI controls audition, in Show Mode too: Audition GO the cue standing
+/// by, moving the playhead on, Audition Preview the one then standing by, which stays there.
+/// Nothing runs in the show, whose GO row and cue triggers still do with always audition on. A cue
+/// with a picture is not auditioned, and the log says why.
 #[test]
-fn an_audition_control_starts_nothing_and_logs_why() {
+fn the_audition_controls_audition_and_the_others_stay_in_the_show() {
     let midi = devices();
-    let mut s = midi_show(vec![wait(1), wait(2)], &midi, |ws| {
+    let file = wav(&dc(40_000, 0.5));
+    let text = CueKind::Text {
+        stage: None,
+        geometry: Default::default(),
+        style: Default::default(),
+    };
+    let cues = vec![
+        audio(1, &file, 0),
+        audio(2, &file, 0),
+        cue(3, text),
+        triggered(wait(4), 70),
+    ];
+    let mut s = midi_show(cues, &midi, |ws| {
         ws.settings.midi_controls = MidiControls {
             channel: Some(1),
             musical: true,
             controls: vec![
                 control(OscControlAction::AuditionGo, MidiCommand::NoteOn, 60),
                 control(OscControlAction::AuditionPreview, MidiCommand::NoteOn, 61),
+                control(OscControlAction::Go, MidiCommand::NoteOn, 62),
             ],
             msc: false,
             msc_device_id: 0,
         };
     });
+    request(&mut s, Request::SetShowMode { on: true });
     play(&mut s, &midi, &[0x90, 60, 100]);
     play(&mut s, &midi, &[0x90, 61, 100]);
-    assert_eq!(state(&s, 1), CueState::Idle);
-    assert_eq!(playhead(&s), Some(id(1)));
-    assert_eq!(s.control().engine().previewing().count(), 0);
+    let engine = s.control().engine();
+    let tried: Vec<_> = engine.auditioning().collect();
+    assert_eq!(tried, vec![id(1), id(2)]);
+    let running = engine.cue_states().any(|(_, state)| state.is_active());
+    assert!(!running, "something runs in the show");
+    assert_eq!(playhead(&s), Some(id(2)));
+    request(&mut s, Request::SetAlwaysAudition { on: true });
+    play(&mut s, &midi, &[0x90, 62, 100]);
+    play(&mut s, &midi, &[0x90, 70, 127]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    assert_eq!(state(&s, 4), CueState::Running);
+    assert_eq!(playhead(&s), Some(id(3)));
+    for note in [60, 61] {
+        play(&mut s, &midi, &[0x90, note, 100]);
+    }
+    assert_eq!(playhead(&s), Some(id(3)));
     let warned = (log(&s).iter())
         .filter(|e| e.level == LogLevel::Warn && e.message.contains("cannot audition"))
         .count();

@@ -347,6 +347,8 @@ fn act(s: &mut OfflineShow, act: Act) {
         Act::Audition(kind, n) => match kind {
             0..=3 => drop(audition(s, n)),
             4 | 5 => preview(s, 1 + n % 3),
+            // The switch is the app's to send by: it moves nothing that runs, nor what others start.
+            8 | 9 => drop(request(s, Request::SetAlwaysAudition { on: kind == 8 })),
             6 => map(s, patch_b(), mapping((ALONE..2 * ALONE).rev())),
             _ => map(s, patch_b(), mapping(ALONE..2 * ALONE)),
         },
@@ -402,7 +404,7 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
                 (0..next(3))
                     .map(|_| match next(2) {
                         0 => Act::Show(next(17), u128::from(next(8)) + 1),
-                        _ => Act::Audition(next(8), u128::from(next(8)) + 1),
+                        _ => Act::Audition(next(10), u128::from(next(8)) + 1),
                     })
                     .collect()
             })

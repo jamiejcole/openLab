@@ -1825,6 +1825,25 @@ impl RealLoop {
         .await;
     }
 
+    /// The show as a client that connects now gets it.
+    async fn snapshot(&self) -> Snapshot {
+        let (tx, mut rx) = openlab_engine::control::reply_channel();
+        let message = ClientMessage::Request {
+            id: RequestId(9),
+            request: Request::Snapshot,
+        };
+        self.inbox
+            .send(Inbox::Client { message, reply: tx })
+            .unwrap();
+        loop {
+            if let ServerMessage::Snapshot { snapshot } =
+                guard("a snapshot", rx.recv()).await.unwrap()
+            {
+                return *snapshot;
+            }
+        }
+    }
+
     /// Sends an app message to the control loop and returns what its `ok` result carries.
     async fn call(&self, message: ClientMessage) -> OkBody {
         let (tx, mut rx) = openlab_engine::control::reply_channel();
@@ -2097,6 +2116,38 @@ async fn a_custom_address_the_app_sets_fires_go_over_the_wire_and_undo_puts_the_
     real.edit(None).await;
     real.until_answered("/my/go", 3, true).await;
     real.until_answered("/my/go2", 0, false).await;
+    real.stop();
+}
+
+/// Flow "Audition GO on the OSC page: set it, use it, it auditions", in the real control loop: the
+/// address an app sets for the row starts the cue as an audition, never in the show.
+#[tokio::test]
+async fn a_custom_audition_go_address_auditions_over_the_wire() {
+    use openlab_core::{Command, OscControlAction, WorkspaceSetting};
+    let mut ws = test_workspace();
+    ws.cue_lists[0]
+        .cues
+        .insert(0, cue(3, CueKind::Wait { duration: 600.0 }));
+    let first = ws.cue_lists[0].cues[0].id;
+    let real = RealLoop::start(ws).await;
+    real.edit(Some(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OscControl {
+            action: OscControlAction::AuditionGo,
+            address: Some("/my/try".into()),
+        },
+    }))
+    .await;
+    // Sent until the OSC side has the edit; once taken, the playhead is past the cue.
+    let seen = loop {
+        real.send(msg("/my/try", vec![])).await;
+        let seen = real.snapshot().await;
+        if !seen.auditioning.is_empty() {
+            break seen;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(seen.auditioning[0], first);
+    assert!(seen.played.is_empty(), "started in the show");
     real.stop();
 }
 

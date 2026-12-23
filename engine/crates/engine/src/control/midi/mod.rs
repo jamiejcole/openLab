@@ -23,7 +23,6 @@ use openlab_core::{
 };
 
 use super::inbox::Inbox;
-use super::transport::NO_AUDITION;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
@@ -444,12 +443,19 @@ impl DocCx<'_> {
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
             OscControlAction::ResumeAll => Some(TransportAction::ResumeAll),
             OscControlAction::ResetAll => Some(TransportAction::ResetAll),
-            OscControlAction::AuditionGo | OscControlAction::AuditionPreview => {
-                let text = format!("{}: {NO_AUDITION}", action.words());
-                return self.msc_warning(text, "midi");
-            }
+            OscControlAction::AuditionGo => list.map(|list| TransportAction::Go {
+                list,
+                audition: true,
+            }),
+            OscControlAction::AuditionPreview => playhead.map(|cue| TransportAction::Preview {
+                cue,
+                audition: true,
+            }),
         };
         if let Some(transport) = transport {
+            if let Some(why) = self.audition_refusal(&transport) {
+                return self.msc_warning(format!("{}: {why}", action.words()), "midi");
+            }
             self.transport(transport, now);
         }
     }

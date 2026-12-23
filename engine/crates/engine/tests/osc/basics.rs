@@ -4902,34 +4902,48 @@ fn a_custom_address_runs_its_action_as_the_dictionary_address_does() {
     }
 }
 
-/// An audition row's address is answered with an error and starts nothing in the show.
+/// An audition row's address asks for GO's or Preview's audition and nothing in the show, answered
+/// as those are; the peer needs the right `/go` needs, and without it nothing is asked for.
 #[test]
-fn a_custom_audition_address_is_refused_and_starts_nothing() {
-    let show = show_with_controls();
-    for action in [
-        OscControlAction::AuditionGo,
-        OscControlAction::AuditionPreview,
-    ] {
-        let address = show.controls.get(action).unwrap().to_owned();
-        let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(&address, vec![]));
-        assert!(out.inputs.is_empty(), "{action:?}");
-        assert_eq!(out.replies.len(), 1, "{action:?}");
-        assert!(
-            matches!(out.warnings.as_slice(), [w] if w.contains(action.words())),
-            "{:?}",
-            out.warnings
-        );
+fn a_custom_audition_address_auditions_with_the_right_go_needs() {
+    let mut show = show_with_controls();
+    let audition = true;
+    let rows = [
+        (
+            OscControlAction::AuditionGo,
+            "/go",
+            TransportAction::Go {
+                list: LIST,
+                audition,
+            },
+        ),
+        (
+            OscControlAction::AuditionPreview,
+            "/cue/selected/preview",
+            TransportAction::Preview {
+                cue: CUE_1,
+                audition,
+            },
+        ),
+    ];
+    for allowed in [true, false] {
+        show.access.no_passcode = OscRights {
+            view: true,
+            edit: true,
+            control: allowed,
+        };
+        for (action, dictionary, expected) in &rows {
+            let address = show.controls.get(*action).unwrap().to_owned();
+            let args = vec![OscType::Int(5), s("x")];
+            let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(&address, args));
+            let built_in = send(&mut quiet_osc(), &show, udp(), T0, &msg(dictionary, vec![]));
+            assert_eq!(out.replies.len(), built_in.replies.len(), "{action:?}");
+            assert_eq!(built_in.inputs.is_empty(), !allowed, "{action:?}");
+            let expected = transport(expected.clone());
+            let asked = if allowed { vec![expected] } else { vec![] };
+            assert_eq!(out.inputs, asked, "{action:?}");
+        }
     }
-    // Repeated by a device, it does not fill the log.
-    let address = show.controls.get(OscControlAction::AuditionGo).unwrap();
-    let mut osc = quiet_osc();
-    let mut warned = |at| {
-        let out = send(&mut osc, &show, udp(), at, &msg(address, vec![]));
-        out.warnings.len()
-    };
-    assert_eq!(warned(T0), 1);
-    assert_eq!(warned(T0 + Duration::from_secs(9)), 0);
-    assert_eq!(warned(T0 + Duration::from_secs(10)), 1);
 }
 
 /// Playhead Previous Sequence and Playhead Next Sequence by custom address move the active

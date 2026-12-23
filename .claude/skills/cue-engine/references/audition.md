@@ -1,6 +1,6 @@
 # Auditions (PB-09)
 
-A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731, Q1770-Q1773.
+A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731, Q1770-Q1776.
 
 ## Two engines
 - The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks and chain budget. One cue has a run on each side at most.

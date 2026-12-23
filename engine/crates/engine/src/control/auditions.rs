@@ -405,7 +405,8 @@ impl DocCx<'_> {
             TransportAction::GoFrom { cue, .. }
             | TransportAction::Start { cue, .. }
             | TransportAction::Preview { cue, .. } => *cue,
-            _ => return Some(super::NO_AUDITION),
+            // No other action auditions.
+            _ => return None,
         };
         let kind = &self.doc.model.ws().find_cue(cue)?.kind;
         matches!(kind, CueKind::Video { .. } | CueKind::Text { .. }).then_some(NO_PICTURES)

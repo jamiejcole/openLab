@@ -102,7 +102,6 @@ pub use netout::{
     Destination, LINK_QUEUE, LookupThreads, NetAnswer, NetTransport, SystemTransport, Transport,
 };
 pub use outputs::MAX_OUTPUTS;
-pub(crate) use transport::NO_AUDITION;
 pub use transport::transport_input;
 pub use wake::{stall_floor, wake_frames};
 
@@ -672,6 +671,9 @@ struct Doc {
     /// saved or autosaved copy (`saved_workspace`); changing it does not mark the doc unsaved.
     /// Holds off sleep (SM-07).
     show_mode: bool,
+    /// The app's GO and Preview audition (`set_always_audition`): it sends them so, and the
+    /// engine only keeps the switch, for every client to show. Off at open, never saved.
+    always_audition: bool,
     /// Output routes whose alignment guides show (`set_route_guides`): a view aid, never saved
     /// and no undo step, so a reopened workspace shows none. A route that goes takes its
     /// guides with it (`DocCx::edited`), and the doc's closing takes them all.
@@ -1412,6 +1414,7 @@ impl Doc {
             seen_temp_targets: 0,
             voices: Voices::new(),
             auditions: Voices::for_auditions(),
+            always_audition: false,
             load: auditions::Load::default(),
             checks: PlanChecks::default(),
             show_path,
@@ -1474,7 +1477,7 @@ impl Doc {
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
             midi_capture: self.midi_capture,
-            always_audition: false,
+            always_audition: self.always_audition,
         }
     }
 
