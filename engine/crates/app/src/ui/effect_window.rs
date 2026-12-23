@@ -63,6 +63,15 @@ impl State {
         self.open.iter().map(|o| which(o.cue, o.effect)).collect()
     }
 
+    /// The size one of the open windows is made at.
+    pub fn size_of(&self, window: Which) -> Option<egui::Vec2> {
+        let open = self
+            .open
+            .iter()
+            .find(|o| which(o.cue, o.effect) == window)?;
+        Some(spec(open.kind?).size)
+    }
+
     /// What is typed is dropped.
     pub fn drop_typed(&mut self) {
         for open in &mut self.open {

@@ -4,10 +4,11 @@
 //! category, and the edits that put them there. A property is offered when the copied cue has
 //! it and every selected cue can take it.
 
-use openlab_core::{Command, Cue, CueKind, CueProperty, Workspace};
+use openlab_core::{Command, Cue, CueKind, CueProperty, Medium, Workspace};
 use serde_json::{Map, Value};
 
 use crate::cues;
+use crate::effects;
 use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,7 @@ pub enum Category {
     LoadTime,
     Devamp,
     Network,
+    AudioEffects,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +66,11 @@ pub enum Prop {
     DevampStopTarget,
     NetworkDestination,
     NetworkMessage,
+    AudioEffects,
 }
 
 impl Prop {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 37] = [
         Self::Name,
         Self::Notes,
         Self::PreWait,
@@ -104,6 +107,7 @@ impl Prop {
         Self::DevampStopTarget,
         Self::NetworkDestination,
         Self::NetworkMessage,
+        Self::AudioEffects,
     ];
 
     pub fn category(self) -> Category {
@@ -124,6 +128,7 @@ impl Prop {
             LoadTime => Category::LoadTime,
             DevampMode | DevampStartNext | DevampStopTarget => Category::Devamp,
             NetworkDestination | NetworkMessage => Category::Network,
+            AudioEffects => Category::AudioEffects,
         }
     }
 
@@ -149,6 +154,8 @@ impl Prop {
             Category::LoadTime => same("load"),
             Category::Devamp => same("devamp"),
             Category::Network => same("network"),
+            // A Fade's say where its target's effects end, so they go only to a Fade.
+            Category::AudioEffects => same("fade") || sound(from) && sound(to),
         }
     }
 
@@ -188,6 +195,10 @@ impl Prop {
                         // A patch of none goes to Video and Mic cues only.
                         None => matches!(cue.kind, CueKind::Video { .. } | CueKind::Mic { .. }),
                     }
+            }
+            Self::AudioEffects => {
+                matches!(source.kind, CueKind::Fade { .. })
+                    || cues::sounds(store, source) && cues::sounds(store, cue)
             }
             Self::Levels => {
                 matches!(cue.kind, CueKind::Fade { .. })
@@ -427,6 +438,12 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             set(CueProperty::Triggers { value: triggers })
         }
         Prop::OutputPatch => kind_fields(&["patch"]),
+        // The whole list, ids kept, so a Fade aimed at the one cue finds them in the other; a
+        // copied cue with none clears the cue's own.
+        Prop::AudioEffects => set(CueProperty::Effects {
+            list: Medium::Sound,
+            value: effects::of(source).into(),
+        }),
         Prop::Rate => kind_fields(&["rate"]),
         Prop::KeepPitch => kind_fields(&["preserve_pitch"]),
         Prop::Stage => match &source.kind {

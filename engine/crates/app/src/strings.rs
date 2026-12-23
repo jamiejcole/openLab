@@ -1165,6 +1165,7 @@ pub fn paste_category(category: crate::paste::Category) -> &'static str {
         Category::LoadTime => "Load time",
         Category::Devamp => "Devamp",
         Category::Network => "Network message",
+        Category::AudioEffects => effects::PASTE_CATEGORY,
     }
 }
 
@@ -1207,6 +1208,7 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::DevampStopTarget => "Stop target when its slice ends",
         Prop::NetworkDestination => "Destination",
         Prop::NetworkMessage => "Address and arguments",
+        Prop::AudioEffects => effects::PASTE_PROPERTY,
     }
 }
 

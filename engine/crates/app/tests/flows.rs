@@ -7035,3 +7035,51 @@ fn flow_12_a_tail_ends_when_its_device_is_lost_and_nothing_sounds_on_its_return(
     assert!(!s.store().any_tail());
     assert!(!s.store().is_playing());
 }
+
+/// Paste Properties puts a copied cue's effects on another in place of its own, and a copied cue
+/// with none clears them.
+#[test]
+fn pasted_effects_replace_a_cues_own_and_none_clears_them() {
+    let mut s = with_effects(&["a", "b"], 60.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    let paste = |s: &mut Screen, from: usize, to: usize| {
+        choose(s, from);
+        s.copy();
+        choose(s, to);
+        s.menu(
+            strings::menu::EDIT,
+            strings::action(openlab_app::ui::actions::Action::PasteProperties),
+        );
+        s.paste();
+        // The last category of an Audio cue's sheet is below the list's foot.
+        let basics = s.h.get_by_role_and_label(Role::CheckBox, "Basics").rect();
+        s.h.hover_at(basics.center());
+        s.h.event(eframe::egui::Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, -2000.0),
+            modifiers: NONE,
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Wheel,
+        });
+        s.settle();
+        let tick =
+            s.h.get_by_role_and_label(Role::CheckBox, "Audio effects")
+                .rect();
+        s.click_at(tick.center(), NONE);
+        s.click(strings::PASTE_APPLY);
+        s.settle();
+    };
+    paste(&mut s, 0, 1);
+    assert_eq!(kinds_of(&s, 1), [Some(EffectKind::Delay)]);
+    paste(&mut s, 1, 0);
+    assert_eq!(kinds_of(&s, 0), [Some(EffectKind::Delay)]);
+
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    s.click("Take Delay off");
+    s.settle();
+    assert!(kinds_of(&s, 1).is_empty());
+    paste(&mut s, 1, 0);
+    assert!(kinds_of(&s, 0).is_empty());
+}

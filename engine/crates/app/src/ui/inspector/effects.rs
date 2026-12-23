@@ -307,7 +307,11 @@ fn draw_row(
     );
     let left = ui_row.cursor().left();
     let room = (cross.left() - 8.0 - left).max(0.0);
-    let ink = ctl::ink(&look, row.can_edit);
+    let ink = if row.can_edit {
+        look.text
+    } else {
+        look.label_dim
+    };
     let mut job = egui::text::LayoutJob::default();
     let font = |size| egui::TextFormat {
         font_id: FontId::proportional(size),
