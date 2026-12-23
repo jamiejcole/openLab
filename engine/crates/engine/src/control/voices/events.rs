@@ -393,14 +393,15 @@ impl Voices {
         }
     }
 
-    /// When a stop dated `at` is sent to voice `id`. While the device is down (`floor`: the
-    /// first sample the mixer renders when it is back), `now` is a block past that sample, so
+    /// When a stop dated `at` is sent to voice `id`. While the primary device is down (`floor`:
+    /// the first sample the mixer renders when it is back), `now` is a block past that sample, so
     /// a stop dated `at` would let the voice play one more block after the outage: it is dated
     /// on the floor instead, but never before the voice's own (re)start, which may itself be
-    /// queued after the floor.
+    /// queued after the floor. A voice on another device plays on meanwhile: its stop is dated
+    /// `at`, as ever.
     pub fn stop_date(&self, id: VoiceId, at: SampleTime, floor: Option<SampleTime>) -> SampleTime {
         let Some(floor) = floor else { return at };
-        let Some(r) = self.recs.get(&id) else {
+        let Some(r) = self.recs.get(&id).filter(|r| r.on_primary) else {
             return at;
         };
         let earliest = floor.max(r.start_at).max(r.resumed_at.unwrap_or(0));

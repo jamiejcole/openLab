@@ -1039,6 +1039,7 @@ impl Voices {
                 let held = r.held.take().is_some();
                 r.start_id = Some(id);
                 r.slot = Some(vs.patch);
+                r.on_primary = env.patches.slot_output(vs.patch).unwrap_or(0) == 0;
                 if let Some(patch) = env.ws.find_cue(cue).and_then(|c| c.kind.sound_patch()) {
                     r.patch = Some(patch);
                     r.levelled = env.patches.outputs(env.doc, patch);
@@ -1430,8 +1431,9 @@ impl Voices {
         }
     }
 
-    /// A pause during an outage (`floor`) is dated, like a stop, on the first sample the mixer
-    /// renders when the device is back, so no voice plays one more block. The mixer then holds
+    /// A pause of a voice on the primary device during its outage (`floor`) is dated, like a
+    /// stop, on the first sample the mixer renders when the device is back, so no voice plays
+    /// one more block (a voice on another device, which plays on, is paused on `at`). The mixer then holds
     /// the voice `at − date` frames earlier than the engine thinks: that is counted into the
     /// action's length (`delay`) and sent again, so the engine's end stays the voice's.
     fn pause(&mut self, run: RunId, at: SampleTime, env: &Env<'_>, fx: &mut Effects) {
@@ -1439,7 +1441,12 @@ impl Voices {
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
-        let date = self.stop_date(id, at, floor);
+        // What sounds is a waiting move's old voice, on its own device.
+        let sounding = (self.recs.get(&id))
+            .and_then(|r| r.replaces)
+            .filter(|o| self.recs.contains_key(o))
+            .unwrap_or(id);
+        let date = self.stop_date(sounding, at, floor);
         // A move still waiting: what its voice will play from the pause (its cue's edited plan
         // when it follows one).
         let plan_at_pause = self

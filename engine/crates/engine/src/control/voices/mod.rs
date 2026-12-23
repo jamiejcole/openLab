@@ -119,8 +119,8 @@ pub struct Env<'a> {
     /// The commit window: a voice start dated before `now + window` is in it; one later waits
     /// (a later stop must be able to reach it).
     pub window: SampleTime,
-    /// During a device outage: the sample the mixer renders first when it is back. Stops are
-    /// dated there (see [`Voices::stop_date`]).
+    /// While the primary device is away: the sample its mixer renders first when it is back.
+    /// Stops of the voices on it are dated there (see [`Voices::stop_date`]).
     pub floor: Option<SampleTime>,
 }
 
@@ -220,6 +220,9 @@ pub struct VoiceRec {
     /// The mixer patch slot it plays through: the one its start was routed through, or the one
     /// it was moved to when its cue's patch changed ([`Voices::follow_patches`]).
     slot: Option<u16>,
+    /// It plays in the primary device's mixer (as taken until it starts): only that mixer
+    /// stands still during the primary's outage ([`Voices::stop_date`]).
+    on_primary: bool,
     /// The workspace patch `slot` belongs to.
     patch: Option<PatchId>,
     /// Slots it was moved off: its crossfade out of them may still be playing, so they count as
@@ -1250,6 +1253,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         delay: 0,
         start_id: None,
         slot: None,
+        on_primary: true,
         patch: None,
         former: Vec::new(),
         moves: 0,
