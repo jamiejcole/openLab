@@ -244,7 +244,7 @@ pub const HELD_BACK: &str =
 pub const ROW_AUDITIONING: &str = ", auditioning";
 pub const AUDITIONING: &str = "Auditioning";
 pub const AUDITIONING_PAUSED: &str = "Auditioning, paused";
-pub const GO_AUDITIONS: &str = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu.";
+pub const GO_AUDITIONS: &str = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu on the computer that runs the show.";
 /// The GO button's word while always audition is on.
 pub const GO_TRY: &str = "TRY";
 pub const FOOTER_AUDITION_SHOW: &str = "show outputs";

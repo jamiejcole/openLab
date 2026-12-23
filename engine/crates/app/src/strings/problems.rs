@@ -343,7 +343,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Disk reads are falling behind: cues playing from disk may drop out or play late."
         }
         "always_audition" => {
-            "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off in the Tools menu before a performance."
+            "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show."
         }
         "audition_in_show" => "It is playing in the show, so the audition left it as it is.",
         "audition_output_unusable" => {

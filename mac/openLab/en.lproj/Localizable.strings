@@ -2319,7 +2319,7 @@
 "cue.audition.paused" = "Auditioning, paused";
 "cue.audition.previewing" = "Previewing on the audition outputs";
 "masthead.go.auditions" = "%@, auditioning";
-"masthead.go.auditions.tip" = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu.";
+"masthead.go.auditions.tip" = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu on the computer that runs the show.";
 /* The GO button's word while always audition is on. */
 "masthead.go.try" = "TRY";
 "footer.audition" = "Always audition · audio: %@";
@@ -2365,7 +2365,7 @@
 "settings.audition.patchCues.none" = "Change nothing";
 "settings.audition.note" = "A chosen output that is missing or disconnected is never replaced by the show’s: its cues are skipped, and Warnings says so.";
 "settings.transfer.keysLeft" = "Actions whose usual key is a cue’s hotkey here were left without a key (%ld).";
-"warning.notice.always_audition" = "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off in the Tools menu before a performance.";
+"warning.notice.always_audition" = "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show.";
 "warning.notice.audition_in_show" = "It is playing in the show, so the audition left it as it is.";
 "warning.notice.audition_output_unusable" = "Not auditioned, and not played in the show instead: the audition output “{patch}” cannot be used. Check that its device is connected, or choose another in Workspace Settings > Audition.";
 "warning.notice.audition_output_unusable.noPatch" = "Not auditioned, and not played in the show instead: its audition output cannot be used. Check Workspace Settings > Audition.";
