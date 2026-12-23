@@ -17,6 +17,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use openlab_audio::MediaError;
+use openlab_core::first_frame::{FirstFrame, HEAD, pixel_bytes};
 use openlab_core::protocol::{
     ClientMessage, Outcome, Request, ResultData, ServerMessage, TransportAction,
 };
@@ -439,6 +440,82 @@ fn damaged_or_unsupported_files_give_a_reason() {
         probe(&dir.path().join("gone.mov")),
         Err(MediaError::NotFound(_))
     ));
+}
+
+/// What `--frame <kind> <file>` writes, or why it ended as failed, having written nothing.
+fn first_frame(kind: &str, file: &Path) -> Result<FirstFrame, String> {
+    let mut command = Command::new(STAGE_HOST);
+    command.arg("--frame").arg(kind).arg(file);
+    let out = spin::output_within(&mut command, MEDIA_TOOL_LIMIT);
+    if !out.status.success() {
+        assert!(out.stdout.is_empty(), "{}", file.display());
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
+    let (head, pixels) = out.stdout.split_first_chunk::<HEAD>().unwrap();
+    assert_eq!(pixel_bytes(head), Some(pixels.len()), "nothing after it");
+    Ok(FirstFrame::from_bytes(head, pixels.to_vec()).unwrap())
+}
+
+/// `openlab-stage --frame` writes a movie's first frame, or a still, the right way up with its
+/// colours in order; a file with nothing to draw gives nothing.
+#[test]
+fn a_files_first_frame_is_written_small_for_a_preview() {
+    use openlab_video::card;
+    let dir = tempfile::tempdir().unwrap();
+    let at = |frame: &FirstFrame, [x, y]: [f32; 2]| {
+        let (w, h) = frame.size();
+        let (x, y) = ((x * w as f32) as usize, (y * h as f32) as usize);
+        frame.rgba().as_chunks::<4>().0[y * w as usize + x]
+    };
+    let quadrants = |frame: &FirstFrame, what: &str| {
+        let wanted = [card::RED, card::GREEN, card::BLUE, card::YELLOW];
+        for (point, want) in card::quadrant_points().into_iter().zip(wanted) {
+            let got = at(frame, point);
+            let near = got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 24);
+            assert!(near, "{what} at {point:?}: {got:?}, not {want:?}");
+        }
+    };
+    let mut files = vec![("still", "png"), ("still", "jpeg"), ("still", "tiff")];
+    if cfg!(target_os = "macos") {
+        files.extend([("movie", "hevc"), ("movie", "prores")]);
+    }
+    files.push(("movie", "h264"));
+    for (kind, what) in files {
+        let (name, frames) = match kind {
+            "movie" => (format!("{what}.mov"), Some((50, 25))),
+            _ => (format!("still.{what}"), None),
+        };
+        let file = make(dir.path(), &name, what, frames);
+        let frame = first_frame(kind, &file).unwrap_or_else(|why| panic!("{what}: {why}"));
+        assert_eq!(frame.size(), (288, 160), "{what}");
+        quadrants(&frame, what);
+        let cells = card::barcode_points().map(|p| at(&frame, p));
+        assert_eq!(card::read_frame(&cells), Some(0), "{what}: its first frame");
+    }
+    // What is see-through stays so.
+    let half = first_frame("still", &make(dir.path(), "half.png", "alpha-png", None)).unwrap();
+    assert_eq!(half.size(), (200, 100));
+    assert_eq!(at(&half, [0.25, 0.5])[3], 255);
+    assert_eq!(at(&half, [0.75, 0.5]), [0; 4]);
+
+    let movie = make(dir.path(), "good.mov", "h264", Some((50, 25)));
+    let cut = dir.path().join("cut.png");
+    std::fs::write(&cut, b"\x89PNG\r\n\x1a\n not a picture").unwrap();
+    for (kind, file) in [
+        ("still", cut.clone()),
+        ("movie", cut),
+        ("still", dir.path().join("gone.png")),
+        ("movie", dir.path().join("gone.mov")),
+        ("movie", make(dir.path(), "hap.mov", "hap", Some((50, 25)))),
+        ("still", make(dir.path(), "huge.png", "huge-png", None)),
+        ("neither", movie),
+    ] {
+        assert!(
+            first_frame(kind, &file).is_err(),
+            "{kind} {}",
+            file.display()
+        );
+    }
 }
 
 /// A movie cut short in its picture data gives an answer within the limit, never a crash or a

@@ -16,6 +16,7 @@ pub mod cue_list;
 mod curve;
 pub mod files;
 mod find;
+pub mod first_frames;
 mod footer;
 mod icons;
 pub mod inspector;

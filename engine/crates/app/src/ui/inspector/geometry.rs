@@ -6,19 +6,24 @@
 //! picture on its stage, which a drag moves and a scroll scales.
 
 use eframe::egui::{
-    self, Align2, Color32, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Pos2, Rect, Response, Role, Sense, Shape, Stroke, Ui, WidgetInfo, pos2,
+    vec2,
 };
+use openlab_core::protocol::{WireProblem, WireWarning};
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
-    Axis, Cue, CueKind, FillStyle, MAX_SCALE, MAX_TRANSLATION, TextAlign, TextStyle, VideoGeometry,
-    quad,
+    Axis, Cue, CueKind, FillStyle, MAX_SCALE, MAX_TRANSLATION, MediaRef, Quad, TextAlign,
+    TextStyle, VideoGeometry, quad,
 };
 
+use super::basics::whole_path;
 use super::{Chosen, Entry, change, entry, pick, scrub, short};
+use crate::client::Doc;
 use crate::geometry::{self, Field, Reset};
 use crate::store::Store;
 use crate::strings;
 use crate::ui::controls::{self as ctl, Size};
+use crate::ui::first_frames;
 use crate::ui::icons::{self, Icon};
 use crate::ui::theme::Look;
 use crate::ui::window::View;
@@ -50,6 +55,8 @@ const STAGE_FILL: Color32 = Color32::from_rgb(16, 28, 50);
 const STAGE_EDGE: Color32 = Color32::from_rgb(89, 125, 158);
 const PICTURE_EDGE: Color32 = Color32::from_rgb(217, 204, 38);
 const ANCHOR_MARK: Color32 = Color32::from_rgb(191, 252, 255);
+/// Over what of a picture falls off the stage: black, 55 in 100.
+const OFF_STAGE: Color32 = Color32::from_black_alpha(140);
 /// A Fade with no target to show: a plain grey area.
 pub const PLAIN: Color32 = Color32::from_rgb(92, 92, 92);
 
@@ -543,8 +550,44 @@ fn preview(
     }
     let picture = shown_picture(&painter, store, cue, stage);
     let name = crate::cues::label(store, cue);
-    let text = super::text::style(cue);
-    draw(&painter, area, fit, stage, picture, g, &name, text);
+    let inside = inside(&painter, view.doc, cue);
+    draw(&painter, area, fit, stage, picture, g, &name, &inside);
+}
+
+/// What a picture in a preview holds.
+pub enum Inside<'a> {
+    /// A Text cue's lines.
+    Words(&'a TextStyle),
+    /// A file's still or first frame.
+    Frame(egui::TextureHandle),
+    /// Nothing to draw (no file, missing, unreadable, not read yet): it is named.
+    Nothing,
+}
+
+/// What `cue`'s picture holds. A file is read only once the engine has read it to be a picture,
+/// and never while the engine reports it missing or a disk not answering.
+pub fn inside<'a>(painter: &egui::Painter, doc: &Doc, cue: &'a Cue) -> Inside<'a> {
+    let store = &doc.store;
+    let file = match &cue.kind {
+        CueKind::Text { style, .. } => return Inside::Words(style),
+        CueKind::Video { media, .. } => media.as_ref().map(MediaRef::as_str),
+        _ => None,
+    };
+    let probe = (store.durations.get(&cue.id)).and_then(|d| d.picture.as_ref());
+    let missing =
+        (store.problems(cue.id).iter()).any(|p| matches!(p, WireProblem::MediaMissing { .. }));
+    let stalled = (store.warnings.iter().chain(&store.runtime_warnings)).any(|w| {
+        matches!(w, WireWarning::Notice { code, .. }
+            if code == "media_volume_not_responding" || code == "media_watch_stopped")
+    });
+    first_frames::picture(
+        painter.ctx(),
+        egui::Id::unique(("geometry-picture", doc.id)),
+        file.zip(probe)
+            .map(|(file, probe)| (whole_path(store, file), probe)),
+        missing || stalled,
+    )
+    .map_or(Inside::Nothing, Inside::Frame)
 }
 
 /// The picture the preview places: a Text cue's as its lines measure in its font, a file's as
@@ -573,7 +616,7 @@ fn draw_text(
     painter: &egui::Painter,
     style: &TextStyle,
     picture: (u32, u32),
-    [tl, tr, bl, br]: [egui::Pos2; 4],
+    [tl, tr, bl, br]: [Pos2; 4],
 ) -> bool {
     let level = (tl.y - tr.y).abs() < 0.5 && (bl.y - br.y).abs() < 0.5;
     let upright = (tl.x - bl.x).abs() < 0.5 && (tr.x - br.x).abs() < 0.5;
@@ -639,9 +682,71 @@ pub fn stage_area(rect: Rect, stage: (u32, u32)) -> (Rect, f32) {
     )
 }
 
-/// Where a stage would show the picture: the stage fitted in `area` at `fit` points a pixel, a
-/// Text cue's `text` drawn in the picture's place, any other picture's outline named `name` (no
-/// frame of a file is drawn here), and in custom placement its anchor.
+/// A picture turned towards or away from the eye is drawn as this many strips each way, since a
+/// flat piece of a texture has no perspective of its own.
+const STRIPS: u16 = 24;
+
+/// A file's picture, its part `uv` in the quad's four corners (drawn at `corners`), in the
+/// quad's perspective.
+fn draw_frame(painter: &egui::Painter, frame: &egui::TextureHandle, q: &Quad, corners: [Pos2; 4]) {
+    let flat = q.w.iter().all(|w| (w - q.w[0]).abs() < 1e-9);
+    let strips = if flat { 1 } else { STRIPS };
+    let [u0, v0, u1, v1] = q.uv;
+    let mut mesh = egui::Mesh::with_texture(frame.id());
+    for row in 0..=strips {
+        for column in 0..=strips {
+            let (s, t) = (
+                f64::from(column) / f64::from(strips),
+                f64::from(row) / f64::from(strips),
+            );
+            let shares = [(1.0 - s) * (1.0 - t), s * (1.0 - t), (1.0 - s) * t, s * t];
+            let (mut x, mut y, mut depth) = (0.0, 0.0, 0.0);
+            for ((share, w), corner) in shares.into_iter().zip(q.w).zip(corners) {
+                x += share * w * f64::from(corner.x);
+                y += share * w * f64::from(corner.y);
+                depth += share * w;
+            }
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: pos2((x / depth) as f32, (y / depth) as f32),
+                uv: pos2((u0 + (u1 - u0) * s) as f32, (v0 + (v1 - v0) * t) as f32),
+                color: Color32::WHITE,
+            });
+        }
+    }
+    let (across, strips) = (u32::from(strips) + 1, u32::from(strips));
+    for first in (0..strips).flat_map(|row| (0..strips).map(move |c| row * across + c)) {
+        mesh.add_triangle(first, first + 1, first + across);
+        mesh.add_triangle(first + 1, first + across, first + across + 1);
+    }
+    painter.add(mesh);
+}
+
+/// Darkens what of the picture falls off the stage at `area`, as the stage does not show it.
+fn shade_outside(painter: &egui::Painter, area: Rect, corners: [Pos2; 4]) {
+    let mut mesh = egui::Mesh::default();
+    for corner in corners {
+        mesh.colored_vertex(corner, OFF_STAGE);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    let all = painter.clip_rect();
+    for part in [
+        Rect::from_min_max(all.min, pos2(all.max.x, area.top())),
+        Rect::from_min_max(pos2(all.min.x, area.bottom()), all.max),
+        Rect::from_min_max(pos2(all.min.x, area.top()), area.left_bottom()),
+        Rect::from_min_max(area.right_top(), pos2(all.max.x, area.bottom())),
+    ] {
+        if part.is_positive() {
+            painter
+                .with_clip_rect(part.intersect(all))
+                .add(mesh.clone());
+        }
+    }
+}
+
+/// Where a stage would show the picture: the stage fitted in `area` at `fit` points a pixel, the
+/// picture with what is `inside` it, else its outline named `name`, and in custom placement its
+/// anchor.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(
     painter: &egui::Painter,
@@ -651,7 +756,7 @@ pub fn draw(
     picture: Option<(u32, u32)>,
     shown: &VideoGeometry,
     name: &str,
-    text: Option<&TextStyle>,
+    inside: &Inside<'_>,
 ) {
     painter.rect_filled(area, 0, STAGE_FILL);
     let at = |p: [f64; 2]| {
@@ -661,9 +766,19 @@ pub fn draw(
         )
     };
     if let Some((p, q)) = picture.and_then(|p| Some((p, quad(shown, p, stage)?))) {
-        let [tl, tr, bl, br] = q.corners.map(at);
-        let drawn = text.is_some_and(|style| draw_text(painter, style, p, [tl, tr, bl, br]));
-        if !drawn {
+        let corners = q.corners.map(at);
+        let [tl, tr, bl, br] = corners;
+        let drawn = match inside {
+            Inside::Words(style) => draw_text(painter, style, p, corners),
+            Inside::Frame(frame) => {
+                draw_frame(painter, frame, &q, corners);
+                true
+            }
+            Inside::Nothing => false,
+        };
+        if drawn {
+            shade_outside(painter, area, corners);
+        } else {
             let mid = pos2(
                 (tl.x + tr.x + bl.x + br.x) / 4.0,
                 (tl.y + tr.y + bl.y + br.y) / 4.0,

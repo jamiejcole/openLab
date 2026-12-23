@@ -1184,6 +1184,81 @@ fn the_geometry_preview_draws_a_text_cues_words_and_names_a_picture_not_read() {
     assert!(named, "{name:?} {:?}", s.drawn_words());
 }
 
+/// The file's picture drawn in the preview at `preview`: where, and the part of it shown.
+fn frame_in(s: &Screen, preview: Rect) -> Option<(Rect, Rect)> {
+    use eframe::egui::{Shape, TextureId};
+    let shapes = &s.h.output().shapes;
+    shapes.iter().find_map(|c| match &c.shape {
+        Shape::Mesh(m) if m.texture_id != TextureId::default() => {
+            let mut part = Rect::NOTHING;
+            m.vertices.iter().for_each(|v| part.extend_with(v.uv));
+            preview
+                .contains_rect(c.clip_rect)
+                .then(|| (m.calc_bounds(), part))
+        }
+        _ => None,
+    })
+}
+
+/// A Video cue's picture in its Geometry tab is its file's own, a movie's first frame or the
+/// still, placed, cropped and turned as the stage has it; the Fade aimed at it draws the same.
+/// A file that goes is drawn as its outline and name again.
+#[test]
+fn a_video_cues_geometry_preview_draws_its_files_first_frame() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let (movie, still) = (s.dir.path().join("rain.mov"), s.dir.path().join("moon.png"));
+    if let Err(why) = common::make_movie(&host, &movie, "h264", 50, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    let made = std::process::Command::new(&host)
+        .args(["--make-test-media", "png"])
+        .arg(&still)
+        .status();
+    assert!(made.unwrap().success());
+    s.drop_files(&[movie.clone(), still]);
+    s.until("both files read", |s| {
+        let read = &s.store().durations;
+        read.len() == 2 && read.values().all(|d| d.picture.is_some())
+    });
+    let named = |s: &Screen, preview: Rect, name: &str| {
+        (s.drawn_words().iter()).any(|(t, at, _)| t.contains(name) && preview.contains(*at))
+    };
+    let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    for (at, name) in [(1, "moon"), (0, "rain")] {
+        select(&mut s, &[at]);
+        press(&mut s, Role::Tab, "Geometry");
+        let preview = widget(&s, Role::Image, strings::STAGE_PREVIEW);
+        s.until("its picture", |s| frame_in(s, preview).is_some());
+        let (place, part) = frame_in(&s, preview).unwrap();
+        assert_eq!(part, whole, "{name}");
+        let shape = place.width() / place.height();
+        assert!((shape - 1.8).abs() < 0.01, "{name}: 288 by 160, {shape}");
+        assert!(!named(&s, preview, name), "a drawn picture is not named");
+    }
+    let preview = widget(&s, Role::Image, strings::STAGE_PREVIEW);
+    choose(&mut s, "Placement", "Custom");
+    let before = frame_in(&s, preview).unwrap().0;
+    fill(&mut s, "Crop from the left, pixels", "144");
+    let (cropped, part) = frame_in(&s, preview).unwrap();
+    assert_eq!((part.left(), part.right()), (0.5, 1.0), "its right half");
+    assert!((cropped.width() - before.width() / 2.0).abs() < 0.5);
+
+    // The Fade aimed at it shows the same picture at once.
+    press(&mut s, Role::Button, "Fade");
+    press(&mut s, Role::Tab, "Geometry");
+    let preview = widget(&s, Role::Image, strings::FADE_PREVIEW);
+    assert!(frame_in(&s, preview).is_some());
+    assert!(!named(&s, preview, "rain"));
+
+    std::fs::rename(&movie, movie.with_extension("gone")).unwrap();
+    s.until("its outline, named", |s| {
+        frame_in(s, preview).is_none() && named(s, preview, "rain")
+    });
+}
+
 #[test]
 fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     let mut s = Screen::workspace();

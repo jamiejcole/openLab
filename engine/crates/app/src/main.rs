@@ -54,6 +54,7 @@ fn main() -> ExitCode {
         Claim::NoAnswer => return refuse(check.as_deref(), strings::ALREADY_RUNNING),
     };
     let app_support = launch.app_support.clone();
+    let engine = launch.program.clone();
     let session = match Session::start(launch, wake.clone()) {
         Ok(session) => session,
         Err(e) => return refuse(check.as_deref(), &strings::cannot_run(&e)),
@@ -83,6 +84,7 @@ fn main() -> ExitCode {
                 return Err(strings::NO_FONT.into());
             }
             let _ = window.set(cc.egui_ctx.clone());
+            ui::first_frames::set_host(&cc.egui_ctx, &engine);
             let picker = match &folder {
                 Some(folder) => self_check::picker(folder.clone()),
                 None => ui::files::system(),
