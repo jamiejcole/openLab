@@ -2343,6 +2343,7 @@
 "connect.noAnswer" = "No answer from %@. Check that the show is open there, that other computers may join it, and that both are on the same network.";
 "connect.refused.no_access" = "That computer does not let this one in: nothing is shared there now, or View is not ticked for this computer.";
 "collab.window.title" = "%1$@ (on %2$@)";
+"collab.strip.esc" = "Esc in this window stops this show, if this computer has Control, and every show open on this computer.";
 "collab.strip.joining" = "Joining another computer…";
 "collab.strip.connected" = "This show runs on %@";
 "collab.strip.retrying" = "No connection to %@. The show goes on there. Trying again…";

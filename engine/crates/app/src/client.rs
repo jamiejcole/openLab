@@ -10,12 +10,13 @@ use std::rc::Rc;
 
 use openlab_core::Command;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorBody, ErrorCode, HotkeyPhase, MAX_BATCH_ACTIONS, OkBody, Outcome,
-    RecoveryChoice, RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage,
-    TransportAction, WaveformChannel, WorkspaceInfo,
+    ClientMessage, DocId, ErrorBody, ErrorCode, MAX_BATCH_ACTIONS, OkBody, Outcome, RecoveryChoice,
+    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, TransportAction,
+    WaveformChannel, WorkspaceInfo,
 };
 
 use crate::applog;
+use crate::press::Presses;
 use crate::processes::EngineInfo;
 use crate::reattach::{Reattach, Reattached, Rejoin};
 use crate::session::{APP, ConnId, Event, Session, request_id};
@@ -41,6 +42,8 @@ pub enum Failure {
     Disconnected,
     Timeout,
     Unreadable(String),
+    /// Never sent: everything was stopped first.
+    CalledOff,
     /// The workspace is in Show Mode: the app, not the engine, keeps its cues from being edited.
     ShowMode,
 }
@@ -83,7 +86,7 @@ impl Call {
         call
     }
 
-    fn answer(&self, answer: Answer) {
+    pub(crate) fn answer(&self, answer: Answer) {
         self.0.borrow_mut().answer = Some(answer);
     }
 
@@ -238,10 +241,22 @@ pub enum ClientEvent {
 
 /// What a failure is told as, when nothing waits for the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Report {
+pub(crate) enum Report {
     /// Somebody looks at the [`Call`].
     No,
     Footer,
+    /// Every workspace's footer, whichever connection it went on.
+    All,
+    /// The app's log alone.
+    Log,
+}
+
+/// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
+/// workspace's [`crate::lists::GoList`], counted as it was asked for.
+#[derive(Default)]
+pub(crate) struct Given {
+    pub call: Call,
+    pub sent: Option<u64>,
 }
 
 struct Pending {
@@ -285,6 +300,7 @@ pub struct Client {
     /// Those of this run joined again after their window was closed, and left at once: a list sent
     /// before the engine had closed one still names it, and must not bring its window back.
     pub(crate) left: HashSet<DocId>,
+    pub(crate) presses: Presses,
     queue: VecDeque<DocRequest>,
     queue_call: Option<(Call, DocRequest)>,
     queue_wait_until: f64,
@@ -311,6 +327,7 @@ impl Client {
             reattach: None,
             rejoins: Vec::new(),
             left: HashSet::new(),
+            presses: Presses::default(),
             queue: VecDeque::new(),
             queue_call: None,
             queue_wait_until: 0.0,
@@ -429,22 +446,6 @@ impl Client {
         self.ask(APP, Report::No, |id| ClientMessage::Request { id, request })
     }
 
-    /// Every workspace panics; a second one while they fade stops at once.
-    pub fn panic(&mut self) {
-        self.ask(APP, Report::Footer, |id| ClientMessage::Panic { id });
-    }
-
-    /// A cue hotkey went down or up, for every workspace's cues.
-    pub fn hotkey(&mut self, hotkey: &openlab_core::Hotkey, phase: HotkeyPhase) {
-        let (key, modifiers) = (hotkey.key.clone(), hotkey.modifiers);
-        self.ask(APP, Report::Footer, |id| ClientMessage::Hotkey {
-            id,
-            key,
-            modifiers,
-            phase,
-        });
-    }
-
     /// A model edit: one undo step, joined with the one before that has the same `coalesce` key.
     /// A refusal goes to the window's footer.
     /// In Show Mode nothing is sent: this is the one place that holds the lock, whatever key,
@@ -524,15 +525,21 @@ impl Client {
         true
     }
 
-    /// A refusal goes to the window's footer.
-    pub fn transport(&mut self, doc: DocKey, action: TransportAction) -> Call {
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Transport {
+    /// Sends a transport action whose turn has come. A refusal goes to the window's footer.
+    pub(crate) fn send_transport(
+        &mut self,
+        doc: DocKey,
+        action: TransportAction,
+        given: Given,
+    ) -> Call {
+        self.ask_doc_as(doc, Report::Footer, given, |id| ClientMessage::Transport {
             id,
             action,
         })
     }
 
-    /// As [`Client::transport`], with the refusal left to the caller.
+    /// The cue that starts as a workspace opens or closes: no press of the operator's, so sent at
+    /// once whatever waits. The refusal is left to the caller.
     pub fn transport_quiet(&mut self, doc: DocKey, action: TransportAction) -> Call {
         self.ask_doc(doc, Report::No, |id| ClientMessage::Transport {
             id,
@@ -618,54 +625,71 @@ impl Client {
         report: Report,
         message: impl FnOnce(RequestId) -> ClientMessage,
     ) -> Call {
+        self.ask_doc_as(doc, report, Given::default(), message)
+    }
+
+    fn ask_doc_as(
+        &mut self,
+        doc: DocKey,
+        report: Report,
+        given: Given,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) -> Call {
+        let call = given.call.clone();
         let Some(d) = self.doc(doc) else {
-            return Call::answered(Err(Failure::NotConnected));
+            call.answer(Err(Failure::NotConnected));
+            return call;
         };
         let conn = d.conn;
         if !d.is_remote() {
-            return self.ask(conn, report, message);
+            self.ask_if(conn, report, given, message, |_, _| true);
+            return call;
         }
         // What the show computer is known to refuse is not sent: the operator is told at once, and
         // nothing asked for while the link is down can happen later.
         let mut refusal = None;
-        let call = self.ask_if(conn, report, message, |d, message| {
+        let sent = self.ask_if(conn, report, given, message, |d, message| {
             refusal = d.and_then(|d| d.refusal_of(message));
             refusal.is_none()
         });
-        call.unwrap_or_else(|| {
+        if !sent {
             let code = refusal.unwrap_or(ErrorCode::HostUnreachable);
             let failure = Failure::Engine(ErrorBody::new(code, String::new()));
             self.report(conn, report, &failure);
-            Call::answered(Err(failure))
-        })
+            call.answer(Err(failure));
+        }
+        call
     }
 
-    fn ask(
+    pub(crate) fn ask(
         &mut self,
         conn: ConnId,
         report: Report,
         message: impl FnOnce(RequestId) -> ClientMessage,
     ) -> Call {
-        self.ask_if(conn, report, message, |_, _| true)
-            .unwrap_or_default()
+        let given = Given::default();
+        let call = given.call.clone();
+        self.ask_if(conn, report, given, message, |_, _| true);
+        call
     }
 
     /// As [`Client::ask`], unless `may` (given the connection's workspace and the message) says
-    /// no: then nothing is sent.
+    /// no: then nothing is sent, and `false`. Otherwise `given`'s call gets the answer.
     fn ask_if(
         &mut self,
         conn: ConnId,
         report: Report,
+        given: Given,
         message: impl FnOnce(RequestId) -> ClientMessage,
         may: impl FnOnce(Option<&Doc>, &ClientMessage) -> bool,
-    ) -> Option<Call> {
+    ) -> bool {
         self.next_id += 1;
         let id = RequestId(self.next_id);
         let message = message(id);
         let doc = self.docs.iter().find(|d| d.conn == conn);
         let remote = doc.is_some_and(Doc::is_remote);
         if !may(doc, &message) {
-            return None;
+            return false;
         }
         let snapshot = matches!(
             message,
@@ -679,21 +703,28 @@ impl Client {
             _ => {
                 let failure = Failure::NotConnected;
                 self.report(conn, report, &failure);
-                return Some(Call::answered(Err(failure)));
+                let doc = self.docs.iter_mut().find(|d| d.conn == conn);
+                if let (Some(sent), Some(doc)) = (given.sent, doc) {
+                    doc.store.go_list.answered(sent, None);
+                }
+                given.call.answer(Err(failure));
+                return true;
             }
         };
         let prompt = has_deadline(&message);
-        let transport = if matches!(message, ClientMessage::Transport { .. }) {
+        let transport = if given.sent.is_some() {
+            given.sent
+        } else if matches!(message, ClientMessage::Transport { .. }) {
             let doc = self.docs.iter_mut().find(|d| d.conn == conn);
             doc.map(|d| d.store.go_list.sent())
         } else {
             None
         };
-        let call = Call::default();
+        self.presses.sent(conn, id, &message);
         self.pending.insert(
             (conn, id),
             Pending {
-                call: call.clone(),
+                call: given.call,
                 // Another computer's answer can take long over a slow link, and must not read as
                 // this computer's engine gone: the engine answers when that link drops.
                 deadline: (prompt && !remote).then_some(self.now + REQUEST_WAIT),
@@ -709,15 +740,22 @@ impl Client {
             applog::log(&format!("request {} was sent without its id", id.0));
         }
         self.session.send(conn, epoch, message);
-        Some(call)
+        true
     }
 
-    fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
+    /// Whether `id`, sent on `conn`, is not answered yet.
+    pub(crate) fn awaits(&self, conn: ConnId, id: RequestId) -> bool {
+        self.pending.contains_key(&(conn, id))
+    }
+
+    pub(crate) fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
         if report == Report::No {
             return;
         }
         let text = crate::strings::edit_failure(failure);
-        if conn == APP {
+        if report == Report::Log {
+            applog::log(&text);
+        } else if conn == APP || report == Report::All {
             // Meant for every workspace (a panic, a hotkey).
             if self.docs.is_empty() {
                 self.events.push(ClientEvent::Failed(failure.clone()));
@@ -746,6 +784,7 @@ impl Client {
             self.take_in(event);
         }
         self.expire();
+        self.advance_panics();
         self.advance_queue();
         self.advance_reattach();
         self.advance_rejoins();
@@ -1089,6 +1128,9 @@ impl Client {
     }
 
     fn answer(&mut self, conn: ConnId, id: RequestId, answer: Answer) {
+        if !matches!(answer, Err(Failure::Timeout)) {
+            self.presses.answered(conn, id);
+        }
         let Some(pending) = self.pending.remove(&(conn, id)) else {
             return;
         };
@@ -1132,6 +1174,7 @@ impl Client {
     }
 
     fn fail_all(&mut self, conn: ConnId) {
+        self.presses.dropped(conn);
         let ids: Vec<RequestId> = self
             .pending
             .keys()

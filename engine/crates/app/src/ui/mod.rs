@@ -1085,7 +1085,7 @@ impl App {
             self.go_down = false;
             for hotkey in up {
                 self.client
-                    .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up);
+                    .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up, None);
             }
         }
     }

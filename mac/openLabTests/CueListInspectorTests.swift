@@ -747,10 +747,12 @@ final class CueListTriggerFlowTests: ListWindowHarness {
     /// Flow: a list picked in the sidebar just after a GO on the one before: the GO's late echo does not take
     /// GO back, and Space fires the list picked.
     func testAListPickedRightAfterAGoKeepsGo() async throws {
-        let sent = Task { await self.store.go(list: self.list) }
-        await assertEventually { self.store.isAwaitingTransport }
+        // In one turn, so the GO is still in the app's own line as the list is picked.
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        app.handleKeyUp(try event(" ", code: 49, type: .keyUp))
+        XCTAssertTrue(store.isAwaitingTransport, "counted as it is pressed")
         wc.sidebar.onSelectList?(second)
-        _ = await sent.value
+        await assertEventually { !self.store.isAwaitingTransport }
         try await real.advance(seconds: 0.05)
         await assertEventually { self.store.activeList == self.list && self.store.played.contains(self.intro) }
         XCTAssertEqual(store.goList, second)

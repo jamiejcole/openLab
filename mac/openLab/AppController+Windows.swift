@@ -185,9 +185,10 @@ extension AppController {
 
     // MARK: Front-window routing
 
+    /// The workspace whose window has the keys, or a popover on it. A sheet keeps its keys.
     var frontController: WorkspaceWindowController? {
-        guard let key = keyWindow() else { return nil }
-        return controllers.values.first { $0.ownsKeys(of: key) }
+        guard let windows = keyWindow()?.withHosts(sheets: false) else { return nil }
+        return controllers.values.first { wc in windows.contains { wc.ownsKeys(of: $0) } }
     }
 
     /// The workspace whose window (an effect's included) or settings window (or a stage or route editor of it) is key:

@@ -331,12 +331,12 @@ impl App {
                 self.refuse_remote(key, strings::collab::HOTKEY.to_owned(), None);
             }
             Press::HotkeyDown(hotkey) => {
-                self.client.hotkey(&hotkey, HotkeyPhase::Down);
+                self.client.hotkey(&hotkey, HotkeyPhase::Down, Some(key));
                 self.held.down(hotkey);
             }
             Press::HotkeyUp(hotkey) => {
                 for hotkey in self.held.up(&hotkey) {
-                    self.client.hotkey(&hotkey, HotkeyPhase::Up);
+                    self.client.hotkey(&hotkey, HotkeyPhase::Up, Some(key));
                 }
             }
             Press::Arrow { down, extend } => self.arrow(key, down, extend),

@@ -126,6 +126,8 @@ final class AppController {
     }()
     var forgetRecents: @MainActor () -> Void = { NSDocumentController.shared.clearRecentDocuments(nil) }
     var keyWindow: @MainActor () -> NSWindow? = { NSApp.keyWindow }
+    /// The window in front that an alert over the whole app came up over (a seam).
+    var mainWindow: @MainActor () -> NSWindow? = { NSApp.mainWindow }
     var beep: @MainActor () -> Void = { NSSound.beep() }
     /// DX-04: the folders holding crash reports, and the Finder reveal of those that exist.
     var crashFolders: @MainActor () -> [URL] = AppController.defaultCrashFolders

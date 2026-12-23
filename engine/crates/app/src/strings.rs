@@ -111,6 +111,7 @@ pub fn failure(failure: &Failure) -> String {
         Failure::NotConnected | Failure::Disconnected => {
             "openLab cannot reach its engine right now. Wait for it to restart, then try again."
         }
+        Failure::CalledOff => "Not done: everything was stopped first.",
         Failure::ShowMode => "Cues cannot be edited in Show Mode.",
         Failure::Timeout => "The engine did not answer in time. Try again in a moment.",
         Failure::Unreadable(_) => {
