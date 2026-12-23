@@ -511,6 +511,11 @@ impl CueEngine {
         self.slots.values().any(|slot| slot.state().is_active())
     }
 
+    /// How many cues have a runtime: what a trigger costs grows with it.
+    pub fn runs(&self) -> usize {
+        self.slots.len()
+    }
+
     /// Every cue that is not idle, in id order.
     pub fn cue_states(&self) -> impl Iterator<Item = (CueId, CueState)> + '_ {
         let mut all: BTreeMap<CueId, CueState> = self
@@ -708,6 +713,14 @@ impl CueEngine {
                     self.stop_tree(cue, how, cx);
                 }
             }
+            // As one after another, in one call: what every call looks at once (each running
+            // cue's timers) is looked at once for all of them.
+            Input::StopEach { stops } => {
+                for (cue, fade_out) in stops {
+                    self.apply(Input::Stop { cue, fade_out }, cx);
+                    self.drain(cx);
+                }
+            }
             Input::HardStop { cue } => {
                 if self.known(cue, cx) {
                     self.stop_tree(cue, StopHow::Cut, cx);
@@ -822,8 +835,14 @@ impl CueEngine {
         }
     }
 
+    /// The cue `id` in the workspace, by the index that follows its edits: a stop or start of very
+    /// many cues must not walk the whole show for each.
+    pub(super) fn cue_in<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<&'w Cue> {
+        (self.problems.tree().locate(ws, id)).or_else(|| ws.find_cue(id))
+    }
+
     fn known(&self, cue: CueId, cx: &mut Ctx) -> bool {
-        let known = cx.ws.find_cue(cue).is_some();
+        let known = self.cue_in(cx.ws, cue).is_some();
         if !known {
             cx.warn(EngineWarning::UnknownCue { cue });
         }

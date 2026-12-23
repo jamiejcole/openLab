@@ -697,7 +697,9 @@ impl DocCx<'_> {
     }
 
     pub(super) fn cue_label(&self, id: CueId) -> String {
-        match self.doc.model.ws().find_cue(id) {
+        let ws = self.doc.model.ws();
+        // By the index: a stop of very many cues logs a line for each.
+        match (self.doc.media.index().locate(ws, id)).or_else(|| ws.find_cue(id)) {
             Some(cue) => cue_label_of(cue),
             None => format!("cue {id}"),
         }

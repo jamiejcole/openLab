@@ -119,9 +119,18 @@ impl CueEngine {
     /// id (a duplicate id in an invalid workspace) does not count, or the group would keep
     /// itself running.
     pub(super) fn any_busy_child(&self, group: CueId) -> bool {
+        if self.runs_no_children(group) {
+            return false;
+        }
         self.slots.iter().any(|(id, slot)| {
             *id != group && matches!(slot, Slot::Active(run) if run.started_in == Some(group))
         })
+    }
+
+    /// The run of `cue` is no group's, so no run started in it. Told without looking at the other
+    /// runs, as a stop of very many cues asks for each.
+    fn runs_no_children(&self, cue: CueId) -> bool {
+        matches!(self.slots.get(&cue), Some(Slot::Active(run)) if run.group.is_none())
     }
 
     /// Lets go of the runs that started in `group` but whose cues have been moved out of it: the
@@ -130,10 +139,11 @@ impl CueEngine {
     /// it), and when its run starts or ends (so a run of the group never waits on cues moved out
     /// before it).
     pub(super) fn release_moved_runs(&mut self, group: CueId, ws: &Workspace) {
-        if !self
-            .slots
-            .values()
-            .any(|s| matches!(s, Slot::Active(r) if r.started_in == Some(group)))
+        if self.runs_no_children(group)
+            || !self
+                .slots
+                .values()
+                .any(|s| matches!(s, Slot::Active(r) if r.started_in == Some(group)))
         {
             return;
         }
@@ -1000,7 +1010,7 @@ impl CueEngine {
 
     /// The cue's descendants, if it is a group in the workspace.
     pub(super) fn inside(&self, cue: CueId, cx: &Ctx) -> Vec<CueId> {
-        cx.ws.find_cue(cue).map(descendants).unwrap_or_default()
+        self.cue_in(cx.ws, cue).map(descendants).unwrap_or_default()
     }
 
     /// Stops the cue and every descendant, children before their groups.

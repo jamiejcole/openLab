@@ -142,7 +142,7 @@ impl CueEngine {
 
     /// `cue`'s action started on `at` with "duck or boost others" on.
     pub(super) fn start_duck(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return;
         };
         let d = model.duck_others;

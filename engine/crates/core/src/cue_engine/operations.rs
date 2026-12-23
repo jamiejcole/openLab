@@ -51,7 +51,7 @@ impl CueEngine {
     /// Starts `cue` at sample `at`. On a cue that is already active its second-trigger option
     /// applies (`second.rs`); with `nothing` the trigger is ignored, or a paused cue resumes.
     pub(super) fn start(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
         if !self.clear_lost_to_start(cue, at, cx) {
@@ -415,7 +415,7 @@ impl CueEngine {
     }
 
     pub(super) fn load(&mut self, cue: CueId, time: f64, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
         // A skipped cue is not there to load.
