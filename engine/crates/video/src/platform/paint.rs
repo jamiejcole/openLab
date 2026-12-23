@@ -994,11 +994,7 @@ impl<G: Graphics> Painter<G> {
     }
 
     /// Drops the kept textures `which` says that this draw has not `used`; whether there were any.
-    fn drop_kept(
-        &mut self,
-        used: &mut Vec<usize>,
-        which: impl Fn(&Kept<G::Texture>) -> bool,
-    ) -> bool {
+    fn drop_kept(&mut self, used: &mut [usize], which: impl Fn(&Kept<G::Texture>) -> bool) -> bool {
         let before = self.warp_targets.len();
         for at in (0..before).rev() {
             if !used.contains(&at) && self.warp_targets.get(at).is_some_and(&which) {

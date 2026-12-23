@@ -6,9 +6,7 @@
 
 use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::{EffectsState, ToStage, effect_range};
-use openlab_core::{
-    CueId, EffectId, EffectKind, LevelParam, Medium, ParamValue, PictureLook, PictureRamp,
-};
+use openlab_core::{CueId, LevelParam, Medium, ParamValue, PictureLook, PictureRamp};
 
 use super::{DocCx, DocId, Effects, Engine, Live};
 
@@ -103,15 +101,6 @@ pub(super) fn ramp_message(picture: u64, param: LevelParam, ramp: PictureRamp) -
         }),
         _ => None,
     }
-}
-
-/// Whether two looks have the same effects in the same order, whatever their values and
-/// switches: the ramps sent for the one then go on in the other (`ToStage::Geometry`).
-pub(super) fn same_chain(a: &PictureLook, b: &PictureLook) -> bool {
-    fn chain(look: &PictureLook) -> impl Iterator<Item = (EffectId, Option<EffectKind>)> {
-        look.picture_effects.iter().map(|e| (e.id, e.kind()))
-    }
-    chain(a).eq(chain(b))
 }
 
 /// Why a picture is drawn without its blend mode and effects.

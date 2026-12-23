@@ -210,6 +210,11 @@ fn asked(rig: &mut Rig) -> bool {
     }
 }
 
+fn hellos(gate: &WriterGate) -> usize {
+    let lines = gate.written();
+    lines.iter().filter(|l| l.contains("\"hello\"")).count()
+}
+
 /// The messages written since the last `hello`, it first.
 fn since_hello(gate: &WriterGate) -> Vec<ToStage> {
     let lines = gate.written();
@@ -275,12 +280,39 @@ impl Rig {
 
     /// The stage host crashes, and the next is up.
     fn crash(&mut self) {
-        let hellos = |lines: &[String]| lines.iter().filter(|l| l.contains("\"hello\"")).count();
-        let before = hellos(&self.gate.written());
+        let before = self.hellos();
         self.s.control_mut().hang_stage_host();
         let gate = self.gate.clone();
-        assert!(self.s.wait_for(|_| hellos(&gate.written()) > before));
+        assert!(self.s.wait_for(|_| hellos(&gate) > before));
         self.up();
+    }
+
+    /// Whether the stage host that is up has been played a picture with a blend mode or effects.
+    fn shows_seen(&mut self) -> bool {
+        let sent = self.sent();
+        let played = |id| {
+            (sent.iter()).any(|m| matches!(m, ToStage::Play { picture, .. } if *picture == id))
+        };
+        (sent.iter()).any(|m| match m {
+            ToStage::Load { picture, look, .. } => look.is_seen() && played(*picture),
+            _ => false,
+        })
+    }
+
+    /// Stage hosts started so far.
+    fn hellos(&self) -> usize {
+        hellos(&self.gate)
+    }
+
+    /// Twice 10 s pass, a ping sent and answered after each.
+    fn pass(&mut self) {
+        for _ in 0..2 {
+            let sent = self.clock.pings();
+            self.clock.advance(&mut self.s, 10);
+            let clock = &self.clock;
+            assert!(self.s.wait_for(|_| clock.pings() > sent), "no ping");
+            self.say("");
+        }
     }
 
     /// Every message written to the stage host that is up, `hello` first.
@@ -981,4 +1013,97 @@ fn hangs_with_effects_shown_turn_them_off_too() {
         rig.s.run(BLOCK);
     }
     assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// Effects count as in use only while a picture has them: once that is gone and only plain ones
+/// are up, no crash or hang turns effects off. While it fades out they are in use still.
+#[test]
+fn crashes_and_hangs_under_plain_pictures_never_turn_effects_off() {
+    let cues = || {
+        let seen = look(BlendMode::Add, json!([invert(1, true)]));
+        vec![text_cue(1, seen), text_cue(2, PictureLook::default())]
+    };
+    // How the effects' cue ends, whether the clock then passes its end, and by a hang or a crash.
+    for (fades, ended, hangs) in [
+        (false, true, false),
+        (false, true, true),
+        (true, true, false),
+        (true, false, false),
+    ] {
+        let what = format!("fades {fades}, ended {ended}, hangs {hangs}");
+        let mut rig = Rig::new(cues(), true);
+        if hangs {
+            std::fs::write(rig.dir.path().join("hangs"), "").unwrap();
+        }
+        start(&mut rig.s, 2);
+        for round in 0..2 {
+            start(&mut rig.s, 1);
+            rig.s.run(BLOCK);
+            rig.say("");
+            assert!(rig.shows_seen(), "{what}, round {round}");
+            rig.s.transport(if fades {
+                TransportAction::Panic
+            } else {
+                TransportAction::HardStop { cue: id(1) }
+            });
+            rig.s.run(BLOCK);
+            rig.say("");
+            if ended {
+                // Past its fade, and past a ping it answers.
+                rig.pass();
+            }
+            if hangs {
+                rig.clock.hang_until_killed(&mut rig.s, 5);
+                rig.up();
+            } else {
+                rig.crash();
+            }
+            assert_eq!(
+                asked(&mut rig),
+                ended || round == 0,
+                "{what}, round {round}"
+            );
+            rig.say("");
+            rig.s.run(20 * 8000);
+            start(&mut rig.s, 2);
+        }
+    }
+}
+
+/// A stage host that sends more than it may is stopped, and that is no hang of what it draws.
+#[test]
+fn a_stage_host_that_floods_does_not_turn_effects_off() {
+    let mut rig = Rig::new(vec![text_cue(1, look(BlendMode::Add, json!([])))], true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for _ in 0..3 {
+        rig.say("");
+        let pid = rig.hellos();
+        let flood = line(&FromStage::Pong { seq: u64::MAX }).repeat(3000);
+        std::fs::write(rig.dir.path().join("say"), flood).unwrap();
+        let (stage, frame) = (stage_id(), 1);
+        rig.s
+            .control()
+            .send_stage_picture(ToStage::TestCard { stage, frame });
+        let gate = rig.gate.clone();
+        assert!(rig.s.wait_for(|_| hellos(&gate) > pid), "stopped");
+        rig.up();
+        assert!(asked(&mut rig));
+        assert!(rig.picture().look.is_seen());
+    }
+}
+
+/// A graphics driver that crashes building what draws effects takes the video of a show without
+/// any with it, until the third stage host in a row has gone so: the next builds nothing.
+#[test]
+fn a_build_that_keeps_crashing_is_given_up_in_a_show_without_effects() {
+    let mut rig = Rig::saying(vec![text_cue(1, PictureLook::default())], true, "");
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for on in [true, true, false, false] {
+        rig.crash();
+        assert_eq!(asked(&mut rig), on);
+    }
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.told(), vec![], "it misses nothing");
 }

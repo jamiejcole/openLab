@@ -86,32 +86,6 @@ fn the_catalogue_and_the_maths_agree_in_names_order_and_ranges() {
         let maths: Vec<(&str, f64, f64)> =
             numbers.iter().map(|(n, r)| (*n, r.min, r.max)).collect();
         assert_eq!(catalogue, maths, "{kind:?}");
-        // As many choices as the maths has; the matches fail to build when it gains one.
-        for spec in kind.params() {
-            let ParamRange::Choice { values, .. } = &spec.range else {
-                continue;
-            };
-            let count = match (kind, spec.key.as_ref()) {
-                (EffectKind::Tint, "mode") => [TintMode::Sepia, TintMode::Colour]
-                    .map(|c| match c {
-                        TintMode::Sepia | TintMode::Colour => c,
-                    })
-                    .len(),
-                (EffectKind::Key, "screen") => [Screen::Green, Screen::Blue]
-                    .map(|c| match c {
-                        Screen::Green | Screen::Blue => c,
-                    })
-                    .len(),
-                (EffectKind::Shutter, "shape") => [Shape::Rectangle, Shape::Ellipse]
-                    .map(|c| match c {
-                        Shape::Rectangle | Shape::Ellipse => c,
-                    })
-                    .len(),
-                other => panic!("a choice the maths does not have: {other:?}"),
-            };
-            let numbers: Vec<f64> = (0..count).map(|n| n as f64).collect();
-            assert_eq!(values.as_ref(), numbers, "{kind:?} {}", spec.key);
-        }
         // As added, these change nothing; tint, invert and key are seen at once.
         let changes = matches!(
             kind,
@@ -124,8 +98,86 @@ fn the_catalogue_and_the_maths_agree_in_names_order_and_ranges() {
         );
     }
     assert_eq!(openlab_core::MAX_CUE_EFFECTS, super::MAX_EFFECTS);
-    let modes = openlab_core::BlendMode::ALL.map(|m| format!("{m:?}"));
-    assert_eq!(modes, BlendMode::ALL.map(|m| format!("{m:?}")));
+}
+
+/// Every blend mode and every choice of an effect the show can store is drawn as the one of its
+/// name and as no other, and each the maths has can be stored. The matches back fail to build
+/// when the maths gains one.
+#[test]
+fn every_stored_choice_is_drawn_as_itself_alone() {
+    let stored_as = |mode: BlendMode| {
+        use openlab_core::BlendMode as Stored;
+        match mode {
+            BlendMode::Normal => Stored::Normal,
+            BlendMode::Darken => Stored::Darken,
+            BlendMode::Multiply => Stored::Multiply,
+            BlendMode::ColorBurn => Stored::ColorBurn,
+            BlendMode::LinearBurn => Stored::LinearBurn,
+            BlendMode::Lighten => Stored::Lighten,
+            BlendMode::Screen => Stored::Screen,
+            BlendMode::ColorDodge => Stored::ColorDodge,
+            BlendMode::Add => Stored::Add,
+            BlendMode::Overlay => Stored::Overlay,
+            BlendMode::SoftLight => Stored::SoftLight,
+            BlendMode::HardLight => Stored::HardLight,
+            BlendMode::VividLight => Stored::VividLight,
+            BlendMode::LinearLight => Stored::LinearLight,
+            BlendMode::PinLight => Stored::PinLight,
+            BlendMode::HardMix => Stored::HardMix,
+            BlendMode::Difference => Stored::Difference,
+            BlendMode::Exclusion => Stored::Exclusion,
+            BlendMode::Subtract => Stored::Subtract,
+            BlendMode::Divide => Stored::Divide,
+            BlendMode::Hue => Stored::Hue,
+            BlendMode::Saturation => Stored::Saturation,
+            BlendMode::Color => Stored::Color,
+            BlendMode::Luminosity => Stored::Luminosity,
+        }
+    };
+    for mode in openlab_core::BlendMode::ALL {
+        let here = BlendMode::from(mode);
+        assert_eq!(stored_as(here), mode);
+        assert_eq!(format!("{here:?}"), format!("{mode:?}"));
+    }
+    for here in BlendMode::ALL {
+        assert_eq!(BlendMode::from(stored_as(here)), here);
+    }
+    assert_eq!(openlab_core::BlendMode::ALL.len(), BlendMode::ALL.len());
+
+    let mut choices = Vec::new();
+    for kind in EffectKind::ALL {
+        for spec in kind.params() {
+            if let (Medium::Picture, ParamRange::Choice { values, .. }) =
+                (kind.medium(), &spec.range)
+            {
+                choices.push((kind, spec.key.as_ref(), values.to_vec()));
+            }
+        }
+    }
+    let two = vec![0.0, 1.0];
+    let want = [
+        (EffectKind::Tint, "mode", two.clone()),
+        (EffectKind::Key, "screen", two.clone()),
+        (EffectKind::Shutter, "shape", two.clone()),
+    ];
+    assert_eq!(choices, want);
+    for value in two {
+        let back = match TintMode::of(value) {
+            TintMode::Sepia => 0.0,
+            TintMode::Colour => 1.0,
+        };
+        assert_eq!(back, value);
+        let back = match Screen::of(value) {
+            Screen::Green => 0.0,
+            Screen::Blue => 1.0,
+        };
+        assert_eq!(back, value);
+        let back = match Shape::of(value) {
+            Shape::Rectangle => 0.0,
+            Shape::Ellipse => 1.0,
+        };
+        assert_eq!(back, value);
+    }
 }
 
 /// Every stored number goes to the maths' number of its name, every choice to the thing it
@@ -170,12 +222,12 @@ fn a_cues_effects_and_mode_reach_the_maths_by_name() {
         off.on = false;
         assert_eq!(Effect::of(&off), None);
     }
-    for (mode, here) in openlab_core::BlendMode::ALL.into_iter().zip(BlendMode::ALL) {
+    for mode in openlab_core::BlendMode::ALL {
         let look = openlab_core::PictureLook {
             blend_mode: mode,
             picture_effects: vec![stored(EffectKind::Invert, &[])].into(),
         };
-        let want = Chain::new(&[Effect::Invert { min: 1.0, max: 0.0 }], here);
+        let want = Chain::new(&[Effect::Invert { min: 1.0, max: 0.0 }], mode.into());
         assert_eq!(Chain::from(&look), want);
     }
     let look = openlab_core::PictureLook {

@@ -117,8 +117,7 @@ pub struct Offscreen {
     pub menu_bar: Option<String>,
     /// `--engine-silence-ms MS`: how long the engine may be silent (shipped `ENGINE_SILENCE`).
     pub engine_silence: Option<std::time::Duration>,
-    /// `--effects built|held|broken`: effects and blend modes are drawn, and how building what
-    /// draws them goes.
+    /// `--effects built|held|broken`: how building what draws effects and blend modes goes.
     pub effects: Option<Build>,
 }
 

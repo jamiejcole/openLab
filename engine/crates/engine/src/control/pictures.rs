@@ -1541,7 +1541,7 @@ impl DocCx<'_> {
                 // it is sent again, at once, those that go on (the cue engine's own word of the
                 // new list is dated ahead). The look has them where they are, or a frame drawn
                 // between the two lines would show the cue's own values.
-                if !effects::same_chain(&was, &look) {
+                if !was.same_effects(&look) {
                     let held: Vec<LevelParam> = (engine.fade_ramps(live.cue, clock).iter())
                         .map(|l| l.param)
                         .collect();

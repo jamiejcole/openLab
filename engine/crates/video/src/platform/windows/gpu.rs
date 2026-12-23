@@ -567,6 +567,13 @@ fn copy(context: &ID3D11DeviceContext, source: &ID3D11Texture2D, from: &Clip, to
     }
 }
 
+/// Whether `d3d`'s graphics card runs shader model 5.0, as the effects shader is.
+fn runs_look_shaders(d3d: &ID3D11Device) -> bool {
+    // SAFETY: a plain query of a live device.
+    let level = unsafe { d3d.GetFeatureLevel() };
+    level.0 >= D3D_FEATURE_LEVEL_11_0.0
+}
+
 /// The shaders drawing a picture with its effects and blend mode.
 struct LookShaders {
     vertex: ID3D11VertexShader,
@@ -576,9 +583,8 @@ struct LookShaders {
 impl LookShaders {
     /// From the Direct3D text `source`, on `d3d`.
     fn build(d3d: &ID3D11Device, source: &str) -> Result<Self, String> {
-        // SAFETY: a plain query of a live device.
-        let level = unsafe { d3d.GetFeatureLevel() };
-        if level.0 < D3D_FEATURE_LEVEL_11_0.0 {
+        // Asked again: this may be the card that came in another's place.
+        if !runs_look_shaders(d3d) {
             return Err("this computer's graphics card is too old for them (Direct3D 11)".into());
         }
         let failed = |e: windows::core::Error| format!("could not make the effects shader: {e}");
@@ -727,6 +733,11 @@ impl Gpu {
 
     pub fn device(&self) -> &Device {
         self.painter.device()
+    }
+
+    /// Whether this graphics card can draw effects and blend modes.
+    pub fn draws_effects(&self) -> bool {
+        runs_look_shaders(&self.device().d3d)
     }
 
     /// Starts building what draws effects and blend modes, off this thread: cues are drawn

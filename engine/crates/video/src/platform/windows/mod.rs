@@ -619,6 +619,10 @@ impl Platform for Win {
         self.media.remove(&picture);
     }
 
+    fn draws_effects(&self) -> bool {
+        self.gpu.as_ref().is_ok_and(Gpu::draws_effects)
+    }
+
     fn build_effects(&mut self) -> Result<(), String> {
         // Built again for each graphics card in another's place (`revive`).
         self.effects = true;
@@ -981,7 +985,6 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
     }
     if let Some(build) = options.effects {
         super::building::fault::set(build);
-        host.offer_effects();
     }
     crate::host::serve(
         std::io::BufReader::new(std::io::stdin()),

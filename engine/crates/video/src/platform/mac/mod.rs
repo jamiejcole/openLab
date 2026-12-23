@@ -407,6 +407,10 @@ impl Platform for Mac {
         self.media.remove(&picture);
     }
 
+    fn draws_effects(&self) -> bool {
+        self.gpu.is_ok()
+    }
+
     fn build_effects(&mut self) -> Result<(), String> {
         self.gpu.as_mut().map_err(|e| e.clone())?.build_effects();
         Ok(())
@@ -1329,7 +1333,6 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
     }
     if let Some(build) = options.effects {
         super::building::fault::set(build);
-        host.offer_effects();
     }
     crate::host::serve(
         std::io::BufReader::new(std::io::stdin()),
