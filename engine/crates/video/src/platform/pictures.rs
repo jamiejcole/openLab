@@ -152,6 +152,10 @@ pub const FRAME_AHEAD: f64 = 1.0 / 60.0;
 /// A texture to draw, its picture's pixel size, and how it holds its colour.
 pub type Drawable<T> = (T, (u32, u32), Colour);
 
+/// What a picture is drawn with now: nothing while no frame of it is ready. An error: there is no
+/// room for its texture now.
+pub type Asked<T> = Result<Option<Drawable<T>>, String>;
+
 /// How long an offscreen probe waits between looks at a picture's decode thread.
 const WAIT_SLICE: Duration = Duration::from_millis(5);
 /// The most real time an offscreen probe waits for one picture, whatever the media clock does
@@ -289,6 +293,8 @@ pub struct Picture<G: Graphics> {
     start: f64,
     /// The last jump passed on.
     told_upcoming: Option<f64>,
+    /// Its last frame failed for want of a texture to hold it, and was put back.
+    no_room: bool,
     /// How long its open and frames may take.
     limits: Limits,
     /// Test support: its file's name asks its decoder to hang, so a probe does not wait for it.
@@ -334,6 +340,7 @@ impl<G: Graphics> Picture<G> {
             #[cfg(windows)]
             start: 0.0,
             told_upcoming: None,
+            no_room: false,
             limits: LIMITS,
             hangs: false,
         }
@@ -392,6 +399,7 @@ impl<G: Graphics> Picture<G> {
             #[cfg(windows)]
             start: offset,
             told_upcoming: None,
+            no_room: false,
             limits,
             hangs,
         })
@@ -444,7 +452,7 @@ impl<G: Graphics> Picture<G> {
         pass: u64,
         upcoming: Option<f64>,
         wait: bool,
-    ) -> Result<Option<Drawable<G::Texture>>, String> {
+    ) -> Asked<G::Texture> {
         let mut mail = self.shared.lock();
         if !self.still && upcoming != self.told_upcoming {
             self.told_upcoming = upcoming;
@@ -498,6 +506,11 @@ impl<G: Graphics> Picture<G> {
         let frame = if free { mail.frame.take() } else { None };
         drop(mail);
         if let Some(mut frame) = frame {
+            if let Err(why) = self.make_slot(device, back, &frame) {
+                self.no_room = true;
+                self.shared.lock().frame.get_or_insert(frame);
+                return Err(why);
+            }
             self.upload(device, back, &mut frame)?;
             self.front = Some(back);
         }
@@ -511,30 +524,37 @@ impl<G: Graphics> Picture<G> {
 
     /// `cue`'s texture at its position (plus `ahead` seconds, unless its position is already the
     /// one at the refresh it is shown at), if a frame is ready. With `wait`, waits for the frame
-    /// (offscreen probes). An error: the picture is over, and what to tell the host of it.
+    /// (offscreen probes). An error: the picture is over, and what to tell the host of it. An
+    /// error within: there is no room for its texture now, unless this is the `last` time.
     pub fn drawn_for(
         &mut self,
         device: &G,
         cue: &CuePicture,
         ahead: f64,
         wait: bool,
-    ) -> Result<Option<Drawable<G::Texture>>, Vec<PictureEvent>> {
+        last: bool,
+    ) -> Result<Asked<G::Texture>, Vec<PictureEvent>> {
         // Already where it is when shown: nothing more ahead.
         let ahead = if cue.at_refresh { 0.0 } else { ahead };
-        self.frame(
+        let drawn = self.frame(
             device,
             cue.position_after(ahead),
             cue.pass_after(ahead),
             cue.upcoming(),
             wait,
-        )
-        .map_err(|why| {
-            let reopened = self.take_reopened();
-            (reopened.into_iter())
-                .map(|note| PictureEvent::Reopened(cue.picture, note))
-                .chain([PictureEvent::Failed(cue.picture, why)])
-                .collect()
-        })
+        );
+        let no_room = std::mem::take(&mut self.no_room);
+        match drawn {
+            Ok(frame) => Ok(Ok(frame)),
+            Err(why) if no_room && !last => Ok(Err(why)),
+            Err(why) => {
+                let reopened = self.take_reopened();
+                Err((reopened.into_iter())
+                    .map(|note| PictureEvent::Reopened(cue.picture, note))
+                    .chain([PictureEvent::Failed(cue.picture, why)])
+                    .collect())
+            }
+        }
     }
 
     /// What became of it since the last call, as the host is told of picture `id`, and whether
@@ -581,8 +601,8 @@ impl<G: Graphics> Picture<G> {
         self.shared.lock().opened
     }
 
-    /// Writes `frame` into slot `slot`, making its texture first if it has none.
-    fn upload(&mut self, device: &G, slot: usize, frame: &mut Frame) -> Result<(), String> {
+    /// Makes slot `slot`'s texture for `frame` if it has none.
+    fn make_slot(&mut self, device: &G, slot: usize, frame: &Frame) -> Result<(), String> {
         let Some(place) = self.slots.get_mut(slot) else {
             return Err("no texture slot".into());
         };
@@ -598,7 +618,12 @@ impl<G: Graphics> Picture<G> {
                 used_by: None,
             });
         }
-        let Some(place) = place.as_mut() else {
+        Ok(())
+    }
+
+    /// Writes `frame` into slot `slot`, which has its texture.
+    fn upload(&mut self, device: &G, slot: usize, frame: &mut Frame) -> Result<(), String> {
+        let Some(place) = self.slots.get_mut(slot).and_then(Option::as_mut) else {
             return Err("no texture slot".into());
         };
         device.replace(&place.texture, frame.size, &mut frame.pixels, frame.stride)?;
