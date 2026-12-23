@@ -2267,6 +2267,26 @@ fn what_silences_a_tail_beside_a_hard_stop_and_a_panic() {
     assert!(!rig.engine.is_tailing(id(1)));
 }
 
+/// A continue reaches a cue whose second trigger panics it while its effects still sound: with the
+/// panic's fade over within the call's window, that call ends the tail and leaves nothing due.
+#[test]
+fn a_tail_a_continue_fades_out_within_the_window_is_over_in_that_call() {
+    let first = timed(memo(1), 0.0, 0.0, ContinueMode::AutoContinue);
+    let mut echo = timed(echoing(2), 0.0, 5.0, ContinueMode::AutoContinue);
+    echo.second_trigger = SecondTrigger::Panic;
+    let mut ws = workspace(vec![first, echo, memo(3)]);
+    ws.settings.panic_duration = 0.01;
+    let mut rig = Rig::on(ws, EngineConfig::new(1000, 11, 1).unwrap());
+    rig.start(0, 2);
+    let run = rig.run(2);
+    rig.tail_began(100, 2, run);
+    assert_eq!(rig.state(2), CueState::PostWaiting);
+    let a = rig.start(200, 1);
+    assert_eq!(rings(&a), vec![(run, 200, Some(10), false)]);
+    assert_eq!(tail_changes(&a), vec![(id(2), false, 210)]);
+    assert!(!rig.engine.is_due(200));
+}
+
 /// Flow 7: a paused cue is paused and nothing else; it plays on from the same place. A stop of it
 /// lets what its effects still sound die away.
 #[test]
