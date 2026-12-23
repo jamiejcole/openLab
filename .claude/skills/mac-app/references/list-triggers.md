@@ -13,7 +13,7 @@
 ## The list GO is on
 - `WorkspaceStore.activeList` is the engine's (`snapshot.active_list`, a `playhead` with `active`). `goList`, what the app's GO fires, is that or a list the operator has gone to since (`goTo(list:)`: a list picked, a cue chosen in it, Q1801).
 - A move the engine reports for a message sent before the operator's choice does not undo it (`chosenAfter`, `chosenAtSeq`, `heldActive`); a resync that says nothing new keeps it; a deleted list gives GO to the main list.
-- `goTarget(from:)` is asked as the key goes down: coming to another window of the workspace goes to the list it shows (`goView`, `followKeyWindow`), staying in one leaves GO where the engine has put it. The GO button (`standbyList`) and the popped-out inspector's Space fire what the GO area names.
+- `goTarget(from:)` is asked as the key goes down: coming to another window of the workspace goes to the list it shows (`goView`, `followKeyWindow`), staying in one leaves GO where the engine has put it. The GO button (`standbyList`) and Space in the popped-out inspector's or an effect's window fire what the GO area names.
 - A list started by its own trigger takes neither GO nor the screen. A Warnings row shows its cue's list without taking GO there (`showList(takingGo: false)`).
 - The view never follows GO. While they differ the GO area reads the list's name before its standing-by cue, in the caution colour (`MastheadView.show(goList:)`, `standbyList`), Load to Time acts on that cue, the footer says it with the GO area put away (`FooterBar.showGoList`) and a list window in its own footer (`syncGoLabel`) (Q1800).
 

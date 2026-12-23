@@ -17,9 +17,10 @@ extension WorkspaceWindowController {
     /// The list a GO from `view`'s window fires: the list GO is on (`WorkspaceStore.goList`). An operator who
     /// has come to this window from another one of the workspace's is on the list it shows, so GO goes there
     /// first; in the window they were in already it stays where the engine has put it since. The popped-out
-    /// inspector shows no list: GO there fires what the GO area names.
+    /// inspector and an effect's window show no list: GO there fires what the GO area names.
     func goTarget(from view: CueListViewController) -> ModelID? {
-        if goView !== view, !isInspectorWindow(keyWindow()) {
+        let key = keyWindow()
+        if goView !== view, !isInspectorWindow(key), !ownsEffectWindow(key) {
             goView = view
             if let id = view.listID { store.goTo(list: id) }
         }
