@@ -86,6 +86,9 @@ pub trait Graphics {
     /// its pixels in rows of `width * 4` bytes.
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String>;
 
+    /// Gives back the memory of textures let go, where that is put off until asked for.
+    fn free(&self) {}
+
     /// A BGRA texture holding `px` (rows of `width * 4` bytes).
     fn texture(&self, width: usize, height: usize, px: &mut [u8]) -> Result<Self::Texture, String> {
         if px.len() != width * height * 4 {
@@ -693,6 +696,13 @@ struct Target {
     fits: Fits,
 }
 
+impl Target {
+    /// Whether it waits for room, `draws` sent so far.
+    fn waits(&self, draws: u64) -> bool {
+        matches!(self.fits, Fits::After(n) if draws.saturating_sub(n) < WAITED_ENOUGH)
+    }
+}
+
 fn target_key(target: impl Hash) -> u64 {
     let mut hasher = DefaultHasher::new();
     target.hash(&mut hasher);
@@ -744,6 +754,8 @@ pub struct Painter<G: Graphics> {
     told: usize,
     /// Why every cue is blended as Normal, while there is no room to blend.
     off: Option<String>,
+    /// There may be room to blend again: tried once no target waits for room.
+    again: bool,
     /// What is drawn on now ([`Painter::draw_on`]).
     target: u64,
     targets: HashMap<u64, Target>,
@@ -755,6 +767,10 @@ pub struct Painter<G: Graphics> {
 
 /// Most pictures kept as told unblended: more than a stage host holds at once.
 const MAX_UNBLENDED: usize = openlab_core::stage_link::MAX_PICTURES;
+
+/// Draws after which a target that waited for room and was not planned since (a monitor put
+/// away) holds up no other's blending: more than are ever under way, a few seconds of one display.
+const WAITED_ENOUGH: u64 = 256;
 
 impl<G: Graphics> Painter<G> {
     pub fn new(device: G) -> Result<Self, String> {
@@ -773,6 +789,7 @@ impl<G: Graphics> Painter<G> {
             unblended: Vec::new(),
             told: 0,
             off: None,
+            again: false,
             target: 0,
             targets: HashMap::new(),
             sent: Vec::new(),
@@ -801,7 +818,7 @@ impl<G: Graphics> Painter<G> {
 
     /// A picture has gone, and its textures: there may be room to blend again.
     pub fn picture_gone(&mut self) {
-        self.off = None;
+        self.again = true;
     }
 
     /// `target` is drawn on no more: there may be room to blend again. One that had none for
@@ -809,11 +826,15 @@ impl<G: Graphics> Painter<G> {
     /// change each time.
     pub fn target_gone(&mut self, target: impl Hash) {
         let key = target_key(target);
-        self.drop_extra(|user, _| user == key);
-        if (self.targets.get(&key)).is_some_and(|t| t.fits == Fits::Yes) {
-            self.targets.remove(&key);
-            self.off = None;
+        match self.targets.get_mut(&key) {
+            Some(t) if t.fits != Fits::Yes => t.fits = Fits::No,
+            Some(_) => {
+                self.targets.remove(&key);
+                self.again = true;
+            }
+            None => {}
         }
+        self.drop_extra(|user, _| user == key);
     }
 
     pub fn device(&self) -> &G {
@@ -861,7 +882,7 @@ impl<G: Graphics> Painter<G> {
     /// The first texture there is no room for, whatever it is for, turns blending off on every
     /// target at once: its textures are let go and every cue is planned as if it blended as
     /// Normal, sizes and all. It is tried once more when what is blended on a target changes, or
-    /// after [`Painter::picture_gone`] or [`Painter::target_gone`]. A plan that still fails waits
+    /// after [`Painter::picture_gone`] or [`Painter::target_gone`], once no target waits. A plan that still fails waits
     /// for the draws that may hold what was let go ([`Painter::may_fit_next`]); one with none to
     /// wait for fails as it would had no cue a blend mode.
     pub fn plan(
@@ -880,7 +901,15 @@ impl<G: Graphics> Painter<G> {
         let target = self.targets.entry(self.target).or_default();
         if target.blends != blends {
             target.blends = blends;
+            self.again = true;
+        }
+        if matches!(target.fits, Fits::After(_)) {
+            self.device.free();
+        }
+        // A blend tried again takes the room a target waits for, and it would wait on.
+        if self.again && !self.targets.values().any(|t| t.waits(self.draws)) {
             self.off = None;
+            self.again = false;
         }
         let mut last = false;
         loop {
@@ -904,6 +933,7 @@ impl<G: Graphics> Painter<G> {
             if self.off.is_none() && blended {
                 self.off = Some(missing.why);
                 self.drop_extra(|_, _| true);
+                self.device.free();
             } else if self.waits() {
                 return Err(missing.why);
             } else if missing.picture && !last {
@@ -934,15 +964,17 @@ impl<G: Graphics> Painter<G> {
 
     /// Lets go the textures kept only for blending that `goes` picks by the target that last
     /// blended with each and whether the plan being made does. Draws under way may hold them, so
-    /// a target that waits does so for those of now.
+    /// a target that waits does so for those of now, and one that failed waits again.
     fn drop_extra(&mut self, goes: impl Fn(u64, bool) -> bool) {
         let before = self.warp_targets.len();
         self.warp_targets
             .retain(|k| !k.extra.is_some_and(|user| goes(user, k.used)));
         if self.warp_targets.len() < before {
-            let waiting = |t: &&mut Target| matches!(t.fits, Fits::After(_));
-            for t in self.targets.values_mut().filter(waiting) {
-                t.fits = Fits::Yes;
+            for t in self.targets.values_mut() {
+                t.fits = match t.fits {
+                    Fits::After(_) => Fits::After(self.draws),
+                    Fits::Yes | Fits::No => Fits::Yes,
+                };
             }
         }
     }

@@ -415,6 +415,15 @@ impl Graphics for Device {
         })
     }
 
+    fn free(&self) {
+        // SAFETY: plain calls on this thread's own context. Direct3D puts off destroying what is
+        // let go until a flush, and keeps what is still bound; every pass sets all its state.
+        unsafe {
+            self.context.ClearState();
+            self.context.Flush();
+        }
+    }
+
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String> {
         super::text::label(text, height, colour)
     }
