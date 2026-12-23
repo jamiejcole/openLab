@@ -233,6 +233,7 @@ pub const HELD_BACK: &str =
     "Its output is switched off in Output Overrides: it runs and sends nothing.";
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
+pub const FOOTER_TIMECODE_INPUT_OVERRIDE: &str = "Timecode input override on";
 
 /// A cue's state, then why, as its mark's tooltip says it.
 pub fn state_reason(cue: WireCueState, why: &str) -> String {

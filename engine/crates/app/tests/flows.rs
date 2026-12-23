@@ -4538,6 +4538,41 @@ fn play_mtc_in_and_see_the_cues_fire() {
     assert!(s.h.query_all_by_label_contains(&warning).next().is_some());
 }
 
+/// Override Controls' timecode input switch: off, MTC starts nothing, the footer says so and the
+/// list still reads the code; on again, the code is taken up as if it had just begun.
+#[test]
+fn the_timecode_input_switch_holds_incoming_timecode_back() {
+    let (mut s, [first, ..]) = timecode_list(true);
+    s.menu(strings::menu::WINDOW, strings::menu::OVERRIDES);
+    let off = |s: &Screen| {
+        s.store()
+            .status
+            .as_ref()
+            .is_some_and(|st| st.timecode_input_disabled)
+    };
+    let switch = |s: &mut Screen, want| {
+        let at = s.h.get_by_label(words::OVERRIDE_TIMECODE_INPUT).rect();
+        s.click_at(at.center(), NONE);
+        s.settle();
+        s.until("the status", |s| {
+            s.advance(0.3);
+            off(s) == want
+        });
+    };
+    switch(&mut s, true);
+    assert!(s.shows(strings::FOOTER_TIMECODE_INPUT_OVERRIDE));
+    s.mtc(TC_IN, "0:59:59:00", TimecodeFormat::Fps30Nd, 2.0, true);
+    assert!(!playing(&s, first), "nothing starts");
+    assert_eq!(
+        status_of(&s).unwrap().state,
+        openlab_core::protocol::TimecodeInputState::Running
+    );
+    switch(&mut s, false);
+    assert!(!s.shows(strings::FOOTER_TIMECODE_INPUT_OVERRIDE));
+    s.mtc(TC_IN, "1:00:01:00", TimecodeFormat::Fps30Nd, 1.0, true);
+    assert!(playing(&s, first), "by the list's on-start choice");
+}
+
 #[test]
 fn timecode_stops_freewheel_and_on_stop() {
     let (mut s, [first, ..]) = timecode_list(true);
