@@ -757,6 +757,34 @@ fn a_hotkey_both_shows_use_starts_the_cue_here_with_the_remote_window_in_front()
     assert_eq!(pair.booth.state_of(7), WireCueState::Idle);
 }
 
+#[test]
+fn lost_notes_of_ones_own_show_get_their_card_while_the_remote_one_is_in_show_mode() {
+    let mut pair = Pair::new();
+    let (address, code) = pair.share();
+    open_show(&mut pair.laptop, "Second");
+    pair.laptop.menu(strings::menu::FILE, words::CONNECT_MENU);
+    pair.laptop.type_in(words::ADDRESS, &address);
+    pair.laptop.type_in(words::CODE, &code);
+    pair.laptop.click_button(words::CONNECT);
+    let _windows = own_windows(&pair.laptop);
+    pair.until("both are here", |_, l| l.h.state().windows().len() == 2);
+    pair.booth.click(strings::settings::DONE);
+    pair.booth.click("Show Mode");
+    let remote = pair.laptop.h.state().windows()[1].key;
+    pair.until("the host is in Show Mode", |_, l| {
+        l.store_of(remote).is_some_and(|s| s.document.show_mode)
+    });
+    let s = &mut pair.laptop;
+    s.frame();
+    let row = s.row(ONE).center();
+    s.click_at(row, NONE);
+    s.key(NONE, Key::O);
+    s.type_text("Watch the lamp");
+    s.edit(Command::RemoveCue { id: cue_id(1) });
+    s.settle();
+    assert!(s.shows(strings::NOTES_NOT_SAVED), "the card, not a line");
+}
+
 // Losing and ending
 
 #[test]
