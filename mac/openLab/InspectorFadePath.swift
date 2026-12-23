@@ -171,6 +171,8 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
     private var customChosen = false
     /// The box being typed in: a redraw leaves its text alone until the edit ends.
     private var typing: NSTextField?
+    /// The last typed value was not one its box can hold.
+    private var refused = false
     private let customColumn = NSView()
     private var customWidth: NSLayoutConstraint?
     private(set) var helpPopover: NSPopover?
@@ -194,6 +196,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         turnButton = tool("arrow.clockwise", "turn")
         reverseButton = tool("arrow.left.and.right", "reverse")
         super.init()
+        canvas.dragKey = use.prefix
         canvas.setAX("\(use.prefix)-canvas", label: loc("inspector.fadePath.canvas"))
         parametersPopup.setAX("\(use.prefix)-parameters", label: loc("inspector.fadePath.parameters"))
         parametersPopup.controlSize = .small
@@ -619,6 +622,15 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
 
     // MARK: Typed values
 
+    /// Commits the box being typed in, before Save, Close, Quit or Show Mode. False: it was refused, so the
+    /// caller must stop.
+    func commitTyping() -> Bool {
+        guard let typing else { return true }
+        refused = false
+        typing.window?.makeFirstResponder(nil)
+        return !refused
+    }
+
     func controlTextDidBeginEditing(_ obj: Notification) { typing = obj.object as? NSTextField }
 
     func controlTextDidEndEditing(_ obj: Notification) {
@@ -629,6 +641,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         // Left as it reads (clicked into and out of, "---" included) is no edit.
         if [widthField, heightField, mergeField].contains(f), text == reading(f) { return }
         func refuse(_ key: String) {
+            refused = true
             onRefuse?(loc(key))
             f.stringValue = reading(f)
         }
@@ -647,6 +660,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             // "(mixed)" left as it is is no edit.
             if number == nil, text == loc("inspector.fadePath.mixed") || text.isEmpty { return refreshPointFields() }
             guard let v = number, v.isFinite, abs(v) <= FadePathModel.maxValue else {
+                refused = true
                 onRefuse?(loc("inspector.fadePath.badPoint"))
                 return refreshPointFields()
             }

@@ -323,6 +323,14 @@ final class NetworkFadePanel: NSObject {
     }
 
     private func pointsEdited(_ points: [FadeCurveSpec.Point], _ phase: FadeCurveView.Phase) {
+        // Whatever becomes of the edit, a drag's end ends it: Show Mode locks the panel before it ends a drag,
+        // and one left standing would hold this curve over every cue shown after.
+        defer {
+            if phase == .ended {
+                gesture = nil
+                onHold?(false)
+            }
+        }
         guard !isLocked, let shown = curve else { return }
         if phase == .began {
             Self.gestures += 1
@@ -331,10 +339,6 @@ final class NetworkFadePanel: NSObject {
         }
         curve?.points = points
         if points != shown.points { onCurve?(.points(points, gesture: phase == .once ? nil : gesture)) }
-        if phase == .ended {
-            gesture = nil
-            onHold?(false)
-        }
     }
 
     /// Ends a drag whose release will not come here (another tab, Show Mode, the window closing).

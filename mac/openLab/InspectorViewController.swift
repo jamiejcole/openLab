@@ -379,6 +379,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         geometry.thumbnail.endDrag()
         geometry.endScrubbing()
         fadeGeometry.endScrubbing()
+        fadeGeometry.path.canvas.endDrag()
+        fadeSettings.endDrag()
         networkFade.endDrag()
         audioLevels.endGesture()
         trimLevels.endGesture()
@@ -1547,6 +1549,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         audioLevels.commitTyping()
         trimLevels.commitTyping()
         fadeLevels.commitTyping()
+        for p in [fadeGeometry.path, networkFade.path] { ok = p.commitTyping() && ok }
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         let failuresBefore = sendFailures
         for task in Array(inFlight.values) { await task.value }

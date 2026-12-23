@@ -179,6 +179,10 @@ final class FadePathCanvas: NSView {
     var onRefuse: ((String) -> Void)?
     var onHold: ((Bool) -> Void)?
 
+    /// What a drag's undo step is named by. Each canvas counts its own drags, so two canvases need two names,
+    /// or a drag on each would be one step.
+    var dragKey = "fade-path"
+
     private enum Drag {
         case move(origin: [CGPoint], from: CGPoint, started: Bool)
         case box(from: CGPoint, base: [Int])
@@ -419,7 +423,7 @@ final class FadePathCanvas: NSView {
             for i in selection where next.indices.contains(i) {
                 next[i] = CGPoint(x: Self.tidy(origin[i].x + dx), y: Self.tidy(origin[i].y + dy))
             }
-            commit(next, coalesce: "fadePath:drag:\(InspectorViewController.launchToken):\(drags)")
+            commit(next, coalesce: "\(dragKey):drag:\(InspectorViewController.launchToken):\(drags)")
         case .box(let from, let base):
             let r = CGRect(
                 x: min(from.x, v.x), y: min(from.y, v.y), width: abs(v.x - from.x), height: abs(v.y - from.y))

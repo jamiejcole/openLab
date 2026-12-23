@@ -339,6 +339,176 @@ extension NetworkInspectorTests {
         fade.previewButton.performClick(nil)
     }
 
+    /// Adds a cue of `type` after the selected one and gives its kind `fields`.
+    private func addCue(_ type: NewCueKind, _ fields: [String: JSONValue]) async throws -> ModelID {
+        let added = await wc.editor.add(type)
+        let id = try XCTUnwrap(added)
+        guard case .success = await store.send(command: .setProperty(id, .kindFields(fields))) else {
+            XCTFail("the engine refused \(fields)")
+            throw CancellationError()
+        }
+        return id
+    }
+
+    private func points(_ ps: [(Double, Double)], _ a: String, _ b: String) -> JSONValue {
+        .array(ps.map { .object([a: .double($0.0), b: .double($0.1)]) })
+    }
+
+    private func held(_ id: ModelID, _ path: String...) -> JSONValue? {
+        path.reduce(store.model?.cue(id)?.raw["kind"]) { $0?[$1] }
+    }
+
+    private func setMode(show on: Bool) async {
+        wc.setShowMode(on)
+        await assertEventually { self.store.showMode == on && self.inspector.isLocked == on }
+    }
+
+    private func select(_ id: ModelID, tab: String) async {
+        click(id)
+        await assertEventually { self.inspector.cue?.id == id }
+        inspector.tabView.selectTabViewItem(withIdentifier: tab)
+        inspector.view.window?.layoutIfNeeded()
+    }
+
+    /// Show Mode coming on in the middle of a drag (from a console, say) ends the drag: back in Edit Mode the
+    /// next cue shows its own curve, and a click there adds to its own points.
+    func testShowModeInTheMiddleOfADragLeavesTheNextCueItsOwnCurve() async throws {
+        try await makeFade("/x #v#", "inspector.network.fade1d")
+        choose(fade.curvePopup, loc("inspector.network.curve.custom"))
+        await assertEventually { self.fade.graph.isEditable }
+        let curve: JSONValue = .object([
+            "type": .string("custom"), "parameter": .double(1), "points": points([(0.25, 0.9)], "t", "v"),
+        ])
+        let other = try await addCue(
+            .network, ["fade_type": .string("fade_1d"), "duration": .double(1), "fade_curve": curve])
+        await select(net, tab: "network")
+        let g = fade.graph
+        g.mouseDown(with: mouse(.leftMouseDown, g, g.location(.init(t: 0.5, v: 0.5))))
+        g.mouseDragged(with: mouse(.leftMouseDragged, g, g.location(.init(t: 0.6, v: 0.2))))
+        await setMode(show: true)
+        g.mouseUp(with: mouse(.leftMouseUp, g, g.location(.init(t: 0.6, v: 0.2))))
+        await setMode(show: false)
+        await select(other, tab: "network")
+        await assertEventually { g.isEditable }
+        XCTAssertEqual(g.shape.points.map(\.t), [0.25], "its own curve")
+        pressGraph(0.8, 0.4)
+        await assertEventually { self.held(other, "fade_curve", "points")?.arrayValue?.count == 2 }
+        let first = held(other, "fade_curve", "points")?.arrayValue?.first
+        XCTAssertEqual(try XCTUnwrap(first?["t"]?.doubleValue), 0.25, accuracy: 1e-6)
+        XCTAssertEqual(try XCTUnwrap(first?["v"]?.doubleValue), 0.9, accuracy: 1e-6)
+    }
+
+    /// A Fade cue's own curve: a drag stays with the Fade it began on when another is selected under it, and
+    /// ends with Show Mode though its release never comes.
+    func testADragOnAFadesCurveStaysWithItsFadeAndEndsWithShowMode() async throws {
+        func curve(_ t: Double) -> [String: JSONValue] {
+            let one = { (v: Double) -> JSONValue in
+                .object([
+                    "type": .string("custom"), "parameter": .double(1), "points": self.points([(t, v)], "t", "v"),
+                ])
+            }
+            return ["curve": .object(["audio_domain": .string("slider"), "rising": one(0.5), "falling": one(0.5)])]
+        }
+        let a = try await addCue(.fade, curve(0.3))
+        let b = try await addCue(.fade, curve(0.7))
+        func times(_ id: ModelID) -> [Double] {
+            (held(id, "curve", "rising", "points")?.arrayValue ?? []).compactMap { $0["t"]?.doubleValue }
+        }
+        await select(a, tab: "curve")
+        let r = inspector.fadeSettings.risingView
+        await assertEventually { r.isEditable && r.shape.points.map(\.t) == [0.3] }
+        r.press(at: r.location(.init(t: 0.3, v: 0.5)))
+        r.drag(to: r.location(.init(t: 0.4, v: 0.5)))
+        click(b)
+        await assertEventually { self.inspector.cue?.id == b }
+        r.drag(to: r.location(.init(t: 0.5, v: 0.5)))
+        await assertEventually { times(a).first.map { abs($0 - 0.5) < 0.02 } == true }
+        XCTAssertEqual(times(b), [0.7], "the other Fade keeps its curve")
+        await setMode(show: true)
+        await setMode(show: false)
+        await select(b, tab: "curve")
+        await assertEventually("its own curve") { r.shape.points.map(\.t) == [0.7] }
+        XCTAssertNil(inspector.fadeSettings.gesture)
+    }
+
+    /// A drag on a Fade's path and then one on a Network cue's are two undo steps; and leaving the tab ends a
+    /// drag on a Fade's path, so what the pointer does after moves nothing.
+    func testADragOnAFadesPathAndOneOnANetworkCuesAreTwoUndoSteps() async throws {
+        let path: JSONValue = .object(["on": .bool(true), "points": points([(-20, 0), (20, 0)], "x", "y")])
+        let mover = try await addCue(.fade, ["path": path])
+        let sender = try await addCue(
+            .network,
+            ["fade_type": .string("fade_2d"), "duration": .double(1), "path": .object(["points": path["points"]!])])
+        func end(_ id: ModelID) -> Double? { held(id, "path", "points")?.arrayValue?.last?["y"]?.doubleValue }
+        /// Drags the last point 10 up, and lets go if `release`.
+        func drag(_ c: FadePathCanvas, release: Bool = true) {
+            guard let p = c.points.last else { return XCTFail("no points") }
+            let to = c.viewPoint(CGPoint(x: p.x, y: p.y + 10))
+            c.mouseDown(with: mouse(.leftMouseDown, c, c.viewPoint(p)))
+            c.mouseDragged(with: mouse(.leftMouseDragged, c, to))
+            if release { c.mouseUp(with: mouse(.leftMouseUp, c, to)) }
+        }
+        await select(mover, tab: "fadeGeometry")
+        let canvas = inspector.fadeGeometry.path.canvas
+        await assertEventually { canvas.points.count == 2 }
+        drag(canvas)
+        await assertEventually { (end(mover) ?? 0) > 5 }
+        await select(sender, tab: "network")
+        await assertEventually { self.fade.path.canvas.points.count == 2 }
+        drag(fade.path.canvas)
+        await assertEventually { (end(sender) ?? 0) > 5 }
+        await wc.editor.undo()
+        await assertEventually("the last drag undone") { end(sender) == 0 }
+        XCTAssertGreaterThan(try XCTUnwrap(end(mover)), 5, "the first one stands")
+
+        await select(mover, tab: "fadeGeometry")
+        drag(canvas, release: false)
+        XCTAssertTrue(canvas.isDragging)
+        inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+        XCTAssertFalse(canvas.isDragging)
+        await assertEventually { (end(mover) ?? 0) > 15 }
+        let left = try XCTUnwrap(end(mover))
+        canvas.mouseDragged(with: mouse(.leftMouseDragged, canvas, canvas.viewPoint(.zero)))
+        await settle()
+        XCTAssertEqual(end(mover), left)
+    }
+
+    /// A path's box typed in and not left is committed by Show Mode and by Save and Close, on a Network cue
+    /// and on a Fade; one that cannot be is refused, and they stop.
+    func testATypedPathBoxIsCommittedBeforeShowModeAndClose() async throws {
+        func typeIn(_ field: NSTextField, _ text: String) throws {
+            XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+            field.currentEditor()?.selectAll(nil)
+            try type(text)
+        }
+        try await makeFade("/x #x# #y#", "inspector.network.fade2d")
+        try typeIn(fade.path.widthField, "250")
+        await wc.requestShowMode(true)
+        await assertEventually { self.store.showMode }
+        XCTAssertEqual(held(net, "path", "width")?.doubleValue, 250)
+        await wc.requestShowMode(false)
+        await assertEventually { !self.inspector.isLocked }
+
+        let path: JSONValue = .object(["on": .bool(true), "points": points([(-20, 0), (20, 0)], "x", "y")])
+        let mover = try await addCue(.fade, ["path": path])
+        await select(mover, tab: "fadeGeometry")
+        let panel = inspector.fadeGeometry.path
+        await assertEventually { panel.canvas.points.count == 2 }
+        try typeIn(panel.heightField, "300")
+        let height = await wc.commitPendingEdits()
+        XCTAssertTrue(height)
+        XCTAssertEqual(held(mover, "path", "height")?.doubleValue, 300)
+        panel.canvas.select([1])
+        try typeIn(panel.pointXField, "33")
+        let point = await wc.commitPendingEdits()
+        XCTAssertTrue(point)
+        XCTAssertEqual(held(mover, "path", "points")?.arrayValue?.last?["x"]?.doubleValue, 33)
+        try typeIn(panel.widthField, "wide")
+        let bad = await wc.commitPendingEdits()
+        XCTAssertFalse(bad, "a refused value stops the close")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.fadePath.badSize"))
+    }
+
     /// Several cues: an edit goes to each in one undo step; where their curves differ the tab says so,
     /// and a shape chosen makes them alike.
     func testSeveralNetworkCuesTakeAFadeEditTogether() async throws {

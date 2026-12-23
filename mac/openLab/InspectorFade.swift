@@ -320,6 +320,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     var onInvalid: ((String) -> Void)?
     /// A drag of a point ended: the model may be shown again.
     var onGestureEnd: (() -> Void)?
+    /// A drag of a point begins or ends: its edits are the cue's it began on, whatever is selected meanwhile.
+    var onHold: ((Bool) -> Void)?
     private var kind: JSONValue = .null
     /// The curve shown: the model's, or the one a drag in progress has made.
     private(set) var curve = FadeCurveSpec()
@@ -514,6 +516,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         if phase == .began {
             Self.gestureSeq += 1
             gesture = Self.gestureSeq
+            onHold?(true)
         }
         let step = phase == .once ? nil : gesture
         edit(gesture: step) { c in
@@ -529,7 +532,14 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         if phase == .ended {
             gesture = nil
             onGestureEnd?()
+            onHold?(false)
         }
+    }
+
+    /// Ends a drag whose release will not come here (another tab, Show Mode, the window closing).
+    func endDrag() {
+        risingView.release()
+        fallingView.release()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
