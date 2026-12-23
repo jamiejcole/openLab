@@ -846,6 +846,8 @@ fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Re
         OscControlAction::PauseAll => Resolved::input(TransportAction::PauseAll),
         OscControlAction::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         OscControlAction::ResetAll => Resolved::input(TransportAction::ResetAll),
+        // The engine has no audition outputs (#692), and an audition never starts in the show.
+        OscControlAction::AuditionGo | OscControlAction::AuditionPreview => Resolved::error(),
     }
 }
 
@@ -878,7 +880,10 @@ fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Reso
 fn go(show: &dyn OscShow, args: &[OscType]) -> Resolved {
     let Some(OscType::String(number)) = args.first() else {
         return match show.active_list() {
-            Some(list) => Resolved::input(TransportAction::Go { list }),
+            Some(list) => Resolved::input(TransportAction::Go {
+                list,
+                audition: false,
+            }),
             None => Resolved::error(),
         };
     };
@@ -891,7 +896,11 @@ fn go(show: &dyn OscShow, args: &[OscType]) -> Resolved {
         return Resolved::error();
     };
     // One input: if the copy is stale and the cue is gone, the engine starts nothing.
-    Resolved::input(TransportAction::GoFrom { list, cue })
+    Resolved::input(TransportAction::GoFrom {
+        list,
+        cue,
+        audition: false,
+    })
 }
 
 fn playhead(show: &dyn OscShow, target: &PlayheadTarget) -> Resolved {
@@ -1142,7 +1151,13 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
         {
             bad(out);
         }
-        Verb::Start => transport(out, TransportAction::Start { cue }),
+        Verb::Start => transport(
+            out,
+            TransportAction::Start {
+                cue,
+                audition: false,
+            },
+        ),
         Verb::Stop => transport(
             out,
             TransportAction::Stop {
@@ -1155,7 +1170,13 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
         Verb::Pause => transport(out, TransportAction::Pause { cue }),
         Verb::Resume => transport(out, TransportAction::Resume { cue }),
         Verb::Reset => transport(out, TransportAction::Reset { cue }),
-        Verb::Preview => transport(out, TransportAction::Preview { cue }),
+        Verb::Preview => transport(
+            out,
+            TransportAction::Preview {
+                cue,
+                audition: false,
+            },
+        ),
         Verb::Load => match args {
             [] => transport(out, TransportAction::Load { cue, at: 0.0 }),
             [one] => match number_arg(one).filter(|t| *t >= 0.0) {

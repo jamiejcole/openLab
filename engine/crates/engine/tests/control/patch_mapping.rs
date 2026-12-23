@@ -134,7 +134,10 @@ fn setting_a_mapping_stores_it_and_moves_a_playing_cue() {
     let mut s = start_show(ws.clone(), from_disk(&env, vec![device("Offline", 4)]));
     // The default mapping put the patch on outputs 1-2.
     assert_eq!(stored(&s, &ws), Some(mapping("Offline", &[0, 1])));
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(500);
     assert!(first_nonzero(&s.channel(0)).is_some(), "sounds on output 1");
     assert!(s.channel(2).iter().all(|&x| x == 0.0));
@@ -177,8 +180,14 @@ fn clearing_a_mapping_while_a_cue_plays_pauses_it_and_remapping_does_not_resume_
         *patch = other;
     }
     let mut s = start_show(ws.clone(), from_disk(&env, vec![device("Offline", 4)]));
-    s.transport(TransportAction::Start { cue: id(1) });
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(500);
     assert!(last_nonzero(&s.channel(0)).is_some_and(|f| f > 400));
 
@@ -426,8 +435,14 @@ fn a_patchs_cue_output_count_is_set_from_1_to_128_and_cues_on_it_show_that_many_
         Ok(())
     );
     s.take_outbound();
-    s.transport(TransportAction::Start { cue: id(1) });
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(4000);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
     let out4 = s.channel(3);
@@ -457,7 +472,10 @@ fn a_patchs_cue_output_count_is_set_from_1_to_128_and_cues_on_it_show_that_many_
         Ok(())
     );
     s.take_outbound();
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(2000);
     let msgs = s.take_outbound();
     assert_eq!(cue_meters(&msgs, 2).last().map(Vec::len), Some(1));
@@ -520,7 +538,10 @@ fn a_count_change_its_undo_and_redo_keep_the_patch_mapped_and_cues_playing() {
         set(&mut s, patch_id(), Some(mapping("Offline", &[1, 0]))),
         Ok(())
     );
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(500);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
 
@@ -535,7 +556,10 @@ fn a_count_change_its_undo_and_redo_keep_the_patch_mapped_and_cues_playing() {
         CueState::Running,
         "it plays on"
     );
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(500);
     assert_eq!(
         s.control().engine().state(id(2)),
@@ -548,7 +572,10 @@ fn a_count_change_its_undo_and_redo_keep_the_patch_mapped_and_cues_playing() {
     assert_eq!(stored(&s, &ws), Some(mapping("Offline", &[1])));
     s.transport(TransportAction::HardStop { cue: id(2) });
     s.run(500);
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(500);
     assert_eq!(s.control().engine().state(id(2)), CueState::Running);
     assert!(
@@ -1094,7 +1121,13 @@ fn play_both(
                 .is_empty(),
             "cue {n} is not broken"
         );
-        s.transport_doc(doc, TransportAction::Start { cue: id(n) });
+        s.transport_doc(
+            doc,
+            TransportAction::Start {
+                cue: id(n),
+                audition: false,
+            },
+        );
     }
     s.run(1000);
     devices.map(|d| {

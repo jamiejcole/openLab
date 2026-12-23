@@ -1269,7 +1269,10 @@ fn a_new_cue_list_can_be_played_and_removed() {
     );
     assert_eq!(mirror.catch_up(&mut s), 1);
     // Its playhead exists: GO on an empty list does not error or disturb the other list.
-    let replies = s.transport(TransportAction::Go { list: new });
+    let replies = s.transport(TransportAction::Go {
+        list: new,
+        audition: false,
+    });
     assert!(replies.iter().all(|m| !matches!(
         m,
         ServerMessage::Result {

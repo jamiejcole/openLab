@@ -318,6 +318,7 @@ impl Ws {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
             states: HashMap::new(),
             playhead: None,
@@ -556,7 +557,10 @@ fn rename(n: u128, name: &str) -> Command {
 }
 
 pub(crate) fn go() -> TransportAction {
-    TransportAction::Go { list: list_id() }
+    TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    }
 }
 
 /// Three cues: a 0.375 s clip, a 2 s clip, a memo. 8 kHz, so 3,000 and 16,000 frames.
@@ -998,7 +1002,11 @@ async fn an_undo_that_removes_a_playing_cue_stops_it_over_the_websocket() {
     };
     assert!(matches!(c.command(add).await, Outcome::Ok(_)));
     show.advance(0);
-    c.transport(TransportAction::Start { cue: id(4) }).await;
+    c.transport(TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    })
+    .await;
     assert!(show.advance(1000).peak > 0.2);
     c.wait("cue 4 running", |c| {
         c.state(4) == Some(WireCueState::Running)

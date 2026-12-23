@@ -33,6 +33,7 @@ fn osc_result(
     }
 }
 use super::inbox::reply;
+use super::transport::NO_AUDITION;
 use super::watch::WatchAnswer;
 use super::{Control, DocCx, DocId, Flow, Inbox, ReplyTx, fail, failed, ok, refused};
 
@@ -743,6 +744,9 @@ impl DocCx<'_> {
     fn client(&mut self, message: ClientMessage, to: &ReplyTx) -> Flow {
         let now = self.now();
         match message {
+            ClientMessage::Transport { id, action } if action.auditions() => {
+                fail(to, id, ErrorCode::Unsupported, NO_AUDITION);
+            }
             ClientMessage::Transport { id, action } => {
                 self.transport(action, now);
                 reply(
@@ -885,6 +889,9 @@ impl DocCx<'_> {
                         self.document();
                     }
                     reply(to, ok(id, None));
+                }
+                Request::SetAlwaysAudition { .. } | Request::SetAuditionWindows { .. } => {
+                    fail(to, id, ErrorCode::Unsupported, NO_AUDITION);
                 }
                 Request::SetMidiCapture { on: true } if self.doc.show_mode => {
                     // A wait in a running show would swallow the next GO a desk sends.

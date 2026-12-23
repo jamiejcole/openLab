@@ -1060,7 +1060,10 @@ fn install_and_remove(second: &std::path::Path) -> Option<String> {
     c.watch.mode = openlab_engine::control::watch::WatchMode::Thread;
     let mut s = OfflineShow::new(first, mixer_config(), c).unwrap();
     s.settle_media();
-    s.transport(openlab_core::protocol::TransportAction::Start { cue: id(9_100_000) });
+    s.transport(openlab_core::protocol::TransportAction::Start {
+        cue: id(9_100_000),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let playing = |s: &OfflineShow| {
         s.control().engine().state(id(9_100_000)) == openlab_core::CueState::Running
@@ -1192,7 +1195,10 @@ fn save_as_elsewhere() -> Option<String> {
         })
         .unwrap();
     s.settle_media();
-    s.transport(openlab_core::protocol::TransportAction::Start { cue: id(9_100_000) });
+    s.transport(openlab_core::protocol::TransportAction::Start {
+        cue: id(9_100_000),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let playing = |s: &OfflineShow| {
         s.control().engine().state(id(9_100_000)) == openlab_core::CueState::Running
@@ -1300,7 +1306,10 @@ fn render_rate(split: bool) -> f64 {
         for &n in cues {
             s.transport_doc(
                 *doc,
-                openlab_core::protocol::TransportAction::Start { cue: id(n) },
+                openlab_core::protocol::TransportAction::Start {
+                    cue: id(n),
+                    audition: false,
+                },
             );
         }
     }

@@ -23,6 +23,7 @@ use openlab_core::{
 };
 
 use super::inbox::Inbox;
+use super::transport::NO_AUDITION;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
@@ -386,7 +387,13 @@ impl DocCx<'_> {
             self.midi_control(action, now);
         }
         for cue in starts {
-            self.transport(TransportAction::Start { cue }, now);
+            self.transport(
+                TransportAction::Start {
+                    cue,
+                    audition: false,
+                },
+                now,
+            );
         }
         for cue in releases {
             self.transport(TransportAction::TriggerReleased { cue }, now);
@@ -400,10 +407,14 @@ impl DocCx<'_> {
         let engine = self.doc.model.engine();
         let playhead = list.and_then(|l| engine.playhead(l));
         let transport = match action {
-            OscControlAction::Go => list.map(|list| TransportAction::Go { list }),
-            OscControlAction::PreviewSelected => {
-                playhead.map(|cue| TransportAction::Preview { cue })
-            }
+            OscControlAction::Go => list.map(|list| TransportAction::Go {
+                list,
+                audition: false,
+            }),
+            OscControlAction::PreviewSelected => playhead.map(|cue| TransportAction::Preview {
+                cue,
+                audition: false,
+            }),
             OscControlAction::LoadSelected => {
                 playhead.map(|cue| TransportAction::Load { cue, at: 0.0 })
             }
@@ -433,6 +444,10 @@ impl DocCx<'_> {
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
             OscControlAction::ResumeAll => Some(TransportAction::ResumeAll),
             OscControlAction::ResetAll => Some(TransportAction::ResetAll),
+            OscControlAction::AuditionGo | OscControlAction::AuditionPreview => {
+                let text = format!("{}: {NO_AUDITION}", action.words());
+                return self.msc_warning(text, "midi");
+            }
         };
         if let Some(transport) = transport {
             self.transport(transport, now);
@@ -486,8 +501,14 @@ impl DocCx<'_> {
         };
         let playhead = list.and_then(|l| self.doc.model.engine().playhead(l));
         let transport = match (message.command, cue) {
-            (MscCommand::Go, None) => list.map(|list| TransportAction::Go { list }),
-            (MscCommand::Go, Some(cue)) => Some(TransportAction::Start { cue }),
+            (MscCommand::Go, None) => list.map(|list| TransportAction::Go {
+                list,
+                audition: false,
+            }),
+            (MscCommand::Go, Some(cue)) => Some(TransportAction::Start {
+                cue,
+                audition: false,
+            }),
             (MscCommand::Stop, None) => Some(TransportAction::PauseAll),
             (MscCommand::Stop, Some(cue)) => Some(TransportAction::Pause { cue }),
             (MscCommand::Resume, None) => Some(TransportAction::ResumeAll),

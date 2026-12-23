@@ -631,6 +631,8 @@ impl Store {
                 }
             }
             RuntimeChange::Played { cue, played } => set(&mut self.played, cue, played),
+            // Nothing auditions from this app yet (#692), so no row shows it.
+            RuntimeChange::Auditioning { .. } => {}
             RuntimeChange::PlaylistNext { group, cue } => match cue {
                 Some(cue) => {
                     self.playlist_next.insert(group, cue);

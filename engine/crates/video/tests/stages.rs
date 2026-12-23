@@ -478,7 +478,10 @@ fn a_killed_stage_host_is_replaced_and_the_sound_plays_on() {
         virtual_host(),
         Some("V1"),
     );
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     s.run(BLOCK * 20);
     let first = s.control().stage_host_pid().expect("a running stage host");
     kill(first);
@@ -522,7 +525,10 @@ fn a_stage_display_unplugged_mid_cue_warns_and_comes_back() {
         .unwrap();
     let mut s = show_patient(ws, c);
     s.settle_stages();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let playing = s.channel(0).len();
     s.control_mut()
@@ -1147,7 +1153,10 @@ fn a_stage_host_sending_garbage_is_stopped_and_sound_plays_on() {
     let mut c: ControlConfig = config(&ws);
     c.stage_host = Some(host);
     let mut s = show_patient(ws, c);
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let started = s.channel(0).len();
     let mut stopped = 0;
@@ -2278,7 +2287,10 @@ fn the_app_force_quit_while_a_cue_plays_takes_its_stage_down_until_the_app_is_ba
     assert!(up, "the stage host never said where the stage is");
     let go = call(&mut window, 2, |id| ClientMessage::Transport {
         id,
-        action: TransportAction::Go { list: list_id() },
+        action: TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        },
     });
     assert!(matches!(go, Outcome::Ok(_)), "{go:?}");
     advance(&mut app, 3, 0.5);

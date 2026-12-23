@@ -98,6 +98,8 @@ pub fn transport_key(name: &str) -> &'static str {
         "cycle_continue" => "Continue mode",
         "toggle_flag" => "Flag or unflag",
         "cycle_target_type" => "Switch target type",
+        "audition_go" => "Audition GO",
+        "audition_preview" => "Audition Preview",
         _ => "",
     }
 }

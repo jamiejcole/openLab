@@ -417,7 +417,10 @@ fn set_the_input_and_output_on_the_io_tab() {
     );
     r.set_fields(1, serde_json::json!({"first_channel": 3}));
     assert_eq!(r.problems(1), vec![]);
-    r.s.transport(TransportAction::Go { list: list_id() });
+    r.s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     steady(&r.tail(0, 512), heard(DEVICE, 2), "output 1 plays input 3");
@@ -497,7 +500,10 @@ fn stop_panic_and_a_set_duration() {
     fade.number = Some("2".into());
     let mut r = Rig::new(vec![mic(1, Some(1), 2, 3), fade], |_, _| {});
     let playing = |r: &mut Rig| {
-        r.s.transport(TransportAction::Start { cue: id(1) });
+        r.s.transport(TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        });
         r.run(SECOND / 2);
         assert_eq!(r.state(1), CueState::Running);
         steady(&r.tail(0, 256), heard(DEVICE, 2), "playing");
@@ -518,7 +524,10 @@ fn stop_panic_and_a_set_duration() {
     silent(&r.tail(0, 1024), "after Panic");
 
     playing(&mut r);
-    r.s.transport(TransportAction::Start { cue: id(2) });
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     r.run(SECOND / 4);
     let mid = r.tail(0, 1)[0];
     assert!(
@@ -531,7 +540,10 @@ fn stop_panic_and_a_set_duration() {
 
     r.set_fields(1, serde_json::json!({"duration": 1.0}));
     let at = r.s.now();
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     r.run(SECOND);
@@ -627,8 +639,14 @@ fn broken_reasons() {
     assert!(r.problems(1).is_empty(), "{:?}", r.problems(1));
 
     // Running, then its input fails: it stops broken; the Audio cue plays on.
-    r.s.transport(TransportAction::Start { cue: id(1) });
-    r.s.transport(TransportAction::Start { cue: id(2) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     r.inputs.fail_opens(DEVICE, Some(OpenErrorKind::Backend));
@@ -657,8 +675,14 @@ fn broken_reasons() {
 fn unplugged_input_device() {
     let wav = wav(&dc(8 * SECOND as usize, 0.25));
     let mut r = Rig::new(vec![mic(1, Some(1), 1, 2), audio(2, &wav, 1)], |_, _| {});
-    r.s.transport(TransportAction::Start { cue: id(1) });
-    r.s.transport(TransportAction::Start { cue: id(2) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
+    r.s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     r.run(SECOND / 2);
     steady(&r.tail(0, 256), heard(DEVICE, 1), "the Mic cue on output 1");
     steady(&r.tail(1, 256), 0.25, "the Audio cue on output 2");
@@ -692,7 +716,10 @@ fn unplugged_input_device() {
     assert!(r.inputs.is_open(DEVICE), "reopened");
     silent(&r.tail(0, 256), "nothing starts by itself");
     assert!(r.problems(1).is_empty(), "{:?}", r.problems(1));
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.run(SECOND / 2);
     assert_eq!(r.state(1), CueState::Running);
     steady(&r.tail(0, 256), heard(DEVICE, 1), "GO plays it again");
@@ -1115,7 +1142,10 @@ fn the_preshow_check_lists_a_mic_cue_whose_input_cannot_be_read() {
         codes(&report),
         vec![("input_missing".to_owned(), Some(OTHER.to_owned()))]
     );
-    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     r.run(SECOND / 4);
     r.unplug(DEVICE);
     r.run(SECOND / 4);
@@ -1265,7 +1295,10 @@ fn different_input_and_output_devices_with_larger_output_buffers() {
     s.wait_wall(Duration::from_secs(1), 2);
     assert_eq!(s.control().block_frames(), 4 * BLOCK);
     s.wait_until(|c| c.inputs_settled());
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     // Each output block, four input callbacks of the old block.
     let callback = vec![level(DEVICE, 0); BLOCK as usize];
     for _ in 0..(SECOND / (4 * BLOCK)) {
@@ -1352,7 +1385,10 @@ fn different_input_and_output_devices_at_different_rates() {
     );
     s.wait_output("Fake 2");
     s.wait_until(|c| c.inputs_settled());
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let freq = 200.0;
     let mut written = 0u64;
     for _ in 0..(4 * SECOND / BLOCK) {

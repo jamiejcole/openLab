@@ -506,7 +506,13 @@ impl DocCx<'_> {
                 if offset > 0.0 {
                     self.transport(TransportAction::Load { cue, at: offset }, now);
                 }
-                self.transport(TransportAction::Start { cue }, now);
+                self.transport(
+                    TransportAction::Start {
+                        cue,
+                        audition: false,
+                    },
+                    now,
+                );
             }
             FollowAction::Pause { cue } => self.transport(TransportAction::Pause { cue }, now),
             FollowAction::Resume { cue } => self.transport(TransportAction::Resume { cue }, now),

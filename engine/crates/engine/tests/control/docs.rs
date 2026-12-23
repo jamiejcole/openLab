@@ -26,7 +26,7 @@ use crate::common::{Env, env, names, set_mtime};
 use crate::show::*;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, RecoveryChoice, Request, RequestId,
-    ResultData, ServerMessage, Snapshot, WireCueState, WireProblem, WireWarning,
+    ResultData, ServerMessage, Snapshot, TransportAction, WireCueState, WireProblem, WireWarning,
 };
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
 use openlab_engine::control::offline::OfflineShow;
@@ -3015,6 +3015,67 @@ fn show_mode_is_saved_with_the_workspace_and_restored_on_open() {
     assert!(!fs::read_to_string(&a).unwrap().contains("show_mode"));
     assert!(!opens_in_show_mode(&mut r, &b));
     assert!(!opens_in_show_mode(&mut r, &a), "saved in Edit Mode");
+}
+
+/// Everything that would audition is refused by name (PB-09): nothing starts, on any output, and
+/// a batch holding one starts none of its cues. The audition outputs themselves can be set.
+#[test]
+fn an_audition_is_refused_and_never_plays_in_the_show() {
+    let mut r = saved_rig(memo_ws("one", &[1, 2]));
+    let (list, cue, audition) = (list_id(), id(1), true);
+    let before = r.s.control().engine().playhead(list);
+    let start = TransportAction::Start { cue, audition };
+    for action in [
+        TransportAction::Go { list, audition },
+        TransportAction::GoFrom {
+            list,
+            cue: id(2),
+            audition,
+        },
+        start.clone(),
+        TransportAction::Preview { cue, audition },
+        TransportAction::Batch {
+            actions: vec![
+                TransportAction::Start {
+                    cue: id(2),
+                    audition: false,
+                },
+                start,
+            ],
+        },
+    ] {
+        let sent = r.s.request_id();
+        let replies = r.s.send(ClientMessage::Transport {
+            id: sent,
+            action: action.clone(),
+        });
+        assert_eq!(error_code(&replies), ErrorCode::Unsupported, "{action:?}");
+        r.s.run(4800);
+        let engine = r.s.control().engine();
+        assert!(engine.played().next().is_none(), "{action:?}");
+        assert_eq!(engine.previewing().count(), 0, "{action:?}");
+        assert_eq!(engine.playhead(list), before, "{action:?}");
+    }
+    for request_sent in [
+        Request::SetAlwaysAudition { on: true },
+        Request::SetAuditionWindows { open: true },
+    ] {
+        let replies = request(&mut r.s, request_sent);
+        assert_eq!(error_code(&replies), ErrorCode::Unsupported);
+    }
+    let sent = r.s.request_id();
+    let replies = r.s.send(ClientMessage::Command {
+        id: sent,
+        command: Box::new(openlab_core::Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::Audition {
+                row: openlab_core::AuditionRow::Audio {
+                    value: openlab_core::AuditionOutput::None,
+                },
+            },
+        }),
+        coalesce: None,
+    });
+    ok_result(&replies);
 }
 
 /// The live fade preview belongs to one workspace: it is reported in `document`, is no edit,

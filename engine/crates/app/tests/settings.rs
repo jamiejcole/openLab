@@ -2070,7 +2070,10 @@ fn quitting_with_a_playing_workspace_that_has_no_close_cue_still_asks_to_stop_it
     };
     s.h.state_mut().client.edit(b, add, None);
     s.settle();
-    let start = TransportAction::Start { cue: cue_id(B + 1) };
+    let start = TransportAction::Start {
+        cue: cue_id(B + 1),
+        audition: false,
+    };
     let _playing = s.h.state_mut().client.transport(b, start);
     s.until("it plays", |s| {
         state_in(s, b, B + 1) == WireCueState::Running

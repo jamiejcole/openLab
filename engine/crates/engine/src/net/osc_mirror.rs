@@ -972,6 +972,7 @@ mod tests {
                 midi_controls: Default::default(),
                 log_midi_in: false,
                 log_midi_out: false,
+                audition: openlab_core::AuditionOutputs::default(),
                 min_go_interval: 0.0,
                 panic_duration: 0.1,
                 osc_access: OscAccess::default(),
@@ -1032,6 +1033,7 @@ mod tests {
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
             workspace,
             cue_states: vec![],
@@ -1046,6 +1048,7 @@ mod tests {
             playlist_next: vec![],
             warnings: vec![],
             media_durations: vec![],
+            auditioning: Vec::new(),
         })
     }
 
@@ -1317,6 +1320,7 @@ mod tests {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         };
         assert_eq!(m.document(&doc(None, true)), Applied::Updates(vec![]));
         assert_eq!(m.document(&doc(Some("/a"), false)), Applied::Resync);
@@ -1472,6 +1476,7 @@ mod tests {
             playlist_next: vec![],
             warnings: vec![],
             media_durations: vec![],
+            auditioning: Vec::new(),
         });
         let show = MirrorShow(&m);
         assert_eq!(
@@ -1719,6 +1724,7 @@ mod tests {
             playlist_next: vec![],
             warnings: vec![],
             media_durations: vec![media(1, Some(4.25))],
+            auditioning: Vec::new(),
         });
         let read = |m: &Mirror, n| MirrorShow(m).cue_property(cue_id(n), CueField::Duration);
         assert_eq!(read(&m, 1), Some(json!(4.25)));
@@ -1778,6 +1784,7 @@ mod tests {
             warnings: vec![],
             // A movie of 2 s; a still shown until stopped.
             media_durations: vec![media(1, Some(2.0), Some(2.0)), media(2, None, None)],
+            auditioning: Vec::new(),
         });
         let read = |m: &Mirror, n| MirrorShow(m).cue_property(cue_id(n), CueField::Duration);
         assert_eq!(read(&m, 1), Some(json!(2.0)));

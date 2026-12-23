@@ -98,6 +98,7 @@ impl Control {
                     live_fade_preview: false,
                     osc_capture: None,
                     midi_capture: None,
+                    always_audition: false,
                 },
                 workspace: self.none.ws.clone(),
                 cue_states: Vec::new(),
@@ -109,6 +110,7 @@ impl Control {
                 playlist_next: Vec::new(),
                 warnings: Vec::new(),
                 media_durations: Vec::new(),
+                auditioning: Vec::new(),
             },
         }
     }

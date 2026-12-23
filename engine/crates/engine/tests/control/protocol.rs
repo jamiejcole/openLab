@@ -424,7 +424,10 @@ fn the_runner_answers_and_shuts_down() {
         .send(Inbox::Client {
             message: ClientMessage::Transport {
                 id: RequestId(9),
-                action: TransportAction::Go { list: list_id() },
+                action: TransportAction::Go {
+                    list: list_id(),
+                    audition: false,
+                },
             },
             reply,
         })

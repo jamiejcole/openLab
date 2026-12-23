@@ -174,7 +174,10 @@ fn a_new_workspace_gets_one_midi_patch_per_output() {
 fn go_sends_the_exact_bytes_once_and_send_message_leaves_the_playhead() {
     let midi = devices();
     let mut s = midi_show(vec![midi_cue(1, note_on()), memo(2)], &midi, |_| {});
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     assert_eq!(
         sent(&mut s, &midi),
         [("Desk".to_owned(), vec![0x90, 60, 64])]
@@ -220,7 +223,10 @@ fn an_output_unplugged_mid_show_breaks_its_cues_until_it_comes_back() {
     assert!(sent(&mut s, &midi).is_empty());
     midi.plug_output("Desk");
     assert!(s.wait_for(|c| c.engine().problems(id(3)).is_empty()));
-    s.transport(TransportAction::Start { cue: id(3) });
+    s.transport(TransportAction::Start {
+        cue: id(3),
+        audition: false,
+    });
     s.run(BLOCK);
     assert_eq!(
         sent(&mut s, &midi),
@@ -505,6 +511,33 @@ fn workspace_controls_run_by_note_controller_and_program_on_their_channel() {
     });
     play(&mut s, &midi, &[0x92, 60, 100]);
     assert_eq!(state(&s, 3), CueState::Idle);
+}
+
+/// The audition rows of the MIDI controls start nothing in the show; the log says why.
+#[test]
+fn an_audition_control_starts_nothing_and_logs_why() {
+    let midi = devices();
+    let mut s = midi_show(vec![wait(1), wait(2)], &midi, |ws| {
+        ws.settings.midi_controls = MidiControls {
+            channel: Some(1),
+            musical: true,
+            controls: vec![
+                control(OscControlAction::AuditionGo, MidiCommand::NoteOn, 60),
+                control(OscControlAction::AuditionPreview, MidiCommand::NoteOn, 61),
+            ],
+            msc: false,
+            msc_device_id: 0,
+        };
+    });
+    play(&mut s, &midi, &[0x90, 60, 100]);
+    play(&mut s, &midi, &[0x90, 61, 100]);
+    assert_eq!(state(&s, 1), CueState::Idle);
+    assert_eq!(playhead(&s), Some(id(1)));
+    assert_eq!(s.control().engine().previewing().count(), 0);
+    let warned = (log(&s).iter())
+        .filter(|e| e.level == LogLevel::Warn && e.message.contains("cannot audition"))
+        .count();
+    assert_eq!(warned, 2);
 }
 
 fn msc(device: u8, command: u8, fields: &[&[u8]]) -> Vec<u8> {

@@ -185,6 +185,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
         workspace: ws.clone(),
         cue_states: vec![],
@@ -196,6 +197,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         playlist_next: vec![],
         warnings: vec![],
         media_durations: vec![],
+        auditioning: Vec::new(),
     }
 }
 
@@ -686,7 +688,10 @@ fn ws_id() -> String {
 fn go() -> ClientMessage {
     ClientMessage::Transport {
         id: RequestId(0),
-        action: TransportAction::Go { list: list_id() },
+        action: TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        },
     }
 }
 
@@ -742,7 +747,10 @@ async fn go_over_udp_reaches_control() {
         inputs[2],
         ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }
     );
 }
@@ -2488,7 +2496,10 @@ async fn inputs_of_one_go(f: &Fix, port: u16) -> usize {
         .await;
     let marker = ClientMessage::Transport {
         id: RequestId(0),
-        action: TransportAction::Start { cue: id(2) },
+        action: TransportAction::Start {
+            cue: id(2),
+            audition: false,
+        },
     };
     let is_marker = |m: &ClientMessage| blank_ids(vec![m.clone()]) == vec![marker.clone()];
     f.control
@@ -2729,6 +2740,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             show_mode: false,
             live_fade_preview: false,
             osc_capture: None,
+            always_audition: false,
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -3630,7 +3642,11 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
     let go_list = |f: &Fix| -> Option<openlab_core::CueListId> {
         f.control.inputs().iter().rev().find_map(|m| match m {
             ClientMessage::Transport {
-                action: TransportAction::Go { list },
+                action:
+                    TransportAction::Go {
+                        list,
+                        audition: false,
+                    },
                 ..
             } => Some(*list),
             _ => None,
@@ -3668,6 +3684,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 show_mode: false,
                 live_fade_preview: false,
                 osc_capture: None,
+                always_audition: false,
             },
         })
         .await
@@ -4672,7 +4689,10 @@ async fn a_text_datagram_acts_as_the_osc_message_to_the_osc_port() {
         blank_ids(f.control.inputs())[1],
         ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }
     );
 }
@@ -5172,7 +5192,10 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
         blank_ids(starts),
         vec![ClientMessage::Transport {
             id: RequestId(0),
-            action: TransportAction::Start { cue: id(2) },
+            action: TransportAction::Start {
+                cue: id(2),
+                audition: false
+            },
         }]
     );
     assert!(
@@ -5315,7 +5338,11 @@ async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_wh
     let [
         ClientMessage::Command { command, .. },
         ClientMessage::Transport {
-            action: TransportAction::Start { cue },
+            action:
+                TransportAction::Start {
+                    cue,
+                    audition: false,
+                },
             ..
         },
     ] = inputs.as_slice()

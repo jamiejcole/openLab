@@ -9,9 +9,17 @@ use openlab_core::{CueId, CueState, Input, SampleTime, descendants};
 
 use super::{Control, DocCx, voices};
 
+/// The refusal of everything that auditions (PB-09, #692): the engine has no audition outputs to
+/// play on, and the show's must not be used in their place.
+pub(super) const NO_AUDITION: &str = "this openLab cannot audition cues; nothing was started";
+
 impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
+        // Refused before it comes here; whatever else asks starts nothing either.
+        if action.auditions() {
+            return;
+        }
         // Every item at this one `now`, in order, before anything else is handled: cues started
         // together start on the same sample (NFR-21). The codec refused any item `batch_cue`
         // does not accept (a nested batch among them); a batch from elsewhere is held to it too.
@@ -148,7 +156,13 @@ impl Control {
         self.each_doc(|cx| {
             let now = cx.now();
             for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
-                cx.transport(TransportAction::Start { cue }, now);
+                cx.transport(
+                    TransportAction::Start {
+                        cue,
+                        audition: false,
+                    },
+                    now,
+                );
             }
         });
         self.eng.outputs.pump();
@@ -168,13 +182,16 @@ impl Control {
 }
 
 /// The cue-engine input for a transport action (docs/protocol.md, Transport actions); `None`
-/// for a `batch`, which is one input per item.
+/// for a `batch`, which is one input per item, and for an audition ([`NO_AUDITION`]).
 pub fn transport_input(action: TransportAction) -> Option<Input> {
+    if action.auditions() {
+        return None;
+    }
     Some(match action {
         TransportAction::Batch { .. } => return None,
-        TransportAction::Go { list } => Input::Go { list },
+        TransportAction::Go { list, .. } => Input::Go { list },
         TransportAction::Panic => Input::Panic,
-        TransportAction::GoFrom { list, cue } => Input::GoFrom { list, cue },
+        TransportAction::GoFrom { list, cue, .. } => Input::GoFrom { list, cue },
         TransportAction::StopAll | TransportAction::HardStopAll => Input::StopAll,
         TransportAction::PanicCue { cue } => Input::PanicCue { cue },
         TransportAction::PauseAll => Input::PauseAll,
@@ -192,7 +209,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::PlayheadPreviousSequence { list } => {
             Input::PlayheadSequence { list, down: false }
         }
-        TransportAction::Start { cue } => Input::Start { cue },
+        TransportAction::Start { cue, .. } => Input::Start { cue },
         TransportAction::Stop { cue, fade_out } => Input::Stop { cue, fade_out },
         TransportAction::HardStop { cue } => Input::Stop {
             cue,
@@ -205,7 +222,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Reset { cue } => Input::Reset { cue },
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
         TransportAction::TriggerReleased { cue } => Input::TriggerReleased { cue },
-        TransportAction::Preview { cue } => Input::Preview { cue },
+        TransportAction::Preview { cue, .. } => Input::Preview { cue },
         TransportAction::StopPreview { cue } => Input::StopPreview { cue },
     })
 }

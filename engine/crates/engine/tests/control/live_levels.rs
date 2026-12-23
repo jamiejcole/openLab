@@ -823,7 +823,10 @@ fn a_slot_a_move_left_is_handed_on_once_the_crossfade_ends() {
 #[test]
 fn a_preview_keeps_its_patch_when_the_cue_changes_patch() {
     let mut s = two_patch_show(patch_id(), 0, vec![]);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(800);
     let at = set_audio(&mut s, 1, |p, _| *p = side());
     s.run(400);

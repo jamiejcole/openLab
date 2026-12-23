@@ -289,7 +289,10 @@ mod tests {
     fn a_failed_rollback_is_treated_as_an_edit() {
         let mut s = memo_show();
         let cue = CueId(uuid_zero());
-        s.transport(openlab_core::protocol::TransportAction::Start { cue });
+        s.transport(openlab_core::protocol::TransportAction::Start {
+            cue,
+            audition: false,
+        });
         assert_eq!(s.control().engine().state(cue), CueState::PreWaiting);
         let revision = s.control().revision();
         s.take_outbound();

@@ -266,15 +266,33 @@ fn a_healthy_show_raises_none_of_them() {
     let (mut s, clock) = rig(workspace(vec![audio(1, &path, 0), audio(2, &other, 1)]));
     let doc = first_doc(&s);
     let mut msgs = Vec::new();
-    s.transport_doc(doc, TransportAction::Start { cue: id(1) });
-    s.transport_doc(doc, TransportAction::Start { cue: id(2) });
+    s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
+    s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(2),
+            audition: false,
+        },
+    );
     // Twenty seconds of show, the wall clock keeping pace.
     for k in 0..(20 * RATE as u64 / BLOCK) {
         clock.set(T0 + i64::try_from(k * BLOCK * 1000 / u64::from(RATE)).unwrap());
         s.step();
         msgs.extend(s.take_outbound());
         if k == RATE as u64 / BLOCK * 5 {
-            s.transport_doc(doc, TransportAction::Start { cue: id(1) });
+            s.transport_doc(
+                doc,
+                TransportAction::Start {
+                    cue: id(1),
+                    audition: false,
+                },
+            );
         }
     }
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);

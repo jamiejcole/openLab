@@ -270,7 +270,13 @@ impl DocCx<'_> {
             Some(cue),
             Some(SOURCE.to_owned()),
         );
-        self.transport(TransportAction::Start { cue }, now);
+        self.transport(
+            TransportAction::Start {
+                cue,
+                audition: false,
+            },
+            now,
+        );
     }
 
     /// A step in which the local clock did not move with real time, logged only when the

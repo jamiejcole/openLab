@@ -164,6 +164,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             midi_controls: Default::default(),
             log_midi_in: false,
             log_midi_out: false,
+            audition: openlab_core::AuditionOutputs::default(),
             min_go_interval: 0.0,
             panic_duration: 0.1,
             osc_access: openlab_core::OscAccess::default(),
@@ -324,13 +325,19 @@ pub fn assert_engine_follows<R>(
 
 pub fn go(s: &mut OfflineShow) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     at
 }
 
 pub fn start(s: &mut OfflineShow, n: u128) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(n) });
+    s.transport(TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    });
     at
 }
 

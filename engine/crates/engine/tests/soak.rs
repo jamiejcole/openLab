@@ -269,6 +269,7 @@ impl Driver for TwoDocs {
                 self.beside,
                 openlab_core::protocol::TransportAction::Start {
                     cue: show::id(BESIDE),
+                    audition: false,
                 },
             );
             self.starts += 1;

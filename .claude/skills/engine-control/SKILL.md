@@ -100,6 +100,11 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |
 | `SendOsc` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
 
+**Audition (PB-09).** The engine has no audition outputs, so it refuses everything that asks for them and never uses the show's instead.
+- A transport action whose `TransportAction::auditions()` is true (a batch holding one whole), `set_always_audition` and `set_audition_windows` answer `unsupported` (`NO_AUDITION`, `transport.rs`).
+- `DocCx::transport` drops such an action from any other caller, a MIDI control logs a warning, a custom OSC address gets an error reply.
+- `document.always_audition` and the snapshot's `auditioning` are always false and empty.
+
 - **Routing at `VoiceStart`**: as many cue outputs as the patch has (1 to 128; a later move to a bigger patch widens the voice with the ramps for the outputs it adds); master; cue output at its level (muted: silent); listed crosspoints; the patch's matrix; integrated fade-in (none when starting part way in) and fade-out; dB to gain with core's `db_to_gain`. Levels are read once at start; an edit while playing reaches the voice only as engine `Ramp`s, never a restart.
   - An Audio cue's own fade shape goes with the fades, and with its lock off the fades are placed by the file's own start and end (`fade_envelope`). Read at the start: a shape edit is heard from the cue's next start (QLab 5 manual p. 180).
   - The run's fades as its first voice started them (`Fades`: lengths, curves, shape, offsets) are kept on its record (`VoiceRec::fades`) and handed to a seek's or a move's record: the voice taking over plays them, the fade-in `shown` frames on (`in_before` + its elapsed time), under its own `VoiceStart::crossfade`; a run started part way in has no fade-in, nor do its moves.

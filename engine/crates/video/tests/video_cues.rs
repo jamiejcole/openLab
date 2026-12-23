@@ -986,7 +986,10 @@ fn previewing_a_still_shows_it_on_its_stage_without_starting_the_cue() {
     still.pre_wait = 30.0;
     let mut s = video_show(vec![still, video_cue(2, None)]);
     assert_eq!(shown(&mut s), None, "nothing before the preview");
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(samples(0.5));
     assert_eq!(shown(&mut s), Some(0), "the picture, with no pre-wait");
     expect_state(&s, 1, CueState::Idle, "a preview is no cue state");
@@ -1007,7 +1010,10 @@ fn previewing_a_movie_plays_it_in_step_and_ends_on_its_last_frame() {
     let dir = tempfile::tempdir().unwrap();
     let movie = movie!(dir.path(), "clip.mov", (50, 25));
     let mut s = video_show(vec![video_cue(1, Some(&movie))]);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     let at = s.now();
     for want in [1u16, 12, 25, 40] {
         run_to(&mut s, at + samples(f64::from(want) / 25.0) + samples(0.01));
@@ -1032,7 +1038,10 @@ fn a_movie_preview_paused_and_resumed_ends_when_its_rest_has_played() {
     let dir = tempfile::tempdir().unwrap();
     let movie = movie!(dir.path(), "clip.mov", (50, 25));
     let mut s = video_show(vec![video_cue(1, Some(&movie))]);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     let at = s.now();
     run_to(&mut s, at + samples(1.5));
     s.transport(TransportAction::PauseAll);
@@ -1059,7 +1068,10 @@ fn a_cues_show_run_ending_leaves_its_preview_on_stage() {
     go(&mut s);
     let at = s.now();
     run_to(&mut s, at + samples(1.5));
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     run_to(&mut s, at + samples(2.5));
     expect_state(&s, 1, CueState::Idle, "the run ended");
     assert!(s.control().engine().is_previewing(id(1)));
@@ -1082,7 +1094,10 @@ fn panic_takes_a_video_preview_away() {
         let mut ws: Workspace = workspace(vec![cue]);
         ws.settings.panic_duration = 1.0;
         let mut s = video_show_of(ws);
-        s.transport(TransportAction::Preview { cue: id(1) });
+        s.transport(TransportAction::Preview {
+            cue: id(1),
+            audition: false,
+        });
         s.run(samples(0.5));
         assert!(shown(&mut s).is_some(), "{name}: previewing");
         s.transport(TransportAction::Panic);
@@ -5709,7 +5724,10 @@ fn a_preview_of_a_cue_whose_file_is_being_read_again_plays_what_stands_by() {
     export_over(&new, &movie, false);
     GATED.lock().unwrap().push(movie.clone());
     watch_sees_the_change(&mut s);
-    s.transport(TransportAction::Preview { cue: id(1) });
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
     s.run(samples(0.6));
     in_step(&mut s, RATE, 25.0, "the preview");
     let heard = heard(&s).1;
@@ -6488,7 +6506,10 @@ fn a_device_move_of_a_playing_movie_exported_again_stays_in_the_movie_it_started
             let ws = workspace(vec![sounding_cue(1, &movie)]);
             let mut s = device_video_show(ws, &two, &[(patch_id(), "Fake 1")]);
             assert!(!s.watch_pass(), "nothing has changed yet");
-            s.transport(TransportAction::Start { cue: id(1) });
+            s.transport(TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            });
             s.wait_until(|c| c.pictures_waiting() == 0);
             s.run(samples(1.0));
             match REPLACEMENTS.get(n) {
@@ -6527,7 +6548,10 @@ fn a_device_move_of_a_movie_exported_again_in_its_place_is_in_step_on_the_new_de
             let new = sound_movie!(dir.path(), "new.mov", size, "pcm:2:48000");
             let ws = workspace(vec![sounding_cue(1, &movie)]);
             let mut s = device_video_show(ws, &two, &[(patch_id(), "Fake 1")]);
-            s.transport(TransportAction::Start { cue: id(1) });
+            s.transport(TransportAction::Start {
+                cue: id(1),
+                audition: false,
+            });
             s.wait_until(|c| c.pictures_waiting() == 0);
             s.run(samples(1.0));
             if paused {
@@ -10928,7 +10952,10 @@ fn the_audio_device_is_lost_mid_cue() {
     };
     for n in 1..=3 {
         assert!(s.control().engine().problems(id(n)).is_empty(), "cue {n}");
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
     }
     s.run(samples(0.5));
     assert_eq!(s.control().pictures_live(), 3);
@@ -10981,7 +11008,10 @@ fn the_audio_device_is_lost_mid_cue() {
     assert_ne!(state(&s, 2), CueState::Running);
     assert!(s.control().engine().problems(id(2)).is_empty());
     let before = s.device_channel("fake:2", 1).len();
-    s.transport(TransportAction::Start { cue: id(2) });
+    s.transport(TransportAction::Start {
+        cue: id(2),
+        audition: false,
+    });
     s.run(samples(0.5));
     assert_eq!(state(&s, 2), CueState::Running);
     assert_eq!(s.control().pictures_live(), 3);
@@ -10994,7 +11024,10 @@ fn the_audio_device_is_lost_mid_cue() {
     let one = [("fake:1", "Fake 1", RATE)];
     let mut s = device_video_show(workspace(cues), &one, &[(patch_id(), "Fake 1")]);
     for n in [1, 3] {
-        s.transport(TransportAction::Start { cue: id(n) });
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
     }
     s.run(samples(0.5));
     assert_eq!(s.control().pictures_live(), 2);
@@ -11073,7 +11106,10 @@ fn a_video_cues_sound_follows_its_patch_to_another_device() {
     };
 
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(samples(1.0));
     assert!(first_nonzero(&s.device_channel("fake:2", 1)).is_none());
     let rid = s.request_id();
@@ -11149,7 +11185,10 @@ fn a_video_cues_sound_follows_its_patch_to_another_device() {
     // From the top on the second device: in step throughout, and one end.
     let before = s.device_channel("fake:2", 1).len();
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     s.run(samples(2.5));
     assert_eq!(state(&s), CueState::Running);
     assert_eq!(s.control().pictures_live(), 1);
@@ -11245,7 +11284,10 @@ fn a_paced_movies_sound_moved_to_another_device_stays_with_its_picture() {
     });
     s.wait_output("Fake 2");
     s.take_outbound();
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let at = s.control().rendered();
     let from = s.now() + samples(0.5 / f64::from(PACED_FPS));
     let ppm = 500.0;
@@ -11370,7 +11412,10 @@ fn picture_and_sound_stay_within_one_frame_on_a_second_device_100_ppm_off() {
     };
     let (master0, local0) = (s.control().rendered(), local(&s));
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let sample = |seconds: f64| at + (seconds * f64::from(RATE)).round() as u64;
     let seconds = f64::from(LENGTH);
     let mut looks = vec![0.5];
@@ -11437,7 +11482,10 @@ fn the_picture_on_a_device_with_output_latency_shows_the_frame_heard() {
     };
     step(&mut s);
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     for t in [0.5, 1.0, 1.5] {
         while s.control().rendered() < at + samples(t) {
             step(&mut s);
@@ -11459,7 +11507,10 @@ fn the_picture_on_a_device_with_output_latency_shows_the_frame_heard() {
         step(&mut s);
     }
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     while s.control().rendered() < at + samples(1.5) {
         step(&mut s);
     }
@@ -11496,7 +11547,10 @@ fn a_video_cue_on_a_second_device_back_from_a_loss_starts_in_step() {
     s.wait_output("Fake 2");
     s.run(samples(0.5));
     assert!(s.control().engine().problems(id(1)).is_empty());
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let at = s.control().rendered();
     for t in [0.5, 1.5, 2.5, 3.5] {
         while s.control().rendered() < at + samples(t) {
@@ -11520,7 +11574,10 @@ fn a_picture_that_followed_a_fast_device_stays_with_its_sound_moved_to_the_prima
     let mut s = device_video_show(ws, &two, &[(patch_id(), "Fake 2")]);
     s.wait_output("Fake 2");
     s.fake.set_drift("fake:2", 1_000);
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let at = s.control().rendered();
     let until = |s: &mut show::device::DeviceShow, t: f64| {
         while s.control().rendered() < at + samples(t) {
@@ -11588,7 +11645,10 @@ fn a_video_cues_sound_moved_after_an_underrun_stays_with_its_picture() {
     s.wait_output("Fake 2");
     gate(&movie);
     s.starved = true;
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     let at = s.control().rendered();
     let until = |s: &mut show::device::DeviceShow, t: f64| {
         while s.control().rendered() < at + samples(t) {

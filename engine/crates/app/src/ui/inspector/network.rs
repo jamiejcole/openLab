@@ -119,7 +119,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 // What was being typed went when the button took the focus.
                 let actions = chosen
                     .iter()
-                    .map(|c| TransportAction::Preview { cue: c.id })
+                    .map(|c| TransportAction::Preview {
+                        cue: c.id,
+                        audition: false,
+                    })
                     .collect();
                 view.out.push(Do::Transport(actions));
             }

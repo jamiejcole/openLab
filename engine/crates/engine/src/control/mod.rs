@@ -1463,6 +1463,7 @@ impl Doc {
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
             midi_capture: self.midi_capture,
+            always_audition: false,
         }
     }
 
@@ -1531,6 +1532,7 @@ impl Doc {
                 .collect(),
             warnings: self.warnings.clone(),
             media_durations: self.checks.media_durations(),
+            auditioning: Vec::new(),
         }
     }
 }
@@ -1676,6 +1678,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::SequenceSpan { .. } => "sequence_span",
         Request::SetShowMode { .. } => "set_show_mode",
         Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
+        Request::SetAlwaysAudition { .. } => "set_always_audition",
+        Request::SetAuditionWindows { .. } => "set_audition_windows",
         Request::SetOscCapture { .. } => "set_osc_capture",
         Request::SetMidiCapture { .. } => "set_midi_capture",
         Request::ListMidiDevices => "list_midi_devices",
@@ -1911,6 +1915,7 @@ mod tests {
                 midi_controls: Default::default(),
                 log_midi_in: false,
                 log_midi_out: false,
+                audition: openlab_core::AuditionOutputs::default(),
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
                 osc_access: openlab_core::OscAccess::default(),

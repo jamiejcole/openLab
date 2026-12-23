@@ -657,10 +657,22 @@ impl<D: Driver> Soak<D> {
         let list = list_id();
         let roll = self.rng.below(100);
         match roll {
-            0..=37 => self.transport("go", TransportAction::Go { list }),
+            0..=37 => self.transport(
+                "go",
+                TransportAction::Go {
+                    list,
+                    audition: false,
+                },
+            ),
             38..=45 => {
                 let cue = self.cue_of();
-                self.transport("start", TransportAction::Start { cue });
+                self.transport(
+                    "start",
+                    TransportAction::Start {
+                        cue,
+                        audition: false,
+                    },
+                );
             }
             46..=52 => {
                 let cue = self.cue_of();
@@ -990,7 +1002,13 @@ impl<D: Driver> Soak<D> {
         let base = self.d.start_probe();
         let at = {
             let at = self.d.now();
-            self.transport("heartbeat", TransportAction::Start { cue: id(HEART) });
+            self.transport(
+                "heartbeat",
+                TransportAction::Start {
+                    cue: id(HEART),
+                    audition: false,
+                },
+            );
             at
         };
         self.run_blocks(blocks(1.0));
