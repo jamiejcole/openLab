@@ -915,7 +915,7 @@ impl Engine {
                 None => {}
             }
         }
-        if trying || !self.stages.up {
+        if trying || !self.stages.link.up {
             return;
         }
         let next = self
@@ -1015,7 +1015,7 @@ impl Engine {
     /// host may be that decoder's (`let_go`, as for a failure the stage host reports).
     fn drop_live(&mut self, picture: u64) -> Option<Live> {
         let l = self.pictures.live.remove(&picture)?;
-        if !l.opened && !l.held_back && self.stages.up {
+        if !l.opened && !l.held_back && self.stages.link.up {
             self.pictures.let_go = true;
         }
         Some(l)
@@ -1200,7 +1200,7 @@ impl Engine {
     /// Whether a start may wait for its picture's open: a stage host is up that draws
     /// pictures. Otherwise nothing would answer, and the cue plays unseen as it would anyway.
     fn opens_pictures(&self) -> bool {
-        self.stages_host().is_some() && self.stages.up && self.stages.video == Some(true)
+        self.stages_host().is_some() && self.stages.link.up && self.stages.link.video == Some(true)
     }
 }
 

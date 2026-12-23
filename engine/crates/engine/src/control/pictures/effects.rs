@@ -217,13 +217,13 @@ impl Engine {
             return;
         }
         // One it was given none to draw has nothing to say of them.
-        if !self.stages.effects.can {
+        if !self.stages.link.effects.can {
             return;
         }
         if out.is_none() {
-            self.stages.effects.overload_told.clear();
+            self.stages.link.effects.overload_told.clear();
         }
-        let was = std::mem::replace(&mut self.stages.effects.out, out);
+        let was = std::mem::replace(&mut self.stages.link.effects.out, out);
         if was.as_ref().map(|(state, _)| *state) == (state != EffectsState::Drawn).then_some(state)
         {
             return;
@@ -234,7 +234,7 @@ impl Engine {
                 "blend modes and video effects are drawn again".to_owned(),
             ),
             EffectsState::Unavailable => {
-                let why = (self.stages.effects.out.as_ref())
+                let why = (self.stages.link.effects.out.as_ref())
                     .and_then(|(_, reason)| reason.as_deref())
                     .unwrap_or("no reason given");
                 (
@@ -270,7 +270,7 @@ impl DocCx<'_> {
         let doc = self.doc.id;
         let stages = &mut self.eng.stages;
         // One not up, or with no video at all, says so for itself.
-        if !stages.up || stages.video != Some(true) {
+        if !stages.link.up || stages.link.video != Some(true) {
             return;
         }
         for l in self.eng.pictures.live.values_mut() {
@@ -278,7 +278,7 @@ impl DocCx<'_> {
             if !plays || !matches!(&l.load, ToStage::Load { look, .. } if look.is_seen()) {
                 continue;
             }
-            let Some((why, reason)) = stages.effects.not_drawn(l) else {
+            let Some((why, reason)) = stages.link.effects.not_drawn(l) else {
                 continue;
             };
             if l.told.contains(&why) {
@@ -288,8 +288,8 @@ impl DocCx<'_> {
             l.told.push(why);
             if why != NotDrawn::Overloaded {
                 fx.notices.push((code, text, Some(l.cue)));
-            } else if !stages.effects.overload_told.contains(&doc) {
-                stages.effects.overload_told.push(doc);
+            } else if !stages.link.effects.overload_told.contains(&doc) {
+                stages.link.effects.overload_told.push(doc);
                 fx.notices.push((code, text, None));
             }
         }
