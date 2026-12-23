@@ -698,7 +698,7 @@ impl App {
             self.client.doc(key),
             self.windows.iter_mut().find(|w| w.key == key),
         ) {
-            inspector::commit_now(&mut View {
+            let mut view = View {
                 doc,
                 win: window,
                 out: &mut out,
@@ -707,7 +707,9 @@ impl App {
                 recent: &[],
                 copied: self.copied,
                 now: 0.0,
-            });
+            };
+            inspector::commit_now(&mut view);
+            super::effect_window::commit_now(&mut view);
         }
         self.carry_out(ctx, key, out);
     }

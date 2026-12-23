@@ -793,6 +793,7 @@ impl Client {
         if let Some(id) = self.opening.get(&conn).copied() {
             if let ServerMessage::Welcome {
                 snapshot: Some(snapshot),
+                effects,
                 ..
             } = message
             {
@@ -800,7 +801,7 @@ impl Client {
                 self.next_key += 1;
                 self.docs.push(Doc {
                     key: DocKey(self.next_key),
-                    store: Store::new(*snapshot),
+                    store: Store::new(*snapshot).with_effects(effects.map(|e| *e)),
                     notices: VecDeque::new(),
                     notice_count: 0,
                     id,

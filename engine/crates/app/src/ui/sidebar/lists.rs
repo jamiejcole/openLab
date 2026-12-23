@@ -11,7 +11,7 @@ use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
 use crate::ui::controls::{self, Size};
-use crate::ui::cue_list::{clipped, state_mark};
+use crate::ui::cue_list::{clipped, cue_mark};
 use crate::ui::icons;
 use crate::ui::questions::{Kind, Question};
 use crate::ui::window::{Do, View};
@@ -271,7 +271,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             };
             let title = cues::title(store, c);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &title));
-            if let Some((icon, tint)) = state_mark(store.state(cue).state, &look) {
+            if let Some((icon, tint)) = cue_mark(store, cue, &look) {
                 let mark = Rect::from_center_size(
                     pos2(cell + MARK_AT + MARK / 2.0, rect.center().y),
                     vec2(MARK, MARK),

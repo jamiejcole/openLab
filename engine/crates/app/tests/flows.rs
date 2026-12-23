@@ -6426,3 +6426,612 @@ fn at_the_least_window_a_wide_cart_shows_its_next_row_and_basics_whole() {
         );
     }
 }
+
+// Audio effects (AUD-16).
+
+use openlab_core::{Effect, EffectKind, ParamValue};
+
+/// A workspace with a long sound for each name, the first selected and its Audio FX tab shown.
+fn with_effects(names: &[&str], seconds: f64) -> Screen {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, names, seconds);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == names.len());
+    choose(&mut s, 0);
+    audio_fx(&mut s);
+    s
+}
+
+fn choose(s: &mut Screen, row: usize) {
+    let title = s.row_names()[row].clone();
+    let at = s.row(&title).center();
+    s.click_at(at, NONE);
+    s.settle();
+}
+
+fn audio_fx(s: &mut Screen) {
+    let tab = s.h.get_by_role_and_label(Role::Tab, "Audio FX").rect();
+    s.click_at(tab.center(), NONE);
+    s.settle();
+}
+
+fn cue_at(s: &Screen, row: usize) -> openlab_core::CueId {
+    s.window().rows.all()[row].cue
+}
+
+fn effects_of(s: &Screen, row: usize) -> Vec<Effect> {
+    let cue = s.store().cue(cue_at(s, row)).unwrap();
+    cue.kind.effects().map(|e| e.to_vec()).unwrap_or_default()
+}
+
+fn kinds_of(s: &Screen, row: usize) -> Vec<Option<EffectKind>> {
+    effects_of(s, row).iter().map(Effect::kind).collect()
+}
+
+fn add_effect(s: &mut Screen, kind: &str) {
+    s.click("Add an Effect");
+    s.settle();
+    s.click(kind);
+    s.settle();
+}
+
+/// Closes the open effect window titled for `kind` by its close button.
+fn close_effect(s: &mut Screen, kind: &str) {
+    let title = s
+        .drawn()
+        .into_iter()
+        .find(|(words, _)| words.ends_with(&format!("\u{2013} {kind}")))
+        .unwrap_or_else(|| panic!("no window for {kind}"))
+        .1;
+    let button = s.h.get_by_label("Close window").rect();
+    assert!((button.center().y - title.center().y).abs() < 12.0);
+    s.click_at(button.center(), NONE);
+    s.settle();
+}
+
+fn window_open(s: &Screen, kind: &str) -> bool {
+    let end = format!("\u{2013} {kind}");
+    s.drawn().iter().any(|(words, _)| words.ends_with(&end))
+}
+
+fn number_of(s: &Screen, row: usize, effect: usize, key: &str) -> f64 {
+    match effects_of(s, row)[effect].param(key) {
+        Some(ParamValue::Number(v)) => v,
+        other => panic!("{key}: {other:?}"),
+    }
+}
+
+/// Types `text` into the box named `name` and ends with `key`.
+fn type_value(s: &mut Screen, name: &str, text: &str, key: Key) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    s.click_at(at.center(), NONE);
+    s.type_text(text);
+    s.key(NONE, key);
+    s.settle();
+}
+
+fn box_shows(s: &Screen, name: &str) -> String {
+    let node = s.h.get_by_role_and_label(Role::TextInput, name);
+    node.accesskit_node().value().unwrap_or_default()
+}
+
+fn run_of(s: &Screen, row: usize) -> WireCueState {
+    s.store().state(cue_at(s, row)).state
+}
+
+#[test]
+fn flow_1_adding_an_effect_shows_a_ticked_row_and_its_window_and_undo_takes_both_back() {
+    let mut s = with_effects(&["a", "b"], 30.0);
+    assert!(s.shows("This cue has no effects."));
+    add_effect(&mut s, "Equaliser");
+    assert_eq!(kinds_of(&s, 0), [Some(EffectKind::Eq)]);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, "Equaliser on");
+    assert_eq!(
+        tick.accesskit_node().toggled(),
+        Some(eframe::egui::accesskit::Toggled::True)
+    );
+    assert!(s.shows("Open Equaliser"));
+    assert!(window_open(&s, "Equaliser"));
+
+    // The window has no caret of its own: GO is not swallowed by a box.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert_eq!(effects_of(&s, 0).len(), 1);
+
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| effects_of(s, 0).is_empty());
+    s.settle();
+    assert!(!window_open(&s, "Equaliser"));
+    assert!(s.shows("This cue has no effects."));
+}
+
+#[test]
+fn flow_1_at_the_least_window_a_long_name_is_cut_and_the_rows_buttons_stay() {
+    let mut s = workspace_at(openlab_app::ui::window::MIN_SIZE);
+    let files = sounds(&s, &["a"], 5.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    choose(&mut s, 0);
+    audio_fx(&mut s);
+    add_effect(&mut s, "Compressor and Limiter");
+    close_effect(&mut s, "Compressor and Limiter");
+    let right = s.h.ctx.content_rect().right();
+    let open = s.h.get_by_label("Open Compressor and Limiter").rect();
+    let remove = s.h.get_by_label("Take Compressor and Limiter off").rect();
+    assert!(open.right() < remove.left(), "{open:?} {remove:?}");
+    assert!(remove.right() <= right, "{remove:?} in {right}");
+}
+
+#[test]
+fn flow_2_a_value_changed_while_the_cue_plays_is_heard_without_stopping_it() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Equaliser");
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    type_value(&mut s, "Band 1 gain", "-12", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -12.0);
+    assert_eq!(box_shows(&s, "Band 1 gain"), "-12.0");
+    let was = s.store().progress[&cue_at(&s, 0)].elapsed;
+    s.advance(1.0);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert!(s.store().progress[&cue_at(&s, 0)].elapsed > was + 0.5);
+
+    // Esc leaves the stored value on show, and ends the typing: Space is GO again.
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, "Band 1 gain")
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.type_text("7");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(box_shows(&s, "Band 1 gain"), "-12.0");
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -12.0);
+
+    // A word is said and not taken; a value past the most is held at it.
+    type_value(&mut s, "Band 1 gain", "loud", Key::Enter);
+    assert!(s.shows("Band 1 gain: that is not a number."));
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -12.0);
+    type_value(&mut s, "Band 1 gain", "99", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), 24.0);
+
+    // A drag of a handle is one undo step.
+    let graph =
+        s.h.get_by_label("What the equaliser does to each frequency")
+            .rect();
+    let x = graph.left()
+        + graph.width() * openlab_app::effects::place(number_of(&s, 0, 0, "band_2.freq")) as f32;
+    let from = pos2(x, graph.center().y);
+    s.drag(from, pos2(x + 40.0, graph.center().y + 30.0));
+    s.settle();
+    assert!(number_of(&s, 0, 0, "band_2.gain") < -1.0);
+    assert!(number_of(&s, 0, 0, "band_2.freq") > 800.0);
+    assert_eq!(
+        effects_of(&s, 0)[0].param("band_2.on"),
+        Some(ParamValue::Switch(true))
+    );
+    s.key(CTRL, Key::Z);
+    s.until("the drag is undone", |s| {
+        number_of(s, 0, 0, "band_2.gain") == 0.0
+    });
+    assert_eq!(number_of(&s, 0, 0, "band_2.freq"), 800.0);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), 24.0);
+}
+
+#[test]
+fn flow_2_the_compressors_ceiling_is_off_with_its_limiter_and_a_release_of_1_500_is_not_1_5() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    type_value(&mut s, "Release", "1,500", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "release"), 1500.0);
+    let limited = effects_of(&s, 0)[0].param("limiter_on") == Some(ParamValue::Switch(true));
+    let off = |s: &Screen| {
+        let ceiling =
+            s.h.get_by_role_and_label(Role::TextInput, "Limiter ceiling");
+        ceiling.accesskit_node().is_disabled()
+    };
+    assert_eq!(off(&s), !limited);
+    s.click("Limiter");
+    s.settle();
+    assert_eq!(off(&s), limited);
+}
+
+#[test]
+fn flow_3_an_effect_unticked_and_one_dragged_above_it_keep_their_order_in_the_saved_show() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    add_effect(&mut s, "Reverb");
+    close_effect(&mut s, "Reverb");
+    s.click("GO");
+    s.advance(1.0);
+    choose(&mut s, 0);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, "Delay on").rect();
+    s.click_at(tick.center(), NONE);
+    s.settle();
+    assert!(!effects_of(&s, 0)[0].on);
+    let reverb = s.h.get_by_label("Open Reverb").rect();
+    let delay = s.h.get_by_label("Open Delay").rect();
+    // By the row's name, which is no button.
+    let from = pos2(reverb.right() + 60.0, reverb.center().y);
+    s.drag(from, pos2(from.x, delay.top() - 6.0));
+    s.settle();
+    assert_eq!(
+        kinds_of(&s, 0),
+        [Some(EffectKind::Reverb), Some(EffectKind::Delay)]
+    );
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+
+    let file = s.dir.path().join("order.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| {
+        s.store().document.path.is_some() && !s.store().document.dirty
+    });
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.settle();
+    s.key(CTRL, Key::W);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.hand_over(vec![file]);
+    s.until("open again", |s| {
+        !s.h.state().windows().is_empty() && !s.row_names().is_empty()
+    });
+    let saved = effects_of(&s, 0);
+    assert_eq!(
+        kinds_of(&s, 0),
+        [Some(EffectKind::Reverb), Some(EffectKind::Delay)]
+    );
+    assert_eq!([saved[0].on, saved[1].on], [true, false]);
+}
+
+/// A sound with a reverb and a Stop cue aimed at it next in the list: GO plays it, the next GO
+/// stops it.
+fn with_stop(seconds: f64) -> Screen {
+    let mut s = with_effects(&["a"], seconds);
+    add_effect(&mut s, "Reverb");
+    close_effect(&mut s, "Reverb");
+    s.click(strings::kind("stop"));
+    s.settle();
+    choose(&mut s, 0);
+    s
+}
+
+/// Plays the first cue for `seconds`, then stops it by its Stop cue.
+fn play_and_stop(s: &mut Screen, seconds: f64) {
+    s.right_click_at(s.row(&s.row_names()[0].clone()).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(seconds);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+}
+
+/// Advances until the first cue's tail has stopped, a second at a time.
+fn ring_out(s: &mut Screen) {
+    for _ in 0..40 {
+        if !s.store().any_tail() {
+            break;
+        }
+        s.advance(1.0);
+    }
+    assert!(!s.store().any_tail(), "the tail never ended");
+}
+
+#[test]
+fn flow_4_a_stopped_cue_with_a_reverb_shows_the_tail_mark_until_it_has_rung_out() {
+    let mut s = with_stop(60.0);
+    play_and_stop(&mut s, 2.0);
+    assert_eq!(run_of(&s, 0), WireCueState::Idle);
+    let rung = "1 \u{b7} a.wav, Ringing on";
+    assert!(s.shows(rung));
+    // The Duration cell stands where the cue was stopped.
+    let stood = s.cell_words("1 \u{b7} a.wav", Field::Duration);
+    assert!(stood.starts_with("00:0") && stood != "00:00.00", "{stood}");
+    s.advance(0.5);
+    assert_eq!(s.cell_words("1 \u{b7} a.wav", Field::Duration), stood);
+
+    // GO during the tail starts the cue afresh.
+    choose(&mut s, 0);
+    s.right_click_at(s.row("1 \u{b7} a.wav").center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    assert!(s.shows("1 \u{b7} a.wav, playing"));
+
+    s.key(NONE, Key::Escape);
+    s.advance(5.0);
+    ring_out(&mut s);
+    assert!(!s.shows(rung));
+}
+
+#[test]
+fn flow_5_the_next_cue_starts_at_the_files_end_while_the_echoes_go_on() {
+    let mut s = with_effects(&["a", "b"], 2.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    let key = s.window().key;
+    let first = cue_at(&s, 0);
+    s.h.state_mut().client.edit(
+        key,
+        openlab_app::cues::set(
+            first,
+            openlab_core::CueProperty::ContinueMode {
+                value: ContinueMode::AutoFollow,
+            },
+        ),
+        None,
+    );
+    s.settle();
+    s.click("GO");
+    s.advance(2.3);
+    assert_eq!(run_of(&s, 1), WireCueState::Running);
+    assert!(s.shows("1 \u{b7} a.wav, Ringing on"));
+}
+
+#[test]
+fn flow_6_hard_stop_and_panic_leave_nothing_ringing() {
+    let mut s = with_stop(60.0);
+    // A panic of a playing cue: nothing rings after its fade.
+    s.click("GO");
+    s.advance(2.0);
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    assert!(!s.store().any_tail());
+
+    // Only a tail left: the row's Panic is on and silences it.
+    play_and_stop(&mut s, 2.0);
+    let rung = "1 \u{b7} a.wav, Ringing on";
+    assert!(s.shows(rung));
+    choose(&mut s, 0);
+    s.right_click_at(s.row("1 \u{b7} a.wav").center());
+    assert!(
+        !s.menu_item(strings::ROW_PANIC)
+            .accesskit_node()
+            .is_disabled()
+    );
+    s.click(strings::ROW_PANIC);
+    s.advance(6.0);
+    assert!(!s.store().any_tail());
+
+    // A second Esc is a hard stop: silent at once.
+    play_and_stop(&mut s, 2.0);
+    assert!(s.shows(rung));
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.advance(0.2);
+    assert!(!s.store().any_tail(), "a hard stop is silent at once");
+}
+
+#[test]
+fn flow_7_a_paused_cue_stands_still_and_plays_on_from_there() {
+    let mut s = with_effects(&["a"], 30.0);
+    add_effect(&mut s, "Delay");
+    close_effect(&mut s, "Delay");
+    s.click("GO");
+    s.advance(2.0);
+    choose(&mut s, 0);
+    s.key(NONE, Key::P);
+    s.advance(0.5);
+    assert!(s.shows("1 \u{b7} a.wav, paused"));
+    let stood = s.cell_words("1 \u{b7} a.wav, paused", Field::Duration);
+    s.advance(3.0);
+    assert_eq!(
+        s.cell_words("1 \u{b7} a.wav, paused", Field::Duration),
+        stood
+    );
+    s.key(NONE, Key::P);
+    s.advance(1.0);
+    assert!(s.shows("1 \u{b7} a.wav, playing"));
+    assert!(s.store().progress[&cue_at(&s, 0)].elapsed > 2.5);
+}
+
+#[test]
+fn flow_8_a_fade_moves_the_ticked_effects_of_its_target_and_is_broken_by_one_taken_off() {
+    let mut s = with_effects(&["a"], 60.0);
+    s.click("Fade");
+    s.settle();
+    audio_fx(&mut s);
+    assert!(s.shows("There are no audio effects to fade."));
+    choose(&mut s, 0);
+    add_effect(&mut s, "Equaliser");
+    type_value(&mut s, "Band 1 gain", "-6", Key::Enter);
+    close_effect(&mut s, "Equaliser");
+
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    let tick =
+        s.h.get_by_role_and_label(Role::CheckBox, "Equaliser on")
+            .rect();
+    s.click_at(tick.center(), NONE);
+    s.settle();
+    s.click("Take Settings from Target");
+    s.settle();
+    assert_eq!(number_of(&s, 1, 0, "band_1.gain"), -6.0);
+    assert!(effects_of(&s, 1)[0].on);
+    s.click("Open Equaliser");
+    s.settle();
+    assert!(s.shows("Fade to these settings"));
+    type_value(&mut s, "Band 1 gain", "-18", Key::Enter);
+    assert_eq!(number_of(&s, 1, 0, "band_1.gain"), -18.0);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -6.0);
+    close_effect(&mut s, "Equaliser");
+
+    s.right_click_at(s.row(&s.row_names()[0]).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert_eq!(run_of(&s, 1), WireCueState::Running);
+    s.advance(10.0);
+
+    choose(&mut s, 0);
+    audio_fx(&mut s);
+    s.click("Take Equaliser off");
+    s.settle();
+    let fade = cue_at(&s, 1);
+    s.until("the fade is broken", |s| {
+        !s.store().problems(fade).is_empty()
+    });
+    let why = strings::problem(&s.store().problems(fade)[0], "fade", &|_| String::new());
+    assert!(why.contains("its target no longer has"), "{why}");
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    assert!(
+        s.drawn()
+            .iter()
+            .any(|(words, _)| words.contains("no longer on the target"))
+    );
+    s.click("Take Equaliser off");
+    s.settle();
+    // Its entry gone, the Fade has nothing left to fade and says so instead.
+    let missing = |s: &Screen| {
+        let words = strings::problem(&s.store().problems(fade)[0], "fade", &|_| String::new());
+        words.contains("its target no longer has")
+    };
+    s.until("mended", |s| !missing(s));
+    assert!(s.shows("There are no audio effects to fade."));
+}
+
+#[test]
+fn flow_9_a_mic_cue_has_the_same_tab_and_window() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, "Mic");
+    s.settle();
+    audio_fx(&mut s);
+    add_effect(&mut s, "Compressor and Limiter");
+    assert_eq!(kinds_of(&s, 0), [Some(EffectKind::Compressor)]);
+    assert!(window_open(&s, "Compressor and Limiter"));
+    type_value(&mut s, "Threshold", "-30", Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -30.0);
+}
+
+#[test]
+fn flow_10_several_cues_have_no_tab_and_show_mode_only_reads() {
+    let mut s = with_effects(&["a", "b"], 30.0);
+    add_effect(&mut s, "Reverb");
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.settle();
+    assert!(s.h.state().client.docs()[0].show_mode());
+    // The open window is read only: a tick, a box and a slider send nothing.
+    let before = effects_of(&s, 0);
+    let slider = s.h.get_by_label("Decay, slider").rect();
+    s.drag(slider.center(), slider.right_center());
+    let at = s.h.get_by_role_and_label(Role::TextInput, "Decay").rect();
+    s.drag(at.center(), pos2(at.center().x, at.center().y - 40.0));
+    s.click("On");
+    s.settle();
+    assert_eq!(effects_of(&s, 0), before);
+    // GO works in Show Mode with the window open.
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, 0), WireCueState::Running);
+    close_effect(&mut s, "Reverb");
+
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.settle();
+    choose(&mut s, 0);
+    let second = s.row_names()[1].clone();
+    let at = s.row(&second).center();
+    s.click_at(at, CTRL);
+    s.settle();
+    assert_eq!(s.selected().len(), 2);
+    assert!(s.h.query_by_role_and_label(Role::Tab, "Audio FX").is_none());
+}
+
+#[test]
+fn flow_10_a_drag_is_let_go_when_show_mode_comes_on() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Reverb");
+    let slider = s.h.get_by_label("Mix, slider").rect();
+    let from = slider.center();
+    s.h.event(Event::PointerMoved(from));
+    s.frame();
+    s.h.event(Event::PointerButton {
+        pos: from,
+        button: eframe::egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: NONE,
+    });
+    s.frame();
+    s.h.event(Event::PointerMoved(pos2(from.x + 40.0, from.y)));
+    s.frame();
+    s.settle();
+    let held = number_of(&s, 0, 0, "mix");
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.settle();
+    s.h.event(Event::PointerMoved(pos2(from.x - 60.0, from.y)));
+    s.frame();
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "mix"), held);
+}
+
+#[test]
+fn flow_11_a_show_saved_on_the_mac_opens_with_the_same_effects_order_and_values() {
+    let mut s = Screen::new();
+    let file = s.dir.path().join("Effects.openlab");
+    let saved = include_str!("../../../../mac/TestShows/Effects/Effects.openlab");
+    std::fs::write(&file, saved).unwrap();
+    std::fs::create_dir(s.dir.path().join("media")).unwrap();
+    wav(&s.dir.path().join("media/a.wav"), 30.0);
+    wav(&s.dir.path().join("media/short.wav"), 2.0);
+    s.hand_over(vec![file]);
+    s.until("it is open", |s| {
+        !s.h.state().windows().is_empty() && !s.row_names().is_empty()
+    });
+    let row = s
+        .row_names()
+        .iter()
+        .position(|n| n.contains("Voice from the well"))
+        .unwrap();
+    choose(&mut s, row);
+    audio_fx(&mut s);
+    let title = "Chamber of the old library, second floor";
+    let rows: Vec<String> = [
+        "Equaliser",
+        "Compressor and Limiter",
+        "Delay",
+        "Reverb",
+        title,
+    ]
+    .map(|n| format!("Open {n}"))
+    .into();
+    let tops: Vec<f32> = rows
+        .iter()
+        .map(|n| s.h.get_by_label(n).rect().top())
+        .collect();
+    assert!(tops.windows(2).all(|w| w[0] < w[1]), "{tops:?}");
+    assert!(s.h.get_by_label(&rows[4]).accesskit_node().is_disabled());
+    assert!(s.drawn().iter().any(|(w, _)| w.contains("does nothing")));
+    assert_eq!(number_of(&s, row, 0, "band_1.gain"), -7.5);
+    s.click("Open Equaliser");
+    s.settle();
+    assert_eq!(box_shows(&s, "Band 1 gain"), "-7.5");
+    assert_eq!(box_shows(&s, "Band 3 frequency"), "2800");
+    assert_eq!(box_shows(&s, "Low cut frequency"), "70.0");
+}
+
+#[test]
+fn flow_12_a_tail_ends_when_its_device_is_lost_and_nothing_sounds_on_its_return() {
+    let mut s = with_stop(60.0);
+    play_and_stop(&mut s, 2.0);
+    assert!(s.shows("1 \u{b7} a.wav, Ringing on"));
+    s.request(openlab_core::protocol::Request::LoseDevice { device: None })
+        .unwrap();
+    s.advance(0.5);
+    assert!(!s.store().any_tail());
+    assert!(!s.shows("1 \u{b7} a.wav, Ringing on"));
+    s.request(openlab_core::protocol::Request::RestoreDevice { device: None })
+        .unwrap();
+    s.advance(1.0);
+    assert!(!s.store().any_tail());
+    assert!(!s.store().is_playing());
+}

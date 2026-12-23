@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, the
-//! workspace's MIDI controls, a cue list's timecode settings), held from when they are sent until the
+//! workspace's MIDI controls, a cue's effects, which each edit changes in place, a cue list's timecode settings), held from when they are sent until the
 //! engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
@@ -16,6 +16,7 @@ use openlab_core::{
 
 use super::window::Do;
 use crate::client::Call;
+use crate::effects;
 
 /// A window's whole-value edits not answered yet, oldest first. Each call is held here alone, so
 /// no one else takes its answer.
@@ -105,6 +106,8 @@ pub fn whole(command: &Command) -> bool {
             CueProperty::Triggers { .. }
                 | CueProperty::FadeAndStopOthers { .. }
                 | CueProperty::DuckOthers { .. }
+                | CueProperty::Effects { .. }
+                | CueProperty::EditEffects { .. }
         ),
         Command::SetWorkspaceSetting {
             setting: WorkspaceSetting::MidiControls { .. },
@@ -121,6 +124,12 @@ fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
             CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
             CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
             CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
+            CueProperty::Effects { value, .. } => {
+                effects::edit_kind(&mut cue.to_mut().kind, Err(value));
+            }
+            CueProperty::EditEffects { edit, .. } => {
+                effects::edit_kind(&mut cue.to_mut().kind, Ok(edit));
+            }
             _ => {}
         },
         Command::Transaction { commands } => {

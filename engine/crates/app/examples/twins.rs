@@ -1120,7 +1120,7 @@ impl<'a> Run<'a> {
                 "levels" | "fadeLevels" => "Levels",
                 "trim" => "Trim",
                 "curve" => "Curve",
-                "fadeAudioFx" => "Audio FX",
+                "audioFx" | "fadeAudioFx" => "Audio FX",
                 "mode" => "Mode",
                 "loadTime" => "Load Time",
                 "newTarget" => "New Target",
@@ -1200,8 +1200,72 @@ impl<'a> Run<'a> {
         self.note(format!("key {key:?}"));
     }
 
+    /// A control of the effects tab or an effect window, by the Mac's identifier.
+    fn effect_control(&mut self, step: &Value, id: &str) {
+        use openlab_app::strings::effects as fx;
+        let at = if id == "fade-effects-take" {
+            self.named_at(egui::Role::Button, |n| n == fx::TAKE, 0)
+        } else if id == "effect-on" {
+            self.named_at(
+                egui::Role::CheckBox,
+                |n| n == fx::WINDOW_ON || n == fx::WINDOW_FADES,
+                0,
+            )
+        } else if id == "effect-add" {
+            self.named_at(egui::Role::ComboBox, |n| n == fx::ADD, 0)
+        } else if let Some((stem, n)) = id
+            .rsplit_once('-')
+            .and_then(|(stem, n)| Some((stem, n.parse::<usize>().ok()?.checked_sub(1)?)))
+        {
+            match stem {
+                "effect-row-edit" => {
+                    self.named_at(egui::Role::Button, |l| l.starts_with("Open "), n)
+                }
+                "effect-row-on" => self.named_at(egui::Role::CheckBox, |l| l.ends_with(" on"), n),
+                "effect-row-remove" => self.named_at(
+                    egui::Role::Button,
+                    |l| l.starts_with("Take ") && l.ends_with(" off"),
+                    n,
+                ),
+                "effect-row" => self.named_at(egui::Role::ListItem, |_| true, n),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        match at {
+            Some(at) => {
+                self.s.click_at(at.center(), Modifiers::NONE);
+                self.s.settle();
+                self.note(format!("click {id}"));
+            }
+            None => self.skip(step, "no such effect control here"),
+        }
+    }
+
+    /// The `n`th control of `role`, from the top, whose name `wanted` takes.
+    fn named_at(
+        &self,
+        role: egui::Role,
+        wanted: impl Fn(&str) -> bool,
+        n: usize,
+    ) -> Option<egui::Rect> {
+        let mut found: Vec<egui::Rect> = self
+            .s
+            .h
+            .query_all_by_role(role)
+            .filter(|node| node.accesskit_node().label().is_some_and(|l| wanted(&l)))
+            .map(|node| node.rect())
+            .collect();
+        found.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        found.get(n).copied()
+    }
+
     fn click(&mut self, step: &Value, id: &str) {
         let x = step["at"][0].as_f64().unwrap_or(0.5);
+        if id.starts_with("effect-") || id == "fade-effects-take" {
+            return self.effect_control(step, id);
+        }
         match id {
             "toggle-sidebar" => self.act(Action::ToggleSidebar),
             "toggle-inspector" => self.act(Action::ToggleInspector),
@@ -2015,6 +2079,7 @@ mod tool_shots {
             "missing" => Which::of(Tool::MissingFiles),
             "about" => Which::of(Tool::About),
             "inspector-window" => Which::of(Tool::Inspector),
+            "effect-window" => *window.effect_windows.windows().last()?,
             "list-window" => Which::part(Tool::List, u128::from(window.list_windows.first()?.id)),
             "patch-editor" => Which::part(Tool::PatchEditor, window.settings.patch?.0.as_u128()),
             "stage-editor" => Which::part(Tool::StageEditor, stage(window)?),
@@ -2120,7 +2185,8 @@ mod tool_shots {
             Tool::MissingFiles,
         ]
         .map(Which::of);
-        for which in tools.into_iter().chain(lists) {
+        let effects = s.window().effect_windows.windows();
+        for which in tools.into_iter().chain(lists).chain(effects) {
             let tool = which.tool;
             if !shown(s, which) {
                 continue;

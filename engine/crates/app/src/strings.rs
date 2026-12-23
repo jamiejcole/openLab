@@ -16,6 +16,7 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
@@ -853,7 +854,6 @@ pub const BAD_RATE: &str =
     "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
 pub const FADE_RATE: &str = "Change rate to:";
 pub const FADE_RATE_TO: &str = "Rate to fade to";
-pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";

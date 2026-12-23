@@ -682,6 +682,41 @@ pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     })
 }
 
+/// The mark of the state a cue shows, wherever cues are listed: one that has ended while its
+/// effects still sound has its own.
+pub fn cue_mark(store: &Store, cue: CueId, look: &Look) -> Option<(Icon, Color32)> {
+    if store.is_ringing(cue) {
+        return Some((Icon::Drawing("state-tailing"), look.caution));
+    }
+    state_mark(store.state(cue).state, look)
+}
+
+/// A cue's row or tile for a screen reader.
+pub(super) fn said(
+    store: &Store,
+    cue: CueId,
+    title: &str,
+    playhead: bool,
+    held_back: bool,
+) -> String {
+    let mut out = strings::row(title, store.state(cue).state, playhead, held_back);
+    if store.is_ringing(cue) {
+        out.push_str(", ");
+        out.push_str(strings::effects::RINGING);
+    }
+    out
+}
+
+/// The colour of a cue's progress: green running, yellow held or loaded, and while its effects
+/// ring on.
+pub(super) fn progress_colour(store: &Store, cue: CueId, look: &Look) -> Color32 {
+    match store.state(cue).state {
+        WireCueState::Paused | WireCueState::Loaded => look.caution,
+        _ if store.is_ringing(cue) => look.caution,
+        _ => look.green,
+    }
+}
+
 /// Why a cue is marked, in words.
 pub fn state_detail(store: &Store, cue: CueId) -> Option<String> {
     let run = store.state(cue);
@@ -735,6 +770,19 @@ pub(super) fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option
         (b > 0.0).then(|| (a / b).clamp(0.0, 1.0) as f32)
     };
     let resting = resting_shown(cue, store.durations.get(&cue.id));
+    // Effects that ring on: the cell stands where the cue ended.
+    if store.is_ringing(cue.id) {
+        return match store.tail_stand(cue.id) {
+            Some(p) => match p.remaining {
+                Some(left) => (
+                    Some(if gone { p.elapsed } else { left }),
+                    part(p.elapsed, p.elapsed + left).or(Some(1.0)),
+                ),
+                None => (Some(p.elapsed), Some(1.0)),
+            },
+            None => (resting, Some(1.0)),
+        };
+    }
     let Some(p) = store.progress.get(&cue.id) else {
         return (resting, None);
     };
@@ -885,7 +933,7 @@ fn draw_row(
 
     let title = cues::title(store, cue);
     let held_back = held_back(store, cue);
-    let said = strings::row(&title, run.state, playhead, held_back);
+    let said = said(store, cue.id, &title, playhead, held_back);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
     // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
@@ -979,7 +1027,7 @@ fn draw_row(
         icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(33));
-    } else if let Some((icon, colour)) = state_mark(run.state, &look) {
+    } else if let Some((icon, colour)) = cue_mark(store, cue.id, &look) {
         icons::draw(&painter, slot(10.0, 16.0), icon, ink.mark(colour));
     } else if store.has_broken_child(cue.id) {
         icons::draw(
@@ -1094,10 +1142,7 @@ fn draw_row(
     }
     let (shown, part) = duration_shown(view, cue);
     if let Some(part) = part {
-        let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.caution,
-            _ => look.green,
-        };
+        let colour = progress_colour(store, cue.id, &look);
         progress(
             &painter,
             Columns::cell(columns.duration, rect),
@@ -1131,6 +1176,9 @@ fn draw_row(
         && let Some(detail) = state_detail(store, cue.id)
             .map(|why| strings::state_reason(shown_state(store, cue.id), &why))
             .or(held_back.then(|| strings::HELD_BACK.to_owned()))
+            .or(store
+                .is_ringing(cue.id)
+                .then(|| strings::effects::RINGING.to_owned()))
     {
         // As the Mac's: which cue, then its state and why.
         let named = super::warnings::labeler(store)(strings::problems::Item::Cue(cue.id));

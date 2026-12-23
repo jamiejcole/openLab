@@ -7,9 +7,10 @@
 
 pub mod basics;
 mod controls;
+pub mod effects;
 mod fade;
 mod fade_geometry;
-mod fade_rate;
+pub mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
@@ -78,6 +79,7 @@ impl Tab {
                 | Self::Geometry
                 | Self::Text
                 | Self::FadeGeometry
+                | Self::AudioFx
         )
     }
 }
@@ -148,10 +150,18 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         CueKind::Audio { .. } if chosen.many() => {
             tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels]);
         }
-        CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels, Tab::Trim]),
-        // As an Audio cue's, less QLab's Objects and Audio FX, which openLab's Audio cue lacks
-        // too; several show the common tabs only, as the Mac's.
-        CueKind::Mic { .. } if !chosen.many() => tabs.extend([Tab::Io, Tab::Levels, Tab::Trim]),
+        CueKind::Audio { .. } => tabs.extend([
+            Tab::Io,
+            Tab::TimeLoops,
+            Tab::Levels,
+            Tab::Trim,
+            Tab::AudioFx,
+        ]),
+        // As an Audio cue's, less QLab's Objects, which openLab's Audio cue lacks too; several
+        // show the common tabs only, as the Mac's.
+        CueKind::Mic { .. } if !chosen.many() => {
+            tabs.extend([Tab::Io, Tab::Levels, Tab::Trim, Tab::AudioFx])
+        }
         CueKind::Fade { .. } if !chosen.many() => {
             let sides = chosen.same(levels::fade_side);
             let sounds = |c: &Cue| match c.kind {
@@ -185,7 +195,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             if chosen.iter().all(|c| levels::sounds(store, c)) {
                 tabs.push(Tab::Levels);
                 if !chosen.many() {
-                    tabs.push(Tab::Trim);
+                    tabs.extend([Tab::Trim, Tab::AudioFx]);
                 }
             }
         }
@@ -1155,6 +1165,10 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 Tab::Geometry => geometry::show(ui, view, chosen),
                 Tab::Text => text::show(ui, view, chosen),
                 Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
+                Tab::AudioFx if matches!(chosen.first().kind, CueKind::Fade { .. }) => {
+                    fade_rate::show(ui, view, chosen);
+                }
+                Tab::AudioFx => effects::show(ui, view, chosen),
                 _ => {
                     let side = levels::fade_side(chosen.first());
                     levels::show(ui, view, chosen, side);
@@ -1195,7 +1209,6 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             Tab::Network => network::show(ui, view, chosen),
             Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::AudioFx => fade_rate::show(ui, view, chosen),
             Tab::VideoFx => controls::video_fx(ui),
             Tab::Levels
             | Tab::Trim
@@ -1204,7 +1217,8 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             | Tab::TimeLoops
             | Tab::Geometry
             | Tab::Text
-            | Tab::FadeGeometry => {}
+            | Tab::FadeGeometry
+            | Tab::AudioFx => {}
         });
 }
 

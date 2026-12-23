@@ -14,6 +14,7 @@ pub mod controls;
 mod cue_fonts;
 pub mod cue_list;
 mod curve;
+pub mod effect_window;
 pub mod files;
 mod find;
 mod footer;

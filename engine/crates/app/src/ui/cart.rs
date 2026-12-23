@@ -16,7 +16,9 @@ use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
 
 use super::actions::Action;
-use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
+use super::cue_list::{
+    cue_mark, duration_shown, held_back, kind_icon, progress_colour, said as cue_said, state_detail,
+};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, SIDEWAYS_BAR, View};
@@ -230,7 +232,7 @@ fn draw_tile(
     let run = store.state(cue.id);
     let title = cues::title(store, &cue);
     let held = held_back(store, &cue);
-    let said = strings::row(&title, run.state, false, held);
+    let said = cue_said(store, cue.id, &title, false, held);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &said));
 
     painter.rect_filled(body, 5.0, ink(&look, if selected { 0.24 } else { 0.13 }));
@@ -244,10 +246,7 @@ fn draw_tile(
     }
     let (time, part) = duration_shown(view, &cue);
     if let Some(part) = part {
-        let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.caution,
-            _ => look.green,
-        };
+        let colour = progress_colour(store, cue.id, &look);
         let bar = Rect::from_min_size(
             pos2(body.left() + 3.0, body.bottom() - 7.0),
             vec2(body.width() - 6.0, 4.0),
@@ -291,7 +290,7 @@ fn draw_tile(
     );
     x += mark + 4.0;
     let broken = run.state == WireCueState::Broken;
-    if !broken && let Some((icon, tint)) = state_mark(run.state, &look) {
+    if !broken && let Some((icon, tint)) = cue_mark(store, cue.id, &look) {
         icons::draw(
             &painter,
             Rect::from_min_size(pos2(x, y), vec2(mark, mark)),
