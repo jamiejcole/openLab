@@ -375,6 +375,11 @@ impl State {
         self.list_end_asked
     }
 
+    /// Nothing is waited for any more: the field keeps the keys.
+    pub(super) fn forget_list_end(&mut self) {
+        self.list_end_asked = false;
+    }
+
     /// The inspector has been drawn since [`Self::ask_list_end`].
     pub(super) fn list_ended(&mut self) {
         if std::mem::take(&mut self.list_end_asked) {

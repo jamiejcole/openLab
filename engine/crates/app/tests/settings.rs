@@ -3468,3 +3468,57 @@ fn closing_keeps_what_is_still_typed_in_a_stage_editor() {
     s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
     assert_eq!(s.store().workspace().stages[0].layer, 3);
 }
+
+#[test]
+fn show_mode_comes_on_at_the_first_ask_and_leaves_an_editors_typing() {
+    let mut s = stage_editor();
+    s.key(CTRL, Key::Comma);
+    while s.window().settings_open {
+        s.click(words::DONE);
+        s.settle();
+    }
+    left_typing(&mut s, words::COL_LAYER, "3");
+    let layer = s.store().workspace().stages[0].layer;
+    s.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::CloseBracket,
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert_eq!(s.store().workspace().stages[0].layer, layer);
+}
+
+#[test]
+fn show_mode_leaves_a_patch_editors_typing_too() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let name = s.store().workspace().patches[0].name.clone();
+    s.until("the devices", |s| s.window().settings.devices.is_some());
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_CUE_OUTPUTS);
+    s.settle();
+    s.key(CTRL, Key::Comma);
+    // Both windows have a Done: the settings window's is the one that closes it.
+    let done = s.h.query_all_by_label(words::DONE);
+    for at in done.map(|n| n.rect().center()).collect::<Vec<_>>() {
+        if s.window().settings_open {
+            s.click_at(at, NONE);
+            s.settle();
+        }
+    }
+    assert!(!s.window().settings_open);
+    left_typing(&mut s, &words::output_name(0), "Sub");
+    s.key_unanswered(
+        Modifiers {
+            shift: true,
+            ..CTRL
+        },
+        Key::CloseBracket,
+    );
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    assert_ne!(s.store().workspace().patches[0].outputs[0].name, "Sub");
+}

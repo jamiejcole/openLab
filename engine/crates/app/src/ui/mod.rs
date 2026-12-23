@@ -120,6 +120,8 @@ pub struct App {
     leaving: Option<Leaving>,
     /// A save, close, quit or Show Mode that waits for typed fields to be drawn once more.
     after_typing: Option<AfterTyping>,
+    /// The action being carried out has had its wait for what was typed.
+    waited: bool,
     /// The session is over: the windows close.
     ended: bool,
     /// The first window has been fitted to its monitor, once the system said how large it is.
@@ -200,6 +202,7 @@ impl App {
             alarm: None,
             leaving: None,
             after_typing: None,
+            waited: false,
             ended: false,
             fitted: false,
             to_open: setup.open,

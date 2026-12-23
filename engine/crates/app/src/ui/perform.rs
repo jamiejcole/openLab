@@ -702,6 +702,13 @@ impl App {
         action: Action,
     ) -> bool {
         let mut waiting = Vec::new();
+        // An action that has had its wait is not asked for another.
+        if self.waited {
+            for &key in keys {
+                self.finish_typing(ctx, key);
+            }
+            return false;
+        }
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
             // typed, and in Show Mode nothing typed there goes into the running show.
@@ -744,10 +751,18 @@ impl App {
         after.waiting.retain(|k| *k != key && open.contains(k));
         if refused {
             self.after_typing = None;
+            // The other workspaces' windows are not waited for either.
+            for window in &mut self.windows {
+                window.settings.forget_end();
+                window.inspector.forget_list_end();
+            }
         } else if after.waiting.is_empty()
             && let Some(after) = self.after_typing.take()
         {
+            // At most one wait: what could not be ended does not put the action off again.
+            self.waited = true;
             self.act(ctx, after.key, after.action);
+            self.waited = false;
         }
         ctx.request_repaint();
     }
