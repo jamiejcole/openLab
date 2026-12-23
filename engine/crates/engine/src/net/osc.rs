@@ -35,9 +35,9 @@ use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
 use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
-    DocShow, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats,
-    Outcome as OscOutcome, Peer, ServerInfo, SlipDecoder, encode_message, named_workspaces,
-    parse_text, slip_encode, upper,
+    DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
+    OscStats, Outcome as OscOutcome, Peer, ServerInfo, SlipDecoder, encode_message,
+    named_workspaces, parse_text, slip_encode, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -446,6 +446,7 @@ pub fn start(
         },
         reply_port: config.reply_port,
     });
+    osc.set_heavy_queries(HeavyQueries::Waiting);
     osc.set_duplicate_window(config.duplicate_window);
     let actor = Actor {
         osc,
@@ -1096,6 +1097,7 @@ struct Problems {
     throttled: u64,
     capped: u64,
     overload: u64,
+    queries: u64,
     unlogged: u64,
 }
 
@@ -1108,6 +1110,7 @@ impl Problems {
             throttled: s.osc.replies_throttled + s.osc.updates_dropped,
             capped: s.osc.matches_capped + s.osc.inputs_capped,
             overload: s.udp_dropped + s.inputs_dropped + s.send_failed,
+            queries: s.osc.queries_refused,
             unlogged: s.received_not_logged,
         }
     }
@@ -1131,6 +1134,10 @@ impl Problems {
             (
                 self.overload.saturating_sub(before.overload),
                 "dropped under load",
+            ),
+            (
+                self.queries.saturating_sub(before.queries),
+                "queries refused (too many at once)",
             ),
             (
                 self.unlogged.saturating_sub(before.unlogged),
@@ -1326,6 +1333,10 @@ impl Actor {
             if !self.release() {
                 return;
             }
+            // Only refusals, so they take no time from the input.
+            while self.osc.query_overdue(self.now()) {
+                self.answer_query();
+            }
             let room = self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
             tokio::select! {
@@ -1370,6 +1381,12 @@ impl Actor {
                     None => return,
                 },
                 _ = ticker.tick() => self.report(),
+                // One heavy query's answer, and only while no input waits: building it takes
+                // milliseconds in a big show, and a GO must not queue behind a console's
+                // queries. Yielding lets the socket tasks hand over what has arrived first, and
+                // the branches above are looked at again before the answer is built.
+                () = tokio::task::yield_now(),
+                    if self.osc.has_queries() && !self.any_pending() => self.answer_query(),
             }
         }
     }
@@ -1936,6 +1953,17 @@ impl Actor {
         true
     }
 
+    /// Answers the oldest heavy query waiting (`Osc::answer_query`).
+    fn answer_query(&mut self) {
+        let now = self.now();
+        let shows = shows(&self.docs);
+        let answer = self.osc.answer_query(now, &doc_shows(&shows));
+        if let Some((peer, replies)) = answer {
+            self.send_replies(peer, &replies);
+        }
+        self.publish();
+    }
+
     fn event(&mut self, event: Event) {
         // Received messages are listed for the show log only while an open workspace logs OSC
         // input (its copy's setting): off, no text is built and nothing goes to the inbox.
@@ -1957,9 +1985,16 @@ impl Actor {
                 let arrived = at.saturating_duration_since(self.start);
                 let shows = shows(&self.docs);
                 let docs = doc_shows(&shows);
+                // Nothing read as plain text is answered, now or later.
+                self.osc.set_heavy_queries(if text {
+                    HeavyQueries::Ignored
+                } else {
+                    HeavyQueries::Waiting
+                });
                 let mut outcome = self
                     .osc
                     .handle_datagram_docs(peer, now, arrived, &bytes, &docs);
+                self.osc.set_heavy_queries(HeavyQueries::Waiting);
                 if text {
                     outcome.replies.clear();
                 }
@@ -2154,9 +2189,13 @@ impl Actor {
                 self.forward(peer, doc, input);
             }
         }
+        self.send_replies(peer, &replies);
+    }
+
+    fn send_replies(&mut self, peer: Peer, replies: &[OscMessage]) {
         match peer {
             Peer::Udp(_) => {
-                for reply in &replies {
+                for reply in replies {
                     if let Ok(bytes) = encode_message(reply) {
                         self.send(peer, bytes);
                     }
@@ -2165,7 +2204,7 @@ impl Actor {
             // One queue entry for all of a read's replies: a wildcard can make a thousand.
             Peer::Tcp { conn, .. } => {
                 let mut framed = Vec::new();
-                for reply in &replies {
+                for reply in replies {
                     if let Ok(bytes) = encode_message(reply) {
                         framed.extend_from_slice(&slip_encode(&bytes));
                     }

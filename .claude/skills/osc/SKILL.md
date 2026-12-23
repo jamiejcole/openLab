@@ -13,6 +13,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Everything is bounded (datagrams, frames, matches, matching work, replies, inputs, peers, connections, per-IP bytes). Hostile or malformed input is dropped and counted, never reaches the engine, never panics or hangs. A limit applies on every path that creates the data.
 - We must never become a reflection amplifier: a spoofable UDP source is held to a per-IP byte budget (see `listener-limits`).
 - Rights are judged on address and argument count before any cue lookup, so a refusal reveals nothing about which cues exist.
+- A GO is taken however many queries wait: an answer that takes long to build is built only when no input waits (see `listener-limits`).
 - A GO must not fire the wrong show: a workspace name shared by two open docs is refused, never guessed.
 - A wrong `/connect` never disconnects a connected peer or lowers its rights.
 - Identical messages within the duplicate window (the machine's `duplicate_osc_ms` preference, 0 to 1000 ms, default 100) from one peer are dropped, `/go` included (a double-tapped GO fires once).

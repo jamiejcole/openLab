@@ -773,6 +773,20 @@ pub fn app_reply(docs: &[DocShow<'_>], info: &ServerInfo, address: &Address) -> 
     Some(reply.scoped(Scope::App))
 }
 
+/// Whether answering means reading the whole show or writing out many cues: the queries that
+/// give cue objects, and reading a property of every cue a pattern matches or that is running.
+/// Such a message only asks: it changes nothing, whatever its arguments.
+pub fn is_heavy_query(address: &Address, args: &[OscType]) -> bool {
+    match address {
+        Address::Query(query) => !matches!(query, Query::PlayheadId { .. }),
+        Address::Cue {
+            cue: CueRef::Pattern(_) | CueRef::Active,
+            verb: Verb::Field(_),
+        } => args.is_empty(),
+        _ => false,
+    }
+}
+
 /// Looks cues up and checks arguments for every address except `/connect`, `/updates`,
 /// `/udpReplyPort`, `/version` and `/workspaces`, which the session logic owns.
 pub fn resolve(

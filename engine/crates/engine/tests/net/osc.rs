@@ -966,6 +966,31 @@ async fn tcp_replies_are_slip_framed_on_the_same_connection() {
     assert_eq!(body(&reply)["data"], "Opening");
 }
 
+/// Heavy queries wait behind the rest of what has arrived: of one read, the message after them
+/// is answered first and the GO after that carried out, and then each of them is answered.
+#[tokio::test]
+async fn heavy_queries_are_answered_after_the_input_behind_them() {
+    let f = fixture(test_workspace()).await;
+    let mut t = f.tcp().await;
+    let mut read = Vec::new();
+    for addr in ["/cueLists", "/cue/*/name", "/cue/1/name", "/go"] {
+        read.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    t.write(&read).await;
+    let mut order: Vec<String> = Vec::new();
+    while order.last().is_none_or(|a| a != "/reply/cue/*/name") {
+        order.push(t.recv().await.unwrap().addr);
+    }
+    order.dedup();
+    assert_eq!(
+        order,
+        ["/reply/cue/1/name", "/reply/cueLists", "/reply/cue/*/name"]
+    );
+    f.control
+        .wait_seen("/go", |seen| seen.iter().any(is_input))
+        .await;
+}
+
 #[tokio::test]
 async fn slip_frames_split_across_reads_and_joined_in_one_read() {
     let f = fixture(test_workspace()).await;
