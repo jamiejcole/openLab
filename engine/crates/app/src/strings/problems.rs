@@ -389,9 +389,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
         }
-        // The engine's sentence under it says that this one is blank, which template and why.
+        // The engine's sentence under it says what opened, which template was not used and why.
         "template_unavailable" => {
-            "New workspaces start blank until the default template can be read. File > Saved Templates > Organize Templates chooses another."
+            "Put the default template back, or choose another in File > Saved Templates > Organize Templates."
         }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,

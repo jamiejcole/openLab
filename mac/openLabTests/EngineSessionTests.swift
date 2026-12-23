@@ -716,6 +716,30 @@ final class EngineSessionTests: XCTestCase {
         XCTAssertEqual(s.stores.count, 1, "its window is gone")
     }
 
+    /// The engine dies between saying that a copy is open and showing it: the operator is told, by
+    /// the template's name.
+    func testACopyLostBeforeItsWindowCameIsReportedByName() async throws {
+        let (s, runs) = try await started([("Demo", "Demo")])
+        let demo = try XCTUnwrap(store(named: "Demo", s))
+        guard case .success = await demo.client.send({ .request(id: $0, .saveTemplate(name: "Tour", replace: false)) })
+        else { return XCTFail("save") }
+        tap.holdLists = true
+        tap.holdSnapshots = true
+        guard case .success(let tour) = await s.newWorkspace(template: "Tour") else { return XCTFail("new") }
+        XCTAssertNil(s.stores[tour]?.model)
+        var events: [SessionEvent] = []
+        let sub = s.events.sink { events.append($0) }
+        defer { sub.cancel() }
+        try await runs.crash()
+        tap.holdLists = false
+        tap.holdSnapshots = false
+        try await runs.start()
+        _ = await pump { self.reattached(events) }
+        guard case .reattached(let failures, _, _, _)? = events.last else { return XCTFail("\(events)") }
+        XCTAssertEqual(failures, [ReattachFailure(name: "Tour", reason: loc("engine.reattach.notSeen"))])
+        XCTAssertEqual(s.stores.count, 1)
+    }
+
     func testAReattachCutShortResumesAndTakesWhatIsAlreadyOpen() async throws {
         let (s, runs) = try await started([("Hamlet", "Demo"), ("A", "Second")])
         let hamlet = try XCTUnwrap(store(named: "Hamlet", s))

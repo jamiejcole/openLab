@@ -20,6 +20,7 @@ use crate::processes::EngineInfo;
 use crate::reattach::{Reattach, Reattached};
 use crate::session::{APP, ConnId, Event, Session, request_id};
 use crate::store::{Applied, Store};
+use crate::strings;
 use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 
 /// How long a live request (transport, edit, a question the control thread answers at once) may
@@ -233,6 +234,11 @@ pub struct Client {
     opening: HashMap<ConnId, WorkspaceInfo>,
     /// Workspaces whose window had not come yet when their engine went, waiting for the next.
     pub(crate) unshown: Vec<WorkspaceInfo>,
+    /// Workspaces the engine said it opened for this app that have no connection yet: what each
+    /// is called, and its place in the engine's list once that names it.
+    awaited: HashMap<DocId, (String, Option<WorkspaceInfo>)>,
+    /// Workspaces that cannot be opened again, by name, and why: told with the next report.
+    pub(crate) lost: Vec<(String, String)>,
     conns: HashMap<ConnId, ConnState>,
     pending: HashMap<(ConnId, RequestId), Pending>,
     events: Vec<ClientEvent>,
@@ -258,6 +264,8 @@ impl Client {
             docs: Vec::new(),
             opening: HashMap::new(),
             unshown: Vec::new(),
+            awaited: HashMap::new(),
+            lost: Vec::new(),
             conns: HashMap::new(),
             pending: HashMap::new(),
             events: Vec::new(),
@@ -745,6 +753,16 @@ impl Client {
         // One with no window yet is taken up again too, or it would be gone without a word.
         let opening = std::mem::take(&mut self.opening);
         self.unshown.extend(opening.into_values());
+        // Nor one opened while the windows were being bound, or that no list has named yet.
+        if let Some(own) = self.reattach.take().and_then(Reattach::opened) {
+            self.awaited.remove(&own);
+        }
+        for (name, listed) in std::mem::take(&mut self.awaited).into_values() {
+            match listed {
+                Some(info) => self.unshown.push(info),
+                None => (self.lost).push((name, strings::REATTACH_NOT_SEEN.to_owned())),
+            }
+        }
         // Another computer's show is not in this one's files.
         self.unshown.retain(|w| w.host.is_none());
         self.offered.clear();
@@ -756,7 +774,6 @@ impl Client {
                 doc.store.clear_runtime();
             }
         }
-        self.reattach = None;
     }
 
     fn drop_conn(&mut self, conn: ConnId) {
@@ -860,6 +877,7 @@ impl Client {
 
     fn closed(&mut self, id: DocId) {
         self.workspaces.retain(|w| w.doc != id);
+        self.awaited.remove(&id);
         if let Some(at) = self.docs.iter().position(|d| d.id == id && !d.detached) {
             let doc = self.docs.remove(at);
             self.drop_conn(doc.conn);
@@ -899,6 +917,11 @@ impl Client {
                 *info = listed.clone();
             }
         }
+        for (id, (_, info)) in &mut self.awaited {
+            if let Some(listed) = self.workspaces.iter().find(|w| w.doc == *id) {
+                *info = Some(listed.clone());
+            }
+        }
         if self.is_reattaching() {
             return;
         }
@@ -923,6 +946,7 @@ impl Client {
     pub(crate) fn connect(&mut self, info: WorkspaceInfo) {
         if let Some(token) = self.run.as_ref().map(|r| r.token.clone()) {
             let conn = self.session.open(info.doc, &token);
+            self.awaited.remove(&info.doc);
             self.opening.insert(conn, info);
         }
     }
@@ -939,6 +963,7 @@ impl Client {
             return;
         };
         let conn = self.session.open(id, &token);
+        self.awaited.remove(&id);
         let maybe_template = self.maybe_template(id);
         if let Some(doc) = self.doc_mut(key) {
             doc.id = id;
@@ -1033,6 +1058,7 @@ impl Client {
                 }
                 Some(answer) => {
                     self.note_offer(&request.request, &answer);
+                    self.note_opened(&request.request, &answer);
                     request.call.answer(answer);
                 }
             }
@@ -1044,6 +1070,28 @@ impl Client {
             let call = self.app_request(next.request.clone());
             self.queue_call = Some((call, next));
         }
+    }
+
+    /// Remembers a workspace the engine opened until its window is on its way, so that it does not
+    /// go without a word when the engine does first.
+    fn note_opened(&mut self, request: &Request, answer: &Answer) {
+        let Ok(body) = answer else { return };
+        let Some(ResultData::Opened { doc }) = body.data else {
+            return;
+        };
+        if self.is_taken(doc) {
+            return;
+        }
+        let name = match request {
+            Request::NewFromTemplate { name: Some(name) } => name.clone(),
+            Request::Open { path, .. } | Request::ImportQlab { path, .. } => {
+                let file = std::path::Path::new(path).file_stem();
+                file.map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned())
+            }
+            _ => strings::LAUNCH_NEW.to_owned(),
+        };
+        let listed = self.workspaces.iter().find(|w| w.doc == doc).cloned();
+        self.awaited.insert(doc, (name, listed));
     }
 
     /// Remembers which autosave the operator turned down, so a window's later edits are not taken
@@ -1102,5 +1150,84 @@ fn has_deadline(message: &ClientMessage) -> bool {
                 | Request::ImportQlab { .. }
         ),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// A client whose engine never comes: what it says is given by hand.
+    fn client(dir: &std::path::Path) -> Client {
+        let launch = crate::processes::EngineLaunch {
+            program: dir.join("no engine"),
+            app_support: dir.to_owned(),
+            arguments: Vec::new(),
+            ends_with_app: true,
+        };
+        Client::new(Session::start(launch, std::sync::Arc::new(|| {})).unwrap())
+    }
+
+    /// The app connection reaches the engine run `token`, which has `workspaces` open.
+    fn run(client: &mut Client, token: &str, workspaces: Vec<WorkspaceInfo>) {
+        client.workspaces = workspaces;
+        client.take_in(Event::Link {
+            conn: APP,
+            epoch: 1,
+            link: Link::Connected(EngineInfo {
+                port: 1,
+                token: token.to_owned(),
+                pid: 1,
+                stopping: false,
+            }),
+        });
+    }
+
+    /// Asks for a copy of the template Tour, which the engine says it opened as doc 7.
+    fn open_tour(client: &mut Client) {
+        client.document_request(Request::NewFromTemplate {
+            name: Some("Tour".into()),
+        });
+        let (conn, id) = *client.pending.keys().next().unwrap();
+        let body = serde_json::json!({ "data": { "type": "opened", "doc": 7 } });
+        client.answer(conn, id, Ok(serde_json::from_value(body).unwrap()));
+        client.advance_queue();
+    }
+
+    /// An engine that dies between saying that a copy is open and listing it leaves nothing to
+    /// open again: the operator is told. One it had listed is opened again.
+    #[test]
+    fn a_copy_no_window_came_for_is_told_of_or_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        run(&mut client, "one", Vec::new());
+        open_tour(&mut client);
+        run(&mut client, "two", Vec::new());
+        client.advance_reattach();
+        let lost = ("Tour".to_owned(), strings::REATTACH_NOT_SEEN.to_owned());
+        assert!(
+            client.take_events().iter().any(
+                |e| matches!(e, ClientEvent::Reattached(told) if told.failed == [lost.clone()])
+            )
+        );
+
+        // Listed while other windows wait to be bound, so with no connection of its own yet.
+        let listed: WorkspaceInfo = serde_json::from_value(serde_json::json!({
+            "doc": 7, "workspace_id": uuid::Uuid::from_u128(1), "name": "Tour", "path": null,
+            "dirty": false, "from_template": true
+        }))
+        .unwrap();
+        client.unshown = vec![WorkspaceInfo {
+            doc: DocId(1),
+            ..listed.clone()
+        }];
+        open_tour(&mut client);
+        client.app_message(ServerMessage::Workspaces {
+            workspaces: vec![listed.clone()],
+        });
+        run(&mut client, "three", Vec::new());
+        assert!(client.unshown.contains(&listed));
+        assert!(client.lost.is_empty());
     }
 }

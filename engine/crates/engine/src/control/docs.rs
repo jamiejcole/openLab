@@ -210,10 +210,11 @@ impl Loaded {
         }
     }
 
-    /// The blank workspace `New` opens when the default template cannot be read.
+    /// The blank workspace `New` opens when the default template cannot be read. The message has
+    /// what happened before the name (a footer cuts its end) and calls the blank one as the apps do.
     fn blank_instead(workspace: Workspace, name: &str, why: &str) -> Self {
         let message = format!(
-            "this workspace is blank: the default template \"{name}\" could not be opened ({why})"
+            "Empty Workspace opened: default template \"{name}\" could not be used ({why})"
         );
         Self {
             notices: vec![notice("template_unavailable", message.clone(), None)],
@@ -1148,6 +1149,10 @@ fn new_from_template(
                 template: Some(template),
                 ..Loaded::untitled(workspace)
             }
+        }
+        // Its own words for a missing one name the template again.
+        (Err((ErrorCode::NotFound, _)), Some(blank)) => {
+            Loaded::blank_instead(*blank, name, "its file is gone")
         }
         (Err((_, why)), Some(blank)) => Loaded::blank_instead(*blank, name, &why),
         (Err((code, why)), None) => {

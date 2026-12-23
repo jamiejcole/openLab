@@ -292,9 +292,15 @@ final class TemplateTests: XCTestCase {
         await assertEventually("the footer names the template") {
             blank.footer.noticeLabel.stringValue.contains("House")
         }
+        let said = blank.footer.noticeLabel.stringValue
         XCTAssertTrue(
-            blank.footer.noticeLabel.stringValue.hasPrefix("This workspace is blank"),
-            "said first, so a narrow footer still says it")
+            said.hasPrefix("\(loc("template.blank")) opened"), "said first, so a narrow footer still says it: \(said)")
+        XCTAssertEqual(said.components(separatedBy: "House").count, 2, "the template is named once")
+        // Its Warnings row says what to do, then what happened: not one thing twice.
+        let row = try XCTUnwrap(
+            WarningRows.make(store: blank.store).first { $0.title.contains("Organize Templates") })
+        XCTAssertFalse(row.title.contains(loc("template.blank")) || row.title.contains("blank"))
+        XCTAssertEqual(row.detail, said)
         XCTAssertTrue(running(wc, cue), "the cue goes on playing")
         XCTAssertTrue(alerts?.errors.isEmpty == true, "nothing modal")
     }

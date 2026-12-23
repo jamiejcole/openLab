@@ -81,6 +81,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         detached = []
         workspaces = []
         pendingCovers = [:]
+        openedNames = [:]
         listed = []
         offeredAutosaves = [:]
         storesChanged.send()
@@ -116,7 +117,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
 
     /// A new workspace copied from a template, nil for a blank one.
     func newWorkspace(template name: String?) async -> Result<ModelID, EngineError> {
-        await opened(docRequest(.newFromTemplate(name: name)))
+        await opened(docRequest(.newFromTemplate(name: name)), name: name)
     }
 
     func listTemplates() async -> Result<TemplateListing, EngineError> {
@@ -271,10 +272,16 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     /// A `new` / `open` result: the new doc, or the autosave offer that opened nothing.
-    private func opened(_ result: Result<OkBody, EngineError>, path: String? = nil) -> Result<ModelID, EngineError> {
+    /// `name`: what the doc is called until the engine says (a file's own name without one).
+    private func opened(
+        _ result: Result<OkBody, EngineError>, path: String? = nil, name: String? = nil
+    ) -> Result<ModelID, EngineError> {
         result.flatMap { ok in
             switch ok.data {
             case .opened(let doc)?:
+                openedNames[doc] =
+                    name ?? path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+                    ?? loc("launcher.new")
                 ensureStore(doc, openedPath: path)
                 return .success(doc)
             case .recoveryOffer(let path, let name, let modified)?:
@@ -361,6 +368,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     func takeOpenedPath(_ doc: ModelID) -> String? { openedPaths.removeValue(forKey: doc) }
     var openedPathCount: Int { openedPaths.count }
 
+    /// What each doc this app opened was asked for as, for one lost before the engine named it.
+    private var openedNames: [ModelID: String] = [:]
+
     /// The engine's path equality, close enough: NFC and case-insensitive. A false "same" only
     /// defers a store to the end of the reattach.
     static func samePath(_ a: String, _ b: String) -> Bool {
@@ -396,6 +406,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     private func dropStore(_ doc: ModelID) {
         guard let store = stores.removeValue(forKey: doc) else { return }
         openedPaths[doc] = nil
+        openedNames[doc] = nil
         order.removeAll { $0 == doc }
         store.client.stop()
     }
@@ -420,6 +431,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         order = []
         pendingCovers = [:]  // doc ids of the old run
         openedPaths = [:]
+        openedNames = [:]
         listed = []
         events.send(.newEngineRun)
         storesChanged.send()
@@ -431,7 +443,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         let path = store.document != nil ? store.document?.path : listed?.path
         return WorkspaceInfo(
             doc: doc, workspaceId: store.model?.id ?? listed?.workspaceId ?? ModelID(""),
-            name: store.model?.name ?? listed?.name ?? "",
+            name: store.model?.name ?? listed?.name ?? openedNames[doc] ?? "",
             path: path,
             dirty: store.document?.dirty ?? listed?.dirty ?? false,
             // The listed hash is of the listed path: a newer path (a save as not listed yet) has none.
@@ -562,6 +574,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             case .failure(let e): return .failed(Self.describe(e))
             }
         }
+        // The engine went before it had said anything of it: which autosave is its is not known.
+        if info.workspaceId == ModelID("") { return .failed(loc("engine.reattach.notSeen")) }
         // Untitled: only its autosave holds it. The engine writes one for an untouched copy of a
         // template too, so a clean one with none is blank unless the list says it was a copy.
         if recovery == nil {

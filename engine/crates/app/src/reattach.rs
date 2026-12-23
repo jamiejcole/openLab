@@ -7,7 +7,7 @@ use std::collections::{HashSet, VecDeque};
 
 use openlab_core::WorkspaceId;
 use openlab_core::protocol::{
-    ErrorCode, RecoveryChoice, RecoveryEntryInfo, Request, ResultData, WorkspaceInfo,
+    DocId, ErrorCode, RecoveryChoice, RecoveryEntryInfo, Request, ResultData, WorkspaceInfo,
 };
 
 use crate::client::{Answer, Call, Client, ClientEvent, DocKey, Failure};
@@ -56,6 +56,19 @@ pub(crate) struct Reattach {
     report: Reattached,
 }
 
+impl Reattach {
+    /// What the engine opened for a window that was not bound to it yet.
+    pub(crate) fn opened(self) -> Option<DocId> {
+        let (Step::Open(call) | Step::Bind(call, _)) = self.step else {
+            return None;
+        };
+        match call.take()?.ok()?.data? {
+            ResultData::Opened { doc } => Some(doc),
+            _ => None,
+        }
+    }
+}
+
 /// What is known of the window being bound.
 struct Window {
     item: Item,
@@ -70,7 +83,7 @@ struct Window {
 impl Client {
     /// Starts binding the windows that wait for it, if any.
     pub(crate) fn begin_reattach(&mut self) {
-        if self.reattach.is_some() || !self.is_reattaching() {
+        if self.reattach.is_some() || !(self.is_reattaching() || !self.lost.is_empty()) {
             return;
         }
         // Windows with a file first: an untitled one's autosave can name a show file, and that
@@ -84,7 +97,10 @@ impl Client {
             queue: saved.into_iter().chain(untitled).map(|(i, _)| i).collect(),
             step: Step::Next,
             autosaves: None,
-            report: Reattached::default(),
+            report: Reattached {
+                failed: std::mem::take(&mut self.lost),
+                ..Reattached::default()
+            },
         });
     }
 
@@ -108,7 +124,10 @@ impl Client {
                 }
                 Progress::On => self.reattach = Some(job),
                 // The engine went again: it starts over with the next connection.
-                Progress::Interrupted => return,
+                Progress::Interrupted => {
+                    self.lost = job.report.failed;
+                    return;
+                }
             }
         }
     }

@@ -30,6 +30,7 @@ pub const APP_NAME: &str = "openLab";
 // Taking workspaces up again after the engine went
 pub const REATTACH_NO_AUTOSAVE: &str =
     "It was never saved and has no autosave, so there is nothing to reopen.";
+pub const REATTACH_NOT_SEEN: &str = "The engine stopped before its window came. Open it again, or look in File > Recover Autosaves.";
 pub const REATTACH_NOT_OPENED: &str =
     "The engine did not open it. Try opening it again with File > Open.";
 

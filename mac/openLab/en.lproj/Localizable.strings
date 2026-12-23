@@ -1850,6 +1850,7 @@
 "engine.reattach.restored" = "The engine was restarted: this workspace was reopened from its autosave. Edits after the last autosave are lost.";
 "engine.reattach.editsLost" = "The engine was restarted: this workspace was reopened from its file, and its unsaved edits were lost. File > Recover Autosaves may have an earlier copy.";
 "engine.reattach.noDoc" = "The engine did not open it. Try opening it again with File > Open.";
+"engine.reattach.notSeen" = "The engine stopped before its window came. Open it again, or look in File > Recover Autosaves.";
 "engine.reattach.noAutosave" = "It was never saved and has no autosave, so there is nothing to reopen.";
 "alert.recoveryOffer.title" = "“%@” has newer autosaved changes.";
 "alert.recoveryOffer.message" = "An autosave from %@ is newer than the saved file. Restore it, or open the file as it was last saved?";
@@ -1980,7 +1981,7 @@
 "error.common.other" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
 "engine.alarm.autosaves.one" = "1 autosaved workspace can be restored.";
 "warning.cue.untitled" = "%@ cue";
-"warning.notice.template_unavailable" = "New workspaces start blank until the default template can be read. File > Saved Templates > Organize Templates chooses another.";
+"warning.notice.template_unavailable" = "Put the default template back, or choose another in File > Saved Templates > Organize Templates.";
 "warning.notice.network_send_failed" = "Its message was not sent. Check the destination in Workspace Settings > Network and that the network is connected.";
 "warning.notice.damaged_media" = "A media file is damaged: it plays with gaps or ends early. Replace it with a good copy.";
 "warning.notice.preload_over_budget" = "A media file is too large to hold in memory, so it plays from the disk. This is normal for long files.";

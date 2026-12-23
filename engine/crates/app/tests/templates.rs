@@ -382,18 +382,20 @@ fn flow_4_default_gone_while_a_cue_plays() {
 
     let blank = opening(&mut s, |s| s.key(CTRL, Key::N));
     assert!(cues(store(&s, blank)).is_empty());
+    // What happened, by the name the lists have for it, then the template, once.
+    let opened = format!("{} opened", words::BLANK);
     s.until("its footer names the template", |s| {
         let said = notices(s, blank);
         said.iter()
-            .any(|n| n.starts_with("This workspace is blank") && n.contains("House"))
+            .any(|n| n.starts_with(&opened) && n.matches("House").count() == 1)
     });
     assert_eq!(notices(&s, blank).len(), 1, "once");
     // Its Warnings row says what to do, then what happened: not one thing twice.
     let rows = openlab_app::ui::warnings::rows(store(&s, blank));
     let row = rows.iter().find(|r| r.title.contains("Organize Templates"));
     let row = row.expect("the row");
-    assert!(!row.title.contains("This workspace is blank"));
-    assert!(row.detail.contains("This workspace is blank"));
+    assert!(!row.title.contains(words::BLANK) && !row.title.contains("blank"));
+    assert_eq!(row.detail, notices(&s, blank)[0]);
     s.advance(1.0);
     assert!(s.store().is_playing(), "the cue goes on playing");
     assert!(s.h.state().question().is_none());
