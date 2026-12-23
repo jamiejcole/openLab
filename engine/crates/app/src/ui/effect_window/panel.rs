@@ -5,7 +5,7 @@
 //! Fade each number has a tick of its own instead, the colour's too, and a choice is the
 //! target's, read only.
 
-use eframe::egui::{self, Color32, Context, Rect, ScrollArea, Sense, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, Context, Rect, ScrollArea, Sense, Ui, ViewportId, pos2, vec2};
 use openlab_core::{
     CueId, Effect, EffectEdit, EffectId, Medium, ParamRange, ParamSpec, ParamValue,
 };
@@ -51,10 +51,16 @@ impl State {
     }
 }
 
+/// The app's pass: the inspector popped out is drawn inside its workspace window's, and each window
+/// counts passes of its own.
+fn pass_of(ctx: &Context) -> u64 {
+    ctx.cumulative_pass_nr_for(ViewportId::ROOT)
+}
+
 /// After the inspector is drawn: the controls of a tab no longer shown let go of what they hold,
 /// and what is typed there is taken.
 pub fn settle(ctx: &Context, view: &mut View<'_>) {
-    let pass = ctx.cumulative_pass_nr();
+    let pass = pass_of(ctx);
     let gone = (view.win.effect_windows.panel).take_if(|open| open.pass != pass);
     if let Some(mut open) = gone {
         commit(view, &mut open);
@@ -86,7 +92,7 @@ pub fn show(
             open
         }
     };
-    open.pass = ui.ctx().cumulative_pass_nr();
+    open.pass = pass_of(ui.ctx());
     let locked = view.doc.show_mode();
     if locked {
         open.draft = None;
@@ -412,5 +418,156 @@ fn set_tick(view: &mut View<'_>, cue: CueId, now: &effects::FadeEffect, key: &st
     };
     if let Some(command) = command {
         view.edit(command);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+    use crate::client::Doc;
+    use crate::ui::inspector::{self, Tab};
+    use crate::ui::tool_window::tests::{doc_of, drawn_apart, key};
+    use crate::ui::tool_window::{Tool, Which, viewport};
+    use crate::ui::window::{Do, Window};
+    use egui::{Event, Key, Modifiers, Pos2};
+    use openlab_core::protocol::{ServerMessage, Upsert};
+    use openlab_core::{Command, CueProperty, EffectCatalogue, EffectKind};
+
+    /// A workspace whose one cue is a Text cue with the colour effect.
+    fn coloured() -> Doc {
+        let mut doc = doc_of("text");
+        doc.store.effects = Some(EffectCatalogue::new());
+        let list = &doc.store.workspace().cue_lists[0];
+        let (list, mut cue) = (list.id, list.cues[0].clone());
+        let effect = Effect::new(EffectId(uuid::Uuid::from_u128(9)), EffectKind::Colour);
+        *effects::list_mut(&mut cue.kind, Medium::Picture).unwrap() = vec![effect].into();
+        doc.store.apply(ServerMessage::ModelChanged {
+            revision: 2,
+            upserts: vec![Upsert::Cue {
+                list,
+                parent: None,
+                index: 0,
+                cue: Box::new(cue),
+            }],
+            deletes: Vec::new(),
+        });
+        doc
+    }
+
+    /// The Video FX tab in the inspector's own window, popped out after its workspace window has
+    /// drawn a few passes, so that the two count theirs apart, and then `events`: what was asked
+    /// for by each pass, and the places in that window of what takes drags.
+    fn popped(events: Vec<Vec<Event>>) -> (Vec<Do>, Vec<usize>, Vec<Rect>) {
+        let doc = coloured();
+        let cue = doc.store.workspace().cue_lists[0].cues[0].id;
+        let mut frames = vec![Vec::new(); 6];
+        frames.extend(events);
+        let (mut pass, mut asked, mut places) = (0, Vec::new(), Vec::new());
+        let set = |w: &mut Window| {
+            w.layout.inspector = true;
+            w.selection.set(cue);
+            w.inspector.open_for("text", Tab::VideoFx);
+        };
+        let (out, _) = drawn_apart(&doc, frames, set, |ui, view| {
+            view.win.inspector.popped = pass >= 3;
+            pass += 1;
+            inspector::window(ui.ctx(), view);
+            super::super::windows(ui.ctx(), view);
+            asked.push(view.out.len());
+            let window = viewport(view.win.key.0, Which::of(Tool::Inspector));
+            places = ui.ctx().viewport_for(window, |v| {
+                let all = v.prev_pass.widgets.layers().flat_map(|(_, w)| w);
+                all.filter(|w| w.sense.senses_drag())
+                    .map(|w| w.rect)
+                    .collect()
+            });
+        });
+        (out, asked, places)
+    }
+
+    fn button(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    /// The number each edit sets, with the setting's name.
+    fn set_to(out: &[Do]) -> Vec<(String, f64)> {
+        let sets = |d: &Do| match d {
+            Do::Edit(
+                Command::SetCueProperty {
+                    property:
+                        CueProperty::EditEffects {
+                            edit:
+                                EffectEdit::SetParam {
+                                    param,
+                                    value: ParamValue::Number(value),
+                                    ..
+                                },
+                            ..
+                        },
+                    ..
+                },
+                _,
+            ) => Some((param.to_string(), *value)),
+            _ => None,
+        };
+        out.iter().filter_map(sets).collect()
+    }
+
+    /// A slider dragged in the inspector's own window sends each step of the drag as it is made,
+    /// as one undo step.
+    #[test]
+    fn a_slider_dragged_in_the_inspectors_own_window_sends_every_step() {
+        let (_, _, places) = popped(Vec::new());
+        let slider = places
+            .iter()
+            .find(|r| r.height() == SLIDER_HEIGHT && r.width() > 36.0)
+            .expect("the first slider, brightness");
+        let at = |step: u8| slider.center() + vec2(slider.width() / 20.0 * f32::from(step), 0.0);
+        let mut events = vec![vec![Event::PointerMoved(at(0))], vec![button(at(0), true)]];
+        events.extend((1..=7).map(|step| vec![Event::PointerMoved(at(step))]));
+        events.push(vec![button(at(7), false)]);
+        events.push(Vec::new());
+        let (out, ..) = popped(events);
+        let sent = set_to(&out);
+        assert_eq!(sent.len(), 7, "{sent:?}");
+        assert!(sent.iter().all(|(key, _)| key == "brightness"), "{sent:?}");
+        assert!(sent.windows(2).all(|w| w[0].1 < w[1].1), "{sent:?}");
+        let joins: Vec<_> = (out.iter())
+            .filter_map(|d| match d {
+                Do::Edit(_, join) => join.clone(),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(joins.len(), 7);
+        assert!(joins.windows(2).all(|w| w[0] == w[1]), "one undo step");
+    }
+
+    /// A value typed in the inspector's own window is sent once, whole, at Return.
+    #[test]
+    fn a_value_typed_in_the_inspectors_own_window_is_sent_once_at_return() {
+        let (_, _, places) = popped(Vec::new());
+        let boxed = |r: &&Rect| (r.width(), r.height()) == (BOX_WIDTH, BOX_HEIGHT);
+        let mut boxes: Vec<_> = places.iter().filter(boxed).collect();
+        boxes.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        let contrast = boxes.get(1).expect("the second box").center();
+        let mut events = vec![
+            vec![Event::PointerMoved(contrast)],
+            vec![button(contrast, true)],
+            vec![button(contrast, false)],
+            Vec::new(),
+        ];
+        events.extend(["2", ".", "7"].map(|t| vec![Event::Text(t.to_owned())]));
+        let typed = 6 + events.len();
+        events.push(vec![key(Key::Enter, Modifiers::NONE)]);
+        events.push(Vec::new());
+        let (out, asked, _) = popped(events);
+        assert_eq!(asked[typed - 1], 0, "nothing while it is typed");
+        assert_eq!(set_to(&out), [("contrast".to_owned(), 2.7)]);
     }
 }

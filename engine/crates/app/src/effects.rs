@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::strings::effects as words;
 
 /// The effects of `medium` a kind holds, to change.
-fn list_mut(kind: &mut CueKind, medium: Medium) -> Option<&mut Effects> {
+pub fn list_mut(kind: &mut CueKind, medium: Medium) -> Option<&mut Effects> {
     if medium == Medium::Picture {
         return match kind {
             CueKind::Video { picture, .. } | CueKind::Text { picture, .. } => {
