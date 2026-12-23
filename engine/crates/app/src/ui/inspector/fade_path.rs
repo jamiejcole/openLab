@@ -674,16 +674,14 @@ fn help(ui: &mut Ui, rect: Rect) {
             .bezel(ctl::Bezel::Help)
             .show(ui)
     });
-    egui::Popup::from_toggle_button_response(&button.inner)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            ui.set_width(300.0);
-            ui.spacing_mut().item_spacing.y = 8.0;
-            let look = Look::from(ui);
-            let line = |ui: &mut Ui, text: &str, font: egui::FontId| {
-                ui.label(egui::RichText::new(text).font(font).color(look.label))
-            };
-            line(ui, strings::PATH_HELP_TITLE, theme::bold(11.0));
-            line(ui, strings::PATH_HELP_TEXT, ctl::font(Size::Small));
-        });
+    ctl::popover(&button.inner).show(|ui| {
+        ui.set_width(300.0);
+        ui.spacing_mut().item_spacing.y = 8.0;
+        let look = Look::from(ui);
+        let line = |ui: &mut Ui, text: &str, font: egui::FontId| {
+            ui.label(egui::RichText::new(text).font(font).color(look.label))
+        };
+        line(ui, strings::PATH_HELP_TITLE, theme::bold(11.0));
+        line(ui, strings::PATH_HELP_TEXT, ctl::font(Size::Small));
+    });
 }

@@ -118,6 +118,18 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::AddAtIn(id, kind, at, tile) => {
+                    self.in_list_window(ctx, key, id, |app, _, key| {
+                        if !app.locked(key) {
+                            app.add_at(key, kind, at, tile);
+                        }
+                    });
+                }
+                Do::AddAt { kind, at, tile } => {
+                    if !self.locked(key) {
+                        self.add_at(key, kind, at, tile);
+                    }
+                }
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
             }
@@ -357,7 +369,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked.insert(list, (cue, call));
+            window.ask_playhead(list, cue, call);
         }
     }
 
@@ -639,15 +651,27 @@ impl App {
     }
 
     fn add(&mut self, key: DocKey, kind: &str) {
+        self.add_at(key, kind, None, None);
+    }
+
+    /// Adds a cue of `kind` where it was dropped (`at` in a list, `tile` in a cart), else after
+    /// the selection or on the empty tile chosen.
+    fn add_at(
+        &mut self,
+        key: DocKey,
+        kind: &str,
+        at: Option<openlab_core::Position>,
+        tile: Option<openlab_core::CartPosition>,
+    ) {
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            let tile = window.chosen_tile;
+            let tile = tile.or(window.chosen_tile);
             Some(cues::add(
                 &doc.store,
                 window.list,
                 &selected,
                 kind,
-                None,
+                at,
                 tile,
             ))
         });
@@ -819,6 +843,12 @@ impl App {
                 }
                 return self.open(path.into(), None);
             }
+            Action::Help => {
+                let title = strings::HELP_ITEM;
+                return self.help_says(key, title, strings::NO_HELP);
+            }
+            Action::CrashReports => return self.show_crash_reports(key),
+            Action::Licences => return self.show_licences(key),
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),

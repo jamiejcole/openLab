@@ -800,9 +800,61 @@ pub fn menu_choice(ui: &mut Ui, on: bool, text: impl Into<String>) -> Response {
     let text = text.into();
     let item = (mark_atom(Some(on)), text.clone());
     let response = ui.add(eframe::egui::Button::new(item));
+    // Chosen by a key too, which closes no menu of itself.
+    if response.clicked() {
+        ui.close();
+    }
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, &text));
     response
+}
+
+/// A small window under the button that opened it, with fields or a picture in it: a pop-up, but
+/// no menu, so the panic and GO keys go past it.
+pub fn popover(button: &Response) -> eframe::egui::Popup<'_> {
+    let id = eframe::egui::Popup::default_response_id(button);
+    button.ctx.data_mut(|data| {
+        let known: &mut Vec<eframe::egui::Id> = data.get_temp_mut_or_default(popovers());
+        if !known.contains(&id) {
+            known.push(id);
+        }
+    });
+    let popup = eframe::egui::Popup::from_toggle_button_response(button);
+    popup.close_behavior(eframe::egui::PopupCloseBehavior::CloseOnClickOutside)
+}
+
+fn popovers() -> eframe::egui::Id {
+    eframe::egui::Id::unique("popovers")
+}
+
+/// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
+/// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
+/// reaches the app. One whose window is left for another closes here, as on the Mac: still open
+/// on the way back it would hold the GO key. The keys of the pass it closes in are its own still,
+/// whoever asks and however often.
+pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
+    use eframe::egui::{Event, Id, Popup};
+    let closed_in = Id::unique(("menu-closed-in", ctx.viewport_id()));
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data(|data| data.get_temp::<u64>(closed_in)) == Some(pass) {
+        return true;
+    }
+    if !Popup::is_any_open(ctx) {
+        return false;
+    }
+    let known = ctx.data(|data| data.get_temp::<Vec<Id>>(popovers()));
+    if known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id))) {
+        return false;
+    }
+    if ctx.input(|i| i.events.contains(&Event::WindowFocused(false))) {
+        ctx.data_mut(|data| data.insert_temp(closed_in, pass));
+        // `Popup::close_all` closes those of the other windows too: this one's only, by opening
+        // none in its place.
+        let none = Id::unique("no-menu");
+        Popup::open_id(ctx, none);
+        Popup::close_id(ctx, none);
+    }
+    true
 }
 
 /// The line between two groups of a menu's items.
@@ -997,7 +1049,22 @@ pub fn segments(
         .iter()
         .map(|part| width.unwrap_or_else(|| segment_fit(ui, part, size)))
         .collect();
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
+}
+
+/// [`segments`] whose buttons can also be picked up: the pressed one, and each button's response,
+/// which senses a drag.
+pub fn segments_dragging(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    parts: &[Segment<'_>],
+    size: Size,
+    width: f32,
+) -> (Option<usize>, Vec<Response>) {
+    let widths = vec![width; parts.len()];
+    let mut responses = Vec::new();
+    let clicked = segments_at(ui, salt, parts, None, size, &widths, Some(&mut responses));
+    (clicked, responses)
 }
 
 /// A segment's fitting width: its title or icon and the room each side.
@@ -1017,6 +1084,7 @@ fn segments_at(
     chosen: Option<usize>,
     size: Size,
     widths: &[f32],
+    mut drags: Option<&mut Vec<Response>>,
 ) -> Option<usize> {
     let id = ui.make_persistent_id(salt);
     let total = widths.iter().sum::<f32>() + parts.len().saturating_sub(1) as f32;
@@ -1031,11 +1099,15 @@ fn segments_at(
     for (i, (part, w)) in parts.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         let live = enabled && part.enabled;
-        let response = ui.interact(
-            cell,
-            id.with(i),
-            if live { Sense::click() } else { Sense::hover() },
-        );
+        let sense = match (live, drags.is_some()) {
+            (false, _) => Sense::hover(),
+            (true, false) => Sense::click(),
+            (true, true) => Sense::click_and_drag(),
+        };
+        let response = ui.interact(cell, id.with(i), sense);
+        if let Some(all) = drags.as_deref_mut() {
+            all.push(response.clone());
+        }
         let name = part.name.unwrap_or(match part.content {
             Content::Text(text) | Content::Icon(_, text) => text,
         });
@@ -1047,8 +1119,12 @@ fn segments_at(
                 WidgetInfo::labeled(Role::Button, live, name)
             }
         });
+        // A button picked up is let go of its pressed face, as the Mac's is.
+        let carried = drags.is_some() && ui.input(|i| i.pointer.is_decidedly_dragging());
         let state = if !live {
             State::Disabled
+        } else if carried {
+            State::Normal
         } else {
             State::of(ui, &response)
         };
@@ -1940,7 +2016,7 @@ pub fn segments_filling(
 ) -> Option<usize> {
     let fits: Vec<f32> = parts.iter().map(|p| segment_fit(ui, p, size)).collect();
     let widths = filling(&fits, total);
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
 }
 
 /// Each segment's width over `total` (one point between segments): its fitting width and an

@@ -17,7 +17,7 @@ use openlab_core::{
     Position, RowSize,
 };
 
-use super::actions::Action;
+use super::carry;
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, View};
@@ -417,10 +417,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             if response.clicked() {
                 view.win.selection.clear();
             }
-            if view.win.drag.is_some()
-                && ui
-                    .input(|i| i.pointer.latest_pos())
-                    .is_some_and(|p| rest.contains(p))
+            if (view.win.drag.is_some() || view.win.new_drag.is_some())
+                && carry::drag_at(ui, view.win).is_some_and(|p| rest.contains(p))
             {
                 drop_at = Some(Drop::Place {
                     to: cues::end_of(&view.doc.store, view.win.list),
@@ -503,10 +501,12 @@ fn band_colour(at: usize, look: &Look) -> Color32 {
 }
 
 fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
-    if view.win.drag.is_none() {
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
         return;
     }
-    if let Some(p) = ui.input(|i| i.pointer.latest_pos()) {
+    // Only near an edge inside the list, as AppKit's: a drag from the toolbar above it, or one
+    // passing outside, moves nothing.
+    if let Some(p) = carry::drag_at(ui, view.win).filter(|p| area.contains(*p)) {
         let delta = if p.y < area.top() + 24.0 {
             6.0
         } else if p.y > area.bottom() - 24.0 {
@@ -531,33 +531,32 @@ enum Drop {
 }
 
 fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
+    if let Some((kind, released)) = super::toolbar::carried(ui, view, drop.is_some()) {
+        if !released {
+            drop_line(ui, view, area, drop.as_ref());
+        } else if let Some(Drop::Place { to, .. }) = drop {
+            view.out.push(Do::AddAt {
+                kind,
+                at: Some(to),
+                tile: None,
+            });
+        }
+        return;
+    }
     let Some(dragged) = view.win.drag.clone() else {
         return;
     };
     let (released, cancelled) = ui.input(|i| {
-        (
-            i.pointer.any_released(),
-            !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released(),
-        )
+        let released = i.pointer.button_released(PointerButton::Primary);
+        let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
+        (released, lost || i.key_pressed(egui::Key::Escape))
     });
     if cancelled || view.doc.show_mode() {
         view.win.drag = None;
         return;
     }
     ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-    if let Some(Drop::Place {
-        line: Some((x, y)), ..
-    }) = &drop
-    {
-        // AppKit's drop line: the accent colour, a ring at its start.
-        let painter = ui.painter_at(area);
-        let accent = view.look.accent;
-        painter.circle_stroke(pos2(*x + 3.0, *y), 3.0, Stroke::new(2.0, accent));
-        painter.line_segment(
-            [pos2(*x + 6.0, *y), pos2(area.right(), *y)],
-            Stroke::new(2.0, accent),
-        );
-    }
+    drop_line(ui, view, area, drop.as_ref());
     if released {
         view.win.drag = None;
         match drop {
@@ -569,6 +568,22 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
             Some(Drop::Target(command)) => view.edit(*command),
             None => {}
         }
+    }
+}
+
+/// AppKit's drop line between two rows: the accent colour, a ring at its start.
+fn drop_line(ui: &Ui, view: &View<'_>, area: Rect, drop: Option<&Drop>) {
+    if let Some(Drop::Place {
+        line: Some((x, y)), ..
+    }) = drop
+    {
+        let painter = ui.painter_at(area);
+        let accent = view.look.accent;
+        painter.circle_stroke(pos2(*x + 3.0, *y), 3.0, Stroke::new(2.0, accent));
+        painter.line_segment(
+            [pos2(*x + 6.0, *y), pos2(area.right(), *y)],
+            Stroke::new(2.0, accent),
+        );
     }
 }
 
@@ -1632,21 +1647,43 @@ fn press(
         };
         view.win.drag = Some(cues::top_level(&view.doc.store, &ids));
     }
-    if editable
-        && pointer.is_some_and(|p| p.x >= columns.mode.0)
-        && response.clicked()
-        && !modifiers.any()
-    {
-        if view.win.in_list_window {
-            super::list_window::cycle_continue(view, cue.id);
-        } else {
-            view.act(Action::CycleContinue);
-        }
+    if editable {
+        let on_mode = pointer.is_some_and(|p| p.x >= columns.mode.0);
+        let asked = on_mode && response.clicked() && !modifiers.any();
+        let cell = Columns::cell(columns.mode, response.rect);
+        continue_menu(view, cue, cell, asked, response);
     }
-    response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    // No menu comes up while something is carried: its right click does nothing.
+    if view.win.drag.is_none() && view.win.new_drag.is_none() {
+        response.context_menu(|ui| super::row_menu::show(ui, view, cue.id));
+    }
 }
 
 use super::window::Window;
+
+/// A click on a row's continue cell opens the three modes there, the cue's ticked (QLab 5: the
+/// cell is a menu); a choice changes that cue.
+fn continue_menu(view: &mut View<'_>, cue: &Cue, cell: Rect, asked: bool, response: &Response) {
+    let id = egui::Id::unique(("continue-menu", view.win.list.0, cue.id.0));
+    egui::Popup::menu(response)
+        .id(id)
+        .anchor(cell)
+        .open_memory(asked.then_some(egui::SetOpenCommand::Toggle))
+        .show(|ui| {
+            super::controls::menu_rows(ui);
+            for value in [
+                ContinueMode::DoNotContinue,
+                ContinueMode::AutoContinue,
+                ContinueMode::AutoFollow,
+            ] {
+                let on = cue.continue_mode == value;
+                let title = strings::continue_mode(value);
+                if super::controls::menu_choice(ui, on, title).clicked() && !on {
+                    view.edit(cues::set(cue.id, CueProperty::ContinueMode { value }));
+                }
+            }
+        });
+}
 
 /// Where a drag over this row would put its cues.
 fn drop_on(
@@ -1657,9 +1694,16 @@ fn drop_on(
     rect: Rect,
     columns: &Columns,
 ) -> Option<Drop> {
-    let dragged = view.win.drag.as_ref()?;
-    let p: Pos2 = ui.input(|i| i.pointer.latest_pos())?;
-    if !rect.contains(p) {
+    // A new cue's type lands between rows or in a group, and takes no notice of the Target cell.
+    let new = view.win.new_drag.is_some();
+    let dragged: &[CueId] = match &view.win.drag {
+        Some(ids) => ids,
+        None if new => &[],
+        None => return None,
+    };
+    let p: Pos2 = carry::drag_at(ui, view.win)?;
+    // Only what shows of the row: its part under the header or the inspector takes nothing.
+    if !rect.contains(p) || !ui.clip_rect().contains(p) {
         return None;
     }
     let store = &view.doc.store;
@@ -1670,7 +1714,7 @@ fn drop_on(
         painter.rect_filled(frame, 5.0, accent.gamma_multiply(0.25));
         painter.rect_stroke(frame, 5.0, Stroke::new(2.0, accent), StrokeKind::Middle);
     };
-    if p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
+    if !new && p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
         let command = target_drop(store, dragged, cue)?;
         outline(Columns::cell(columns.target, rect));
         return Some(Drop::Target(Box::new(command)));
@@ -1714,7 +1758,7 @@ fn drop_on(
     let Drop::Place { to, line } = &drop else {
         return None;
     };
-    if !cues::can_move(store, dragged, to.parent) {
+    if !new && !cues::can_move(store, dragged, to.parent) {
         return None;
     }
     if line.is_none() {

@@ -293,14 +293,14 @@ final class NetworkFadePanel: NSObject {
             let values = Set(kinds.map { $0[field]?.doubleValue })
             return values.count == 1 ? values.first ?? nil : nil
         }
-        let duration = common("duration") ?? 0
+        let duration = common("duration").flatMap { $0 > 0 ? $0 : nil }
         graph.duration = duration
         let ends = common("fade_from").flatMap { from in common("fade_to").map { (from, $0) } }
         graph.readout = ends.map { from, to in
             { t, v in
-                String(
-                    format: loc("inspector.network.readout"), String(format: "%.3f", from + (to - from) * v),
-                    CueTime.running(t * duration))
+                let value = String(format: "%.3f", from + (to - from) * v)
+                guard let duration else { return value }
+                return String(format: loc("inspector.network.readout"), value, CueTime.running(t * duration))
             }
         }
     }

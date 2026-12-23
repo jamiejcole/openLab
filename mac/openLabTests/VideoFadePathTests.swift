@@ -470,6 +470,34 @@ extension VideoCueTests {
 
     /// Width and height typed redraw the box with the points as they were; the origin pop-up moves only the
     /// axes; zoom buttons zoom; a bad number is refused; Reset Points empties the path.
+    /// A Fade's path: Return gives the keys back from its boxes, a pinch zooms, and another cue's canvas
+    /// opens on its own path.
+    func testAFadePathsBoxesPinchAndViewFollowTheNetworkCues() async throws {
+        try await openVideoShow()
+        let id = try await pathFade()
+        await setPath(id, points: [CGPoint(x: -300, y: -200), CGPoint(x: 100, y: 200)])
+        canvas.select([1])
+        let typed: [(NSTextField, String)] = [
+            (pathPanel.widthField, "2000"), (pathPanel.heightField, "1000"), (pathPanel.mergeField, "20"),
+            (pathPanel.pointXField, "120"), (pathPanel.pointYField, "210"),
+        ]
+        for (field, text) in typed {
+            try typeInto(field, text)
+            XCTAssertFalse(wc.window?.firstResponder is NSText, "Return gave the keys back from \(text)")
+        }
+        let before = canvas.scale
+        let pinch = GestureEvent()
+        pinch.mag = 1
+        canvas.magnify(with: pinch)
+        XCTAssertEqual(canvas.scale, before * 2, accuracy: 1e-9)
+        canvas.pan = CGPoint(x: 900, y: 900)
+        let other = try await pathFade()
+        await setPath(other, points: [CGPoint(x: -10, y: 0), CGPoint(x: 10, y: 0)])
+        await soon("the other cue's canvas") { self.canvas.points.first?.x == -10 }
+        XCTAssertEqual(canvas.zoom, 1)
+        XCTAssertEqual(canvas.pan, .zero)
+    }
+
     func testCanvasSettings() async throws {
         try await openVideoShow()
         let id = try await pathFade()

@@ -6777,7 +6777,8 @@ fn a_seek_on_a_slow_volume_shows_its_picture_at_once() {
     }
 }
 
-/// Moves the patch of a device show's cues to its second device.
+/// Moves the patch of a device show's cues to its second device, and waits until that device
+/// plays: it opens on a thread of its own, and a voice moves to it only once it has.
 fn move_to_fake_2(s: &mut show::device::DeviceShow) {
     let rid = s.request_id();
     s.send(ClientMessage::Request {
@@ -6791,6 +6792,7 @@ fn move_to_fake_2(s: &mut show::device::DeviceShow) {
             }),
         },
     });
+    s.wait_output("Fake 2");
 }
 
 /// Flow: a Video cue plays → its movie is exported again under the same name → its patch is
@@ -11521,7 +11523,10 @@ fn device_in_step(s: &mut show::device::DeviceShow, name: &str, id: &str, fps: f
 /// Where the test track heard on the stand-in device `id` (output `name`) is on the sample
 /// after its last one heard, in seconds.
 fn device_sound(s: &show::device::DeviceShow, name: &str, id: &str, what: &str) -> f64 {
-    let heard = s.control().output_mixer(name).unwrap().samples_rendered() - 1;
+    let rendered = s.control().output_mixer(name).unwrap().samples_rendered();
+    let heard = rendered
+        .checked_sub(1)
+        .unwrap_or_else(|| panic!("{what}: output device {name} has rendered no block"));
     let j = usize::try_from(heard).unwrap();
     let at = |channel| *s.device_channel(id, channel).get(j).unwrap();
     let (rise, second) = (at(0), at(1));

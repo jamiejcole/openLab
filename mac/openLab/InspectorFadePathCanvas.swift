@@ -183,6 +183,11 @@ final class FadePathCanvas: NSView {
     /// or a drag on each would be one step.
     var dragKey = "fade-path"
 
+    /// What stands on the canvas that a coordinate readout must not lie over.
+    var keepClear: [NSView] = []
+    /// Another cue's path is to be shown: the view opens on it once the canvas has a size.
+    private var opening = false
+
     private enum Drag {
         case move(origin: [CGPoint], from: CGPoint, started: Bool)
         case box(from: CGPoint, base: [Int])
@@ -225,7 +230,34 @@ final class FadePathCanvas: NSView {
             points = model.points
             selection = selection.filter { points.indices.contains($0) }
         }
+        openIfReady()
         needsDisplay = true
+    }
+
+    /// The view is made anew for the next path shown; until then, and while it is edited, it stays.
+    func openView() { opening = true }
+
+    override func layout() {
+        super.layout()
+        openIfReady()
+    }
+
+    /// The view as a path opens: the box fitted, and where the path runs outside what that shows, far
+    /// enough out and across to hold the box and the whole path.
+    private func openIfReady() {
+        guard opening, bounds.width > Self.toolColumnWidth, bounds.height > Self.topStripHeight else { return }
+        opening = false
+        zoom = 1
+        pan = .zero
+        let line = PathShape.polyline(points, smooth: model.smooth)
+        let room = drawingRoom
+        guard !line.allSatisfy({ room.insetBy(dx: 6, dy: 6).contains(viewPoint($0)) }) else { return }
+        let c = boxCentre
+        var all = CGRect(x: c.x - model.width / 2, y: c.y - model.height / 2, width: model.width, height: model.height)
+        for p in line { all = all.union(CGRect(origin: p, size: .zero)) }
+        let fit = scale
+        zoom = min(1, room.width * 0.8 / max(all.width, 1) / fit, room.height * 0.89 / max(all.height, 1) / fit)
+        pan = CGPoint(x: (c.x - all.midX) * scale, y: (all.midY - c.y) * scale)
     }
 
     var isDragging: Bool { drag != nil }
@@ -260,7 +292,10 @@ final class FadePathCanvas: NSView {
         commit(PathShape.apply(change, to: points, indices: selection), coalesce: nil)
     }
 
-    func zoomBy(_ factor: CGFloat) { zoom = (zoom * factor).clamped(to: Self.zoomRange) }
+    /// A path opened further out than the least zoom steps back in from where it is.
+    func zoomBy(_ factor: CGFloat) {
+        zoom = (zoom * factor).clamped(to: min(Self.zoomRange.lowerBound, zoom)...Self.zoomRange.upperBound)
+    }
 
     private func commit(_ next: [CGPoint], coalesce: String?) {
         points = next
@@ -315,7 +350,13 @@ final class FadePathCanvas: NSView {
     func readout(_ p: CGPoint, at anchor: CGPoint, dx: CGFloat, dy: CGFloat) -> (NSAttributedString, CGRect) {
         let t = Self.text(Self.coordinates(p), size: 10, colour: Self.line, bold: true)
         let size = t.size()
-        return (t, CGRect(origin: Self.labelOrigin(anchor: anchor, size: size, in: bounds, dx: dx, dy: dy), size: size))
+        var frame = CGRect(
+            origin: Self.labelOrigin(anchor: anchor, size: size, in: bounds, dx: dx, dy: dy), size: size)
+        for v in keepClear where !v.isHiddenOrHasHiddenAncestor {
+            let taken = convert(v.bounds, from: v).insetBy(dx: -2, dy: -2)
+            if frame.intersects(taken) { frame.origin.y = max(taken.minY - size.height, bounds.minY + 1) }
+        }
+        return (t, frame)
     }
 
     /// Points per path unit: the box fits the canvas with some room, then the zoom.
@@ -495,6 +536,13 @@ final class FadePathCanvas: NSView {
         super.flagsChanged(with: event)
     }
 
+    /// Pinch: spreading the fingers zooms in (QLab 5 manual p. 369).
+    override func magnify(with event: NSEvent) {
+        let m = event.magnification
+        guard m.isFinite, m > -0.9 else { return }
+        zoomBy(1 + m)
+    }
+
     /// Scroll pans; Option-scroll zooms.
     override func scrollWheel(with event: NSEvent) {
         if event.modifierFlags.contains(.option) {
@@ -561,6 +609,7 @@ final class FadePathCanvas: NSView {
         NSBezierPath.clip(bounds)
         Self.black.setFill()
         bounds.fill()
+        openIfReady()
         drawBox()
         drawPath()
         drawMarks()
