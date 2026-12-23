@@ -11,6 +11,8 @@
 //! texture 0 and what is below at texture 1.
 
 mod blend;
+#[cfg(test)]
+mod catalogue_tests;
 mod chain;
 #[cfg(test)]
 mod shader_tests;
