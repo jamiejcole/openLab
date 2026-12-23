@@ -2043,3 +2043,7 @@ pub fn missing_found(found: usize, missing: usize) -> String {
         format!("Found {found} of {missing} missing files.")
     }
 }
+
+/// The help item and what it says: openLab has no help pages yet.
+pub const HELP_ITEM: &str = "openLab Help";
+pub const NO_HELP: &str = "There is no help for openLab yet.";

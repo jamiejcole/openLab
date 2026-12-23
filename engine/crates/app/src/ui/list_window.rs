@@ -6,7 +6,7 @@
 //! closes with its workspace window.
 
 use eframe::egui::{self, Context, FontId, Panel, Rect, Ui, UiBuilder, vec2};
-use openlab_core::{ContinueMode, CueId, CueListId, CueProperty};
+use openlab_core::{CueId, CueListId};
 
 use super::awaited::Awaited;
 use super::controls::{self, Size};
@@ -16,7 +16,7 @@ use super::tool_window::{self, Tool, Which};
 use super::window::{CellEdit, Do, View, Window};
 use crate::rows::{Rows, Selection};
 use crate::store::Store;
-use crate::{cues, strings};
+use crate::strings;
 
 /// The footer's height.
 pub const FOOTER: f32 = 28.0;
@@ -31,6 +31,7 @@ pub struct ListWindow {
     selection: Selection,
     editing: Option<CellEdit>,
     drag: Option<Vec<CueId>>,
+    new_drag: Option<&'static str>,
     scroll_to: Option<CueId>,
     scrolled: f32,
     list_room: Option<f32>,
@@ -59,6 +60,7 @@ impl ListWindow {
             selection: Selection::default(),
             editing: None,
             drag: None,
+            new_drag: None,
             scroll_to: None,
             scrolled: 0.0,
             list_room: None,
@@ -88,6 +90,7 @@ impl ListWindow {
         std::mem::swap(&mut self.selection, &mut win.selection);
         std::mem::swap(&mut self.editing, &mut win.editing);
         std::mem::swap(&mut self.drag, &mut win.drag);
+        std::mem::swap(&mut self.new_drag, &mut win.new_drag);
         std::mem::swap(&mut self.scroll_to, &mut win.scroll_to);
         std::mem::swap(&mut self.scrolled, &mut win.scrolled);
         std::mem::swap(&mut self.list_room, &mut win.list_room);
@@ -341,22 +344,5 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             rect.y_range(),
         );
         ui.put(cell, egui::Label::new(words).selectable(false));
-    }
-}
-
-/// The next continue mode a click on a cue's continue cell gives, in the order the Mac cycles.
-pub fn next_continue(mode: ContinueMode) -> ContinueMode {
-    match mode {
-        ContinueMode::DoNotContinue => ContinueMode::AutoContinue,
-        ContinueMode::AutoContinue => ContinueMode::AutoFollow,
-        ContinueMode::AutoFollow => ContinueMode::DoNotContinue,
-    }
-}
-
-/// A click on a cue's continue cell in a list window: that cue's mode moves on.
-pub fn cycle_continue(view: &mut View<'_>, cue: CueId) {
-    if let Some(c) = view.doc.store.cue(cue) {
-        let value = next_continue(c.continue_mode);
-        view.edit(cues::set(cue, CueProperty::ContinueMode { value }));
     }
 }

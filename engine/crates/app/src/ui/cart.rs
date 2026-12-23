@@ -201,7 +201,8 @@ fn draw_tile(
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
-    let dragged_here = view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
+    let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
+        || view.win.new_drag.is_some())
         && cue.is_none()
         && editable
         && response.contains_pointer();
@@ -456,19 +457,40 @@ fn empty_press(
             view.act(Action::Paste);
             ui.close();
         }
+        super::controls::menu_separator(ui);
+        if ui.button(strings::HELP_ITEM).clicked() {
+            let kind = super::questions::Kind::Problem {
+                title: strings::HELP_ITEM,
+                text: strings::NO_HELP.to_owned(),
+            };
+            let question = super::questions::Question::new(kind);
+            view.out.push(Do::Question(question));
+            ui.close();
+        }
     });
 }
 
 /// A tile carried over the grid: let go on an empty tile, its cue moves there (the engine
 /// refuses a tile another cue holds); anywhere else nothing moves.
 fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
+    if let Some((kind, released)) = super::toolbar::carried(ui, view, onto.is_some()) {
+        if released && onto.is_some() {
+            view.out.push(Do::AddAt {
+                kind,
+                at: None,
+                tile: onto,
+            });
+        }
+        return;
+    }
     let Some(dragged) = view.win.drag.clone() else {
         return;
     };
     let (released, cancelled) = ui.input(|i| {
+        let lost = !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released();
         (
             i.pointer.any_released(),
-            !i.pointer.button_down(PointerButton::Primary) && !i.pointer.any_released(),
+            lost || i.key_pressed(egui::Key::Escape),
         )
     });
     if cancelled || view.doc.show_mode() {

@@ -504,15 +504,11 @@ fn every_cell_is_edited_in_the_list() {
     assert!(s.shows(strings::BAD_TIME));
     assert_eq!(s.store().cue(cue_id(1)).unwrap().pre_wait, 62.5);
 
-    // The continue mode's cell, and its key, step through the modes.
+    // The key steps through the modes.
     s.click_at(s.row(title).center(), NONE);
     s.key(NONE, Key::C);
     let mode = s.store().cue(cue_id(1)).unwrap().continue_mode;
-    assert_ne!(mode, ContinueMode::DoNotContinue);
-    let row = s.row(title);
-    s.click_at(pos2(row.right() - 17.0, row.center().y), NONE);
-    s.settle();
-    assert_ne!(s.store().cue(cue_id(1)).unwrap().continue_mode, mode);
+    assert_eq!(mode, ContinueMode::AutoContinue);
 }
 
 #[test]
@@ -6442,4 +6438,217 @@ fn escape_in_the_notes_beside_go_keeps_them_and_panics() {
     s.settle();
     assert_eq!(s.store().cue(cue_id(2)).unwrap().notes, "lights first");
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Idle);
+}
+
+/// The continue cell opens the three modes at a click, the cue's ticked, and the one chosen is
+/// its mode, in one undo step; in Show Mode the cell opens nothing.
+#[test]
+fn the_continue_cell_opens_a_menu_of_the_modes() {
+    use openlab_core::ContinueMode;
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let title = "1 \u{b7} cue 1";
+    let mode = |s: &Screen| s.store().cue(cue_id(1)).unwrap().continue_mode;
+    let cell = |s: &Screen| {
+        let row = s.row(title);
+        pos2(row.right() - 27.0, row.center().y)
+    };
+    let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    s.click_at(cell(&s), NONE);
+    s.settle();
+    assert_eq!(mode(&s), ContinueMode::DoNotContinue, "nothing chosen yet");
+    let still = strings::continue_mode(ContinueMode::DoNotContinue);
+    let ticked = s.h.get_by_label(still).accesskit_node().toggled();
+    assert_eq!(ticked, Some(eframe::egui::accesskit::Toggled::True));
+    s.click(follow);
+    s.settle();
+    assert_eq!(mode(&s), ContinueMode::AutoFollow);
+    assert!(!s.shows(follow), "the menu closes");
+    s.key(CTRL, Key::Z);
+    assert_eq!(mode(&s), ContinueMode::DoNotContinue);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    s.click_at(cell(&s), NONE);
+    s.settle();
+    assert!(!s.shows(follow));
+}
+
+/// Where the toolbar's button of a type is.
+fn button(s: &Screen, kind: &str) -> eframe::egui::Pos2 {
+    all_at(s, strings::kind(kind))[0].center()
+}
+
+/// The names of the shown list's cues' types and their depths, top to bottom.
+fn kinds_shown(s: &Screen) -> Vec<(&'static str, u16)> {
+    let rows = s.window().rows.all().iter();
+    rows.map(|r| {
+        let cue = s.store().cue(r.cue).unwrap();
+        let kind = match cue.kind {
+            openlab_core::CueKind::Memo => "memo",
+            openlab_core::CueKind::Wait { .. } => "wait",
+            openlab_core::CueKind::Group { .. } => "group",
+            openlab_core::CueKind::Audio { .. } => "audio",
+            _ => "other",
+        };
+        (kind, r.depth)
+    })
+    .collect()
+}
+
+/// A cue type dragged from the toolbar lands between the rows where it is let go, after the last
+/// below them, and in a group dropped on it; one undo takes it back. A click still adds one.
+#[test]
+fn a_cue_type_is_dragged_from_the_toolbar_into_the_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let row = |n: usize| format!("{n} \u{b7} cue {n}");
+    let above = s.row(&row(2)).center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(button(&s, "memo"), above);
+    s.until("the memo", |s| s.window().rows.all().len() == 3);
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("memo", 0), ("wait", 0)]);
+    assert_eq!(s.selected().len(), 1, "the new cue is chosen");
+    s.key(CTRL, Key::Z);
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("wait", 0)]);
+
+    // Below the last row: at the end.
+    let below = s.row(&row(2)).center_bottom() + eframe::egui::vec2(0.0, 60.0);
+    s.drag(button(&s, "memo"), below);
+    s.until("the memo", |s| s.window().rows.all().len() == 3);
+    assert_eq!(kinds_shown(&s)[2], ("memo", 0));
+    s.key(CTRL, Key::Z);
+
+    // Into a group, dropped on its row.
+    s.drag(button(&s, "group"), below);
+    s.until("the group", |s| s.window().rows.all().len() == 3);
+    let group = s.selected()[0].clone();
+    let into = s.row(&group).center();
+    s.drag(button(&s, "memo"), into);
+    s.until("the memo", |s| s.window().rows.all().len() == 4);
+    assert_eq!(kinds_shown(&s)[3], ("memo", 1));
+
+    // A click that does not move is still a click.
+    let bar = button(&s, "memo").y;
+    let wait = all_at(&s, strings::kind("wait"));
+    let wait = wait.iter().map(|r| r.center()).find(|p| p.y == bar);
+    s.click_at(wait.unwrap(), NONE);
+    s.until("the wait", |s| s.window().rows.all().len() == 5);
+}
+
+/// A drag ends with nothing made: with Esc, let go outside the list, and in Show Mode none
+/// begins.
+#[test]
+fn a_dragged_cue_type_is_dropped_nowhere() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let row = s.row("1 \u{b7} cue 1").center();
+    let from = button(&s, "memo");
+    s.drag(from, from + eframe::egui::vec2(0.0, -40.0));
+    assert_eq!(kinds_shown(&s), [("wait", 0)]);
+    // Esc, the button still held.
+    s.h.event(eframe::egui::Event::PointerMoved(from));
+    s.h.drag_at(from);
+    s.frame();
+    s.h.hover_at(row);
+    s.frame();
+    assert_eq!(s.window().new_drag, Some("memo"));
+    s.key(NONE, Key::Escape);
+    assert_eq!(s.window().new_drag, None);
+    s.h.drop_at(row);
+    s.frame();
+    s.settle();
+    assert_eq!(kinds_shown(&s), [("wait", 0)]);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.settle();
+    s.drag(from, row);
+    assert_eq!(kinds_shown(&s), [("wait", 0)]);
+}
+
+/// A type dragged out of the toolbox into the list makes a cue there and leaves the toolbox's
+/// order alone.
+#[test]
+fn a_cue_type_is_dragged_from_the_toolbox_into_the_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    s.key(CTRL, Key::K);
+    s.settle();
+    let memo = all_at(&s, strings::kind("audio"));
+    let from = memo.iter().map(|r| r.center()).find(|p| p.x < 164.0);
+    let above = s.row("2 \u{b7} cue 2").center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(from.unwrap(), above);
+    s.until("the cue", |s| s.window().rows.all().len() == 3);
+    assert_eq!(kinds_shown(&s), [("wait", 0), ("audio", 0), ("wait", 0)]);
+    let order = &s.store().workspace().settings.toolbox_order;
+    assert!(order.is_empty(), "{order:?}");
+}
+
+/// A cue type dragged onto an empty tile makes a cue on it; a tile that holds a cue takes
+/// nothing, and a cart takes no Group.
+#[test]
+fn a_cue_type_is_dragged_onto_a_cart_tile() {
+    let mut s = with_cart();
+    let to = tile(&s, 2, 3).center();
+    s.drag(button(&s, "memo"), to);
+    s.until("the tile's cue", |s| tile_cue(s, 2, 3).is_some());
+    assert!(matches!(
+        tile_cue(&s, 2, 3).unwrap().kind,
+        openlab_core::CueKind::Memo
+    ));
+    let to = tile(&s, 2, 3).center();
+    s.drag(button(&s, "wait"), to);
+    assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), 1);
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| tile_cue(s, 2, 3).is_none());
+
+    // The toolbox's Group, which the toolbar offers no button for here.
+    s.key(CTRL, Key::K);
+    s.settle();
+    let bar = button(&s, "group").y;
+    let group = all_at(&s, strings::kind("group"));
+    let from = group.iter().map(|r| r.center()).find(|p| p.y > bar + 20.0);
+    let to = tile(&s, 1, 2).center();
+    s.drag(from.unwrap(), to);
+    assert!(s.store().list(s.window().list).unwrap().cues.is_empty());
+    assert!(s.shows(strings::GROUP_IN_CART));
+}
+
+/// The empty tile's menu holds Paste and the help item, which says there is no help yet.
+#[test]
+fn an_empty_tiles_menu_holds_help() {
+    let mut s = with_cart();
+    s.right_click_at(tile(&s, 1, 2).center());
+    s.click(strings::HELP_ITEM);
+    s.settle();
+    assert!(s.shows(strings::NO_HELP));
+}
+
+/// The Rate field of Time & Loops dragged up and down changes the rate as it goes, the whole
+/// drag one undo step; a press that does not move types in it.
+#[test]
+fn the_rate_is_dragged_up_and_down() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 10.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    tab(
+        &mut s,
+        strings::tab(openlab_app::ui::inspector::Tab::TimeLoops),
+    );
+    let rate = |s: &Screen| {
+        let cue = &s.store().list(s.window().list).unwrap().cues[0];
+        openlab_app::slices::seen(&cue.kind).unwrap().rate
+    };
+    let field = |s: &Screen| {
+        s.h.get_by_role_and_label(Role::TextInput, strings::PLAYBACK_RATE)
+            .rect()
+            .center()
+    };
+    let from = field(&s);
+    s.drag(from, from + eframe::egui::vec2(0.0, -50.0));
+    s.until("faster", |s| (rate(s) - 1.5).abs() < 1e-9);
+    s.drag(from, from + eframe::egui::vec2(0.0, 30.0));
+    s.until("slower", |s| (rate(s) - 1.2).abs() < 1e-9);
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| (rate(s) - 1.5).abs() < 1e-9);
+    type_in(&mut s, strings::PLAYBACK_RATE, "2");
+    s.until("typed", |s| (rate(s) - 2.0).abs() < 1e-9);
 }

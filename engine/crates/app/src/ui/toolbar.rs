@@ -3,7 +3,7 @@
 //! The cue toolbar under the GO area, as the macOS app's: the cue types in six fixed groups of
 //! joined buttons; a click adds a cue of that type after the selection.
 
-use eframe::egui::{Align, Layout, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Layout, PointerButton, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::actions::{self, Action};
 use super::controls::{self, Segment, Size};
@@ -89,19 +89,18 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             .collect();
         let start = child.cursor().left();
         let on = !(cart && group.contains(&"group"));
-        let clicked = child
+        let (clicked, buttons) = child
             .add_enabled_ui(on, |ui| {
-                controls::segments(
-                    ui,
-                    ("cue-toolbar", g),
-                    &parts,
-                    None,
-                    Size::Regular,
-                    Some(width),
-                )
+                controls::segments_dragging(ui, ("cue-toolbar", g), &parts, Size::Regular, width)
             })
-            .inner
-            .filter(|_| on);
+            .inner;
+        let clicked = clicked.filter(|_| on);
+        // A press that moves carries the button's type into the list.
+        if on && !view.doc.show_mode() {
+            for (over, kind) in buttons.iter().zip(group.iter()) {
+                picked_up(&child, view, over, kind);
+            }
+        }
         // Each button's name, and its key, show when the pointer rests on it.
         for (i, kind) in group.iter().enumerate() {
             #[allow(clippy::cast_precision_loss)]
@@ -126,6 +125,63 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         }
     }
     ui.advance_cursor_after_rect(whole);
+}
+
+/// A press on a button, which is its click until the pointer moves further than a click may:
+/// then the button's type is picked up.
+fn picked_up(ui: &Ui, view: &mut View<'_>, over: &egui::Response, kind: &'static str) {
+    let armed = over.id.with("armed");
+    if over.drag_started_by(PointerButton::Primary) {
+        ui.data_mut(|d| d.insert_temp(armed, true));
+    }
+    if !over.dragged() || ui.data(|d| d.get_temp::<bool>(armed)) != Some(true) {
+        return;
+    }
+    let slop = ui.ctx().options(|o| o.input_options.max_click_dist);
+    let far = ui.input(|i| {
+        let moved = i.pointer.press_origin().zip(i.pointer.latest_pos());
+        moved.is_some_and(|(from, at)| from.distance(at) > slop)
+    });
+    if far {
+        ui.data_mut(|d| d.remove::<bool>(armed));
+        view.win.new_drag = Some(kind);
+    }
+}
+
+/// The cue type being dragged, drawn under the pointer, and whether it was let go in this frame.
+/// The drag ends with Esc, in Show Mode and when its release was lost; the list or the cart drawn
+/// takes it where it is let go.
+pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'static str, bool)> {
+    let kind = view.win.new_drag?;
+    let (released, down, escape, at) = ui.input(|i| {
+        (
+            i.pointer.any_released(),
+            i.pointer.button_down(PointerButton::Primary),
+            i.key_pressed(egui::Key::Escape),
+            i.pointer.latest_pos(),
+        )
+    });
+    if escape || (!down && !released) || view.doc.show_mode() {
+        view.win.new_drag = None;
+        return None;
+    }
+    if released {
+        view.win.new_drag = None;
+    } else {
+        ui.ctx().set_cursor_icon(if over_target {
+            egui::CursorIcon::Copy
+        } else {
+            egui::CursorIcon::Default
+        });
+        if let Some(at) = at {
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("new-cue-drag"));
+            let picture = Rect::from_min_size(at - vec2(8.0, 8.0), vec2(16.0, 16.0));
+            let icon = super::icons::Icon::Kind(kind);
+            let painter = ui.ctx().layer_painter(layer);
+            super::icons::draw(&painter, picture, icon, view.look.text);
+        }
+    }
+    Some((kind, released))
 }
 
 #[cfg(test)]

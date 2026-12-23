@@ -997,7 +997,22 @@ pub fn segments(
         .iter()
         .map(|part| width.unwrap_or_else(|| segment_fit(ui, part, size)))
         .collect();
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
+}
+
+/// [`segments`] whose buttons can also be picked up: the pressed one, and each button's response,
+/// which senses a drag.
+pub fn segments_dragging(
+    ui: &mut Ui,
+    salt: impl std::hash::Hash + std::fmt::Debug,
+    parts: &[Segment<'_>],
+    size: Size,
+    width: f32,
+) -> (Option<usize>, Vec<Response>) {
+    let widths = vec![width; parts.len()];
+    let mut responses = Vec::new();
+    let clicked = segments_at(ui, salt, parts, None, size, &widths, Some(&mut responses));
+    (clicked, responses)
 }
 
 /// A segment's fitting width: its title or icon and the room each side.
@@ -1017,6 +1032,7 @@ fn segments_at(
     chosen: Option<usize>,
     size: Size,
     widths: &[f32],
+    mut drags: Option<&mut Vec<Response>>,
 ) -> Option<usize> {
     let id = ui.make_persistent_id(salt);
     let total = widths.iter().sum::<f32>() + parts.len().saturating_sub(1) as f32;
@@ -1031,11 +1047,15 @@ fn segments_at(
     for (i, (part, w)) in parts.iter().zip(widths).enumerate() {
         let cell = Rect::from_min_size(pos2(x, rect.top()), vec2(*w, rect.height()));
         let live = enabled && part.enabled;
-        let response = ui.interact(
-            cell,
-            id.with(i),
-            if live { Sense::click() } else { Sense::hover() },
-        );
+        let sense = match (live, drags.is_some()) {
+            (false, _) => Sense::hover(),
+            (true, false) => Sense::click(),
+            (true, true) => Sense::click_and_drag(),
+        };
+        let response = ui.interact(cell, id.with(i), sense);
+        if let Some(all) = drags.as_deref_mut() {
+            all.push(response.clone());
+        }
         let name = part.name.unwrap_or(match part.content {
             Content::Text(text) | Content::Icon(_, text) => text,
         });
@@ -1940,7 +1960,7 @@ pub fn segments_filling(
 ) -> Option<usize> {
     let fits: Vec<f32> = parts.iter().map(|p| segment_fit(ui, p, size)).collect();
     let widths = filling(&fits, total);
-    segments_at(ui, salt, parts, chosen, size, &widths)
+    segments_at(ui, salt, parts, chosen, size, &widths, None)
 }
 
 /// Each segment's width over `total` (one point between segments): its fitting width and an

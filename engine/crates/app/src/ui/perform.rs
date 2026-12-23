@@ -118,6 +118,11 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::AddAt { kind, at, tile } => {
+                    if !self.locked(key) {
+                        self.add_at(key, kind, at, tile);
+                    }
+                }
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
             }
@@ -639,15 +644,27 @@ impl App {
     }
 
     fn add(&mut self, key: DocKey, kind: &str) {
+        self.add_at(key, kind, None, None);
+    }
+
+    /// Adds a cue of `kind` where it was dropped (`at` in a list, `tile` in a cart), else after
+    /// the selection or on the empty tile chosen.
+    fn add_at(
+        &mut self,
+        key: DocKey,
+        kind: &str,
+        at: Option<openlab_core::Position>,
+        tile: Option<openlab_core::CartPosition>,
+    ) {
         let made = self.with(key, |doc, window| {
             let selected = window.selected(doc);
-            let tile = window.chosen_tile;
+            let tile = tile.or(window.chosen_tile);
             Some(cues::add(
                 &doc.store,
                 window.list,
                 &selected,
                 kind,
-                None,
+                at,
                 tile,
             ))
         });

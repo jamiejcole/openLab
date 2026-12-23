@@ -43,6 +43,12 @@ pub enum Do {
     /// A cart's grid size asked for in its Grid Size tab: a refusal is said in that tab.
     CartGrid(CueListId, CartGrid),
     Transport(Vec<TransportAction>),
+    /// A cue type dragged into the list or onto a cart tile: a cue of it is made there.
+    AddAt {
+        kind: &'static str,
+        at: Option<openlab_core::Position>,
+        tile: Option<CartPosition>,
+    },
     /// Files were dropped on the window.
     Files(Vec<std::path::PathBuf>),
     /// The operator chose cues: the playhead goes with them when it is locked to them.
@@ -163,6 +169,8 @@ pub struct Window {
     /// Where this window's tool windows are, so each opens again where it was left.
     pub tools: super::tool_window::Frames,
     pub drag: Option<Vec<CueId>>,
+    /// The type of a new cue dragged from the toolbar or the toolbox.
+    pub new_drag: Option<&'static str>,
     /// The empty tile of the cart shown that was chosen: where a new or pasted cue goes.
     pub chosen_tile: Option<CartPosition>,
     /// The tile of the cart shown under the pointer, empty or not: where dropped files go.
@@ -264,6 +272,7 @@ impl Window {
             below_go: egui::Rect::NOTHING,
             tools: super::tool_window::Frames::default(),
             drag: None,
+            new_drag: None,
             chosen_tile: None,
             tile_under: None,
             tile_held: None,
