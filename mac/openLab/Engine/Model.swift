@@ -341,6 +341,9 @@ struct WorkspaceModel: Sendable, Decodable {
         return value
     }
 
+    /// Where auditioned cues go (`settings.audition`), each absent row at its default.
+    var audition: AuditionOutputs { AuditionOutputs(json: settings["audition"]) }
+
     func shownName(_ cue: Cue) -> String { cue.shownName(lookup: { self.cue($0) }) }
     func listName(_ cue: Cue) -> String { cue.listName(lookup: { self.cue($0) }) }
 
@@ -398,6 +401,8 @@ struct DocumentState: Hashable, Sendable, Decodable {
     var oscCapture: UInt64?
     /// The workspace waits for one MIDI message (`set_midi_capture`), as `oscCapture`.
     var midiCapture: UInt64?
+    /// The engine holds the workspace's always audition on (`set_always_audition`); absent means false.
+    var alwaysAudition: Bool
     enum CodingKeys: String, CodingKey {
         case path, dirty
         case canUndo = "can_undo"
@@ -408,6 +413,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         case liveFadePreview = "live_fade_preview"
         case oscCapture = "osc_capture"
         case midiCapture = "midi_capture"
+        case alwaysAudition = "always_audition"
     }
 
     init(from decoder: Decoder) throws {
@@ -422,6 +428,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         liveFadePreview = try c.decodeIfPresent(Bool.self, forKey: .liveFadePreview) ?? false
         oscCapture = try c.decodeIfPresent(UInt64.self, forKey: .oscCapture)
         midiCapture = try c.decodeIfPresent(UInt64.self, forKey: .midiCapture)
+        alwaysAudition = try c.decodeIfPresent(Bool.self, forKey: .alwaysAudition) ?? false
     }
 }
 

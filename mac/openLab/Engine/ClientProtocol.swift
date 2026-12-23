@@ -25,7 +25,9 @@ struct Command: Hashable, Sendable, Codable {
 }
 
 enum TransportAction: Hashable, Sendable, Codable {
-    case go(list: ModelID)
+    /// `audition` (here, and in `goFrom`, `start` and `preview`): on the workspace's audition outputs,
+    /// beside the show (PB-09).
+    case go(list: ModelID, audition: Bool = false)
     case panic
     case pauseAll
     case resumeAll
@@ -36,7 +38,7 @@ enum TransportAction: Hashable, Sendable, Codable {
     case playheadPrevious(list: ModelID)
     case playheadNextSequence(list: ModelID)
     case playheadPreviousSequence(list: ModelID)
-    case start(cue: ModelID)
+    case start(cue: ModelID, audition: Bool = false)
     case stop(cue: ModelID, fadeOut: FadeSpec?)
     case hardStop(cue: ModelID)
     case pause(cue: ModelID)
@@ -49,9 +51,9 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
     case revertFade(cue: ModelID)
     case triggerReleased(cue: ModelID)
-    case preview(cue: ModelID)
+    case preview(cue: ModelID, audition: Bool = false)
     case stopPreview(cue: ModelID?)
-    case goFrom(list: ModelID, cue: ModelID)
+    case goFrom(list: ModelID, cue: ModelID, audition: Bool = false)
     case stopAll
     case hardStopAll
     case panicCue(cue: ModelID)
@@ -63,8 +65,14 @@ enum TransportAction: Hashable, Sendable, Codable {
     static let maxBatch = 4096
 
     private var wire: (String, Fields) {
+        /// `audition` is sent only when set, as the engine writes it.
+        func auditioned(_ fields: Fields, _ audition: Bool) -> Fields {
+            var f = fields
+            if audition { f.append(("audition", true)) }
+            return f
+        }
         switch self {
-        case .go(let l): return ("go", [("list", l)])
+        case .go(let l, let a): return ("go", auditioned([("list", l)], a))
         case .panic: return ("panic", [])
         case .pauseAll: return ("pause_all", [])
         case .resumeAll: return ("resume_all", [])
@@ -75,7 +83,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .playheadPrevious(let l): return ("playhead_previous", [("list", l)])
         case .playheadNextSequence(let l): return ("playhead_next_sequence", [("list", l)])
         case .playheadPreviousSequence(let l): return ("playhead_previous_sequence", [("list", l)])
-        case .start(let c): return ("start", [("cue", c)])
+        case .start(let c, let a): return ("start", auditioned([("cue", c)], a))
         case .stop(let c, let f): return ("stop", [("cue", c), ("fade_out", f)])
         case .hardStop(let c): return ("hard_stop", [("cue", c)])
         case .pause(let c): return ("pause", [("cue", c)])
@@ -85,9 +93,9 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .reset(let c): return ("reset", [("cue", c)])
         case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
-        case .preview(let c): return ("preview", [("cue", c)])
+        case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
-        case .goFrom(let l, let c): return ("go_from", [("list", l), ("cue", c)])
+        case .goFrom(let l, let c, let a): return ("go_from", auditioned([("list", l), ("cue", c)], a))
         case .stopAll: return ("stop_all", [])
         case .hardStopAll: return ("hard_stop_all", [])
         case .panicCue(let c): return ("panic_cue", [("cue", c)])
@@ -101,8 +109,9 @@ enum TransportAction: Hashable, Sendable, Codable {
         let c = try decoder.container(keyedBy: Key.self)
         func list() throws -> ModelID { try c.decode(ModelID.self, forKey: "list") }
         func cue() throws -> ModelID { try c.decode(ModelID.self, forKey: "cue") }
+        func audition() throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: "audition") ?? false }
         switch try c.decode(String.self, forKey: "type") {
-        case "go": self = .go(list: try list())
+        case "go": self = .go(list: try list(), audition: try audition())
         case "panic": self = .panic
         case "pause_all": self = .pauseAll
         case "resume_all": self = .resumeAll
@@ -115,7 +124,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "playhead_previous": self = .playheadPrevious(list: try list())
         case "playhead_next_sequence": self = .playheadNextSequence(list: try list())
         case "playhead_previous_sequence": self = .playheadPreviousSequence(list: try list())
-        case "start": self = .start(cue: try cue())
+        case "start": self = .start(cue: try cue(), audition: try audition())
         case "stop": self = .stop(cue: try cue(), fadeOut: try c.decodeIfPresent(FadeSpec.self, forKey: "fade_out"))
         case "hard_stop": self = .hardStop(cue: try cue())
         case "pause": self = .pause(cue: try cue())
@@ -125,9 +134,9 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "reset": self = .reset(cue: try cue())
         case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())
-        case "preview": self = .preview(cue: try cue())
+        case "preview": self = .preview(cue: try cue(), audition: try audition())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
-        case "go_from": self = .goFrom(list: try list(), cue: try cue())
+        case "go_from": self = .goFrom(list: try list(), cue: try cue(), audition: try audition())
         case "stop_all": self = .stopAll
         case "hard_stop_all": self = .hardStopAll
         case "panic_cue": self = .panicCue(cue: try cue())
@@ -272,6 +281,10 @@ enum Request: Hashable, Sendable, Codable {
     case setShowMode(on: Bool)
     /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
     case setLiveFadePreview(on: Bool)
+    /// PB-09: the workspace's always audition; reported in `DocumentState.alwaysAudition`, not saved.
+    case setAlwaysAudition(on: Bool)
+    /// PB-09: opens or closes the workspace's audition windows, one per stage auditioned in a window.
+    case setAuditionWindows(open: Bool)
     /// Starts or ends a wait for the next OSC message to the workspace (Controls, OSC, Capture).
     case setOscCapture(on: Bool)
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
@@ -425,6 +438,8 @@ enum Request: Hashable, Sendable, Codable {
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setOscCapture(let on): return ("set_osc_capture", [("on", on)])
+        case .setAlwaysAudition(let on): return ("set_always_audition", [("on", on)])
+        case .setAuditionWindows(let open): return ("set_audition_windows", [("open", open)])
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
         case .storePatchMapping(let patch, let mapping):
@@ -551,6 +566,8 @@ enum Request: Hashable, Sendable, Codable {
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_osc_capture": self = .setOscCapture(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_always_audition": self = .setAlwaysAudition(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_audition_windows": self = .setAuditionWindows(open: try c.decode(Bool.self, forKey: "open"))
         case "set_patch_mapping":
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),

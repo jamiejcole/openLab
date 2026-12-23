@@ -501,6 +501,39 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(asked)
     }
 
+    /// PB-09: audition from the engine's fixtures: the actions, the document flag, the runtime change,
+    /// the snapshot list with its settings, and the settings command the app builds.
+    func testAuditionDecodesFromTheEngineFixturesAndTheCommandMatchesThem() throws {
+        for (fixture, expected) in [
+            ("transport_start_audition", true), ("transport_start", false),
+        ] {
+            let text = try Fixtures.text("client", fixture)
+            guard
+                case .transport(_, .start(_, let audition)) = try JSONDecoder().decode(
+                    ClientMessage.self, from: Data(text.utf8))
+            else { return XCTFail(fixture) }
+            XCTAssertEqual(audition, expected, fixture)
+        }
+        guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_always_audition"))
+        else { return XCTFail("document_always_audition") }
+        XCTAssertTrue(on.alwaysAudition)
+        let runtime = try Fixtures.text("server", "runtime_auditioning")
+        guard case .runtime(_, let changes) = try ServerMessage.decode(runtime),
+            case .auditioning(_, let active)? = changes.first
+        else { return XCTFail("runtime_auditioning") }
+        XCTAssertTrue(active)
+        guard case .snapshot(let s) = try ServerMessage.decode(try Fixtures.text("server", "snapshot_auditioning"))
+        else { return XCTFail("snapshot_auditioning") }
+        XCTAssertEqual(s.auditioning?.count, 1)
+        XCTAssertEqual(s.workspace.audition[.video], .window)
+        XCTAssertEqual(s.workspace.audition[.midi], AuditionValue.none)
+        XCTAssertEqual(s.workspace.audition[.network], .unchanged)
+        XCTAssertEqual(s.workspace.audition[.patchCues], AuditionValue.none)
+        let edit = try JSONValue.parse(Fixtures.text("client", "command_set_workspace_setting_audition_audio"))
+        let patch = try XCTUnwrap(edit?["command"]?["setting"]?["row"]?["value"]?["patch"]?.stringValue)
+        XCTAssertEqual(edit?["command"], Command.setAudition(.audio, .patch(ModelID(patch))).json)
+    }
+
     /// The capture wait (Workspace Settings, Controls, OSC) from the engine's fixtures: the wait's
     /// number in `document`, absent when none; the captured address; the request that starts it.
     func testOscCaptureDecodesFromTheEngineFixturesAndTheRequestMatchesThem() throws {

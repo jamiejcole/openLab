@@ -5688,7 +5688,7 @@ final class AppControllerTests: XCTestCase {
     /// How many times the app asked the engine to start `cue`.
     private func starts(of cue: ModelID) -> Int {
         engine.sent.filter {
-            if case .transport(_, .start(let c)) = $0 { return c == cue } else { return false }
+            if case .transport(_, .start(let c, _)) = $0 { return c == cue } else { return false }
         }.count
     }
 
