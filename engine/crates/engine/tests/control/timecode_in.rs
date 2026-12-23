@@ -1085,3 +1085,16 @@ fn a_lists_own_timecode_trigger_is_a_go_on_it() {
     assert_eq!(r.state(1), CueState::Running);
     assert_eq!(r.state(2), CueState::Idle);
 }
+
+/// Code joined after a Stop cue's frame and its target's: the target starts from where it would be.
+#[test]
+fn joining_late_with_a_stop_cue_due_before_its_target_starts_the_target() {
+    let mut stop = timed(1, "1:00:00:00", 1.0);
+    stop.kind =
+        serde_json::from_value(serde_json::json!({ "type": "stop", "target": id(2) })).unwrap();
+    let cues = vec![stop, timed(2, "1:00:01:00", 60.0)];
+    let code = ltc(TimecodeRate::Fps25, "1:00:10:00", 2.0);
+    let mut r = ltc_rig(cues, ltc_sync(TimecodeFormat::Fps25), code);
+    run_secs(&mut r, 1.0);
+    assert_eq!(r.state(2), CueState::Running);
+}

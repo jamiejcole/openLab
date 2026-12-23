@@ -1666,3 +1666,41 @@ fn code_stuttering_over_a_trigger_fires_it_once() {
         ]
     );
 }
+
+/// Each reading's label, one a frame from sample 0, with a jump told at none.
+fn fired_over(list: &CueList, labels: impl Iterator<Item = u32>) -> usize {
+    let mut fol = TimecodeFollower::new(false);
+    let mut fired = 0;
+    for (k, label) in labels.enumerate() {
+        let at = (k as f64 * SPF) as SampleTime;
+        let r = TimecodeReading {
+            frame: label,
+            at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: false,
+            ahead: 0,
+        };
+        let got = fol.step(list, &[r], at, at, SR, &Cues::default());
+        fired += starts(&got.into_iter().map(|a| (label, a)).collect::<Vec<_>>()).len();
+    }
+    fired
+}
+
+#[test]
+fn a_rewind_soon_after_a_trigger_fires_it_again() {
+    let mut list = three();
+    list.cues.truncate(1);
+    let frame = f30("1:00:00:00");
+    let labels = (frame - 30..frame + 24).chain(frame - 10..frame + 24);
+    assert_eq!(fired_over(&list, labels), 2);
+}
+
+#[test]
+fn a_short_loop_fires_its_trigger_every_round() {
+    let mut list = three();
+    list.cues.truncate(1);
+    let frame = f30("1:00:00:00");
+    let labels = (0..10).flat_map(|_| frame - 15..frame + 30);
+    assert_eq!(fired_over(&list, labels), 10);
+}

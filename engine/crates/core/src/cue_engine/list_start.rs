@@ -188,6 +188,11 @@ impl CueEngine {
             .filter(|c| tree::descendants(std::slice::from_ref(*c)).any(|c| self.runs(c.id, true)))
             .map(|c| c.id)
             .collect();
+        for cue in tree::descendants(&list.cues) {
+            if self.runs(cue.id, true) {
+                self.touch(cue.id);
+            }
+        }
         self.with_ducks_held(cx, |e, cx| {
             for cue in running {
                 if option == SecondTrigger::Panic {

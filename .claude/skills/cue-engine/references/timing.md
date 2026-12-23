@@ -129,7 +129,7 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 - Order: the second trigger, if not `Nothing` and a cue of the list is active and not paused (then only `HardStopAndRestart` goes on); a disarmed list stops here; double-GO (`list_double_go`: GOs on and starts of this list only, `Playhead::last_go`);
   a cart loads and ends here; fade and stop others (the other lists; only when `go_plays`: some cue of the GO's sequence is armed, unbroken and starts); the GO; duck others (as fade and stop; `list_ducks`, every other list, until no cue of the list is active, looked at at the end of each call).
 - `Input::ListTriggerReleased`: the option on the list's active cues, paused ones too, when `second_trigger_on_release` is on.
-- One event does one thing to a cue (`event.rs`): between `EventBegins` and `EventEnds` the engine notes each cue triggered or stopped, and the binary passes over those (`event_touched`), lists before cues. Fade and stop others of a list spares them too.
+- One event does one thing to a cue (`event.rs`): between `EventBegins` and `EventEnds` the engine notes each cue started, or stopped by a list's second trigger, and the binary passes over those (`event_touched`), lists before cues. Fade and stop others of a list spares them too.
 - `playhead_move(list)` says who moved a playhead in the last call: the operator, a GoTo cue (of which list), or nobody (a list's own start, Reset All, an edit, a first report). The binary's active list goes by it.
 
 ## Second trigger

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What one incoming event (a key, a note, a second of the clock, a frame of timecode) does to one
-//! cue: at most one thing. The binary brackets the event's starts with `Input::EventBegins` and
-//! `Input::EventEnds` and asks [`CueEngine::event_touched`] before each cue it would start, so
-//! a cue that a GO, a list's start or another cue of the same event has started is not
-//! triggered again (its second trigger would stop it as it starts), and one it has stopped is not
-//! started again. Also who moved a playhead, which decides what list GO acts on.
+//! One incoming event (a key, a note, a second of the clock, a frame of timecode) starts a cue at
+//! most once, and does not start one that a list's second trigger stopped in it. The binary
+//! brackets the event's starts with `Input::EventBegins` and `Input::EventEnds` and asks
+//! [`CueEngine::event_touched`] before each cue it would start. A cue that anything else stopped or
+//! unloaded in the event (a Stop cue on the same key) starts as ever. Also who moved a playhead,
+//! which decides what list GO acts on.
 
 use crate::model::{CueId, CueListId};
 
@@ -27,7 +27,7 @@ impl CueEngine {
         self.moved_by.get(&list).copied()
     }
 
-    /// Whether the event under way has triggered or stopped `cue` already.
+    /// Whether the event under way has started `cue`, or stopped it by its list's second trigger.
     pub fn event_touched(&self, cue: CueId) -> bool {
         self.event.as_ref().is_some_and(|e| e.contains(&cue))
     }

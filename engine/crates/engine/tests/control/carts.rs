@@ -818,3 +818,38 @@ fn one_press_never_starts_and_stops_the_same_cue() {
     assert_eq!(state(&s, 11), CueState::Running);
     assert_eq!(state(&s, 21), CueState::Running);
 }
+
+/// A Stop cue and its idle target on one key: the target starts, as nothing in the press started it.
+#[test]
+fn a_stop_cue_and_its_idle_target_on_one_key_start_the_target() {
+    let target = Some(id(2));
+    let mut stop = cue(1, CueKind::Wait { duration: 1.0 });
+    stop.kind =
+        serde_json::from_value(serde_json::json!({ "type": "stop", "target": target })).unwrap();
+    let mut cues = vec![stop, cue(2, CueKind::Wait { duration: 60.0 })];
+    for c in &mut cues {
+        c.triggers.hotkey = Some(key("f5"));
+        c.triggers.hotkey_enabled = true;
+    }
+    let mut s = show(workspace(cues));
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 2), CueState::Running);
+}
+
+/// A loaded cue on the key of one that fades and stops the others is unloaded by it and starts.
+#[test]
+fn a_loaded_cue_sharing_a_key_with_a_fade_and_stop_others_cue_starts() {
+    let mut cues = [1, 2].map(|n| cue(n, CueKind::Wait { duration: 60.0 }));
+    for c in &mut cues {
+        c.triggers.hotkey = Some(key("f5"));
+        c.triggers.hotkey_enabled = true;
+    }
+    cues[0].fade_and_stop_others.enabled = true;
+    let mut s = show(workspace(cues.to_vec()));
+    s.transport(TransportAction::Load {
+        cue: id(2),
+        at: 0.0,
+    });
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 2), CueState::Running);
+}

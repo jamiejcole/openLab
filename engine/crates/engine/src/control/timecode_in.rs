@@ -472,21 +472,12 @@ impl DocCx<'_> {
         if send {
             follow.sent = Some((status.clone(), now));
         }
-        // One frame of code is one event, from the first thing it starts: a cue the follower stops
-        // first is to start again from another place.
-        let mut event = false;
-        for action in actions {
-            let starts = matches!(
-                action,
-                FollowAction::Start { .. } | FollowAction::StartList { .. }
-            );
-            if starts && !event {
-                self.feed(Input::EventBegins, now);
-                event = true;
+        if !actions.is_empty() {
+            // One frame of code is one event.
+            self.feed(Input::EventBegins, now);
+            for action in actions {
+                self.timecode_action(action, format, frame, now);
             }
-            self.timecode_action(action, format, frame, now);
-        }
-        if event {
             self.feed(Input::EventEnds, now);
         }
         if send {

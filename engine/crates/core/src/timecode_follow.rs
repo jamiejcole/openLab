@@ -58,9 +58,11 @@ pub const STALL_SECONDS: f64 = 0.25;
 pub const RESUME_FRAMES: f64 = 2.0;
 /// How far a reading may be from the clock and still agree, frames.
 const AGREE_FRAMES: f64 = 1.5;
-/// A trigger, a cue's or the list's own, coming up again this soon is the code stuttering over its
-/// frame, or dropping out and back at it, not a new run up to it: a GO or a message already sent
-/// is not sent twice.
+/// Code that comes back this close to where it last was has stalled there (a stutter, a dropout), and
+/// a trigger that fired less than [`REPEAT_SECONDS`] ago does not fire again as it runs on: a GO or
+/// a message already sent is not sent twice. Code that comes back anywhere else was moved there (a
+/// rewind, a loop) and fires everything it reaches.
+const STALL_FRAMES: f64 = 10.0;
 const REPEAT_SECONDS: f64 = 2.0;
 /// How much of its difference from the clock each agreeing reading pulls the clock by.
 const PULL: f64 = 0.1;
@@ -213,8 +215,10 @@ pub struct TimecodeFollower {
     paused: BTreeMap<CueId, (f64, f64)>,
     /// The labels the stream last said it has.
     stream: Option<(u32, bool)>,
-    /// When each trigger last came up, the list's own as `None`, while that was less than
-    /// [`REPEAT_SECONDS`] ago.
+    /// Where the code last was.
+    last_code: Option<f64>,
+    /// When each trigger last fired, the list's own as `None`, while that was less than
+    /// [`REPEAT_SECONDS`] ago and the code has not been moved since.
     due: BTreeMap<Option<CueId>, SampleTime>,
 }
 
@@ -228,6 +232,7 @@ impl TimecodeFollower {
             pass: None,
             paused: BTreeMap::new(),
             stream: None,
+            last_code: None,
             due: BTreeMap::new(),
         }
     }
@@ -294,8 +299,8 @@ impl TimecodeFollower {
         self.due
             .retain(|_, at| *at <= now && ((now - *at) as f64) < wait);
         out.retain(|a| match a {
-            FollowAction::Start { cue, .. } => self.due.insert(Some(*cue), now).is_none(),
-            FollowAction::StartList { .. } => self.due.insert(None, now).is_none(),
+            FollowAction::Start { cue, .. } => *self.due.entry(Some(*cue)).or_insert(now) == now,
+            FollowAction::StartList { .. } => *self.due.entry(None).or_insert(now) == now,
             // Stopped by the code, it is the code's to start again.
             FollowAction::Stop { cue } => {
                 self.due.remove(&Some(*cue));
@@ -325,7 +330,18 @@ impl TimecodeFollower {
             if r.stream.is_some() {
                 self.stream = r.stream;
             }
-            began = self.read(*r).or(began);
+            let landed = self.read(*r);
+            if let (Some(to), Some(last)) = (landed, self.last_code)
+                && nearest(f64::from(to) - last, f64::from(self.day)).abs() > STALL_FRAMES
+            {
+                self.due.clear();
+            }
+            if let Clock::Running { frame, agreed, .. } = &self.clock
+                && *agreed == r.at
+            {
+                self.last_code = Some(*frame);
+            }
+            began = landed.or(began);
         }
         let Some(raw) = self.clock_at(now) else {
             return out;

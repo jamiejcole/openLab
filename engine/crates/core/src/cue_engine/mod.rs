@@ -103,7 +103,8 @@ pub struct CueEngine {
     ducks: BTreeMap<CueId, others::Duck>,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
-    /// The cues triggered or stopped in the incoming event under way (`event.rs`).
+    /// The cues the incoming event under way has started, or stopped by a list's second trigger
+    /// (`event.rs`).
     event: Option<BTreeSet<CueId>>,
     /// Cues the last start of a cart left unloaded for want of room.
     cart_left: usize,
