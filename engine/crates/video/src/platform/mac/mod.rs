@@ -288,7 +288,7 @@ impl Platform for Mac {
             },
         );
         let cb = match made {
-            // The frame before is held for one more.
+            // Frames still being drawn hold what it needs.
             Err(_) if gpu.painter.may_fit_next() => return Ok(Presented::Skipped),
             made => made?,
         };
@@ -297,6 +297,7 @@ impl Platform for Mac {
                 p.drawn_with(cb.clone());
             }
         }
+        gpu.painter.sent(cb.clone());
         let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         cb.presentDrawable(d);
         cb.commit();
@@ -310,6 +311,9 @@ impl Platform for Mac {
     fn close(&mut self, display: &str) {
         if let Some(w) = self.windows.as_mut().and_then(|w| w.open.remove(display)) {
             w.window.close();
+        }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(display);
         }
     }
 
@@ -417,7 +421,11 @@ impl Platform for Mac {
     }
 
     fn close_picture(&mut self, picture: u64) {
-        self.media.remove(&picture);
+        if self.media.remove(&picture).is_some()
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
     }
 
     fn draws_effects(&self) -> bool {
@@ -437,11 +445,17 @@ impl Platform for Mac {
         let mut events = std::mem::take(&mut self.failed);
         // One that is over is let go: its decode thread ends (or, stuck, is left to end by
         // itself).
+        let before = self.media.len();
         self.media.retain(|id, picture| {
             let (became, over) = picture.events(*id);
             events.extend(became);
             !over
         });
+        if self.media.len() < before
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
         events
     }
 
@@ -509,6 +523,7 @@ impl Platform for Mac {
                 p.drawn_with(cb.clone());
             }
         }
+        gpu.painter.sent(cb.clone());
         m.drawn_with(&cb);
         let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         cb.presentDrawable(d);
@@ -528,6 +543,9 @@ impl Platform for Mac {
     fn close_monitor(&mut self, key: MonitorKey) {
         if let Some(m) = self.windows.as_mut().and_then(|w| w.monitors.remove(&key)) {
             m.window.close();
+        }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(key);
         }
     }
 

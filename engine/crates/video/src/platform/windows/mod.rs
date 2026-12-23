@@ -397,7 +397,7 @@ impl Win {
             frame_of_cue(&device, media, failed, c, ahead, false, last)
         });
         match made {
-            // The frame before is held for one more.
+            // Frames still being drawn hold what it needs.
             Err(_) if gpu.painter.may_fit_next() => return Ok(Presented::Skipped),
             made => made?,
         }
@@ -528,6 +528,9 @@ impl Platform for Win {
             w.open.remove(display);
             w.keep_awake();
         }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(display);
+        }
     }
 
     fn mask_decoder(&self) -> Option<crate::mask::Decoder> {
@@ -636,7 +639,11 @@ impl Platform for Win {
     }
 
     fn close_picture(&mut self, picture: u64) {
-        self.media.remove(&picture);
+        if self.media.remove(&picture).is_some()
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
     }
 
     fn draws_effects(&self) -> bool {
@@ -658,11 +665,17 @@ impl Platform for Win {
         let mut events = std::mem::take(&mut self.failed);
         // One that is over is let go: its decode thread ends (or, stuck, is left to end by
         // itself).
+        let before = self.media.len();
         self.media.retain(|id, held| {
             let (became, over) = held.picture.events(*id);
             events.extend(became);
             !over
         });
+        if self.media.len() < before
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
         events
     }
 
@@ -709,6 +722,9 @@ impl Platform for Win {
             && let (Some(monitors), Some(m)) = (&w.monitors, w.shown.remove(&key))
         {
             monitors.close(m);
+        }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(key);
         }
     }
 
