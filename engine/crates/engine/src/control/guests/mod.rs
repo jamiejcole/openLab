@@ -379,13 +379,14 @@ impl Control {
         self.review_guests();
         let mut wake = Wake::new(&clock);
         // Before it leaves: a guest's last word may be a panic.
-        self.guest_show_stops();
+        self.guest_show_stops(&mut wake);
         let work_first = std::mem::take(&mut self.eng.guests.work_next);
         if work_first {
             self.guest_work(&mut wake);
         }
+        let worked = wake.any();
         self.guest_stops(&mut wake);
-        self.eng.guests.work_next = !work_first && wake.over();
+        self.eng.guests.work_next = !worked && wake.over();
         self.guests_leave();
         if !work_first {
             self.guest_work(&mut wake);

@@ -78,6 +78,8 @@ pub(super) struct Wake<'a> {
     clock: &'a HostClock,
     began: Instant,
     any: bool,
+    /// The whole show was stopped, which holds up other work and no stop.
+    show_stopped: bool,
     starts: usize,
     /// An edit or a read was done: there is one a wake.
     worked: bool,
@@ -89,13 +91,30 @@ impl<'a> Wake<'a> {
             clock,
             began: clock.now(),
             any: false,
+            show_stopped: false,
             starts: STARTS_PER_WAKE,
             worked: false,
         }
     }
 
+    /// Whether nothing but a stop is done any more.
     pub(super) fn over(&self) -> bool {
-        self.any && self.clock.now().saturating_duration_since(self.began) >= TIME_PER_WAKE
+        (self.any || self.show_stopped) && self.late()
+    }
+
+    /// Whether no other stop is carried out either: never for a stop of the whole show alone, or
+    /// they could keep the stops of cues waiting.
+    fn over_for_stops(&self) -> bool {
+        self.any && self.late()
+    }
+
+    /// Whether anything was done but stops of the whole show.
+    pub(super) fn any(&self) -> bool {
+        self.any
+    }
+
+    fn late(&self) -> bool {
+        self.clock.now().saturating_duration_since(self.began) >= TIME_PER_WAKE
     }
 }
 
@@ -117,7 +136,7 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 
 impl Control {
     /// Carries out the guests' stops of the whole show, all of them and before anything else.
-    pub(super) fn guest_show_stops(&mut self) {
+    pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
         // What several ask for at once is done as often as does anything, and answered to each.
         let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
         for guest in self.eng.guests.in_turn() {
@@ -128,6 +147,7 @@ impl Control {
             seat.called_off = seat.called_off.max(stops.seq);
             let (doc, to) = (seat.doc, seat.to.clone());
             for (stop, times) in stops.asked {
+                wake.show_stopped = true;
                 let message = ClientMessage::Transport {
                     id: RequestId(0),
                     action: stop.action(),
@@ -169,9 +189,9 @@ impl Control {
             let stop = (self.eng.guests.seat(guest)).and_then(|s| s.stops.front());
             Reverse(stop.map_or(0, |s| s.wakes))
         });
-        while !waiting.is_empty() && left > 0 && !wake.over() {
+        while !waiting.is_empty() && left > 0 && !wake.over_for_stops() {
             waiting.retain(|&guest| {
-                if left == 0 || wake.over() {
+                if left == 0 || wake.over_for_stops() {
                     return false;
                 }
                 let Some(cues) = self.next_stop(guest, wake) else {
@@ -247,7 +267,7 @@ impl Control {
                 if let Some(start) = start {
                     self.call_off(guest, &start);
                 }
-            } else if wake.starts == 0 || wake.over() {
+            } else if wake.starts == 0 || wake.over_for_stops() {
                 return false;
             } else {
                 wake.starts -= 1;
@@ -442,8 +462,9 @@ impl Control {
         let Some(next) = seat.effects.front().filter(|next| next.seq < stop) else {
             return false;
         };
-        if matches!(next.message, ClientMessage::Transport { .. }) {
-            if wake.starts == 0 {
+        if let ClientMessage::Transport { action, .. } = &next.message {
+            // A stop that waits may be meant for it: `next_stop` makes it or calls it off.
+            if wake.starts == 0 || (stop != u64::MAX && may_start(action)) {
                 return false;
             }
             wake.starts -= 1;
@@ -472,8 +493,11 @@ impl Control {
     }
 
     fn ordered_transport(&mut self, guest: GuestId, clock: &HostClock) {
-        let next = (self.eng.guests.seat(guest))
-            .and_then(|s| Some((s.doc, s.called_off, s.effects.pop_front()?)));
+        let next = (self.eng.guests.seat(guest)).and_then(|s| {
+            // Also by a stop of the whole show that came since this wake began.
+            let called_off = s.called_off.max(crate::lock(&s.shared.show_stops).seq);
+            Some((s.doc, called_off, s.effects.pop_front()?))
+        });
         let Some((doc, called_off, waiting)) = next else {
             return;
         };

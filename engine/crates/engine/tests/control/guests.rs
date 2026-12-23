@@ -1767,6 +1767,60 @@ fn stops_without_end_keep_nobody_elses_work_waiting() {
     assert!(r.active(3));
 }
 
+/// Stops that took up a wake let the other work go first in the next, but no start its own later
+/// stop is meant for: that is called off and never sounds.
+#[test]
+fn a_start_its_own_stop_is_meant_for_never_plays_behind_anothers_stops() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    let step = Arc::clone(&r.time.step_ms);
+    b.outputs();
+    let now = Some(r.door.clock().now_ms());
+    step.store(3, Ordering::Release);
+    assert!(a.send(stop(3), now) && a.send(stop(4), now));
+    assert!(b.send(transport(start_cue(1)), now) && b.send(stop(1), now));
+    for _ in 0..6 {
+        r.s.tick();
+        assert!(!r.active(1));
+    }
+    assert_eq!(b.results(), [Err(ErrorCode::CommandRefused), Ok(())]);
+}
+
+/// A stop of the whole show that took its time is a wake's dear piece: no start, edit or read
+/// follows it there. A stop of a cue does, however long that one took.
+#[test]
+fn nothing_but_a_stop_follows_a_dear_stop_of_the_whole_show() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    start(&mut r.s, 1);
+    start(&mut r.s, 2);
+    a.outputs();
+    b.outputs();
+    let now = Some(r.door.clock().now_ms());
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    assert!(a.send(transport(TransportAction::PauseAll), now));
+    assert!(a.send(transport(TransportAction::ResumeAll), now));
+    r.s.tick();
+    assert_eq!(a.results(), [Ok(())]);
+    assert_eq!(r.s.control().engine().state(id(1)), CueState::Paused);
+    r.s.tick();
+    assert_eq!(a.results(), [Ok(())]);
+    assert_ne!(r.s.control().engine().state(id(1)), CueState::Paused);
+
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(transport(TransportAction::PauseAll), now));
+    assert!(b.send(transport(TransportAction::HardStop { cue: id(2) }), now));
+    r.s.tick();
+    assert!(!r.active(2));
+    assert_eq!((a.results(), b.results()), (vec![Ok(())], vec![Ok(())]));
+}
+
 /// Even a guest that may only watch writes notes, in Show Mode too: long ones to many cues at
 /// once are refused, and what it may send does not come faster than everyone can be sent it.
 #[test]

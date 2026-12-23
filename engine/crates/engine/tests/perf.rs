@@ -682,9 +682,18 @@ fn guest_budget(limit: Duration) {
     });
     let (keys_id, cart_id) = (keys.id, cart.id);
     ws.cue_lists.extend([keys, cart]);
-    let time = ProbeTime::new();
+    // The real clock, as a wake ends its work for guests by it, and what is skipped of it.
+    let skipped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let ahead = std::sync::Arc::clone(&skipped);
+    let clock = openlab_engine::control::ProbeClock::new(move || {
+        let ms = ahead.load(std::sync::atomic::Ordering::Acquire);
+        Instant::now() + Duration::from_millis(ms)
+    });
+    let skip = |ms| {
+        skipped.fetch_add(ms, std::sync::atomic::Ordering::AcqRel);
+    };
     let mut c = config(&ws);
-    let guests = GuestConfig::new(time.clock());
+    let guests = GuestConfig::new(clock);
     c.guests = Some(guests.clone());
     let mut s = show_with(ws, c);
     let request = |request| ClientMessage::Request {
@@ -822,7 +831,7 @@ fn guest_budget(limit: Duration) {
     for round in 1..=RUNS {
         // Sends one message and gives the loop its turns until it is answered: the longest one.
         let mut send = |s: &mut OfflineShow, what, make: &dyn Fn(RequestId) -> ClientMessage| {
-            time.advance(Duration::from_secs(6));
+            skip(6000);
             next_id += 1;
             let sent = Some(door.clock().now_ms());
             line.send(make(RequestId(next_id)), sent).unwrap();
@@ -978,8 +987,40 @@ fn guest_budget(limit: Duration) {
     let ws = s.control().workspace().clone();
     let list = s.control().workspace().cue_lists[0].id;
     for round in 1..=RUNS {
+        // What the last round left waiting is done first.
+        for _ in 0..100 {
+            s.tick();
+            skip(1000);
+        }
         s.transport(TransportAction::HardStopAll);
+        // It is running cues that make a stop, a pause and a resume dear.
+        for part in waits[..3096].chunks(512) {
+            s.run(BLOCK);
+            s.transport(batch(part, start));
+        }
+        s.tick();
+        assert_eq!(s.control().engine().runs(), 3096);
         let (mut longest, mut go) = (Duration::ZERO, Duration::ZERO);
+        // A pause and the resume sent right after it are two pieces, in two wakes.
+        let (line, feed) = &mut flood[0];
+        while feed.try_next().is_some() {}
+        for action in [TransportAction::PauseAll, TransportAction::ResumeAll] {
+            next_id += 1;
+            let (id, sent) = (RequestId(next_id), Some(door.clock().now_ms()));
+            line.send(ClientMessage::Transport { id, action }, sent)
+                .unwrap();
+        }
+        let (mut both, mut answers) = (Duration::ZERO, 0);
+        while answers < 2 {
+            let t = Instant::now();
+            s.tick();
+            both = both.max(t.elapsed());
+            while let Some(output) = feed.try_next() {
+                answers += usize::from(matches!(output, GuestOutput::Message(m)
+                    if matches!(*m, ServerMessage::Result { .. })));
+            }
+        }
+        s.take_outbound();
         let edit = largest(&|n| name(round, n), &ws);
         for wake in 0..100 {
             for (line, feed) in &mut flood {
@@ -1010,8 +1051,9 @@ fn guest_budget(limit: Duration) {
                     });
                 }
                 for action in [
+                    TransportAction::ResumeAll,
                     batch(&waits[..90], start),
-                    batch(&waits[..1000], stop),
+                    batch(&waits[wake * 30..][..30], stop),
                     TransportAction::Go {
                         list,
                         audition: false,
@@ -1032,9 +1074,10 @@ fn guest_budget(limit: Duration) {
             s.tick();
             longest = longest.max(t.elapsed());
             s.take_outbound();
-            time.advance(Duration::from_millis(5));
+            skip(5);
         }
         for (what, took) in [
+            ("pause and resume at once", both),
             ("four flood: a wake", longest),
             ("four flood: the show computer's GO", go),
         ] {
