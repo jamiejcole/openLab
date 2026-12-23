@@ -157,6 +157,11 @@ impl Lockouts {
             .is_some_and(|until| now < until)
     }
 
+    /// Whether a failure from `ip` counts towards the limit for everybody now.
+    pub(crate) fn has_failed(&self, ip: IpAddr, now: Duration) -> bool {
+        (self.failures.get(&ip)).is_some_and(|f| now.saturating_sub(f.last) < GLOBAL_WINDOW)
+    }
+
     pub(crate) fn record_failure(&mut self, ip: IpAddr, now: Duration) {
         if self.global_count == 0 || now.saturating_sub(self.global_start) >= GLOBAL_WINDOW {
             self.global_start = now;

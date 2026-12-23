@@ -30,9 +30,10 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 ## Limits
 - 10 s from accept to the answered hello, in total. Before that at most 16 KiB from a peer; a frame is at most 1 KiB, refused from its length alone.
 - **At the door** (`door.rs`), before anybody is known: 48 connections in all, 24 per IPv6 /64, 8 per address. A full door sends away an old silent one, never the newcomer: the oldest of the same address, else of the stranger's address with the most. Addresses a known computer has joined from (since the listener was made) keep their places.
-- Handshakes begun: per address 8 at once then 1 a second, per IPv6 /64 12 then 5, all strangers together 20 then 20. A known computer's address has its own allowance and is outside the last two.
+- Handshakes begun: per address 8 at once then 1 a second, per IPv6 /64 12 then 5, all strangers together 20 then 20. An address that has not tried for 10 s has 10 a second more with others like it, so those who try without a pause do not use up its chance. A known computer's address has its own allowance and is outside the last three.
 - Connections are taken from the system 32 at a time with 5 ms between, from a queue of 1024 (a Mac allows 128). Measured on Linux with 600 sockets of one address connecting without end: a known computer joins in 0.13 s at most and the thread takes 7 % of a core (85 % with no pause). With a queue of 128 a join there took up to about 1 s, as a connection that finds it full is tried again a second later.
-- Wrong codes: OSC's `Lockouts` (an instance of its own): 5 per address lock it out for 30 s, 25 a minute from one IPv6 /64 stop that network, 50 a minute in all stop every try. A locked-out try is refused unread. Known computers are not affected.
+- Wrong codes: OSC's `Lockouts` (an instance of its own): 5 per address lock it out for 30 s, 25 a minute from one IPv6 /64 stop that network, 50 a minute in all stop every try. A locked-out try is refused unread.
+  The last two hold only for an address that guessed wrongly in the last minute, so nobody's guesses keep out a computer that typed the right code: what bounds the guesses of ever new addresses is the handshakes, some 18 000 while a code lives, of its 2^50. Known computers are not affected.
 - 16 links. A computer that joins again replaces its own link (`Bye::Replaced`), at most once a second.
 - A show message is JSON in parts of 16 KiB, 1 MiB (guest's) or 32 MiB in all; pings and a guest's stops go between the parts. After the hello a frame is at most a part.
 - **Each guest's broadcasts:** 4096 or 64 MB waiting, meters and the like 64; past that it is cut off, never waited for, and takes the show anew when it joins again.
@@ -64,9 +65,10 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - A window's connection reads on past 64 unanswered requests (`MAX_INFLIGHT_REMOTE`), so a stalled link never keeps an Esc out.
 
 ## Known limits of the design
-- Somebody with ten IPv4 addresses can keep new computers out by guessing without pause, never known ones. A flood from about twenty addresses (or one IPv6 network, for IPv6) can use up the strangers' handshakes: it delays new computers, and known ones at an address they have not joined from since the listener was made. It never ends a link that is up.
+- A flood that comes from a hundred new addresses every ten seconds (or from one IPv6 network, for IPv6) can use up the strangers' handshakes, the newcomers' too: it delays new computers, and known ones at an address they have not joined from since the listener was made. It never ends a link that is up.
 - Anyone who can reach the port learns this computer's public key and openLab version.
 - A copied `collab.key` is that computer until it is removed on the show computer.
 
 ## Tests
-Unit tests sit in the modules (`listener.rs` runs both sides over loopback, with an impostor and hostile peers; `relay/tests.rs` plays a show computer that says what no engine would). `share.rs` meets hostile and deaf guests in `tests/control/guests.rs`; two real engines work on one show in `tests/net/collab.rs`. The fuzz body `fuzz/src/collab_input.rs` (target `collab`, seeds `fuzz/collab-seeds`) runs on stable in `tests/fuzz_protocol.rs`.
+Unit tests sit in the modules (`listener.rs` runs both sides over loopback, with an impostor and hostile peers; `relay/tests.rs` plays a show computer that says what no engine would). `share.rs` meets hostile and deaf guests in `tests/control/guests.rs`;
+  Two real engines work on one show in `tests/net/collab.rs`, over a network that stalls, drops and repeats (`cable`, `tests/common`), and five at once. The fuzz body `fuzz/src/collab_input.rs` (target `collab`, seeds `fuzz/collab-seeds`) runs on stable in `tests/fuzz_protocol.rs`.

@@ -25,7 +25,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     CollabRights, CueId, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT, MediaRef,
-    admit, edit_cost, message_class, release_only_stops,
+    admit, edit_cost, may_only_stop, message_class, release_only_stops,
 };
 
 use super::super::docs::folder_of;
@@ -45,6 +45,8 @@ const STOPS_PER_WAKE: usize = 1000;
 /// Wakes a stop waits at most for the GOs sent before it. One guest has too few under way to need
 /// more than one; the rest is for several guests' at once. After it they are called off.
 const WAKES_FOR_GOS: u32 = 8;
+/// Releases that start their cue again, of one guest, that wait among its starts.
+const MAX_RESTARTS: usize = 64;
 /// What starting several cues in one message may cost, in cues started while nothing runs: the
 /// cues of a batch start on one sample, so it cannot be spread.
 const MAX_START_WORK: usize = 250;
@@ -77,6 +79,8 @@ pub(super) struct Wake<'a> {
     clock: &'a HostClock,
     began: Instant,
     any: bool,
+    /// The whole show was stopped, which holds up other work and no stop.
+    show_stopped: bool,
     starts: usize,
     /// An edit or a read was done: there is one a wake.
     worked: bool,
@@ -88,13 +92,30 @@ impl<'a> Wake<'a> {
             clock,
             began: clock.now(),
             any: false,
+            show_stopped: false,
             starts: STARTS_PER_WAKE,
             worked: false,
         }
     }
 
-    fn over(&self) -> bool {
-        self.any && self.clock.now().saturating_duration_since(self.began) >= TIME_PER_WAKE
+    /// Whether nothing but a stop is done any more.
+    pub(super) fn over(&self) -> bool {
+        (self.any || self.show_stopped) && self.late()
+    }
+
+    /// Whether no other stop is carried out either: never for a stop of the whole show alone, or
+    /// they could keep the stops of cues waiting.
+    fn over_for_stops(&self) -> bool {
+        self.any && self.late()
+    }
+
+    /// Whether anything was done but stops of the whole show.
+    pub(super) fn any(&self) -> bool {
+        self.any
+    }
+
+    fn late(&self) -> bool {
+        self.clock.now().saturating_duration_since(self.began) >= TIME_PER_WAKE
     }
 }
 
@@ -116,7 +137,7 @@ fn started(action: &TransportAction) -> Vec<CueId> {
 
 impl Control {
     /// Carries out the guests' stops of the whole show, all of them and before anything else.
-    pub(super) fn guest_show_stops(&mut self) {
+    pub(super) fn guest_show_stops(&mut self, wake: &mut Wake<'_>) {
         // What several ask for at once is done as often as does anything, and answered to each.
         let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
         for guest in self.eng.guests.in_turn() {
@@ -127,6 +148,7 @@ impl Control {
             seat.called_off = seat.called_off.max(stops.seq);
             let (doc, to) = (seat.doc, seat.to.clone());
             for (stop, times) in stops.asked {
+                wake.show_stopped = true;
                 let message = ClientMessage::Transport {
                     id: RequestId(0),
                     action: stop.action(),
@@ -168,9 +190,9 @@ impl Control {
             let stop = (self.eng.guests.seat(guest)).and_then(|s| s.stops.front());
             Reverse(stop.map_or(0, |s| s.wakes))
         });
-        while !waiting.is_empty() && left > 0 && !wake.over() {
+        while !waiting.is_empty() && left > 0 && !wake.over_for_stops() {
             waiting.retain(|&guest| {
-                if left == 0 || wake.over() {
+                if left == 0 || wake.over_for_stops() {
                     return false;
                 }
                 let Some(cues) = self.next_stop(guest, wake) else {
@@ -204,7 +226,16 @@ impl Control {
         if message_class(&stop.message, show.model.ws()) == GuestClass::Run {
             // Letting go of this cue starts it again: no stop, and in its place.
             begun();
-            self.eng.guests.seat(guest)?.put_in_order(stop);
+            let seat = self.eng.guests.seat(guest)?;
+            let release = |w: &&Waiting| matches!(&w.message, ClientMessage::Transport { action, .. } if may_only_stop(action));
+            if seat.effects.iter().filter(release).count() < MAX_RESTARTS {
+                seat.put_in_order(stop);
+            } else if stop.answered
+                && let Some((_, id, to)) = self.sender(guest, &stop.message)
+            {
+                let text = "too many of them wait for the show computer";
+                fail(&to, id, ErrorCode::CommandRefused, text);
+            }
             return Some(cues);
         }
         if !self.starts_before(guest, doc, &stop, wake) && stop.wakes < WAKES_FOR_GOS {
@@ -223,7 +254,7 @@ impl Control {
 
     /// Makes the GOs sent before `stop` that no edit holds up, and what is before them, but for
     /// the starts `stop` is meant for: those are called off. `false`: a GO is left, as this wake
-    /// can start no more.
+    /// can start no more, or has taken its time.
     fn starts_before(
         &mut self,
         guest: GuestId,
@@ -237,7 +268,7 @@ impl Control {
                 if let Some(start) = start {
                     self.call_off(guest, &start);
                 }
-            } else if wake.starts == 0 {
+            } else if wake.starts == 0 || wake.over_for_stops() {
                 return false;
             } else {
                 wake.starts -= 1;
@@ -408,7 +439,7 @@ impl Control {
     /// turn, then one read if no edit was made.
     pub(super) fn guest_work(&mut self, wake: &mut Wake<'_>) {
         // After an edit a read goes first, so edits without end do not keep reads waiting.
-        if std::mem::take(&mut self.eng.guests.read_next) {
+        if !wake.over() && std::mem::take(&mut self.eng.guests.read_next) {
             self.guest_read(wake);
         }
         let mut waiting = self.eng.guests.in_turn();
@@ -421,11 +452,20 @@ impl Control {
     /// Does the next thing of a guest's that has to be done in order; `false`: there is none, or
     /// not now.
     fn next_effect(&mut self, guest: GuestId, wake: &mut Wake<'_>) -> bool {
-        let Some(next) = (self.eng.guests.seat(guest)).and_then(|s| s.effects.front()) else {
+        if self.eng.guests.left.contains(&guest) {
+            return false;
+        }
+        let Some(seat) = self.eng.guests.seat(guest) else {
             return false;
         };
-        if matches!(next.message, ClientMessage::Transport { .. }) {
-            if wake.starts == 0 {
+        // What it sent after a stop that still waits is not done before the stop.
+        let stop = seat.stops.front().map_or(u64::MAX, |stop| stop.seq);
+        let Some(next) = seat.effects.front().filter(|next| next.seq < stop) else {
+            return false;
+        };
+        if let ClientMessage::Transport { action, .. } = &next.message {
+            // A stop that waits may be meant for it: `next_stop` makes it or calls it off.
+            if wake.starts == 0 || (stop != u64::MAX && may_start(action)) {
                 return false;
             }
             wake.starts -= 1;
@@ -454,8 +494,11 @@ impl Control {
     }
 
     fn ordered_transport(&mut self, guest: GuestId, clock: &HostClock) {
-        let next = (self.eng.guests.seat(guest))
-            .and_then(|s| Some((s.doc, s.called_off, s.effects.pop_front()?)));
+        let next = (self.eng.guests.seat(guest)).and_then(|s| {
+            // Also by a stop of the whole show that came since this wake began.
+            let called_off = s.called_off.max(crate::lock(&s.shared.show_stops).seq);
+            Some((s.doc, called_off, s.effects.pop_front()?))
+        });
         let Some((doc, called_off, waiting)) = next else {
             return;
         };
@@ -644,7 +687,11 @@ impl Control {
     fn guest_read(&mut self, wake: &mut Wake<'_>) {
         let now = wake.clock.now();
         let resting = self.eng.guests.rest_until.is_some_and(|until| now < until);
-        if wake.worked || resting || self.eng.guests.seats.iter().all(|s| s.reads.is_empty()) {
+        if wake.worked
+            || wake.over()
+            || resting
+            || self.eng.guests.seats.iter().all(|s| s.reads.is_empty())
+        {
             return;
         }
         for guest in self.eng.guests.in_turn() {

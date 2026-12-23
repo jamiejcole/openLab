@@ -201,6 +201,9 @@ pub(super) struct Guests {
     next_ticket: u64,
     /// A read goes before the next edit.
     read_next: bool,
+    /// Stops took all of the last wake's time: the other work goes first in this one, so that
+    /// stops without end do not keep it waiting.
+    work_next: bool,
     /// The guest whose work was done last: the next one's turn is after it.
     turn: Option<GuestId>,
     /// No guest's work before this.
@@ -230,6 +233,7 @@ impl Guests {
             next_id: 0,
             next_ticket: 0,
             read_next: false,
+            work_next: false,
             turn: None,
             rest_until: None,
             changed: false,
@@ -378,10 +382,18 @@ impl Control {
         self.review_guests();
         let mut wake = Wake::new(&clock);
         // Before it leaves: a guest's last word may be a panic.
-        self.guest_show_stops();
+        self.guest_show_stops(&mut wake);
+        let work_first = std::mem::take(&mut self.eng.guests.work_next);
+        if work_first {
+            self.guest_work(&mut wake);
+        }
+        let worked = wake.any();
         self.guest_stops(&mut wake);
+        self.eng.guests.work_next = !worked && wake.over();
         self.guests_leave();
-        self.guest_work(&mut wake);
+        if !work_first {
+            self.guest_work(&mut wake);
+        }
         self.follow_sharing();
         if let Some(new) = self.eng.guests.remembers.pop_front() {
             // Sharing may have gone off since it was let in.
