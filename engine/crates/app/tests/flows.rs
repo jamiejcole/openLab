@@ -9750,6 +9750,16 @@ fn is_ticked(s: &Screen, name: &str) -> bool {
     tick.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
 }
 
+/// Whether the box of the setting `name` is drawn in the colour of one a Fade moves.
+fn stands_out(s: &Screen, name: &str) -> bool {
+    use eframe::egui::Shape;
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    s.h.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Rect(drawn)
+            if drawn.fill == openlab_app::ui::theme::TICKED && drawn.rect.contains(at.center()))
+    })
+}
+
 fn click_tick(s: &mut Screen, name: &str) {
     let at = s.h.get_by_role_and_label(Role::CheckBox, name).rect();
     s.click_at(at.center(), NONE);
@@ -10361,7 +10371,7 @@ fn an_effect_added_out_of_view_scrolls_its_row_into_view() {
 /// its slider; a ticked number's box stands out.
 #[test]
 fn a_fades_effects_stand_one_under_the_other_in_the_targets_order() {
-    let s = pictures(FADE_OF_GHOST);
+    let mut s = pictures(FADE_OF_GHOST);
     let top = |role, name: &str| s.h.get_by_role_and_label(role, name).rect().top();
     let places = [
         top(Role::Heading, "Colour"),
@@ -10393,6 +10403,13 @@ fn a_fades_effects_stand_one_under_the_other_in_the_targets_order() {
         s.h.query_by_role_and_label(Role::ListItem, "Tint")
             .is_none()
     );
+
+    assert!(!stands_out(&s, "Brightness"));
+    click_tick(&mut s, "Fade Brightness");
+    assert!(stands_out(&s, "Brightness"), "ticked, its box is coloured");
+    assert!(!stands_out(&s, "Contrast"), "no other's is");
+    click_tick(&mut s, "Fade Brightness");
+    assert!(!stands_out(&s, "Brightness"));
 }
 
 /// Paste Properties, every box ticked: the picture's effects and blend mode of a Video cue go onto
