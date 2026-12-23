@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 28;
+pub const LINK_VERSION: u32 = 29;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -122,6 +122,10 @@ pub enum ToStage {
         file: String,
         still: bool,
         offset: f64,
+        /// An audition's, beside the show's pictures on their own stage host: the first to go
+        /// without what there is no room for.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guest: bool,
         /// How it sits on its stage, how opaque and on which layer (VID-04).
         geometry: VideoGeometry,
         /// A Text cue's picture: with it `file` is empty and the stage host draws the text
@@ -1430,6 +1434,7 @@ mod tests {
             offset: 0.0,
             geometry: VideoGeometry::default(),
             text: Some(Box::new(text)),
+            guest: false,
         };
         assert!(decode_to_stage(encode(&load(good.clone(), "")).unwrap().as_bytes()).is_ok());
         let bad = [
@@ -1532,6 +1537,7 @@ mod tests {
             offset: 0.0,
             geometry: VideoGeometry::default(),
             text: Some(Box::new(text)),
+            guest: false,
         };
         let line = encode(&load(good.clone())).unwrap();
         assert_eq!(
@@ -1746,6 +1752,7 @@ mod tests {
                 offset: 1.5,
                 geometry: VideoGeometry::default(),
                 text: None,
+                guest: true,
             },
             ToStage::Load {
                 look: Default::default(),
@@ -1756,6 +1763,7 @@ mod tests {
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
                 text: Some(Box::new(TextPicture::of(&TextStyle::default()).unwrap())),
+                guest: false,
             },
             ToStage::CheckFonts {
                 fonts: vec!["Helvetica-Bold".into(), "Zapfino".into()],

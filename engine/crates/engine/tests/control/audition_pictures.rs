@@ -57,7 +57,13 @@ impl Host {
             video: true,
             effects: true,
         });
-        std::fs::write(dir.path().join("hello_of_7"), hello).unwrap();
+        // It has built what draws effects.
+        let built = line(&FromStage::EffectsStatus {
+            picture: None,
+            state: EffectsState::Drawn,
+            reason: None,
+        });
+        std::fs::write(dir.path().join("hello_of_7"), hello + &built).unwrap();
         std::fs::write(dir.path().join("say"), "").unwrap();
         Self {
             gate: WriterGate::default(),
@@ -386,6 +392,25 @@ impl Rig {
                 return;
             }
         }
+    }
+
+    /// Whether the show's stage host that is up was asked to draw effects.
+    fn effects_on(&mut self) -> bool {
+        self.written();
+        let all = self.show.gate.written();
+        let hello = all.iter().rfind(|l| l.contains("\"hello\"")).unwrap();
+        matches!(
+            decode_to_stage(hello.as_bytes()).unwrap(),
+            ToStage::Hello { effects: true, .. }
+        )
+    }
+
+    /// The show's stage host hangs until it is killed, and the next is up.
+    fn hang_show(&mut self) {
+        std::fs::write(self.show.dir.path().join("hangs"), "").unwrap();
+        self.show.clock.hang_until_killed(&mut self.s, 5);
+        assert!(self.s.wait_for(|c| c.stage_host_pid().is_some()));
+        std::fs::remove_file(self.show.dir.path().join("hangs")).unwrap();
     }
 
     /// The show's stage host crashes twice as cue `tried` is auditioned beside cue 1.
@@ -1443,4 +1468,178 @@ fn two_bad_movies_auditioned_and_in_the_show_each_break_by_their_own_crashes() {
         assert_eq!(rig.state(n), CueState::Broken, "{n}");
     }
     assert_eq!(rig.show.pids().len(), 7);
+}
+
+/// Text cue `n`, seen with an effect.
+fn seen_text(n: u128) -> Cue {
+    let list = json!([{ "id": Uuid::from_u128(n), "kind": "invert", "on": true }]);
+    let picture_effects = serde_json::from_value(list).unwrap();
+    let look = PictureLook {
+        picture_effects,
+        ..PictureLook::default()
+    };
+    text_cue(n, look)
+}
+
+/// The show's stage host crashes, or hangs, twice as a Text cue with an effect is auditioned beside
+/// one of the show with an effect: the show's stay on, and the audition is refused from then on. The
+/// auditioned cue is not barred from the show. Two more with the show's alone turn effects off, as
+/// they would have without auditions.
+#[test]
+fn an_auditioned_effect_never_turns_the_shows_effects_off() {
+    for hangs in [false, true] {
+        let cues = vec![seen_text(1), seen_text(2)];
+        let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
+        let stop = |rig: &mut Rig| {
+            if hangs {
+                rig.hang_show();
+            } else {
+                rig.lose_show();
+            }
+            rig.s.run(2 * BLOCK);
+        };
+        start(&mut rig.s, 1);
+        for _ in 0..2 {
+            rig.quiet();
+            rig.audition(2);
+            rig.s.run(2 * BLOCK);
+            assert!(rig.auditioning(2));
+            rig.written();
+            stop(&mut rig);
+            assert!(rig.effects_on(), "hangs {hangs}");
+            assert_eq!(rig.state(1), CueState::Running);
+        }
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        assert!(!rig.auditioning(2), "hangs {hangs}");
+        for on in [true, false] {
+            stop(&mut rig);
+            assert_eq!(rig.effects_on(), on, "hangs {hangs}");
+        }
+        start(&mut rig.s, 2);
+        rig.s.run(2 * BLOCK);
+        assert_eq!(rig.state(1), CueState::Running);
+        assert_eq!(rig.state(2), CueState::Running);
+    }
+}
+
+/// An auditioned still with an effect has no decoder running, and may be why the show's stage host
+/// crashes: a movie of the show beside it is not suspected. The movie's own crashes are, with an
+/// audition up that cannot be why.
+#[test]
+fn a_movie_of_the_show_is_not_blamed_for_an_auditioned_effect_nor_covered_by_a_plain_one() {
+    let cues = vec![long_film(1), seen_text(2), text(3)];
+    let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
+    start(&mut rig.s, 1);
+    rig.crash_twice_beside(2);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.s.control().picture_trials(), 0);
+    for state in [CueState::Running, CueState::Broken] {
+        rig.quiet();
+        rig.audition(3);
+        rig.s.run(4 * BLOCK);
+        rig.written();
+        assert!(rig.auditioning(3));
+        rig.lose_show();
+        rig.s.run(2 * BLOCK);
+        assert_eq!(rig.state(1), state);
+    }
+}
+
+/// Cues of the show and auditions started on one sample on a stage of the show lie in the order they
+/// were started, the last on top; `load` says which are auditions.
+#[test]
+fn auditions_lie_among_the_shows_pictures_in_the_order_started() {
+    let cues = (1..=4).map(text).collect();
+    let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
+    let at = rig.s.now();
+    start(&mut rig.s, 1);
+    rig.audition(2);
+    start(&mut rig.s, 3);
+    rig.audition(4);
+    assert_eq!(rig.s.now(), at);
+    rig.s.run(4 * BLOCK);
+    rig.written();
+    let sent = rig.show.sent();
+    let of = |id: u64| {
+        (sent.iter()).find_map(|m| match m {
+            ToStage::Load {
+                picture,
+                text: Some(text),
+                guest,
+                ..
+            } if *picture == id => Some((text.text.clone(), *guest)),
+            _ => None,
+        })
+    };
+    let mut placed: Vec<((u64, u64), u64)> = (sent.iter())
+        .filter_map(|m| match m {
+            ToStage::Play { picture, place, .. } => Some((*place, *picture)),
+            _ => None,
+        })
+        .collect();
+    placed.sort_unstable();
+    assert!(placed.windows(2).all(|w| w[0].0 < w[1].0), "{placed:?}");
+    let order: Vec<_> = placed.iter().map(|(_, p)| of(*p).unwrap()).collect();
+    let want = [(1, false), (2, true), (3, false), (4, true)];
+    assert_eq!(order, want.map(|(n, guest)| (format!("cue {n}"), guest)));
+}
+
+/// An edit of its slices gives an auditioned movie's sound a new voice. A Hard Stop All or a double
+/// Panic on each block around that voice's start leaves nothing sounding; a pause there holds it on
+/// the sample another auditioned movie is held on, so after the resume they are still in step.
+#[test]
+fn a_stop_or_pause_as_an_auditioned_movies_sound_changes_voice_reaches_it() {
+    let one = plain_film(1);
+    let mut two = same_film(2, &one);
+    let path = Path::new("levels alone");
+    let CueKind::Audio { levels, .. } = audio(2, path, 1).kind else {
+        panic!("another kind")
+    };
+    *two.kind.levels_mut().unwrap() = *levels;
+    for how in ["hard stop", "panics", "pause"] {
+        for blocks in 10..16 {
+            let mut rig = Rig::window(vec![one.clone(), two.clone()]);
+            rig.audition(1);
+            rig.audition(2);
+            rig.s.run(1280);
+            let fields = json!({ "slices": [{ "time": 0.4, "play_count": 0 }] });
+            let value = fields.as_object().cloned().unwrap();
+            rig.command(Command::SetCueProperty {
+                id: id(1),
+                property: CueProperty::KindFields { value },
+            });
+            rig.s.run(blocks * BLOCK);
+            assert!(rig.heard(PHONES) && rig.heard(PHONES + 1));
+            if how == "pause" {
+                rig.act(TransportAction::PauseAll);
+                rig.s.run(10 * BLOCK);
+                rig.act(TransportAction::ResumeAll);
+                // The file's sound is half a second.
+                rig.s.run(800);
+                let last = |c| {
+                    let heard = rig.s.channel(c);
+                    heard[heard.len() - 64..].to_vec()
+                };
+                let (a, b) = (last(PHONES), last(PHONES + 1));
+                assert!(a.iter().any(|x| *x != 0.0), "{blocks}: not playing");
+                // But for how the decoder rounds from another place in the file.
+                let near = a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-5);
+                assert!(near, "{blocks} blocks after the edit: {a:?} {b:?}");
+                continue;
+            }
+            if how == "panics" {
+                rig.act(TransportAction::Panic);
+                rig.act(TransportAction::Panic);
+            } else {
+                rig.act(TransportAction::HardStopAll);
+            }
+            let from = (rig.s.now() + BLOCK) as usize;
+            rig.s.run(2400);
+            for c in [PHONES, PHONES + 1] {
+                let on = last_nonzero(&rig.s.channel(c)[from..]);
+                assert_eq!(on, None, "{how}, {blocks} blocks after");
+            }
+        }
+    }
 }

@@ -137,6 +137,11 @@ impl StageEffects {
         self.overload_told.clear();
     }
 
+    /// Whether the stage host that is up, or was last, was given any.
+    pub(in crate::control) fn drawn(&self) -> bool {
+        self.can && !self.crashed
+    }
+
     /// Why `l`'s are not drawn, if they are not, with the stage host's own words.
     fn not_drawn<'a>(&'a self, l: &'a Live) -> Option<(NotDrawn, Option<&'a str>)> {
         if self.crashed {

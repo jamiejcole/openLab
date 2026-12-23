@@ -42,6 +42,15 @@ const UNUSED_LIMIT: Duration = Duration::from_secs(300);
 /// Log lines of that stage host put in the show log per second; it takes none of the show's.
 const LOGS_PER_SECOND: u32 = 5;
 
+/// How a stage host stopped, as far as an audition drawn there may be why.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Why {
+    /// It crashed.
+    pub(super) crashed: bool,
+    /// It hung.
+    pub(super) hung: bool,
+}
+
 /// The answer to showing audition windows with no video output.
 fn no_windows() -> ErrorBody {
     let why = "this openLab has no video output, so it has no audition windows";
@@ -404,21 +413,23 @@ impl Engine {
     }
 
     /// The stage host the auditions of `place` are drawn on stopped: they end, and none is sent to
-    /// the next one. Whether one of them may have been why: then it is not held against the
-    /// pictures of the show, and if it `crashed`, it is against the files of theirs
-    /// (`suspect_auditions`). To be called before the show's own are told of the stop.
-    pub(super) fn lose_audition_pictures(&mut self, place: Place, crashed: bool) -> bool {
-        let lost = self.turned(place).pictures.lose_all();
-        self.aside.ended.extend(lost.runs);
-        let suspect = lost.let_go || !lost.open.is_empty();
-        if crashed {
-            let shared = place == Place::Outputs && self.pictures.may_crash();
-            self.suspect_auditions(lost.open, lost.let_go, shared);
+    /// the next one; `why` counts against the files of theirs that may be why (`suspect_auditions`).
+    /// To be called before the show's own are told of the stop.
+    pub(super) fn lose_audition_pictures(&mut self, place: Place, why: Why) {
+        let link = match place {
+            Place::Windows => &self.aside.link,
+            _ => &self.stages.link,
+        };
+        let effects = link.effects.drawn();
+        let mut lost = self.turned(place).pictures.lose_all(effects);
+        self.aside.ended.extend(std::mem::take(&mut lost.runs));
+        if why.crashed || why.hung {
+            let shared = place == Place::Outputs && self.pictures.may_stop_host(effects);
+            self.suspect_auditions(lost, why, shared);
         }
         if place == Place::Outputs {
             self.guests_on_show_host();
         }
-        suspect
     }
 
     /// Tells the supervisor of the show's stage host whether an audition drawn there may be why it
@@ -495,7 +506,7 @@ impl Control {
                     // Nobody would see them: they end, as one started now is refused.
                     let text = "this computer's openLab has no video output for audition windows";
                     self.eng.log(LogLevel::Warn, text.to_owned());
-                    self.eng.lose_audition_pictures(Place::Windows, false);
+                    (self.eng).lose_audition_pictures(Place::Windows, Why::default());
                     self.close_audition_windows();
                 }
             }
@@ -504,12 +515,16 @@ impl Control {
                 restarting,
                 crashed,
                 effects_off,
+                hung,
+                by_guest: _,
             } => {
                 let link = &mut self.eng.aside.link;
                 (link.up, link.pid) = (false, None);
                 link.effects.crashed |= effects_off;
                 self.eng.aside.paused = !restarting;
-                self.eng.lose_audition_pictures(Place::Windows, crashed);
+                // Effects taken off for it are off for the next one: a hang of theirs is dealt with.
+                let hung = hung && !effects_off;
+                (self.eng).lose_audition_pictures(Place::Windows, Why { crashed, hung });
                 // One barred for it is not kept open ahead for the show.
                 self.reprime();
                 let text = format!(

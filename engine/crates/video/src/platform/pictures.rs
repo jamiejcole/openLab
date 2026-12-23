@@ -2196,6 +2196,7 @@ mod tests {
                 at_refresh: false,
                 look: Default::default(),
                 geometry: Default::default(),
+                guest: false,
             }
         };
         // A redraw each refresh, as a display's window draws: through the plan's end (where a

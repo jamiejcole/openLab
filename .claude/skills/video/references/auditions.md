@@ -34,9 +34,17 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 
 ## Crashes
 - Counted by file (`pictures/suspects.rs`, one `Suspects` for the show, its pictures opened ahead and the auditions on both stage hosts), by the show's rule: a crash with it opening or playing, not one put down to effects nor a kill; two within `SUSPECT_WINDOW_S`.
-- Whose crash it is, one rule for both stage hosts (`suspect_auditions`): with an audition's decoder running it is the auditioned files', never held against the show's pictures. It counts for auditions always, for the show only if no picture of the show, nor one opening ahead, had a decoder running on that stage host; so a good movie auditioned beside a bad one of the show is refused to auditions for a while and still plays in the show, and the bad one breaks by its own crashes.
+- Whose crash it is, one rule for both stage hosts (`suspect_auditions`): with an audition's decoder running, or its blend mode or effects shown, it is the auditioned files', never held against the show's pictures nor its effects. It counts for auditions always, for the show only if nothing else there may be why: no picture of the show, nor one opening ahead, with a decoder running or effects shown, and no audition's effects.
+  So a good movie auditioned beside a bad one of the show is refused to auditions for a while and still plays in the show, and the bad one breaks by its own crashes.
 - The only one at its second crash that counts for the show is barred: refused at its load for the show and auditions alike until a minute after its last crash, or once another file is at its path (`may_open`; notice `video_unplayable`, and `audition_failed` for an audition). With several at their second crash the show tries them one at a time; an audition is refused any of them.
 - A stop of the show's stage host while an audition there may be why is not counted among its starts (`StageHost::set_guests`, raised before the picture is sent, lowered each tick by `guests_on_show_host`).
+
+- Effects: a stop of the show's stage host that an audition may be why of (`Stopped { by_guest }`: `set_guests`, or a `guest` picture shown with effects as the supervisor saw it) counts for none of the rules that turn effects off (`references/effects.md`). A fault of the show's own effects comes again with the audition gone, and counts then. An auditioned picture with neither a decoder running nor effects is never why, and covers nothing.
+- A hang counts against an audition shown with effects, for auditions alone; on their own stage host the second turns effects off there instead.
+
+## Beside the show's pictures (`load`'s `guest`)
+- Layers: starts are numbered through both tables (`Pictures::share_clock`), so auditions and cues of the show on one layer lie in the order they were started.
+- Room for textures (`Painter::plan`): auditions give way first. The first texture there is no room for turns off the blend modes of auditions alone (`Painter::guests_off`), and an auditioned picture with no room for its own is over; only then does the rule for the show's blends apply. On their own stage host they are no guests.
 
 ## Windows
 - Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.

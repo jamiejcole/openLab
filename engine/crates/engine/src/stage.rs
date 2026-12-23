@@ -251,6 +251,12 @@ pub enum StageEvent {
         /// It crashed or hung where blend modes and effects may be why, so those started after
         /// it leave them out.
         effects_off: bool,
+        /// It was killed as it hung.
+        hung: bool,
+        /// An audition drawn there may be why: a decoder of one ran ([`StageHost::set_guests`]),
+        /// or one was shown with a blend mode or effects. Then nothing of the stop counts for the
+        /// show: not among the starts, nor towards leaving effects out.
+        by_guest: bool,
     },
     /// The stage host did the `stand_back` with this `seq` (and every one before it).
     StoodBack {
@@ -446,9 +452,10 @@ impl StageHost {
         queued
     }
 
-    /// Whether an audition drawn on the show's stage host may be why it stops, if it does: such a
-    /// stop is not counted among the starts that make the supervisor pause, so auditions never use
-    /// up the show's (what makes one stop after another is refused by the control thread).
+    /// Whether a decoder of an audition on the show's stage host may be why it stops, if it does
+    /// (`by_guest` of [`StageEvent::Stopped`]): such a stop is not counted among the starts that
+    /// make the supervisor pause, so auditions never use up the show's (what makes one stop after
+    /// another is refused by the control thread).
     pub fn set_guests(&self, may_crash: bool) {
         self.guests.store(may_crash, Ordering::SeqCst);
     }
@@ -545,6 +552,8 @@ struct Running {
     effects_built: bool,
     /// It has shown a picture seen with some since it last answered a ping.
     shown_since_answer: bool,
+    /// The same of a picture of an audition.
+    guest_since_answer: bool,
     /// The pictures it has, those that go until a moment after they are gone.
     pictures: BTreeMap<u64, Given>,
     /// The engine's clock as it was last told, if it was: the sample and its rate.
@@ -562,6 +571,8 @@ struct Running {
 struct Given {
     /// It is seen with a blend mode or effects.
     seen: bool,
+    /// It is an audition's, beside the show's.
+    guest: bool,
     /// It was played.
     played: bool,
     /// It is gone from its stage, and from the graphics card's work, by then.
@@ -592,15 +603,26 @@ impl Running {
         self.pictures(now).any(|p| p.seen && p.played)
     }
 
+    /// The same of a picture of an audition.
+    fn guest_shows_effects(&self, now: Instant) -> bool {
+        self.pictures(now).any(|p| p.guest && p.seen && p.played)
+    }
+
     /// Notes what `message` makes of the pictures it has.
     fn follow(&mut self, message: &ToStage, now: Instant) {
         self.pictures
             .retain(|_, p| p.gone.is_none_or(|gone| now < gone));
         match message {
-            ToStage::Load { picture, look, .. } => {
+            ToStage::Load {
+                picture,
+                look,
+                guest,
+                ..
+            } => {
                 let seen = look.is_seen();
                 let given = Given {
                     seen,
+                    guest: *guest,
                     ..Given::default()
                 };
                 self.pictures.insert(*picture, given);
@@ -635,6 +657,7 @@ impl Running {
             _ => {}
         }
         self.shown_since_answer |= self.shows_effects(now);
+        self.guest_since_answer |= self.guest_shows_effects(now);
     }
 
     /// Picture `picture` leaves its stage at `at`.
@@ -885,6 +908,7 @@ impl Supervisor {
                     effects: false,
                     effects_built: false,
                     shown_since_answer: false,
+                    guest_since_answer: false,
                     pictures: BTreeMap::new(),
                     told: None,
                     ping: None,
@@ -1019,6 +1043,7 @@ impl Supervisor {
                 if r.ping.is_some_and(|(s, _)| s == seq) {
                     r.ping = None;
                     r.shown_since_answer = r.shows_effects(now);
+                    r.guest_since_answer = r.guest_shows_effects(now);
                 }
                 return;
             }
@@ -1217,9 +1242,19 @@ impl Supervisor {
             return self.stopped(reason);
         };
         // It hung at some time since it last answered, whatever it has been sent since.
-        let (effects_off, _) = self.effects_off(r.is_building(), r.shown_since_answer, false);
+        let by_guest = self.guests.swap(false, Ordering::SeqCst) || r.guest_since_answer;
+        let (effects_off, _) = match by_guest {
+            true => (false, false),
+            false => self.effects_off(r.is_building(), r.shown_since_answer, false),
+        };
         reap(r.child, true);
-        self.stopped_how(reason, false, effects_off);
+        self.stopped_how(Stop {
+            reason,
+            effects_off,
+            hung: true,
+            by_guest,
+            ..Stop::default()
+        });
     }
 
     /// The stage host's output ended: it exited by itself (or closed its output, and is then
@@ -1230,18 +1265,32 @@ impl Supervisor {
         };
         let now = self.config.clock.now();
         let shown = r.shows_effects(now);
-        // With pictures up and none of them seen with any, a crash is a picture's as ever.
-        let blamed = r.pictures(now).any(|p| p.seen) || r.pictures(now).next().is_none();
+        let by_guest = self.guests.swap(false, Ordering::SeqCst) || r.guest_shows_effects(now);
+        // With pictures up and none of them seen with any, a crash is a picture's as ever. One of an
+        // audition that cannot be why says nothing of it.
+        let blamed = {
+            let mut own = r.pictures(now).filter(|p| !p.guest);
+            own.next().is_none_or(|p| p.seen || own.any(|p| p.seen))
+        };
         let building = r.is_building();
         let status = exit_status(&mut r.child);
         reap(r.child, status.is_none());
         match status {
             Some(status) if crashed(status) => {
-                let (effects_off, theirs) = self.effects_off(building, shown, blamed);
-                self.stopped_how(format!("it crashed ({status})"), !theirs, effects_off);
+                let (effects_off, theirs) = match by_guest {
+                    true => (false, false),
+                    false => self.effects_off(building, shown, blamed),
+                };
+                self.stopped_how(Stop {
+                    reason: format!("it crashed ({status})"),
+                    crashed: !theirs,
+                    effects_off,
+                    by_guest,
+                    ..Stop::default()
+                });
             }
-            Some(status) => self.stopped(format!("it exited ({status})")),
-            None => self.stopped("it closed its output".into()),
+            Some(status) => self.stopped_beside(format!("it exited ({status})"), by_guest),
+            None => self.stopped_beside("it closed its output".into(), by_guest),
         }
     }
 
@@ -1249,7 +1298,9 @@ impl Supervisor {
     /// on for it. They are after the second within the restart window that showed some, and at
     /// once after one still `building` what draws them if that is to be `blamed`. One that showed
     /// plain pictures alone counts for nothing, but for [`MAX_UNBUILT`]. Then whether the crash
-    /// is theirs and no picture's: after `MAX_UNBUILT` it may be either's.
+    /// is theirs and no picture's: after `MAX_UNBUILT` it may be either's. Not asked of a stop an
+    /// audition may be why of: the show's effects never go for one, and a fault of the show's own
+    /// comes again without the audition, which ends with the stop.
     fn effects_off(&mut self, building: bool, shown: bool, blamed: bool) -> (bool, bool) {
         let now = self.config.clock.now();
         let window = self.config.restart_window;
@@ -1264,15 +1315,24 @@ impl Supervisor {
     }
 
     fn stopped(&mut self, reason: String) {
-        self.stopped_how(reason, false, false);
+        let by_guest = self.guests.swap(false, Ordering::SeqCst);
+        self.stopped_beside(reason, by_guest);
     }
 
-    fn stopped_how(&mut self, reason: String, crashed: bool, effects_off: bool) {
+    fn stopped_beside(&mut self, reason: String, by_guest: bool) {
+        self.stopped_how(Stop {
+            reason,
+            by_guest,
+            ..Stop::default()
+        });
+    }
+
+    fn stopped_how(&mut self, stop: Stop) {
         // Starts long ago (a crash loop at load-in, then an hour's healthy run) do not count
         // against a crash now: it is relaunched at once.
         let now = self.config.clock.now();
         // The auditions there end with it: the next stop is the show's until another is opened.
-        if self.guests.swap(false, Ordering::SeqCst) {
+        if stop.by_guest {
             self.starts.pop_back();
         }
         self.forget_old_starts(now);
@@ -1281,10 +1341,12 @@ impl Supervisor {
             self.paused_until = Some(now + self.config.retry_after);
         }
         (self.events)(StageEvent::Stopped {
-            reason,
+            reason: stop.reason,
             restarting,
-            crashed,
-            effects_off,
+            crashed: stop.crashed,
+            effects_off: stop.effects_off,
+            hung: stop.hung,
+            by_guest: stop.by_guest,
         });
     }
 
@@ -1297,6 +1359,16 @@ impl Supervisor {
             reap(r.child, false);
         }
     }
+}
+
+/// How a stage host stopped, as [`StageEvent::Stopped`] says it.
+#[derive(Default)]
+struct Stop {
+    reason: String,
+    crashed: bool,
+    effects_off: bool,
+    hung: bool,
+    by_guest: bool,
 }
 
 /// How long the supervisor waits, once a stage host's output has closed, for it to have

@@ -5,9 +5,11 @@
 //! that brings a stage host down does it as often in all as it may from one cue.
 //!
 //! One rule for whose crash it is, on either stage host (`Engine::suspect_auditions`): with an
-//! audition's decoder running it is the auditioned files'. It counts for auditions always, and for
-//! the show only if no decoder of the show's ran there too: a cue of the show is never kept from
-//! playing by a crash that a picture of the show may have caused.
+//! audition's decoder running, or its blend mode or effects shown, it is the auditioned files'. It
+//! counts for auditions always, and for the show only if nothing of the show's there may be why, by
+//! a decoder or by effects, nor any audition's effects: a cue of the show is never kept from playing
+//! by a crash that something else may have caused. The show's own count, and its effects, are left
+//! as they were: what the show has at fault comes again once the auditions have ended.
 
 use std::sync::Arc;
 

@@ -66,7 +66,7 @@ use openlab_core::{
     plan_point, seconds_to_samples,
 };
 
-use super::audition_pictures::Place;
+use super::audition_pictures::{Place, Why};
 use super::plan::{PlanSpec, cue_slices, picture_info};
 pub(super) use suspects::Suspects;
 use suspects::{Opens, same_opens};
@@ -497,6 +497,8 @@ pub(super) struct Lost {
     pub(super) runs: Vec<(DocId, CueId, RunId, bool)>,
     /// What had a decoder running there.
     pub(super) open: Vec<Opens>,
+    /// What was shown there with a blend mode or effects.
+    pub(super) shown: Vec<Opens>,
     /// A decoder let go may have been running there too (`Pictures::let_go`).
     pub(super) let_go: bool,
 }
@@ -596,9 +598,13 @@ impl Pictures {
 
     /// Lets go of every picture up, its stage host gone: their runs, and whether their start still
     /// waited (nothing seen or heard), and what may be why it is gone.
-    pub(super) fn lose_all(&mut self) -> Lost {
+    /// `effects`: it drew blend modes and effects.
+    pub(super) fn lose_all(&mut self, effects: bool) -> Lost {
         let let_go = std::mem::take(&mut self.let_go);
         let open = (self.live.values().filter(|l| decoding(l)))
+            .map(Live::opens)
+            .collect();
+        let shown = (self.live.values().filter(|l| effects && shows_effects(l)))
             .map(Live::opens)
             .collect();
         self.clock_sent = None;
@@ -609,6 +615,7 @@ impl Pictures {
         Lost {
             runs: runs.collect(),
             open,
+            shown,
             let_go,
         }
     }
@@ -617,6 +624,13 @@ impl Pictures {
     pub(super) fn may_crash(&self) -> bool {
         let runs = |l: &Live| decoding(l) && !l.held_back;
         self.let_go || self.primes.opening() || self.live.values().any(runs)
+    }
+
+    /// Whether one of these may be why their stage host stopped: by a decoder, or by the blend modes
+    /// and effects it shows, if that stage host draws them (`effects`).
+    pub(super) fn may_stop_host(&self, effects: bool) -> bool {
+        let shows = |l: &Live| shows_effects(l) && !l.held_back;
+        self.may_crash() || (effects && self.live.values().any(shows))
     }
 
     /// See [`Engine::picture_progress`].
@@ -1164,15 +1178,19 @@ impl Engine {
         self.pictures.primes.keep_from(opens.0.clone());
     }
 
-    /// A stage host crashed with these pictures of auditions open: the one place that says whose
-    /// crash that is (the rule at the top of `suspects.rs`). With no decoder of the show's there
-    /// (`shared`) it counts against their files as against those of the show, one at its second
-    /// barred if it is the only one that may be why; else they are kept from auditions alone.
-    pub(super) fn suspect_auditions(&mut self, open: Vec<Opens>, let_go: bool, shared: bool) {
+    /// A stage host stopped (`why`) with the auditions' pictures `lost` on it: the one place that
+    /// says whose doing that is (the rule at the top of `suspects.rs`). With nothing of the show's
+    /// there that may be why (`shared`) a crash counts against their files as against those of the
+    /// show, one at its second barred if it is the only one that may be why; else they are kept from
+    /// auditions alone. So is one shown with effects: they may be why, and no other cue of its file
+    /// need have them. A hang is a picture's only by its effects.
+    pub(super) fn suspect_auditions(&mut self, lost: Lost, why: Why, shared: bool) {
         let now = self.now();
-        let open = open.into_iter().map(|o| (o, true));
-        let repeat = (self.stages.suspects).count(open, !shared, now, self.rate);
-        if let ([culprit], false) = (repeat.as_slice(), let_go) {
+        let for_show = why.crashed && !shared && lost.shown.is_empty();
+        let open = lost.open.into_iter().filter(|_| why.crashed);
+        let open = open.chain(lost.shown).map(|o| (o, true));
+        let repeat = (self.stages.suspects).count(open, for_show, now, self.rate);
+        if let ([culprit], false) = (repeat.as_slice(), lost.let_go) {
             self.bar(culprit);
         }
     }
@@ -1477,6 +1495,11 @@ fn same_file(a: Option<&Arc<PictureReady>>, b: Option<&Arc<PictureReady>>) -> bo
 /// still once open, and a movie paused or not yet played, have none).
 fn decoding(l: &Live) -> bool {
     !l.opened || (!l.still && matches!(l.motion, Some((Some(_), _))))
+}
+
+/// Whether `l` is up with a blend mode or effects that are seen.
+fn shows_effects(l: &Live) -> bool {
+    l.motion.is_some() && matches!(&l.load, ToStage::Load { look, .. } if look.is_seen())
 }
 
 /// `x` less a lateness of `late` frames (more for a negative one), never below 0.
@@ -2690,6 +2713,7 @@ impl DocCx<'_> {
             geometry: plays.geometry,
             text: plays.text.take(),
             look: self.drawn_look(cue),
+            guest: self.eng.place() == Place::Outputs,
         };
         Ok((load, plays))
     }

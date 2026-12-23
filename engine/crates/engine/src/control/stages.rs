@@ -18,7 +18,7 @@ use openlab_core::stage_link::{
 };
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
-use super::audition_pictures::Place;
+use super::audition_pictures::{Place, Why};
 use super::inbox::reply;
 use super::pictures::PaceNews;
 use super::{Control, DocCx, DocId, Engine, Inbox, ReplyTx, failed, ok};
@@ -953,6 +953,8 @@ impl Control {
                 restarting,
                 crashed,
                 effects_off,
+                hung,
+                by_guest,
             } => {
                 let s = &mut self.eng.stages;
                 s.link.effects.crashed |= effects_off;
@@ -963,8 +965,12 @@ impl Control {
                 self.eng.stood_back(None);
                 // Auditions drawn on it end: one of them may be why, and none is tried again.
                 // A crash put down to them is no picture's of the show.
-                let by_audition = self.eng.lose_audition_pictures(Place::Outputs, crashed);
-                let crashed = crashed && !by_audition;
+                let why = Why {
+                    crashed: crashed && by_guest,
+                    hung: hung && by_guest,
+                };
+                self.eng.lose_audition_pictures(Place::Outputs, why);
+                let crashed = crashed && !by_guest;
                 self.eng.pictures_host_stopped(crashed);
                 self.reprime();
                 let reason = if effects_off {
