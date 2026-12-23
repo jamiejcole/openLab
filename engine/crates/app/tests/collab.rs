@@ -812,8 +812,8 @@ fn edit_buttons_and_items_that_open_the_hosts_settings_and_editors_are_refused_w
     // Another computer's show is not made a template of this one.
     let s = &mut pair.laptop;
     s.click(menu::FILE);
-    let item = s.menu_item(menu::SAVE_AS_TEMPLATE).accesskit_node();
-    assert!(item.is_disabled());
+    let item = s.h.get_by_label_contains(menu::SAVE_AS_TEMPLATE);
+    assert!(item.accesskit_node().is_disabled());
     s.key(NONE, Key::Escape);
     let key = pair.laptop.window().key;
     for (cue, tab, button) in [
