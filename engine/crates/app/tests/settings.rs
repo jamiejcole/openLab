@@ -3522,3 +3522,47 @@ fn show_mode_leaves_a_patch_editors_typing_too() {
     s.settle();
     assert_ne!(s.store().workspace().patches[0].outputs[0].name, "Sub");
 }
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_list_windows_cell() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 6.0, 7.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    let names = |s: &Screen| [1, 2, 3].map(|i| s.store().cue(cue_id(i)).unwrap().name.clone());
+    let before = names(&s);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(2)).unwrap());
+    // The list window's row is the lower of the two drawn.
+    let mut at: Vec<_> = (s.h.query_all_by_label(&title)).map(|n| n.rect()).collect();
+    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    s.click_at(at.last().unwrap().center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Q);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("typed here");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    let mut expected = before;
+    expected[1] = "typed here".to_owned();
+    assert_eq!(names(&s), expected);
+}
+
+#[test]
+fn closing_keeps_what_is_still_typed_in_a_cue_lists_field() {
+    let mut s = Screen::workspace();
+    s.click(strings::action(Action::ToggleSidebar));
+    let list = s.store().workspace().cue_lists[0].name.clone();
+    s.settle();
+    // The sidebar's row for the list, which shows it in the inspector.
+    let row = (s.drawn().into_iter())
+        .filter(|(words, _)| *words == list)
+        .map(|(_, rect)| rect)
+        .next_back();
+    s.click_at(row.unwrap().center(), NONE);
+    s.settle();
+    left_typing(&mut s, "Name", "Act two");
+    close_workspace(&mut s);
+    s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+    assert_eq!(s.store().workspace().cue_lists[0].name, "Act two");
+}
