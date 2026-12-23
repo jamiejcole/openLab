@@ -263,26 +263,24 @@ impl App {
                 }
             }
             Press::Act(action) => self.act(ctx, Some(key), action),
-            Press::GoKey | Press::AuditionGoKey => {
+            Press::GoKey(by) | Press::AuditionGoKey(by) => {
                 let wait = self
                     .doc(key)
                     .is_some_and(|d| d.store.workspace().settings.go_needs_key_up);
-                if !(wait && self.go_down) {
-                    self.go_down = true;
+                if self.held.go(by) || !wait {
                     let go = match press {
-                        Press::AuditionGoKey => Action::AuditionGo,
+                        Press::AuditionGoKey(_) => Action::AuditionGo,
                         _ => Action::Go,
                     };
                     self.act(ctx, Some(key), go);
                 }
             }
-            Press::GoKeyUp => self.go_down = false,
-            Press::HotkeyDown(hotkey) => {
+            Press::HotkeyDown(by, hotkey) => {
                 self.client.hotkey(&hotkey, HotkeyPhase::Down);
-                self.held.down(hotkey);
+                self.held.down(by, hotkey);
             }
-            Press::HotkeyUp(hotkey) => {
-                for hotkey in self.held.up(&hotkey) {
+            Press::KeyUp(by) => {
+                for hotkey in self.held.up(by) {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up);
                 }
             }

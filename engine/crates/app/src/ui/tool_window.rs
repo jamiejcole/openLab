@@ -396,12 +396,7 @@ pub fn workspace_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press
 fn hotkey_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
     let before = ctx.input(|i| i.events.clone());
     let presses = workspace_keys(ctx, doc, place);
-    let wanted = |p: &Press| {
-        matches!(
-            p,
-            Press::HotkeyDown(_) | Press::HotkeyUp(_) | Press::GoKeyUp
-        )
-    };
+    let wanted = |p: &Press| matches!(p, Press::HotkeyDown(..) | Press::KeyUp(_));
     if presses.iter().all(wanted) {
         return presses;
     }
@@ -1015,8 +1010,8 @@ pub(crate) mod tests {
         assert_eq!(
             presses,
             vec![
-                Press::GoKey,
-                Press::HotkeyDown(keys::hotkey(Key::F5, Modifiers::NONE).unwrap()),
+                Press::GoKey(Key::Space),
+                Press::HotkeyDown(Key::F5, keys::hotkey(Key::F5, Modifiers::NONE).unwrap()),
                 Press::Act(Action::Undo),
             ]
         );
@@ -1053,7 +1048,7 @@ pub(crate) mod tests {
         assert!(win.tool_has_keys);
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::PressIn(_, Press::GoKey))),
+                .any(|d| matches!(d, Do::PressIn(_, Press::GoKey(_)))),
             "GO in the list window"
         );
     }
@@ -1165,13 +1160,13 @@ pub(crate) mod tests {
         assert!(win.tool_has_keys);
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if *h == f5)),
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_, h)) if *h == f5)),
             "hotkey down"
         );
         let (out, _) = settings_in_front(vec![release(Key::F5)]);
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyUp(h)) if *h == f5)),
+                .any(|d| matches!(d, Do::Press(Press::KeyUp(Key::F5)))),
             "hotkey up"
         );
     }
@@ -1184,7 +1179,7 @@ pub(crate) mod tests {
             key(Key::Z, Modifiers::COMMAND),
         ]);
         assert!(
-            !out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))),
+            !out.iter().any(|d| matches!(d, Do::Press(Press::GoKey(_)))),
             "pressed"
         );
     }
@@ -1198,7 +1193,10 @@ pub(crate) mod tests {
             win.tool_has_keys,
             "the window has the keys, so nothing else lets go"
         );
-        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKeyUp))));
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::Press(Press::KeyUp(Key::Space))))
+        );
     }
 
     /// A hotkey typed into a field of the settings window is the field's.
@@ -1218,7 +1216,7 @@ pub(crate) mod tests {
         );
         assert!(
             !out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_)))),
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(..)))),
             "pressed"
         );
     }

@@ -1619,10 +1619,10 @@ mod window_tests {
             },
             |ui, view| window(ui.ctx(), view),
         );
-        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))));
+        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKey(_)))));
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if h.key == "f5"))
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_, h)) if h.key == "f5"))
         );
         assert!(win.tool_has_keys);
     }

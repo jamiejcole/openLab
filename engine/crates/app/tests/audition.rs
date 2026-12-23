@@ -934,3 +934,56 @@ fn an_imported_key_map_leaves_a_cues_hotkey_to_the_cue_and_brings_the_rest() {
     assert_eq!(s.store().cue(cue(201)).unwrap().triggers.hotkey, alt_v);
     assert!(s.shows(&words::keys_left(1)));
 }
+
+/// A cue on G that stops when its key comes up, beside Audition GO on Alt+G: letting go of G stops
+/// the cue, for the key coming up lets go of what it started. With "key up before the next GO" on,
+/// Alt let go before G leaves Audition GO ready for the next press all the same.
+#[test]
+fn a_key_let_go_ends_what_it_started_where_audition_go_is_the_same_letter_with_alt() {
+    let mut s = show();
+    let key = openlab_app::ui::keys::hotkey;
+    s.edit(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::Hotkey {
+            key: TransportKey::AuditionGo,
+            value: key(Key::G, ALT),
+        },
+    });
+    let mut triggers = s.store().cue(cue(204)).unwrap().triggers.clone();
+    triggers.hotkey = key(Key::G, NONE);
+    s.edit(Command::SetCueProperty {
+        id: cue(204),
+        property: openlab_core::CueProperty::Triggers { value: triggers },
+    });
+    s.edit(Command::SetCueProperty {
+        id: cue(204),
+        property: openlab_core::CueProperty::SecondTriggerOnRelease { value: true },
+    });
+    s.edit(Command::SetCueProperty {
+        id: cue(204),
+        property: openlab_core::CueProperty::SecondTrigger {
+            value: openlab_core::SecondTrigger::HardStop,
+        },
+    });
+    s.key_down(NONE, Key::G, false);
+    in_time(&mut s, "it plays while the key is down", |s| {
+        plays(s, RADIO)
+    });
+    s.key_up(NONE, Key::G);
+    s.frame();
+    s.settle();
+    in_time(&mut s, "it stops as the key comes up", |s| {
+        said(s, RADIO).is_empty()
+    });
+
+    s.edit(Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::GoNeedsKeyUp { value: true },
+    });
+    click(&mut s, RAIN);
+    for next in [THUNDER, STOP_RAIN] {
+        s.key_down(ALT, Key::G, false);
+        s.key_up(NONE, Key::G);
+        s.frame();
+        s.settle();
+        assert_eq!(s.standby().as_deref(), Some(next));
+    }
+}
