@@ -372,9 +372,6 @@ pub enum Address {
     LiveFadePreview,
     /// `/toggleLiveFadePreview`: no argument flips the setting, a flag sets it.
     ToggleLiveFadePreview,
-    /// `/overrides/timecodeInputEnabled`: a flag switches incoming timecode on or off for the
-    /// whole engine.
-    TimecodeInputEnabled,
     Playhead(PlayheadTarget),
     Select(PlayheadTarget),
     Cue {
@@ -464,7 +461,6 @@ fn parse_rest(rest: &[&str], prefixed: bool, path: &str) -> Address {
             Some((_, address)) if !(prefixed && is_application(address)) => address.clone(),
             _ => other(),
         },
-        ["overrides", "timecodeInputEnabled"] => Address::TimecodeInputEnabled,
         ["playhead", target] => Address::Playhead(target_of(target)),
         ["select", target] => Address::Select(target_of(target)),
         ["cue", number, verb] => match verb_of(verb) {
@@ -630,7 +626,6 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         // A read is a read; setting it is a Control action (it is a view option, not an edit).
         Address::LiveFadePreview if args.is_empty() => OscRight::View,
         Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
-        Address::TimecodeInputEnabled => OscRight::Control,
         Address::Go
         | Address::Stop
         | Address::HardStop
@@ -808,7 +803,6 @@ pub fn resolve(
         Address::Go => go(show, args),
         Address::LiveFadePreview => live_fade_preview(show, args, false),
         Address::ToggleLiveFadePreview => live_fade_preview(show, args, true),
-        Address::TimecodeInputEnabled => timecode_input_enabled(args),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
         Address::Cue { cue, verb } => cue_message(show, cue, *verb, args, budget),
@@ -875,23 +869,6 @@ fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Reso
     }
     Resolved {
         inputs: vec![OscInput::Request(Request::SetLiveFadePreview { on })],
-        ..Resolved::default()
-    }
-}
-
-/// `/overrides/timecodeInputEnabled`: exactly one flag. Sent even when the flag is as it is
-/// (the engine ignores that), so the copy here never decides. No read.
-fn timecode_input_enabled(args: &[OscType]) -> Resolved {
-    let [arg] = args else {
-        return Resolved::error();
-    };
-    let Some(enabled) = flag_arg(arg) else {
-        return Resolved::error();
-    };
-    Resolved {
-        inputs: vec![OscInput::Request(Request::SetTimecodeInputOverride {
-            disabled: !enabled,
-        })],
         ..Resolved::default()
     }
 }
