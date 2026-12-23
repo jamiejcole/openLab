@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 96,
+  "request": {
+    "type": "save_template",
+    "name": "Panto",
+    "replace": false
+  }
+}

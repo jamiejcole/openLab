@@ -1,0 +1,22 @@
+{
+  "type": "result",
+  "id": 49,
+  "ok": {
+    "data": {
+      "type": "templates",
+      "templates": [
+        {
+          "name": "Panto",
+          "valid": true
+        },
+        {
+          "name": "Tour",
+          "valid": false
+        }
+      ],
+      "default": "Panto",
+      "folder": "/Users/sam/Library/Application Support/openLab/Templates",
+      "warning": "only the first 200 templates are listed"
+    }
+  }
+}

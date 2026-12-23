@@ -344,7 +344,36 @@ impl TransportAction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    /// A new workspace: a copy of the default template, or a blank one.
     New {},
+    /// The templates saved on this machine (`templates`). App-scope.
+    ListTemplates,
+    /// Saves this workspace as the template `name`; with `replace` false an existing one is
+    /// refused (`already_exists`). The workspace itself is not touched.
+    SaveTemplate {
+        name: String,
+        replace: bool,
+    },
+    /// Opens a new workspace copied from the template `name` (absent: blank), as `new` does
+    /// (`opened { doc }`). App-scope.
+    NewFromTemplate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Renames a template; never replaces another. App-scope.
+    RenameTemplate {
+        name: String,
+        new_name: String,
+    },
+    /// Deletes a template. App-scope.
+    DeleteTemplate {
+        name: String,
+    },
+    /// Chooses the template `new` copies (absent: blank). App-scope.
+    SetDefaultTemplate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     Open {
         path: String,
         /// What to do about an autosave newer than the show file. Absent: nothing is opened and

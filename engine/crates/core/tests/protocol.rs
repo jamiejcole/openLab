@@ -592,6 +592,39 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_timecode_input_override",
             Request::SetTimecodeInputOverride { disabled: true },
         ),
+        ("list_templates", Request::ListTemplates),
+        (
+            "save_template",
+            Request::SaveTemplate {
+                name: "Panto".into(),
+                replace: false,
+            },
+        ),
+        (
+            "new_from_template",
+            Request::NewFromTemplate {
+                name: Some("Panto".into()),
+            },
+        ),
+        (
+            "rename_template",
+            Request::RenameTemplate {
+                name: "Panto".into(),
+                new_name: "Panto 2027".into(),
+            },
+        ),
+        (
+            "delete_template",
+            Request::DeleteTemplate {
+                name: "Panto".into(),
+            },
+        ),
+        (
+            "set_default_template",
+            Request::SetDefaultTemplate {
+                name: Some("Panto".into()),
+            },
+        ),
     ]
 }
 
@@ -2844,6 +2877,40 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_templates",
+        server(ServerMessage::Result {
+            id: rid(49),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Templates(Box::new(TemplateList {
+                    templates: vec![
+                        TemplateEntry {
+                            name: "Panto".into(),
+                            valid: true,
+                        },
+                        TemplateEntry {
+                            name: "Tour".into(),
+                            valid: false,
+                        },
+                    ],
+                    default: Some("Panto".into()),
+                    folder: "/Users/sam/Library/Application Support/openLab/Templates".into(),
+                    warning: Some("only the first 200 templates are listed".into()),
+                }))),
+            }),
+        }),
+    );
+    add(
+        "result_already_exists",
+        server(ServerMessage::Result {
+            id: rid(51),
+            outcome: Outcome::Error(ErrorBody::new(
+                ErrorCode::AlreadyExists,
+                "there is a template called Panto already",
+            )),
+        }),
+    );
+    add(
         "result_not_found",
         server(ServerMessage::Result {
             id: rid(50),
@@ -3224,7 +3291,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 55);
+    assert_eq!(all_requests().len(), 61);
 }
 
 #[test]
@@ -4480,7 +4547,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 17;
+const ERROR_CODE_COUNT: usize = 18;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -4500,6 +4567,7 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::QlabTooOld => 14,
         ErrorCode::QlabTooNew => 15,
         ErrorCode::ShowFileTooNew => 16,
+        ErrorCode::AlreadyExists => 17,
     }
 }
 
@@ -4953,6 +5021,7 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::QlabTooOld,
         ErrorCode::QlabTooNew,
         ErrorCode::ShowFileTooNew,
+        ErrorCode::AlreadyExists,
     ]
 }
 
@@ -6500,6 +6569,14 @@ fn arb_request() -> impl Strategy<Value = Request> {
                 }
             }),
         Just(Request::ScanRecovery),
+        Just(Request::ListTemplates),
+        (".{0,12}", any::<bool>())
+            .prop_map(|(name, replace)| Request::SaveTemplate { name, replace }),
+        proptest::option::of(".{0,12}").prop_map(|name| Request::NewFromTemplate { name }),
+        (".{0,12}", ".{0,12}")
+            .prop_map(|(name, new_name)| Request::RenameTemplate { name, new_name }),
+        ".{0,12}".prop_map(|name| Request::DeleteTemplate { name }),
+        proptest::option::of(".{0,12}").prop_map(|name| Request::SetDefaultTemplate { name }),
         (
             any::<u128>(),
             proptest::option::of("[0-9a-f]{16}"),

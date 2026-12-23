@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "id": 95,
+  "request": {
+    "type": "list_templates"
+  }
+}

@@ -13,6 +13,7 @@ use uuid::Uuid;
 use crate::cue::MAX_CUE_OUTPUTS;
 use crate::model::{OutputPatch, PatchId, RouteId, StageId, WorkspaceId};
 use crate::stage_link::MonitorLayout;
+use crate::template_name::check_template_name;
 use crate::video::MAX_STAGES;
 
 pub const SETTINGS_VERSION: u32 = 1;
@@ -166,6 +167,9 @@ pub struct MachineSettings {
     /// (`set_output_device`). None: the system default device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_device: Option<String>,
+    /// The template `new` copies, by name; none: the built-in blank workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_template: Option<String>,
     /// Frames per callback asked of each output device, by name ([`MIN_BUFFER_FRAMES`] to
     /// [`MAX_BUFFER_FRAMES`]); a device not here is asked for [`DEFAULT_BUFFER_FRAMES`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -195,6 +199,7 @@ impl Default for MachineSettings {
             log_level: 0,
             duplicate_osc_ms: DEFAULT_DUPLICATE_OSC_MS,
             output_device: None,
+            default_template: None,
             buffer_frames: BTreeMap::new(),
             workspaces: BTreeMap::new(),
             extra: BTreeMap::new(),
@@ -241,6 +246,18 @@ pub fn load_settings(text: &str) -> LoadedSettings {
     {
         object.remove("output_device");
         warnings.push("output device is not a name; using the system default".to_owned());
+    }
+    // And a default template that is not a name a template can have.
+    if let Some(object) = value.as_object_mut()
+        && object
+            .get("default_template")
+            .is_some_and(|v| match v.as_str() {
+                Some(name) => check_template_name(name).is_err(),
+                None => !v.is_null(),
+            })
+    {
+        object.remove("default_template");
+        warnings.push("the default template is not a template name; using Blank".to_owned());
     }
     // Likewise a preference that is not a number in its range drops only itself.
     for (key, lo, hi, what) in [
@@ -510,6 +527,32 @@ impl MachineSettings {
         }
         self.output_device = device;
         Ok(())
+    }
+
+    /// Chooses the template `new` copies; `None` is Blank. Refuses a name no template can
+    /// have and changes nothing.
+    pub fn set_default_template(&mut self, name: Option<&str>) -> Result<(), &'static str> {
+        self.default_template = name.map(check_template_name).transpose()?;
+        Ok(())
+    }
+
+    /// Gives workspace `to` what this machine keeps for workspace `from` (patch mappings,
+    /// route displays, monitor windows), replacing what it had. Nothing kept for `from`: `to`
+    /// is left with nothing either. False when the file keeps no more workspaces.
+    pub fn copy_workspace(&mut self, from: WorkspaceId, to: WorkspaceId) -> bool {
+        match self.workspaces.get(&from.to_string()).cloned() {
+            Some(entry) => {
+                let key = to.to_string();
+                if !self.workspaces.contains_key(&key) && self.workspaces.len() >= MAX_WORKSPACES {
+                    return false;
+                }
+                self.workspaces.insert(key, entry);
+            }
+            None => {
+                self.workspaces.remove(&to.to_string());
+            }
+        }
+        true
     }
 
     /// Records where `patch` plays on this machine. Refuses an invalid mapping and changes
@@ -894,6 +937,22 @@ mod tests {
         let loaded = load_settings(r#"{"settings_version": 1, "output_device": "Scarlett"}"#);
         assert_eq!(loaded.settings.output_device.as_deref(), Some("Scarlett"));
         assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    fn a_default_template_that_is_no_template_name_is_dropped_with_a_warning() {
+        for bad in [r#""../x""#, r#""""#, "7"] {
+            let loaded = load_settings(&format!(
+                r#"{{"settings_version":1,"default_template":{bad}}}"#
+            ));
+            assert_eq!(loaded.settings.default_template, None, "{bad}");
+            assert_eq!(loaded.warnings.len(), 1, "{bad}");
+        }
+        let mut settings = MachineSettings::default();
+        settings.set_default_template(Some("Tour")).unwrap();
+        assert!(settings.set_default_template(Some("a/b")).is_err());
+        let again = load_settings(&save_settings(&settings).unwrap());
+        assert_eq!(again.settings.default_template.as_deref(), Some("Tour"));
     }
 
     #[test]

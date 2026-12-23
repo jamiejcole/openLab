@@ -56,7 +56,10 @@ use super::backup::{backup_workspace, rotate};
 use super::recovery::remove_exact;
 use super::save::save_workspace_inner;
 use super::threads::BoundedThreads;
-use super::{AppDirs, PersistError, SaveReport, discard_recovery, recovery_stem, write_recovery};
+use super::{
+    AppDirs, Holdings, Key, PersistError, SaveReport, discard_recovery, recovery_stem,
+    write_recovery,
+};
 
 /// What a writer job does; passed to the test hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +95,9 @@ struct SaveJob {
     now_ms: i64,
     revision: u64,
     /// Show files of other open workspaces: the save is refused if `path` is one of them.
-    others: Vec<PathBuf>,
+    others: Holdings,
+    /// Filled with the file's key before it is written: what others compare with.
+    resolved: Key,
     before: Option<BeforeWrite>,
     reply: SaveReply,
 }
@@ -510,7 +515,15 @@ impl SaveWriter {
         now_ms: i64,
         revision: u64,
     ) -> Receiver<Result<SaveReport, PersistError>> {
-        self.save_unless(workspace, path, now_ms, revision, Vec::new(), None)
+        self.save_unless(
+            workspace,
+            path,
+            now_ms,
+            revision,
+            Holdings::default(),
+            Key::default(),
+            None,
+        )
     }
 
     /// As [`Self::save`], refused with [`PersistError::OpenElsewhere`] (nothing written) when
@@ -524,7 +537,8 @@ impl SaveWriter {
         path: PathBuf,
         now_ms: i64,
         revision: u64,
-        others: Vec<PathBuf>,
+        others: Holdings,
+        resolved: Key,
         before: Option<BeforeWrite>,
     ) -> Receiver<Result<SaveReport, PersistError>> {
         let (reply, answer) = mpsc::channel();
@@ -539,6 +553,7 @@ impl SaveWriter {
             now_ms,
             revision,
             others,
+            resolved,
             before,
             reply,
         };
@@ -822,11 +837,12 @@ fn run(shared: &Shared, dirs: &AppDirs, hook: Option<&(dyn Fn(JobKind) + Send + 
         // A dropped receiver just means nobody waits for the answer.
         match next {
             Next::Save(mut job) => {
+                let key = super::file_key(&job.path);
+                let _ = job.resolved.set(key.clone());
                 if let Some(hook) = hook {
                     hook(JobKind::Save);
                 }
-                let target = super::file_key(&job.path);
-                let result = if job.others.iter().any(|o| super::file_key(o) == target) {
+                let result = if job.others.holder(&job.path, &key).is_some() {
                     Err(PersistError::OpenElsewhere(job.path.clone()))
                 } else {
                     let prepared = job.before.take().map(|before| before(&mut job.workspace));

@@ -10,12 +10,14 @@
 mod atomic;
 mod backup;
 mod files;
+mod held;
 mod media_copy;
 mod recovery;
 mod recovery_scan;
 mod relink;
 mod save;
 mod settings;
+mod templates;
 mod threads;
 mod writer;
 
@@ -30,6 +32,7 @@ pub use backup::{backup_existing, backup_workspace, backups_dir};
 pub use files::{modified_ms, read_text, unique_sibling};
 pub(crate) use files::{path_key, remove_if_present};
 pub(crate) use files::{read_bytes, regular_file_or_absent};
+pub use held::{Holder, Holdings, Key};
 pub use media_copy::{
     COPY_CHUNK, COPY_PAUSE, Copied, CopyError, CopyFailure, CopyHooks, CopyPacing, CopyProgress,
     CopyWork, FolderIndexes, MAX_INDEX_ENTRIES, copy_into,
@@ -47,6 +50,9 @@ pub use relink::{
 pub use save::{SaveReport, save_workspace, save_workspace_with};
 pub use settings::{
     SettingsWriter, load_machine_settings, load_machine_settings_checked, save_machine_settings,
+};
+pub use templates::{
+    Template, find_template, list_templates, rename_template, template_path, write_template,
 };
 pub use writer::{
     Autosaved, BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS,
@@ -122,6 +128,11 @@ impl AppDirs {
     /// run ended without a clean shutdown.
     pub fn run_markers_dir(&self) -> PathBuf {
         self.root.join("Running")
+    }
+
+    /// The workspace templates, `<name>.openlab`.
+    pub fn templates_dir(&self) -> PathBuf {
+        self.root.join("Templates")
     }
 
     pub fn recovery_dir(&self) -> PathBuf {

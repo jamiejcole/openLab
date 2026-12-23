@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 99,
+  "request": {
+    "type": "delete_template",
+    "name": "Panto"
+  }
+}

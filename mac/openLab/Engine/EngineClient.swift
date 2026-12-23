@@ -489,7 +489,8 @@ extension ClientMessage {
             // A first waveform reads the whole file on the engine's waveform reader, which fails it
             // itself after its timeout.
             case .new, .open, .openRecovery, .scanRecovery, .discardRecovery, .save, .saveAs, .relink, .waveform,
-                .inspectQlab, .importQlab:
+                .inspectQlab, .importQlab, .listTemplates, .saveTemplate, .newFromTemplate, .renameTemplate,
+                .deleteTemplate, .setDefaultTemplate:
                 return false
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,

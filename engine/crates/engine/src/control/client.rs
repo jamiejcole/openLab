@@ -99,6 +99,7 @@ impl Control {
             }
             Inbox::Doc(answer) => self.doc_answer(answer),
             Inbox::Copy(answer) => self.copy_answer(answer),
+            Inbox::Template(answer) => self.template_answer(answer),
             Inbox::Watch(WatchAnswer::Batch(batch)) => self.eng.watch_batches.push(batch),
             Inbox::Watch(WatchAnswer::BucketAnswered { bucket, healthy }) => {
                 self.eng.watch.watch_mut().answered(&bucket, healthy);
@@ -185,6 +186,14 @@ impl Control {
                     id,
                     request: request @ (Request::Save | Request::SaveAs { .. }),
                 } if self.cx_of(doc).is_some() => self.save(doc, id, request, to),
+                // Templates are the engine's: the workspace is only copied.
+                ClientMessage::Request {
+                    id,
+                    request: Request::SaveTemplate { name, replace },
+                } if self.cx_of(doc).is_some() => {
+                    self.save_template(doc, &name, replace, id, to);
+                    Flow::Continue
+                }
                 // The folder walk is the document worker's, not the doc's.
                 ClientMessage::Request {
                     id,
@@ -411,6 +420,22 @@ impl Control {
                     reply(to, ok(id, None));
                 }
                 Request::New {} => self.open_doc(DocSource::New, id, to),
+                Request::NewFromTemplate { name } => match name {
+                    Some(name) => {
+                        if let Some(name) = Self::template_name(&name, id, to) {
+                            self.open_doc(DocSource::Template(Some(name)), id, to);
+                        }
+                    }
+                    None => self.open_doc(DocSource::Template(None), id, to),
+                },
+                Request::ListTemplates => self.list_template_request(id, to),
+                Request::RenameTemplate { name, new_name } => {
+                    self.rename_template_request(&name, &new_name, id, to);
+                }
+                Request::DeleteTemplate { name } => self.delete_template(&name, id, to),
+                Request::SetDefaultTemplate { name } => {
+                    self.set_default_template(name.as_deref(), id, to);
+                }
                 Request::Open { path, recovery } => self.open_doc(
                     DocSource::Open {
                         path: PathBuf::from(path),
@@ -991,7 +1016,7 @@ impl DocCx<'_> {
                     buckets,
                 } => self.waveform(id, cue, (start, end, buckets), to),
                 // Saves come through [`Control::save`], which knows the other docs.
-                request => self.doc_request(id, request, to, Vec::new()),
+                request => self.doc_request(id, request, to, Default::default()),
             },
             ClientMessage::Goodbye { shutdown: true } => return Flow::Shutdown,
             // The network layer handles the handshake and closing.

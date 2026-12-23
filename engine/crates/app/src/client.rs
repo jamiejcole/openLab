@@ -1029,6 +1029,12 @@ fn has_deadline(message: &ClientMessage) -> bool {
         ClientMessage::Request { request, .. } => !matches!(
             request,
             Request::New {}
+                | Request::NewFromTemplate { .. }
+                | Request::ListTemplates
+                | Request::SaveTemplate { .. }
+                | Request::RenameTemplate { .. }
+                | Request::DeleteTemplate { .. }
+                | Request::SetDefaultTemplate { .. }
                 | Request::Open { .. }
                 | Request::OpenRecovery { .. }
                 | Request::ScanRecovery

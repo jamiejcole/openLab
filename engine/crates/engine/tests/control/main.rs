@@ -33,6 +33,7 @@ mod protocol;
 mod real_audio;
 mod seek;
 mod shutdown;
+mod templates;
 mod timecode;
 mod timecode_in;
 mod timing;

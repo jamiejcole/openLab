@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 97,
+  "request": {
+    "type": "new_from_template",
+    "name": "Panto"
+  }
+}

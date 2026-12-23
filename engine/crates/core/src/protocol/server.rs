@@ -299,6 +299,8 @@ pub enum ResultData {
     QlabReport(Box<crate::QlabReport>),
     /// Answer to `scan_recovery`, newest first.
     RecoveryEntries { entries: Vec<RecoveryEntryInfo> },
+    /// Answer to `list_templates`. Boxed, as the relink report is.
+    Templates(Box<TemplateList>),
     /// Answer to `log_tail`: the newest show-log entries, oldest first.
     LogTail {
         entries: Vec<LogEntry>,
@@ -785,6 +787,28 @@ pub enum OutputState {
     Failed,
 }
 
+/// The templates, by name. Blank is built in and not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateList {
+    pub templates: Vec<TemplateEntry>,
+    /// The template `new` copies; absent: Blank. It may name one that is gone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// The Templates folder (empty: this engine has none).
+    pub folder: String,
+    /// Why the list is empty or short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// One template in the Templates folder.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateEntry {
+    pub name: String,
+    /// It can be opened; an invalid one can only be renamed or deleted.
+    pub valid: bool,
+}
+
 /// One autosave file found by `scan_recovery`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryEntryInfo {
@@ -969,6 +993,9 @@ pub enum ErrorCode {
     AlreadyOpen,
     /// A file could not be read or written.
     Io,
+    /// A template of that name is there already (`save_template` without `replace`,
+    /// `rename_template`).
+    AlreadyExists,
     /// A show file the engine could not load (damaged, unreadable as JSON, over a limit, or not
     /// a show file; one from a newer openLab is `ShowFileTooNew`); also a QLab workspace file
     /// that is damaged or over a limit.

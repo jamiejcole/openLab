@@ -228,6 +228,16 @@ enum Request: Hashable, Sendable, Codable {
     case open(path: String, recovery: RecoveryChoice? = nil)
     case openRecovery(workspaceId: ModelID, pathHash: String? = nil, modifiedMs: Int64? = nil)
     case scanRecovery
+    /// The workspace templates on this machine (`ResultData.templates`).
+    case listTemplates
+    /// Saves this workspace as the template `name`; `replace` false refuses an existing one.
+    case saveTemplate(name: String, replace: Bool)
+    /// A new workspace copied from a template, nil for a blank one (`opened`).
+    case newFromTemplate(name: String?)
+    case renameTemplate(name: String, newName: String)
+    case deleteTemplate(name: String)
+    /// The template `new` copies; nil for blank.
+    case setDefaultTemplate(name: String?)
     /// Reads a QLab 5 workspace file for its report (`ResultData.qlabReport`); opens nothing.
     case inspectQlab(path: String)
     /// Opens a new, unsaved workspace converted from a QLab 5 workspace file (`opened`). An
@@ -387,6 +397,16 @@ enum Request: Hashable, Sendable, Codable {
             opt(&f, "modified_ms", m)
             return ("open_recovery", f)
         case .scanRecovery: return ("scan_recovery", [])
+        case .listTemplates: return ("list_templates", [])
+        case .saveTemplate(let n, let r): return ("save_template", [("name", n), ("replace", r)])
+        case .newFromTemplate(let n):
+            opt(&f, "name", n)
+            return ("new_from_template", f)
+        case .renameTemplate(let n, let to): return ("rename_template", [("name", n), ("new_name", to)])
+        case .deleteTemplate(let n): return ("delete_template", [("name", n)])
+        case .setDefaultTemplate(let n):
+            opt(&f, "name", n)
+            return ("set_default_template", f)
         case .inspectQlab(let p): return ("inspect_qlab", [("path", p)])
         case .importQlab(let p, let cues, let others, let patches, let outputs):
             f.append(("path", p))
@@ -515,6 +535,20 @@ enum Request: Hashable, Sendable, Codable {
                 pathHash: try c.decodeIfPresent(String.self, forKey: "path_hash"),
                 modifiedMs: try c.decodeIfPresent(Int64.self, forKey: "modified_ms"))
         case "scan_recovery": self = .scanRecovery
+        case "list_templates": self = .listTemplates
+        case "save_template":
+            self = .saveTemplate(
+                name: try c.decode(String.self, forKey: "name"),
+                replace: try c.decode(Bool.self, forKey: "replace"))
+        case "new_from_template":
+            self = .newFromTemplate(name: try c.decodeIfPresent(String.self, forKey: "name"))
+        case "rename_template":
+            self = .renameTemplate(
+                name: try c.decode(String.self, forKey: "name"),
+                newName: try c.decode(String.self, forKey: "new_name"))
+        case "delete_template": self = .deleteTemplate(name: try c.decode(String.self, forKey: "name"))
+        case "set_default_template":
+            self = .setDefaultTemplate(name: try c.decodeIfPresent(String.self, forKey: "name"))
         case "inspect_qlab": self = .inspectQlab(path: try c.decode(String.self, forKey: "path"))
         case "import_qlab":
             self = .importQlab(
