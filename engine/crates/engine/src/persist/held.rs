@@ -60,6 +60,17 @@ impl Holdings {
         self
     }
 
+    /// Whether a save or an open under way has yet to say which file it is at: a change that
+    /// must not cross it waits.
+    pub fn unresolved(&self) -> bool {
+        self.0.iter().any(|held| {
+            matches!(
+                held.by,
+                Holder::Saving | Holder::ClosedSaving | Holder::Opening
+            ) && held.key.get().is_none()
+        })
+    }
+
     /// Who holds the file at `path`, which `key` names: its [`super::file_key`] where the
     /// disk may be read, its [`lexical_key`] on the control thread.
     pub fn holder(&self, path: &Path, key: &str) -> Option<Holder> {

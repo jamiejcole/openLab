@@ -837,11 +837,11 @@ fn run(shared: &Shared, dirs: &AppDirs, hook: Option<&(dyn Fn(JobKind) + Send + 
         // A dropped receiver just means nobody waits for the answer.
         match next {
             Next::Save(mut job) => {
+                let key = super::file_key(&job.path);
+                let _ = job.resolved.set(key.clone());
                 if let Some(hook) = hook {
                     hook(JobKind::Save);
                 }
-                let key = super::file_key(&job.path);
-                let _ = job.resolved.set(key.clone());
                 let result = if job.others.holder(&job.path, &key).is_some() {
                     Err(PersistError::OpenElsewhere(job.path.clone()))
                 } else {

@@ -910,6 +910,10 @@ fn work(
         flags
             .template
             .store(matches!(job, DocJob::Template { .. }), Ordering::SeqCst);
+        // Said before the read: a template change waits for it.
+        if let DocJob::Open { path, resolved, .. } = &job {
+            let _ = resolved.set(file_key(path));
+        }
         if let Some(hook) = hook {
             (hook.0)();
         }
@@ -929,9 +933,8 @@ fn work(
                 others,
                 resolved,
             } => {
-                let key = file_key(&path);
-                let _ = resolved.set(key.clone());
-                if let Some(by) = others.holder(&path, &key) {
+                let key = resolved.get_or_init(|| file_key(&path));
+                if let Some(by) = others.holder(&path, key) {
                     failed(
                         ticket,
                         ErrorCode::AlreadyOpen,
@@ -3635,6 +3638,16 @@ impl Control {
     /// Templates threads abandoned on a stalled volume that have not ended yet.
     pub fn stuck_templates(&self) -> usize {
         self.eng.templates.stuck_threads()
+    }
+
+    /// A template change knows its files and waits for a save or an open to know theirs.
+    pub fn template_awaits_holders(&self) -> bool {
+        self.eng.templates.awaits_holders()
+    }
+
+    /// Template requests waiting or under way.
+    pub fn docs_busy_templates(&self) -> usize {
+        self.eng.templates.busy()
     }
 
     /// Document workers abandoned in a stalled read that have not returned yet.

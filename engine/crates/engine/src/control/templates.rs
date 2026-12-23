@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Instant;
 
-use crossbeam_channel::Sender;
+use crossbeam_channel::{Receiver, Sender};
 use openlab_core::protocol::{
     ErrorCode, LogLevel, RequestId, ResultData, TemplateEntry, TemplateList,
 };
@@ -26,7 +26,7 @@ use super::docs::{MAX_STUCK_WORKERS, load_show_text, random_id, read_show_text, 
 use super::inbox::reply;
 use super::{Control, DocId, Inbox, ReplyTx, fail, ok};
 use crate::persist::{
-    AppDirs, Holdings, Key, PersistError, Template, file_key, find_template, lexical_key,
+    AppDirs, Holder, Holdings, Key, PersistError, Template, file_key, find_template, lexical_key,
     list_templates, media_path, rename_template, template_path, write_template,
 };
 
@@ -191,6 +191,9 @@ impl Job {
 }
 
 pub(super) enum Done {
+    /// Not the end: a change has said which files it is at, and waits to be told who holds
+    /// files before it touches them.
+    Resolved,
     Listed {
         templates: Vec<TemplateEntry>,
         warning: Option<String>,
@@ -365,11 +368,15 @@ fn run(
 /// The templates a change is at, by name, each with its file's key once the thread has it.
 type Targets = Vec<(String, Key)>;
 
+/// What a change that has resolved its files is told.
+type Go = Result<Holdings, Failure>;
+
 struct Order {
     ticket: u64,
     folder: PathBuf,
     job: Job,
-    claimed: Holdings,
+    /// For a change: who holds files, or why it is not to be made.
+    go: Option<Receiver<Go>>,
     /// The keys of the templates it changes, for the thread to fill in.
     at: Targets,
     fault: bool,
@@ -391,6 +398,10 @@ struct Running {
     at: Targets,
     changes: bool,
     state: Arc<AtomicU8>,
+    /// Until the change is told to go ahead.
+    go: Option<Sender<Go>>,
+    /// The thread has said which files it is at.
+    resolved: bool,
 }
 
 /// Abandoned threads still stuck on a volume.
@@ -433,6 +444,12 @@ impl Templates {
     /// Abandoned threads not yet ended (tests wait on it).
     pub(super) fn stuck_threads(&self) -> usize {
         self.stuck.all.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn awaits_holders(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| r.resolved && r.go.is_some())
     }
 
     pub(super) fn busy(&self) -> usize {
@@ -508,13 +525,21 @@ fn spawn(
                     }
                     wanted
                 };
-                let result = run(
-                    &order.folder,
-                    order.job,
-                    &order.claimed,
-                    order.fault,
-                    &commit,
-                );
+                // A save or an open that began before these keys were said could not see the
+                // change: the control loop looks for them once it has them.
+                let held = match &order.go {
+                    Some(go) => {
+                        let _ = inbox.send(Inbox::Template(TemplateAnswer {
+                            ticket: order.ticket,
+                            result: Ok(Done::Resolved),
+                        }));
+                        go.recv()
+                            .unwrap_or_else(|_| Err((ErrorCode::Io, "given up".to_owned())))
+                    }
+                    None => Ok(Holdings::default()),
+                };
+                let result = held
+                    .and_then(|held| run(&order.folder, order.job, &held, order.fault, &commit));
                 guard.armed = false;
                 // Before the answer goes: the control loop then leaves the request to it.
                 let given_up = order.state.swap(FINISHED, Ordering::SeqCst) == GIVEN_UP;
@@ -694,7 +719,12 @@ impl Control {
                 }
                 continue;
             };
-            let claimed = self.holdings(None);
+            let (go, told) = if job.changes() {
+                let (go, told) = crossbeam_channel::bounded(1);
+                (Some(go), Some(told))
+            } else {
+                (None, None)
+            };
             let at: Targets = job
                 .at()
                 .into_iter()
@@ -716,7 +746,7 @@ impl Control {
                 ticket: templates.ticket,
                 folder,
                 job,
-                claimed,
+                go: told,
                 at: at.clone(),
                 fault,
                 state: Arc::clone(&state),
@@ -743,6 +773,8 @@ impl Control {
                     at,
                     changes,
                     state,
+                    go,
+                    resolved: false,
                 });
             } else {
                 templates.thread = None;
@@ -756,7 +788,38 @@ impl Control {
         }
     }
 
+    /// Tells a change that has its keys to go ahead, once every save and open under way has
+    /// its own: what it then holds against them, and they against it, is by file.
+    fn start_template_change(&mut self) {
+        let waiting = |r: &Running| r.resolved && r.go.is_some();
+        if !self.eng.templates.running.as_ref().is_some_and(waiting) {
+            return;
+        }
+        let held = self.holdings(None).without(Holder::TemplateChange);
+        if held.unresolved() {
+            return;
+        }
+        if let Some(go) = self
+            .eng
+            .templates
+            .running
+            .as_mut()
+            .and_then(|r| r.go.take())
+        {
+            let _ = go.send(Ok(held));
+        }
+    }
+
     pub(super) fn template_answer(&mut self, answer: TemplateAnswer) {
+        if let Ok(Done::Resolved) = answer.result {
+            if let Some(running) = &mut self.eng.templates.running
+                && running.ticket == answer.ticket
+            {
+                running.resolved = true;
+            }
+            self.start_template_change();
+            return;
+        }
         let running = self
             .eng
             .templates
@@ -787,6 +850,7 @@ impl Control {
         };
         let mut new_default = None;
         match done {
+            Done::Resolved => return,
             Done::Listed { templates, warning } => {
                 let default = default.map(|d| {
                     let key = template_key(&d);
@@ -870,14 +934,25 @@ impl Control {
     /// A template request unfinished after the read timeout answers `io`, and its thread is
     /// left to the volume it waits on.
     pub(super) fn check_stalled_template(&mut self) {
+        self.start_template_change();
         let now = self.eng.config.stall_clock.now();
         let timeout = self.eng.config.doc_timeout;
-        let Some(running) = self
-            .eng
-            .templates
-            .running
-            .take_if(|r| now.saturating_duration_since(r.started) >= timeout)
-        else {
+        let late = |r: &Running| now.saturating_duration_since(r.started) >= timeout;
+        // One waiting for a save or an open is refused: its thread is well.
+        if let Some(running) = &mut self.eng.templates.running
+            && late(running)
+            && running.resolved
+            && let Some(go) = running.go.take()
+        {
+            let _ = go.send(Err((
+                ErrorCode::CommandRefused,
+                "a workspace is still being saved or opened: nothing was changed; try again"
+                    .to_owned(),
+            )));
+            running.started = now;
+            return;
+        }
+        let Some(running) = self.eng.templates.running.take_if(|r| late(r)) else {
             return;
         };
         // Counted before the state moves, so the thread's take-back never comes first.

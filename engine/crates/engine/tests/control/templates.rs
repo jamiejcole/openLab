@@ -1361,3 +1361,67 @@ fn a_stalled_templates_folder_holds_up_nobody_else() {
         );
     }
 }
+
+/// A save as through a link to a template and a replace of that template, each asked before
+/// the other could know which file it is at: one of the two is refused.
+#[cfg(unix)]
+#[test]
+fn a_save_and_a_template_change_that_cross_do_not_both_go_through() {
+    // The save has no key yet (it waits behind another save); the change has none yet (its
+    // thread has not run); and the save never gets one.
+    for case in ["save first", "change first", "save stuck"] {
+        let (writer, held, time) = (Gate::default(), Gate::default(), ProbeTime::new());
+        let hooks = (writer.hook(), held.hook(), time.clock());
+        let mut r = rig_tweak(memos(&[1]), env(), |c| {
+            c.save_hook = Some(SaveHook(Arc::new(move |_| (hooks.0.0)())));
+            c.template_hook = Some(hooks.1);
+            c.stall_clock = hooks.2;
+        });
+        let _release = Release(vec![writer.clone(), held.clone()]);
+        put(&r, "Tour", &memos(&[5]));
+        let before = fs::read(file(&r, "Tour")).unwrap();
+        let link = r.env.show_dir().join("Linked.openlab");
+        std::os::unix::fs::symlink(file(&r, "Tour"), &link).unwrap();
+        let save_as = |path: &Path| Request::SaveAs {
+            path: path.to_string_lossy().into_owned(),
+        };
+        let replace = Request::SaveTemplate {
+            name: "Tour".into(),
+            replace: true,
+        };
+        ok(request(&mut r.s, save_as(&r.env.show_path())));
+
+        if case == "change first" {
+            held.armed.store(true, Ordering::SeqCst);
+            let mut changed = post(&mut r, replace);
+            assert!(r.s.wait_for(|_| held.entered.load(Ordering::SeqCst)));
+            ok(ask(&mut r, save_as(&link)));
+            let saved = fs::read(file(&r, "Tour")).unwrap();
+            held.release();
+            assert!(r.s.wait_for(|c| c.docs_busy() == 0));
+            assert_eq!(code(answer(&mut changed)), ErrorCode::AlreadyOpen);
+            assert_eq!(fs::read(file(&r, "Tour")).unwrap(), saved);
+            continue;
+        }
+        writer.armed.store(true, Ordering::SeqCst);
+        let _first = post(&mut r, Request::Save);
+        assert!(r.s.wait_for(|_| writer.entered.load(Ordering::SeqCst)));
+        let mut saved = post(&mut r, save_as(&link));
+        let mut changed = post(&mut r, replace);
+        // The change has its keys and waits for the save's.
+        assert!(r.s.wait_for(|c| c.template_awaits_holders()), "{case}");
+        assert!(changed.try_recv().is_err(), "{case}");
+        if case == "save stuck" {
+            time.advance(Duration::from_secs(21));
+            assert!(r.s.wait_for(|c| c.docs_busy_templates() == 0));
+            assert_eq!(code(answer(&mut changed)), ErrorCode::CommandRefused);
+            assert_eq!(fs::read(file(&r, "Tour")).unwrap(), before);
+        } else {
+            writer.release();
+            assert!(r.s.wait_for(|c| c.docs_busy() == 0));
+            ok(answer(&mut saved));
+            assert_eq!(code(answer(&mut changed)), ErrorCode::AlreadyOpen);
+            assert_ne!(fs::read(file(&r, "Tour")).unwrap(), before);
+        }
+    }
+}
