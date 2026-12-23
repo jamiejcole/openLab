@@ -239,9 +239,9 @@ impl App {
     }
 
     /// Says why something asked of another computer's show was not done.
-    pub(super) fn refuse_remote(&mut self, key: DocKey, text: String) {
+    pub(super) fn refuse_remote(&mut self, key: DocKey, text: String, code: Option<ErrorCode>) {
         if let Some(doc) = self.client.doc_mut(key) {
-            doc.refuse(text);
+            doc.refuse(text, code);
         }
     }
 
@@ -327,13 +327,15 @@ impl App {
         if doc.is_remote() {
             // Where a show is first saved is chosen on its own computer.
             if path.is_none() {
-                self.refuse_remote(key, strings::collab::NEVER_SAVED.to_owned());
+                self.refuse_remote(key, strings::collab::NEVER_SAVED.to_owned(), None);
                 return;
             }
             let call = self.client.request(key, Request::Save);
             self.then(call, move |app, answer| match answer {
                 Ok(_) => app.notice(key, strings::SAVED),
-                Err(failure) => app.refuse_remote(key, strings::failure(&failure)),
+                Err(failure) => {
+                    app.refuse_remote(key, strings::failure(&failure), failure.code());
+                }
             });
             return;
         }

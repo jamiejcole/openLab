@@ -18,6 +18,13 @@ pub const REFUSAL_FOR: f64 = 12.0;
 const SIDE: f32 = 12.0;
 const GAP: f32 = 16.0;
 const FONT: f32 = 12.0;
+/// Less room than this says nothing: beside a lost link's message a refusal is then left out.
+const LEAST_REFUSAL: f32 = 120.0;
+/// The most of the strip a refusal takes while the link is up.
+const REFUSAL_SHARE: f32 = 0.75;
+/// How strongly cues and what stands by are drawn while the link is down: as they last were, not
+/// as they are.
+const STALE: f32 = 0.5;
 /// The strip's own colour, and the caution's while the link is down: the same in both looks, with
 /// words that read on each.
 const FACE: Color32 = Color32::from_rgb(51, 92, 120);
@@ -38,30 +45,62 @@ pub fn show(ui: &mut Ui, view: &View<'_>) {
     let row = whole.shrink2(vec2(SIDE, 0.0));
     let state = words::strip(host, remote);
     let tip = remote.map_or_else(|| state.clone(), |r| format!("{state}\n{}", r.address));
-    // Whose show it is gives way first: why something was not done is what the operator is after.
-    let refusal = refusal(view);
-    let wide = refusal.map_or(0.0, |text| {
-        let font = FontId::proportional(FONT);
+    let wide = |text: &str, font: FontId| {
         let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
-        (galley.size().x.ceil() + GAP).min(row.width() * 0.75)
+        galley.size().x.ceil()
+    };
+    let refusal = refusal(view).and_then(|text| {
+        let wanted = wide(text, FontId::proportional(FONT));
+        let room = if down {
+            // A lost link comes first: a refusal takes what room its message leaves, or none.
+            let left = row.width() - GAP - wide(&state, semibold(FONT));
+            (left >= wanted.min(LEAST_REFUSAL)).then_some(left)
+        } else {
+            Some((row.width() * REFUSAL_SHARE).floor())
+        };
+        room.map(|room| (text, wanted.min(room) + GAP))
     });
+    let wide_refusal = refusal.map_or(0.0, |(_, room)| room);
+    // A computer's name too long for the strip is cut in its middle, never the words after it.
+    let room = row.width() - wide_refusal;
+    let state = if wide(&state, semibold(FONT)) > room {
+        let left = room - wide(&words::strip("", remote), semibold(FONT));
+        let name = super::controls::middle_cut(ui.painter(), host, left.max(0.0), &semibold(FONT));
+        words::strip(&name, remote)
+    } else {
+        state
+    };
     line(
         ui,
-        row.with_max_x(row.right() - wide),
+        row.with_max_x(row.right() - wide_refusal),
         &state,
         semibold(FONT),
         ink,
         false,
     )
     .on_hover_text(tip);
-    if let Some(text) = refusal {
-        let cell = row.with_min_x(row.right() - wide + GAP);
+    if let Some((text, room)) = refusal {
+        let cell = row.with_min_x(row.right() - room + GAP);
         line(ui, cell, text, FontId::proportional(FONT), ink, true).on_hover_text(text);
         let left = REFUSAL_FOR - (view.now - view.win.refused_at);
         ui.ctx()
             .request_repaint_after(Duration::from_secs_f64(left.clamp(0.01, REFUSAL_FOR)));
     }
     ui.allocate_rect(whole, Sense::hover());
+}
+
+/// Draws a part of the window that shows cues: while the link is down dimmed, with no colour of a
+/// cue that plays or waits.
+pub fn as_last_seen(ui: &mut Ui, view: &mut View<'_>, draw: impl FnOnce(&mut Ui, &mut View<'_>)) {
+    if !view.doc.link_down() {
+        return draw(ui, view);
+    }
+    let (look, opacity) = (view.look, ui.opacity());
+    view.look = look.at_rest();
+    ui.multiply_opacity(STALE);
+    draw(ui, view);
+    ui.set_opacity(opacity);
+    view.look = look;
 }
 
 /// Why the last thing asked for was not done, while it is still to be read.

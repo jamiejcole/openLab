@@ -290,7 +290,7 @@ impl App {
             Press::HotkeyDown(hotkey)
                 if self.doc(key).is_some_and(Doc::is_remote) && !self.fires_here(&hotkey) =>
             {
-                self.refuse_remote(key, strings::collab::HOTKEY.to_owned());
+                self.refuse_remote(key, strings::collab::HOTKEY.to_owned(), None);
             }
             Press::HotkeyDown(hotkey) => {
                 self.client.hotkey(&hotkey, HotkeyPhase::Down);
@@ -586,7 +586,7 @@ impl App {
     fn refuses(&mut self, key: DocKey, code: Option<ErrorCode>) -> bool {
         let Some(code) = code else { return false };
         let failure = Failure::Engine(ErrorBody::new(code, String::new()));
-        self.refuse_remote(key, strings::failure(&failure));
+        self.refuse_remote(key, strings::failure(&failure), Some(code));
         true
     }
 
@@ -594,7 +594,7 @@ impl App {
     fn refuses_files(&mut self, key: DocKey) -> bool {
         let remote = self.doc(key).is_some_and(Doc::is_remote);
         if remote {
-            self.refuse_remote(key, strings::collab::FILES.to_owned());
+            self.refuse_remote(key, strings::collab::FILES.to_owned(), None);
         }
         remote
     }

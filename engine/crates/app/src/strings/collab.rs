@@ -29,9 +29,14 @@ pub fn connecting(address: &str) -> String {
     format!("Connecting to {address}\u{2026}")
 }
 
-/// Why a computer could not be joined.
-pub fn join_refused(body: &ErrorBody) -> Option<String> {
+/// Why the computer at `address` could not be joined.
+pub fn join_refused(body: &ErrorBody, address: &str) -> Option<String> {
     let text = match body.code {
+        ErrorCode::HostUnreachable => {
+            return Some(format!(
+                "No answer from {address}. Check that the show is open there, that other computers may join it, and that both are on the same network."
+            ));
+        }
         ErrorCode::BadRequest => {
             "That address or code cannot be right. An address reads like 192.168.1.20, a code has 10 letters and digits."
         }
@@ -47,7 +52,9 @@ pub fn join_refused(body: &ErrorBody) -> Option<String> {
 }
 
 // A window on another computer's show
-pub const FILES: &str = "Files are chosen on the show computer.";
+pub const FILES: &str = "Files can only be chosen on the show computer.";
+pub const FILE_MISSING: &str = "Missing. Choose it on the show computer.";
+pub const FILE_UNSUPPORTED: &str = "Unplayable. Change it on the show computer.";
 pub const HOTKEY: &str = "Cue hotkeys of this show work on the show computer only.";
 pub const NEVER_SAVED: &str =
     "Not saved: this show has no file yet. Save it on the show computer first.";
@@ -94,12 +101,14 @@ pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str 
 pub fn refused(body: &ErrorBody) -> Option<String> {
     let text = match body.code {
         ErrorCode::HostOnly => "Only the show computer can do that.",
-        ErrorCode::NoAccess => "The show computer does not allow this computer to do that.",
+        ErrorCode::NoAccess => {
+            "Not done: this computer needs View. Have it ticked on the show computer."
+        }
         ErrorCode::NeedsEdit => {
-            "Not changed: this computer may not edit this show. Edit is ticked on the show computer."
+            "Not changed: this computer needs Edit. Have it ticked on the show computer."
         }
         ErrorCode::NeedsControl => {
-            "Not done: this computer may not run this show. Control is ticked on the show computer."
+            "Not done: this computer needs Control. Have it ticked on the show computer."
         }
         ErrorCode::ShowModeViewOnly => {
             "Not done: the show computer is in Show Mode, and other computers only watch."
@@ -192,8 +201,25 @@ pub const FORGET_TIP: &str = "Lets the computer go. It needs a new code to come 
 pub const UNSUPPORTED: &str =
     "Sharing is not available until openLab has been closed and opened again.";
 
+/// Why nobody can join, and what to do about it. `why`: the engine's words, which name the port
+/// when it cannot be had.
 pub fn problem(why: &str) -> String {
-    format!("There is a problem with joining: {why}")
+    let after = why.split_once("port ").map_or("", |(_, rest)| rest);
+    let digits = after.find(|c: char| !c.is_ascii_digit());
+    let port = after.split_at(digits.unwrap_or(after.len())).0;
+    if port.is_empty() {
+        return format!("There is a problem with joining: {why}");
+    }
+    if why.contains("in use") {
+        return format!(
+            "Nobody can join: another program on this computer uses port {port}. Quit that program; openLab then tries again by itself."
+        );
+    }
+    let reason = why.rsplit(": ").next().unwrap_or(why);
+    let reason = reason.split(" (os error").next().unwrap_or(reason);
+    format!(
+        "Nobody can join: port {port} cannot be used ({reason}). Restart this computer if it stays so."
+    )
 }
 
 /// `ABCDE-FGHJK`: a code is read and typed more easily in two halves.

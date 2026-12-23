@@ -234,7 +234,7 @@ impl App {
             let call = self.client.close(key, true);
             self.then(call, move |app, answer| {
                 if let Err(failure) = answer {
-                    app.refuse_remote(key, strings::failure(&failure));
+                    app.refuse_remote(key, strings::failure(&failure), failure.code());
                 }
             });
         }

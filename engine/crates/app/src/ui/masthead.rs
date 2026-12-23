@@ -113,12 +113,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         return;
     }
     let standby_rect = egui::Rect::from_min_size(right.min, vec2(right.width(), m.standby_box));
-    standing_by(ui, view, standby, standby_rect, m.standby_font);
     let notes_rect = egui::Rect::from_min_max(
         egui::pos2(right.left(), standby_rect.bottom() + BOX_GAP),
         right.max,
     );
-    notes(ui, view, noted, notes_rect, m.notes_font);
+    super::remote_strip::as_last_seen(ui, view, |ui, view| {
+        standing_by(ui, view, standby, standby_rect, m.standby_font);
+        notes(ui, view, noted, notes_rect, m.notes_font);
+    });
 }
 
 /// The notes field here: apart from the inspector's, which may be open on the same cue.

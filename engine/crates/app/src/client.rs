@@ -128,6 +128,8 @@ pub struct Doc {
     /// Another computer's show: why the last thing asked of it was not done, and how many such
     /// there have been. The window says it on its strip.
     pub refused: Option<String>,
+    /// What that refusal rests on: it goes once that is over (`Doc::drop_untrue_refusal`).
+    pub(crate) refused_for: Option<ErrorCode>,
     pub refused_count: u64,
     /// This app asked for it to be closed: its end is no news.
     closing: bool,
@@ -151,6 +153,7 @@ impl Doc {
             turned_down: HashSet::new(),
             snapshot_asked: false,
             refused: None,
+            refused_for: None,
             refused_count: 0,
             closing: false,
         }
@@ -158,11 +161,24 @@ impl Doc {
 }
 
 impl Doc {
+    /// Takes in what the engine says of the workspace. In another computer's show a change of what
+    /// is allowed, or of the link, ends a refusal it makes untrue.
+    pub fn receive(&mut self, message: ServerMessage) -> Applied {
+        let before = self.is_remote().then(|| self.standing());
+        let applied = self.store.apply(message);
+        if before.is_some_and(|b| b != self.standing()) {
+            self.drop_untrue_refusal();
+        }
+        applied
+    }
+
     /// Says why something asked of another computer's show was not done.
-    pub fn refuse(&mut self, text: impl Into<String>) {
+    /// `code`: what it rests on; `None`: it stays its time.
+    pub fn refuse(&mut self, text: impl Into<String>, code: Option<ErrorCode>) {
         let text = text.into();
         applog::log(&text);
         self.refused = Some(text);
+        self.refused_for = code;
         self.refused_count += 1;
     }
 
@@ -702,7 +718,7 @@ impl Client {
             }
         } else if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
             if doc.is_remote() {
-                doc.refuse(text);
+                doc.refuse(text, failure.code());
             } else {
                 doc.notice(text);
             }
@@ -949,6 +965,7 @@ impl Client {
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     snapshot_asked: false,
                     refused: None,
+                    refused_for: None,
                     refused_count: 0,
                     closing: false,
                 });
@@ -962,7 +979,7 @@ impl Client {
         let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) else {
             return;
         };
-        if doc.store.apply(message) == Applied::Gap {
+        if doc.receive(message) == Applied::Gap {
             self.resync(conn);
         }
     }

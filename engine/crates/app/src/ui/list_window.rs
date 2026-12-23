@@ -313,7 +313,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
                 view.win.new_drag = Some(kind);
                 view.win.foreign = Some(foreign);
             }
-            cue_list::show(ui, view);
+            super::remote_strip::as_last_seen(ui, view, cue_list::show);
             if view.win.foreign.take().is_some() {
                 view.win.new_drag = None;
             }

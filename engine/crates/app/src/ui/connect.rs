@@ -22,8 +22,8 @@ use super::{App, window_icon};
 use crate::client::{Answer, Failure};
 use crate::strings::{self, collab as words};
 
-const SIZE: egui::Vec2 = vec2(460.0, 420.0);
-const LEAST: egui::Vec2 = vec2(420.0, 380.0);
+const SIZE: egui::Vec2 = vec2(460.0, 460.0);
+const LEAST: egui::Vec2 = vec2(420.0, 440.0);
 const LABELS: f32 = 64.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 36.0;
@@ -175,7 +175,7 @@ impl App {
                 let call = self.client.app_request(Request::ForgetHost { key });
                 self.then(call, |app, answer| {
                     if let Err(failure) = answer {
-                        app.connect.say(reason(&failure));
+                        app.connect.say(strings::failure(&failure));
                     }
                     app.read_hosts();
                 });
@@ -189,6 +189,7 @@ impl App {
         self.connect.attempt += 1;
         let mine = self.connect.attempt;
         self.connect.message = Some((words::connecting(&address), false));
+        let asked = address.clone();
         let call = self.client.app_request(Request::JoinShow {
             address,
             code,
@@ -196,16 +197,16 @@ impl App {
         });
         self.then(call, move |app, answer| {
             let wanted = app.connect.attempt == mine;
-            app.join_answered(answer, wanted);
+            app.join_answered(answer, wanted, &asked);
         });
     }
 
-    fn join_answered(&mut self, answer: Answer, wanted: bool) {
+    fn join_answered(&mut self, answer: Answer, wanted: bool, address: &str) {
         let data = match answer {
             Ok(body) => body.data,
             Err(failure) if wanted => {
                 self.connect.busy = false;
-                self.connect.say(reason(&failure));
+                self.connect.say(reason(&failure, address));
                 // The code is what is wrong or missing: the caret goes there.
                 if matches!(
                     failure.code(),
@@ -254,9 +255,9 @@ impl App {
     }
 }
 
-fn reason(failure: &Failure) -> String {
+fn reason(failure: &Failure, address: &str) -> String {
     match failure {
-        Failure::Engine(body) => words::join_refused(body),
+        Failure::Engine(body) => words::join_refused(body, address),
         _ => None,
     }
     .unwrap_or_else(|| strings::failure(failure))
@@ -310,7 +311,11 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
     if state.address != before {
         state.shows.clear();
     }
-    if !state.shows.is_empty() {
+    // The place of the menu is kept while it is not there: nothing under the fields moves as it
+    // comes.
+    if state.shows.is_empty() {
+        ui.allocate_space(vec2(width, Size::Regular.field_height()));
+    } else {
         row(ui, words::SHOW, &mut |ui, w| {
             let now = state.shows.get(state.chosen).map_or("", |s| &s.name);
             let mut chosen = state.chosen;
@@ -385,7 +390,7 @@ fn join_typed(state: &mut State) -> Option<Asked> {
     let wrong = chosen.is_none() && !typed.is_empty() && code.is_none();
     if wrong || CollabAddress::parse(&address).is_none() {
         let refusal = openlab_core::protocol::ErrorBody::new(ErrorCode::BadRequest, String::new());
-        state.say(reason(&Failure::Engine(refusal)));
+        state.say(reason(&Failure::Engine(refusal), &address));
         return None;
     }
     Some(Asked::Join {

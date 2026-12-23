@@ -363,13 +363,20 @@ pub fn path_items(path: &str) -> Vec<ctl::PathItem> {
 }
 
 /// The file problem a cue's file has, in the few words said beside it.
+/// Another computer's is chosen again there only.
 fn file_note(store: &Store, cue: &Cue) -> Option<(&'static str, String)> {
+    let remote = store.host.is_some();
     store.problems(cue.id).iter().find_map(|p| {
         let words = match p {
+            WireProblem::MediaMissing { .. } if remote => strings::collab::FILE_MISSING,
+            WireProblem::MediaUnsupported { .. } if remote => strings::collab::FILE_UNSUPPORTED,
             WireProblem::MediaMissing { .. } => strings::FILE_MISSING,
             WireProblem::MediaUnsupported { .. } => strings::FILE_UNSUPPORTED,
             _ => return None,
         };
+        if remote {
+            return Some((words, words.to_owned()));
+        }
         Some((
             words,
             problems(std::slice::from_ref(p), store, cue.kind.type_name()).join(" "),
@@ -520,8 +527,16 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     let single = !path.is_empty() && !chosen.many();
     // Another computer's files are shown and chosen there.
     let remote = view.doc.is_remote();
+    // Nor is one let go of here: it could not be chosen again.
     let clear = ui
-        .add_enabled_ui(single, |ui| glyph(ui, "field-clear", strings::CLEAR_TARGET))
+        .add_enabled_ui(single && !remote, |ui| {
+            let button = glyph(ui, "field-clear", strings::CLEAR_TARGET);
+            button.on_disabled_hover_text(if remote {
+                strings::collab::FILES
+            } else {
+                strings::CLEAR_TARGET
+            })
+        })
         .inner;
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Media { value: None });

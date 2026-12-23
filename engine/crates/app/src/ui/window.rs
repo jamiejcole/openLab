@@ -812,7 +812,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
-        .show(ui, |ui| cue_list::show(ui, view));
+        .show(ui, |ui| {
+            remote_strip::as_last_seen(ui, view, cue_list::show)
+        });
 
     super::status::window(ui.ctx(), view);
     super::about::window(ui.ctx(), view);

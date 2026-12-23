@@ -26,8 +26,11 @@ use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::store::Store;
 use openlab_app::strings::{self, collab as words};
 use openlab_app::ui::settings::Page;
-use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, WireCueState};
-use openlab_core::{Command, CueProperty, MediaRef};
+use openlab_core::protocol::{
+    ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
+    WireCueState,
+};
+use openlab_core::{CollabRights, Command, CueProperty, MediaRef};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -257,6 +260,46 @@ fn refused(code: ErrorCode) -> String {
     strings::failure(&Failure::Engine(ErrorBody::new(code, String::new())))
 }
 
+/// The link to Booth as Laptop's engine would tell it, with every right while it is up.
+fn link(s: &mut Screen, link: RemoteLink) {
+    let up = link == RemoteLink::Connected;
+    let state = RemoteShowState {
+        host: "Booth".into(),
+        address: "127.0.0.1:53100".into(),
+        rights: CollabRights {
+            view: true,
+            edit: up,
+            control: up,
+        },
+        link,
+    };
+    let key = s.window().key;
+    let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+    doc.receive(ServerMessage::RemoteShow {
+        state: Box::new(state),
+    });
+    s.frame();
+    s.frame();
+}
+
+/// Where words are drawn, whatever cuts them, and how strongly.
+fn drawn(s: &Screen, words: &str) -> Option<(egui::Rect, u8)> {
+    fn find(shape: &egui::Shape, words: &str) -> Option<(egui::Rect, u8)> {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().find_map(|s| find(s, words)),
+            egui::Shape::Text(t) if t.galley.text() == words => {
+                let rows = t.galley.rows.iter();
+                let inked = rows.flat_map(|r| &r.row.visuals.mesh.vertices);
+                let strength = inked.map(|v| v.color.a()).max().unwrap_or(0);
+                Some((t.visual_bounding_rect(), strength))
+            }
+            _ => None,
+        }
+    }
+    let shapes = &s.h.output().shapes;
+    shapes.iter().find_map(|c| find(&c.shape, words))
+}
+
 fn kill(s: &Screen) {
     let launch = common::launch(s.dir.path());
     let pid = read_info(&launch.info_path()).unwrap().pid;
@@ -383,12 +426,100 @@ fn a_show_joined_while_one_here_is_in_show_mode_opens_behind_it_and_connect_is_o
 }
 
 #[test]
+fn the_menu_of_several_shows_appears_without_moving_or_narrowing_the_fields() {
+    let mut laptop = computer("Laptop");
+    laptop.click_button(words::CONNECT_TITLE);
+    laptop.type_in(words::ADDRESS, "192.168.1.20");
+    let fields = |s: &Screen| {
+        [words::ADDRESS, words::CODE].map(|name| {
+            let mut all = s.h.query_all_by_label(name);
+            let field = all.find(|n| n.accesskit_node().role() == Role::TextInput);
+            field.unwrap().rect()
+        })
+    };
+    let before = (fields(&laptop), laptop.at(words::RECENT));
+    laptop.h.state_mut().connect.shows = vec![SharedShow {
+        workspace_id: openlab_core::WorkspaceId(uuid::Uuid::from_u128(1)),
+        name: "Hamlet".into(),
+    }];
+    laptop.frame();
+    laptop.frame();
+    assert!(laptop.shows("Hamlet"));
+    assert_eq!((fields(&laptop), laptop.at(words::RECENT)), before);
+}
+
+#[test]
+fn a_computer_that_does_not_answer_is_named_with_what_to_check() {
+    let mut laptop = computer("Laptop");
+    laptop.click_button(words::CONNECT_TITLE);
+    // Nothing listens there: the port was free a moment ago.
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = free.local_addr().unwrap().to_string();
+    drop(free);
+    laptop.type_in(words::ADDRESS, &address);
+    laptop.type_in(words::CODE, "00000-00000");
+    laptop.click_button(words::CONNECT);
+    laptop.until("the answer", |s| !s.h.state().connect.busy);
+    assert!(laptop.shows(&format!("No answer from {address}.")));
+    assert!(laptop.shows("the show is open there"));
+}
+
+#[test]
+fn a_port_in_use_is_named_and_the_address_keeps_its_place_with_no_code_left_below_it() {
+    let mut booth = computer("Booth");
+    open_show(&mut booth, "Demo");
+    booth.key(CTRL, Key::Comma);
+    booth.click(words::PAGE);
+    booth.settle();
+    let long = "The rehearsal room's old computer beside the piano";
+    let say = |s: &mut Screen, more: serde_json::Value| {
+        let mut state = serde_json::json!({
+            "sharing": true, "addresses": ["192.168.1.20:53100"],
+            "guests": [{ "key": "a".repeat(64), "name": long,
+                "rights": { "view": true, "edit": false, "control": false } }]
+        });
+        state
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let message = serde_json::json!({ "type": "collaboration", "state": state });
+        let key = s.window().key;
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        doc.receive(serde_json::from_value(message).unwrap());
+        s.frame();
+        s.frame();
+    };
+    let code = serde_json::json!({ "code": { "code": "7KQ2MXW9PD", "expires_in": 500 } });
+    say(&mut booth, code);
+    assert!(booth.shows(words::PAGE_CODE));
+    let address = "192.168.1.20:53100";
+    let before = booth.at(address);
+    // At the page's left edge, as the tick above it.
+    let margin = booth.at(words::SHARE).left();
+    assert!((booth.at(words::PAGE_ADDRESS).left() - margin).abs() < 2.0);
+    let computers = booth.at(words::COMPUTERS);
+    say(
+        &mut booth,
+        serde_json::json!({
+            "error": "other computers cannot join: port 53100 cannot be used: it is already in use"
+        }),
+    );
+    assert_eq!(booth.at(address), before);
+    assert!(booth.shows("another program on this computer uses port 53100"));
+    assert!(!booth.shows(words::PAGE_CODE));
+    assert!((booth.at(words::COMPUTERS).top() - computers.top()).abs() < 12.0);
+    // The name has the free room beside it.
+    let name = drawn(&booth, long).expect("the whole name").0;
+    assert!(name.width() > 200.0 && name.right() < booth.at(words::COL_PLACE).left());
+}
+
+#[test]
 fn the_versions_of_both_computers_are_named_when_they_differ() {
     let body = ErrorBody {
         version: Some("9.8.7".into()),
         ..ErrorBody::new(ErrorCode::OtherVersion, String::new())
     };
-    let said = words::join_refused(&body).unwrap();
+    let said = words::join_refused(&body, "").unwrap();
     assert!(said.contains("9.8.7") && said.contains(env!("CARGO_PKG_VERSION")));
 }
 
@@ -816,6 +947,110 @@ fn a_lost_connection_greys_the_remote_window_says_so_and_nothing_pressed_meanwhi
 }
 
 #[test]
+fn giving_the_missing_right_takes_the_refusal_away_at_once_and_an_event_stays() {
+    let mut pair = Pair::joined(false, false);
+    pair.laptop.key(NONE, Key::Space);
+    let said = pair.laptop.strip();
+    assert_eq!(said, refused(ErrorCode::NeedsControl));
+    assert!(
+        said.contains("Have it ticked on the show computer"),
+        "{said}"
+    );
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    let tick = |pair: &mut Pair, right| {
+        let name = words::of_computer(right, "Laptop");
+        let at = pair.booth.by_role(Role::CheckBox, &name).unwrap();
+        pair.booth.click_at(at, NONE);
+    };
+    tick(&mut pair, words::CONTROL);
+    pair.until("Control", |_, l| l.doc().control_refusal().is_none());
+    assert_eq!(pair.laptop.doc().refused, None);
+    assert!(!pair.laptop.shows(&said));
+    // What happened to one press is as true as before.
+    let late = refused(ErrorCode::TooLate);
+    let key = pair.laptop.window().key;
+    let doc = pair.laptop.h.state_mut().client.doc_mut(key).unwrap();
+    doc.refuse(late.clone(), Some(ErrorCode::TooLate));
+    tick(&mut pair, words::EDIT);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
+    assert_eq!(pair.laptop.strip(), late);
+}
+
+#[test]
+fn a_lost_links_message_stands_whole_beside_a_refusal_and_a_long_name_is_cut_in_its_middle() {
+    let mut pair = Pair::joined(false, true);
+    let laptop = &mut pair.laptop;
+    laptop.h.set_size(egui::vec2(800.0, 560.0));
+    link(laptop, RemoteLink::Retrying);
+    laptop.key_unanswered(NONE, Key::Space);
+    let lost = "No connection to Booth. The show goes on there. Trying again\u{2026}";
+    let message = drawn(laptop, lost).expect("the whole message").0;
+    let refusal = drawn(laptop, &refused(ErrorCode::HostUnreachable));
+    let refusal = refusal.expect("there is room for the refusal").0;
+    assert!(refusal.left() > message.right() && refusal.right() <= 800.0);
+
+    let long = format!("The rehearsal room's computer {}old", "very ".repeat(30));
+    let key = laptop.window().key;
+    laptop.h.state_mut().client.doc_mut(key).unwrap().store.host = Some(long);
+    laptop.frame();
+    laptop.frame();
+    let all = laptop.drawn();
+    let (said, at) = (all.iter())
+        .find(|(text, _)| text.starts_with("No connection to The"))
+        .expect("the message");
+    assert!(
+        said.ends_with("old. The show goes on there. Trying again\u{2026}"),
+        "{said}"
+    );
+    assert!(at.right() <= 800.0, "{at}");
+    assert!(drawn(laptop, &refused(ErrorCode::HostUnreachable)).is_none());
+}
+
+#[test]
+fn the_link_back_takes_its_refusal_away_and_the_cues_are_dimmed_only_while_it_is_down() {
+    let mut pair = Pair::joined(false, true);
+    pair.laptop.key(NONE, Key::Space);
+    pair.until("it plays", |_, l| l.state_of(1) == WireCueState::Running);
+    pair.booth.advance(0.5);
+    pair.until("its progress", |_, l| {
+        l.store().progress.contains_key(&cue_id(1))
+    });
+    let laptop = &mut pair.laptop;
+    // A selected row's marks are white: the other one is selected.
+    let row = laptop.row(TWO).center();
+    laptop.click_at(row, NONE);
+    let green = openlab_app::ui::theme::Look::of(true).green;
+    let greens = |s: &Screen| {
+        fn count(shape: &egui::Shape, green: egui::Color32) -> usize {
+            match shape {
+                egui::Shape::Vec(all) => all.iter().map(|s| count(s, green)).sum(),
+                egui::Shape::Rect(r) => {
+                    usize::from(r.stroke.color == green && r.rect.height() < 40.0)
+                }
+                _ => 0,
+            }
+        }
+        let shapes = &s.h.output().shapes;
+        shapes.iter().map(|c| count(&c.shape, green)).sum::<usize>()
+    };
+    let strength = |s: &Screen| drawn(s, "cue 1").expect("the row").1;
+    let live = strength(laptop);
+    assert_eq!(greens(laptop), 1, "its progress is green");
+
+    link(laptop, RemoteLink::Retrying);
+    let dimmed = strength(laptop);
+    assert!(dimmed < live / 3 * 2, "{dimmed} of {live}");
+    assert_eq!(greens(laptop), 0);
+    laptop.key_unanswered(NONE, Key::Space);
+    assert_eq!(laptop.strip(), refused(ErrorCode::HostUnreachable));
+
+    link(laptop, RemoteLink::Connected);
+    assert_eq!(laptop.doc().refused, None);
+    assert_eq!((strength(laptop), greens(laptop)), (live, 1));
+}
+
+#[test]
 fn a_late_go_says_why_nothing_started() {
     // The show computer judges how late a GO is (its engine's tests); the window says what it
     // answered.
@@ -825,7 +1060,7 @@ fn a_late_go_says_why_nothing_started() {
     client
         .doc_mut(key)
         .unwrap()
-        .refuse(refused(ErrorCode::TooLate));
+        .refuse(refused(ErrorCode::TooLate), Some(ErrorCode::TooLate));
     pair.laptop.frame();
     pair.laptop.frame();
     assert_eq!(pair.laptop.strip(), refused(ErrorCode::TooLate));
@@ -1121,6 +1356,36 @@ fn choosing_or_dropping_a_file_in_a_remote_window_is_refused_and_its_file_is_nam
     pair.until("the show computer's answer", |_, l| {
         l.strip() == refused(ErrorCode::FileOutsideShow)
     });
+}
+
+#[test]
+fn a_file_missing_on_the_host_is_said_to_be_chosen_there_and_cannot_be_cleared_here() {
+    let mut pair = Pair::joined(true, false);
+    let file = pair.booth.dir.path().join("Rain.wav");
+    wav(&file, 1.0);
+    pair.booth.drop_files(&[file]);
+    pair.until("the sound", |_, l| l.store().index().len() == 3);
+    let sound = pair.booth.store().workspace().cue_lists[0].cues[1].id;
+    pair.booth.edit(Command::SetCueProperty {
+        id: sound,
+        property: CueProperty::Media {
+            value: Some(MediaRef::new("gone.wav")),
+        },
+    });
+    let key = pair.laptop.window().key;
+    let app = pair.laptop.h.state_mut();
+    app.window_mut(key).unwrap().selection.set(sound);
+    pair.until("it is missing", |_, l| {
+        !l.store().problems(sound).is_empty()
+    });
+    let laptop = &pair.laptop;
+    let drawn = laptop.drawn_words();
+    assert!(
+        drawn.iter().any(|(w, ..)| w == words::FILE_MISSING),
+        "{drawn:?}"
+    );
+    assert!(!laptop.enabled(Role::Button, strings::CHOOSE));
+    assert!(!laptop.enabled(Role::Button, strings::CLEAR_TARGET));
 }
 
 #[test]

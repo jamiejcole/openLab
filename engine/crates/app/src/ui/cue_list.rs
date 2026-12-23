@@ -1024,14 +1024,20 @@ fn draw_row(
         } else {
             Color32::from_gray(38)
         };
+        // With the link to the show computer down, where it last was known to be: its outline.
+        let (fill, edge) = if doc.link_down() {
+            (Color32::TRANSPARENT, Stroke::new(1.0, colour))
+        } else {
+            (colour, Stroke::NONE)
+        };
         painter.add(Shape::convex_polygon(
             vec![
                 pos2(rect.left(), rect.top()),
                 pos2(rect.left() + POINTER, rect.center().y),
                 pos2(rect.left(), rect.bottom()),
             ],
-            colour,
-            Stroke::NONE,
+            fill,
+            edge,
         ));
     }
     let boxes = boxes(store, view.win.rows.all(), parts.at, row);
@@ -1050,7 +1056,7 @@ fn draw_row(
             vec2(side.min(w), side),
         )
     };
-    if run.state == WireCueState::Stopping {
+    if run.state == WireCueState::Stopping && !doc.link_down() {
         let time = ui.input(|i| i.time);
         icons::turning_dots(&painter, slot(10.0, 16.0), ink.mark(look.text), time);
         ui.ctx()

@@ -13,7 +13,7 @@ use eframe::egui::{
     Align, FontId, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::CollabRights;
-use openlab_core::protocol::{ErrorCode, GuestEntry, Request};
+use openlab_core::protocol::{CollaborationState, ErrorCode, GuestEntry, Request};
 
 use super::Form;
 use crate::strings::{self, collab as words};
@@ -25,7 +25,8 @@ const GAP: f32 = 12.0;
 const LABEL_GAP: f32 = 10.0;
 const ROW_GAP: f32 = 8.0;
 const CODE_FONT: f32 = 20.0;
-/// The list: its inset, its rows, and its columns with the gap between them.
+/// The list: its inset, its rows, and its columns with the gap between them, the name's at its
+/// least and the address's at its most.
 const INSET: f32 = 8.0;
 const LINE: f32 = 26.0;
 const HEADER: f32 = 18.0;
@@ -56,54 +57,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.y += form.words(ui, 0.0, width, note, small.clone(), look.label_dim) + GAP;
 
     if let Some(state) = state.as_ref().filter(|s| s.sharing) {
-        let regular = controls::font(Size::Regular);
-        let labels = [words::PAGE_ADDRESS, words::PAGE_CODE]
-            .map(|t| controls::text_width(ui, t, Size::Regular).ceil());
-        let column = labels[0].max(labels[1]);
-        let x = column + LABEL_GAP;
-        let addresses = state.addresses.join("   ");
-        form.words(
-            ui,
-            column - labels[0],
-            labels[0] + 1.0,
-            words::PAGE_ADDRESS,
-            regular.clone(),
-            look.label,
-        );
-        form.y += form.words(ui, x, width - x, &addresses, regular.clone(), look.label) + ROW_GAP;
-        // One width for every character, so a code read across a room is not misread.
-        let code = state.code.as_ref().map(|c| words::code(&c.code));
-        let code = code.unwrap_or_default();
-        let font = fixed(CODE_FONT);
-        let code_width = text_width(ui, &code, &font);
-        let line = controls::label_line(&font);
-        let top = form.y;
-        form.words(ui, x, code_width + 1.0, &code, font, look.label);
-        form.y = top + line - controls::label_line(&regular) - 2.0;
-        form.words(
-            ui,
-            column - labels[1],
-            labels[1] + 1.0,
-            words::PAGE_CODE,
-            regular,
-            look.label,
-        );
-        if let Some(ends) = view.win.code_ends {
-            let left = (ends - view.now).max(0.0).ceil();
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let said = words::code_time(left as u64);
-            let at = x + code_width + GAP;
-            form.words(
-                ui,
-                at,
-                (width - at).max(0.0),
-                &said,
-                small.clone(),
-                look.label_dim,
-            );
-            ui.ctx().request_repaint_after(Duration::from_secs(1));
-        }
-        form.y = top + line + GAP;
+        what_to_type(ui, view, &mut form, state, width);
     }
     let refused = state
         .as_ref()
@@ -132,6 +86,53 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     form.end(ui);
 }
 
+/// The address and the code to type on a computer that joins, from the page's left edge as its
+/// other rows. With no code its row is empty for the moment in which one is replaced by the next,
+/// and gives its place to the problem when there is one.
+fn what_to_type(
+    ui: &mut Ui,
+    view: &View<'_>,
+    form: &mut Form,
+    state: &CollaborationState,
+    width: f32,
+) {
+    let look = view.look;
+    let regular = controls::font(Size::Regular);
+    let titles = [words::PAGE_ADDRESS, words::PAGE_CODE]
+        .map(|t| controls::text_width(ui, t, Size::Regular).ceil() + 1.0);
+    let x = titles[0].max(titles[1]) + LABEL_GAP;
+    let title = words::PAGE_ADDRESS;
+    form.words(ui, 0.0, titles[0], title, regular.clone(), look.label);
+    let addresses = state.addresses.join("   ");
+    form.y += form.words(ui, x, width - x, &addresses, regular.clone(), look.label) + ROW_GAP;
+    // One width for every character, so a code read across a room is not misread.
+    let font = fixed(CODE_FONT);
+    let line = controls::label_line(&font);
+    let top = form.y;
+    let Some(code) = state.code.as_ref().map(|c| words::code(&c.code)) else {
+        if state.error.is_none() {
+            form.y = top + line + GAP;
+        }
+        return;
+    };
+    let code_width = text_width(ui, &code, &font);
+    form.words(ui, x, code_width + 1.0, &code, font, look.label);
+    form.y = top + line - controls::label_line(&regular) - 2.0;
+    let title = words::PAGE_CODE;
+    form.words(ui, 0.0, titles[1], title, regular, look.label);
+    if let Some(ends) = view.win.code_ends {
+        let left = (ends - view.now).max(0.0).ceil();
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let said = words::code_time(left as u64);
+        let at = x + code_width + GAP;
+        let room = (width - at).max(0.0);
+        let small = controls::font(Size::Small);
+        form.words(ui, at, room, &said, small, look.label_dim);
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+    form.y = top + line + GAP;
+}
+
 /// A part of the page with a name of its own. A part is otherwise known by how many were drawn
 /// before it, and these come and go by themselves: the code's time goes while the code is being
 /// replaced, which would lose a click under way, and a computer that joins moves the rows, which
@@ -155,7 +156,19 @@ fn text_width(ui: &Ui, text: &str, font: &FontId) -> f32 {
 fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
     let room = ui.max_rect().shrink(INSET - 1.0);
     let mut x = room.left();
-    let columns = COLUMNS.map(|w| {
+    // The addresses take what they need, and the names the room the other columns leave: a long
+    // one is cut only when it is used up.
+    let places = guests.iter().map(|g| place(g).to_owned());
+    let place_width = places
+        .map(|p| text_width(ui, &p, &controls::font(Size::Regular)))
+        .fold(text_width(ui, words::COL_PLACE, &semibold(12.0)), f32::max);
+    let mut widths = COLUMNS;
+    widths[1] = widths[1].min(place_width + 1.0);
+    let [name, rest @ ..] = widths;
+    #[allow(clippy::cast_precision_loss)]
+    let others = rest.iter().sum::<f32>() + COLUMN_GAP * rest.len() as f32;
+    widths[0] = name.max((room.width() - others).floor());
+    let columns = widths.map(|w| {
         let at = x;
         x += w + COLUMN_GAP;
         (at, w)
@@ -198,9 +211,11 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             font.clone(),
             look.label,
         );
-        let (place, ink) = match guest.address.as_deref() {
-            Some(address) => (address, look.label),
-            None => (words::AWAY, look.label_dim),
+        let place = place(guest);
+        let ink = if guest.address.is_some() {
+            look.label
+        } else {
+            look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
         let now = guest.rights;
@@ -241,6 +256,11 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
         Rect::from_min_max(room.min, pos2(room.right(), y + INSET)),
         Sense::hover(),
     );
+}
+
+/// Where a computer is joined from, or that it is not.
+fn place(guest: &GuestEntry) -> &str {
+    guest.address.as_deref().unwrap_or(words::AWAY)
 }
 
 /// The rights with one of them (View, Edit, Control by its place) turned on or off: Edit and

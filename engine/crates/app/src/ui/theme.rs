@@ -362,6 +362,17 @@ impl Look {
         }
     }
 
+    /// The same without the colours that say a cue plays, is held, or is previewed: for cues shown
+    /// as they last were.
+    pub fn at_rest(self) -> Self {
+        Self {
+            green: self.dim,
+            caution: self.dim,
+            blue: self.dim,
+            ..self
+        }
+    }
+
     pub fn from(ui: &egui::Ui) -> Self {
         Self::of(ui.visuals().dark_mode)
     }

@@ -5,7 +5,7 @@
 //! the operator is told at once and nothing asked for while the link is down can happen later.
 
 use openlab_core::protocol::{ClientMessage, ErrorCode, RemoteLink, TransportAction};
-use openlab_core::{CollabRight, message_class};
+use openlab_core::{CollabRight, CollabRights, message_class};
 
 use crate::client::Doc;
 
@@ -39,6 +39,34 @@ impl Doc {
     pub fn link_down(&self) -> bool {
         let remote = self.store.remote.as_ref();
         self.is_remote() && remote.is_none_or(|r| r.link != RemoteLink::Connected)
+    }
+
+    /// Whether what a refusal rests on is still so, now that the rights, the link or the show's
+    /// mode may have changed. One that tells what happened to a single press (too late, a file)
+    /// stays true.
+    fn still_holds(&self, code: ErrorCode) -> bool {
+        match code {
+            ErrorCode::HostUnreachable => self.link_down(),
+            ErrorCode::NeedsEdit => self.edit_refusal() == Some(code),
+            ErrorCode::NeedsControl => self.control_refusal() == Some(code),
+            ErrorCode::NoAccess => self.lacks(CollabRight::View).is_some(),
+            ErrorCode::ShowModeViewOnly => self.show_mode() && !self.link_down(),
+            _ => true,
+        }
+    }
+
+    /// What a refusal can rest on: compared before and after a message.
+    pub(crate) fn standing(&self) -> (bool, bool, Option<CollabRights>) {
+        let rights = self.store.remote.as_ref().map(|r| r.rights);
+        (self.show_mode(), self.link_down(), rights)
+    }
+
+    /// Lets the last refusal go once it is no longer true.
+    pub(crate) fn drop_untrue_refusal(&mut self) {
+        if self.refused_for.is_some_and(|code| !self.still_holds(code)) {
+            self.refused = None;
+            self.refused_for = None;
+        }
     }
 
     fn lacks(&self, right: CollabRight) -> Option<ErrorCode> {

@@ -78,7 +78,7 @@ impl Run<'_> {
         if let ServerMessage::RemoteShow { state } = &message {
             doc.store.host = Some(state.host.clone());
         }
-        doc.store.apply(message);
+        doc.receive(message);
         self.s.settle();
         self.note(format!("receive {}", step["receive"]["type"]));
     }
@@ -86,12 +86,13 @@ impl Run<'_> {
     /// As the Mac's runner answers: by the address typed.
     fn answer_join(&mut self) {
         let connect = &mut self.s.h.state_mut().connect;
+        let address = connect.address.clone();
         let refusal = |code| {
             let body = ErrorBody {
                 version: Some("0.2.0".into()),
                 ..ErrorBody::new(code, String::new())
             };
-            let text = words::join_refused(&body);
+            let text = words::join_refused(&body, &address);
             text.unwrap_or_else(|| strings::failure(&Failure::Engine(body)))
         };
         let code = match connect.address.as_str() {

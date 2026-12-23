@@ -11,6 +11,7 @@ use openlab_core::protocol::WireCueState;
 
 use super::actions::Action;
 use super::controls::{self, Segment, Size, State};
+use super::remote_strip;
 use super::theme::Look;
 use super::window::{SidebarTab, View};
 use crate::store::Store;
@@ -76,10 +77,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     }
     let body = Rect::from_min_max(pos2(area.left(), tabs.bottom() + GAP), area.max);
     ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
-        match view.win.sidebar_tab {
+        remote_strip::as_last_seen(ui, view, |ui, view| match view.win.sidebar_tab {
             SidebarTab::Lists => lists::show(ui, view, body),
             SidebarTab::Active => active::show(ui, view, body, &active),
-        }
+        });
     });
 }
 
