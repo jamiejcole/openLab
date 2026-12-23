@@ -243,7 +243,8 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - What is remembered until the engine answers (`ui/awaited.rs`: cues added, pasted, brought back by a redo) belongs to the window that asked and names its list: `ListWindow::trade` trades it with the rest, and it is let go where another list is shown by then. Compared with another list it would choose, and stand by, the wrong cue.
 - An add undone while its cue was chosen and standing by leaves nothing chosen, in a list window too (`head_removed`), so the next cue made goes to the end.
 - Select Cue's playhead button takes the cue standing by in the workspace window's own list when it is pressed, also asked from a list window.
-- While text is edited, a hotkey is recorded, a menu is open or the button is down, the selection stays.
+- While text is edited, a hotkey is recorded, a menu is open or the button is down, the selection stays; so it does for the inspector's own window while that is in front (`inspector::State::busy`).
+- A cell typed in keeps its field, and so the keys, when its row is scrolled out of view (`cue_list::edit_out_of_view`): with no field drawn the next Space would be GO.
 
 ## Alarm, start and end
 - The alarm is a card over each window's middle, drawn as the Mac's alert (`ui/alarm.rs`): the icon, a bold headline, the words and a Dismiss button. It is not a dialog: it takes no keys.

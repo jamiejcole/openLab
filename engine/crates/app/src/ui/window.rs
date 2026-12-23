@@ -336,6 +336,8 @@ impl Window {
     /// being worked on, so the selection stays where it is. True when it selected cues the operator just made: the
     /// playhead goes with them.
     pub fn sync(&mut self, doc: &Doc, held: bool, now: f64) -> bool {
+        // The inspector edits what is selected here, from a window of its own too.
+        let held = held || self.inspector.busy;
         let mut chose = false;
         let store = &doc.store;
         if let Some(made) = self
