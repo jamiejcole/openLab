@@ -479,6 +479,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         for (doc, store) in orderedStores {
             store.client.stop()
             store.clearRuntime()
+            store.loseLink()
             detached.append((info(of: store, doc: doc), store))
         }
         stores = [:]

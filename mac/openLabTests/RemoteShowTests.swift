@@ -17,6 +17,8 @@ private final class Computer {
     var key: NSWindow?
     /// What the app put up saying why another computer's show closed.
     private(set) var ended: [NSWindow] = []
+    /// The engine started after a crash of the first.
+    private var next: (processes: SystemEngineProcesses, pid: Int32)?
 
     init(_ name: String) async throws {
         self.name = name
@@ -102,10 +104,28 @@ private final class Computer {
         wire.sent.compactMap { if case .transport(_, let action) = $0 { return action } else { return nil } }
     }
 
+    /// Its engine crashes and another takes its place, as the app's supervisor would start it.
+    func crashAndRestartEngine() async throws {
+        engine.kill()
+        let support = engine.infoURL.deletingLastPathComponent().deletingLastPathComponent()
+        let processes = SystemEngineProcesses(
+            infoURL: engine.infoURL, watchStderr: false,
+            arguments: TestEngineOptions(clock: .stepped, appSupport: support, collaboration: name).engineArguments,
+            watchStdin: true)
+        let pid = try processes.spawnEngine()
+        next = (processes, pid)
+        let ready = await eventually {
+            if case .success(let info) = processes.readInfo() { return info.pid == pid }
+            return false
+        }
+        guard ready else { throw TestEngineError.notConnected }
+    }
+
     func end() {
         app.closeAllWindows()
         app.session.stop()
         wire.releaseResults()
+        if let next { next.processes.signal(next.pid, .kill) }
         engine.stopInBackground()
     }
 }
@@ -565,8 +585,22 @@ final class RemoteShowTests: XCTestCase {
             remote.sidebar.activeTable,
         ]
         XCTAssertEqual(views.map(\.alphaValue), [1, 1, 1, 1])
+        // Another cue is being previewed there.
+        try receive(
+            remote.store,
+            #"{"type": "runtime", "seq": \#(remote.store.runtimeSeq + 1), "changes": "#
+                + #"[{"type": "preview", "cue": "\#(act.raw)", "active": true}]}"#)
+        func previewColour() throws -> NSColor? {
+            let table = remote.cueList.outlineView
+            let row = table.row(forItem: try XCTUnwrap(remote.cueList.node(act)))
+            let status = table.column(withIdentifier: NSUserInterfaceItemIdentifier("status"))
+            let cell = table.view(atColumn: status, row: row, makeIfNecessary: true) as? CueCell
+            return try XCTUnwrap(cell).drawnMark(2)?.colour
+        }
+        XCTAssertEqual(try previewColour(), .systemBlue)
 
         try link(remote, up: false)
+        XCTAssertEqual(try previewColour(), .secondaryLabelColor)
         XCTAssertEqual(views.map(\.alphaValue), Array(repeating: RemoteStrip.staleAlpha, count: 4))
         XCTAssertEqual(remote.store.stateMark(intro).style.tint, .secondaryLabelColor, "not green, as if it played")
         try laptop.pressSpace()
@@ -576,6 +610,33 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(refusal(remote), "")
         XCTAssertEqual(views.map(\.alphaValue), [1, 1, 1, 1])
         XCTAssertEqual(remote.store.stateMark(intro).style.tint, .systemGreen)
+    }
+
+    func testACrashOfItsOwnEngineDimsTheRemoteWindowUntilTheShowIsJoinedAgain() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        let lost = String(format: loc("collab.strip.retrying"), "Booth")
+        XCTAssertEqual(remote.cueList.outlineView.alphaValue, 1)
+        // The new engine's answers wait: the show is still being joined.
+        laptop.wire.holdResults = true
+        try await laptop.crashAndRestartEngine()
+        await assertEventually("the link is down") { remote.store.isLinkDown }
+        XCTAssertEqual(remote.cueList.outlineView.alphaValue, RemoteStrip.staleAlpha)
+        XCTAssertEqual(remote.remoteStrip.stateLabel.stringValue, lost)
+        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.linkDown"))
+        XCTAssertFalse(remote.masthead.goButton.isEnabled)
+
+        laptop.wire.holdResults = false
+        laptop.wire.releaseResults()
+        await assertEventually("joined again") {
+            !remote.store.isLinkDown && remote.store.connectionState == .connected
+        }
+        XCTAssertEqual(remote.cueList.outlineView.alphaValue, 1)
+        XCTAssertEqual(
+            remote.remoteStrip.stateLabel.stringValue, String(format: loc("collab.strip.connected"), "Booth"))
+        XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.all"))
+        let sent = await remote.editor.setCell("name", of: intro, text: "Overture")
+        XCTAssertTrue(sent)
+        await assertEventually { self.name(self.intro, host) == "Overture" }
     }
 
     func testALostLinksMessageStandsWholeBesideARefusalAndALongNameIsCutInItsMiddle() {

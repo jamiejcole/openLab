@@ -457,6 +457,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         client.waitsForAnotherComputer = true
     }
 
+    /// Our engine is gone, and the link it kept with it: nothing is allowed in another computer's show, and
+    /// what is shown is old, until it has been joined again and says otherwise.
+    func loseLink() {
+        guard let now = remote, now.link == .connected else { return }
+        remote = RemoteShowState(host: now.host, address: now.address, rights: now.rights, link: .retrying)
+        rightsChanged.send()
+    }
+
     /// The answer to what only the show computer may do.
     private static let hostOnly: Result<OkBody, EngineError> = .failure(.engine(code: .hostOnly, message: ""))
 

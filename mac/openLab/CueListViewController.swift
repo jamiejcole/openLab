@@ -2498,7 +2498,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             // A preview is outside the show, so it has its own mark next to the cue's state.
             cell.images[2].setAccessibilityIdentifier("cue-preview")
             if store.previewing.contains(node.id) {
-                cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: .systemBlue)
+                // Grey while the link is down, as the state's mark (`stateMark`).
+                let tint: NSColor = store.isLinkDown ? .secondaryLabelColor : .systemBlue
+                cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: tint)
             } else if (cue.kindType == "network" && networkOutputDisabled)
                 || (cue.kindType == "timecode" && timecodeOutputDisabled)
                 || (cue.kindType == "midi"
