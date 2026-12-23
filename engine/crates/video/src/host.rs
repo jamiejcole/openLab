@@ -545,7 +545,7 @@ struct Pic {
     /// Fading out from sample `.0` over `.1` samples; gone on sample `.2` (the fade's end, or
     /// the stop's cut if that comes first).
     stop: Option<(u64, u64, u64)>,
-    /// When it first played, for the stacking (later on top): (sample, arrival order).
+    /// When its cue was started, for the stacking (later on top), as its plays say.
     order: (u64, u64),
     geometry: VideoGeometry,
     /// Its blend mode and effects, and the same as they are drawn.
@@ -1246,8 +1246,6 @@ pub struct Host<P: Platform> {
     pictures: HashMap<StageId, Picture>,
     /// Video cues' pictures, by the engine's id.
     pics: BTreeMap<u64, Pic>,
-    /// Plays seen, for the stacking order of pictures started on one sample.
-    plays: u64,
     clock: Option<Clock>,
     /// Displays with a window up.
     presented: BTreeSet<String>,
@@ -1309,7 +1307,6 @@ impl<P: Platform> Host<P> {
             states: HashMap::new(),
             pictures: HashMap::new(),
             pics: BTreeMap::new(),
-            plays: 0,
             clock: None,
             presented: BTreeSet::new(),
             skipping: BTreeMap::new(),
@@ -1464,6 +1461,7 @@ impl<P: Platform> Host<P> {
             ToStage::Play {
                 picture,
                 at,
+                place,
                 offset,
                 action,
                 plan,
@@ -1472,8 +1470,6 @@ impl<P: Platform> Host<P> {
                 paced,
                 glide,
             } => {
-                self.plays += 1;
-                let plays = self.plays;
                 if let Some(p) = self.pics.get_mut(&picture) {
                     p.pace = paced.then(|| repace(p.pace.take(), at));
                     let run = Run::Playing {
@@ -1489,10 +1485,8 @@ impl<P: Platform> Host<P> {
                     // Taken at once: a play dated ahead (a devamp's continuation) changes the
                     // fades only where the run before it ends anyway.
                     p.fades = fades;
-                    if p.since.is_none() {
-                        p.since = Some(at);
-                        p.order = (at, plays);
-                    }
+                    p.since.get_or_insert(at);
+                    p.order = place;
                 }
             }
             ToStage::Pause {
@@ -3562,6 +3556,7 @@ pub(crate) mod tests {
         ToStage::Play {
             picture,
             at,
+            place: (at, 0),
             offset,
             action: offset,
             // One long pass from the offset: it runs on as the clock moves.
@@ -3621,6 +3616,7 @@ pub(crate) mod tests {
         ToStage::Play {
             picture,
             at,
+            place: (at, 0),
             offset: into,
             action: into,
             plan: vec![PlanPass {
@@ -4231,6 +4227,7 @@ pub(crate) mod tests {
             ToStage::Play {
                 picture: 7,
                 at: 0,
+                place: (0, 0),
                 offset: 1.0,
                 action: 0.0,
                 plan: vec![PlanPass {
@@ -4354,6 +4351,7 @@ pub(crate) mod tests {
             ToStage::Play {
                 picture: 7,
                 at: 3000,
+                place: (3000, 0),
                 offset: 1.5,
                 action: 2.5,
                 plan: vec![PlanPass {
@@ -4505,6 +4503,15 @@ pub(crate) mod tests {
         clock(&mut h, 200);
         let order: Vec<u64> = cues(&mut h, 1).iter().map(|c| c.0).collect();
         assert_eq!(order, vec![9, 3]);
+        // One whose cue was started between them, its file open only now.
+        load(&mut h, 5, 1);
+        let mut late = plain_play(5, 200, 0.0);
+        if let ToStage::Play { place, .. } = &mut late {
+            *place = (50, 7);
+        }
+        send(&mut h, late);
+        let order: Vec<u64> = cues(&mut h, 1).iter().map(|c| c.0).collect();
+        assert_eq!(order, vec![9, 5, 3]);
     }
 
     /// A higher layer is drawn on top whatever the start order; on one layer the later-started

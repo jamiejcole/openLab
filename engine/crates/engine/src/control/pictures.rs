@@ -97,18 +97,20 @@ const OPEN_WAIT_LIMIT_S: f64 = 15.0;
 struct Start {
     at: SampleTime,
     offset: SampleTime,
-    /// Its place among all the starts asked ([`Pictures::number`]): of pictures that start on one
-    /// sample, the later is played later and so lies on top.
-    number: u64,
+    place: Place,
 }
 
-/// A start waiting for its picture's open: `at`, `offset` and `number` as [`Start`] has them, and
+/// A start's place in the stacking of its layer ([`Pictures::place`]): the sample it was first
+/// dated, then its number among all starts. The later lies on top, whenever its file was open.
+type Place = (SampleTime, u64);
+
+/// A start waiting for its picture's open: `at`, `offset` and `place` as [`Start`] has them, and
 /// the picture starts `from` into its action.
 #[derive(Clone)]
 struct Wait {
     at: SampleTime,
     offset: SampleTime,
-    number: u64,
+    place: Place,
     from: SampleTime,
     /// When the wait began, for `OPEN_WAIT_LIMIT_S`.
     since: SampleTime,
@@ -134,13 +136,11 @@ struct Live {
     file: Option<Arc<PictureReady>>,
     /// The file its sound reads, once it has started, for a seek after that sound has ended.
     sound: Option<Arc<Source>>,
-    /// Its first `play`, likewise: it dates when the picture is first drawn and its place in
-    /// the stacking, so a picture paused (or stopping) when the stage host starts again comes
+    /// Its first `play`, likewise: it dates when the picture is first drawn, so a picture paused (or stopping) when the stage host starts again comes
     /// back where it was.
     first: Option<ToStage>,
-    /// Its first play's place among all pictures' ([`Pictures::number`]), once it has played: a
-    /// new stage host is sent them in that order.
-    number: u64,
+    /// Its start's, once it has started: every play carries it.
+    place: Option<Place>,
     /// Its last `play` or `pause`, likewise.
     now: Option<ToStage>,
     /// Its `stop`, likewise, sent after `now`: a stop never takes the place of the play or
@@ -408,6 +408,8 @@ struct Held {
     offset: SampleTime,
     /// Its start, once it has one: a load has none.
     start: Option<Start>,
+    /// The place of a start paused since.
+    place: Option<Place>,
     /// When its start began to wait: the hold limit counts from here.
     since: Option<SampleTime>,
     paused: bool,
@@ -417,8 +419,8 @@ struct Held {
 
 impl Held {
     /// The order the starts held go on in, once they can: as they would have without the wait.
-    fn order(&self) -> Option<(SampleTime, u64)> {
-        self.start.map(|s| (s.at, s.number))
+    fn order(&self) -> Option<Place> {
+        self.start.map(|s| s.place)
     }
 }
 
@@ -444,7 +446,7 @@ fn cue_stage(kind: &CueKind) -> Option<StageId> {
 #[derive(Default)]
 pub(super) struct Pictures {
     next: u64,
-    /// The last number given to a start ([`Pictures::number`]).
+    /// The last number given to a start ([`Pictures::place`]).
     numbered: u64,
     live: BTreeMap<u64, Live>,
     held: Vec<Held>,
@@ -468,11 +470,10 @@ pub(super) struct Pictures {
 }
 
 impl Pictures {
-    /// The next number for a start: the stage host lays pictures that start on one sample in the
-    /// order it is told to play them, the last on top.
-    fn number(&mut self) -> u64 {
+    /// The place of a start asked now and dated `at`.
+    fn place(&mut self, at: SampleTime) -> Place {
         self.numbered += 1;
-        self.numbered
+        (at, self.numbered)
     }
 
     fn find(&self, doc: DocId, run: RunId) -> Option<u64> {
@@ -815,11 +816,10 @@ impl Engine {
         }
         self.pictures.clock_sent = None;
         self.picture_clock(true);
-        let mut again: Vec<&Live> = (self.pictures.live.values())
+        let messages: Vec<ToStage> = (self.pictures.live.values())
             .filter(|l| !l.held_back)
+            .flat_map(Live::messages)
             .collect();
-        again.sort_by_key(|l| l.number);
-        let messages: Vec<ToStage> = again.into_iter().flat_map(Live::messages).collect();
         for m in messages {
             self.picture(m);
         }
@@ -1648,6 +1648,7 @@ impl DocCx<'_> {
                     run,
                     offset,
                     start: None,
+                    place: None,
                     since: None,
                     paused: false,
                     group: None,
@@ -1661,8 +1662,8 @@ impl DocCx<'_> {
                 offset,
             } => {
                 let group = self.eng.pictures.sequence.batch();
-                let number = self.eng.pictures.number();
-                let start = Start { at, offset, number };
+                let place = self.eng.pictures.place(at);
+                let start = Start { at, offset, place };
                 if let Some(h) = self.eng.pictures.held_mut(doc, run) {
                     h.start = Some(start);
                     h.group = group;
@@ -1689,6 +1690,7 @@ impl DocCx<'_> {
                                 run,
                                 offset,
                                 start: Some(start),
+                                place: None,
                                 since: None,
                                 paused: false,
                                 group,
@@ -1710,11 +1712,13 @@ impl DocCx<'_> {
                 at,
                 offset,
             } => {
-                let number = self.eng.pictures.number();
+                // A start paused before it showed anything keeps its place.
+                let place = self.eng.pictures.place(at);
                 if let Some(h) = self.eng.pictures.held_mut(doc, paused) {
                     h.run = run;
                     h.paused = false;
-                    h.start = Some(Start { at, offset, number });
+                    let place = h.place.take().unwrap_or(place);
+                    h.start = Some(Start { at, offset, place });
                     return;
                 }
                 let Some(id) = self.eng.pictures.find(doc, paused) else {
@@ -1727,7 +1731,7 @@ impl DocCx<'_> {
                     // Paused before its picture opened: it waits again, from where its action
                     // is now, its sound loaded under the new run.
                     if let Some(w) = l.wait.as_mut() {
-                        (w.at, w.offset, w.number) = (at, offset, number);
+                        (w.at, w.offset) = (at, offset);
                         (w.since, w.paused) = (now, false);
                         waits = true;
                     }
@@ -1755,7 +1759,7 @@ impl DocCx<'_> {
                 if let Some(h) = self.eng.pictures.held_mut(doc, run) {
                     h.paused = true;
                     h.offset = offset;
-                    h.start = None;
+                    h.place = h.start.take().map(|s| s.place).or(h.place);
                     return;
                 }
                 if let Some(id) = self.eng.pictures.find(doc, run) {
@@ -2080,7 +2084,7 @@ impl DocCx<'_> {
             l.wait = Some(Wait {
                 at: start.at,
                 offset: start.offset,
-                number: start.number,
+                place: start.place,
                 from,
                 since,
                 paused: false,
@@ -2106,8 +2110,14 @@ impl DocCx<'_> {
             from,
             devamp,
             glide,
+            place,
             ..
         } = wait;
+        if let Some(l) = (self.eng.pictures.find(self.doc.id, run))
+            .and_then(|id| self.eng.pictures.live.get_mut(&id))
+        {
+            l.place = Some(place);
+        }
         let on = on.max(at);
         let late = offset.saturating_add(on - at).saturating_sub(from);
         self.play_picture(cue, run, on, from, late, true, fx);
@@ -2175,7 +2185,7 @@ impl DocCx<'_> {
         let start = Start {
             at,
             offset: position,
-            number: wait.number,
+            place: wait.place,
         };
         self.eng.drop_live(id);
         self.eng.picture(ToStage::Unload { picture: id });
@@ -2189,6 +2199,7 @@ impl DocCx<'_> {
                     run,
                     offset: position,
                     start: (!wait.paused).then_some(start),
+                    place: Some(wait.place),
                     since: None,
                     paused: wait.paused,
                     group: None,
@@ -2245,7 +2256,7 @@ impl DocCx<'_> {
             .filter(|(_, l)| l.doc == doc)
             .filter_map(|(id, l)| Some((*id, l.wait.clone().filter(|w| !w.paused)?)))
             .collect();
-        waiting.sort_by_key(|(_, w)| (w.at, w.number));
+        waiting.sort_by_key(|(_, w)| (w.at, w.place));
         for (id, Wait { since, .. }) in waiting {
             // Gone, or started with its sequence by another's open since the list was made.
             if self.picture_wait(id).is_none_or(|w| w.paused) {
@@ -2348,13 +2359,13 @@ impl DocCx<'_> {
         } else if h.paused && h.since.is_some() {
             // A start paused before its file was known waits, paused, for its open: the
             // resume plays it from where its action stood once the file is open.
-            let number = self.eng.pictures.number();
+            let place = (h.place).unwrap_or_else(|| self.eng.pictures.place(now));
             let live = (self.eng.pictures.find(self.doc.id, h.run))
                 .and_then(|id| self.eng.pictures.live.get_mut(&id));
             if let Some(l) = live {
                 l.wait = Some(Wait {
                     at: now,
-                    number,
+                    place,
                     offset: h.offset,
                     from: h.offset,
                     since: now,
@@ -2491,7 +2502,7 @@ impl DocCx<'_> {
                 file,
                 sound: None,
                 first: None,
-                number: u64::MAX,
+                place: None,
                 now: None,
                 stop: None,
                 ramps: BTreeMap::new(),
@@ -2783,8 +2794,11 @@ impl DocCx<'_> {
         // The picture's own time at `at` (a still has no plan: its action time less its delay).
         let into = plan.as_ref().map_or(still_own, |p| seconds(p.into, rate));
         let paced = (self.eng.pictures.live.get(&id)).is_some_and(|l| on_display_clock(&l.paced));
+        let place = (self.eng.pictures.live.get(&id).and_then(|l| l.place))
+            .unwrap_or_else(|| self.eng.pictures.place(at));
         let message = ToStage::Play {
             picture: id,
+            place,
             at,
             offset: position.min(openlab_core::MAX_TIME),
             action: into.min(openlab_core::MAX_TIME),
@@ -2799,8 +2813,8 @@ impl DocCx<'_> {
             .map_or(i64::try_from(still_late).unwrap_or(i64::MAX), |p| p.late);
         let plan_start = plan.as_ref().map(|p| p.into);
         let mut first = false;
-        let number = self.eng.pictures.number();
         if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+            l.place = Some(place);
             l.now = Some(message.clone());
             l.motion = Some((Some(at), into));
             l.length = length.filter(|_| ends);
@@ -2808,7 +2822,6 @@ impl DocCx<'_> {
             l.plan = plan;
             if l.first.is_none() {
                 l.first = Some(message.clone());
-                l.number = number;
                 first = true;
             }
         }
@@ -2913,6 +2926,7 @@ impl DocCx<'_> {
         plan.fades = fades;
         let message = ToStage::Play {
             picture: id,
+            place: l.place.unwrap_or_default(),
             at: plan.at,
             offset,
             action,
@@ -3022,6 +3036,7 @@ impl DocCx<'_> {
             };
             let message = ToStage::Play {
                 picture: id,
+                place: l.place.unwrap_or_default(),
                 at: plan.at,
                 offset,
                 action,
@@ -3292,6 +3307,7 @@ impl DocCx<'_> {
         {
             let message = ToStage::Play {
                 picture: id,
+                place: l.place.unwrap_or_default(),
                 at,
                 offset,
                 action,
@@ -3514,6 +3530,7 @@ impl DocCx<'_> {
         if !paused {
             let message = ToStage::Play {
                 picture: id,
+                place: l.place.unwrap_or_default(),
                 at: swap,
                 offset: plan.position(own).min(openlab_core::MAX_TIME),
                 action: own.min(openlab_core::MAX_TIME),
@@ -3691,6 +3708,7 @@ impl DocCx<'_> {
         plan.fades = fades_for(&plan.fades, &plan.table, plan.speed, rate);
         let message = ToStage::Play {
             picture: id,
+            place: l.place.unwrap_or_default(),
             at,
             offset: plan.position(own).min(openlab_core::MAX_TIME),
             action: own,
@@ -3774,6 +3792,7 @@ impl DocCx<'_> {
         let own = seconds(into, rate).min(openlab_core::MAX_TIME);
         let message = ToStage::Play {
             picture: id,
+            place: l.place.unwrap_or_default(),
             at,
             offset: plan.position(own).min(openlab_core::MAX_TIME),
             action: own,

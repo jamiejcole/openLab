@@ -2002,6 +2002,7 @@ mod tests {
         let play = ToStage::Play {
             picture: 1,
             at: 0,
+            place: (0, 0),
             offset: 0.4,
             action: 0.0,
             plan: vec![openlab_core::PlanPass {

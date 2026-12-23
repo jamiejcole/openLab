@@ -1132,19 +1132,18 @@ fn a_picture_that_fades_out_across_a_crash_is_shown_until_its_fade_ends() {
 
 impl Rig {
     /// The pictures played on the stage host that is up, bottom first as it lays those of one
-    /// layer: by the sample each first plays on, then as its plays come. Each named by its text's
-    /// first line or its file's name.
+    /// layer: by the place its plays give each. Each named by its text's first line or its file's
+    /// name.
     fn stacked(&mut self) -> Vec<String> {
         let sent = self.sent();
-        let mut first: Vec<(u64, u64)> = Vec::new();
-        for m in &sent {
-            if let ToStage::Play { picture, at, .. } = m
-                && !first.iter().any(|(_, p)| p == picture)
-            {
-                first.push((*at, *picture));
-            }
-        }
-        first.sort_by_key(|(at, _)| *at);
+        let mut played: Vec<((u64, u64), u64)> = (sent.iter())
+            .filter_map(|m| match m {
+                ToStage::Play { picture, place, .. } => Some((*place, *picture)),
+                _ => None,
+            })
+            .collect();
+        played.sort_unstable();
+        played.dedup();
         let name = |id: u64| {
             (sent.iter()).find_map(|m| match m {
                 ToStage::Load {
@@ -1159,7 +1158,9 @@ impl Rig {
                 _ => None,
             })
         };
-        first.into_iter().map(|(_, p)| name(p).unwrap()).collect()
+        (played.into_iter())
+            .map(|(_, p)| name(p).unwrap())
+            .collect()
     }
 }
 

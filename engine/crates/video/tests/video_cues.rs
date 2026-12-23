@@ -5408,6 +5408,73 @@ fn a_video_cue_never_loaded_its_file_on_a_slow_disk_go_shows_its_first_frame_wit
     assert_eq!(s.stalls(), 0);
 }
 
+/// Flow: a Video cue whose file is slow to open → GO → another picture on the same layer → GO →
+/// the first cue's file opens → the second cue's picture stays on top, as it was started later
+/// (QLab 5 manual p. 213), however close the two GOs; also with the first cue paused and resumed,
+/// or moved in time, while its file opens, and on a stage host started since. With its start
+/// put off past the second's by its pre-wait, the first cue lies on top.
+#[test]
+fn a_cue_slow_to_open_lies_under_the_one_started_after_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "a.mov", (200, 25));
+    let slow = slow_to_open(dir.path(), &movie);
+    let png = make(dir.path(), "b.png", "png", None);
+    for (gap, how) in [
+        (0.02, ""),
+        (0.25, ""),
+        (1.0, ""),
+        (0.1, "paused and resumed"),
+        (0.1, "moved in time"),
+        (0.1, "pre-wait"),
+    ] {
+        let mut first = video_cue(1, Some(&slow));
+        first.pre_wait = if how == "pre-wait" { 0.2 } else { 0.0 };
+        let ws = workspace(vec![first, still_cue(2, &png, None)]);
+        let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+        s.wait_for_pictures(false);
+        let at = start(&mut s, 1);
+        run_to(&mut s, at + samples(gap));
+        if how == "paused and resumed" {
+            s.transport(TransportAction::Pause { cue: id(1) });
+        }
+        let b = start(&mut s, 2);
+        assert!(s.wait_for(|c| c.pictures_opened() == 1), "{}", seen(&s));
+        run_to(&mut s, b + samples(0.15));
+        if how == "paused and resumed" {
+            s.transport(TransportAction::Resume { cue: id(1) });
+        }
+        if how == "moved in time" {
+            s.transport(TransportAction::Seek {
+                cue: id(1),
+                position: 1.0,
+            });
+        }
+        let what = format!("{gap} s apart, {how}");
+        assert_eq!(on_stage(&mut s, &what), 0, "the still alone: {what}");
+        s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+        assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+        let started = s.now();
+        run_to(&mut s, started + samples(1.0));
+        let on_top = on_stage(&mut s, &what);
+        if how == "pre-wait" {
+            assert!((20..=30).contains(&on_top), "{what}: {on_top}");
+            continue;
+        }
+        assert_eq!(on_top, 0, "the still, started later: {what}\n{}", seen(&s));
+        if gap == 0.25 {
+            kill_stage_host(&mut s);
+            s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+            assert!(s.wait_for(|c| c.pictures_opened() == 2), "{}", seen(&s));
+            s.run(BLOCK);
+            assert_eq!(on_stage(&mut s, &what), 0, "after a relaunch: {what}");
+        }
+        s.transport(TransportAction::HardStop { cue: id(2) });
+        s.run(2 * BLOCK);
+        let below = on_stage(&mut s, &what);
+        assert!(below >= 24, "the movie plays on below: {what}: {below}");
+    }
+}
+
 /// Flow: the same cue loaded first (standing by, or by a Load) → GO → its first frame is on
 /// stage at once, within a refresh of the GO, with its sound: nothing waits for the slow disk.
 #[test]

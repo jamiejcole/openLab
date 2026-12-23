@@ -178,7 +178,7 @@ impl DocCx<'_> {
             }
             members.push((*id, w, l.cue, l.run));
         }
-        members.sort_by_key(|(_, w, ..)| (w.at, w.number));
+        members.sort_by_key(|(_, w, ..)| (w.at, w.place));
         let first = (members.iter().map(|(_, w, ..)| w.at))
             .chain(self.doc.voices.gated(group))
             .min();
