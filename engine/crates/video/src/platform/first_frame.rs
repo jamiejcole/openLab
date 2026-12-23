@@ -5,19 +5,29 @@
 //! `first_frame::MAX_FRAME_SIDE` and written on the output (`FirstFrame::to_bytes`).
 //!
 //! The process does nothing else and exits: a decoder that crashes or hangs on a hostile file
-//! takes only this process with it, and the app kills one that does not answer in time. It ends
-//! as failed, its reason on its error output, when there is no picture; a HAP movie gives none
-//! (its frames are textures only the stage's drawing unpacks).
+//! takes only this process with it, and the app kills one that does not answer in time (it ends
+//! itself soon after that, should the app be gone). It ends as failed, its reason on its error
+//! output, when there is no picture; a HAP movie gives none (its frames are textures only the
+//! stage's drawing unpacks).
 
 use std::io::Write;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use openlab_core::first_frame::{FirstFrame, frame_size};
 
 use super::pictures::{Frame, Source};
 
+/// Longer than the app waits for an answer (`first_frames::LIMIT` there).
+const LONGEST: Duration = Duration::from_secs(25);
+
 /// Writes the picture of the `kind` (`still` or `movie`) of file at `path`.
 pub fn write<S: Source>(kind: &str, path: &str) -> ExitCode {
+    // The app that would kill a hung one may have quit: none is left behind holding the file.
+    std::thread::spawn(|| {
+        std::thread::sleep(LONGEST);
+        std::process::exit(1);
+    });
     let frame = match kind {
         "still" => S::still(path),
         "movie" => first_of::<S>(path),

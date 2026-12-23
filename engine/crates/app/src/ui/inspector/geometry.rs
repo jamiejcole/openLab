@@ -542,7 +542,7 @@ fn preview(
         if response.hovered() && lines != 0.0 {
             // As the Mac's: up is smaller, a little for each line.
             let by = 0.987_f64.powf(lines).clamp(0.5, 2.0);
-            let key = Some(format!("geometry-scroll-{}", cue.id.0));
+            let key = Some(format!("geometry-scroll-{}-{}", cue.id.0, burst(ui, id)));
             edit(view, chosen, key, move |g| {
                 g.scale.x = (g.scale.x * by).clamp(-MAX_SCALE, MAX_SCALE);
                 g.scale.y = (g.scale.y * by).clamp(-MAX_SCALE, MAX_SCALE);
@@ -553,6 +553,20 @@ fn preview(
     let name = crate::cues::label(store, cue);
     let inside = inside(&painter, view.doc, cue);
     draw(&painter, area, fit, stage, picture, g, &name, &inside);
+}
+
+/// The burst of scrolling over preview `id` that this frame's is part of, by when it began: one
+/// undo step, as the Mac's. A pause of half a second ends it.
+fn burst(ui: &Ui, id: egui::Id) -> f64 {
+    let now = ui.input(|i| i.time);
+    ui.data_mut(|d| {
+        let last = d.get_temp_mut_or(id.with("scroll-burst"), (now, now));
+        if now - last.1 > 0.5 {
+            last.0 = now;
+        }
+        last.1 = now;
+        last.0
+    })
 }
 
 /// How many lines a wheel was turned up: a notch is one, ten of a trackpad's points are one.

@@ -1156,19 +1156,29 @@ fn geometry_numbers_and_the_picture_are_dragged_live() {
     let_go(&mut s, from + egui::vec2(20.0, 0.0));
     assert_eq!(picture(&s).translation.x, moved);
 
-    // A notch of the wheel up over it makes it a little smaller, as the Mac's.
+    // A notch of the wheel up over it makes it a little smaller, as the Mac's; one after a pause
+    // is an undo step of its own.
     s.h.event(egui::Event::PointerMoved(from));
-    s.h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: egui::vec2(0.0, 1.0),
-        phase: egui::TouchPhase::Move,
-        source: egui::MouseWheelSource::Wheel,
-        modifiers: PLAIN,
-    });
-    s.settle();
+    let notch = |s: &mut Screen| {
+        s.h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: PLAIN,
+        });
+        s.settle();
+    };
+    notch(&mut s);
     let scale = picture(&s).scale;
     assert!((scale.x - 0.987).abs() < 1e-9, "{scale:?}");
     assert_eq!(scale.x, scale.y);
+    let now = s.h.ctx.input(|i| i.time);
+    s.h.input_mut().time = Some(now + 1.0);
+    notch(&mut s);
+    assert!(picture(&s).scale.x < 0.98);
+    undo(&mut s);
+    assert_eq!(picture(&s).scale, scale, "the first notch stays");
 }
 
 #[test]
