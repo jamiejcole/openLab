@@ -18,6 +18,7 @@ use crate::client::{Answer, Call, Doc, DocKey};
 use crate::cues::Field;
 use crate::prefs::Layout;
 use crate::rows::{Rows, Selection};
+use crate::store::Store;
 use crate::strings;
 use openlab_core::protocol::TransportAction;
 
@@ -206,6 +207,10 @@ pub struct Window {
     /// The playhead moves asked for in this workspace's windows and not answered yet, by list:
     /// until one is answered, the selection in every window that shows the list waits for it.
     pub playhead_asked: HashMap<CueListId, (CueId, Call)>,
+    /// The cue each list's playhead was last asked to go to, until the selection has followed it
+    /// there: it is the head from the moment it is asked for, as the engine's answer and its
+    /// move may still be on their way when the cue is removed (an add undone at once).
+    pub head_asked: HashMap<CueListId, CueId>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
     blocked_seen: u64,
     pub flash_until: f64,
@@ -287,6 +292,7 @@ impl Window {
             followed: None,
             head_removed: false,
             playhead_asked: HashMap::new(),
+            head_asked: HashMap::new(),
             blocked_seen: doc.store.go_blocked,
             flash_until: 0.0,
             placed: false,
@@ -317,11 +323,10 @@ impl Window {
             self.show_list(first);
         }
         self.rows.update(store, self.list);
-        if self
-            .followed
-            .is_some_and(|head| store.cue(head).is_none() && self.selection.contains(head))
-        {
+        let asked = self.head_asked.get(&self.list).copied();
+        if let Some(head) = removed_head(store, &self.selection, [asked, self.followed]) {
             self.head_removed = true;
+            self.followed = Some(head);
         }
         self.selection.keep_existing(store);
         let editing_gone = self
@@ -377,6 +382,10 @@ impl Window {
             }
         }
 
+        if self.followed == self.head_asked.get(&self.list).copied() {
+            self.head_asked.remove(&self.list);
+        }
+
         // Another selection shows its cues again; a list gone leaves.
         if let Some((list, since)) = &mut self.inspected_list {
             let now = self.selection.in_order(store);
@@ -402,6 +411,12 @@ impl Window {
             }
         }
         chose
+    }
+
+    /// Notes that `list`'s playhead was asked to go to `cue`, and `call` will answer.
+    pub fn ask_playhead(&mut self, list: CueListId, cue: CueId, call: Call) {
+        self.head_asked.insert(list, cue);
+        self.playhead_asked.insert(list, (cue, call));
     }
 
     fn follow(&mut self, doc: &Doc, playhead: Option<CueId>) {
@@ -785,6 +800,16 @@ pub fn fit(wanted: egui::Vec2, monitor: Option<egui::Vec2>) -> Option<(egui::Vec
     Some((size, corner.to_pos2()))
 }
 
+/// The first of `heads` that was selected and is gone.
+pub(super) fn removed_head(
+    store: &Store,
+    selection: &Selection,
+    heads: [Option<CueId>; 2],
+) -> Option<CueId> {
+    let mut heads = heads.into_iter().flatten();
+    heads.find(|head| store.cue(*head).is_none() && selection.contains(*head))
+}
+
 #[cfg(test)]
 mod fit_tests {
     use super::*;
@@ -812,6 +837,111 @@ mod fit_tests {
             vec2(f32::INFINITY, 900.0),
         ] {
             assert_eq!(fit(DEFAULT_SIZE, Some(odd)), None);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod head_tests {
+    use openlab_core::protocol::{
+        Delete, DocumentState, RuntimeChange, ServerMessage, Snapshot, Upsert,
+    };
+    use openlab_core::{Command, NetworkPatchId, PatchId, Workspace, WorkspaceId};
+
+    use super::*;
+
+    pub(in crate::ui) fn workspace(list: CueListId) -> Workspace {
+        let id = uuid::Uuid::from_u128;
+        Workspace::new_empty(
+            WorkspaceId(id(1)),
+            list,
+            PatchId(id(3)),
+            NetworkPatchId(id(4)),
+        )
+    }
+
+    pub(in crate::ui) fn store(workspace: Workspace) -> Store {
+        Store::new(Snapshot {
+            revision: 1,
+            runtime_seq: 0,
+            document: DocumentState::default(),
+            workspace,
+            cue_states: Vec::new(),
+            problems: Vec::new(),
+            group_warnings: Vec::new(),
+            playheads: Vec::new(),
+            previewing: Vec::new(),
+            played: Vec::new(),
+            playlist_next: Vec::new(),
+            warnings: Vec::new(),
+            media_durations: Vec::new(),
+        })
+    }
+
+    /// An add undone before the engine has answered the playhead move to the added cue, or
+    /// after its answer and before its move shows: the cue is the head all the same, so the
+    /// playhead's move on past it selects nothing.
+    #[test]
+    fn an_add_undone_before_the_playhead_is_answered_leaves_nothing_selected() {
+        for answered_first in [false, true] {
+            let id = uuid::Uuid::from_u128;
+            let list = CueListId(id(2));
+            let workspace = workspace(list);
+            let mut doc = Doc::unattached(store(workspace));
+            let mut revision = 1;
+            let mut add = |doc: &mut Doc, index: u64| {
+                let (command, cue) =
+                    crate::cues::add(&doc.store, list, &[], "wait", None, None).unwrap();
+                let Command::AddCue { cue: made, .. } = command else {
+                    panic!("an add");
+                };
+                revision += 1;
+                doc.store.apply(ServerMessage::ModelChanged {
+                    revision,
+                    upserts: vec![Upsert::Cue {
+                        list,
+                        parent: None,
+                        index,
+                        cue: Box::new(made),
+                    }],
+                    deletes: Vec::new(),
+                });
+                cue
+            };
+            let playhead = |doc: &mut Doc, seq, cue| {
+                let changes = vec![RuntimeChange::Playhead { list, cue }];
+                doc.store.apply(ServerMessage::Runtime { seq, changes });
+            };
+            let first = add(&mut doc, 0);
+            let next = add(&mut doc, 1);
+            playhead(&mut doc, 1, Some(first));
+            let mut window = Window::new(&doc, Layout::default());
+            window.sync(&doc, false, 0.0);
+            assert_eq!(window.selection.in_order(&doc.store), [first]);
+
+            let added = add(&mut doc, 1);
+            window.select(&doc, &[added]);
+            window.ask_playhead(list, added, Call::default());
+            if answered_first {
+                window.playhead_asked.clear();
+            }
+            window.sync(&doc, false, 0.0);
+            playhead(&mut doc, 2, Some(added));
+            doc.store.apply(ServerMessage::ModelChanged {
+                revision: revision + 1,
+                upserts: Vec::new(),
+                deletes: vec![Delete::Cue { id: added }],
+            });
+            playhead(&mut doc, 3, Some(next));
+            window.sync(&doc, false, 0.0);
+            // The answer, if it was still to come.
+            window.playhead_asked.clear();
+            window.sync(&doc, false, 0.0);
+            assert_eq!(
+                window.selection.in_order(&doc.store),
+                [],
+                "answered first: {answered_first}"
+            );
         }
     }
 }

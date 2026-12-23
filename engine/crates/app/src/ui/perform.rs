@@ -357,7 +357,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked.insert(list, (cue, call));
+            window.ask_playhead(list, cue, call);
         }
     }
 
