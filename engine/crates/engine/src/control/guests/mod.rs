@@ -206,6 +206,8 @@ pub(super) struct Guests {
     rest_until: Option<Instant>,
     /// Who may join, or is joined, changed since the docs' clients were told.
     changed: bool,
+    /// Docs a guest stopped everything in since the loop last looked (`runner`).
+    pub(super) stopped: Vec<DocId>,
 }
 
 impl Guests {
@@ -230,6 +232,7 @@ impl Guests {
             turn: None,
             rest_until: None,
             changed: false,
+            stopped: Vec::new(),
         }
     }
 

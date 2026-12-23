@@ -221,6 +221,11 @@ fn ok(id: RequestId) -> ServerMessage {
 /// Answers snapshots from the workspace the test set and everything else with `ok`.
 fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
     while let Ok(msg) = rx.recv() {
+        // The control loop's second line, which every message of an OSC listener takes.
+        let msg = match msg {
+            Inbox::Osc(msg) => *msg,
+            msg => msg,
+        };
         match msg {
             // The OSC side asks which docs are open as an app connection does: one,
             // [`DOC`]. Not recorded: `snapshot_requests` counts the doc's.
@@ -976,6 +981,62 @@ async fn tcp_replies_are_slip_framed_on_the_same_connection() {
     .await;
     let reply = t.recv().await.unwrap();
     assert_eq!(body(&reply)["data"], "Opening");
+}
+
+/// Heavy queries wait behind the rest of what has arrived: of one read, the message after them
+/// is answered first and the GO after that carried out, and then each of them is answered.
+#[tokio::test]
+async fn heavy_queries_are_answered_after_the_input_behind_them() {
+    let f = fixture(test_workspace()).await;
+    let mut t = f.tcp().await;
+    let mut read = Vec::new();
+    for addr in ["/cueLists", "/cue/*/name", "/cue/1/name", "/go"] {
+        read.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    t.write(&read).await;
+    let mut order: Vec<String> = Vec::new();
+    while order.last().is_none_or(|a| a != "/reply/cue/*/name") {
+        order.push(t.recv().await.unwrap().addr);
+    }
+    order.dedup();
+    assert_eq!(
+        order,
+        ["/reply/cue/1/name", "/reply/cueLists", "/reply/cue/*/name"]
+    );
+    f.control
+        .wait_seen("/go", |seen| seen.iter().any(is_input))
+        .await;
+}
+
+/// A client that asks and ends its side of the connection at once, as a script does, still gets
+/// each answer, and then the connection ends.
+#[tokio::test]
+async fn a_client_that_half_closes_after_its_queries_gets_the_answers() {
+    // Held until the queries and the close behind them are both in.
+    let f = fixture_held(test_workspace(), true, |_| {}).await;
+    let mut t = f.tcp().await;
+    let mut read = Vec::new();
+    for addr in ["/cueLists", "/runningCues", "/cue/*/name"] {
+        read.extend(slip_encode(&encode_message(&msg(addr, vec![])).unwrap()));
+    }
+    t.write(&read).await;
+    socket2::SockRef::from(&t.stream)
+        .shutdown(std::net::Shutdown::Write)
+        .unwrap();
+    f.wait_stats("the read and the close held", |s| s.held_inputs == 2)
+        .await;
+    f.control.release();
+    let mut order: Vec<String> = Vec::new();
+    while let Some(m) = t.recv().await {
+        order.push(m.addr);
+    }
+    order.dedup();
+    assert_eq!(
+        order,
+        ["/reply/cueLists", "/reply/runningCues", "/reply/cue/*/name"]
+    );
+    f.wait_stats("the connection gone", |s| s.tcp_connections == 0)
+        .await;
 }
 
 #[tokio::test]

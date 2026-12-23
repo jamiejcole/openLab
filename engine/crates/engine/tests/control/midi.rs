@@ -1027,6 +1027,40 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
     assert!(!s.control().midi_input_waiting());
 }
 
+/// A panic or a Stop All from the app voids the MIDI that waited for its turn: a trigger behind a
+/// flood does not start its cue after it, what only moves the playhead still does, and one
+/// played after it starts its cue.
+#[test]
+fn a_panic_or_stop_all_voids_the_midi_waiting_for_its_turn() {
+    for panic in [true, false] {
+        let midi = devices();
+        let next = OscControlAction::PlayheadNext;
+        let cues = vec![memo(1), memo(2), triggered(wait(3), 1)];
+        let mut s = midi_show(cues, &midi, |ws| {
+            ws.settings.midi_controls.musical = true;
+            ws.settings.midi_controls.controls = vec![control(next, MidiCommand::NoteOn, 2)];
+        });
+        for _ in 0..MIDI_EVENTS_PER_TURN * 3 {
+            midi.receive("Keys", &[0x90, 9, 9]);
+        }
+        midi.receive("Keys", &[0x90, 1, 127]);
+        midi.receive("Keys", &[0x90, 2, 127]);
+        if panic {
+            s.panic_all();
+        } else {
+            s.transport(TransportAction::StopAll);
+        }
+        assert!(s.control().midi_input_waiting());
+        while s.control().midi_input_waiting() {
+            s.tick();
+        }
+        assert_eq!(state(&s, 3), CueState::Idle, "{panic}");
+        assert_eq!(playhead(&s), Some(id(2)), "{panic}");
+        play(&mut s, &midi, &[0x90, 1, 127]);
+        assert_eq!(state(&s, 3), CueState::Running, "{panic}");
+    }
+}
+
 /// The name of the CoreMIDI source the child process below makes, set by the test that starts it.
 #[cfg(target_os = "macos")]
 const MIDI_SOURCE: &str = "OPENLAB_MIDI_TEST_SOURCE";

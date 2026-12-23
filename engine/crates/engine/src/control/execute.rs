@@ -14,7 +14,7 @@ use openlab_core::{
 
 use super::patches::LiveRamp;
 use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
-use super::{DocCx, FEEDBACK_LIMIT, ProbeAnswer};
+use super::{DocCx, MAX_CARRIES, ProbeAnswer};
 
 /// A runtime notice from the binary.
 fn notice_change(
@@ -28,6 +28,11 @@ fn notice_change(
         *c = count;
     }
     RuntimeChange::Warning { warning }
+}
+
+/// Whether an input is feedback of an audition, which is counted apart from the show's.
+fn of_audition(input: &Input) -> bool {
+    input.run().is_some_and(is_audition_run)
 }
 
 impl DocCx<'_> {
@@ -131,13 +136,33 @@ impl DocCx<'_> {
         self.doc.voices.follow_rates(&runs, &env, fx);
     }
 
+    /// The reports whose sample has passed, in order, at most a wake's worth.
     pub(super) fn deliver_deferred(&mut self, now: SampleTime) {
+        for audition in [false, true] {
+            let (carried, carries) = self.doc.carries.of(audition);
+            *carries = if std::mem::take(carried) {
+                carries.saturating_add(1)
+            } else {
+                0
+            };
+        }
         if self.doc.deferred.is_empty() {
             return;
         }
+        let limit = self.eng.config.feedback_limit;
+        let (mut show, mut auditions) = (limit, limit);
         let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.doc.deferred)
             .into_iter()
-            .partition(|(at, _)| *at < now);
+            .partition(|(at, input)| {
+                let room = if of_audition(input) {
+                    &mut auditions
+                } else {
+                    &mut show
+                };
+                let take = *at < now && *room > 0;
+                *room -= usize::from(take);
+                take
+            });
         self.doc.deferred = wait;
         for (_, input) in due {
             self.feed(input, now);
@@ -147,32 +172,21 @@ impl DocCx<'_> {
     /// Hands `input` to the engine and carries out what it says, then the feedback that causes.
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
         let mut queue = VecDeque::from([input]);
-        let mut rounds = 0;
-        // The auditions' feedback counts for itself: theirs never cuts the show's short.
-        let mut of_auditions = 0;
+        let limit = self.eng.config.feedback_limit;
+        let (mut show, mut auditions) = (0, 0);
+        let mut rest = VecDeque::new();
         while let Some(input) = queue.pop_front() {
-            if input.run().is_some_and(is_audition_run) {
-                of_auditions += 1;
-                if of_auditions > FEEDBACK_LIMIT {
-                    if of_auditions == FEEDBACK_LIMIT + 1 {
-                        self.eng.seen.feedback_overflow += 1;
-                        let limit =
-                            format!("the auditions' feedback cut after {FEEDBACK_LIMIT} rounds");
-                        self.log(LogLevel::Error, limit);
-                    }
-                    continue;
-                }
+            // The auditions' feedback counts for itself: theirs never holds up the show's.
+            let count = if of_audition(&input) {
+                &mut auditions
             } else {
-                rounds += 1;
+                &mut show
+            };
+            if *count >= limit {
+                rest.push_back(input);
+                continue;
             }
-            if rounds > FEEDBACK_LIMIT {
-                self.eng.seen.feedback_overflow += 1;
-                self.log(
-                    LogLevel::Error,
-                    format!("feedback loop cut after {FEEDBACK_LIMIT} rounds"),
-                );
-                break;
-            }
+            *count += 1;
             let actions = self.doc.model.handle(input, now);
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
@@ -191,6 +205,40 @@ impl DocCx<'_> {
             }
             queue.extend(self.execute(&actions, now));
         }
+        if !rest.is_empty() {
+            self.carry(rest);
+        }
+    }
+
+    /// Feedback past what one wake follows: due at the next (dated 0, so [`Self::wait_hint`]
+    /// asks for that at once), ahead of the reports that wait for their sample. A loop among the
+    /// auditions loses theirs alone.
+    ///
+    /// [`Self::wait_hint`]: super::Control::wait_hint
+    fn carry(&mut self, mut rest: VecDeque<Input>) {
+        for audition in [false, true] {
+            let side = |input: &Input| of_audition(input) == audition;
+            if !rest.iter().any(side) {
+                continue;
+            }
+            let carries = self.doc.carries.of(audition);
+            if carries.1 < MAX_CARRIES {
+                carries.0 = true;
+                continue;
+            }
+            rest.retain(|input| !side(input));
+            let whose = if audition { "the auditions' " } else { "" };
+            self.log(
+                LogLevel::Error,
+                format!(
+                    "{whose}feedback loop cut after {MAX_CARRIES} wakes in a row carried it on"
+                ),
+            );
+        }
+        let after = self.doc.deferred.partition_point(|(at, _)| *at == 0);
+        self.doc
+            .deferred
+            .splice(after..after, rest.into_iter().map(|input| (0, input)));
     }
 
     /// Carries out one `handle` call's actions: runtime changes to the clients, `SetArmed` to the

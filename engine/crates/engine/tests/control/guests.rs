@@ -680,6 +680,99 @@ fn list_set(property: CueProperty) -> Command {
     }
 }
 
+/// A guest's panic voids the OSC starts sent before it that still waited for their turn,
+/// as a panic made here does: nothing plays after it but what was sent after it.
+#[test]
+fn a_guests_panic_voids_the_osc_starts_waiting_before_it() {
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    const STARTS: u128 = 400;
+    let ws = workspace((1..=STARTS + 1).map(long).collect());
+    let (env, time) = (env(), ProbeTime::new());
+    let mut c = config(&ws);
+    let guests = GuestConfig::new(time.clock());
+    c.guests = Some(guests.clone());
+    c.app_dirs = Some(env.dirs.clone());
+    c.show_path = Some(env.show_path());
+    c.machine.admit_guest(key(1), "Desk 1").unwrap();
+    c.machine.set_guest_rights(&key(1), CONTROL).unwrap();
+    let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+    let (inbox_tx, inbox) = crossbeam_channel::unbounded();
+    let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+    let control = Control::new(ws, ctl, Backend::Offline, c, inbox_tx.clone(), out_tx).unwrap();
+    let doc = control.doc_ids()[0];
+    let (reply, _replies) = reply_channel();
+    let sharing = Request::SetSharing { on: true };
+    inbox_tx
+        .send(Inbox::Conn {
+            doc: Some(doc),
+            message: ClientMessage::Request {
+                id: RequestId(1),
+                request: sharing,
+            },
+            reply: reply.clone(),
+        })
+        .unwrap();
+    let osc = |n: u128| {
+        Inbox::Osc(Box::new(Inbox::Conn {
+            doc: Some(doc),
+            message: ClientMessage::Transport {
+                id: RequestId(n as u64),
+                action: start_cue(n),
+            },
+            reply: reply.clone(),
+        }))
+    };
+    let door = GuestDoor::new(&guests, inbox_tx.clone());
+    let (mut asked, mut guest, mut panicked) = (None, None, 0);
+    let mut ms = 0;
+    let clock = || {
+        ms += 1;
+        Duration::from_millis(ms)
+    };
+    let mut ticks = 0;
+    let mut playing = Vec::new();
+    runner::run_clocked(control, &inbox, clock, |c, _| {
+        ticks += 1;
+        assert!(ticks < 5000, "nothing came of it");
+        let runs = |n: &u128| c.engine().state(id(*n)).is_active();
+        let Some(Guest { line, .. }) = &guest else {
+            let asked = asked.get_or_insert_with(|| {
+                door.join(JoinRequest {
+                    key: key(1),
+                    name: "Desk 1".into(),
+                    address: "192.0.2.1".into(),
+                    workspace: None,
+                })
+            });
+            if let Ok(JoinAnswer::Joined(line, feed)) = asked.try_recv() {
+                let next = 0;
+                guest = Some(Guest { line, feed, next });
+                (1..=STARTS).for_each(|n| inbox_tx.send(osc(n)).unwrap());
+            }
+            return;
+        };
+        if panicked == 0 && (1..=STARTS).any(|n| runs(&n)) {
+            // Twice, which cuts.
+            for n in 1..=2 {
+                let (id, action) = (RequestId(n), TransportAction::Panic);
+                assert!(
+                    line.send(ClientMessage::Transport { id, action }, None)
+                        .is_ok()
+                );
+            }
+            panicked = ticks;
+        } else if panicked > 0 && ticks == panicked + 5 {
+            inbox_tx.send(osc(STARTS + 1)).unwrap();
+        } else if panicked > 0 && ticks > panicked + 200 {
+            playing = (1..=STARTS + 1).filter(runs).collect();
+            inbox_tx.send(Inbox::Shutdown).unwrap();
+        }
+    });
+    assert_eq!(playing, [STARTS + 1]);
+}
+
 /// A guest with Control auditions, which takes GO away from the operator no more than its GO in the
 /// show does; whether the app's GO auditions is the operator's own switch, which the guest is told.
 #[test]

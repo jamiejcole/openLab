@@ -127,8 +127,10 @@ pub(crate) struct Rig {
     pub(crate) clock: BTreeMap<String, (i64, usize)>,
     /// Input frames each device's clock owes but has not delivered yet (less than a callback).
     due: BTreeMap<String, f64>,
-    /// Frames each device has delivered.
+    /// Frames each device has delivered or missed.
     written: BTreeMap<String, u64>,
+    /// Callbacks each device misses from now on: their frames never arrive, and it does not say.
+    pub(crate) missed: BTreeMap<String, u64>,
     /// What the inputs carry.
     pub(crate) signal: Signal,
     /// What was broadcast while it ran, taken as it goes (as a client reads it).
@@ -207,6 +209,7 @@ impl Rig {
             clock: BTreeMap::new(),
             due: BTreeMap::new(),
             written: BTreeMap::new(),
+            missed: BTreeMap::new(),
             signal: Signal::Levels,
             out: Vec::new(),
             rate,
@@ -244,6 +247,11 @@ impl Rig {
                 while *due >= n as f64 {
                     *due -= n as f64;
                     let from = self.written.get(name).copied().unwrap_or(0);
+                    if let Some(left) = self.missed.get_mut(name).filter(|n| **n > 0) {
+                        *left -= 1;
+                        *self.written.entry(name.clone()).or_default() += n as u64;
+                        continue;
+                    }
                     let width = usize::from(channels);
                     let block: Vec<f32> = (0..n * width)
                         .map(|k| {

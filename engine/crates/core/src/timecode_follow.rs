@@ -236,6 +236,8 @@ pub struct TimecodeFollower {
     landing: Option<f64>,
     /// How far the code has run while held, as a pass that judged it would have reached.
     trail: Option<f64>,
+    /// When the source last delivered code it could not date yet ([`Self::note_undated`]).
+    undated: Option<SampleTime>,
 }
 
 impl TimecodeFollower {
@@ -256,6 +258,7 @@ impl TimecodeFollower {
             unseen_stop: false,
             landing: None,
             trail: None,
+            undated: None,
         }
     }
 
@@ -266,6 +269,13 @@ impl TimecodeFollower {
     /// frame passed meanwhile. Once the code has stopped, the next code is a new pass, as never held.
     pub fn set_held(&mut self, held: bool) {
         self.held = held;
+    }
+
+    /// The source delivered at `now`, but what it carries can only be dated, and read here, a
+    /// little later: until then that delivery is no dropout. The caller holds nothing for long,
+    /// and what it then hands over says whether the code ran on.
+    pub fn note_undated(&mut self, now: SampleTime) {
+        self.undated = Some(now);
     }
 
     /// What it is doing at `now`.
@@ -459,7 +469,8 @@ impl TimecodeFollower {
         let frame_samples = f64::from(sample_rate.max(1)) / self.fps(sample_rate);
         let gap = LOSS_FRAMES * frame_samples;
         let stall = STALL_SECONDS * f64::from(sample_rate.max(1));
-        let since = |t: SampleTime| t as f64 - agreed as f64;
+        let undated = self.undated.filter(|at| *at <= now).unwrap_or(0);
+        let since = |t: SampleTime| t as f64 - agreed.max(undated) as f64;
         (since(heard.min(now)) > gap || since(now) > gap + stall).then_some(agreed as f64 + gap)
     }
 

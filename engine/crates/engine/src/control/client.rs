@@ -51,6 +51,11 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
+        if !matches!(msg, Inbox::Osc(_))
+            && let Some(stopped) = self.stops(&msg)
+        {
+            self.void_midi(stopped);
+        }
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
@@ -159,6 +164,7 @@ impl Control {
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
             }
+            Inbox::Osc(msg) => return self.handle(*msg),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue

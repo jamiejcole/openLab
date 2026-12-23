@@ -57,8 +57,11 @@ use rosc::{OscMessage, OscType};
 use super::{DocId, Inbox};
 use crate::osc::{encode_message, slip_encode};
 
-/// Messages queued for one destination before more are refused.
-pub const LINK_QUEUE: usize = 32;
+/// Messages queued for one destination; one more is refused, and told. One GO may
+/// send a desk hundreds at once, faster than a worker thread starts; a worker that keeps up
+/// empties them in milliseconds, and one that does not drops them as late
+/// ([`MAX_MESSAGE_AGE_MS`]), so a long queue sends none later than a short one.
+pub const LINK_QUEUE: usize = 1024;
 /// Destinations with a worker thread at once; an idle one (empty queue) is dropped to make room.
 pub const MAX_LINKS: usize = 64;
 /// Host names followed at once; a show with more than this many named patches has the rest

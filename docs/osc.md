@@ -240,6 +240,12 @@ All need View. Each replies with `data` as shown.
 | `/playheadID` | the unique id of the cue at the active playhead, or `"none"` |
 | `/playheadId` | the same, with a note that the spelling is old: use `/playheadID` |
 
+The first four of these, and reading a property of many cues at once (`/cue/*/name`,
+`/cue/active/name`), can take a while to answer in a big show. openLab first takes every message
+that has arrived, from any sender, and then answers them one by one, so a GO never waits for them
+and a reply can come after the reply to a later message. A sender may have 32 of them waiting; one
+more, or one still waiting after 2 seconds, gets an `error` reply: ask again.
+
 A cue in these lists has `number`, `uniqueID`, `name`, `listName`, `type`, `colorName`,
 `colorName/live`, `flagged`, `armed` and, for a group, its `cues`.
 

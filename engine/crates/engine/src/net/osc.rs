@@ -35,8 +35,8 @@ use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
 use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
-    DocShow, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats,
-    Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
+    DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
+    OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
     named_workspaces, parse_text, slip_encode, upper,
 };
 use openlab_core::protocol::OscTextState;
@@ -450,6 +450,7 @@ pub fn start(
         },
         reply_port: config.reply_port,
     });
+    osc.set_heavy_queries(HeavyQueries::Waiting);
     osc.set_duplicate_window(config.duplicate_window);
     let actor = Actor {
         osc,
@@ -470,6 +471,7 @@ pub fn start(
         held_input: VecDeque::new(),
         held_input_bytes: 0,
         cut: HashSet::new(),
+        closing: HashSet::new(),
         held_tap: VecDeque::new(),
         release_due: false,
         inflight: HashSet::new(),
@@ -661,6 +663,9 @@ enum Event {
     },
     TcpClosed {
         conn: u64,
+        /// The peer ended its side and may still read: the queries it sent before are answered
+        /// first.
+        half: bool,
     },
 }
 
@@ -1001,6 +1006,7 @@ async fn tcp_connection(
         [pending, pending_total],
     ));
     let mut buf = vec![0u8; READ_CHUNK];
+    let mut half = false;
     loop {
         tokio::select! {
             () = dead.notified() => break,
@@ -1009,7 +1015,10 @@ async fn tcp_connection(
                     break;
                 }
                 match stream.try_read(&mut buf) {
-                    Ok(0) => break,
+                    Ok(0) => {
+                        half = true;
+                        break;
+                    }
                     Ok(n) => {
                         let bytes = buf.get(..n).unwrap_or_default().to_vec();
                         // Waits when the actor is behind: this connection stops reading and
@@ -1034,7 +1043,7 @@ async fn tcp_connection(
     // Told in a task of its own: the queue may be full, and this connection's slot must not
     // be held until there is room.
     tokio::spawn(async move {
-        let _ = events.send(Event::TcpClosed { conn }).await;
+        let _ = events.send(Event::TcpClosed { conn, half }).await;
     });
     // The actor drops the queue's sender on `TcpClosed`, which ends the writer once what it
     // was given is written.
@@ -1101,6 +1110,7 @@ struct Problems {
     throttled: u64,
     capped: u64,
     overload: u64,
+    queries: u64,
     unlogged: u64,
 }
 
@@ -1113,6 +1123,7 @@ impl Problems {
             throttled: s.osc.replies_throttled + s.osc.updates_dropped,
             capped: s.osc.matches_capped + s.osc.inputs_capped,
             overload: s.udp_dropped + s.inputs_dropped + s.send_failed,
+            queries: s.osc.queries_refused,
             unlogged: s.received_not_logged,
         }
     }
@@ -1136,6 +1147,10 @@ impl Problems {
             (
                 self.overload.saturating_sub(before.overload),
                 "dropped under load",
+            ),
+            (
+                self.queries.saturating_sub(before.queries),
+                "queries refused (too many at once)",
             ),
             (
                 self.unlogged.saturating_sub(before.unlogged),
@@ -1276,6 +1291,9 @@ struct Actor {
     /// follows the gap in their byte stream is never decoded (it would join the frames on either
     /// side of it into one the peer did not send). Until the close is handled in `event`.
     cut: HashSet<u64>,
+    /// TCP connections whose peer ended its side with queries waiting: closed once those are
+    /// answered.
+    closing: HashSet<u64>,
     /// Broadcasts for a doc whose copy is not ready (or the list, while ours is out), in order.
     held_tap: VecDeque<Outgoing>,
     /// A request of ours was answered since held work was last looked at.
@@ -1334,6 +1352,10 @@ impl Actor {
             if !self.release() {
                 return;
             }
+            // Only refusals, so they take no time from the input.
+            while self.osc.query_overdue(self.now()) {
+                self.answer_query();
+            }
             let room = self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
             tokio::select! {
@@ -1378,12 +1400,23 @@ impl Actor {
                     None => return,
                 },
                 _ = ticker.tick() => self.report(),
+                // One heavy query's answer, and only while no input waits: building it takes
+                // milliseconds in a big show, and a GO must not queue behind a console's
+                // queries. Yielding lets the socket tasks hand over what has arrived first, and
+                // the branches above are looked at again before the answer is built.
+                () = tokio::task::yield_now(),
+                    if self.osc.has_queries() && !self.any_pending() => self.answer_query(),
             }
         }
     }
 
     fn now(&self) -> Duration {
         self.start.elapsed()
+    }
+
+    /// Sends to the control loop, in the line of the OSC listeners. `Err`: it is gone.
+    fn post(&self, msg: Inbox) -> Result<(), ()> {
+        self.inbox.send(Inbox::Osc(Box::new(msg))).map_err(drop)
     }
 
     fn next_id(&mut self) -> RequestId {
@@ -1402,16 +1435,15 @@ impl Actor {
             Wait::List => None,
             Wait::Snapshot(doc) => Some(doc),
         };
-        self.inbox
-            .send(Inbox::Conn {
-                doc,
-                message: ClientMessage::Request {
-                    id,
-                    request: Request::Snapshot,
-                },
-                reply: self.reply_tx.clone(),
-            })
-            .is_ok()
+        self.post(Inbox::Conn {
+            doc,
+            message: ClientMessage::Request {
+                id,
+                request: Request::Snapshot,
+            },
+            reply: self.reply_tx.clone(),
+        })
+        .is_ok()
     }
 
     fn publish(&mut self) {
@@ -1428,7 +1460,7 @@ impl Actor {
         now.osc = *self.osc.stats();
         let problems = Problems::of(&now);
         if let Some(message) = problems.since(self.reported) {
-            let _ = self.inbox.send(Inbox::Log {
+            let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,
                 message,
             });
@@ -1752,7 +1784,7 @@ impl Actor {
         let (peer, reach, event) = match event {
             Event::TcpOpen { .. } | Event::TcpFrames { .. } => return self.event(event),
             Event::Datagram { ip, ref bytes, .. } => (Peer::Udp(ip), self.reach_of(bytes), event),
-            Event::TcpClosed { conn } => {
+            Event::TcpClosed { conn, .. } => {
                 let Some(connection) = self.tcp.get(&conn) else {
                     return self.event(event);
                 };
@@ -1880,7 +1912,7 @@ impl Actor {
         if let Some(c) = self.tcp.get(&conn) {
             c.close.notify_one();
         }
-        let _ = self.inbox.send(Inbox::Log {
+        let _ = self.post(Inbox::Log {
             level: LogLevel::Warn,
             message: format!(
                 "OSC server closed a TCP connection from {ip}: besides its largest message it sent more than {} KiB while a workspace's state was being read, and the rest was dropped",
@@ -1941,6 +1973,44 @@ impl Actor {
         true
     }
 
+    /// Answers the oldest heavy query waiting (`Osc::answer_query`).
+    fn answer_query(&mut self) {
+        let now = self.now();
+        let shows = shows(&self.docs);
+        let answer = self.osc.answer_query(now, &doc_shows(&shows));
+        if let Some((peer, replies)) = answer {
+            self.send_replies(peer, &replies);
+        }
+        for conn in self.closing.clone() {
+            self.close_if_answered(conn);
+        }
+        self.publish();
+    }
+
+    /// Forgets TCP connection `conn`, whose peer has ended its side, unless a query of its waits
+    /// for an answer: then once it has it.
+    fn close_if_answered(&mut self, conn: u64) {
+        let waits = self.tcp.get(&conn).is_some_and(|c| {
+            let ip = c.ip;
+            self.osc.has_queries_of(Peer::Tcp { conn, ip })
+        });
+        if waits {
+            self.closing.insert(conn);
+            return;
+        }
+        self.closing.remove(&conn);
+        self.close(conn);
+    }
+
+    fn close(&mut self, conn: u64) {
+        if let Some(connection) = self.tcp.remove(&conn) {
+            self.osc.disconnect(Peer::Tcp {
+                conn,
+                ip: connection.ip,
+            });
+        }
+    }
+
     fn event(&mut self, event: Event) {
         // Received messages are listed for the show log only while an open workspace logs OSC
         // input (its copy's setting): off, no text is built and nothing goes to the inbox.
@@ -1966,9 +2036,16 @@ impl Actor {
                 let arrived = at.saturating_duration_since(self.start);
                 let shows = shows(&self.docs);
                 let docs = doc_shows(&shows);
+                // Nothing read as plain text is answered, now or later.
+                self.osc.set_heavy_queries(if text {
+                    HeavyQueries::Ignored
+                } else {
+                    HeavyQueries::Waiting
+                });
                 let mut outcome = self
                     .osc
                     .handle_datagram_docs(peer, now, arrived, &bytes, &docs);
+                self.osc.set_heavy_queries(HeavyQueries::Waiting);
                 if text {
                     outcome.replies.clear();
                 }
@@ -2035,13 +2112,12 @@ impl Actor {
                     .handle_frames_docs(peer, now, arrived, &frames, &docs);
                 self.carry_out(peer, outcome, stale);
             }
-            Event::TcpClosed { conn } => {
+            Event::TcpClosed { conn, half } => {
                 self.cut.remove(&conn);
-                if let Some(connection) = self.tcp.remove(&conn) {
-                    self.osc.disconnect(Peer::Tcp {
-                        conn,
-                        ip: connection.ip,
-                    });
+                if half {
+                    self.close_if_answered(conn);
+                } else {
+                    self.close(conn);
                 }
             }
         }
@@ -2092,8 +2168,9 @@ impl Actor {
         let Some(conn) = victim else { return };
         if let Some(c) = self.tcp.remove(&conn) {
             self.osc.disconnect(Peer::Tcp { conn, ip: c.ip });
+            self.closing.remove(&conn);
             c.close.notify_one();
-            let _ = self.inbox.send(Inbox::Log {
+            let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,
                 message: format!(
                     "OSC server closed an idle TCP connection from {} to make room",
@@ -2123,7 +2200,7 @@ impl Actor {
                     let ip = match peer {
                         Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
                     };
-                    let _ = self.inbox.send(Inbox::OscReceived {
+                    let _ = self.post(Inbox::OscReceived {
                         source: format!("osc {ip}"),
                         messages: received,
                         more: received_more,
@@ -2140,7 +2217,7 @@ impl Actor {
             }
         }
         for message in warnings {
-            let _ = self.inbox.send(Inbox::Log {
+            let _ = self.post(Inbox::Log {
                 level: LogLevel::Warn,
                 message,
             });
@@ -2148,7 +2225,7 @@ impl Actor {
         // Stale input is dropped, not replayed; a capture is no different.
         if !stale {
             for (doc, capture, address) in captured {
-                let _ = self.inbox.send(Inbox::OscCaptured {
+                let _ = self.post(Inbox::OscCaptured {
                     doc,
                     capture,
                     address,
@@ -2163,9 +2240,13 @@ impl Actor {
                 self.forward(peer, doc, input);
             }
         }
+        self.send_replies(peer, &replies);
+    }
+
+    fn send_replies(&mut self, peer: Peer, replies: &[OscMessage]) {
         match peer {
             Peer::Udp(_) => {
-                for reply in &replies {
+                for reply in replies {
                     if let Ok(bytes) = encode_message(reply) {
                         self.send(peer, bytes);
                     }
@@ -2174,7 +2255,7 @@ impl Actor {
             // One queue entry for all of a read's replies: a wildcard can make a thousand.
             Peer::Tcp { conn, .. } => {
                 let mut framed = Vec::new();
-                for reply in &replies {
+                for reply in replies {
                     if let Ok(bytes) = encode_message(reply) {
                         framed.extend_from_slice(&slip_encode(&bytes));
                     }
@@ -2216,7 +2297,7 @@ impl Actor {
             Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
         };
         if let OscInput::Override { switch, enabled } = input {
-            let sent = self.inbox.send(Inbox::Override {
+            let sent = self.post(Inbox::Override {
                 id,
                 switch,
                 enabled,
@@ -2246,7 +2327,7 @@ impl Actor {
                 .and_then(|d| d.mirror.as_ref())
                 .map(|m| MirrorShow(m).workspace_name().into_owned())
                 .unwrap_or_default();
-            let _ = self.inbox.send(Inbox::Trigger {
+            let _ = self.post(Inbox::Trigger {
                 source: format!("osc {ip}"),
                 detail: format!(
                     "{}, workspace {name:?} (doc {doc})",
@@ -2255,7 +2336,7 @@ impl Actor {
             });
         }
         // To the doc it is for, as a connection bound to it would send it.
-        let sent = self.inbox.send(Inbox::Conn {
+        let sent = self.post(Inbox::Conn {
             doc: Some(doc),
             message,
             reply: self.reply_tx.clone(),

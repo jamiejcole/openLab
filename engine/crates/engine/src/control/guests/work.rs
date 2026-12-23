@@ -30,6 +30,7 @@ use openlab_core::{
 
 use super::super::docs::folder_of;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
+use super::super::transport::{self, stops_all};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{ShowStop, rest_after, stopped_cues};
 use super::stops::{Before, Stopped, before_stop, may_start};
@@ -323,6 +324,14 @@ impl Control {
         let ClientMessage::Transport { action, .. } = &message else {
             return;
         };
+        if stops_all(action) {
+            // As a stop made here does (`Control::handle`, `runner`).
+            self.void_midi(transport::Stopped::Doc(doc));
+            let stopped = &mut self.eng.guests.stopped;
+            if !stopped.contains(&doc) {
+                stopped.push(doc);
+            }
+        }
         let starts = started(action);
         let released = match action {
             TransportAction::TriggerReleased { cue } => Some(*cue),
