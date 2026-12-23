@@ -11,11 +11,15 @@
 
 mod common;
 
-use common::{Screen, cue_id};
+use common::{Look, Screen, cue_id};
 use eframe::egui::{self, Key, Modifiers, Rect, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::slices;
-use openlab_core::{Command, Cue, CueKind, GroupMode, Position};
+use openlab_app::ui::window::MIN_SIZE;
+use openlab_core::{
+    Command, Cue, CueKind, FadePath, GroupMode, MAX_PATH_POINTS, Pair, PathAxis, Position,
+    protocol::{WireCueState, WireProblem},
+};
 
 const PLAIN: Modifiers = Modifiers::NONE;
 const CONTROL: Modifiers = Modifiers::COMMAND;
@@ -1180,6 +1184,81 @@ fn the_geometry_preview_draws_a_text_cues_words_and_names_a_picture_not_read() {
     assert!(named, "{name:?} {:?}", s.drawn_words());
 }
 
+/// The file's picture drawn in the preview at `preview`: where, and the part of it shown.
+fn frame_in(s: &Screen, preview: Rect) -> Option<(Rect, Rect)> {
+    use eframe::egui::{Shape, TextureId};
+    let shapes = &s.h.output().shapes;
+    shapes.iter().find_map(|c| match &c.shape {
+        Shape::Mesh(m) if m.texture_id != TextureId::default() => {
+            let mut part = Rect::NOTHING;
+            m.vertices.iter().for_each(|v| part.extend_with(v.uv));
+            preview
+                .contains_rect(c.clip_rect)
+                .then(|| (m.calc_bounds(), part))
+        }
+        _ => None,
+    })
+}
+
+/// A Video cue's picture in its Geometry tab is its file's own, a movie's first frame or the
+/// still, placed, cropped and turned as the stage has it; the Fade aimed at it draws the same.
+/// A file that goes is drawn as its outline and name again.
+#[test]
+fn a_video_cues_geometry_preview_draws_its_files_first_frame() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let (movie, still) = (s.dir.path().join("rain.mov"), s.dir.path().join("moon.png"));
+    if let Err(why) = common::make_movie(&host, &movie, "h264", 50, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    let made = std::process::Command::new(&host)
+        .args(["--make-test-media", "png"])
+        .arg(&still)
+        .status();
+    assert!(made.unwrap().success());
+    s.drop_files(&[movie.clone(), still]);
+    s.until("both files read", |s| {
+        let read = &s.store().durations;
+        read.len() == 2 && read.values().all(|d| d.picture.is_some())
+    });
+    let named = |s: &Screen, preview: Rect, name: &str| {
+        (s.drawn_words().iter()).any(|(t, at, _)| t.contains(name) && preview.contains(*at))
+    };
+    let whole = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    for (at, name) in [(1, "moon"), (0, "rain")] {
+        select(&mut s, &[at]);
+        press(&mut s, Role::Tab, "Geometry");
+        let preview = widget(&s, Role::Image, strings::STAGE_PREVIEW);
+        s.until("its picture", |s| frame_in(s, preview).is_some());
+        let (place, part) = frame_in(&s, preview).unwrap();
+        assert_eq!(part, whole, "{name}");
+        let shape = place.width() / place.height();
+        assert!((shape - 1.8).abs() < 0.01, "{name}: 288 by 160, {shape}");
+        assert!(!named(&s, preview, name), "a drawn picture is not named");
+    }
+    let preview = widget(&s, Role::Image, strings::STAGE_PREVIEW);
+    choose(&mut s, "Placement", "Custom");
+    let before = frame_in(&s, preview).unwrap().0;
+    fill(&mut s, "Crop from the left, pixels", "144");
+    let (cropped, part) = frame_in(&s, preview).unwrap();
+    assert_eq!((part.left(), part.right()), (0.5, 1.0), "its right half");
+    assert!((cropped.width() - before.width() / 2.0).abs() < 0.5);
+
+    // The Fade aimed at it shows the same picture at once.
+    press(&mut s, Role::Button, "Fade");
+    press(&mut s, Role::Tab, "Geometry");
+    let preview = widget(&s, Role::Image, strings::FADE_PREVIEW);
+    assert!(frame_in(&s, preview).is_some());
+    assert!(!named(&s, preview, "rain"));
+
+    std::fs::rename(&movie, movie.with_extension("gone")).unwrap();
+    s.until("its outline, named", |s| {
+        frame_in(s, preview).is_none() && named(s, preview, "rain")
+    });
+}
+
 #[test]
 fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
     let mut s = Screen::workspace();
@@ -1395,6 +1474,786 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     assert_eq!(values(&s).translation.x, 0.0);
 }
 
+/// A Fade on a Text cue, its Geometry tab's Path chosen.
+fn path_fade(s: &mut Screen) {
+    with_cue(s, "Text", "Geometry");
+    choose(s, "Placement", "Custom");
+    press(s, Role::Button, "Fade");
+    press(s, Role::Tab, "Geometry");
+    press(s, Role::Tab, strings::FADE_ALONG_PATH);
+}
+
+/// The selected Fade's path, as the engine has it.
+fn path(s: &Screen) -> FadePath {
+    match &cue(s).kind {
+        CueKind::Fade { path, .. } => (**path).clone(),
+        _ => panic!("not a fade"),
+    }
+}
+
+/// A place on the path's canvas, by shares of its width and height.
+fn on_canvas(s: &Screen, x: f32, y: f32) -> egui::Pos2 {
+    let canvas = widget(s, Role::Image, strings::PATH_CANVAS);
+    canvas.min + canvas.size() * egui::vec2(x, y)
+}
+
+fn click_canvas(s: &mut Screen, (x, y): (f32, f32), modifiers: Modifiers) {
+    let at = on_canvas(s, x, y);
+    s.click_at(at, modifiers);
+    s.settle();
+}
+
+fn drag_canvas(s: &mut Screen, from: (f32, f32), to: (f32, f32)) {
+    let (from, to) = (on_canvas(s, from.0, from.1), on_canvas(s, to.0, to.1));
+    s.drag(from, to);
+}
+
+/// Three points drawn and the select tool taken again; the last is chosen.
+const THREE: [(f32, f32); 3] = [(0.35, 0.3), (0.65, 0.25), (0.5, 0.7)];
+
+fn draw_three(s: &mut Screen) {
+    press(s, Role::Button, strings::PATH_DRAW);
+    for at in THREE {
+        click_canvas(s, at, PLAIN);
+    }
+    press(s, Role::Button, strings::PATH_SELECT);
+}
+
+/// Where these words are drawn.
+fn drawn_at(s: &Screen, words: &str) -> Rect {
+    let drawn = s.drawn();
+    let at = drawn.iter().find(|(w, _)| w == words);
+    at.unwrap_or_else(|| panic!("{words} is not drawn")).1
+}
+
+fn chosen_points(s: &Screen) -> Option<(String, String)> {
+    s.h.query_by_role_and_label(Role::TextInput, strings::PATH_POINT_X)?;
+    Some((
+        field(s, strings::PATH_POINT_X),
+        field(s, strings::PATH_POINT_Y),
+    ))
+}
+
+fn enabled(s: &Screen, role: Role, name: &str) -> bool {
+    let node = s.h.get_by_role_and_label(role, name);
+    !node.accesskit_node().is_disabled()
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 0.11
+}
+
+/// Path puts the canvas and the path's settings where the values were and turns off the Curve and
+/// Levels tabs, which a path does not follow; Curve brings all of it back as it was.
+#[test]
+fn the_curve_and_path_switch_changes_the_geometry_tab_and_back() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    press(&mut s, Role::Button, "Fade");
+    press(&mut s, Role::Tab, "Geometry");
+    press(&mut s, Role::CheckBox, "Fade the opacity");
+    fill(&mut s, "Opacity, percent", "40");
+    assert!(enabled(&s, Role::Tab, "Curve"));
+
+    press(&mut s, Role::Tab, strings::FADE_ALONG_PATH);
+    assert!(path(&s).on);
+    assert!(s.h.query_by_label("Opacity, percent").is_none());
+    widget(&s, Role::Image, strings::PATH_CANVAS);
+    assert_eq!(popup(&s, strings::PATH_MOVES), "Position");
+    assert_eq!(field(&s, strings::PATH_WIDTH), "1920");
+    assert_eq!(field(&s, strings::PATH_HEIGHT), "1080");
+    for kept in [strings::STOP_TARGET, strings::PREVIEW] {
+        assert!(s.shows(kept), "{kept}");
+    }
+    assert!(!enabled(&s, Role::Tab, "Curve"));
+    press(&mut s, Role::Tab, "Curve");
+    widget(&s, Role::Image, strings::PATH_CANVAS);
+    fill(&mut s, strings::DURATION, "3");
+    assert_eq!(field(&s, strings::DURATION), "00:03.000");
+
+    press(&mut s, Role::Tab, strings::FADE_ALONG_CURVE);
+    assert!(!path(&s).on);
+    assert_eq!(field(&s, "Opacity, percent"), "40");
+    assert!(enabled(&s, Role::Tab, "Curve"));
+    undo(&mut s);
+    assert!(path(&s).on);
+    widget(&s, Role::Image, strings::PATH_CANVAS);
+}
+
+/// At the least window and a wide one, in light and dark, the tools, the pop-up of the axes and
+/// the help button stand on the canvas clear of the box, and the canvas between the columns.
+#[test]
+fn the_paths_tools_stand_beside_the_box_at_every_size() {
+    for size in [MIN_SIZE, egui::vec2(1760.0, 900.0)] {
+        for theme in [egui::Theme::Light, egui::Theme::Dark] {
+            let look = Look {
+                size: size.into(),
+                theme,
+                pictures: false,
+                scale: 1.0,
+            };
+            let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+            s.click("New Workspace");
+            s.until("the workspace", |s| !s.h.state().windows().is_empty());
+            path_fade(&mut s);
+            let canvas = widget(&s, Role::Image, strings::PATH_CANVAS);
+            let corner = drawn_at(&s, "(960.0, 540.0)");
+            let other = drawn_at(&s, "(-960.0, -540.0)");
+            assert!(canvas.contains_rect(corner) && canvas.contains_rect(other));
+            for tool in [
+                strings::PATH_SELECT,
+                strings::PATH_DRAW,
+                strings::PATH_CIRCLE,
+                strings::PATH_FLIP_VERTICAL,
+                strings::PATH_FLIP_HORIZONTAL,
+                strings::PATH_TURN,
+                strings::PATH_REVERSE,
+                strings::PATH_HELP,
+            ] {
+                let at = widget(&s, Role::Button, tool);
+                assert!(canvas.contains_rect(at), "{tool} at {size}: {at}");
+                assert!(at.right() < other.left(), "{tool} at {size}");
+            }
+            let origin = widget(&s, Role::ComboBox, strings::PATH_ORIGIN);
+            assert!(origin.bottom() < corner.top(), "at {size}");
+            assert!(canvas.contains_rect(origin));
+            let width = widget(&s, Role::TextInput, strings::PATH_WIDTH);
+            assert!(width.left() > canvas.right() && width.right() < size.x);
+        }
+    }
+}
+
+/// A new Fade's path has no points: the Fade cannot run until it has two, there is no merge to
+/// show, and the tools that change points are off.
+#[test]
+fn a_new_path_is_empty_and_the_fade_broken_until_it_has_two_points() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    let broken = |s: &Screen| {
+        let problems = s.store().problems(cue(s).id);
+        problems.contains(&WireProblem::PathTooShort)
+    };
+    s.until("the path said to be empty", |s| broken(s));
+    assert_eq!(field(&s, strings::PATH_MERGE), strings::PATH_NO_MERGE);
+    for off in [strings::PATH_TURN, strings::PATH_REVERSE] {
+        assert!(!enabled(&s, Role::Button, off), "{off}");
+    }
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    click_canvas(&mut s, THREE[0], PLAIN);
+    assert!(enabled(&s, Role::Button, strings::PATH_TURN));
+    assert_eq!(field(&s, strings::PATH_MERGE), strings::PATH_NO_MERGE);
+    click_canvas(&mut s, THREE[1], PLAIN);
+    s.until("the path can be followed", |s| !broken(s));
+    assert_eq!(field(&s, strings::PATH_MERGE), "0");
+}
+
+/// Points are drawn at the end, a double click ends the drawing, Alt-click puts one in on the
+/// path; they are chosen by a click and a box, dragged, typed, stepped, nudged and deleted.
+#[test]
+fn a_paths_points_are_drawn_and_edited() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    for at in &THREE[..2] {
+        click_canvas(&mut s, *at, PLAIN);
+    }
+    let end = on_canvas(&s, THREE[2].0, THREE[2].1);
+    s.double_click_at(end);
+    s.settle();
+    let drawn = path(&s).points;
+    assert_eq!(drawn.len(), 3, "the second click of the pair adds none");
+    assert!(drawn[0].x < 0.0 && drawn[0].y > 0.0 && drawn[1].x > 0.0);
+    assert!(drawn[2].y < 0.0);
+    // A press on a tool is not one on the canvas under it.
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    press(&mut s, Role::Button, strings::PATH_SELECT);
+    assert_eq!(path(&s).points, drawn);
+    // The select tool is taken: a click on nothing adds none and leaves none chosen.
+    assert!(ticked(&s, Role::Button, strings::PATH_SELECT));
+    assert!(chosen_points(&s).is_some());
+    click_canvas(&mut s, (0.9, 0.5), PLAIN);
+    assert_eq!(chosen_points(&s), None);
+    assert_eq!(path(&s).points, drawn);
+
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    click_canvas(&mut s, (0.5, 0.29), Modifiers::ALT);
+    let more = path(&s).points;
+    assert_eq!(more.len(), 4);
+    let (a, b, new) = (more[0], more[2], more[1]);
+    assert_eq!((a, b), (drawn[0], drawn[1]), "put in between the two");
+    let along = (new.x - a.x) / (b.x - a.x);
+    assert!(
+        near(a.y + (b.y - a.y) * along, new.y),
+        "on the line: {new:?}"
+    );
+    undo(&mut s);
+    assert_eq!(path(&s).points, drawn);
+
+    press(&mut s, Role::Button, strings::PATH_SELECT);
+    drag_canvas(&mut s, THREE[1], (THREE[1].0, 0.5));
+    let moved = path(&s).points;
+    assert!(near(moved[1].x, drawn[1].x) && moved[1].y < drawn[1].y);
+    assert_eq!((moved[0], moved[2]), (drawn[0], drawn[2]));
+    fill(&mut s, strings::PATH_POINT_X, "123.5");
+    assert_eq!(path(&s).points[1].x, 123.5);
+    fill(&mut s, strings::PATH_POINT_X, "far");
+    assert_eq!(path(&s).points[1].x, 123.5);
+    assert!(s.shows(strings::PATH_BAD_POINT));
+
+    // A box round the first two; what they do not share reads mixed, and typing sets both.
+    drag_canvas(&mut s, (0.25, 0.1), (0.62, 0.6));
+    let mixed = strings::PATH_MIXED.to_owned();
+    assert_eq!(chosen_points(&s), Some((mixed.clone(), mixed)));
+    fill(&mut s, strings::PATH_POINT_Y, "-40");
+    let set = path(&s).points;
+    assert_eq!((set[0].y, set[1].y, set[2]), (-40.0, -40.0, drawn[2]));
+
+    // The keys, which the canvas has after a press in it.
+    click_canvas(&mut s, (0.9, 0.5), PLAIN);
+    s.key(PLAIN, Key::ArrowRight);
+    s.key(PLAIN, Key::ArrowRight);
+    assert_eq!(field(&s, strings::PATH_POINT_X), "123.5");
+    s.key(PLAIN, Key::ArrowUp);
+    s.key(Modifiers::ALT | Modifiers::SHIFT, Key::ArrowLeft);
+    let nudged = path(&s).points[1];
+    assert_eq!((nudged.x, nudged.y), (113.5, -39.0));
+    s.key(PLAIN, Key::Delete);
+    assert_eq!(path(&s).points, [set[0], set[2]]);
+    s.key(CONTROL, Key::A);
+    s.key(PLAIN, Key::Backspace);
+    assert!(path(&s).points.is_empty());
+    assert_eq!(s.row_names().len(), 2, "no cue is deleted");
+    undo(&mut s);
+    assert_eq!(path(&s).points, [set[0], set[2]]);
+}
+
+/// The circle tool draws a closed ring; the flips, the quarter turn, with Alt the other way, and
+/// the reverse change the chosen points, or all while none is; help tells of them.
+#[test]
+fn a_paths_shape_tools_draw_a_ring_and_change_the_points() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    click_canvas(&mut s, (0.9, 0.5), PLAIN);
+    let drawn = path(&s).points;
+    let middle = |of: &[Pair]| {
+        let (least, most) = openlab_app::fade_path::bounds(of.iter().copied()).unwrap();
+        ((least.x + most.x) / 2.0, (least.y + most.y) / 2.0)
+    };
+    let (x, y) = middle(&drawn);
+    press(&mut s, Role::Button, strings::PATH_FLIP_VERTICAL);
+    for (now, was) in path(&s).points.iter().zip(&drawn) {
+        assert!(near(now.y, 2.0 * y - was.y) && now.x == was.x);
+    }
+    press(&mut s, Role::Button, strings::PATH_FLIP_VERTICAL);
+    press(&mut s, Role::Button, strings::PATH_FLIP_HORIZONTAL);
+    assert!(near(path(&s).points[0].x, 2.0 * x - drawn[0].x));
+    press(&mut s, Role::Button, strings::PATH_FLIP_HORIZONTAL);
+    press(&mut s, Role::Button, strings::PATH_TURN);
+    let turned = path(&s).points[0];
+    assert!(near(turned.x, x + drawn[0].y - y) && near(turned.y, y - drawn[0].x + x));
+    let turn = widget(&s, Role::Button, strings::PATH_TURN).center();
+    s.click_at(turn, Modifiers::ALT);
+    s.settle();
+    for (now, was) in path(&s).points.iter().zip(&drawn) {
+        assert!(near(now.x, was.x) && near(now.y, was.y), "{now:?} {was:?}");
+    }
+    let before = path(&s).points;
+    press(&mut s, Role::Button, strings::PATH_REVERSE);
+    let back: Vec<Pair> = before.iter().rev().copied().collect();
+    assert_eq!(path(&s).points, back);
+
+    press(&mut s, Role::Button, strings::PATH_CIRCLE);
+    drag_canvas(&mut s, (0.45, 0.5), (0.6, 0.5));
+    let ring = path(&s).points;
+    assert_eq!(ring.len(), 25);
+    assert_eq!(ring.first(), ring.last());
+    undo(&mut s);
+    assert_eq!(path(&s).points, back, "one undo step");
+
+    press(&mut s, Role::Button, strings::PATH_HELP);
+    assert!(s.shows(strings::PATH_HELP_TITLE));
+    click_canvas(&mut s, (0.9, 0.5), PLAIN);
+    assert!(!s.shows(strings::PATH_HELP_TITLE));
+}
+
+/// The canvas's size and where its axes cross change the box and no point; a number out of range
+/// is refused; the zoom changes only the view; the reset takes every point.
+#[test]
+fn a_paths_canvas_is_sized_zoomed_and_reset() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    let points = path(&s).points;
+    fill(&mut s, strings::PATH_WIDTH, "2000");
+    fill(&mut s, strings::PATH_HEIGHT, "1000");
+    drawn_at(&s, "(1000.0, 500.0)");
+    choose(&mut s, strings::PATH_ORIGIN, "Top left");
+    drawn_at(&s, "(2000.0, 0.0)");
+    drawn_at(&s, "(0.0, -1000.0)");
+    assert_eq!(path(&s).points, points);
+    fill(&mut s, strings::PATH_WIDTH, "0");
+    assert_eq!(field(&s, strings::PATH_WIDTH), "2000");
+    assert!(s.shows(strings::PATH_BAD_SIZE));
+    fill(&mut s, strings::PATH_MERGE, "250");
+    assert_eq!(field(&s, strings::PATH_MERGE), "0");
+    fill(&mut s, strings::PATH_MERGE, "25");
+    assert_eq!(path(&s).merge, 0.25);
+    press(&mut s, Role::CheckBox, strings::PATH_SMOOTH);
+    press(&mut s, Role::CheckBox, strings::PATH_LOOP);
+    let now = path(&s);
+    assert!(now.smooth && now.looped);
+
+    choose(&mut s, strings::PATH_ORIGIN, "Centre");
+    let tall =
+        |s: &Screen| drawn_at(s, "(-1000.0, -500.0)").top() - drawn_at(s, "(1000.0, 500.0)").top();
+    let fitted = tall(&s);
+    press(&mut s, Role::Button, strings::PATH_ZOOM_OUT);
+    assert!(tall(&s) < fitted * 0.85);
+    press(&mut s, Role::Button, strings::PATH_ZOOM_IN);
+    assert!((tall(&s) - fitted).abs() < 1.0);
+    // A notch of the wheel with Alt held zooms a little, as the Mac's.
+    let over = on_canvas(&s, 0.5, 0.5);
+    s.h.event(egui::Event::PointerMoved(over));
+    s.h.event_modifiers(
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: Modifiers::ALT,
+        },
+        Modifiers::ALT,
+    );
+    s.settle();
+    let grown = tall(&s) / fitted;
+    assert!((1.01..1.04).contains(&grown), "{grown}");
+    assert_eq!(path(&s).points, points);
+    press(&mut s, Role::Button, strings::PATH_RESET);
+    assert!(path(&s).points.is_empty());
+    assert_eq!(field(&s, strings::PATH_MERGE), strings::PATH_NO_MERGE);
+    undo(&mut s);
+    assert_eq!(path(&s).points, points);
+}
+
+/// The two axes are each put on a value, and Position puts both back.
+#[test]
+fn a_paths_axes_are_chosen_one_by_one() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    assert!(s.h.query_by_label(strings::PATH_X_AXIS).is_none());
+    choose(&mut s, strings::PATH_MOVES, "Chosen values");
+    assert_eq!(popup(&s, strings::PATH_X_AXIS), "Position x");
+    choose(&mut s, strings::PATH_X_AXIS, "Scale x");
+    choose(&mut s, strings::PATH_Y_AXIS, "Scale y");
+    assert_eq!(
+        (path(&s).x, path(&s).y),
+        (PathAxis::ScaleX, PathAxis::ScaleY)
+    );
+    // Another cue and back: still chosen one by one, as its axes are not both of the position.
+    select(&mut s, &[0]);
+    select(&mut s, &[1]);
+    assert_eq!(popup(&s, strings::PATH_MOVES), "Chosen values");
+    choose(&mut s, strings::PATH_MOVES, "Position");
+    let position = (PathAxis::TranslationX, PathAxis::TranslationY);
+    assert_eq!((path(&s).x, path(&s).y), position);
+    assert!(s.h.query_by_label(strings::PATH_X_AXIS).is_none());
+    choose(&mut s, strings::PATH_MOVES, "Nothing");
+    assert_eq!((path(&s).x, path(&s).y), (PathAxis::None, PathAxis::None));
+}
+
+/// Each drag of a point is one undo step, however many moves it made.
+#[test]
+fn two_drags_of_a_paths_points_are_two_undo_steps() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    let drawn = path(&s).points;
+    drag_canvas(&mut s, THREE[0], (0.4, 0.5));
+    let first = path(&s).points;
+    drag_canvas(&mut s, (0.4, 0.5), (0.3, 0.6));
+    let second = path(&s).points;
+    assert!(first != drawn && second != first);
+    undo(&mut s);
+    assert_eq!(path(&s).points, first);
+    undo(&mut s);
+    assert_eq!(path(&s).points, drawn);
+    s.key(CONTROL | Modifiers::SHIFT, Key::Z);
+    assert_eq!(path(&s).points, first);
+}
+
+/// Each edit of the points sends all of them: made before the engine has answered the one before,
+/// it keeps that one, and the canvas shows both.
+#[test]
+#[cfg_attr(windows, ignore = "stopping the engine's process needs Unix signals")]
+fn points_drawn_before_the_engine_answers_are_all_kept() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    let places = THREE.map(|(x, y)| on_canvas(&s, x, y));
+    let paused = s.pause_engine();
+    for at in places {
+        s.click_at(at, PLAIN);
+    }
+    s.key_unanswered(PLAIN, Key::ArrowUp);
+    assert!(
+        path(&s).points.is_empty(),
+        "the engine has answered nothing"
+    );
+    assert!(chosen_points(&s).is_some(), "the last is drawn and chosen");
+    drop(paused);
+    s.settle();
+    s.until("every point is in", |s| path(s).points.len() == 3);
+    let shown = chosen_points(&s).unwrap().1;
+    assert_eq!(shown, format!("{:.1}", path(&s).points[2].y));
+}
+
+/// A point at a far value is kept; one more than a path may hold is refused in words, at the end
+/// and on the path.
+#[test]
+fn a_path_holds_its_most_points_and_no_more() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    fill(&mut s, strings::PATH_POINT_X, "100000");
+    assert_eq!(path(&s).points[2].x, 100_000.0);
+    fill(&mut s, strings::PATH_POINT_X, "10000001");
+    assert_eq!(path(&s).points[2].x, 100_000.0);
+
+    let full: Vec<Pair> = (0..MAX_PATH_POINTS)
+        .map(|i| Pair {
+            x: i as f64 - 500.0,
+            y: 0.0,
+        })
+        .collect();
+    let command = openlab_app::cues::change(cue(&s), |kind| {
+        if let CueKind::Fade { path, .. } = kind {
+            path.points.clone_from(&full);
+        }
+    });
+    s.edit(command.unwrap());
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    for modifiers in [PLAIN, Modifiers::ALT] {
+        click_canvas(&mut s, (0.8, 0.8), modifiers);
+        assert_eq!(path(&s).points, full);
+        assert!(s.shows(strings::PATH_TOO_MANY));
+    }
+}
+
+/// In Show Mode the popped-out inspector still draws the path, and nothing on it can be changed.
+#[test]
+fn a_path_is_drawn_and_locked_in_show_mode() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    // With the draw tool in hand, which a press on the canvas would add a point with.
+    press(&mut s, Role::Button, strings::PATH_DRAW);
+    press(&mut s, Role::Button, strings::POP_OUT);
+    let before = path(&s);
+    s.menu(strings::menu::VIEW, strings::menu::SHOW_MODE);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    for tool in [
+        strings::PATH_SELECT,
+        strings::PATH_DRAW,
+        strings::PATH_TURN,
+        strings::PATH_RESET,
+        strings::PATH_ZOOM_IN,
+    ] {
+        assert!(!enabled(&s, Role::Button, tool), "{tool}");
+    }
+    for role_name in [
+        (Role::ComboBox, strings::PATH_MOVES),
+        (Role::ComboBox, strings::PATH_ORIGIN),
+        (Role::TextInput, strings::PATH_WIDTH),
+        (Role::TextInput, strings::PATH_POINT_X),
+        (Role::CheckBox, strings::PATH_SMOOTH),
+        (Role::Tab, strings::FADE_ALONG_CURVE),
+    ] {
+        assert!(!enabled(&s, role_name.0, role_name.1), "{role_name:?}");
+    }
+    click_canvas(&mut s, (0.8, 0.6), PLAIN);
+    press(&mut s, Role::Tab, strings::FADE_ALONG_CURVE);
+    s.key(PLAIN, Key::Delete);
+    assert_eq!(path(&s), before);
+    drawn_at(&s, "(960.0, 540.0)");
+    s.menu(strings::menu::VIEW, strings::menu::EDIT_MODE);
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
+    click_canvas(&mut s, (0.8, 0.6), PLAIN);
+    assert_eq!(path(&s).points.len(), 4);
+}
+
+/// GO on a Fade with a path: it runs its duration and goes on while a point is moved, repeats
+/// while Repeat is ticked, and stops its target when done where that is ticked.
+#[test]
+fn a_fade_runs_its_path_repeats_it_and_stops_its_target_when_done() {
+    if common::stage_host().is_none() {
+        return common::skip("openlab-stage is not built beside the test engine");
+    }
+    let mut s = Screen::workspace_with_display();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    fill(&mut s, strings::DURATION, "2");
+    let ids: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    let live = |s: &Screen, at: usize| s.store().state(ids[at]).state != WireCueState::Idle;
+    let run = |s: &mut Screen, at: usize| {
+        select(s, &[at]);
+        s.key(PLAIN, Key::Space);
+        s.until("it runs", |s| live(s, at));
+    };
+    run(&mut s, 0);
+    run(&mut s, 1);
+    s.advance(1.0);
+    select(&mut s, &[1]);
+    let drawn = path(&s).points;
+    drag_canvas(&mut s, THREE[2], (0.6, 0.6));
+    assert_ne!(path(&s).points, drawn);
+    assert!(live(&s, 1), "an edit leaves the run alone");
+    s.advance(1.5);
+    s.until("the fade is done", |s| !live(s, 1));
+    assert!(live(&s, 0));
+
+    press(&mut s, Role::CheckBox, strings::PATH_LOOP);
+    run(&mut s, 1);
+    s.advance(5.0);
+    assert!(live(&s, 1), "it goes round until it is stopped");
+    // The panic, twice: all stops at once.
+    s.key(PLAIN, Key::Escape);
+    s.key(PLAIN, Key::Escape);
+    s.until("all is stopped", |s| !live(s, 0) && !live(s, 1));
+
+    select(&mut s, &[1]);
+    press(&mut s, Role::CheckBox, strings::PATH_LOOP);
+    press(&mut s, Role::CheckBox, strings::STOP_TARGET);
+    run(&mut s, 0);
+    run(&mut s, 1);
+    s.advance(2.5);
+    s.until("both are done", |s| !live(s, 0) && !live(s, 1));
+}
+
+/// A still on the stage in custom placement and a Fade of 2 seconds aimed at it, on its path. The
+/// still shows 288 by 160 pixels, a colour in each quarter.
+fn fade_of_a_still(s: &mut Screen, host: &std::path::Path) {
+    let still = s.dir.path().join("moon.png");
+    let made = std::process::Command::new(host)
+        .args(["--make-test-media", "png"])
+        .arg(&still)
+        .status();
+    assert!(made.unwrap().success());
+    s.drop_files(&[still]);
+    s.until("the still is read", |s| {
+        s.store().durations.values().any(|d| d.picture.is_some())
+    });
+    select(s, &[0]);
+    press(s, Role::Tab, "Geometry");
+    choose(s, "Placement", "Custom");
+    press(s, Role::Button, "Fade");
+    press(s, Role::Tab, "Geometry");
+    press(s, Role::Tab, strings::FADE_ALONG_PATH);
+    fill(s, strings::DURATION, "2");
+}
+
+/// Starts the cue in the row `at` and lets `seconds` of the device's time pass.
+fn start(s: &mut Screen, at: usize, seconds: f64) {
+    let id = s.window().rows.all().iter().map(|r| r.cue).nth(at).unwrap();
+    select(s, &[at]);
+    s.key(PLAIN, Key::Space);
+    s.until("it runs", |s| {
+        s.store().state(id).state != WireCueState::Idle
+    });
+    s.advance(seconds);
+}
+
+/// The still stands with its middle at `x`, `y` from the stage's (y up) on display V1.
+fn still_stands_at(s: &mut Screen, (x, y): (f64, f64)) {
+    // The middle of the red quarter, of the yellow one, and just past the right edge.
+    let points = [(-72.0, 32.0), (72.0, -48.0), (164.0, 0.0)]
+        .map(|(across, up)| {
+            [
+                ((960.0 + x + across) / 1920.0) as f32,
+                ((540.0 - y - up) / 1080.0) as f32,
+            ]
+        })
+        .to_vec();
+    let body = s
+        .request(openlab_core::protocol::Request::DisplayProbe {
+            display: "V1".into(),
+            points,
+        })
+        .unwrap();
+    let Some(openlab_core::protocol::ResultData::StageProbe { colours, .. }) = body.data else {
+        panic!("no colours");
+    };
+    for (got, want) in colours.iter().zip([[255, 0, 0], [255, 255, 0], [0, 0, 0]]) {
+        let near = got
+            .iter()
+            .zip(want)
+            .all(|(g, w): (&u8, u8)| g.abs_diff(w) <= 24);
+        assert!(near, "at {x}, {y}: {colours:?}");
+    }
+}
+
+/// Two points inside the stage.
+const LINE: [(f32, f32); 2] = [(0.45, 0.35), (0.55, 0.65)];
+
+fn draw_line(s: &mut Screen) -> [(f64, f64); 2] {
+    press(s, Role::Button, strings::PATH_DRAW);
+    for at in LINE {
+        click_canvas(s, at, PLAIN);
+    }
+    press(s, Role::Button, strings::PATH_SELECT);
+    let points = path(s).points;
+    assert_eq!(points.len(), 2);
+    let ends = [&points[0], &points[1]].map(|p| (p.x, p.y));
+    let ((ax, ay), (bx, by)) = (ends[0], ends[1]);
+    assert!(
+        (bx - ax).hypot(by - ay) > 300.0,
+        "far enough apart: {ends:?}"
+    );
+    ends
+}
+
+/// A Fade puts its target's picture on its path and takes it along: at its start, half way
+/// after half its duration, and left at its end. A relative one adds the path to where the
+/// picture is.
+#[test]
+fn a_fade_takes_the_picture_along_its_path_absolute_and_relative() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    fade_of_a_still(&mut s, &host);
+    let [from, to] = draw_line(&mut s);
+    let half = ((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+    start(&mut s, 0, 0.5);
+    still_stands_at(&mut s, (0.0, 0.0));
+    start(&mut s, 1, 0.02);
+    still_stands_at(&mut s, from);
+    s.advance(0.98);
+    still_stands_at(&mut s, half);
+    s.advance(1.5);
+    still_stands_at(&mut s, to);
+    s.key(PLAIN, Key::Escape);
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.5);
+
+    // From where the picture is put now.
+    select(&mut s, &[0]);
+    fill(&mut s, "Position across, pixels", "250");
+    fill(&mut s, "Position up, pixels", "-100");
+    select(&mut s, &[1]);
+    choose(&mut s, strings::FADE_MODE, "Relative");
+    let moved = |(x, y): (f64, f64)| (x + 250.0, y - 100.0);
+    start(&mut s, 0, 0.5);
+    still_stands_at(&mut s, (250.0, -100.0));
+    start(&mut s, 1, 1.0);
+    still_stands_at(&mut s, moved(half));
+    s.advance(1.5);
+    still_stands_at(&mut s, moved(to));
+}
+
+/// A path changed while its Fade runs leaves that run alone and is what the next run follows.
+#[test]
+fn a_path_edited_during_a_run_is_followed_by_the_next() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    fade_of_a_still(&mut s, &host);
+    let [_, to] = draw_line(&mut s);
+    start(&mut s, 0, 0.5);
+    start(&mut s, 1, 1.0);
+    select(&mut s, &[1]);
+    drag_canvas(&mut s, LINE[1], (0.45, 0.65));
+    s.settle();
+    let end = path(&s).points[1];
+    assert!((end.x - to.0).abs() > 200.0, "moved: {end:?} from {to:?}");
+    s.advance(1.5);
+    still_stands_at(&mut s, to);
+    start(&mut s, 1, 2.5);
+    still_stands_at(&mut s, (end.x, end.y));
+}
+
+/// A path saved with its show comes back whole: its points, canvas and settings, drawn the same.
+#[test]
+fn a_path_survives_save_and_reopen() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    fill(&mut s, strings::PATH_WIDTH, "2000");
+    fill(&mut s, strings::PATH_MERGE, "25");
+    choose(&mut s, strings::PATH_ORIGIN, "Top left");
+    press(&mut s, Role::CheckBox, strings::PATH_SMOOTH);
+    press(&mut s, Role::CheckBox, strings::PATH_LOOP);
+    let kept = path(&s);
+    assert!(kept.on && kept.smooth && kept.looped);
+    let file = s.dir.path().join("path.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CONTROL, Key::S);
+    s.until("saved", |s| {
+        s.store().document.path.is_some() && !s.store().document.dirty
+    });
+    s.key(CONTROL, Key::W);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.hand_over(vec![file]);
+    s.until("open again", |s| !s.h.state().windows().is_empty());
+    s.settle();
+    select(&mut s, &[1]);
+    press(&mut s, Role::Tab, "Geometry");
+    assert_eq!(path(&s), kept);
+    assert_eq!(field(&s, strings::PATH_MERGE), "25");
+    assert!(ticked(&s, Role::CheckBox, strings::PATH_LOOP));
+    drawn_at(&s, "(2000.0, 0.0)");
+}
+
+/// A click in a point's own field while it is typed in places the caret there: what is typed is
+/// neither stored nor refused before the typing ends.
+#[test]
+fn a_click_in_a_points_field_leaves_its_typing_be() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    draw_three(&mut s);
+    click_canvas(&mut s, THREE[2], PLAIN);
+    let before = path(&s);
+    let at = widget(&s, Role::TextInput, strings::PATH_POINT_X).center();
+    for typed in ["-", "55"] {
+        s.click_at(at, PLAIN);
+        s.key(CONTROL, Key::A);
+        s.type_text(typed);
+        s.click_at(at, PLAIN);
+        s.settle();
+        assert_eq!(field(&s, strings::PATH_POINT_X), typed);
+        assert_eq!(path(&s), before, "{typed} is still being typed");
+        assert!(!s.shows(strings::NOT_A_NUMBER));
+    }
+    s.key(PLAIN, Key::End);
+    s.type_text("9");
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+    assert_eq!(path(&s).points[2].x, 559.0);
+    // A press on the canvas ends the typing: the value is the points' chosen until then.
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("60");
+    click_canvas(&mut s, THREE[0], PLAIN);
+    let points = path(&s).points;
+    assert_eq!(points[2].x, 60.0);
+    assert_eq!(points[0], before.points[0]);
+}
+
+/// With its target deleted a Fade still shows its path, to be edited.
+#[test]
+fn a_path_is_edited_with_no_target() {
+    let mut s = Screen::workspace();
+    path_fade(&mut s);
+    select(&mut s, &[0]);
+    s.key(PLAIN, Key::Delete);
+    s.until("the target gone", |s| s.row_names().len() == 1);
+    select(&mut s, &[0]);
+    press(&mut s, Role::Tab, "Geometry");
+    draw_three(&mut s);
+    assert_eq!(path(&s).points.len(), 3);
+}
+
 /// An unnamed Fade is named after the cue it is aimed at; aimed at a patch, it has no name of
 /// that cue's, which it would not fade. With its target deleted it has every tab a Fade can have.
 #[test]
@@ -1493,7 +2352,6 @@ fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
 // MIDI: the Windows half of each flow of the MIDI issue, on the real engine's virtual devices.
 
 use openlab_app::strings::{self, settings as words};
-use openlab_core::protocol::WireCueState;
 use openlab_core::{
     ByteMatch, CueProperty, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage,
     SecondTrigger, TriggerChannel,

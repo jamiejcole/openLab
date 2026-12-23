@@ -16,6 +16,7 @@ pub mod cue_list;
 mod curve;
 pub mod files;
 mod find;
+pub mod first_frames;
 mod footer;
 mod icons;
 pub mod inspector;
@@ -31,6 +32,7 @@ mod menus;
 mod midi;
 mod missing_files;
 mod open;
+mod path_canvas;
 mod perform;
 pub mod preferences;
 mod qlab_import;
@@ -52,6 +54,7 @@ pub mod transport;
 pub mod warnings;
 mod waveform;
 pub mod window;
+pub mod window_icon;
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -59,8 +62,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, CentralPanel, Context, Frame, UserAttentionType, ViewportBuilder, ViewportCommand,
-    ViewportId,
+    self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
 };
 use openlab_core::CueId;
 
@@ -924,6 +926,7 @@ impl eframe::App for App {
             }
             self.launcher(ui, false);
             self.let_go();
+            window_icon::keep();
             return;
         }
         self.workspace(ui, 0);
@@ -936,14 +939,14 @@ impl eframe::App for App {
                 .ctx()
                 .input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
             let size = self.size_for(at, monitor).0;
-            let builder = ViewportBuilder::default()
+            let builder = window_icon::builder()
                 .with_inner_size(size)
                 .with_min_inner_size(MIN_SIZE);
             let ctx = ui.ctx().clone();
             ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));
         }
         if self.launcher_open {
-            let builder = ViewportBuilder::default()
+            let builder = window_icon::builder()
                 .with_title(strings::APP_NAME)
                 .with_inner_size(window::LAUNCHER_SIZE)
                 .with_min_inner_size(window::LAUNCHER_LEAST);
@@ -953,6 +956,7 @@ impl eframe::App for App {
             });
         }
         self.let_go();
+        window_icon::keep();
     }
 
     fn on_exit(&mut self) {

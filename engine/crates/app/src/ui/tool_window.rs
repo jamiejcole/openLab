@@ -14,8 +14,8 @@
 use std::collections::HashMap;
 
 use eframe::egui::{
-    self, Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportBuilder,
-    ViewportCommand, ViewportId, pos2, vec2,
+    self, Context, Key, KeyboardShortcut, Modifiers, Pos2, Rect, Ui, Vec2, ViewportCommand,
+    ViewportId, pos2, vec2,
 };
 
 use super::actions::{self, Action};
@@ -248,7 +248,7 @@ pub fn show_in<R>(
     } else {
         spec.size
     };
-    let mut builder = ViewportBuilder::default()
+    let mut builder = super::window_icon::builder()
         .with_title(title)
         .with_inner_size(size)
         .with_min_inner_size(spec.least)

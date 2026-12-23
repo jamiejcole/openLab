@@ -227,6 +227,9 @@ impl SelfCheck {
             Step::Picturing { key, seen } => match self.picture.lock().ok().and_then(|p| p.clone())
             {
                 Some(image) => {
+                    if let Some(why) = super::window_icon::fault() {
+                        return self.fail(app, why);
+                    }
                     let path = self.folder.join(PICTURE);
                     if let Err(e) = png(&path, &image) {
                         return self.fail(app, format!("could not write {}: {e}", path.display()));

@@ -75,6 +75,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, whole: egui::Rect, list: CueListId
         .map(|p| ctl::Tab {
             title: title(*p),
             marked: false,
+            off: false,
         })
         .collect();
     let at = pages
