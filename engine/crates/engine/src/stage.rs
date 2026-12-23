@@ -30,6 +30,7 @@ use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, never, select};
@@ -334,6 +335,8 @@ pub type EventSink = Arc<dyn Fn(StageEvent) + Send + Sync>;
 /// The handle the control thread holds. Dropping it asks the stage host to quit.
 pub struct StageHost {
     commands: Sender<Order>,
+    /// See [`StageHost::set_guests`].
+    guests: Arc<AtomicBool>,
 }
 
 /// Every stage and output route of every open workspace, as the stage host is given them.
@@ -379,10 +382,12 @@ impl StageHost {
     /// Starts the supervisor thread, which starts the stage host.
     pub fn start(config: StageHostConfig, events: EventSink) -> std::io::Result<Self> {
         let (commands, rx) = crossbeam_channel::unbounded();
+        let guests = Arc::new(AtomicBool::new(false));
+        let of = Arc::clone(&guests);
         std::thread::Builder::new()
             .name("openlab-stage-link".into())
-            .spawn(move || Supervisor::new(config, rx, events).run())?;
-        Ok(Self { commands })
+            .spawn(move || Supervisor::new(config, rx, events, of).run())?;
+        Ok(Self { commands, guests })
     }
 
     /// Sets the stages and routes the stage host shows (every open workspace's), replacing the
@@ -436,6 +441,13 @@ impl StageHost {
             .commands
             .send(Order::Send(message, Some(Arc::clone(&queued))));
         queued
+    }
+
+    /// Whether an audition drawn on the show's stage host may be why it stops, if it does: such a
+    /// stop is not counted among the starts that make the supervisor pause, so auditions never use
+    /// up the show's (what makes one stop after another is refused by the control thread).
+    pub fn set_guests(&self, may_crash: bool) {
+        self.guests.store(may_crash, Ordering::SeqCst);
     }
 
     /// The control thread is running. Pings go only after this was said since the last one,
@@ -596,10 +608,17 @@ struct Supervisor {
     effects: bool,
     /// When a stage host last crashed or was killed.
     last_failure: Option<Instant>,
+    /// See [`StageHost::set_guests`].
+    guests: Arc<AtomicBool>,
 }
 
 impl Supervisor {
-    fn new(config: StageHostConfig, commands: Receiver<Order>, events: EventSink) -> Self {
+    fn new(
+        config: StageHostConfig,
+        commands: Receiver<Order>,
+        events: EventSink,
+        guests: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             effects: config.effects,
             config,
@@ -614,6 +633,7 @@ impl Supervisor {
             seq: 0,
             alive: false,
             last_failure: None,
+            guests,
         }
     }
 
@@ -1157,6 +1177,10 @@ impl Supervisor {
         // Starts long ago (a crash loop at load-in, then an hour's healthy run) do not count
         // against a crash now: it is relaunched at once.
         let now = self.config.clock.now();
+        // The auditions there end with it: the next stop is the show's until another is opened.
+        if self.guests.swap(false, Ordering::SeqCst) {
+            self.starts.pop_back();
+        }
         self.forget_old_starts(now);
         let restarting = !self.incompatible && self.starts.len() < self.config.max_restarts;
         if !restarting && !self.incompatible {

@@ -6,6 +6,8 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - What the show's stage host is sent, and what the house hears, is the same with auditions in windows beside it as without: `an_audition_in_a_window_leaves_the_shows_pictures_and_sound_as_they_are`.
 - The auditions' stage host stopping ends its auditions and nothing else, and none is sent to the next one.
 - A missing stage or stage host never puts an audition on the show's outputs.
+- An audition never uses up the restarts of the show's stage host, and a file that crashed a stage host twice is opened by neither side ("Crashes", below).
+- Only the window protects the show's picture. By default (`unchanged`), and on a stage, an audition is drawn by the show's stage host: a file that crashes it takes every stage down until it is up again (about 150 ms), as any cue's would. Never write that auditions cannot touch the show's pictures.
 
 ## One code, a table for each place
 - `Place`: `Show`, `Outputs` (row `unchanged` or a stage: the show's stage host), `Windows` (the auditions' stage host), `Nowhere` (row `none`: no stage host, so a start plays at once and only its times run).
@@ -21,16 +23,22 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - Same program and settings as the show's (`ControlConfig::stage_host`; `audition_host` in tests), started by the first audition in a window; starts wait until it is up, with the sounds of their sequence.
 - Its stages are copies (`sync_audition_stages`, each doc's part from its own workspace) with no regions, no black and no routes, so no display is ever covered; the window is the stage's `monitor`.
 - It ends `UNUSED_LIMIT` (5 minutes) after the last picture with no window open, with the last doc that used it, and with the engine. Events carry the number of the supervisor that sent them, so a late one of a host already ended is dropped.
-- Its `StageHost` supervisor is its own: restarts, pauses, effects off and log budget. Off stays off over a new one (`StageHostConfig::effects`). While it is paused, or with no video output, an audition in a window is refused (`AuditionLimit::Window`).
+- Its `StageHost` supervisor is its own: restarts, pauses, effects off and log budget. Off stays off over a new one (`StageHostConfig::effects`). While it is paused, or with no video output (none configured, or its `hello` says so: `Link::no_video`), an audition in a window is refused (`AuditionLimit::Window`; `may_open` for one that waited for its probe); those that started one with no video end with a notice and their windows close.
 - A stop of it, for any reason, ends its auditions (`lose_audition_pictures`, notice `audition_failed` each). The next is told to drop their pictures: one may have reached it before the stop was known.
+- Its reports go through `audition_line`: worded as the audition windows', at most `LOGS_PER_SECOND`, none out of the show's lines (`effects_status` too).
 - It is sent pictures only once the control thread knows it is up, then all of them, so none is opened twice.
 - No picture there is paced by a display: a movie on the video clock follows the audio clock.
 
 ## On the show's stage host
-- A stop of it ends the auditions drawn there too, never sent again. If one was opening or decoding then, the crash is not counted against the show's pictures (`show_host_stopped`). It holds `GUEST_PICTURES` (16) beside the show's `MAX_PICTURES`.
+- A stop of it ends the auditions drawn there too, never sent again. If one was opening or decoding then, the crash is not counted against the show's pictures (`lose_audition_pictures`). It holds `GUEST_PICTURES` (16) beside the show's `MAX_PICTURES`.
+
+## Crashes
+- Counted by file (`pictures/suspects.rs`, one `Suspects` for the show, its pictures opened ahead and the auditions on both stage hosts), by the show's rule: a crash with it opening or playing, not one put down to effects nor a kill; two within `SUSPECT_WINDOW_S`.
+- The only one at its second crash is barred: refused at its load for the show and auditions alike until a minute after its last crash, or once another file is at its path (`may_open`; notice `video_unplayable`, and `audition_failed` for an audition). With several at their second crash the show tries them one at a time; an audition is refused any of them.
+- A stop of the show's stage host while an audition there may be why is not counted among its starts (`StageHost::set_guests`, raised before the picture is sent, lowered each tick by `guests_on_show_host`).
 
 ## Windows
-- Open: `AuditionPictures::open`, by stage. An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.
+- Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.
 - Where a window was is not remembered; it opens as a new monitor does.
 - An edit of a cue's stage leaves its audition where it is; the stage deleted ends it (`follow_audition_looks`).
 

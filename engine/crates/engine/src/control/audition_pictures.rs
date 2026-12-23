@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use openlab_core::protocol::{ErrorBody, ErrorCode, LogLevel};
-use openlab_core::stage_link::{GUEST_PICTURES, LinkLevel, StageOutput, link_text};
+use openlab_core::stage_link::{GUEST_PICTURES, StageOutput, link_text};
 use openlab_core::{
     Action, AuditionOutput, AuditionOutputs, AuditionVideo, BrokenReason, CueId, CueKind, CueState,
     Input, LevelRamp, PREVIEW_RUN_BASE, PatchId, RunId, SampleTime, Stage, StageId,
@@ -29,7 +29,7 @@ use openlab_core::{
 
 use super::auditions::MAX_AUDITIONS;
 use super::pictures::{Pictures, cue_stage};
-use super::stages::{Link, mask_file};
+use super::stages::{Link, log_level, mask_file};
 use super::voices::Effects;
 use super::{Control, DocCx, DocId, Engine, Inbox};
 use crate::stage::{StageEvent, StageHost, StageHostConfig, StageSet};
@@ -41,6 +41,12 @@ const _: () = assert!(MAX_AUDITIONS <= GUEST_PICTURES);
 const UNUSED_LIMIT: Duration = Duration::from_secs(300);
 /// Log lines of that stage host put in the show log per second; it takes none of the show's.
 const LOGS_PER_SECOND: u32 = 5;
+
+/// The answer to showing audition windows with no video output.
+fn no_windows() -> ErrorBody {
+    let why = "this openLab has no video output, so it has no audition windows";
+    ErrorBody::new(ErrorCode::Unsupported, why)
+}
 
 /// Whose pictures the engine is turned to: one table each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,8 +96,9 @@ pub(super) struct AuditionPictures {
     paused: bool,
     copies: BTreeMap<DocId, Copies>,
     sent: Option<StageSet>,
-    /// Stages whose window is open.
-    open: BTreeSet<StageId>,
+    /// Stages whose window is open, each doc's apart: a show copied and opened beside its original
+    /// has the same stage ids, and one window for both.
+    open: BTreeSet<(DocId, StageId)>,
     /// Stages auditioned in a window since their workspace was opened.
     tried: HashSet<(DocId, StageId)>,
     /// Runs whose stage host stopped, for their doc's next tick; whether their start still waited.
@@ -257,6 +264,12 @@ impl Engine {
             && self.aside.starting()
     }
 
+    /// Whether nothing can be shown in a window now, asked while turned to them: their supervisor
+    /// starts no stage host, or the one that is up has no video.
+    pub(super) fn windows_unusable(&self) -> bool {
+        self.aside.paused || self.stages.link.no_video()
+    }
+
     // ----- the stage host of the auditions -----
 
     fn audition_host_config(&self) -> Option<StageHostConfig> {
@@ -271,7 +284,7 @@ impl Engine {
     /// output, or the supervisor starts none for now.
     fn start_audition_host(&mut self) -> bool {
         if self.aside.link.host.is_some() {
-            return !self.aside.paused;
+            return !self.aside.paused && !self.aside.link.no_video();
         }
         let Some(mut config) = self.audition_host_config() else {
             return false;
@@ -314,9 +327,12 @@ impl Engine {
     fn send_audition_stages(&mut self) {
         let mut set = StageSet::default();
         for stage in self.aside.copies.values().flat_map(|c| &c.stages) {
-            // A show copied and opened beside its original has the same ids: the first keeps them.
-            if !set.stages.iter().any(|s| s.id == stage.id) {
-                set.stages.push(stage.clone());
+            // A show copied and opened beside its original has the same ids: the first keeps them,
+            // and the window is there while it is open for either.
+            match set.stages.iter_mut().find(|s| s.id == stage.id) {
+                Some(first) if first.monitor.is_none() => first.monitor.clone_from(&stage.monitor),
+                Some(_) => {}
+                None => set.stages.push(stage.clone()),
             }
         }
         if self.aside.sent.as_ref() == Some(&set) {
@@ -339,6 +355,7 @@ impl Engine {
             on.prune_pictures();
             on.picture_clock(false);
         }
+        self.guests_on_show_host();
         if self.aside.link.host.is_none() {
             return;
         }
@@ -377,11 +394,8 @@ impl Engine {
         }
         self.aside.ended.retain(|(d, ..)| *d != doc);
         self.aside.tried.retain(|(d, _)| *d != doc);
-        if let Some(copies) = self.aside.copies.remove(&doc) {
-            for stage in copies.from.1 {
-                self.aside.open.remove(&stage);
-            }
-        }
+        self.aside.open.retain(|(d, _)| *d != doc);
+        self.aside.copies.remove(&doc);
         if self.aside.in_use() {
             self.send_audition_stages();
         } else if self.aside.link.host.is_some() {
@@ -390,23 +404,46 @@ impl Engine {
     }
 
     /// The stage host the auditions of `place` are drawn on stopped: they end, and none is sent to
-    /// the next one. Whether one of them may have been why.
-    fn lose_audition_pictures(&mut self, place: Place) -> bool {
-        let mut on = self.turned(place);
-        let (lost, suspect) = on.pictures.lose_all();
-        on.aside.ended.extend(lost);
+    /// the next one. Whether one of them may have been why: then it is not held against the
+    /// pictures of the show, and if it `crashed`, it is against the files of theirs.
+    pub(super) fn lose_audition_pictures(&mut self, place: Place, crashed: bool) -> bool {
+        let lost = self.turned(place).pictures.lose_all();
+        self.aside.ended.extend(lost.runs);
+        let suspect = lost.let_go || !lost.open.is_empty();
+        if crashed {
+            self.suspect_auditions(lost.open, lost.let_go);
+        }
+        if place == Place::Outputs {
+            self.guests_on_show_host();
+        }
         suspect
     }
 
-    /// The show's stage host stopped. Whether an audition drawn on it may have been why: that is
-    /// not held against the pictures of the show.
-    pub(super) fn show_host_stopped(&mut self) -> bool {
-        self.lose_audition_pictures(Place::Outputs)
+    /// Tells the supervisor of the show's stage host whether an audition drawn there may be why it
+    /// stops, if it does: that takes none of the show's restarts.
+    fn guests_on_show_host(&self) {
+        if let Some(host) = &self.stages.link.host {
+            host.set_guests(self.aside.outputs.may_crash());
+        }
     }
 
-    /// Whether `stage`'s window is open.
-    pub(super) fn audition_window(&self, stage: StageId) -> bool {
-        self.aside.open.contains(&stage)
+    /// Whether `doc` has `stage`'s window open.
+    pub(super) fn audition_window(&self, doc: DocId, stage: StageId) -> bool {
+        self.aside.open.contains(&(doc, stage))
+    }
+
+    /// A log line of what the auditions' stage host reported: at most [`LOGS_PER_SECOND`], none of
+    /// them out of the show's.
+    pub(super) fn audition_line(&mut self, level: LogLevel, message: &str) {
+        let second = self.config.clock.now_ms().div_euclid(1000);
+        let logged = &mut self.aside.logged;
+        if logged.0 != second {
+            *logged = (second, 0);
+        }
+        logged.1 = logged.1.saturating_add(1);
+        if logged.1 <= LOGS_PER_SECOND {
+            self.log(level, format!("audition windows: {message}"));
+        }
     }
 
     /// `doc`'s pictures of auditions that have played, as [`Engine::picture_progress`].
@@ -449,20 +486,31 @@ impl Control {
                 self.eng.aside.paused = false;
                 let text = format!("the auditions' video output started (stage host {pid})");
                 self.eng.log(LogLevel::Info, text);
-                // Those begun while it started.
-                self.eng.turned(Place::Windows).resend_pictures();
+                if video {
+                    // Those begun while it started.
+                    self.eng.turned(Place::Windows).resend_pictures();
+                } else {
+                    // Nobody would see them: they end, as one started now is refused.
+                    let text = "this computer's openLab has no video output for audition windows";
+                    self.eng.log(LogLevel::Warn, text.to_owned());
+                    self.eng.lose_audition_pictures(Place::Windows, false);
+                    self.close_audition_windows();
+                }
             }
             StageEvent::Stopped {
                 reason,
                 restarting,
+                crashed,
                 effects_off,
-                ..
             } => {
                 let link = &mut self.eng.aside.link;
                 (link.up, link.pid) = (false, None);
                 link.effects.crashed |= effects_off;
                 self.eng.aside.paused = !restarting;
-                self.eng.lose_audition_pictures(Place::Windows);
+                let crashed = crashed && !effects_off;
+                self.eng.lose_audition_pictures(Place::Windows, crashed);
+                // One barred for it is not kept open ahead for the show.
+                self.reprime();
                 let text = format!(
                     "the auditions' video output stopped: {reason}; the show's is not touched"
                 );
@@ -486,27 +534,15 @@ impl Control {
             }
             // The operator closed a window: what plays there plays on unseen.
             StageEvent::MonitorClosed { stage } => {
-                if self.eng.aside.open.remove(&stage) {
+                let was = self.eng.aside.open.len();
+                self.eng.aside.open.retain(|(_, s)| *s != stage);
+                if self.eng.aside.open.len() < was {
                     self.eng.stages.push_outputs();
                     self.each_doc(|cx| cx.sync_audition_stages());
                 }
             }
             StageEvent::Log { level, message } => {
-                let level = match level {
-                    LinkLevel::Info => LogLevel::Info,
-                    LinkLevel::Warn => LogLevel::Warn,
-                    LinkLevel::Error => LogLevel::Error,
-                };
-                let second = self.eng.config.clock.now_ms().div_euclid(1000);
-                let logged = &mut self.eng.aside.logged;
-                if logged.0 != second {
-                    *logged = (second, 0);
-                }
-                logged.1 += 1;
-                if logged.1 <= LOGS_PER_SECOND {
-                    let text = format!("auditions' {message}");
-                    self.eng.log(level, text);
-                }
+                self.eng.audition_line(log_level(level), &message);
             }
             // It has no output and paces nothing, and its windows open afresh each time; the
             // show's stage host answers for fonts and masks.
@@ -543,7 +579,7 @@ impl Control {
 
     /// Whether the audition window of `stage` is open, as the engine keeps it.
     pub fn audition_window_open(&self, stage: StageId) -> bool {
-        self.eng.audition_window(stage)
+        self.eng.aside.open.iter().any(|(_, s)| *s == stage)
     }
 
     /// Pictures of auditions up, wherever they are shown, every doc's.
@@ -783,7 +819,7 @@ impl<'b> DocCx<'b> {
         };
         if plays {
             self.eng.aside.tried.insert((self.doc.id, stage));
-            if self.eng.aside.open.insert(stage) {
+            if self.eng.aside.open.insert((self.doc.id, stage)) {
                 self.eng.stages.push_outputs();
             }
         }
@@ -801,17 +837,20 @@ impl<'b> DocCx<'b> {
             .filter(|s| tried.contains(&(doc, *s)))
             .collect();
         if open && self.eng.audition_host_config().is_none() {
-            let why = "this openLab has no video output, so it has no audition windows";
-            return Err(ErrorBody::new(ErrorCode::Unsupported, why));
+            return Err(no_windows());
         }
-        if open && !stages.is_empty() {
-            self.eng.start_audition_host();
+        if open
+            && !stages.is_empty()
+            && !self.eng.start_audition_host()
+            && self.eng.aside.link.no_video()
+        {
+            return Err(no_windows());
         }
         for stage in stages {
             let changed = if open {
-                self.eng.aside.open.insert(stage)
+                self.eng.aside.open.insert((doc, stage))
             } else {
-                self.eng.aside.open.remove(&stage)
+                self.eng.aside.open.remove(&(doc, stage))
             };
             if changed {
                 self.eng.stages.push_outputs();
@@ -832,13 +871,14 @@ impl<'b> DocCx<'b> {
         let ws = self.doc.model.ws();
         let dir = self.doc.show_path.as_deref().and_then(Path::parent);
         let old = self.eng.aside.copies.get(&self.doc.id);
+        let doc = self.doc.id;
         let open = &self.eng.aside.open;
-        let is_open = |s: &&Stage| open.contains(&s.id);
+        let is_open = |s: &&Stage| open.contains(&(doc, s.id));
         if old.is_some_and(|c| {
             c.from.0 == ws.stages
                 && c.from.2.as_deref() == dir
                 && c.from.1.len() == ws.stages.iter().filter(is_open).count()
-                && c.from.1.is_subset(open)
+                && c.from.1.iter().all(|s| open.contains(&(doc, *s)))
         }) {
             return;
         }
@@ -855,7 +895,7 @@ impl<'b> DocCx<'b> {
                 regions: Vec::new(),
                 keep_black: false,
                 stack: 0,
-                monitor: (open.contains(&stage.id)).then(|| link_text(&stage.name, "Stage")),
+                monitor: is_open(&stage).then(|| link_text(&stage.name, "Stage")),
                 monitor_layout: None,
                 blend_gamma: openlab_core::stage_link::gamma_millis(stage.blend_gamma),
                 mask: mask_file(stage.mask.as_ref(), dir),
@@ -866,7 +906,7 @@ impl<'b> DocCx<'b> {
         let copies = Copies { from, stages };
         self.eng.aside.copies.insert(self.doc.id, copies);
         for stage in gone {
-            self.eng.aside.open.remove(&stage);
+            self.eng.aside.open.remove(&(doc, stage));
         }
         self.eng.send_audition_stages();
     }

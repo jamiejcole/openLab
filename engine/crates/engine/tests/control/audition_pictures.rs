@@ -22,7 +22,9 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, ServerMessage, StageEntry, TransportAction,
     WireWarning,
 };
-use openlab_core::stage_link::{FromStage, LINK_VERSION, ToStage, decode_to_stage, encode};
+use openlab_core::stage_link::{
+    EffectsState, FromStage, LINK_VERSION, ToStage, decode_to_stage, encode,
+};
 use openlab_core::{
     AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
     CueKind, CueProperty, CueState, DeviceInfo, PatchMapping, PictureLook, Stage, StageId,
@@ -324,13 +326,17 @@ impl Rig {
         result(&self.s.send(ClientMessage::Request { id, request }))
     }
 
-    /// The operator closes the window of `stage`.
-    fn close_window(&mut self, stage: StageId) {
-        let closed = line(&FromStage::MonitorClosed { stage });
-        std::fs::write(self.trial.dir.path().join("say"), closed).unwrap();
-        let frame = 1;
+    /// The stage host of the auditions says `text`.
+    fn trial_says(&mut self, text: String) {
+        std::fs::write(self.trial.dir.path().join("say"), text).unwrap();
+        let (stage, frame) = (stage_id(), 1);
         let say = ToStage::TestCard { stage, frame };
         self.s.control().send_audition_picture(say);
+    }
+
+    /// The operator closes the window of `stage`.
+    fn close_window(&mut self, stage: StageId) {
+        self.trial_says(line(&FromStage::MonitorClosed { stage }));
         assert!(self.s.wait_for(|c| !c.audition_window_open(stage)));
     }
 
@@ -879,17 +885,19 @@ fn without_a_stage_host_program_an_audition_in_a_window_says_so() {
 /// not sent to the next one; the show's picture is, and is not taken for the cause.
 #[test]
 fn an_audition_on_the_shows_output_never_costs_the_show_its_picture() {
-    let mut rig = Rig::new(vec![film(1), film(2)], AuditionVideo::Unchanged);
+    let cues = (1..=4).map(film).collect();
+    let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
     for round in 1..=3 {
         if rig.state(1) != CueState::Running {
             start(&mut rig.s, 1);
         }
-        rig.audition(2);
+        let tried = round + 1;
+        rig.audition(tried);
         rig.s.run(2 * BLOCK);
-        assert!(rig.auditioning(2));
+        assert!(rig.auditioning(tried));
         rig.lose_show();
         rig.s.run(2 * BLOCK);
-        assert!(!rig.auditioning(2));
+        assert!(!rig.auditioning(tried));
         assert_eq!(rig.state(1), CueState::Running, "{round}");
         assert_eq!(rig.s.control().picture_trials(), 0);
         rig.written();
@@ -1037,13 +1045,260 @@ fn a_picture_that_fails_ends_its_audition_alone() {
     let (picture, _) = rig.trial.loads()[0];
     let reason = "a test said so".to_owned();
     let failed = line(&FromStage::PictureFailed { picture, reason });
-    std::fs::write(rig.trial.dir.path().join("say"), failed).unwrap();
-    let (stage, frame) = (stage_id(), 1);
-    let say = ToStage::TestCard { stage, frame };
-    rig.s.control().send_audition_picture(say);
+    rig.trial_says(failed);
     assert!(rig.s.wait_for(|c| c.audition_pictures() == 1));
     rig.s.run(BLOCK);
     assert!(!rig.auditioning(1) && rig.auditioning(2));
     assert_eq!(rig.notices(), ["video_decode_failed", "audition_failed"]);
     assert_eq!(rig.state(1), CueState::Idle);
+}
+
+/// Video cue `n` with no blend mode or effects: a crash is not put down to drawing them.
+fn plain_film(n: u128) -> Cue {
+    let mut cue = film(n);
+    if let CueKind::Video { picture, .. } = &mut cue.kind {
+        **picture = PictureLook::default();
+    }
+    cue
+}
+
+/// Video cue `n` of the file of `of`.
+fn same_film(n: u128, of: &Cue) -> Cue {
+    let mut cue = of.clone();
+    cue.id = id(n);
+    cue
+}
+
+/// With a picture of the show up, an auditioned file that crashes its stage host twice is not
+/// opened a third time, on the show's outputs or in a window: the audition is refused with a
+/// notice, the stage host stays up, and a cue of the show with that file breaks with the reason
+/// instead of crashing it. A minute later it may be tried again.
+#[test]
+fn a_file_that_crashed_twice_auditioned_is_opened_no_more() {
+    for video in [AuditionVideo::Unchanged, AuditionVideo::Window] {
+        let bad = plain_film(2);
+        let cues = vec![text(1), bad.clone(), same_film(3, &bad), plain_film(4)];
+        let mut rig = Rig::new(cues, video);
+        let window = video == AuditionVideo::Window;
+        start(&mut rig.s, 1);
+        for _ in 0..2 {
+            rig.audition(2);
+            rig.s.run(2 * BLOCK);
+            assert!(rig.auditioning(2));
+            if window {
+                rig.lose_trial(false);
+            } else {
+                rig.lose_show();
+            }
+            rig.s.run(2 * BLOCK);
+        }
+        rig.notices();
+        let hosts = |rig: &Rig| (rig.show.pids().len(), rig.trial.pids().len());
+        let before = hosts(&rig);
+        assert_eq!(before, if window { (1, 3) } else { (3, 0) });
+        for n in [2, 3] {
+            rig.audition(n);
+            rig.s.run(2 * BLOCK);
+            assert!(!rig.auditioning(n), "opened a third time");
+            let told = rig.notices();
+            assert_eq!(told, ["video_unplayable", "audition_failed"]);
+        }
+        start(&mut rig.s, 3);
+        rig.s.run(2 * BLOCK);
+        assert_eq!(rig.state(3), CueState::Broken);
+        assert_eq!(rig.notices(), ["video_unplayable"]);
+        // Another file is not concerned.
+        rig.audition(4);
+        rig.s.run(2 * BLOCK);
+        assert!(rig.auditioning(4));
+        assert_eq!(rig.state(1), CueState::Running);
+        assert_eq!(hosts(&rig), before);
+        rig.s.run_until(rig.s.now() + 61 * u64::from(RATE));
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        assert!(rig.auditioning(2), "never again");
+    }
+}
+
+/// Crashes count by file, whoever played it: one auditioned and one in the show make two, so the
+/// show's cue breaks at its first; a file the show's cue broke on is not auditioned either.
+#[test]
+fn a_file_has_one_count_in_the_show_and_auditioned() {
+    for auditioned in [1, 0] {
+        let bad = plain_film(2);
+        let cues = vec![text(1), bad.clone(), same_film(3, &bad)];
+        let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
+        start(&mut rig.s, 1);
+        for _ in 0..auditioned {
+            rig.audition(3);
+            rig.s.run(2 * BLOCK);
+            rig.lose_show();
+            rig.s.run(2 * BLOCK);
+        }
+        start(&mut rig.s, 2);
+        for _ in auditioned..2 {
+            rig.s.run(2 * BLOCK);
+            assert_eq!(rig.state(2), CueState::Running);
+            rig.lose_show();
+        }
+        rig.s.run(2 * BLOCK);
+        assert_eq!(rig.state(2), CueState::Broken, "{auditioned}");
+        rig.notices();
+        rig.audition(3);
+        rig.s.run(2 * BLOCK);
+        assert!(!rig.auditioning(3));
+        assert_eq!(rig.notices(), ["video_unplayable", "audition_failed"]);
+        assert_eq!(rig.show.pids().len(), 3);
+        assert_eq!(rig.state(1), CueState::Running);
+    }
+}
+
+/// Six files auditioned on the show's outputs crash its stage host once each within a minute: each
+/// time it is started again at once with the show's picture, and then after four crashes of the
+/// show's own, as with no audition; at the fifth it is given its pause.
+#[test]
+fn auditions_never_use_up_the_restarts_of_the_shows_stage_host() {
+    let cues = std::iter::once(text(1))
+        .chain((2..=7).map(plain_film))
+        .collect();
+    let mut rig = Rig::new(cues, AuditionVideo::Unchanged);
+    start(&mut rig.s, 1);
+    for n in 2..=7 {
+        rig.audition(n);
+        rig.s.run(2 * BLOCK);
+        assert!(rig.auditioning(n));
+        rig.lose_show();
+        rig.s.run(2 * BLOCK);
+    }
+    for _ in 0..4 {
+        rig.lose_show();
+        rig.s.run(2 * BLOCK);
+    }
+    assert_eq!(rig.state(1), CueState::Running);
+    rig.s.control_mut().hang_stage_host();
+    let off = |c: &Control| {
+        (c.show_log().tail(20).iter()).any(|e| e.message.contains("stages are not shown"))
+    };
+    assert!(rig.s.wait_for(off));
+}
+
+/// A stage host of the auditions that comes up with no video output shows nothing: the audition
+/// that started it ends with a notice, its window is not said to be open, and the next is refused,
+/// one that waited for its file's probe meanwhile too.
+#[test]
+fn an_audition_host_with_no_video_refuses_auditions() {
+    let trial = Host::new();
+    let hello = line(&FromStage::Hello {
+        version: LINK_VERSION,
+        pid: 7,
+        video: false,
+        effects: false,
+    });
+    std::fs::write(trial.dir.path().join("hello_of_7"), hello).unwrap();
+    let mut rig = Rig::beside(vec![text(1), text(2)], AuditionVideo::Window, trial);
+    rig.s.wait_for_pictures(false);
+    let late = movie();
+    gate(&late);
+    rig.command(Command::AddCue {
+        at: openlab_core::Position {
+            list: list_id(),
+            parent: None,
+            index: 2,
+        },
+        cue: video_cue(3, &late, json!([])),
+        auto_number: false,
+    });
+    rig.audition(3);
+    assert_eq!(rig.notices(), ["probe_wait"]);
+    rig.audition(1);
+    assert!(rig.s.wait_for(|c| c.audition_host_pid().is_some()));
+    rig.s.run(2 * BLOCK);
+    assert!(!rig.auditioning(1), "it runs unseen");
+    assert_eq!(rig.notices(), ["audition_failed"]);
+    assert!(!entry(&mut rig, stage_id()).audition_window);
+    rig.audition(2);
+    rig.s.run(2 * BLOCK);
+    assert!(!rig.auditioning(2));
+    assert_eq!(rig.notices(), ["audition_failed"]);
+    assert!(rig.auditioning(3));
+    release(&late);
+    rig.s.settle_media();
+    rig.s.run(2 * BLOCK);
+    assert!(!rig.auditioning(3), "it runs unseen");
+    assert_eq!(rig.notices(), ["video_unplayable", "audition_failed"]);
+    let Outcome::Error(e) = rig.windows(true) else {
+        panic!("windows that cannot be shown")
+    };
+    assert_eq!(e.code, ErrorCode::Unsupported);
+    assert!(rig.trial.loads().is_empty());
+    assert_eq!(rig.trial.pids().len(), 1);
+}
+
+/// A show and its copy, with the same stage ids, are open and audition on one stage: closing either
+/// leaves the window of the other open.
+#[test]
+fn closing_a_copy_of_a_show_leaves_the_windows_of_the_other() {
+    for close_first in [true, false] {
+        let mut rig = Rig::window(vec![text(1)]);
+        let (mut copy, mut c) = show_of(vec![text(1)], AuditionVideo::Window);
+        copy.id = openlab_core::WorkspaceId(Uuid::from_u128(77));
+        map(&mut c, &copy);
+        let one = rig.s.control().doc_ids()[0];
+        let two = (rig.s.open_doc(DocSource::Workspace(Box::new(copy)))).unwrap();
+        rig.audition_in_window(1);
+        let (cue, audition) = (id(1), true);
+        rig.s
+            .transport_doc(two, TransportAction::Start { cue, audition });
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert_eq!(rig.trial.windows(), ["Front"]);
+        let closed = if close_first { one } else { two };
+        rig.s.control_mut().close_doc(closed, true).unwrap();
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert_eq!(rig.trial.windows(), ["Front"], "{close_first}");
+        assert!(rig.s.control().audition_window_open(stage_id()));
+        assert_eq!(rig.trial.pids().len(), 1);
+    }
+}
+
+/// What the auditions' stage host says of effects is logged as the auditions' own, a few lines a
+/// second, and takes none of the lines the show's reports have.
+#[test]
+fn effects_reports_of_auditions_have_their_own_words_and_budget() {
+    let mut rig = Rig::window(vec![text(1)]);
+    rig.audition_in_window(1);
+    let say = |state| {
+        line(&FromStage::EffectsStatus {
+            picture: None,
+            state,
+            reason: None,
+        })
+    };
+    let (out, drawn) = (EffectsState::Overloaded, EffectsState::Drawn);
+    let closed = line(&FromStage::MonitorClosed { stage: stage_id() });
+    rig.trial_says(format!("{}{closed}", (say(out) + &say(drawn)).repeat(20)));
+    assert!(rig.s.wait_for(|c| !c.audition_window_open(stage_id())));
+    std::fs::write(rig.show.dir.path().join("say"), say(out)).unwrap();
+    let (stage, frame) = (stage_id(), 1);
+    let card = ToStage::TestCard { stage, frame };
+    rig.s.control().send_stage_picture(card);
+    let lines = |c: &Control| -> Vec<String> {
+        (c.show_log().tail(200).iter())
+            .map(|e| e.message.clone())
+            .filter(|m| m.contains("video effects"))
+            .collect()
+    };
+    let shows = |l: &String| l.starts_with("a display skips frames");
+    assert!(
+        rig.s.wait_for(|c| lines(c).iter().any(shows)),
+        "{:?}",
+        lines(rig.s.control())
+    );
+    let all = lines(rig.s.control());
+    let (show, tried): (Vec<_>, Vec<_>) = all.into_iter().partition(shows);
+    assert_eq!(show.len(), 1, "{show:?}");
+    assert!((1..=5).contains(&tried.len()), "{tried:?}");
+    let own = |l: &String| l.starts_with("audition windows: ");
+    assert!(tried.iter().all(own), "{tried:?}");
 }

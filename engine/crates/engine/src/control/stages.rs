@@ -101,6 +101,15 @@ impl Grids {
     }
 }
 
+/// The show log's level for a line of a stage host.
+pub(super) fn log_level(level: LinkLevel) -> LogLevel {
+    match level {
+        LinkLevel::Info => LogLevel::Info,
+        LinkLevel::Warn => LogLevel::Warn,
+        LinkLevel::Error => LogLevel::Error,
+    }
+}
+
 /// At most this many routes wait for the first display list ([`Stages::unplaced`]): more than
 /// the workspaces that can be open, so only builds that never opened are dropped.
 const MAX_UNPLACED: usize = 4 * super::MAX_DOCS;
@@ -119,11 +128,20 @@ pub(super) struct Link {
     pub(super) effects: super::pictures::StageEffects,
 }
 
+impl Link {
+    /// The stage host that is up, or was last, has no video output.
+    pub(super) fn no_video(&self) -> bool {
+        self.video == Some(false)
+    }
+}
+
 /// The stages and the stage host as the control thread knows them.
 #[derive(Default)]
 pub(super) struct Stages {
     /// The show's stage host.
     pub(super) link: Link,
+    /// What was open when a stage host crashed, the show's or the auditions'.
+    pub(super) suspects: super::pictures::Suspects,
     pub(super) displays: Vec<Display>,
     /// A stage host has listed its displays (an empty list too) since the engine started.
     listed: bool,
@@ -850,7 +868,7 @@ impl Control {
                     // app must not put its own black up meanwhile.
                     panicked: !self.eng.stages.armed.contains(&s.id),
                     monitor: self.eng.stages.monitors.contains(&s.id),
-                    audition_window: self.eng.audition_window(s.id),
+                    audition_window: self.eng.audition_window(doc.id, s.id),
                     grids: s
                         .regions
                         .iter()
@@ -944,9 +962,10 @@ impl Control {
                 // Its windows are gone with it: nothing of it is over the app's black now.
                 self.eng.stood_back(None);
                 // Auditions drawn on it end: one of them may be why, and none is tried again.
-                let by_audition = self.eng.show_host_stopped();
                 // A crash put down to them, or to drawing effects, is no picture's of the show.
-                let crashed = crashed && !effects_off && !by_audition;
+                let crashed = crashed && !effects_off;
+                let by_audition = self.eng.lose_audition_pictures(Place::Outputs, crashed);
+                let crashed = crashed && !by_audition;
                 self.eng.pictures_host_stopped(crashed);
                 self.reprime();
                 let reason = if effects_off {
@@ -1051,11 +1070,7 @@ impl Control {
                 }
             }
             StageEvent::Log { level, message } => {
-                let level = match level {
-                    LinkLevel::Info => LogLevel::Info,
-                    LinkLevel::Warn => LogLevel::Warn,
-                    LinkLevel::Error => LogLevel::Error,
-                };
+                let level = log_level(level);
                 self.eng.report_line(level, message);
             }
             #[cfg(feature = "test-support")]

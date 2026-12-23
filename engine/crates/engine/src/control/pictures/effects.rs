@@ -10,7 +10,7 @@ use openlab_core::{
     CueId, EffectId, EffectKind, LevelParam, Medium, ParamValue, PictureLook, PictureRamp,
 };
 
-use super::{DocCx, DocId, Effects, Engine, Live};
+use super::{DocCx, DocId, Effects, Engine, Live, Place};
 
 /// Whether `param` is a value of the picture: of its geometry, or of one of its effects.
 pub(super) fn is_drawn(param: LevelParam) -> bool {
@@ -247,7 +247,10 @@ impl Engine {
                 "a display skips frames, so blend modes and video effects are left out".to_owned(),
             ),
         };
-        self.report_line(level, text);
+        match self.place() {
+            Place::Windows => self.audition_line(level, &text),
+            _ => self.report_line(level, text),
+        }
     }
 }
 

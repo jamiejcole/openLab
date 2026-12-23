@@ -45,6 +45,7 @@
 mod effects;
 mod primes;
 mod sequence;
+mod suspects;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -64,6 +65,8 @@ use openlab_core::{
 
 use super::audition_pictures::Place;
 use super::plan::{PlanSpec, cue_slices, picture_info};
+pub(super) use suspects::Suspects;
+use suspects::{Opens, same_opens};
 
 use super::voices::{
     Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, Source,
@@ -152,10 +155,6 @@ struct Live {
     still_late: SampleTime,
     /// A movie's plan as its last play sent it, for its position, pause and devamp.
     plan: Option<RunPlan>,
-    /// How many stage host crashes it was decoding at (or still opening) within
-    /// `SUSPECT_WINDOW_S`, and when the first of them was.
-    suspected: u32,
-    suspected_at: Option<SampleTime>,
     /// Kept off the stage host until it is tried alone (`try_held_back_pictures`).
     held_back: bool,
     /// Sent again alone from the hold-back on this sample: a crash before
@@ -409,6 +408,12 @@ impl Live {
             _ => None,
         }
     }
+
+    /// What it opens, as crashes are counted against it.
+    fn opens(&self) -> Opens {
+        let key = primes::prime_key(&self.load).unwrap_or_default();
+        (key, self.file.clone())
+    }
 }
 
 /// The stage a Video or Text cue shows its picture on.
@@ -447,6 +452,16 @@ pub(super) struct Pictures {
     /// and may bring the process down later, so a crash of this stage host may be that
     /// decoder's (`pictures_host_stopped`).
     let_go: bool,
+}
+
+/// The pictures let go with their stage host ([`Pictures::lose_all`]).
+pub(super) struct Lost {
+    /// The runs, and whether their start still waited.
+    pub(super) runs: Vec<(DocId, CueId, RunId, bool)>,
+    /// What had a decoder running there.
+    pub(super) open: Vec<Opens>,
+    /// A decoder let go may have been running there too (`Pictures::let_go`).
+    pub(super) let_go: bool,
 }
 
 /// Ids of a table of pictures: a table of auditions has its own range, so a picture or a sequence
@@ -539,16 +554,27 @@ impl Pictures {
     }
 
     /// Lets go of every picture up, its stage host gone: their runs, and whether their start still
-    /// waited (nothing seen or heard). The second value: a decoder of one may be why it is gone.
-    pub(super) fn lose_all(&mut self) -> (Vec<(DocId, CueId, RunId, bool)>, bool) {
+    /// waited (nothing seen or heard), and what may be why it is gone.
+    pub(super) fn lose_all(&mut self) -> Lost {
         let let_go = std::mem::take(&mut self.let_go);
-        let suspect = let_go || self.live.values().any(decoding);
+        let open = (self.live.values().filter(|l| decoding(l)))
+            .map(Live::opens)
+            .collect();
         self.clock_sent = None;
         self.sequence.drop_picture_stops();
         self.lost = self.live.keys().copied().collect();
         let gone = std::mem::take(&mut self.live).into_values();
         let runs = gone.map(|l| (l.doc, l.cue, l.run, l.wait.is_some()));
-        (runs.collect(), suspect)
+        Lost {
+            runs: runs.collect(),
+            open,
+            let_go,
+        }
+    }
+
+    /// Whether a decoder of one of these may bring their stage host down.
+    pub(super) fn may_crash(&self) -> bool {
+        self.let_go || self.live.values().any(decoding)
     }
 
     /// See [`Engine::picture_progress`].
@@ -873,6 +899,12 @@ impl Engine {
             return;
         }
         if let Some(host) = self.stages_host() {
+            // Known before it can crash over this; lowered by `guests_on_show_host`.
+            if self.place() == Place::Outputs
+                && matches!(message, ToStage::Load { .. } | ToStage::Play { .. })
+            {
+                host.set_guests(true);
+            }
             host.picture(message);
         }
     }
@@ -966,9 +998,8 @@ impl Engine {
     ///   running unseen) and tried again one at a time, the earliest suspected last
     ///   (`try_held_back_pictures`), so the bad file ends up alone and only its cue breaks.
     /// - Everything else is sent to the next stage host.
-    /// - A picture being opened ahead at the crash is a suspect too, counted by its file (a
-    ///   run's picture of that file later takes the count over). A file opened ahead that is
-    ///   the only repeat suspect is not opened ahead again; with others, the running ones are
+    /// - A picture being opened ahead at the crash is a suspect too, counted by its file with
+    ///   the runs' (`suspects.rs`). A file opened ahead that is the only repeat suspect is not opened ahead again; with others, the running ones are
     ///   tried alone and nothing is opened ahead meanwhile, so it ends up alone too.
     /// - A picture or prime this stage host reported failed, or a picture dropped before it
     ///   answered its open (`let_go`), is gone from the engine, but its decoder may still be
@@ -985,7 +1016,6 @@ impl Engine {
             return;
         }
         let now = self.now();
-        let window = seconds_to_samples(SUSPECT_WINDOW_S, self.rate);
         let probation = seconds_to_samples(PROBATION_S, self.rate);
         let on_trial: Vec<u64> = self
             .pictures
@@ -1002,6 +1032,9 @@ impl Engine {
                 .any(|(id, l)| !on_trial.contains(id) && !l.held_back && decoding(l));
         if !on_trial.is_empty() && !others {
             for picture in on_trial {
+                if let Some(opens) = self.pictures.live.get(&picture).map(Live::opens) {
+                    self.bar(&opens);
+                }
                 self.picture_failed(
                     picture,
                     "the video output crashed while it played this file".to_owned(),
@@ -1009,38 +1042,63 @@ impl Engine {
             }
             return;
         }
-        let mut repeat = Vec::new();
-        for (id, l) in &mut self.pictures.live {
+        let mut open = Vec::new();
+        for l in self.pictures.live.values_mut() {
             l.trial = None;
-            if !decoding(l) || l.held_back {
-                continue;
-            }
-            if l.suspected_at
-                .is_none_or(|t| now.saturating_sub(t) >= window)
-            {
-                l.suspected = 0;
-                l.suspected_at = Some(now);
-            }
-            l.suspected += 1;
-            if l.suspected >= 2 {
-                repeat.push(*id);
+            if decoding(l) && !l.held_back {
+                open.push((l.opens(), true));
             }
         }
-        let ahead = ahead.filter(|file| self.pictures.primes.suspect(file, now, window) >= 2);
-        match (repeat.as_slice(), ahead) {
-            ([], None) => {}
-            ([], Some(file)) => self.bar_prime_file(&file),
-            ([culprit], None) if !let_go => self.picture_failed(
-                *culprit,
-                "the video output crashed twice while it played this file".to_owned(),
-            ),
+        open.extend(ahead.into_iter().map(|o| (o, false)));
+        let repeat = self.stages.suspects.count(open, now, self.rate);
+        let of = |o: &Opens| -> Vec<u64> {
+            (self.pictures.live.iter())
+                .filter(|(_, l)| decoding(l) && !l.held_back && same_opens(&l.opens(), o))
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        let playing: Vec<(&Opens, Vec<u64>)> = (repeat.iter())
+            .map(|o| (o, of(o)))
+            .filter(|(_, ids)| !ids.is_empty())
+            .collect();
+        match (playing.as_slice(), repeat.as_slice()) {
+            (_, []) => {}
+            ([], [ahead, ..]) => self.bar_prime_file(&ahead.0),
+            ([(culprit, ids)], [_]) if !let_go => {
+                self.bar(culprit);
+                for picture in ids {
+                    self.picture_failed(
+                        *picture,
+                        "the video output crashed twice while it played this file".to_owned(),
+                    );
+                }
+            }
             (several, _) => {
-                for id in several {
+                for id in several.iter().flat_map(|(_, ids)| ids) {
                     if let Some(l) = self.pictures.live.get_mut(id) {
                         l.held_back = true;
                     }
                 }
             }
+        }
+    }
+
+    /// `opens` is why a stage host crashed: no cue and no audition plays it for a while, and it is
+    /// not opened ahead again.
+    fn bar(&mut self, opens: &Opens) {
+        let now = self.now();
+        self.stages.suspects.bar(opens, now);
+        self.pictures.primes.keep_from(opens.0.clone());
+    }
+
+    /// A stage host crashed with these pictures of auditions open: counted against their files as
+    /// those of the show are, one at its second crash barred if it is the only one that may be why.
+    pub(super) fn suspect_auditions(&mut self, open: Vec<Opens>, let_go: bool) {
+        let now = self.now();
+        let open = open.into_iter().map(|o| (o, true));
+        let repeat = self.stages.suspects.count(open, now, self.rate);
+        if let ([culprit], false) = (repeat.as_slice(), let_go) {
+            self.bar(culprit);
         }
     }
 
@@ -1054,8 +1112,7 @@ impl Engine {
             match l.trial {
                 Some(t) if now.saturating_sub(t) >= probation => {
                     l.trial = None;
-                    l.suspected = 0;
-                    l.suspected_at = None;
+                    self.stages.suspects.forget(&l.opens());
                 }
                 Some(_) => trying = true,
                 None => {}
@@ -1069,7 +1126,7 @@ impl Engine {
             .live
             .iter()
             .filter(|(_, l)| l.held_back)
-            .max_by_key(|(id, l)| (l.suspected_at, **id))
+            .max_by_key(|(id, l)| (self.stages.suspects.since(&l.opens()), **id))
             .map(|(id, _)| *id);
         let Some(id) = next else { return };
         let Some(l) = self.pictures.live.get_mut(&id) else {
@@ -2549,6 +2606,31 @@ impl DocCx<'_> {
         self.load_picture_now(cue, run, offset)
     }
 
+    /// Whether the stage host of the side turned to may open `load` of `file`: not one with no
+    /// video for auditions in windows, and not what crashed a stage host twice.
+    fn may_open(&self, load: &ToStage, file: Option<&Arc<PictureReady>>) -> Result<(), Refused> {
+        let place = self.eng.place();
+        if place == Place::Nowhere {
+            return Ok(());
+        }
+        if place == Place::Windows && self.eng.windows_unusable() {
+            return Err(Refused::Failed("audition windows have no video output"));
+        }
+        let opens = (
+            primes::prime_key(load).unwrap_or_default(),
+            file.map(Arc::clone),
+        );
+        let audition = place != Place::Show;
+        let (now, rate) = (self.now(), self.eng.rate);
+        if (self.eng.stages.suspects).refuses(&opens, audition, now, rate) {
+            return Err(Refused::Failed(
+                "the video output crashed twice while it played this, so it is not opened again \
+                 within a minute",
+            ));
+        }
+        Ok(())
+    }
+
     /// Loads the run's picture `offset` into its action from its file as last probed: the cue's
     /// picture opened ahead if it opens the same point, else a new one.
     fn load_picture_now(
@@ -2566,6 +2648,7 @@ impl DocCx<'_> {
                 ..
             },
         ) = self.picture_load(cue, offset)?;
+        self.may_open(&load, file.as_ref())?;
         let primed = self.take_picture_prime(cue, &load, file.as_ref());
         let (id, opened) = match &primed {
             Some((id, opened, _)) => (*id, *opened),
@@ -2592,8 +2675,6 @@ impl DocCx<'_> {
                 ramps: BTreeMap::new(),
                 ends: None,
                 opened,
-                suspected: 0,
-                suspected_at: None,
                 held_back: false,
                 trial: None,
                 wait: None,
@@ -2609,14 +2690,6 @@ impl DocCx<'_> {
                 told: Vec::new(),
             },
         );
-        // A file suspected of a crash while it was opened ahead stays suspected in the run.
-        let key = primes::prime_key(&load).unwrap_or_default();
-        if let Some((count, since)) = self.eng.pictures.primes.take_suspicion(&key)
-            && let Some(l) = self.eng.pictures.live.get_mut(&id)
-        {
-            l.suspected = count;
-            l.suspected_at = Some(since);
-        }
         match primed {
             // Already on the stage host: only what was edited since it was opened goes.
             Some((
