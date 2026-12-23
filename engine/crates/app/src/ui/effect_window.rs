@@ -55,6 +55,26 @@ struct Drag {
     join: String,
     /// What the drag started from: a slider knob's grip, a value box's place on its range.
     start: f32,
+    /// The equaliser's filter whose handle is held, and where on the handle.
+    handle: Option<(&'static str, egui::Vec2)>,
+    /// Where the pointer was when the drag last moved something.
+    last: Option<egui::Pos2>,
+}
+
+impl Drag {
+    /// Whether the pointer moved since. One held still changes nothing: an undo of what the drag
+    /// did stays until it moves again.
+    fn moved(&mut self, pointer: egui::Pos2) -> bool {
+        self.last.replace(pointer) != Some(pointer)
+    }
+}
+
+impl Open {
+    /// The drag under way, when the pointer moved since it last changed something.
+    fn moved(&mut self, pointer: egui::Pos2) -> Option<Drag> {
+        let drag = self.drag.as_mut()?;
+        drag.moved(pointer).then(|| drag.clone())
+    }
 }
 
 impl State {
@@ -129,7 +149,7 @@ fn shown(view: &View<'_>, cue: CueId, effect: EffectId) -> Option<Shown> {
     if matches!(cue.kind, CueKind::Fade { .. }) {
         let entry = fade_rate::entries(view, cue)
             .into_iter()
-            .find(|e| e.entry.id == effect)?;
+            .find(|e| e.entry.id == effect && e.on_target)?;
         return Some(Shown {
             effect: entry.entry,
             stored: entry.stored,
@@ -293,12 +313,10 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
             return false;
         };
         let new = open.kind.replace(kind).is_none();
-        let held = ctx.input(|i| i.pointer.any_down());
         if locked {
             open.draft = None;
             open.drag = None;
         }
-        open.let_go = held && (locked || open.let_go);
         let Some(cue) = view.doc.store.cue(open.cue) else {
             return false;
         };
@@ -311,6 +329,9 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         }
         let mut stays = true;
         tool_window::show_as(ctx, view, which, spec_of, &title, &mut stays, |ui, view| {
+            // This window's own pointer: another window's knows nothing of a press held here.
+            let held = ui.input(|i| i.pointer.any_down());
+            open.let_go = held && (locked || open.let_go);
             contents(ui, view, open, kind);
         });
         if !stays {
@@ -631,20 +652,19 @@ impl Editor<'_, '_> {
             // A press on the knob keeps its grip; one beside it brings the knob there.
             if self.open.drag.is_none() && !self.open.let_go {
                 let grip = pointer.x - knob;
-                let start = if grip.abs() <= KNOB / 2.0 { grip } else { 0.0 };
+                let on_knob = grip.abs() <= KNOB / 2.0;
                 self.open.drag = Some(Drag {
                     join: self.join(),
-                    start,
+                    start: if on_knob { grip } else { 0.0 },
+                    handle: None,
+                    last: on_knob.then_some(pointer),
                 });
             }
-            if let Some(drag) = self.open.drag.clone() {
+            if let Some(drag) = self.open.moved(pointer) {
                 let at = f64::from((pointer.x - drag.start - from) / span);
                 let to = effects::value_at(min, max, unit, at);
-                // A knob that has not moved leaves a finer stored value alone.
-                if (pointer.x - drag.start - knob).abs() > 0.5 {
-                    let value = [(key.to_owned(), ParamValue::Number(to))];
-                    self.change(&value, Some(drag.join));
-                }
+                let value = [(key.to_owned(), ParamValue::Number(to))];
+                self.change(&value, Some(drag.join));
             }
         } else if response.drag_stopped() || response.clicked() {
             self.open.drag = None;
@@ -727,6 +747,7 @@ impl Editor<'_, '_> {
             info.current_text_value = Some(text.clone());
             info
         });
+        super::typing::own_area(ui.ctx(), id, rect);
         if response.gained_focus() {
             super::cue_list::select_all(ui.ctx(), id);
         }
@@ -762,14 +783,16 @@ impl Editor<'_, '_> {
             self.open.drag = Some(Drag {
                 join: self.join(),
                 start,
+                handle: None,
+                last: ui.input(|i| i.pointer.press_origin()),
             });
         }
-        if let (true, Some(drag), Some(pointer), Some(origin)) = (
+        if let (true, Some(pointer), Some(origin)) = (
             over.dragged(),
-            self.open.drag.clone(),
             over.interact_pointer_pos(),
             ui.input(|i| i.pointer.press_origin()),
-        ) {
+        ) && let Some(drag) = self.open.moved(pointer)
+        {
             let at = f64::from(drag.start + (origin.y - pointer.y) / 220.0);
             let to = effects::value_at(min, max, unit, at);
             let value = [(key.to_owned(), ParamValue::Number(to))];
@@ -925,49 +948,48 @@ impl Editor<'_, '_> {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Image, enabled, words::graph(EffectKind::Eq))
         });
-        let pointer = response.interact_pointer_pos();
-        if (response.drag_started() || (response.is_pointer_button_down_on() && enabled))
+        let down = enabled && response.is_pointer_button_down_on();
+        if down
             && self.open.drag.is_none()
             && !self.open.let_go
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
             && let Some(filter) = graphs::hit(rect, &self.effect, at)
         {
+            let grip = at - graphs::handle(rect, &self.effect, filter);
             self.open.drag = Some(Drag {
-                join: format!("{filter}/{}", self.join()),
+                join: self.join(),
                 start: 0.0,
+                handle: Some((filter, grip)),
+                last: Some(at),
             });
         }
-        let held = self
-            .open
-            .drag
-            .as_ref()
-            .and_then(|d| d.join.split_once('/'))
-            .map(|(filter, join)| (filter.to_owned(), join.to_owned()));
-        if let (true, Some((filter, join)), Some(pointer)) =
-            (response.dragged(), held.clone(), pointer)
+        if let (true, Some(pointer)) = (down, response.interact_pointer_pos())
+            && let Some(drag) = self.open.moved(pointer)
+            && let Some((filter, grip)) = drag.handle
         {
+            let at = pointer - grip;
             let mut values = Vec::new();
             if let Some((min, max, unit)) = self.range(&format!("{filter}.freq")) {
-                let freq = effects::freq_at(f64::from((pointer.x - rect.left()) / rect.width()));
+                let freq = effects::freq_at(f64::from((at.x - rect.left()) / rect.width()));
                 let freq = effects::rounded(freq, unit).clamp(min, max);
                 values.push((format!("{filter}.freq"), ParamValue::Number(freq)));
             }
             if let Some((min, max, unit)) = self.range(&format!("{filter}.gain")) {
-                let db = graphs::db_at(rect, pointer.y);
-                let db = effects::rounded(db, unit).clamp(min, max);
+                let db = effects::rounded(graphs::db_at(rect, at.y), unit).clamp(min, max);
                 values.push((format!("{filter}.gain"), ParamValue::Number(db)));
             }
             values.push((format!("{filter}.on"), ParamValue::Switch(true)));
-            self.change(&values, Some(join));
+            self.change(&values, Some(drag.join));
         }
-        if held.is_some() && !response.is_pointer_button_down_on() && !response.dragged() {
+        let held = self.open.drag.as_ref().and_then(|d| d.handle);
+        if held.is_some() && !down {
             self.open.drag = None;
         }
         graphs::equaliser(
             ui,
             rect,
             &self.effect,
-            held.as_ref().map(|(filter, _)| filter.as_str()),
+            held.map(|(filter, _)| filter),
             self.locked,
         );
     }

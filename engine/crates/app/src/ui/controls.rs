@@ -827,6 +827,16 @@ fn popovers() -> eframe::egui::Id {
     eframe::egui::Id::unique("popovers")
 }
 
+/// Whether a menu, and not a popover, is open in the window being drawn.
+pub fn menu_shown(ctx: &eframe::egui::Context) -> bool {
+    use eframe::egui::{Id, Popup};
+    if !Popup::is_any_open(ctx) {
+        return false;
+    }
+    let known = ctx.data(|data| data.get_temp::<Vec<Id>>(popovers()));
+    !known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id)))
+}
+
 /// Whether a menu is open in the window being drawn: the menu bar's, a row's or tile's, a
 /// pop-up's. Its keys are its own, Esc included, as while macOS tracks a menu: none of them
 /// reaches the app. One whose window was left for another closes, as on the Mac: still open on
@@ -834,11 +844,7 @@ fn popovers() -> eframe::egui::Id {
 /// last keys too, so it closes in the next one.
 pub fn menu_open(ctx: &eframe::egui::Context) -> bool {
     use eframe::egui::{Event, Id, Popup};
-    if !Popup::is_any_open(ctx) {
-        return false;
-    }
-    let known = ctx.data(|data| data.get_temp::<Vec<Id>>(popovers()));
-    if known.is_some_and(|ids| ids.iter().any(|id| Popup::is_id_open(ctx, *id))) {
+    if !menu_shown(ctx) {
         return false;
     }
     let (leaving, left) = ctx.input(|i| {

@@ -99,10 +99,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         let (area, _) = ui.allocate_exact_size(vec2(width, height), egui::Sense::hover());
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
         let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(area));
-        egui::ScrollArea::vertical()
+        let shown = egui::ScrollArea::vertical()
             .id_salt("text-cue")
             .auto_shrink(false)
             .show(&mut inside, |ui| editor(ui, view, chosen, &now, zoom, area));
+        crate::ui::typing::own_area(ui.ctx(), shown.inner, area);
     });
     ui.add_space(GAP);
     bar(ui, view, chosen, &now, free);
@@ -125,7 +126,7 @@ fn editor(
     now: &TextStyle,
     zoom: f32,
     area: Rect,
-) {
+) -> egui::Id {
     #[allow(clippy::cast_possible_truncation)]
     let size = ((now.font_size as f32) * zoom).clamp(1.0, MOST_SHOWN);
     let ink = colour(&now.text_colour);
@@ -205,8 +206,10 @@ fn editor(
                 }
                 ui.add(edit)
             },
-        );
-    });
+        )
+        .id
+    })
+    .inner
 }
 
 /// How far below the top of its first row egui must start the text for its first baseline to

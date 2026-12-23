@@ -64,8 +64,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let height = ui.available_height();
     let cue = chosen.first();
     let entries = entries(view, cue);
-    let has_rate =
-        target(&view.doc.store, cue).is_none_or(|t| !matches!(t.kind, CueKind::Mic { .. }));
+    let has_rate = target(&view.doc.store, cue)
+        .is_some_and(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }));
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
         let column = egui::Layout::top_down(egui::Align::Min);

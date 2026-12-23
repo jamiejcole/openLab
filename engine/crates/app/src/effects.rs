@@ -508,7 +508,7 @@ pub fn compressed(effect: &Effect, level: f64) -> f64 {
 /// The seconds the delay's graph draws: enough for the first echoes, in whole steps.
 pub fn delay_seconds(effect: &Effect) -> f64 {
     let wanted = number(effect, "time") / 1000.0 * 6.0;
-    [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0]
+    [0.2, 0.4, 1.0, 2.0, 4.0, 8.0, 16.0]
         .into_iter()
         .find(|s| *s >= wanted)
         .unwrap_or(16.0)
@@ -532,23 +532,10 @@ pub fn echoes(effect: &Effect) -> Vec<(f64, f64)> {
     out
 }
 
-/// Where the delay's and reverb's graphs rule their times: round values, three or four of them.
-pub fn time_step(seconds: f64) -> f64 {
-    if seconds <= 0.25 {
-        0.05
-    } else if seconds <= 0.5 {
-        0.1
-    } else if seconds > 16.0 {
-        5.0
-    } else {
-        seconds / 4.0
-    }
-}
-
 /// The seconds the reverb's graph draws.
 pub fn reverb_seconds(effect: &Effect) -> f64 {
     let wanted = number(effect, "pre_delay") / 1000.0 + number(effect, "decay");
-    [0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 24.0]
+    [0.4, 1.0, 2.0, 4.0, 8.0, 16.0, 24.0]
         .into_iter()
         .find(|s| *s >= wanted)
         .unwrap_or(24.0)
@@ -671,5 +658,19 @@ mod tests {
         let response = Response::of(&eq);
         assert!((response.db(1000.0) + 12.0).abs() < 0.1);
         assert!(response.db(40.0).abs() < 0.3);
+    }
+
+    /// The graphs' spans are the Mac's: 0.2 and 0.4 s for the shortest.
+    #[test]
+    fn a_short_delay_and_reverb_are_drawn_over_the_macs_spans() {
+        let set =
+            |effect: Effect, key: &str, v: f64| with_param(&effect, key, ParamValue::Number(v));
+        let delay = |ms| delay_seconds(&set(Effect::new(id(1), EffectKind::Delay), "time", ms));
+        assert_eq!([30.0, 60.0, 100.0].map(delay), [0.2, 0.4, 1.0]);
+        let reverb = |s| {
+            let short = set(Effect::new(id(2), EffectKind::Reverb), "pre_delay", 0.0);
+            reverb_seconds(&set(short, "decay", s))
+        };
+        assert_eq!([0.3, 0.5].map(reverb), [0.4, 1.0]);
     }
 }

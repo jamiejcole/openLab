@@ -528,13 +528,13 @@ impl Store {
         self.log_gap = false;
     }
 
-    /// The engine is gone: nothing plays any more.
     /// With the effects the engine said it has.
     pub fn with_effects(mut self, effects: Option<EffectCatalogue>) -> Self {
         self.effects = effects;
         self
     }
 
+    /// The engine is gone: nothing plays any more.
     pub fn clear_runtime(&mut self) {
         self.tailing.clear();
         self.tail_stands.clear();

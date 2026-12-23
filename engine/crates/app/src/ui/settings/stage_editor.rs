@@ -444,7 +444,6 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
                 ui.ctx().memory_mut(|m| m.surrender_focus(field));
             }
         }
-        end_typing(ui);
         let stage = editor.projected(model).into_owned();
         editor.keep_chosen(&stage);
         // A stage with no region opens ready to draw one.
@@ -477,27 +476,6 @@ fn show(ctx: &egui::Context, view: &mut View<'_>, editor: &mut Editor) -> bool {
     }
     resize_stage::window(ctx, view, editor, model);
     true
-}
-
-/// A press outside the field being typed in ends the typing there and then, so what was typed is
-/// sent before what the press does.
-fn end_typing(ui: &Ui) {
-    let Some(at) = ui.input(|i| {
-        let pressed = i.pointer.any_pressed();
-        pressed.then(|| i.pointer.interact_pos()).flatten()
-    }) else {
-        return;
-    };
-    let ctx = ui.ctx();
-    if ctx.layer_id_at(at) != Some(ui.layer_id()) {
-        return;
-    }
-    if let Some(id) = ctx.memory(|m| m.focused())
-        && let Some(field) = ctx.read_response(id)
-        && !field.rect.contains(at)
-    {
-        ctx.memory_mut(|m| m.surrender_focus(id));
-    }
 }
 
 fn draw(ui: &mut Ui, view: &mut View<'_>, editor: &mut Editor, stage: &Stage, whole: Rect) {

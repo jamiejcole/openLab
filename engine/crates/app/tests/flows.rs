@@ -7119,6 +7119,395 @@ fn go_and_panic_work_with_an_effect_window_open() {
     assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -5.0);
 }
 
+// Typing ends as the main button goes down outside its field, whatever is pressed (every window).
+
+/// Puts the main button down at `at`, or lets it go there.
+fn main_button(s: &mut Screen, at: eframe::egui::Pos2, pressed: bool) {
+    s.h.event(Event::PointerButton {
+        pos: at,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    });
+    s.frame();
+    s.frame();
+    s.frame();
+}
+
+fn move_to(s: &mut Screen, at: eframe::egui::Pos2) {
+    s.h.event(Event::PointerMoved(at));
+    s.frame();
+}
+
+fn typing(s: &Screen) -> bool {
+    s.h.ctx.text_edit_focused()
+}
+
+/// Types `text` in the box named `name` and leaves the caret there.
+fn leave_typed(s: &mut Screen, name: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    s.click_at(at.center(), NONE);
+    assert!(typing(s), "{name}");
+    s.key(CTRL, Key::A);
+    s.type_text(text);
+}
+
+/// Space is GO at once: nothing is typed in.
+fn space_is_go(s: &mut Screen) {
+    assert!(!typing(s));
+    assert_eq!(run_of(s, 0), WireCueState::Idle);
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(s, 0), WireCueState::Running);
+}
+
+#[test]
+fn a_value_typed_is_taken_before_its_effect_slider_moves_and_never_comes_back() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    let was = number_of(&s, 0, 0, "threshold");
+    leave_typed(&mut s, "Threshold", "-40");
+    let slider = s.h.get_by_label("Threshold, slider").rect();
+    s.drag(
+        pos2(slider.left() + 20.0, slider.center().y),
+        pos2(slider.right() - 20.0, slider.center().y),
+    );
+    let dragged = number_of(&s, 0, 0, "threshold");
+    assert!(dragged > -20.0, "{dragged}");
+    space_is_go(&mut s);
+    s.click("Level out for level in");
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "threshold"), dragged);
+    // Two steps of undo: the drag, then what was typed before it.
+    s.key(CTRL, Key::Z);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -40.0);
+    s.key(CTRL, Key::Z);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+}
+
+/// A field that refuses its text goes back to its value, and the drag goes on.
+#[test]
+fn a_value_refused_as_a_slider_is_dragged_is_dropped() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    let (was, ratio) = (
+        number_of(&s, 0, 0, "threshold"),
+        number_of(&s, 0, 0, "ratio"),
+    );
+    leave_typed(&mut s, "Threshold", "loud");
+    let slider = s.h.get_by_label("Ratio, slider").rect();
+    s.drag(
+        slider.center(),
+        pos2(slider.right() - 10.0, slider.center().y),
+    );
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+    assert!(number_of(&s, 0, 0, "ratio") > ratio);
+    space_is_go(&mut s);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+}
+
+#[test]
+fn a_value_typed_is_taken_as_a_graph_handle_is_dragged() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Equaliser");
+    leave_typed(&mut s, "Band 1 gain", "-7");
+    let from = handle(&s, "band_2");
+    s.drag(from, from + eframe::egui::vec2(0.0, -30.0));
+    assert!(number_of(&s, 0, 0, "band_2.gain") > 5.0);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -7.0);
+    space_is_go(&mut s);
+    assert_eq!(number_of(&s, 0, 0, "band_1.gain"), -7.0);
+}
+
+#[test]
+fn a_level_typed_is_taken_before_a_fader_or_a_crosspoint_is_dragged() {
+    let level = |s: &Screen, input: Option<u32>| {
+        let cue = s.store().cue(cue_at(s, 0)).unwrap();
+        let levels = cue.kind.levels().unwrap();
+        input.map_or(levels.master_db, |i| {
+            let mut cross = levels.crosspoints.iter();
+            cross
+                .find(|c| c.input == i && c.output == i)
+                .map_or(0.0, |c| c.db)
+        })
+    };
+    let open = |s: &mut Screen, name: &str, text: &str| {
+        let at = s.h.get_by_role_and_label(Role::SpinButton, name).rect();
+        s.double_click_at(at.center());
+        assert!(typing(s), "{name}");
+        s.type_text(text);
+        at.center()
+    };
+    let route = strings::level_route(1, 1);
+
+    let mut s = with_effects(&["a"], 60.0);
+    tab(&mut s, "Levels");
+    // The level typed, then its own fader.
+    open(&mut s, "Main level", "-20");
+    let fader =
+        s.h.get_by_role_and_label(Role::Slider, &strings::fader("Main level"))
+            .rect();
+    s.drag(
+        fader.center(),
+        fader.center() + eframe::egui::vec2(0.0, 30.0),
+    );
+    s.settle();
+    let dragged = level(&s, None);
+    assert!(![0.0, -20.0].contains(&dragged), "{dragged}");
+    space_is_go(&mut s);
+    choose(&mut s, 0);
+    assert_eq!(level(&s, None), dragged);
+    // Two steps of undo: the drag, then what was typed before it.
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(level(&s, None), -20.0);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(level(&s, None), 0.0);
+    s.key(NONE, Key::Escape);
+    s.advance(6.0);
+    s.settle();
+
+    // A crosspoint typed, then the fader; the level typed, then the crosspoint's box.
+    let cross = open(&mut s, &route, "-9");
+    s.drag(
+        fader.center(),
+        fader.center() + eframe::egui::vec2(0.0, 30.0),
+    );
+    assert_eq!(level(&s, Some(0)), -9.0);
+    assert!(!typing(&s));
+    open(&mut s, "Main level", "-12");
+    s.drag(cross, cross + eframe::egui::vec2(0.0, 20.0));
+    assert_eq!(level(&s, None), -12.0);
+    assert_ne!(level(&s, Some(0)), -9.0);
+    assert!(!typing(&s));
+}
+
+#[test]
+fn a_time_typed_is_taken_as_a_waveform_handle_is_dragged() {
+    let mut s = with_effects(&["a"], 4.0);
+    tab(&mut s, "Timing & Loops");
+    leave_typed(&mut s, "Start time", "1");
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    let at = |t: f32| pos2(wave.left() + t / 4.0 * wave.width(), wave.center().y + 20.0);
+    // The end's handle, at the end of the file.
+    s.drag(at(4.0) - eframe::egui::vec2(1.0, 0.0), at(3.0));
+    let shown = |s: &Screen, name: &str| {
+        let node = s.h.get_by_role_and_label(Role::TextInput, name);
+        node.accesskit_node().value().unwrap_or_default()
+    };
+    assert_eq!(shown(&s, "Start time"), "00:01.000");
+    assert!(
+        shown(&s, "End time").starts_with("00:0") && shown(&s, "End time") != "00:04.000",
+        "{}",
+        shown(&s, "End time")
+    );
+    space_is_go(&mut s);
+    choose(&mut s, 0);
+    assert_eq!(shown(&s, "Start time"), "00:01.000");
+}
+
+/// Presses that end nothing: in the field itself, and of the right button anywhere, whose menu
+/// has the keys while it is open.
+#[test]
+fn a_press_in_the_field_and_the_right_button_keep_the_typing() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    let was = number_of(&s, 0, 0, "threshold");
+    leave_typed(&mut s, "Threshold", "-40");
+    let field =
+        s.h.get_by_role_and_label(Role::TextInput, "Threshold")
+            .rect();
+    // A drag over the text selects in it: what is typed next replaces it.
+    s.drag(
+        pos2(field.right() - 5.0, field.center().y),
+        pos2(field.left() + 2.0, field.center().y),
+    );
+    assert!(typing(&s));
+    s.type_text("-30");
+    assert_eq!(box_shows(&s, "Threshold"), "-30");
+    let row = s.row(&s.row_names()[0].clone()).center();
+    s.right_click_at(row);
+    assert!(s.shows(strings::ROW_MOVE_PLAYHEAD));
+    assert!(typing(&s));
+    s.type_text("9");
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(strings::ROW_MOVE_PLAYHEAD));
+    assert!(typing(&s), "Esc closed the menu alone");
+    assert_eq!(box_shows(&s, "Threshold"), "-30");
+    assert_eq!(number_of(&s, 0, 0, "threshold"), was);
+    s.key(NONE, Key::Enter);
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -30.0);
+}
+
+/// Long notes are scrolled by their bar with the caret still in them, as a Mac text view's.
+#[test]
+fn the_scroll_bar_of_notes_typed_in_keeps_the_typing() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    let notes = |s: &Screen| {
+        let name = "Notes of the cue standing by";
+        s.h.get_by_role_and_label(Role::TextInput, name).rect()
+    };
+    s.click("Notes of the cue standing by");
+    for _ in 0..30 {
+        s.key(Modifiers::SHIFT, Key::Enter);
+    }
+    let at = notes(&s);
+    let bar = pos2(at.right() - 4.0, s.at("GO").center().y);
+    s.drag(bar, bar - eframe::egui::vec2(0.0, 25.0));
+    assert!(notes(&s).top() > at.top(), "scrolled");
+    assert!(typing(&s));
+}
+
+/// A click, the text of another box, all in one late frame, go where they would have
+/// gone one after the other.
+#[test]
+fn a_press_and_the_keys_after_it_in_one_frame_keep_their_order() {
+    let mut s = with_effects(&["a"], 60.0);
+    add_effect(&mut s, "Compressor and Limiter");
+    leave_typed(&mut s, "Threshold", "-4");
+    let ratio =
+        s.h.get_by_role_and_label(Role::TextInput, "Ratio")
+            .rect()
+            .center();
+    let mut late = vec![Event::Text("0".to_owned()), Event::PointerMoved(ratio)];
+    late.extend([true, false].map(|pressed| Event::PointerButton {
+        pos: ratio,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: NONE,
+    }));
+    late.push(Event::Text("7".to_owned()));
+    s.h.input_mut().events.extend(late);
+    for _ in 0..6 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "threshold"), -40.0);
+    assert!(typing(&s));
+    assert_eq!(box_shows(&s, "Ratio"), "7");
+}
+
+/// Where a filter's handle is drawn in the equaliser's graph.
+fn handle(s: &Screen, filter: &str) -> eframe::egui::Pos2 {
+    let graph =
+        s.h.get_by_label("What the equaliser does to each frequency")
+            .rect();
+    let place = openlab_app::effects::place(number_of(s, 0, 0, &format!("{filter}.freq")));
+    let gain = number_of(s, 0, 0, &format!("{filter}.gain"));
+    pos2(
+        graph.left() + graph.width() * place as f32,
+        graph.center().y - graph.height() * (gain / 54.0) as f32,
+    )
+}
+
+#[test]
+fn an_equaliser_handle_keeps_its_grip_and_held_still_changes_nothing() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Equaliser");
+    let on = |s: &Screen| effects_of(s, 0)[0].param("band_2.on");
+    // A filter that is off: a press alone does not switch it on.
+    let off = on(&s);
+    assert_eq!(off, Some(ParamValue::Switch(false)));
+    let from = handle(&s, "band_2") + eframe::egui::vec2(5.0, 7.0);
+    let freq = number_of(&s, 0, 0, "band_2.freq");
+    move_to(&mut s, from);
+    main_button(&mut s, from, true);
+    for _ in 0..80 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(on(&s), off);
+    assert_eq!(number_of(&s, 0, 0, "band_2.freq"), freq);
+    // Sideways: only its frequency moves, by as much as the pointer did.
+    let wide =
+        s.h.get_by_label("What the equaliser does to each frequency")
+            .rect()
+            .width();
+    move_to(&mut s, from + eframe::egui::vec2(12.0, 0.0));
+    s.settle();
+    assert_eq!(on(&s), Some(ParamValue::Switch(true)));
+    assert_eq!(number_of(&s, 0, 0, "band_2.gain"), 0.0);
+    let place = |f: f64| openlab_app::effects::place(f) * f64::from(wide);
+    let moved = place(number_of(&s, 0, 0, "band_2.freq")) - place(freq);
+    assert!((moved - 12.0).abs() < 1.0, "{moved}");
+    // Undone while it is held, it stays undone until the pointer moves again.
+    s.key(CTRL, Key::Z);
+    for _ in 0..5 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "band_2.freq"), freq);
+    main_button(&mut s, from, false);
+    s.settle();
+}
+
+#[test]
+fn an_undo_while_a_slider_is_held_stays_until_the_pointer_moves() {
+    let mut s = with_effects(&["a"], 5.0);
+    add_effect(&mut s, "Reverb");
+    let was = number_of(&s, 0, 0, "mix");
+    let from = s.h.get_by_label("Mix, slider").rect().center();
+    move_to(&mut s, from);
+    main_button(&mut s, from, true);
+    move_to(&mut s, from + eframe::egui::vec2(40.0, 0.0));
+    s.settle();
+    let held = number_of(&s, 0, 0, "mix");
+    assert_ne!(held, was);
+    s.key(CTRL, Key::Z);
+    for _ in 0..5 {
+        s.frame();
+    }
+    s.settle();
+    assert_eq!(number_of(&s, 0, 0, "mix"), was);
+    move_to(&mut s, from + eframe::egui::vec2(41.0, 0.0));
+    s.settle();
+    assert!(number_of(&s, 0, 0, "mix") >= held);
+    main_button(&mut s, from, false);
+}
+
+#[test]
+fn a_fades_effect_window_closes_when_its_target_loses_the_effect() {
+    let mut s = with_effects(&["a"], 60.0);
+    s.click("Fade");
+    s.settle();
+    choose(&mut s, 0);
+    add_effect(&mut s, "Equaliser");
+    close_effect(&mut s, "Equaliser");
+    choose(&mut s, 1);
+    audio_fx(&mut s);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, "Equaliser on");
+    let tick = tick.rect().center();
+    s.click_at(tick, NONE);
+    s.settle();
+    s.click("Open Equaliser");
+    s.settle();
+    assert!(window_open(&s, "Equaliser"));
+    let id = effects_of(&s, 0)[0].id;
+    s.edit(openlab_app::cues::set(
+        cue_at(&s, 0),
+        openlab_core::CueProperty::EditEffects {
+            list: openlab_core::Medium::Sound,
+            edit: openlab_core::EffectEdit::Remove { id },
+        },
+    ));
+    s.settle();
+    assert!(effects_of(&s, 0).is_empty());
+    assert!(!window_open(&s, "Equaliser"));
+}
+
+/// Only an Audio or a Video cue plays at a rate, so a Fade aimed at none has no rate to set.
+#[test]
+fn a_fade_with_no_target_has_no_rate_box() {
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::CUES, "Fade");
+    s.settle();
+    audio_fx(&mut s);
+    assert!(s.shows(openlab_app::strings::effects::TAKE));
+    assert!(!s.shows(strings::FADE_RATE));
+}
+
 /// Esc in the notes beside GO panics and keeps what was typed there, as the macOS app's does.
 #[test]
 fn escape_in_the_notes_beside_go_keeps_them_and_panics() {

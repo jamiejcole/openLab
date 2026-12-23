@@ -99,7 +99,7 @@ fn freq_x(rect: Rect, freq: f64) -> f32 {
 }
 
 /// Where a filter's handle is: at its frequency and, where it has one, its gain.
-fn handle(rect: Rect, effect: &Effect, filter: &str) -> Pos2 {
+pub fn handle(rect: Rect, effect: &Effect, filter: &str) -> Pos2 {
     let freq = effects::number(effect, &format!("{filter}.freq"));
     let gain = effects::number(effect, &format!("{filter}.gain"));
     let room = rect.shrink(HANDLE);
@@ -249,14 +249,12 @@ pub fn compressor(ui: &mut Ui, rect: Rect, effect: &Effect, kind: EffectKind, lo
 /// falls in it.
 fn timeline(painter: &Painter, rect: Rect, seconds: f64, ink: &Ink) -> Rect {
     let room = rect.shrink2(vec2(10.0, 0.0));
-    let step = effects::time_step(seconds);
-    let mut n = 0.0;
-    while n * step <= seconds + 1e-9 {
-        let time = n * step;
-        #[allow(clippy::cast_possible_truncation)]
-        let x = room.left() + room.width() * (time / seconds) as f32;
+    // In four parts, as the Mac's.
+    for n in 0..=4_u8 {
+        let x = room.left() + room.width() * f32::from(n) / 4.0;
         down(painter, rect, x, ink.white(0.10));
-        if time > 0.0 && time < seconds - 1e-9 {
+        if (1..=3).contains(&n) {
+            let time = seconds * f64::from(n) / 4.0;
             let text = format!("{} s", (time * 100.0).round() / 100.0);
             caption(
                 painter,
@@ -266,7 +264,6 @@ fn timeline(painter: &Painter, rect: Rect, seconds: f64, ink: &Ink) -> Rect {
                 ink,
             );
         }
-        n += 1.0;
     }
     room
 }

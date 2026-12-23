@@ -54,6 +54,7 @@ pub mod tool_window;
 mod toolbar;
 mod toolbox;
 pub mod transport;
+mod typing;
 pub mod warnings;
 mod waveform;
 pub mod window;
@@ -918,6 +919,7 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        typing::install(ui.ctx());
         self.held.begin_frame();
         let launcher = self.windows.is_empty();
         if !launcher && !self.launcher_open {

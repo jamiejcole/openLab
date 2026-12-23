@@ -746,7 +746,7 @@ pub fn entry(
                 } else {
                     egui::Align2::LEFT_TOP
                 });
-            match entry.tall {
+            let response = match entry.tall {
                 Some(_) => {
                     let inner = rect.shrink2(egui::vec2(8.0, 5.0));
                     // A child of its own: the bezel already took the room in the row.
@@ -799,7 +799,10 @@ pub fn entry(
                     crate::ui::cue_list::select_on_tab(&response);
                     response
                 }
-            }
+            };
+            // Its frame and scroll bar are the field's too.
+            crate::ui::typing::own_area(ui.ctx(), id, rect);
+            response
         },
     )
 }
