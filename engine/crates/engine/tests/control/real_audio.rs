@@ -2022,6 +2022,59 @@ fn a_stem_paused_just_after_its_slice_edit_resumes_in_step_with_the_other() {
     }
 }
 
+/// The same with a disk that reads nothing from the pause on: the paused stem needs no stream to
+/// resume, so it is there at once and in step, also from a loop shorter than the time the edit
+/// takes to be heard.
+#[test]
+fn a_stem_paused_just_after_its_slice_edit_resumes_without_the_disk() {
+    for looping in [false, true] {
+        let mut edited = plain_index(10, false);
+        edited.continue_mode = ContinueMode::AutoContinue;
+        let mut other = plain_index(11, false);
+        // Both loop 0.2 s to 0.28 s, or neither anything.
+        let looped: &[(f64, PlayCount)] = &[(0.2, ONCE), (0.28, ENDLESS)];
+        let marks = if looping { looped } else { &[] };
+        (edited, other) = (
+            with_counts(edited, marks, ONCE),
+            with_counts(other, marks, ONCE),
+        );
+        let CueKind::Audio { media, .. } = &edited.kind else {
+            panic!("not audio");
+        };
+        let file = PathBuf::from(media.as_ref().unwrap().as_str());
+        if let CueKind::Audio { levels, .. } = &mut other.kind {
+            levels.crosspoints[0].output = 1;
+        }
+        let ws = workspace(vec![edited, other]);
+        let mut c = config_at(&ws, R48, B);
+        c.streamer.before_open = gated_open;
+        let mut s = OfflineShow::new(ws, mixer_config_at(R48, B), c).unwrap();
+        s.settle_media();
+        go(&mut s);
+        s.run(2 * Q as u64);
+        // One marker more, well ahead.
+        let marks = [marks, &[(1.5, ONCE)]].concat();
+        set_slices(&mut s, 10, &marks, ONCE);
+        s.run(B);
+        gate(&file);
+        s.transport(TransportAction::PauseAll);
+        s.run_unsettled(B);
+        let on = s.now() as usize;
+        s.transport(TransportAction::ResumeAll);
+        s.run_unsettled(Q as u64);
+        release(&file);
+        let n = 8_000;
+        let from = on + 512;
+        let (a, b) = (s.channel(0), s.channel(1));
+        assert_eq!(
+            frames_heard(&a, from, n),
+            frames_heard(&b, from, n),
+            "looping {looping}"
+        );
+        assert!(a[from..from + n].iter().all(|v| *v > 0.0), "{looping}");
+    }
+}
+
 /// A loop end put exactly where the sound is when the edit takes over (the swap, a block and a
 /// tenth of a second after the edit's last rendered sample): the pass ends there and the loop
 /// goes on. The frame before the marker is followed by the loop's first, never by the marker's

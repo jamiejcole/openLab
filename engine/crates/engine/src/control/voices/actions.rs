@@ -1605,8 +1605,8 @@ impl Voices {
     /// slices still waiting to swap is taken back where nothing is lost by it, and followed
     /// again from the resume. The voice that sounds is then paused in the mixer, its frames
     /// ready, and resumes on the sample with those beside it, however soon; one planned again
-    /// from the pause would have its stream still to read. Not where a pass ends, by the old
-    /// plan or the new, before the move would be made again: the new plan is taken at the pause.
+    /// from the pause would have its stream still to read. Not where the new plan is heard before
+    /// the move would be made again: it is taken at the pause.
     /// The record that stands for the run now.
     fn keep_for_resume(
         &mut self,
