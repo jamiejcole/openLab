@@ -9107,3 +9107,30 @@ fn ctrl_d_while_typing_leaves_the_cues_number() {
     s.key(CTRL, Key::D);
     assert_eq!(number(&s), None);
 }
+
+/// An effect's remove button is that effect's from the press on, though the one above it goes
+/// before the button comes up.
+#[test]
+fn a_press_on_an_effects_remove_button_is_that_ones_though_the_rows_move() {
+    let mut s = with_effects(&["a"], 30.0);
+    for kind in ["Equaliser", "Compressor and Limiter", "Reverb"] {
+        add_effect(&mut s, kind);
+        close_effect(&mut s, kind);
+    }
+    let ids = |s: &Screen| -> Vec<_> { effects_of(s, 0).iter().map(|e| e.id).collect() };
+    let before = ids(&s);
+    let at = s
+        .at(&strings::effects::row_remove("Compressor and Limiter"))
+        .center();
+    s.button(at, true);
+    s.edit(openlab_app::cues::set(
+        cue_at(&s, 0),
+        openlab_core::CueProperty::EditEffects {
+            list: openlab_core::Medium::Sound,
+            edit: openlab_core::EffectEdit::Remove { id: before[0] },
+        },
+    ));
+    s.button(at, false);
+    s.settle();
+    assert_eq!(ids(&s), before[2..]);
+}

@@ -224,11 +224,14 @@ pub fn rows_area(
                 if let Some(held) = held.filter(|h| h.dragged() || h.drag_stopped()) {
                     moving = Some((i, row.id, held));
                 }
+                let ui = &mut ctl::keyed(ui, row.id.0);
                 if let Some(a) = draw_row(ui, view, row, *rect, locked, dragged) {
                     act = Some(a);
                 }
             }
-            if let Some((from, id, held)) = moving
+            // A press on a row's button is the button's, though the rows moved under it.
+            if act.is_none()
+                && let Some((from, id, held)) = moving
                 && let Some(to) = dropped_at(ui, &held, &rects, from)
             {
                 act = Some(Act::Move(id, to));
@@ -263,7 +266,6 @@ fn draw_row(
     let mut act = None;
     let mut inner = ui.new_child(
         UiBuilder::new()
-            .id_salt(row.id.0)
             .max_rect(rect.shrink2(vec2(8.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
