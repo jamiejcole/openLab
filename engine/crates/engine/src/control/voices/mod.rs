@@ -986,7 +986,7 @@ mod events;
 mod priming;
 mod queries;
 mod rate;
-pub(in crate::control) use rate::respeed;
+pub(in crate::control) use rate::{Wish, respeed};
 mod replan;
 
 pub(super) use end_time::{Planned, new_end};

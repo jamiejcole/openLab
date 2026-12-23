@@ -594,6 +594,47 @@ fn a_rate_fade_over_a_pause_is_there_on_the_resume() {
     }
 }
 
+/// Resumed at any moment of a rate Fade, the cue plays at the rate the Fade has then, from its
+/// first sample, and follows it to its end with no step in the speed.
+#[test]
+fn a_cue_resumed_during_a_rate_fade_never_steps_in_speed() {
+    let path = wav(&ramp(30 * RATE as usize));
+    for (seconds, keep) in [(1.0, false), (4.0, false), (1.0, true)] {
+        let lasts = (seconds * SEC as f64) as u64;
+        for into in [40, 555, 1111, 2345, 4000, 5555, 7000] {
+            let mut s = show(workspace(vec![
+                rated(audio(1, &path, 0), 1.0, keep),
+                rate_fade(2, 2.0, seconds, false),
+            ]));
+            start(&mut s, 1);
+            s.run(SEC / 2);
+            s.transport(TransportAction::Pause { cue: id(1) });
+            s.run(SEC / 4);
+            let begun = start(&mut s, 2);
+            s.run(into);
+            let on = s.now();
+            s.transport(TransportAction::Resume { cue: id(1) });
+            s.run(lasts);
+            let ch = s.channel(0);
+            let what = format!("{seconds} s, pitch kept {keep}, resumed {into} in");
+            // The stretcher keeps the place, not each sample's: its sound is another test's.
+            if keep {
+                assert!(ch[on as usize + 100..].iter().any(|&v| v != 0.0), "{what}");
+                continue;
+            }
+            for at in (on + 125..on + lasts - 100).step_by(20) {
+                let want = 1.0 + ((at - begun) as f64 / lasts as f64).min(1.0);
+                let v = speed_at(&ch, at as usize);
+                assert!(
+                    (v - want).abs() < 0.012,
+                    "{what}: at {}: {v}, not {want}",
+                    at - on
+                );
+            }
+        }
+    }
+}
+
 /// Flow "devamp", with the Devamp set to end the whole cue: at a rate, and while the rate fades,
 /// the cue stops at the end of the loop's pass under way, nothing after it played.
 #[test]

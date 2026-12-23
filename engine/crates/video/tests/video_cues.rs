@@ -5316,6 +5316,45 @@ fn a_pause_as_a_rate_fade_begins_keeps_the_glide_of_picture_and_sound() {
     assert_eq!(s.stalls(), 0);
 }
 
+/// A rate Fade goes on while its Video cue is paused, as it does for an Audio cue: resumed half
+/// way through it or after it, begun before the pause or during it, picture and sound go on
+/// together from the frame they paused on, at the rate the Fade has then, and hold its last
+/// from the sample the Fade ends on.
+#[test]
+fn a_rate_fade_of_a_paused_video_cue_is_there_on_the_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    for (begun, held) in [(false, 0.5), (false, 1.5), (true, 0.25), (true, 1.5)] {
+        let what = format!("begun before the pause {begun}, held {held} s");
+        let mut s = video_show(vec![
+            sounding_cue(1, &movie),
+            rate_fade(2, 1, 1.0, 2.0, false),
+        ]);
+        let at = start(&mut s, 1);
+        run_to(&mut s, at + samples(0.5));
+        let mut fade = s.now();
+        if begun {
+            start(&mut s, 2);
+            run_to(&mut s, at + samples(0.75));
+        }
+        s.transport(TransportAction::Pause { cue: id(1) });
+        if !begun {
+            fade = s.now();
+            start(&mut s, 2);
+        }
+        s.run(samples(held));
+        s.transport(TransportAction::Resume { cue: id(1) });
+        let resumed = s.now();
+        // The Fade's end, a lead after its GO if it began on a playing cue.
+        let end = (fade + samples(1.0 + if begun { MOVE_LEAD_S } else { 0.0 })).max(resumed);
+        run_to(&mut s, resumed + samples(0.15));
+        together_gliding(&mut s, &what);
+        gliding_at(&mut s, end + samples(0.15), 2.0, &what);
+        expect_state(&s, 1, CueState::Running, &what);
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
 /// A seek of a Video cue in the block a rate Fade's glide waits for its sound to take it over:
 /// the glide goes on from the point, picture and sound together, to the Fade's rate.
 #[test]

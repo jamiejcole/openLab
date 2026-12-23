@@ -3,6 +3,11 @@
 use super::*;
 
 impl Voices {
+    /// Whether run `run` has a voice, playing or waiting.
+    pub fn has_run(&self, run: RunId) -> bool {
+        self.by_run.contains_key(&run)
+    }
+
     /// Runs whose voice is on a device: started in a mixer, or started and waiting for their
     /// file's probe, for which `on(voice, cue, in_mixer)` holds. Loaded runs are not (a load
     /// only prepares a stream).

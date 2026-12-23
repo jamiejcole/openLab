@@ -7,6 +7,7 @@
 //! the voice's table does not have) is heard from the next start too, as its disk stream has
 //! written those loops ahead. Slice markers and play counts are followed by `replan.rs`.
 
+use openlab_audio::slice_loops;
 use openlab_core::{PlayCount, SliceMarker};
 
 use super::*;
@@ -91,6 +92,12 @@ impl Planned {
     /// The table planned from this from the top, in frames at `rate`.
     pub fn top(&self, rate: NonZeroU32) -> Option<Vec<Slice>> {
         cue_slices(&self.spec(), &self.info, rate, 0).ok()
+    }
+
+    /// Whether slice `index` of this plan loops: whichever pass a table cut from it starts in.
+    pub fn loops(&self, index: u32, rate: NonZeroU32) -> bool {
+        let top = self.top(rate).unwrap_or_default();
+        (top.iter().position(|s| s.index == index)).is_some_and(|k| slice_loops(&top, k))
     }
 
     /// The trims, slices and counts this was planned with.

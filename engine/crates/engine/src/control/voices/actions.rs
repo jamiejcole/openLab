@@ -56,8 +56,11 @@ impl Voices {
                 run,
                 paused,
                 at,
-                ..
-            } => self.resume(cue, run, paused, at, env, fx),
+                offset,
+            } => {
+                self.resume_at_its_rate((cue, paused), at, offset, env, fx);
+                self.resume(cue, run, paused, at, env, fx);
+            }
             Action::Ramp {
                 run,
                 at,
@@ -440,7 +443,7 @@ impl Voices {
     /// (a start or seek waiting for its stream) starts on the new device anyway: it only takes
     /// the fresh run. One that will have ended by the swap ends where it is.
     #[allow(clippy::too_many_arguments)]
-    fn relocate(
+    pub(super) fn relocate(
         &mut self,
         cue: CueId,
         run: RunId,
@@ -991,7 +994,13 @@ impl Voices {
             Some((started, f))
         });
         match started {
-            Some(((vs, handle), fades)) => {
+            Some(((mut vs, handle), fades)) => {
+                let plan = planned.as_deref().or_else(|| {
+                    let r = self.recs.get(&id);
+                    r.and_then(|r| r.planned.as_deref())
+                });
+                vs.in_loop =
+                    (plan.zip(table.first())).is_some_and(|(p, s)| p.loops(s.index, env.rate));
                 // The voice it moves from fades out as this one fades in, on the same sample.
                 if let Some(old) = replaces {
                     let old_at = self.stop_date(old, at, env.floor);

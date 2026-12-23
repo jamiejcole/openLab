@@ -56,6 +56,12 @@ impl Voices {
                 }
             }
             Event::DevampIgnored { voice, .. } => {
+                // It leaves nothing: what it left before, it left to go on.
+                if let Some((id, _)) = self.resolve(voice)
+                    && let Some(r) = self.recs.get_mut(&id)
+                {
+                    r.devamp_stop = false;
+                }
                 if self.moved_devamp_answer(voice, None, fx) {
                     return;
                 }
