@@ -1998,6 +1998,40 @@ fn a_fade_moves_an_effects_value_over_its_time_and_it_holds() {
     }
 }
 
+/// A paused cue's end is moved behind where it stands and put back while Fades of its level and
+/// of an effect's value run on: it resumes from where it stood, each at the Fade's end from the
+/// first sample on, in the voice that took its place.
+#[test]
+fn an_edit_of_a_paused_cues_end_keeps_what_the_fades_did_meanwhile() {
+    let mut quieter = effect_fade(2, 1, 1000, &[trim(1, -12.0)]);
+    if let CueKind::Fade { levels, .. } = &mut quieter.kind {
+        levels.master_db = Some(-6.0);
+    }
+    let mut s = effects_show(&[trim(1, 0.0)], vec![quieter]);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(800);
+    start(&mut s, 2);
+    s.run(400);
+    for end in ["0.1", "null"] {
+        let edit = format!(
+            r#"{{"type":"command","id":{},"command":{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{{"end_time":{end}}}}}}}}}"#,
+            s.request_id().0,
+            uuid::Uuid::from_u128(1)
+        );
+        s.send(openlab_core::protocol::decode_client(&edit).unwrap());
+        s.run(800);
+    }
+    assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let r = s.now() as usize;
+    s.run(8000);
+    let want = LEVEL * db_to_gain(-18.0);
+    let x = s.channel(0);
+    assert_level(&x[r + 100..], want, 0.002, "both faded");
+    assert!(x[r..].iter().all(|v| *v < want * 1.02), "never louder");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+}
+
 /// #786, flows 2 and 3: a value edited, an effect ticked off, added, moved and taken away while
 /// the cue plays are each heard within a moment, with no gap and no click.
 #[test]

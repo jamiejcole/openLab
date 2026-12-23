@@ -189,8 +189,10 @@ impl CueEngine {
         // A devamp sent and not answered yet (about one block): until the audio side says
         // where the voice leaves its loop, a voice moved now could play that loop again. It
         // moves once the answer comes. Answered, it moves at once and the binary gives the
-        // moved voice the same leave; the deadline here stays where it is.
-        if run.devamp.is_some_and(|d| d.at.is_none()) {
+        // moved voice the same leave; the deadline here stays where it is. A paused voice plays
+        // nothing again and answers only on the resume, which sends the devamp to the voice
+        // the run has then: it moves at once, or the resume would come before the move.
+        if run.paused_at.is_none() && run.devamp.is_some_and(|d| d.at.is_none()) {
             run.move_pending = true;
             run.replan_pending |= replan;
             return;

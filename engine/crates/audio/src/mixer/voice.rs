@@ -420,6 +420,8 @@ pub(super) struct Voice {
     pub(super) missed: u64,
     /// `Some` while paused; then nothing is read and no gain advances.
     pub(super) paused: Option<Paused>,
+    /// Its end was moved behind where it is paused: over on the resume unless it moves on again.
+    over: bool,
     /// Declick gain: ramps up from silence on resume, 1.0 otherwise.
     pub(super) declick: Param,
     /// See [`Move`].
@@ -520,6 +522,7 @@ impl Voice {
             underrunning: false,
             missed: 0,
             paused: None,
+            over: false,
             declick: Param::new(1.0),
             moving: None,
             next_patch: None,
@@ -606,6 +609,17 @@ impl Voice {
         self.tail = tail;
     }
 
+    /// Nothing more of it plays: the current play is its last, no entry follows, and it is
+    /// over. Truncating keeps the table's memory: nothing is freed on the audio thread.
+    fn end_here(&mut self) {
+        self.over = false;
+        self.left = 0;
+        self.plays_left = Some(0);
+        if let Some(s) = self.start.as_mut() {
+            s.slices.truncate(self.entry.saturating_add(1));
+        }
+    }
+
     /// Its cue's end moved while it plays ([`CommandKind::EndAt`]): entry `k` becomes the
     /// table's last, `frames` long, and the voice ends where it reaches that (on its next frame
     /// if it is there already, so a paused voice ends when it resumes); `frames` 0 ends it on
@@ -638,6 +652,12 @@ impl Voice {
         };
         let played_in = cur.frames.saturating_sub(self.left);
         let past = frames == 0 || self.entry > k || (self.entry == k && played_in >= frames);
+        // Paused, the end may move on again before the resume: the voice keeps its place (and
+        // the fades of its tail) and is over only if the end is still behind it then.
+        self.over = past && self.paused.is_some() && frames > 0 && self.entry == k;
+        if self.over {
+            return;
+        }
         let keep = if past { self.entry } else { k };
         if let Some(s) = self.start.as_mut() {
             // Truncating keeps the table's memory: nothing is freed on the audio thread.
@@ -647,9 +667,7 @@ impl Voice {
             }
         }
         if past {
-            // Nothing more of it plays: the current play is its last, and it is over.
-            self.left = 0;
-            self.plays_left = Some(0);
+            self.end_here();
             self.devamp = None;
         } else if self.entry == k {
             self.left = frames - played_in;
@@ -846,6 +864,7 @@ impl Voice {
         self.underrunning = false;
         self.missed = 0;
         self.paused = None;
+        self.over = false;
         self.waits = if s.effects.is_none() {
             s.effects_within
         } else {
@@ -1274,6 +1293,11 @@ impl Voice {
         self.id = id;
         if let Some(s) = self.start.as_mut() {
             s.voice = id;
+        }
+        // A devamp asked for while paused is still answered: it leaves here, where it ends.
+        if self.over {
+            self.end_here();
+            self.retail();
         }
         // Answers requests made while paused. A devamp answered before the pause is not
         // announced again: the cue engine re-sends it for the resumed id and gets its answer.
