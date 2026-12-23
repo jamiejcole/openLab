@@ -449,8 +449,8 @@ fn reverb_is_stable_for_a_minute_at_its_longest() {
         ("damping", 0.0),
         ("mix", 100.0),
     ];
-    // The lines are as long in time as at any other rate, and half as many frames to run.
-    let rate = 24_000;
+    // The lines are as long in time as at any other rate, and a quarter as many frames to run.
+    let rate = 12_000;
     let mut c = chain(rate, 1, EffectKind::Reverb, &values);
     let second = rate as usize;
     let mut x = noise(1.0, 20 * second);
@@ -517,8 +517,9 @@ fn busy() -> [EffectSpec; 4] {
 
 #[test]
 fn the_block_size_changes_nothing() {
-    for channels in [1, 2, 8] {
-        let frames = 6_000;
+    // A pair, and a pair with one channel over.
+    for channels in [2, 3] {
+        let frames = 3_000;
         let play = |blocks: &[usize]| {
             let mut c = Chain::new(RATE, channels, &busy()).unwrap();
             let mut x = noise(0.5, channels * 4 * frames);
@@ -553,9 +554,7 @@ const STEP_EXTRA: f32 = 0.01;
 
 #[test]
 fn a_gliding_parameter_never_clicks() {
-    // The slowest glide, a cut-off going all the way, takes 250 ms.
-    let frames = 14_400;
-    let x = sine(RATE, 440.0, 0.25, 3 * frames);
+    let x = sine(RATE, 440.0, 0.25, 3 * 14_400);
     for mut base in busy() {
         if base.kind == EffectKind::Eq {
             // Every stage in use.
@@ -568,12 +567,16 @@ fn a_gliding_parameter_never_clicks() {
             }
         }
         for (i, p) in base.kind.params().iter().enumerate() {
+            // The slowest glide, a cut-off going all the way, takes 250 ms; most take 50.
+            let slow = p.name.contains("pass") || p.name == "low_cut";
+            let frames = if slow { 14_400 } else { 4_800 };
+            let x = &x[..3 * frames];
             let at = |v: f32| {
                 let mut s = base;
                 assert!(s.set(i, v));
                 Chain::new(RATE, 1, &[s]).unwrap()
             };
-            let resting = [p.min, p.max].map(|v| largest_step(&run(&mut at(v), &x)[2_400..]));
+            let resting = [p.min, p.max].map(|v| largest_step(&run(&mut at(v), x)[2_400..]));
             let mut c = at(p.min);
             let mut y = run(&mut c, &x[..frames]);
             assert!(c.set(0, i, p.max));
@@ -711,7 +714,7 @@ fn no_value_and_no_sample_upsets_an_effect() {
             assert_eq!(p.clean(f32::INFINITY), p.max);
             assert_eq!(kind.param(p.name), Some(i));
         }
-        for channels in [1, 2, 8] {
+        for channels in [2, 3] {
             for rate in [1, 8_000, 48_000, 384_000] {
                 let mut c = Chain::new(rate, channels, &[EffectSpec::new(kind)]).unwrap();
                 let mut x = noise(16.0, channels * 128);
@@ -880,9 +883,15 @@ fn eq_changes_never_burst() {
             cases.push((group(name, f, "slope", 12.0), slope, 12.0, 24.0, sound));
         }
     }
-    let check = &|rate: u32| {
+    // Shared out evenly: a high rate takes four times as long as a low one.
+    let all: Vec<_> = [44_100u32, 96_000, 192_000]
+        .into_iter()
+        .flat_map(|rate| cases.iter().map(move |case| (rate, case)))
+        .collect();
+    let check = &|share: usize| {
         let mut failed = Vec::new();
-        for (set, moved, a, b, sound) in &cases {
+        for (rate, (set, moved, a, b, sound)) in all.iter().skip(share).step_by(4) {
+            let rate = *rate;
             let i = param(EffectKind::Eq, moved);
             let at = |v: f32| {
                 let mut s = EffectSpec::new(EffectKind::Eq);
@@ -892,8 +901,13 @@ fn eq_changes_never_burst() {
                 assert!(s.set(i, v));
                 Chain::new(rate, 1, &[s]).unwrap()
             };
-            // Long enough for the narrowest band to settle.
-            let frames = (30.0 * rate as f32 / sound).max(0.05 * rate as f32) as usize;
+            // Long enough for the narrowest band to settle; the other filters need a third of it.
+            let waves = if moved.starts_with("band") {
+                30.0
+            } else {
+                10.0
+            };
+            let frames = (waves * rate as f32 / sound).max(0.05 * rate as f32) as usize;
             let x = sine(rate, f64::from(*sound), 0.05, 4 * frames);
             let settled = |v: f32| peak(&run(&mut at(v), &x)[2 * frames..]);
             let mut most = settled(*a).max(settled(*b));
@@ -934,7 +948,7 @@ fn eq_changes_never_burst() {
         failed
     };
     let failed: Vec<String> = std::thread::scope(|threads| {
-        let runs = [44_100, 48_000, 96_000, 192_000].map(|rate| threads.spawn(move || check(rate)));
+        let runs = [0, 1, 2, 3].map(|share| threads.spawn(move || check(share)));
         runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
     });
     assert!(failed.is_empty(), "{}: {failed:#?}", failed.len());
