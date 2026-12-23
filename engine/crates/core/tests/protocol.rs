@@ -555,6 +555,10 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 }),
             },
         ),
+        (
+            "set_timecode_input_override",
+            Request::SetTimecodeInputOverride { disabled: true },
+        ),
     ]
 }
 
@@ -3080,7 +3084,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 28);
-    assert_eq!(all_requests().len(), 54);
+    assert_eq!(all_requests().len(), 55);
 }
 
 #[test]
@@ -5010,6 +5014,7 @@ fn status_sample() -> SystemStatus {
         log_seq: 42,
         network_output_disabled: false,
         timecode_output_disabled: false,
+        timecode_input_disabled: false,
     }
 }
 
@@ -6289,6 +6294,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         Just(Request::ListMidiDevices),
         Just(Request::ListInputDevices),
         any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
+        any::<bool>().prop_map(|disabled| Request::SetTimecodeInputOverride { disabled }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
             midi: Default::default(),
             network_disabled,

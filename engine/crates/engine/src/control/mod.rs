@@ -533,6 +533,8 @@ struct Engine {
     /// The Timecode output override: Timecode cues keep running but their LTC is silent
     /// (runtime state, never saved).
     timecode_disabled: AtomicBool,
+    /// The timecode input override: incoming timecode acts on nothing while set.
+    timecode_input_disabled: bool,
     /// MIDI devices, input and output, and the MIDI overrides.
     midi: midi::Midi,
     /// Audio input devices (Mic cues).
@@ -914,6 +916,7 @@ impl Control {
             watch_batches: Vec::new(),
             net_disabled: Arc::new(AtomicBool::new(false)),
             timecode_disabled: AtomicBool::new(false),
+            timecode_input_disabled: false,
             midi: midi::Midi::start(&midi_config, inbox.clone()),
             inputs: inputs::Inputs::start(&input_config, inbox.clone(), block),
             lookups: LookupThreads::default(),
@@ -1683,6 +1686,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
+        Request::SetTimecodeInputOverride { .. } => "set_timecode_input_override",
         Request::Snapshot => "snapshot",
         Request::Waveform { .. } => "waveform",
         Request::ListDisplays => "list_displays",

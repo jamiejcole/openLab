@@ -286,6 +286,18 @@ pub(super) struct TimecodeIn {
 }
 
 impl TimecodeIn {
+    /// The input override was switched off: each list reads its source as if the code had
+    /// just begun, so it locks again and the on-start choice decides from there. Nothing is
+    /// stopped. What the follower gathered while switched off (cues it had passed, cues paused
+    /// before) is forgotten; a freewheel's stale clock cannot start anything.
+    fn begin_again(&mut self) {
+        for follow in self.lists.values_mut() {
+            follow.follower = TimecodeFollower::new(matches!(follow.source, Source::Mtc { .. }));
+            follow.pending.clear();
+            follow.sent = None;
+        }
+    }
+
     /// A snapshot went out: each list's status goes out again at the next wake, so a client
     /// that just connected sees it even while nothing about it changes.
     pub(super) fn resend(&mut self) {
@@ -312,6 +324,23 @@ impl FollowCues for Look<'_> {
 
     fn paused(&self, cue: CueId) -> bool {
         self.engine.state(cue) == CueState::Paused
+    }
+}
+
+impl super::Control {
+    /// The timecode input override, for every doc.
+    pub(super) fn set_timecode_input_disabled(&mut self, disabled: bool) {
+        if self.eng.timecode_input_disabled == disabled {
+            return;
+        }
+        self.eng.timecode_input_disabled = disabled;
+        let text = if disabled {
+            "timecode input disabled: incoming timecode starts nothing"
+        } else {
+            self.each_doc(|cx| cx.doc.timecode_in.begin_again());
+            "timecode input enabled"
+        };
+        self.eng.log(LogLevel::Warn, text.to_owned());
     }
 }
 
@@ -425,7 +454,12 @@ impl DocCx<'_> {
         // An input delivers a callback at a time: a frame still on its way is no dropout. With no
         // stream (its device gone) the code is not coming.
         let heard = follow.ltc.as_ref().map_or(now, |l| l.heard);
-        let actions = (follow.follower).step(cue_list, &readings, now, heard, rate, &look);
+        let mut actions = (follow.follower).step(cue_list, &readings, now, heard, rate, &look);
+        // Switched off (Override Controls): the list still reads and reports the code, and does
+        // nothing about it, its on-stop choice included.
+        if self.eng.timecode_input_disabled {
+            actions.clear();
+        }
         let format = follow.source.format();
         let state = follow.follower.state();
         // Locked at this wake: what the LTC input heard before no longer counts against it.

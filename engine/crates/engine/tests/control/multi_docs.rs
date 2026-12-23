@@ -778,6 +778,20 @@ fn the_network_output_override_applies_to_every_doc() {
     assert!(!s.control().network_output_disabled());
 }
 
+/// The timecode input override is the engine's: set with no workspace open.
+#[test]
+fn the_timecode_input_override_needs_no_open_doc() {
+    let (mut s, ids) = docs_show(workspace(vec![]), vec![]);
+    s.close_doc(ids[0], false).unwrap();
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::SetTimecodeInputOverride { disabled: true },
+    });
+    assert_eq!(result_error(&replies), None, "{replies:?}");
+    assert!(s.control().timecode_input_disabled());
+}
+
 /// Device loss stops every doc (one device for the engine; the policy is in
 /// `control_devices.rs`), and the device's return makes every doc playable again.
 #[test]

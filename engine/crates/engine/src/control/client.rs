@@ -400,6 +400,10 @@ impl Control {
                     self.eng.set_midi_overrides(midi);
                     reply(to, ok(id, None));
                 }
+                Request::SetTimecodeInputOverride { disabled } => {
+                    self.set_timecode_input_disabled(disabled);
+                    reply(to, ok(id, None));
+                }
                 Request::New {} => self.open_doc(DocSource::New, id, to),
                 Request::Open { path, recovery } => self.open_doc(
                     DocSource::Open {

@@ -40,6 +40,7 @@ pub struct Counters {
     pub network_output_disabled: bool,
     pub timecode_output_disabled: bool,
     pub midi_overrides: openlab_core::MidiOverrides,
+    pub timecode_input_disabled: bool,
     pub device: DeviceStatus,
     /// Every open output device, the primary first.
     pub outputs: Vec<OutputStatus>,
@@ -64,6 +65,7 @@ pub struct Peek<'a> {
     pub network_output_disabled: bool,
     pub timecode_output_disabled: bool,
     pub midi_overrides: openlab_core::MidiOverrides,
+    pub timecode_input_disabled: bool,
 }
 
 /// The number of outputs and each one's state in a few bits each: two fingerprints differ when
@@ -105,6 +107,7 @@ impl<'a> Peek<'a> {
             network_output_disabled: c.network_output_disabled,
             timecode_output_disabled: c.timecode_output_disabled,
             midi_overrides: c.midi_overrides,
+            timecode_input_disabled: c.timecode_input_disabled,
         }
     }
 }
@@ -120,6 +123,7 @@ struct Discrete {
     network_output_disabled: bool,
     timecode_output_disabled: bool,
     midi_overrides: openlab_core::MidiOverrides,
+    timecode_input_disabled: bool,
 }
 
 impl Discrete {
@@ -133,6 +137,7 @@ impl Discrete {
             network_output_disabled: p.network_output_disabled,
             timecode_output_disabled: p.timecode_output_disabled,
             midi_overrides: p.midi_overrides,
+            timecode_input_disabled: p.timecode_input_disabled,
         }
     }
 
@@ -146,6 +151,7 @@ impl Discrete {
             && self.outputs == p.outputs
             && self.network_output_disabled == p.network_output_disabled
             && self.midi_overrides == p.midi_overrides
+            && self.timecode_input_disabled == p.timecode_input_disabled
     }
 }
 
@@ -219,6 +225,7 @@ impl StatusReporter {
             network_output_disabled: counters.network_output_disabled,
             timecode_output_disabled: counters.timecode_output_disabled,
             midi_overrides: counters.midi_overrides,
+            timecode_input_disabled: counters.timecode_input_disabled,
         })
     }
 }
@@ -245,6 +252,7 @@ mod tests {
             network_output_disabled: false,
             timecode_output_disabled: false,
             midi_overrides: Default::default(),
+            timecode_input_disabled: false,
             device: DeviceStatus {
                 name: Some("Dev".into()),
                 state: DeviceState::Ok,
@@ -447,5 +455,15 @@ mod tests {
         assert_eq!(gathered.get(), 1);
         assert!(ask(&mut r, 1000, &c).is_some());
         assert_eq!(gathered.get(), 2);
+    }
+
+    #[test]
+    fn switching_the_timecode_input_override_sends_a_status_early() {
+        let mut r = StatusReporter::new(StatusConfig::default());
+        let mut c = counters();
+        assert!(poll(&mut r, 0, &c).is_some());
+        c.timecode_input_disabled = true;
+        let sent = poll(&mut r, 300, &c).expect("early");
+        assert!(sent.timecode_input_disabled);
     }
 }

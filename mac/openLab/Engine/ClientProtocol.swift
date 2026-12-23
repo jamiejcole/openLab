@@ -261,6 +261,9 @@ enum Request: Hashable, Sendable, Codable {
     /// MIDI overrides, each kind of input and output on its own.
     case setOutputOverrides(
         networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
+    /// The timecode input override: while `disabled`, incoming LTC and MTC start, pause and stop nothing.
+    /// Engine-wide, in memory only; no other request changes it.
+    case setTimecodeInputOverride(disabled: Bool)
     /// TRG-02: the MIDI input and output devices this machine has. App-scope.
     case listMidiDevices
     /// CT-02: the audio input devices this machine has and the microphone access. App-scope.
@@ -419,6 +422,8 @@ enum Request: Hashable, Sendable, Codable {
             f = [("network_disabled", network), ("timecode_disabled", timecode)]
             if !midi.isOff { f.append(("midi", midi)) }
             return ("set_output_overrides", f)
+        case .setTimecodeInputOverride(let disabled):
+            return ("set_timecode_input_override", [("disabled", disabled)])
         case .listMidiDevices: return ("list_midi_devices", [])
         case .listInputDevices: return ("list_input_devices", [])
         case .setMidiCapture(let on): return ("set_midi_capture", [("on", on)])
@@ -545,6 +550,8 @@ enum Request: Hashable, Sendable, Codable {
                 networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
                 timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false,
                 midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
+        case "set_timecode_input_override":
+            self = .setTimecodeInputOverride(disabled: try c.decode(Bool.self, forKey: "disabled"))
         case "list_midi_devices": self = .listMidiDevices
         case "list_input_devices": self = .listInputDevices
         case "set_midi_capture": self = .setMidiCapture(on: try c.decode(Bool.self, forKey: "on"))
