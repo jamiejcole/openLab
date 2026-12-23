@@ -142,12 +142,10 @@ final class PatchOutputRowView: NSView {
     func fill() {
         guard controls == nil else { return }
         let number = place.number + 1
-        let add = EffectAddMenu(
-            identifier: "\(place.identifier)-add-\(number)",
-            label: String(format: loc("effect.add.to"), place.spoken))
+        let add = EffectAddMenu(.sound, id: "\(place.identifier)-add-\(number)", to: place)
         add.onAdd = { [weak self] kind in
-            guard let self else { return }
-            windows.add(kind, to: holder)
+            guard let self, let added = windows.add(kind, to: holder) else { return }
+            controls?.list.reveal(added.id)
         }
         let channels = NSPopUpButton(frame: .zero, pullsDown: false)
         channels.autoenablesItems = false
@@ -186,9 +184,7 @@ final class PatchOutputRowView: NSView {
         let first = place.number
         let isHeld = state.isLocked || isSecond
         controls.add.isLocked = isHeld
-        let most = state.catalogue?.maxPerOutput ?? 0
-        controls.add.show(
-            state.catalogue, count: state.chain.effects.count, most: most, full: "effect.add.outputFull")
+        controls.add.show(count: state.chain.effects.count, catalogue: state.catalogue)
         renderChannels(controls.channels)
         controls.list.isLocked = isHeld
         controls.list.show(

@@ -266,11 +266,11 @@ fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
             CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
             CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
             CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
-            CueProperty::Effects { value, .. } => {
-                effects::edit_kind(&mut cue.to_mut().kind, Err(value));
+            CueProperty::Effects { list, value } => {
+                effects::edit_kind(&mut cue.to_mut().kind, *list, Err(value));
             }
-            CueProperty::EditEffects { edit, .. } => {
-                effects::edit_kind(&mut cue.to_mut().kind, Ok(edit));
+            CueProperty::EditEffects { list, edit } => {
+                effects::edit_kind(&mut cue.to_mut().kind, *list, Ok(edit));
             }
             CueProperty::KindFields { value } => apply_kind(value, cue),
             _ => {}

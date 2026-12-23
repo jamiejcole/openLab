@@ -13,7 +13,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
     let holder: EffectHolder
     /// The cue it belongs to; nil for an output's.
     var cue: ModelID? {
-        if case .cue(let id) = holder { return id }
+        if case .cue(let id, _) = holder { return id }
         return nil
     }
     let effectID: String
@@ -127,7 +127,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
 
     /// The effect as this window shows it: its holder's own, or on a Fade the Fade's entry for its target's.
     private static func shown(_ effect: String, of holder: EffectHolder, in edits: EffectEdits) -> FadeEffect? {
-        if case .cue(let id) = holder {
+        if case .cue(let id, _) = holder {
             guard let cue = edits.cue(id) else { return nil }
             if cue.kindType == "fade" {
                 return edits.fadeEffects(of: id).first { $0.entry.id == effect && $0.isOnTarget }
@@ -144,7 +144,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
     /// outputs of a pair.
     private var holderTitle: String? {
         switch holder {
-        case .cue(let id):
+        case .cue(let id, _):
             guard let cue = edits.cue(id) else { return nil }
             let name = cue.shownName(lookup: { [edits] in edits.store.model?.cue($0) })
             return [cue.number ?? "", name].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
@@ -221,23 +221,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
 
     private func send(_ values: [(key: String, value: JSONValue)], gesture: String?) {
         guard let shown = Self.shown(effectID, of: holder, in: edits) else { return }
-        let new = values.filter { value in
-            guard let param = editor.spec.param(value.key) else { return false }
-            if case .bool(let on) = value.value { return shown.entry.isTicked(param) != on }
-            return value.value.doubleValue != shown.entry.number(param)
-        }
-        guard !new.isEmpty else { return }
-        say("")
-        // Several values of one change share a key too, so they are one undo step.
-        let key = gesture ?? (new.count > 1 ? EffectEdits.gesture(effectID) : nil)
-        if shown.isStored {
-            edits.send(new.map { .setParam(effectID, key: $0.key, $0.value) }, to: holder, gesture: key)
-        } else {
-            // The Fade has no entry for this effect yet: its first one carries the change.
-            var entry = shown.entry
-            for value in new { entry.set(value.key, value.value) }
-            edits.send([.add(entry, at: edits.effects(of: holder).count)], to: holder, gesture: key)
-        }
+        if edits.set(values, of: shown, in: holder, gesture: gesture) { say("") }
     }
 
     @objc private func onClicked() {
@@ -268,12 +252,22 @@ extension EffectEdits {
         FadeEffect.list(fade: effects(of: fade), target: targetEffects(of: fade), catalogue: store.effects)
     }
 
+    /// The same for the picture of its target (`FadeEffect.pictures`).
+    func fadePictureEffects(of fade: ModelID) -> [FadeEffect] {
+        FadeEffect.pictures(
+            fade: effects(of: fade, .picture), target: targetEffects(of: fade, .picture), catalogue: store.effects,
+            relative: isRelative(fade))
+    }
+
+    /// Whether the Fade `fade` adds its values to its target's.
+    func isRelative(_ fade: ModelID) -> Bool { cue(fade)?.raw["kind"]?["mode"]?.stringValue == "relative" }
+
     /// The effects of the cue the Fade `fade` aims at.
-    func targetEffects(of fade: ModelID) -> [CueEffect] {
+    func targetEffects(of fade: ModelID, _ medium: EffectMedium = .sound) -> [CueEffect] {
         guard let kind = cue(fade)?.raw["kind"], kind["target_type"]?.stringValue != "patch",
             let target = kind["target"]?.stringValue
         else { return [] }
-        return effects(of: ModelID(target))
+        return effects(of: ModelID(target), medium)
     }
 
     /// Ticks or unticks an effect of `holder`; on a Fade with no entry for it yet, that adds one at the defaults.
@@ -286,6 +280,21 @@ extension EffectEdits {
             entry.raw.set("on", .bool(on))
             send([.add(entry, at: effects(of: holder).count)], to: holder)
         }
+    }
+
+    /// Ticks or unticks one number of a picture's effect in the Fade `cue`. A tick also switches on an entry
+    /// that is off, which would move nothing.
+    func setTick(_ shown: FadeEffect, _ key: String, _ on: Bool, of cue: ModelID) {
+        guard shown.isStored else {
+            guard on else { return }
+            var entry = shown.entry
+            entry.setTick(key, true)
+            return send([.add(entry, at: effects(of: cue, .picture).count)], to: cue, in: .picture)
+        }
+        var edits: [EffectEdit] = []
+        if on, !shown.entry.isOn { edits.append(.setOn(shown.entry.id, true)) }
+        if shown.entry.ticks.contains(key) != on { edits.append(.setFade(shown.entry.id, key: key, on)) }
+        send(edits, to: cue, in: .picture, gesture: edits.count > 1 ? Self.gesture(shown.entry.id) : nil)
     }
 }
 
@@ -317,12 +326,11 @@ final class EffectWindows {
 
     func window(of cue: ModelID, _ effect: String) -> EffectWindowController? { window(of: .cue(cue), effect) }
 
-    /// Adds an effect of `kind` after the others of `holder` and opens its window.
-    func add(_ kind: String, to holder: EffectHolder) {
-        guard !isLocked, let spec = edits.store.effects?.spec(kind) else { return }
-        let effect = CueEffect(new: spec)
-        edits.send([.add(effect, at: edits.effects(of: holder).count)], to: holder)
+    /// Adds an effect of `kind` after the others of `holder` and opens its window; gives the one added.
+    func add(_ kind: String, to holder: EffectHolder) -> CueEffect? {
+        guard !isLocked, let effect = edits.add(kind, to: holder) else { return nil }
         show(effect.id, of: holder)
+        return effect
     }
 
     /// Opens the window of an effect, or brings its window forward. Nil for one with no controls.

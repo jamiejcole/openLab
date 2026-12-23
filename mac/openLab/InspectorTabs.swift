@@ -21,9 +21,18 @@ enum InspectorTabs {
         case "video": return common + ["io", "geometry", "timeLoops"]
         case "timecode": return common + ["timecode"]
         case "midi": return common + ["midi"]
+        // A Video cue's Video FX tab comes after those its sound gives it (`ids(for:)`).
         case "text": return common + ["io", "geometry", "text", "videoFx"]
         default: return common
         }
+    }
+
+    /// The tabs of the Fade `cue` that have something to tick, by name.
+    static func ticking(_ cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
+        let titles = [
+            "fadeLevels": "levels", "fadeGeometry": "geometry", "fadeAudioFx": "audioFx", "fadeVideoFx": "videoFx",
+        ]
+        return ids(for: cue, model: model, media: media).compactMap { titles[$0] }.map { loc("inspector.tab.\($0)") }
     }
 
     /// The tabs of `cue` as it is now. A Video cue has Levels, Trim and effects tabs, where an Audio cue has
@@ -34,6 +43,7 @@ enum InspectorTabs {
         switch cue.kindType {
         case "video":
             if cue.sounds(media[cue.id]) { ids += ["levels", "trim", "audioFx"] }
+            ids.append("videoFx")
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
@@ -49,6 +59,7 @@ enum InspectorTabs {
             if target == nil || target?.kindType == "mic" || FadeRatePanel.fadesRate(of: target) {
                 ids.append("fadeAudioFx")
             }
+            if target == nil || target?.hasPicture == true { ids.append("fadeVideoFx") }
         default: break
         }
         return ids

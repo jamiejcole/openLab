@@ -2,28 +2,33 @@
 
 import AppKit
 
-/// The menu that adds an effect to a cue or an output.
+/// The menu that adds an effect to a cue's list of `medium`, or to an output: off at the most it may hold.
 @MainActor
 final class EffectAddMenu: NSObject {
     let popup = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// What the button says while it is pointed at, but where there is no room for one more.
+    var tip: String?
     /// The kind chosen.
     var onAdd: ((String) -> Void)?
     var isLocked = false { didSet { applyLock() } }
+    private let medium: EffectMedium
+    private let output: PatchPlace?
     private var kinds: [String] = []
     private var isFull = false
 
-    init(identifier: String, label: String) {
+    init(_ medium: EffectMedium, id: String, to output: PatchPlace? = nil) {
+        self.medium = medium
+        self.output = output
         super.init()
-        popup.setAX(identifier, label: label)
+        popup.setAX(id, label: output.map { String(format: loc("effect.add.to"), $0.spoken) } ?? loc("effect.add"))
         popup.addItem(withTitle: loc("effect.add"))
         popup.target = self
         popup.action = #selector(picked)
     }
 
-    /// Offers the catalogue's kinds while `count` effects leave room for one more of `most`; `full` says that
-    /// they do not.
-    func show(_ catalogue: EffectCatalogue?, count: Int, most: Int, full: String) {
-        let offered = catalogue?.offered.map(\.kind) ?? []
+    /// Offers the catalogue's kinds while `count` effects leave room for one more.
+    func show(count: Int, catalogue: EffectCatalogue?) {
+        let offered = catalogue?.offered(medium).map(\.kind) ?? []
         if offered != kinds {
             kinds = offered
             while popup.numberOfItems > 1 { popup.removeItem(at: 1) }
@@ -32,8 +37,10 @@ final class EffectAddMenu: NSObject {
                 popup.lastItem?.representedObject = kind
             }
         }
+        let most = (output == nil ? catalogue?.maxPerCue : catalogue?.maxPerOutput) ?? 0
         isFull = count >= most
-        popup.toolTip = catalogue != nil && isFull ? String(format: loc(full), most) : nil
+        let full = loc(output == nil ? "effect.add.full" : "effect.add.outputFull")
+        popup.toolTip = catalogue != nil && isFull ? String(format: full, most) : tip
         applyLock()
     }
 
@@ -51,7 +58,7 @@ final class EffectAddMenu: NSObject {
 final class CueEffectsPanel: NSObject {
     let view = NSStackView()
     let list = EffectListView()
-    let add = EffectAddMenu(identifier: "effect-add", label: loc("effect.add"))
+    let add = EffectAddMenu(.sound, id: "effect-add")
     var addPopup: NSPopUpButton { add.popup }
     let help = NSTextField(wrappingLabelWithString: loc("effect.help"))
     var isLocked = false {
@@ -84,7 +91,7 @@ final class CueEffectsPanel: NSObject {
     }
 
     func show(_ effects: [CueEffect], catalogue: EffectCatalogue?) {
-        add.show(catalogue, count: effects.count, most: catalogue?.maxPerCue ?? 0, full: "effect.add.full")
+        add.show(count: effects.count, catalogue: catalogue)
         list.show(effects.map { EffectListView.Row($0, catalogue: catalogue) }, empty: loc("effect.none"))
     }
 }
@@ -115,8 +122,10 @@ extension InspectorViewController {
         }.store(in: &effectSubs)
         effectEdits.changed.sink { [weak self] holder in
             // A Fade's rows follow its target's effects too.
-            guard let self, let cue, holder == .cue(cue.id) || cue.kindType == "fade" else { return }
-            renderEffects(cue)
+            guard let self, case .cue(let id, _) = holder else { return }
+            if let cue, cue.id == id || cue.kindType == "fade" { renderEffects(cue) }
+            // The picture's controls hold the cue a drag began on.
+            if let cue = cueForKindEdit, cue.id == id || cue.kindType == "fade" { renderVideoFx(cue) }
         }.store(in: &effectSubs)
         let item = NSTabViewItem(identifier: "audioFx")
         item.label = loc("inspector.tab.audioFx")
@@ -138,7 +147,7 @@ extension InspectorViewController {
     func addEffect(_ kind: String) {
         guard !isLocked, let cue else { return }
         messageLabel.stringValue = ""
-        effectWindows.add(kind, to: .cue(cue.id))
+        if let added = effectWindows.add(kind, to: .cue(cue.id)) { cueEffects.list.reveal(added.id) }
     }
 
     func openEffect(_ id: String) {

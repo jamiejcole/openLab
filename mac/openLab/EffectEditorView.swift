@@ -3,7 +3,8 @@
 import AppKit
 
 /// The controls of one parameter of an effect, kept to its value: a slider and a box for a number, a tick for
-/// a switch, a pull-down for one of a few values.
+/// a switch, a pull-down for one of a few values. In a Fade's list of a picture's effects a number also has a
+/// tick that says the Fade moves it (`fades`).
 @MainActor
 final class EffectParamControl: NSObject, NSTextFieldDelegate {
     let param: EffectParam
@@ -12,6 +13,9 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
     let field = GeometryField()
     let tick: NSButton
     let popup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// The Fade moves this number; nil outside a Fade's picture effects, and for what is no number.
+    let fades: NSButton?
+    var onFade: ((EffectParam, Bool) -> Void)?
     var onSet: ((EffectParam, JSONValue, EffectDrag) -> Void)?
     /// Typed text that is no number.
     var onInvalid: ((String) -> Void)?
@@ -24,12 +28,22 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
     /// How far a drag up or down on the box goes along the range, for each point.
     static let scrubStep = 1.0 / 220
 
-    init(kind: String, param: EffectParam, tickTitle: String? = nil) {
+    init(kind: String, param: EffectParam, tickTitle: String? = nil, inFade: Bool = false) {
         self.param = param
         name = loc("effect.param.\(kind).\(param.key)")
         tick = NSButton(checkboxWithTitle: tickTitle ?? name, target: nil, action: nil)
+        fades = inFade && param.isNumber ? NSButton(checkboxWithTitle: name, target: nil, action: nil) : nil
         super.init()
         let id = "effect-param-\(param.key)"
+        if let fades {
+            fades.setAX("effect-fades-\(param.key)", label: String(format: loc("fade.videoFx.tick"), name))
+            fades.toolTip = String(format: loc("fade.videoFx.tick"), name)
+            fades.controlSize = .small
+            fades.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            fades.cell?.lineBreakMode = .byTruncatingTail
+            fades.target = self
+            fades.action = #selector(fadeTicked)
+        }
         slider.setAX(id + "-slider", label: name)
         slider.onDrag = { [weak self] position, phase in self?.dragged(to: position, phase) }
         field.setAX(id, label: name)
@@ -55,9 +69,9 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         popup.setAX(id, label: name)
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        if case .choice(let values, _, let unit) = param.range {
+        if case .choice(let values, _, _) = param.range {
             for v in values {
-                popup.addItem(withTitle: (EffectText.number(v, unit: unit) + " " + EffectText.unit(unit)))
+                popup.addItem(withTitle: EffectText.choice(v, of: param, kind: kind))
                 popup.lastItem?.representedObject = v
             }
         }
@@ -84,6 +98,16 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         field.isEnabled = enabled
         tick.isEnabled = enabled
         popup.isEnabled = enabled
+        fades?.isEnabled = enabled
+    }
+
+    /// Draws the value as one a Fade moves (`moves`) in a box that stands out; `words` say what it does with one
+    /// out of range.
+    func mark(moves: Bool, _ words: String?) {
+        field.drawsBackground = true
+        field.backgroundColor = moves ? FadeGeometryPanel.tickedFill : .textBackgroundColor
+        field.textColor = moves ? .white : .controlTextColor
+        field.toolTip = words ?? loc("effect.value.tip")
     }
 
     private func set(_ v: Double, _ phase: EffectDrag) { onSet?(param, .double(v), phase) }
@@ -110,6 +134,12 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         set(value, .ended)
     }
 
+    /// Drops what is typed and not entered: the box is to show another effect.
+    func dropTyped() {
+        dirty = false
+        if field.currentEditor() != nil { field.abortEditing() }
+    }
+
     /// Ends a drag of the slider or the box: what it set stays.
     func letGo() {
         slider.letGo()
@@ -122,6 +152,11 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         let on = tick.state == .on
         tick.window?.makeFirstResponder(nil)
         if !isLocked { onSet?(param, .bool(on), .once) }
+    }
+    @objc private func fadeTicked() {
+        let on = fades?.state == .on
+        fades?.window?.makeFirstResponder(nil)
+        if !isLocked { onFade?(param, on) }
     }
     @objc private func picked() {
         let chosen = popup.selectedItem?.representedObject as? Double
@@ -138,7 +173,7 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         dirty = false
         defer { field.stringValue = EffectText.number(value, unit: param.unit) }
         guard typed, !isLocked, let limits = param.limits else { return }
-        guard let v = EffectText.typed(field.stringValue) else {
+        guard let v = EffectText.typed(field.stringValue, unit: param.unit) else {
             onInvalid?(String(format: loc("effect.value.invalid"), name))
             return
         }

@@ -1,17 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The words of audio effects, as the macOS app's. The picture kinds have names only: neither app
-//! shows them yet.
+//! The words of audio and video effects and of blend modes, as the macOS app's.
 
-use openlab_core::{EffectKind, PatchPlace, Unit};
+use openlab_core::{BlendMode, EffectKind, PatchPlace, Unit};
 
 pub const ADD: &str = "Add an Effect";
 pub const HELP: &str = "The sound goes through the effects from the top down, before the cue\u{2019}s levels. Drag a row to change the order.";
+pub const PICTURE_HELP: &str = "The picture goes through the effects from the top down, before its crop and placement. Drag a row to change the order.";
 pub const NONE: &str = "This cue has no effects.";
 pub const NONE_TO_FADE: &str = "There are no audio effects to fade.";
+pub const NO_PICTURES_TO_FADE: &str = "There are no video effects to fade.";
+pub const NO_CONTROLS: &str =
+    "This openLab has no controls for this effect. Its settings are kept.";
+pub const RESET: &str = "Reset";
+pub const RESET_TIP: &str = "Sets every value of this effect back to what a new one has";
+pub const TAKE_PICTURES_TIP: &str = "Sets every value here to what the target\u{2019}s has now, or in a relative fade to no change, and switches the effects on. The ticks stay as they are.";
+pub const CHOICE_IS_TARGETS: &str = "Set on the target; a fade cannot change it";
+pub const SWITCHED_OFF: &str = "switched off, nothing moves";
+pub const COLOUR: &str = "Colour";
+pub const BLEND: &str = "Blend:";
+pub const BLEND_TIP: &str = "How the picture combines with the cues below it on its stage";
 pub const OPEN: &str = "Open";
 pub const REMOVE: &str = "Take this effect off";
-pub const MISSING: &str = "not in this openLab, does nothing";
+pub const MISSING: &str = "not in this openLab";
 pub const GONE: &str = "no longer on the target";
 pub const TAKE: &str = "Take Settings from Target";
 pub const TAKE_TIP: &str =
@@ -26,6 +37,8 @@ pub const ROW_WIDTH: &str = "Sharpness (Q)";
 /// The state of a cue that has ended while its effects still sound.
 pub const RINGING: &str = "Ringing on";
 pub const PASTE_CATEGORY: &str = "Audio effects";
+pub const PASTE_VIDEO_CATEGORY: &str = "Video effects";
+pub const PASTE_BLEND: &str = "Blend mode";
 pub const PASTE_PROPERTY: &str = "Effects with their settings";
 
 pub fn full(most: usize) -> String {
@@ -135,12 +148,71 @@ pub fn row_edit(title: &str) -> String {
     format!("Open {title}")
 }
 
+/// Tells an effect's Reset from the cue toolbar's.
+pub fn reset(title: &str) -> String {
+    format!("Reset {title}")
+}
+
 pub fn row_remove(title: &str) -> String {
     format!("Take {title} off")
 }
 
 pub fn window_title(cue: &str, effect: &str) -> String {
     format!("{cue} \u{2013} {effect}")
+}
+
+/// The tick of a number a Fade moves.
+pub fn fades(name: &str) -> String {
+    format!("Fade {name}")
+}
+
+/// Under a number out of range: what the Fade uses in its place.
+pub fn uses(value: &str) -> String {
+    format!("Out of range, so the fade uses {value}.")
+}
+
+pub fn blend(mode: BlendMode) -> &'static str {
+    match mode {
+        BlendMode::Normal => "Normal",
+        BlendMode::Darken => "Darken",
+        BlendMode::Multiply => "Multiply",
+        BlendMode::ColorBurn => "Colour Burn",
+        BlendMode::LinearBurn => "Linear Burn",
+        BlendMode::Lighten => "Lighten",
+        BlendMode::Screen => "Screen",
+        BlendMode::ColorDodge => "Colour Dodge",
+        BlendMode::Add => "Add",
+        BlendMode::Overlay => "Overlay",
+        BlendMode::SoftLight => "Soft Light",
+        BlendMode::HardLight => "Hard Light",
+        BlendMode::VividLight => "Vivid Light",
+        BlendMode::LinearLight => "Linear Light",
+        BlendMode::PinLight => "Pin Light",
+        BlendMode::HardMix => "Hard Mix",
+        BlendMode::Difference => "Difference",
+        BlendMode::Exclusion => "Exclusion",
+        BlendMode::Subtract => "Subtract",
+        BlendMode::Divide => "Divide",
+        BlendMode::Hue => "Hue",
+        BlendMode::Saturation => "Saturation",
+        BlendMode::Color => "Colour",
+        BlendMode::Luminosity => "Luminosity",
+        BlendMode::Invalid => "",
+    }
+}
+
+/// What a choice's menu calls a value: a word where it has no unit, else the number.
+pub fn choice(kind: EffectKind, key: &str, value: f64) -> Option<&'static str> {
+    let first = value == 0.0;
+    Some(match (kind, key) {
+        (EffectKind::Tint, "mode") if first => "Sepia",
+        (EffectKind::Tint, "mode") => "Colour",
+        (EffectKind::Key, "screen") if first => "Green",
+        (EffectKind::Key, "screen") => "Blue",
+        (EffectKind::Shutter, "shape") if first => "Rectangle",
+        (EffectKind::Shutter, "shape") => "Ellipse",
+        _ => return None,
+    })
 }
 
 pub fn not_a_number(name: &str) -> String {
@@ -162,8 +234,8 @@ pub fn kind(kind: EffectKind) -> &'static str {
         EffectKind::Gamma => "Gamma",
         EffectKind::Tint => "Tint",
         EffectKind::Invert => "Invert",
-        EffectKind::Temperature => "Colour Temperature",
-        EffectKind::Key => "Colour Key",
+        EffectKind::Temperature => "Temperature",
+        EffectKind::Key => "Green or Blue Key",
         EffectKind::Shutter => "Shutter",
     }
 }
@@ -174,14 +246,8 @@ pub fn graph(kind: EffectKind) -> &'static str {
         EffectKind::Compressor => "Level out for level in",
         EffectKind::Delay => "The echoes of a short sound",
         EffectKind::Reverb => "How a short sound dies away",
-        EffectKind::Colour
-        | EffectKind::Exposure
-        | EffectKind::Gamma
-        | EffectKind::Tint
-        | EffectKind::Invert
-        | EffectKind::Temperature
-        | EffectKind::Key
-        | EffectKind::Shutter => "",
+        // A picture's effect has no graph: the stage shows it.
+        _ => "",
     }
 }
 
@@ -194,10 +260,10 @@ pub fn unit(unit: Unit) -> &'static str {
         Unit::S => "s",
         Unit::Percent => "%",
         Unit::Ratio => ": 1",
-        Unit::Degrees => "\u{b0}",
-        Unit::Stops => "EV",
-        Unit::Kelvin => "K",
         Unit::None => "",
+        Unit::Degrees => "\u{b0}",
+        Unit::Stops => "stops",
+        Unit::Kelvin => "K",
     }
 }
 
@@ -218,7 +284,10 @@ pub fn filter(filter: &str) -> (&'static str, &'static str) {
 
 /// A parameter's name, as a screen reader says it and as its row shows it.
 pub fn param(kind: EffectKind, key: &str) -> String {
-    use EffectKind::{Compressor, Delay, Eq, Reverb};
+    use EffectKind::{
+        Colour, Compressor, Delay, Eq, Exposure, Gamma, Invert, Key, Reverb, Shutter, Temperature,
+        Tint,
+    };
     if let (Eq, Some((name, part))) = (kind, key.split_once('.')) {
         let part = match part {
             "on" => "on",
@@ -252,6 +321,29 @@ pub fn param(kind: EffectKind, key: &str) -> String {
         (Reverb, "low_cut") => "Low cut",
         (Reverb, "width") => "Stereo width",
         (Reverb, "mix") => "Mix",
+        (Colour, "brightness") => "Brightness",
+        (Colour, "contrast") => "Contrast",
+        (Colour, "hue") => "Hue",
+        (Colour, "saturation") => "Saturation",
+        (Exposure, "stops") => "Exposure",
+        (Gamma, "power") => "Gamma",
+        (Tint, "mode") => "Tint with",
+        (Tint, "red") => "Red",
+        (Tint, "green") => "Green",
+        (Tint, "blue") => "Blue",
+        (Tint, "amount") => "Amount",
+        (Invert, "min") => "Black becomes",
+        (Invert, "max") => "White becomes",
+        (Temperature, "kelvin") => "Temperature",
+        (Key, "screen") => "Screen",
+        (Key, "threshold") => "Reach",
+        (Key | Shutter, "softness") => "Edge softness",
+        (Key, "spill") => "Spill removal",
+        (Shutter, "shape") => "Shape",
+        (Shutter, "left") => "Left",
+        (Shutter, "right") => "Right",
+        (Shutter, "top") => "Top",
+        (Shutter, "bottom") => "Bottom",
         _ => return key.to_owned(),
     }
     .to_owned()

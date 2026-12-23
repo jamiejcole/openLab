@@ -20,6 +20,7 @@ use crate::effects::{self, Holder, Pairing};
 use crate::strings::{self, effects as fx, settings as words};
 use crate::ui::App;
 use crate::ui::controls::{self, Button, Segment, Size};
+use crate::ui::effect_window;
 use crate::ui::inspector::effects::{self as list, AddMenu, Area, Shape};
 use crate::ui::tool_window::{self, Tool, Which};
 use crate::ui::window::{Do, View};
@@ -810,10 +811,13 @@ fn output_row(
     let menu = AddMenu {
         width: OUTPUT_MENUS,
         size: Size::Small,
-        locked: locked || second,
+        locked: second,
         owner: Some(&owner),
+        tip: None,
     };
-    list::add_menu(&mut cell, view, holder, chain.effects.len(), &menu);
+    if let Some(id) = list::add_menu(&mut cell, view, holder, chain.effects.len(), &menu) {
+        effect_window::open(view, holder, id);
+    }
     let below = menus.translate(vec2(0.0, menu_h + MENUS_GAP));
     let mut cell = super::part(keyed, below, clip);
     channels(&mut cell, view, patch, at, pairing);
@@ -821,20 +825,20 @@ fn output_row(
     let boxed = Rect::from_min_max(pos2(menus.right() + OUTPUT_GAP, whole.top()), whole.max);
     let mut cell = super::part(keyed, boxed, clip);
     let rows: Vec<list::Row<'_>> = (chain.effects.iter())
-        .map(|e| list::row(e, Some(&owner)))
+        .map(|e| list::Row::of(e, Some(&owner)))
         .collect();
     let (through, short, long) = (
         fx::through(number),
         fx::own_unused(number),
         fx::own_unused_whole(number),
     );
+    let empty = if second { &through } else { fx::NONE_ON_OUTPUT };
     let area = Area {
-        shape: Shape::Tiles,
-        height: OUTPUT_ROW,
         locked: locked || second,
         reorder: true,
-        empty: if second { &through } else { fx::NONE_ON_OUTPUT },
+        reveal: list::take_reveal(view, &rows),
         unused: second.then_some((&*short, &*long)),
+        ..Area::new(Shape::Tiles, empty, OUTPUT_ROW)
     };
     if let Some(act) = list::rows_area(&mut cell, view, &rows, &area) {
         list::carry_out(view, holder, act);

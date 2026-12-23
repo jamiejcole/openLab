@@ -523,25 +523,6 @@ extension InspectorViewController {
         return item
     }
 
-    /// The Video FX tab: present for a Text cue as QLab 5's is, with nothing to set yet.
-    func videoFxTab() -> NSTabViewItem {
-        let note = NSTextField(wrappingLabelWithString: loc("inspector.videoFx.none"))
-        note.textColor = .secondaryLabelColor
-        note.setAX("inspector-video-fx-note")
-        let content = NSView()
-        note.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(note)
-        NSLayoutConstraint.activate([
-            note.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            note.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            note.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
-        ])
-        let item = NSTabViewItem(identifier: "videoFx")
-        item.label = loc("inspector.tab.videoFx")
-        item.view = content
-        return item
-    }
-
     func renderText(_ cue: Cue) {
         guard cue.kindType == "text" else { return }
         textPanel.isLocked = isLocked

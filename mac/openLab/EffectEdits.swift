@@ -3,7 +3,7 @@
 import Combine
 import Foundation
 
-/// The edits of the audio effects of cues and of patches' outputs, from the inspector's tab, the patch editors
+/// The edits of the effects of cues and of patches' outputs, from the inspector's tabs, the patch editors
 /// and the effect windows of one workspace: sends each, and holds the ones the engine has not answered, so
 /// every view shows the effects as they were last set and a drag never springs back.
 @MainActor
@@ -45,10 +45,10 @@ final class EffectEdits {
         CueTemplates.order.map(\.wireType).first { CueTemplates.id(for: $0) == id }
     }
 
-    /// The effects of `cue` with every unanswered edit made to them.
-    func effects(of cue: ModelID) -> [CueEffect] {
-        waiting.reduce(CueEffect.list(of: self.cue(cue))) { list, held in
-            guard held.holder == .cue(cue), case .effects(let edit) = held.change else { return list }
+    /// The effects of `cue` (its sound's, or its picture's) with every unanswered edit made to them.
+    func effects(of cue: ModelID, _ medium: EffectMedium = .sound) -> [CueEffect] {
+        waiting.reduce(CueEffect.list(of: self.cue(cue), medium)) { list, held in
+            guard held.holder == .cue(cue, medium), case .effects(let edit) = held.change else { return list }
             return edit.applied(to: list)
         }
     }
@@ -72,14 +72,14 @@ final class EffectEdits {
     /// The effects of `holder` with every unanswered edit made to them.
     func effects(of holder: EffectHolder) -> [CueEffect] {
         switch holder {
-        case .cue(let id): return effects(of: id)
+        case .cue(let id, let medium): return effects(of: id, medium)
         case .output(let id, let place): return patch(id).flatMap { OutputChain.of($0, at: place) }?.effects ?? []
         }
     }
 
     private func isThere(_ holder: EffectHolder) -> Bool {
         switch holder {
-        case .cue(let id): return cue(id) != nil
+        case .cue(let id, _): return cue(id) != nil
         case .output(let id, let place): return patch(id).flatMap { OutputChain.of($0, at: place) } != nil
         }
     }
@@ -92,8 +92,42 @@ final class EffectEdits {
         if !edits.isEmpty { changed.send(holder) }
     }
 
-    func send(_ edits: [EffectEdit], to cue: ModelID, gesture: String? = nil) {
-        send(edits, to: .cue(cue), gesture: gesture)
+    func send(_ edits: [EffectEdit], to cue: ModelID, in medium: EffectMedium = .sound, gesture: String? = nil) {
+        send(edits, to: .cue(cue, medium), gesture: gesture)
+    }
+
+    /// Adds an effect of `kind` after the others of `holder`; gives the one added.
+    func add(_ kind: String, to holder: EffectHolder) -> CueEffect? {
+        guard !store.showMode, let spec = store.effects?.spec(kind) else { return nil }
+        let effect = CueEffect(new: spec)
+        send([.add(effect, at: effects(of: holder).count)], to: holder)
+        return effect
+    }
+
+    /// Sets `values` of `shown`, an effect of `holder`'s: only those that differ from what it has, in one undo
+    /// step. On a Fade that has no entry for the effect yet, the first change adds one that carries it. False:
+    /// nothing differed.
+    @discardableResult
+    func set(
+        _ values: [(key: String, value: JSONValue)], of shown: FadeEffect, in holder: EffectHolder, gesture: String?
+    ) -> Bool {
+        guard let spec = store.effects?.spec(shown.entry.kind) else { return false }
+        let new = values.filter { value in
+            guard let param = spec.param(value.key) else { return false }
+            if case .bool(let on) = value.value { return shown.entry.isTicked(param) != on }
+            return value.value.doubleValue != shown.entry.number(param)
+        }
+        guard !new.isEmpty else { return false }
+        // Several values of one change share a key too, so they are one undo step.
+        let key = gesture ?? (new.count > 1 ? Self.gesture(shown.entry.id) : nil)
+        if shown.isStored {
+            send(new.map { .setParam(shown.entry.id, key: $0.key, $0.value) }, to: holder, gesture: key)
+        } else {
+            var entry = shown.entry
+            for value in new { entry.set(value.key, value.value) }
+            send([.add(entry, at: effects(of: holder).count)], to: holder, gesture: key)
+        }
+        return true
     }
 
     /// Has `count` channels (1, or 2 with the next output) go through the effects of an output of `patch`.
@@ -106,15 +140,17 @@ final class EffectEdits {
 
     private func command(_ change: Change, to holder: EffectHolder) -> Command {
         switch holder {
-        case .cue(let id):
+        case .cue(let id, let medium):
             // Only an output has channels (`setChannels`).
             guard case .effects(let edit) = change else { return Command(.null) }
             return Command(
-                .object(["type": .string("set_cue_property"), "id": .string(id.raw), "property": edit.property]))
+                .object([
+                    "type": .string("set_cue_property"), "id": .string(id.raw), "property": edit.property(in: medium),
+                ]))
         case .output(let id, let place):
             var property: JSONValue
             switch change {
-            case .effects(let edit): property = edit.property
+            case .effects(let edit): property = edit.property(in: .sound)
             case .channels(let count):
                 property = .object(["type": .string("channels"), "value": .int(Int64(count))])
             }
@@ -129,7 +165,7 @@ final class EffectEdits {
         waiting.append(Waiting(number: number, holder: holder, change: change))
         let command = self.command(change, to: holder)
         var kind: String?
-        if case .cue(let id) = holder, store.model?.cue(id) == nil { kind = templateKind(id) }
+        if case .cue(let id, _) = holder, store.model?.cue(id) == nil { kind = templateKind(id) }
         inFlight[number] = Task { [weak self, kind] in
             guard let self else { return }
             let outcome = await store.send(command: templated(command, kind: kind), coalesce: gesture)

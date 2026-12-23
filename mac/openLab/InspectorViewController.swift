@@ -115,6 +115,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let fadeRate = FadeRatePanel()
     /// An Audio, Mic or Video cue's effects tab, the edits of effects and the windows opened from here.
     let cueEffects = CueEffectsPanel()
+    /// The Video FX tab of a Video or Text cue, and a Fade's.
+    let videoFx = VideoFxPanel()
+    let fadeVideoFx = FadeVideoFxPanel()
     let effectEdits: EffectEdits
     let effectWindows: EffectWindows
     var effectSubs: Set<AnyCancellable> = []
@@ -256,6 +259,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let fadeCurvePreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// And at the foot of its Audio FX tab's.
     let fadeFxPreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
+    /// And of its Video FX tab's.
+    let fadeVideoFxPreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// Choose... next to an Audio cue's file: opens the file chooser (set by the window controller).
     let chooseButton = NSButton(title: loc("inspector.target.choose"), target: nil, action: nil)
     var onChooseFile: ((ModelID) -> Void)?
@@ -394,6 +399,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
         fadeLevels.endGesture()
         cueEffects.list.letGo()
+        videoFx.list.letGo()
+        videoFx.controls.letGo()
+        fadeVideoFx.list.letGo()
         gestureHold(false)
     }
 
@@ -692,10 +700,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         buildLevelsTabs()
         let fadeAudioFxItem = fadeAudioFxTab()
         let audioFxItem = audioFxTab()
+        let fadeVideoFxItem = fadeVideoFxTab()
         buildTimeLoopsTab()
         for i in [
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
-            timecodeItem, midiItem, fadeAudioFxItem, audioFxItem,
+            timecodeItem, midiItem, fadeAudioFxItem, audioFxItem, fadeVideoFxItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
             )
@@ -1399,6 +1408,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderFadeGeometry(cueForKindEdit ?? cue, model: model)
         renderTimeLoops(cueForEdit ?? cue)
         renderEffects(cue)
+        renderVideoFx(cueForKindEdit ?? cue)
         updatePreviewButton()
         if isLocked { applyLock() }
     }
@@ -1422,7 +1432,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     /// The Preview button of each of a Fade's tabs that has one.
     private var fadePreviewButtons: [NSButton] {
-        [fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton]
+        [
+            fadePreviewButton, fadeCurvePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton,
+            fadeVideoFxPreviewButton,
+        ]
     }
 
     /// A Fade's Preview buttons, and a Network cue's 2D fade's, stand for the workspace's live fade preview (QLab 5 manual pp. 199,
@@ -1490,6 +1503,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         networkFade.isLocked = isLocked
         fadeRate.isLocked = isLocked
         cueEffects.isLocked = isLocked
+        videoFx.isLocked = isLocked
+        fadeVideoFx.isLocked = isLocked
         effectWindows.isLocked = isLocked
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
@@ -1567,6 +1582,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         let failuresBefore = sendFailures
         effectWindows.commitTyping()
+        videoFx.controls.commitTyping()
+        fadeVideoFx.list.commitTyping()
         ok = await effectEdits.settle() && ok
         for task in Array(inFlight.values) { await task.value }
         return ok && sendFailures == failuresBefore

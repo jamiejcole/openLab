@@ -58,10 +58,10 @@ enum PatchPlace: Hashable, Sendable {
     var spoken: String { title.prefix(1).lowercased() + title.dropFirst() }
 }
 
-/// What a list of effects belongs to: a cue, or an output of a patch, whose effects every cue that plays
-/// through it shares.
+/// What a list of effects belongs to: a cue, whose sound or whose picture goes through it, or an output of a
+/// patch, whose effects every cue that plays through it shares.
 enum EffectHolder: Hashable, Sendable {
-    case cue(ModelID)
+    case cue(ModelID, EffectMedium = .sound)
     case output(ModelID, PatchPlace)
 }
 

@@ -420,6 +420,44 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
     assert_eq!(all.len(), 5, "{titles:?}");
 }
 
+/// A display that cannot keep up is one row of the workspace's however often it comes; effects
+/// not drawn for one cue are that cue's row. The words are the app's, never the engine's.
+#[test]
+fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let notice = |code: &str, cue| RuntimeChange::Warning {
+        warning: WireWarning::notice(code, "engine words".to_owned(), cue),
+    };
+    let own = [
+        ("video_effects_unavailable", "on this computer cannot draw"),
+        (
+            "video_effects_off",
+            "are off because the video output failed",
+        ),
+        ("video_effects_failed", "are not all drawn"),
+    ];
+    let mut changes: Vec<_> = own.iter().map(|(c, _)| notice(c, Some(first))).collect();
+    changes.extend([
+        notice("video_effects_overloaded", None),
+        notice("video_effects_overloaded", None),
+    ]);
+    runtime(&mut held, changes);
+    let all = rows(&held);
+    let of = |words: &str| -> Vec<Option<openlab_core::CueId>> {
+        (all.iter())
+            .filter(|r| format!("{} {}", r.title, r.detail).contains(words))
+            .map(|r| r.cue)
+            .collect()
+    };
+    assert_eq!(of("A display cannot keep up"), [None], "{all:?}");
+    for (code, words) in own {
+        assert_eq!(of(words), [Some(first)], "{code}: {all:?}");
+    }
+    assert!(of("engine words").is_empty(), "{all:?}");
+}
+
 #[test]
 fn a_lists_timecode_status_is_kept_with_the_order_its_code_began_in() {
     use openlab_core::protocol::{TimecodeInputState as S, TimecodeInputStatus};
