@@ -712,7 +712,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// The confirmation before a list goes (QLab 5 asks for every list): names the list and how many
     /// cues go with it; an empty list says no count. Delete is the default button.
-    /// `final`: another person can edit the show now, so the list cannot be brought back, and it says so.
+    /// `final`: another person can edit the show now, so the list cannot be brought back: it says so, and
+    /// Cancel comes first, so a stray Return deletes nothing. `confirms` reads the answer.
     static func deleteAlert(name: String, cues: Int, final: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = String(format: loc("sidebar.list.delete.prompt"), name)
@@ -722,9 +723,22 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             : cues == 1 ? loc("sidebar.list.delete.one") : String(format: loc("sidebar.list.delete.many"), cues)
         if final { alert.informativeText = loc("collab.delete.list") }
         alert.alertStyle = .warning
+        if final { alert.addButton(withTitle: loc("edit.cancel")) }
         alert.addButton(withTitle: loc("sidebar.list.delete.ok"))
-        alert.addButton(withTitle: loc("edit.cancel"))
+        if !final { alert.addButton(withTitle: loc("edit.cancel")) }
         return alert
+    }
+
+    /// Whether `answer` to a `deleteAlert` was its Delete.
+    static func confirms(_ answer: NSApplication.ModalResponse, final: Bool) -> Bool {
+        answer == (final ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+    }
+
+    /// Asks before `list` goes; true for Delete.
+    private func confirmDelete(_ list: CueList) async -> Bool {
+        let shared = store.sharesEditing
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list), final: shared)
+        return Self.confirms(await presentAlert(alert), final: shared)
     }
 
     /// The cue ids of the list's warnings: broken cues and the like inside it.
@@ -847,8 +861,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// as one undo step. Cancel changes nothing.
     func confirmAndDelete(list id: ModelID) async {
         guard !listEditLocked, let list = current(list: id), canRemove(list) else { return }
-        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list), final: store.sharesEditing)
-        guard await presentAlert(alert) == .alertFirstButtonReturn else { return }
+        guard await confirmDelete(list) else { return }
         await delete(list: id)
     }
 
@@ -872,8 +885,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard !listEditLocked, let list = current(list: id), canRemove(list),
             !list.cues.isEmpty
         else { return }
-        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list), final: store.sharesEditing)
-        guard await presentAlert(alert) == .alertFirstButtonReturn, copy(list: id) else { return }
+        guard await confirmDelete(list), copy(list: id) else { return }
         await delete(list: id)
     }
 

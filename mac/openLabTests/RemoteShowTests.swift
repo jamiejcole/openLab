@@ -381,6 +381,28 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(asked.count, 2)
     }
 
+    func testDeletingAListWhileAnEditorIsJoinedHasCancelFirstAndCancelKeepsTheList() async throws {
+        let (host, _) = try await joined(edit: true)
+        await assertEventually { host.store.sharesEditing }
+        let spare: ModelID = "00000000-0000-0000-0000-0000000000f1"
+        let added = await host.store.send(command: .addCueList(id: spare, name: "Spare", index: 1))
+        guard case .success = added else { return XCTFail("no list: \(added)") }
+        await assertEventually { host.sidebar.lists.contains { $0.id == spare } }
+        var asked: [[String]] = []
+        var answer = NSApplication.ModalResponse.alertFirstButtonReturn
+        host.sidebar.presentAlert = { alert in
+            asked.append([alert.informativeText] + alert.buttons.map(\.title))
+            return answer
+        }
+        await host.sidebar.confirmAndDelete(list: spare)
+        XCTAssertEqual(asked, [[loc("collab.delete.list"), loc("edit.cancel"), loc("sidebar.list.delete.ok")]])
+        await host.store.client.sendAndWait()
+        XCTAssertNotNil(host.store.model?.cueLists.first { $0.id == spare })
+        answer = .alertSecondButtonReturn
+        await host.sidebar.confirmAndDelete(list: spare)
+        await assertEventually { host.store.model?.cueLists.contains { $0.id == spare } == false }
+    }
+
     func testDeletingWithNoOtherEditorAsksNothing() async throws {
         let (host, _) = try await joined()
         host.presentAlert = { _ in

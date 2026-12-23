@@ -1242,7 +1242,8 @@ final class ScenarioRunner {
                 alertWindow = nil
                 let kept = sidebar.presentAlert
                 sidebar.presentAlert = { alert in
-                    answer == "delete" ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                    let title = loc(answer == "delete" ? "sidebar.list.delete.ok" : "edit.cancel")
+                    return alert.buttons.first?.title == title ? .alertFirstButtonReturn : .alertSecondButtonReturn
                 }
                 await sidebar.confirmAndDelete(list: list.id)
                 sidebar.presentAlert = kept
