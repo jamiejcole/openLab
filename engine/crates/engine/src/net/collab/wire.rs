@@ -195,6 +195,16 @@ pub(super) fn fit(text: &str, max: usize) -> String {
     clean.get(..end).unwrap_or("").trim_end().to_owned()
 }
 
+/// This computer's name as others can be shown it, whatever the system calls it.
+pub fn shown_computer_name(name: &str) -> String {
+    let name = fit(name, MAX_COMPUTER_NAME_BYTES);
+    if name.is_empty() {
+        "Computer".to_owned()
+    } else {
+        name
+    }
+}
+
 struct Writer(Vec<u8>);
 
 impl Writer {
@@ -684,6 +694,9 @@ mod tests {
         // Cut at a space, or a space behind a character that goes: still sent as it reads back.
         assert_eq!(fit("ab cd", 3), "ab");
         assert_eq!(fit("\u{200b} a", 9), "a");
+        for name in ["", " \n\u{200b}", &"é".repeat(200), "Sam\u{2019}s Mac"] {
+            assert_eq!(computer_name_problem(&shown_computer_name(name)), None);
+        }
         for hidden in [
             '\u{61c}',
             '\u{ad}',

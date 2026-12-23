@@ -27,8 +27,8 @@ use openlab_engine::control::guests::{
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, DocId, DocSource};
 use openlab_engine::net::collab::{
-    Admission, Broadcasts, Bye, Credential, Ended, Hello, HostState, Identity, Listener, People,
-    connect,
+    Admission, Broadcasts, Bye, Credential, End, Ended, FromGuest, FromHost, Hello, HostState,
+    Identity, Joined, Listener, People, Stream, connect,
 };
 
 use crate::common::{Env, env};
@@ -1582,13 +1582,19 @@ fn the_link_follows_the_sharing_and_never_admits_a_computer_just_let_go() {
     assert_eq!(told(&link), ["None", "stop"]);
 }
 
-/// The real link over the loopback, with the control loop behind it: a computer joins with the
-/// code shown, is kept with View alone, and its link ends as it is forgotten.
-#[test]
-fn a_computer_joins_through_the_real_link_and_is_let_go() {
+/// A show shared through the real link on the loopback.
+struct Linked {
+    r: Rig,
+    listener: Arc<Listener>,
+    broadcasts: Broadcasts,
+    /// Drives the joining side.
+    runtime: tokio::runtime::Runtime,
+}
+
+fn linked(cues: Vec<Cue>) -> Linked {
     let mut config = None;
     let mut r = rig_with(
-        memos(1),
+        cues,
         |c| {
             let c = c.with_port(0);
             config = Some(c.clone());
@@ -1600,60 +1606,207 @@ fn a_computer_joins_through_the_real_link_and_is_let_go() {
     r.host(Request::SetSharing { on: false });
     r.s.tick();
     let key_file = r.env.root.path().join("collab.key");
-    let mut listener = r
-        .door
-        .listener_config(key_file, "Booth".into(), Broadcasts::default());
+    let broadcasts = Broadcasts::default();
+    let mut listener = (r.door).listener_config(key_file, "Booth".into(), broadcasts.clone());
     listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
+    listener.rejoin_after = Duration::ZERO;
+    // The clock stands still, so an allowance never comes back.
+    let rates = &mut listener.handshakes;
+    for rate in [
+        &mut rates.per_address,
+        &mut rates.per_net,
+        &mut rates.strangers,
+    ] {
+        rate.burst = 1e9;
+    }
     let listener = Arc::new(Listener::new(listener));
     config.unwrap().set_link(Arc::<Listener>::clone(&listener));
     r.host(Request::SetSharing { on: true });
-    let until = |r: &mut Rig, what: &str, done: &dyn Fn(&Rig) -> bool| {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut me = Linked {
+        r,
+        listener,
+        broadcasts,
+        runtime,
+    };
+    me.until("a code", |me| me.listener.state().code.is_some());
+    me
+}
+
+impl Linked {
+    /// Gives the control loop its turns, and guests its broadcasts, until `done`.
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         for _ in 0..30_000 {
-            if done(r) {
+            if done(self) {
                 return;
             }
-            r.s.wait_step();
-            r.s.tick();
+            self.r.s.wait_step();
+            self.r.s.tick();
+            self.pass_on();
         }
         panic!("never: {what}");
-    };
-    until(&mut r, "a code", &|_| listener.state().code.is_some());
-    let state = listener.state();
-    let (port, code) = (state.listening.unwrap(), state.code.unwrap());
-    let own_key = r.env.root.path().join("laptop.key");
-    let guest = std::thread::spawn(move || {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .unwrap();
-        runtime.block_on(async {
-            let me = Hello {
-                protocol: openlab_core::protocol::PROTOCOL_VERSION,
-                version: "0.1.0".into(),
-                name: "Laptop".into(),
-                proof: None,
-            };
+    }
+
+    fn pass_on(&mut self) {
+        for out in self.r.s.take_outbound_tagged() {
+            self.broadcasts.offer(out, Some(100));
+        }
+    }
+
+    /// Runs `work` beside the control loop.
+    fn beside<T: Send + 'static>(
+        &mut self,
+        what: &str,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> T {
+        let work = self.runtime.spawn(work);
+        self.until(what, |_| work.is_finished());
+        self.runtime.block_on(work).unwrap()
+    }
+
+    fn join(&mut self, credential: Credential) -> Joined {
+        let port = self.listener.state().listening.unwrap();
+        let own_key = self.r.env.root.path().join("laptop.key");
+        let me = Hello {
+            protocol: openlab_core::protocol::PROTOCOL_VERSION,
+            version: "0.1.0".into(),
+            name: "Laptop".into(),
+            proof: None,
+        };
+        self.beside("a guest", async move {
             let long = Duration::from_secs(3600);
             let who = Identity::load_or_make(&own_key).unwrap().0;
-            let code = Credential::Code(code);
-            let mut joined = connect("127.0.0.1", port, &who, &code, &me, long)
+            connect("127.0.0.1", port, &who, &credential, &me, long)
                 .await
-                .unwrap();
-            joined.follow(long).await
+                .unwrap()
         })
-    });
-    until(&mut r, "a guest", &|_| {
-        !listener.state().connected.is_empty()
-    });
-    let guests = &r.s.control().machine().collaboration.guests;
+    }
+
+    /// Joins and takes its place at the show.
+    fn seat(&mut self, credential: Credential) -> Joined {
+        let mut joined = self.join(credential);
+        let mut joined = self.beside("a place", async move {
+            let workspace = None;
+            joined.say(&FromGuest::Join { workspace }).await.unwrap();
+            while !matches!(joined.hear().await.unwrap(), FromHost::Part { .. }) {}
+            joined
+        });
+        // Its rights come at the next tick.
+        joined = self.beside("its rights", async move {
+            while !matches!(joined.hear().await.unwrap(), FromHost::Rights(_)) {}
+            joined
+        });
+        joined
+    }
+
+    fn seated(&mut self) -> bool {
+        let Some(ResultData::Collaboration(state)) = self.r.host(Request::Collaboration) else {
+            panic!("no state");
+        };
+        state.guests.iter().any(|g| g.address.is_some())
+    }
+
+    fn until_nobody_is_seated(&mut self) {
+        for _ in 0..30_000 {
+            if !self.seated() {
+                return;
+            }
+            self.r.s.wait_step();
+            self.r.s.tick();
+        }
+        panic!("the seat was never given back");
+    }
+}
+
+/// The real link over the loopback, with the control loop behind it: a computer joins with the
+/// code shown, is kept with View alone, and its link ends as it is forgotten.
+#[test]
+fn a_computer_joins_through_the_real_link_and_is_let_go() {
+    let mut l = linked(memos(1));
+    let code = l.listener.state().code.unwrap();
+    let mut joined = l.join(Credential::Code(code));
+    let guests = &l.r.s.control().machine().collaboration.guests;
     let (key, kept) = guests.iter().next().expect("kept");
     assert_eq!(kept.name, "Laptop");
     assert_eq!(kept.rights, openlab_core::NEW_GUEST_RIGHTS);
     let key = key.clone();
-    r.host(Request::ForgetGuest { key });
-    until(&mut r, "the end", &|_| guest.is_finished());
-    assert!(matches!(guest.join().unwrap(), Ended::Bye(Bye::Forgotten)));
-    r.s.shutdown();
-    assert_eq!(listener.state().listening, None);
+    l.r.host(Request::ForgetGuest { key });
+    let long = Duration::from_secs(3600);
+    let ended = l.beside("the end", async move { joined.follow(long).await });
+    assert!(matches!(ended, Ended::Bye(Bye::Forgotten)));
+    l.r.s.shutdown();
+    assert_eq!(l.listener.state().listening, None);
+}
+
+/// Whatever a guest does to its link, the link ends, its place is given back and the show plays
+/// on: it says what no engine says, sends without end and reads nothing, or reads nothing at all.
+#[test]
+fn a_hostile_or_deaf_guest_costs_its_own_link_only() {
+    let mut l = linked(vec![long(1), long(2)]);
+    let code = l.listener.state().code.unwrap();
+    let joined = l.seat(Credential::Code(code));
+    let known = Credential::Known(joined.host.key.clone());
+    drop(joined);
+    l.until_nobody_is_seated();
+    start(&mut l.r.s, 1);
+
+    let part = |end, bytes: &[u8]| FromGuest::Part {
+        stream: Stream::Ordered,
+        end,
+        sent: None,
+        bytes: bytes.to_vec(),
+    };
+    let save = br#"{"type":"request","id":1,"request":{"type":"save"}}"#;
+    let hello = FromGuest::Hello(Hello {
+        protocol: 1,
+        version: "1".into(),
+        name: "x".into(),
+        proof: None,
+    });
+    let frame = [b' '; 16 * 1024];
+    for bad in [
+        vec![hello],
+        vec![FromGuest::Join { workspace: None }],
+        vec![FromGuest::Pong { seq: 99 }],
+        vec![part(End::Whole, b"{\"type\":\"nothing\"}")],
+        vec![part(End::Whole, &[0xff])],
+        // Longer than any message, in parts.
+        vec![part(End::More, &frame); 65],
+        // More requests than are ever let wait, and no answer read.
+        vec![part(End::Whole, save); 100_000],
+    ] {
+        let mut joined = l.seat(known.clone());
+        assert!(l.seated());
+        l.beside("the link to end", async move {
+            for frame in bad {
+                if joined.say(&frame).await.is_err() {
+                    return;
+                }
+            }
+            while joined.hear().await.is_ok() {}
+        });
+        l.until_nobody_is_seated();
+    }
+
+    // One that reads nothing while the show goes on: it is cut off, and nobody waited for it.
+    let deaf = l.seat(known.clone());
+    let out = |seq| {
+        let changes = Vec::new();
+        let message = ServerMessage::Runtime { seq, changes };
+        openlab_engine::control::Outgoing::doc(DocId(0), message)
+    };
+    for seq in 0..10_000 {
+        l.broadcasts.offer(out(1_000_000 + seq), Some(100));
+    }
+    l.until_nobody_is_seated();
+    drop(deaf);
+    assert!(l.r.sounds_on(1));
+    let again = l.seat(known);
+    assert!(l.seated());
+    drop(again);
+    l.r.s.shutdown();
 }

@@ -19,6 +19,9 @@ use super::wires::{Moved, Wires};
 /// and is not noticed otherwise.
 const BYTES_PER_SECOND: u64 = 8 * 1024 * 1024;
 const BYTES_AT_ONCE: u64 = 64 * 1024 * 1024;
+/// What acting on it for a microsecond costs: three times what is earned in one, so that the
+/// whole takes a quarter of a processor at most for long.
+const WORK_COST: u64 = 3 * BYTES_PER_SECOND / 1_000_000;
 /// What a frame and a message cost beside their bytes, so that small ones are bounded too.
 const FRAME_COST: u64 = 1024;
 const MESSAGE_COST: u64 = 3 * 1024;
@@ -129,6 +132,20 @@ impl Peer {
         }
     }
 
+    /// Acting on what it said took this long.
+    pub(super) fn cost(&mut self, work: Duration) {
+        let micros = u64::try_from(work.as_micros()).unwrap_or(u64::MAX);
+        self.charge(micros.saturating_mul(WORK_COST), Instant::now());
+    }
+
+    fn charge(&mut self, cost: u64, now: Instant) {
+        if let Some(until) = self.allowance.take(cost, now) {
+            self.wires.rest_until(until);
+            // It is not silent while it is not read.
+            self.heard = until;
+        }
+    }
+
     pub(super) fn room(&self) -> bool {
         self.wires.room() && self.pongs.is_empty()
     }
@@ -192,11 +209,8 @@ impl Peer {
                     return Err(broken(WireError::Message));
                 }
             };
-            if let Some(until) = self.allowance.take(cost, now) {
-                self.wires.rest_until(until);
-                // It is not silent while it is not read.
-                self.heard = until;
-            }
+            self.charge(cost, now);
+            self.cost(now.elapsed());
             if let Some(said) = said {
                 return Ok(said);
             }

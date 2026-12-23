@@ -554,6 +554,17 @@ impl Joined {
         }
     }
 
+    /// Says a frame whatever the show computer makes of it.
+    pub async fn say(&mut self, frame: &FromGuest) -> Result<(), LinkError> {
+        self.link.send(&frame.encode()).await
+    }
+
+    /// The next frame.
+    pub async fn hear(&mut self) -> Result<FromHost, LinkError> {
+        self.link.frames.accept_parts();
+        Ok(FromHost::decode(&self.link.body().await?)?)
+    }
+
     /// Leaves: the show computer is told, so it does not wait for a computer that is gone.
     pub async fn leave(mut self) {
         let say = async {

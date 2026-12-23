@@ -4,12 +4,24 @@
 //! TLS session, either way round, and what a damaged key file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
 //! back to itself. Shared with the engine's `fuzz_protocol` test.
 
-use openlab_engine::net::collab::{Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES};
+use openlab_engine::net::collab::{
+    Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES, MAX_PART_FRAME_BYTES,
+};
 
 pub fn run(data: &[u8]) -> Result<(), String> {
     // The length of the pieces the bytes arrive in.
     let piece = usize::from(data.first().copied().unwrap_or(0)) + 1;
-    let mut frames = Frames::default();
+    link(data, piece, Frames::default(), MAX_FRAME_BYTES)?;
+    let mut accepted = Frames::default();
+    accepted.accept_parts();
+    link(data, piece, accepted, MAX_PART_FRAME_BYTES)?;
+    decode(data)?;
+    let _ = Identity::from_pkcs8(data.to_vec());
+    Ok(())
+}
+
+/// Reads `data` as it comes over a link whose frames are at most `longest`.
+fn link(data: &[u8], piece: usize, mut frames: Frames, longest: usize) -> Result<(), String> {
     'link: for chunk in data.chunks(piece) {
         frames.push(chunk);
         loop {
@@ -20,12 +32,10 @@ pub fn run(data: &[u8]) -> Result<(), String> {
                 Ok(Some(body)) => decode(&body)?,
             }
         }
-        if frames.held() >= 4 + MAX_FRAME_BYTES {
+        if frames.held() >= 4 + longest {
             return Err(format!("{} bytes held", frames.held()));
         }
     }
-    decode(data)?;
-    let _ = Identity::from_pkcs8(data.to_vec());
     Ok(())
 }
 

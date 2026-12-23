@@ -26,6 +26,14 @@ use crate::control::{ReplyTx, reply};
 const MAX_WAITING: usize = 64;
 /// Bytes of them.
 const MAX_WAITING_BYTES: usize = 8 * 1024 * 1024;
+/// First parts of an answer that are passed on: as many as an engine sends.
+const MAX_PARTIALS: u32 = 32;
+/// The longest of them; a window may miss any.
+const MAX_PARTIAL: usize = 4 * 1024 * 1024;
+/// The longest answer that is passed on, in bytes: a waveform of every column and channel, and
+/// anything else. Answers wait for a window without a limit of their own.
+const MAX_WAVEFORM: usize = 16 * 1024 * 1024;
+const MAX_ANSWER: usize = 64 * 1024;
 
 /// Who asked, and under which id.
 pub(super) struct Asked {
@@ -104,8 +112,25 @@ pub(super) struct Outbox {
     begun: Option<Waiting>,
     /// The show computer has parts of a message that was called off.
     take_back: bool,
-    /// Sent whole and not answered.
-    sent: BTreeMap<u64, (Lane, Vec<Asked>)>,
+    sent: BTreeMap<u64, Sent>,
+}
+
+/// A message sent whole and not answered.
+struct Sent {
+    lane: Lane,
+    asked: Vec<Asked>,
+    /// The first parts of its answer that came.
+    partials: u32,
+}
+
+impl Sent {
+    fn longest_answer(&self) -> usize {
+        if self.lane == Lane::Waveform {
+            MAX_WAVEFORM
+        } else {
+            MAX_ANSWER
+        }
+    }
 }
 
 /// `message` with the id the link knows it by. `None`: it is not one that crosses it.
@@ -310,7 +335,12 @@ impl Outbox {
         if end == End::Whole
             && let Some(whole) = place.take()
         {
-            self.sent.insert(whole.ticket, (whole.lane, whole.asked));
+            let sent = Sent {
+                lane: whole.lane,
+                asked: whole.asked,
+                partials: 0,
+            };
+            self.sent.insert(whole.ticket, sent);
         }
         Some(FromGuest::Part {
             stream,
@@ -324,9 +354,8 @@ impl Outbox {
     /// would refuse the next.
     fn next_in_order(&mut self) -> Option<Waiting> {
         let sent = &self.sent;
-        let room = |w: &Waiting| {
-            sent.values().filter(|(lane, _)| *lane == w.lane).count() < w.lane.limit()
-        };
+        let room =
+            |w: &Waiting| sent.values().filter(|s| s.lane == w.lane).count() < w.lane.limit();
         let first = self.ordered.front().map_or(u64::MAX, |w| w.ticket);
         let read = self.reads.iter().position(|w| w.ticket < first && room(w));
         let next = match read {
@@ -338,20 +367,32 @@ impl Outbox {
         next
     }
 
-    /// Whoever asked for what the show computer answered.
-    pub(super) fn answered(&mut self, ticket: RequestId) -> Vec<Asked> {
-        self.sent
-            .remove(&ticket.0)
-            .map(|(_, asked)| asked)
-            .unwrap_or_default()
+    /// The show computer's answer, `length` long on the wire: told to whoever asked. One too long
+    /// for what was asked is no answer any engine gives, and nothing is known of it.
+    pub(super) fn answered(&mut self, ticket: RequestId, outcome: &Outcome, length: usize) {
+        let Some(sent) = self.sent.remove(&ticket.0) else {
+            return;
+        };
+        for asked in &sent.asked {
+            if length <= sent.longest_answer() {
+                asked.answer(outcome.clone());
+            } else {
+                let why = "the show computer's answer cannot be read";
+                asked.refuse(ErrorCode::OutcomeUnknown, why);
+            }
+        }
     }
 
-    /// Whoever asked for what the show computer sends the first part of an answer to.
-    pub(super) fn asked(&self, ticket: RequestId) -> &[Asked] {
-        self.sent
-            .get(&ticket.0)
-            .map(|(_, asked)| asked.as_slice())
-            .unwrap_or_default()
+    /// Whoever is to be sent the first part of an answer, `length` long.
+    pub(super) fn partial(&mut self, ticket: RequestId, length: usize) -> &[Asked] {
+        let Some(sent) = self.sent.get_mut(&ticket.0) else {
+            return &[];
+        };
+        sent.partials = sent.partials.saturating_add(1);
+        if sent.partials > MAX_PARTIALS || length > MAX_PARTIAL {
+            return &[];
+        }
+        &sent.asked
     }
 
     /// The link is gone: everyone who waits is told what became of what they asked for. The next
@@ -359,8 +400,8 @@ impl Outbox {
     pub(super) fn fail(&mut self) {
         let before = std::mem::take(self);
         self.last_ticket = before.last_ticket;
-        for (_, asked) in before.sent.values() {
-            for asked in asked {
+        for sent in before.sent.values() {
+            for asked in &sent.asked {
                 asked.refuse(
                     ErrorCode::OutcomeUnknown,
                     "the link to the show computer dropped before it answered",

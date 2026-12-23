@@ -347,8 +347,7 @@ impl Shared {
                 return Err(error(ErrorCode::CommandRefused, why));
             }
             if shows.len() >= MAX_REMOTE_SHOWS {
-                let why = format!("at most {MAX_REMOTE_SHOWS} shows can be joined at once");
-                return Err(error(ErrorCode::CommandRefused, &why));
+                return Err(too_many());
             }
         }
         let identity = self.identity().await?;
@@ -395,14 +394,20 @@ impl Shared {
             snapshot_asked: false,
             list_at: None,
         };
-        let entry = Entry {
+        let mut entry = Some(Entry {
             host: up.host.key,
             to,
             info: show.info(),
-        };
-        self.change_list(|shows| {
-            shows.insert(doc, entry);
         });
+        self.change_list(|shows| {
+            // Others may have been joined side by side.
+            if shows.len() < MAX_REMOTE_SHOWS {
+                shows.extend(entry.take().map(|entry| (doc, entry)));
+            }
+        });
+        if entry.is_some() {
+            return Err(too_many());
+        }
         self.log(
             LogLevel::Info,
             format!("joined \"{}\" on {}", show.info().name, show.listed.host),
@@ -451,6 +456,11 @@ impl Shared {
             .await
             .unwrap_or_else(|_| Err(NoLink::lost()))
     }
+}
+
+fn too_many() -> ErrorBody {
+    let why = format!("at most {MAX_REMOTE_SHOWS} shows can be joined at once");
+    ErrorBody::new(ErrorCode::CommandRefused, why)
 }
 
 /// How to reach a show.
@@ -774,11 +784,13 @@ impl Show {
                         }
                     }
                     Ok(Said::Message(message, length)) => {
+                        let began = Instant::now();
                         if self.heard(*message, length).is_err() {
                             // No engine sends that: what it says next is worth no more.
                             let broken = LinkError::Wire(WireError::Message);
                             return Over::Dropped(Ended::Lost(broken));
                         }
+                        peer.cost(began.elapsed());
                     }
                     Err(ended) => return Over::Dropped(ended),
                 },
@@ -936,7 +948,7 @@ impl Show {
                 buckets,
                 channels,
             } => {
-                for asked in self.outbox.asked(id) {
+                for asked in self.outbox.partial(id, length) {
                     let channels = channels.clone();
                     let partial = ServerMessage::WaveformPartial {
                         id: asked.id,
@@ -952,9 +964,7 @@ impl Show {
             }
             ServerMessage::Result { id, outcome } => {
                 let outcome = self.in_own_numbers(outcome);
-                for asked in self.outbox.answered(id) {
-                    asked.answer(outcome.clone());
-                }
+                self.outbox.answered(id, &outcome, length);
             }
             // The link says when the show is closed; the rest is no answer to anything asked.
             _ => {}

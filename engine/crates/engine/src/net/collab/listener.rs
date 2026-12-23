@@ -777,6 +777,9 @@ async fn serve(shared: Arc<Shared>, host: Host, tcp: TcpStream, from: SocketAddr
     };
     let mut wires = link.into_wires(shared.config.write_timeout);
     let (over, farewell) = tokio::select! {
+        // The show's own end first: closing the last shared show also closes the listener, and
+        // the guest is to be told that the show was closed.
+        biased;
         over = share::run(&mut wires, &shared.config, &who) => (over.why, over.farewell),
         // Whatever the link was doing, a stuck write included.
         why = place.told_to_go() => ("was told to go".to_owned(), Farewell::Bye(why)),

@@ -35,5 +35,5 @@ pub(super) use relay::{Relay, ShowHandle};
 pub use share::Shows;
 pub use wire::{
     Bye, End, Frames, FromGuest, FromHost, Hello, MAX_FRAME_BYTES, MAX_PART_FRAME_BYTES,
-    MAX_VERSION_BYTES, Refusal, Stream, WireError,
+    MAX_VERSION_BYTES, Refusal, Stream, WireError, shown_computer_name,
 };

@@ -122,6 +122,13 @@ impl Rig {
     }
 }
 
+/// The show computer says yes to a message; how many hear of it.
+fn asked_for(r: &mut Rig, ticket: RequestId) -> usize {
+    let yes = Outcome::Ok(Default::default());
+    r.outbox.answered(ticket, &yes, 10);
+    r.told().iter().filter(|(_, was)| was.is_ok()).count()
+}
+
 fn go() -> TransportAction {
     TransportAction::Go { list: list() }
 }
@@ -237,7 +244,7 @@ fn many_panics_are_two_and_none_is_refused() {
         })
         .collect();
     assert_eq!(panics.len(), 2);
-    let asked: usize = panics.iter().map(|id| r.outbox.answered(*id).len()).sum();
+    let asked: usize = panics.iter().map(|id| asked_for(&mut r, *id)).sum();
     assert_eq!((asked, refused), (65, 35));
 }
 
@@ -257,11 +264,11 @@ fn edits_wait_for_room_and_the_queues_are_bounded() {
         .filter_map(ClientMessage::request_id)
         .collect();
     assert_eq!(sent.len(), 8, "a GO never overtakes the edit before it");
-    assert_eq!(r.outbox.answered(sent[0]).len(), 1);
-    assert_eq!(r.outbox.answered(sent[0]).len(), 0, "answered once");
+    assert_eq!(asked_for(&mut r, sent[0]), 1);
+    assert_eq!(asked_for(&mut r, sent[0]), 0, "answered once");
     let next: Vec<_> = r.arrives().iter().map(ClientMessage::type_name).collect();
     assert_eq!(next, ["command", "transport"]);
-    r.outbox.answered(sent[1]);
+    asked_for(&mut r, sent[1]);
     assert_eq!(r.arrives().len(), 1, "the save");
 
     for n in 20..20 + MAX_WAITING as u64 {
@@ -301,4 +308,38 @@ fn nothing_is_ever_sent_again() {
     );
     r.outbox.fail();
     assert_eq!((r.part(), r.told()), (None, vec![]));
+}
+
+/// An answer waits for a window in a queue without a limit, so only as much of one is passed on
+/// as an engine sends.
+#[test]
+fn an_answer_is_as_long_as_what_was_asked_for() {
+    let mut r = rig();
+    r.request(1, Request::Save);
+    let waveform = Request::Waveform {
+        cue: id(1),
+        start: 0.0,
+        end: 1.0,
+        buckets: 10,
+    };
+    r.request(2, waveform.clone());
+    r.request(3, waveform);
+    let sent: Vec<_> = r
+        .arrives()
+        .iter()
+        .filter_map(ClientMessage::request_id)
+        .collect();
+    let passed = |r: &mut Rig, length| {
+        let heard = |_: &u32| r.outbox.partial(sent[1], length).len() == 1;
+        (0..100).filter(heard).count()
+    };
+    assert_eq!(passed(&mut r, MAX_PARTIAL + 1), 0);
+    r.outbox.sent.get_mut(&sent[1].0).unwrap().partials = 0;
+    assert_eq!(passed(&mut r, MAX_PARTIAL), 32);
+    let yes = Outcome::Ok(Default::default());
+    r.outbox.answered(sent[0], &yes, MAX_ANSWER + 1);
+    r.outbox.answered(sent[1], &yes, MAX_WAVEFORM);
+    r.outbox.answered(sent[2], &yes, MAX_WAVEFORM + 1);
+    let unknown = Err(ErrorCode::OutcomeUnknown);
+    assert_eq!(r.told(), [(1, unknown), (2, Ok(())), (3, unknown)]);
 }
