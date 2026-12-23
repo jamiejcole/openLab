@@ -137,9 +137,6 @@ pub struct Place {
     pub typing: bool,
     /// The window shows the cue list, so the list's own keys work.
     pub list: bool,
-    /// Delete removes the cues although `list` is off: a widget with points has the arrows and
-    /// no point chosen.
-    pub delete: bool,
     /// A question waits for an answer: only GO, panic and the key map work under it.
     pub question: bool,
     /// The question is a sheet that takes the keys itself (the paste sheet's Space, arrows and
@@ -160,7 +157,6 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
     let menu = controls::menu_open(ctx);
     let place = Place {
         list: place.list && !egui::Popup::is_any_open(ctx),
-        delete: place.delete && !egui::Popup::is_any_open(ctx),
         ..place
     };
     ctx.input_mut(|input| {
@@ -272,9 +268,6 @@ fn press(
         }
         if place.question {
             return None;
-        }
-        if place.delete && types && key == Key::Delete && !modifiers.any() {
-            return once(Press::Act(Action::Delete));
         }
         if place.list && types {
             let plain = !modifiers.any();
@@ -482,7 +475,6 @@ mod tests {
         let place = |typing| Place {
             typing,
             list: true,
-            delete: false,
             question: false,
             sheet: false,
             recording: false,

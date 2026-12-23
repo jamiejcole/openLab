@@ -7577,10 +7577,10 @@ fn chosen_on_network() -> [(&'static str, Chosen); 2] {
     ]
 }
 
-/// Delete never removes a cue while a point is drawn chosen, and removes it while none is,
-/// whatever key or menu came before.
+/// Delete removes the point drawn chosen, whatever key or menu came before, and a second one
+/// never the cue.
 #[test]
-fn delete_takes_the_chosen_point_and_else_the_cue_on_a_network_fade() {
+fn delete_takes_the_chosen_point_and_never_the_cue_on_a_network_fade() {
     let keys = [
         Key::ArrowUp,
         Key::ArrowDown,
@@ -7608,7 +7608,7 @@ fn delete_takes_the_chosen_point_and_else_the_cue_on_a_network_fade() {
             assert!(points(&s) < had, "{told}: a point goes");
             if matches!(key, Key::Delete | Key::Backspace) {
                 s.key(NONE, Key::Delete);
-                assert_eq!(s.row_names().len(), rows - 1, "{told}: then the cue");
+                assert_eq!(s.row_names().len(), rows, "{told}: the cue stays again");
             }
         }
     }
@@ -7642,9 +7642,9 @@ fn an_open_menu_keeps_the_keys_from_a_network_fades_chosen_points() {
     }
 }
 
-/// A chosen point an undo took away no longer holds Delete.
+/// Once an undo took the chosen point, Delete still never removes the cue.
 #[test]
-fn delete_removes_the_cue_once_undo_took_the_chosen_point() {
+fn delete_leaves_the_cue_once_undo_took_the_chosen_point() {
     for (name, (chosen, points)) in chosen_on_network() {
         let mut s = chosen();
         let rows = s.row_names().len();
@@ -7652,6 +7652,6 @@ fn delete_removes_the_cue_once_undo_took_the_chosen_point() {
             s.key(CTRL, Key::Z);
         }
         s.key(NONE, Key::Delete);
-        assert_eq!(s.row_names().len(), rows - 1, "{name}");
+        assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }

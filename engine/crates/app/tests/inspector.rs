@@ -1067,11 +1067,13 @@ fn a_point_put_on_a_built_in_fade_is_chosen_and_delete_removes_it() {
     s.key(PLAIN, Key::Delete);
     s.settle();
     assert_eq!(points(&s), 0);
-    // Nothing is chosen now: Delete is the cue list's.
+    // Nothing is chosen now: Delete again changes nothing.
+    let before = timing(&s);
     let rows = s.row_names().len();
     s.key(PLAIN, Key::Delete);
     s.settle();
-    assert_eq!(s.row_names().len(), rows - 1);
+    assert_eq!(timing(&s), before);
+    assert_eq!(s.row_names().len(), rows);
 }
 
 /// Opens a menu of the menu bar and closes it with Escape.
@@ -3717,10 +3719,10 @@ const POINT_KEYS: [Key; 7] = [
     Key::Backspace,
 ];
 
-/// Delete never removes a cue while a point is drawn chosen, and removes it while none is,
-/// whatever key or menu came before.
+/// Delete removes the point drawn chosen, whatever key or menu came before, and a second one
+/// never the cue.
 #[test]
-fn delete_takes_the_chosen_point_and_else_the_cue_on_a_fade() {
+fn delete_takes_the_chosen_point_and_never_the_cue_on_a_fade() {
     for (name, (chosen, points)) in chosen_fade_points() {
         for (key, menu) in POINT_KEYS.iter().flat_map(|k| [(*k, false), (*k, true)]) {
             let told = format!("{name} {key:?} menu={menu}");
@@ -3741,7 +3743,7 @@ fn delete_takes_the_chosen_point_and_else_the_cue_on_a_fade() {
             if removes {
                 s.key(PLAIN, Key::Delete);
                 s.settle();
-                assert_eq!(s.row_names().len(), rows - 1, "{told}: then the cue");
+                assert_eq!(s.row_names().len(), rows, "{told}: the cue stays again");
             }
         }
     }
@@ -3765,9 +3767,9 @@ fn an_open_menu_keeps_the_keys_from_a_fades_chosen_point() {
     }
 }
 
-/// A chosen point an undo took away no longer holds Delete.
+/// Once an undo took the chosen point, Delete still never removes the cue.
 #[test]
-fn delete_removes_the_cue_once_undo_took_a_fades_chosen_point() {
+fn delete_leaves_the_cue_once_undo_took_a_fades_chosen_point() {
     for (name, (chosen, points)) in chosen_fade_points() {
         let mut s = chosen();
         let rows = s.row_names().len();
@@ -3776,6 +3778,6 @@ fn delete_removes_the_cue_once_undo_took_a_fades_chosen_point() {
         }
         s.key(PLAIN, Key::Delete);
         s.settle();
-        assert_eq!(s.row_names().len(), rows - 1, "{name}");
+        assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }

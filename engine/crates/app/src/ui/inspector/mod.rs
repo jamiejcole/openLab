@@ -477,13 +477,6 @@ impl State {
             .is_some_and(|focused| self.keys.contains(&focused))
     }
 
-    /// Whether the widget with those keys has points and none chosen: Delete is the list's.
-    pub fn leaves_delete(&self, ctx: &egui::Context) -> bool {
-        ctx.memory(|m| m.focused()).is_some_and(|focused| {
-            self.keys.contains(&focused) && crate::ui::curve::none_chosen(ctx, focused)
-        })
-    }
-
     /// A drag begins: its moves are one undo step.
     fn new_gesture(&mut self) {
         self.gesture = Some(uuid::Uuid::new_v4().to_string());

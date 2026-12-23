@@ -515,7 +515,6 @@ impl App {
             Place {
                 typing: ui.ctx().text_edit_focused(),
                 list: false,
-                delete: false,
                 question: !self.questions.is_empty(),
                 sheet: self.question().is_some_and(Question::takes_keys),
                 recording: false,
@@ -673,7 +672,6 @@ impl App {
             };
             let (place, _) = front.place(doing).unwrap_or_default();
             let place = Place {
-                delete: !typing && window.inspector.leaves_delete(&ctx),
                 page_takes_new: ctx.embed_viewports()
                     && window.settings_open
                     && matches!(
