@@ -2430,12 +2430,28 @@ fn a_hostile_or_deaf_guest_costs_its_own_link_only() {
         proof: None,
     });
     let frame = [b' '; 16 * 1024];
+    let deep = |inner: &str, by: &str| {
+        let (open, close) = by.split_once('|').unwrap();
+        format!("{}{inner}{}", open.repeat(200), close.repeat(200))
+    };
+    let deep = format!(
+        r#"{{"type":"command","id":1,"command":{}}}"#,
+        deep("", r#"{"type":"transaction","commands":[|]}"#)
+    );
+    let deep = deep.into_bytes();
     for bad in [
         vec![hello],
         vec![FromGuest::Join { workspace: None }],
         vec![FromGuest::Pong { seq: 99 }],
         vec![part(End::Whole, b"{\"type\":\"nothing\"}")],
         vec![part(End::Whole, &[0xff])],
+        // Deeper than any message, and one that ends in the middle of itself.
+        vec![
+            part(End::More, &[b'['; 16 * 1024]),
+            part(End::Whole, &[b'['; 16 * 1024]),
+        ],
+        vec![part(End::Whole, &deep)],
+        vec![part(End::Whole, &save[..20])],
         // Longer than any message, in parts.
         vec![part(End::More, &frame); 65],
         // More requests than are ever let wait, and no answer read.
@@ -2470,5 +2486,107 @@ fn a_hostile_or_deaf_guest_costs_its_own_link_only() {
     let again = l.seat(known);
     assert!(l.seated());
     drop(again);
+    l.r.s.shutdown();
+}
+
+/// What is allowed is judged once a message is whole and its turn has come: Show Mode, or a right
+/// taken away, between its first part and its last counts, and what names no cue or list of this
+/// show is refused. Ids used twice are answered twice, and a message that is taken back is
+/// none.
+#[test]
+fn rights_taken_away_in_the_middle_of_a_message_count() {
+    let mut l = linked(vec![long(1), long(2)]);
+    let joining = l.listener.state().code.unwrap();
+    let mut joined = l.seat(Credential::Code(joining));
+    let guests = &l.r.s.control().machine().collaboration.guests;
+    let key = guests.keys().next().unwrap().clone();
+    let give = |l: &mut Linked, rights| {
+        let key = key.clone();
+        l.r.host(Request::SetGuestRights { key, rights });
+    };
+    give(&mut l, CollabRights::ALL);
+    let part = |end, text: &str| FromGuest::Part {
+        stream: Stream::Ordered,
+        end,
+        sent: None,
+        bytes: text.as_bytes().to_vec(),
+    };
+    let halves = |command| {
+        let text = serde_json::to_string(&edit(RequestId(7), command)).unwrap();
+        let (a, b) = text.split_at(text.len() / 2);
+        (part(End::More, a), part(End::Whole, b))
+    };
+    // Says `what`, and gives back the answers it gets to `count` messages.
+    let say = |l: &mut Linked, mut joined: Joined, what: Vec<FromGuest>, count: usize| {
+        l.beside("answers", async move {
+            for frame in &what {
+                joined.say(frame).await.unwrap();
+            }
+            let mut answers = Vec::new();
+            while answers.len() < count {
+                if let FromHost::Part { bytes, .. } = joined.hear().await.unwrap()
+                    && let Ok(ServerMessage::Result { id, outcome }) =
+                        serde_json::from_slice(&bytes)
+                {
+                    assert_eq!(id, RequestId(7));
+                    answers.push(code(outcome));
+                }
+            }
+            (joined, answers)
+        })
+    };
+    // A person's next edit is due some time after the last.
+    l.r.time.step_ms.store(1, Ordering::Release);
+    let mut answers;
+    let (first, last) = halves(rename(1, "a"));
+    (joined, _) = say(&mut l, joined, vec![first], 0);
+    l.r.host(Request::SetShowMode { on: true });
+    (joined, answers) = say(&mut l, joined, vec![last], 1);
+    assert_eq!(answers, [Err(ErrorCode::ShowModeViewOnly)]);
+    l.r.host(Request::SetShowMode { on: false });
+
+    let (first, last) = halves(rename(1, "b"));
+    (joined, _) = say(&mut l, joined, vec![first], 0);
+    give(&mut l, CONTROL);
+    (joined, answers) = say(&mut l, joined, vec![last], 1);
+    assert_eq!(answers, [Err(ErrorCode::NeedsEdit)]);
+    give(&mut l, CollabRights::ALL);
+
+    let (first, _) = halves(rename(1, "c"));
+    let taken_back = part(End::TakenBack, "");
+    let whole =
+        |message: &ClientMessage| part(End::Whole, &serde_json::to_string(message).unwrap());
+    let strange = [
+        whole(&edit(RequestId(7), rename(77, "d"))),
+        whole(&edit(
+            RequestId(7),
+            Command::RemoveCueList {
+                id: CueListId(uuid::Uuid::from_u128(77)),
+            },
+        )),
+        whole(&ClientMessage::Close {
+            id: RequestId(7),
+            doc: Some(DocId(0)),
+            discard_changes: true,
+        }),
+    ];
+    let all: Vec<_> = [first, taken_back].into_iter().chain(strange).collect();
+    (joined, answers) = say(&mut l, joined, all, 3);
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+    assert_eq!(l.r.cue(1).name, "cue 1");
+
+    let (first, _) = halves(rename(1, "e"));
+    (joined, _) = say(&mut l, joined, vec![first], 0);
+    give(&mut l, CollabRights::NONE);
+    let ended = l.beside("the end", async move {
+        loop {
+            match joined.hear().await {
+                Ok(FromHost::Bye(why)) => return why,
+                Ok(_) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+    });
+    assert_eq!(ended, Bye::AccessEnded);
     l.r.s.shutdown();
 }

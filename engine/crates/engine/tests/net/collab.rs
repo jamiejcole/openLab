@@ -192,9 +192,10 @@ async fn work_for_a_second(ws: &mut Ws) {
         let Some(ResultData::Collaboration(state)) = ok.data else {
             panic!("{ok:?}")
         };
-        let left = state.code.expect("a code").expires_in;
-        // Whole seconds: two less is more than one.
-        if left + 2 <= *first.get_or_insert(left) {
+        // None while the next is made. Whole seconds: two less is more than one.
+        if let Some(left) = state.code.map(|code| code.expires_in)
+            && left + 2 <= *first.get_or_insert(left)
+        {
             return;
         }
         ok_call(ws, advance_by(0)).await;
