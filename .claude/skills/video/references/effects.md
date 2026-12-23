@@ -1,0 +1,10 @@
+# Video effects and blend modes
+
+The maths, ranges, packing and shader of video effects and blend modes. Nothing draws with them yet: no cue field, link message or pipeline.
+- One source for the shader: `shaders/effects.wgsl`; the same maths in Rust is the reference the tests trust (`Chain::apply`, `BlendMode::composite`). Change both together.
+- `shaders/generated/` holds `naga`'s Metal and Direct3D (shader model 5.0) texts; a test fails when they are stale (`OPENLAB_WRITE_SHADERS=1` rewrites them). `naga` is a dev-dependency only.
+- Parameters are fitted to `effects::ranges` in `Effect::op` alone. An effect at its neutral values becomes no operation; `Chain::is_plain` means the plain draw is to be used, which is what keeps it bit for bit.
+- At most 8 operations: affine colour (colour, exposure, tint, invert, temperature), power (gamma), key, shutter. Arithmetic is on stored values, on straight colour, clamped after each.
+- A mode other than Normal is blended in the shader with a copy of what is below, then drawn with the usual premultiplied "over": `below + (B - below) x alpha x opacity`. The backdrop is taken as opaque, so what draws it must be too.
+- The shader reads single texels and filters them itself (`naga`'s Direct3D samplers need more than shader model 5.0).
+- Not proven by these tests: that the shader computes what the Rust does, and that either system's compiler takes the generated text.
