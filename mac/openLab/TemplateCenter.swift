@@ -348,7 +348,8 @@ final class TemplateCenter {
         setBusy(true)
         controller.say(nil)
         // What is typed in the inspector goes into the template, as it goes into a saved file.
-        guard await app.commitEdits(doc) else {
+        // Show Mode or a close may have taken the sheet away meanwhile.
+        guard await app.commitEdits(doc), saver === controller else {
             setBusy(false)
             return
         }

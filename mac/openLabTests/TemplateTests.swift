@@ -457,8 +457,12 @@ final class TemplateTests: XCTestCase {
         try await saveAsTemplate(wc, "House")
         XCTAssertTrue(running(wc, cue), "saving a template stops nothing")
 
+        templates.showSaveAs(for: wc)
+        XCTAssertNotNil(wc.window?.attachedSheet)
         await wc.requestShowMode(true)
         await assertEventually { wc.isShowMode }
+        XCTAssertNil(templates.saver, "Show Mode cancels the sheet")
+        XCTAssertNil(wc.window?.attachedSheet)
         let delegate = AppDelegate()
         delegate.appController = app
         menuDelegate = delegate
