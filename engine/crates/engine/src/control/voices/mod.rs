@@ -1077,7 +1077,9 @@ mod rate;
 pub(in crate::control) use rate::{Wish, respeed};
 mod replan;
 
-pub(super) use chains::{ChainCommand, Installed};
+pub(super) use chains::{
+    ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
+};
 pub(super) use end_time::{Planned, new_end};
 pub(super) use replan::replanned;
 

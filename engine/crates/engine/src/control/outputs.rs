@@ -532,9 +532,14 @@ impl Outputs {
                 | CommandKind::SlipVoice { voice, .. }
                 | CommandKind::EndAt { voice, .. } => self.output_of(*voice),
                 CommandKind::ShapedRamp(r) => self.output_of(r.voice),
-                CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
-                    slot_output(*patch).unwrap_or(0)
+                CommandKind::SetPatchRouting { patch, .. }
+                | CommandKind::SplitOutput { patch, .. }
+                | CommandKind::ClearOutputs { patch }
+                | CommandKind::SilenceOutputs {
+                    patch: Some(patch), ..
                 }
+                | CommandKind::SnapPatch { patch } => slot_output(*patch).unwrap_or(0),
+                CommandKind::SilenceOutputs { patch: None, .. } => 0,
                 CommandKind::RampPatch(r) => slot_output(r.patch).unwrap_or(0),
                 // A show's sweep goes to every output (`sweep_dates`), never through here.
                 CommandKind::SetMaster { .. } | CommandKind::StopShow { .. } => 0,
@@ -568,10 +573,20 @@ impl Outputs {
         commands: Vec<(SampleTime, CommandKind)>,
     ) -> Vec<(SampleTime, CommandKind)> {
         let master = self.rendered();
+        let (from, to) = (self.rate, self.rate_of(key));
         commands
             .into_iter()
-            .map(|(at, kind)| (self.local_date(key, at, master), kind))
+            .map(|(at, mut kind)| {
+                at_rate(&mut kind, from, to);
+                (self.local_date(key, at, master), kind)
+            })
             .collect()
+    }
+
+    /// Master date `at` on output `key`'s mixer, for a command that is no voice's.
+    pub fn date_on(&mut self, key: OutputKey, at: SampleTime) -> SampleTime {
+        let master = self.rendered();
+        self.local_date(key, at, master)
     }
 
     /// The one rule for the date of a command of `voice`, asked for on local sample `at` of output
@@ -775,7 +790,8 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
         }
         CommandKind::StopVoice { fade: f, .. }
         | CommandKind::Ramp { fade: f, .. }
-        | CommandKind::RampSet { fade: f, .. } => fade(f),
+        | CommandKind::RampSet { fade: f, .. }
+        | CommandKind::SilenceOutputs { fade: f, .. } => fade(f),
         CommandKind::ShapedRamp(r) => {
             if r.frames > 0 {
                 r.frames = frames(r.frames).max(1);
@@ -792,6 +808,8 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
         CommandKind::SetPatchRouting { .. }
         | CommandKind::StopShow { .. }
         | CommandKind::SnapPatch { .. }
+        | CommandKind::SplitOutput { .. }
+        | CommandKind::ClearOutputs { .. }
         | CommandKind::MoveVoice { .. }
         | CommandKind::SetMaster { .. }
         | CommandKind::Devamp { .. }
@@ -839,6 +857,9 @@ pub(super) fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
         CommandKind::SetPatchRouting { .. }
         | CommandKind::RampPatch(_)
         | CommandKind::SnapPatch { .. }
+        | CommandKind::SplitOutput { .. }
+        | CommandKind::ClearOutputs { .. }
+        | CommandKind::SilenceOutputs { .. }
         | CommandKind::StopShow { .. }
         | CommandKind::SetMaster { .. } => None,
     }

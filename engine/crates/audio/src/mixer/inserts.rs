@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Effects on a voice: the chain it plays through before its levels, what the control thread sends
+//! Effects on a voice (and, by the same crossfades and faults, on an output: `outputs.rs`): the chain it plays through before its levels, what the control thread sends
 //! to it, and what the mixer tells about it. The effects themselves are in [`crate::effects`].
 //!
 //! The control thread builds a chain ([`VoiceEffects::new`]), has it admitted by the mixer it is for
@@ -23,7 +23,7 @@ use crate::gain::{Curve, Fade, Param, Shapes};
 use crate::guests::GUEST_EFFECTS_BUDGET;
 
 use super::commands::Outbox;
-use super::{SampleTime, Shared, VoiceId};
+use super::{OutputPlace, SampleTime, Shared, VoiceId};
 
 /// The processor time one mixer's effects may take together, in millionths of one core: 30 %. A
 /// block then still has room for the voices themselves and for a burst of new effects while the
@@ -284,6 +284,8 @@ pub enum EffectEvent {
     /// The voice's effects panicked, gave a sample that is not a number, or were not made for it
     /// (other channels, another mixer). They are taken out for good and the voice plays on dry.
     Faulted { voice: VoiceId, at: SampleTime },
+    /// The same of the effects of an output: what plays through it goes on without.
+    OutputFaulted { output: OutputPlace, at: SampleTime },
 }
 
 /// What one part of a mixer's effects cost: the guests', or everybody else's.
@@ -304,6 +306,8 @@ pub(crate) struct EffectLoad {
     show_voices: usize,
     /// The frames of the last two callbacks, the latest in the low half.
     calls: AtomicU64,
+    /// Bit `k`: effects on outputs of patch `k` sound.
+    outputs: AtomicU64,
     /// Per pool slot: whether its voice only rings, and which one that is.
     slots: Box<[(AtomicBool, AtomicU64)]>,
 }
@@ -327,6 +331,20 @@ impl EffectLoad {
         let before = self.calls.load(Ordering::Relaxed) << 32;
         let frames = u64::from(u32::try_from(frames).unwrap_or(u32::MAX));
         self.calls.store(before | frames, Ordering::Relaxed);
+    }
+
+    /// The stream was opened again, with blocks of `frames` from here on.
+    pub(crate) fn expect(&self, frames: u32) {
+        let frames = u64::from(frames);
+        self.calls.store(frames << 32 | frames, Ordering::Relaxed);
+    }
+
+    pub(super) fn note_outputs(&self, sounding: u64) {
+        self.outputs.store(sounding, Ordering::Release);
+    }
+
+    pub(crate) fn sounding_patches(&self) -> u64 {
+        self.outputs.load(Ordering::Acquire)
     }
 
     /// The stream's block size: the longer of the last two callbacks, as a host's buffer may be
@@ -413,6 +431,19 @@ struct Insert {
     ending: bool,
     /// The chain's fault count when it came in.
     faults: u64,
+    /// It is on an output, not on a voice.
+    open: Option<Open>,
+}
+
+/// A chain on an output has no voice to say when its sound begins and ends: it goes by the input.
+/// Everything is judged on the chain's own ticks and on the first sample that is not 0, so no
+/// block size moves it.
+#[derive(Clone, Copy)]
+struct Open {
+    /// It is empty and costs nothing until a sample comes that is not 0.
+    asleep: bool,
+    /// Such a sample came since the last tick.
+    heard: bool,
 }
 
 impl Insert {
@@ -425,6 +456,104 @@ impl Insert {
             level: Param::new(1.0),
             ending: false,
             faults,
+            open: None,
+        }
+    }
+
+    /// Empty again, and waiting for sound.
+    fn sleep(&mut self) {
+        self.fx.chain.reset();
+        self.level.set(1.0);
+        self.ending = false;
+        if let Some(open) = &mut self.open {
+            *open = Open {
+                asleep: true,
+                heard: false,
+            };
+        }
+    }
+
+    /// [`Self::run`] on an output.
+    fn run_open(
+        &mut self,
+        planar: &mut [f32],
+        stride: usize,
+        len: usize,
+        gain: &mut [f32],
+        shapes: &mut Shapes,
+    ) {
+        let rate = u64::from(self.fx.rate);
+        let channels = self.fx.chain.channels();
+        let mut at = 0;
+        while at < len {
+            let part = planar.get_mut(at..).unwrap_or_default();
+            let n = self.fx.chain.frames_to_tick().min(len - at);
+            let asleep = self.open.is_some_and(|o| o.asleep);
+            let ahead = if asleep { len - at } else { n };
+            let sound = first_sound(part, stride, channels, ahead);
+            if asleep {
+                let Some(first) = sound else { return };
+                // From this frame on, as a chain just made.
+                self.open = Some(Open {
+                    asleep: false,
+                    heard: true,
+                });
+                at += first;
+                continue;
+            }
+            if let Some(open) = self.open.as_mut().filter(|_| sound.is_some()) {
+                open.heard = true;
+            }
+            self.play(part, stride, n, gain, shapes);
+            at += n;
+            if self.fx.chain.frames_to_tick() != crate::effects::TICK_FRAMES {
+                continue;
+            }
+            if let Some(open) = self.open.as_mut().filter(|o| o.heard) {
+                open.heard = false;
+                self.fx.chain.resume_input();
+                if std::mem::take(&mut self.ending) {
+                    let back = super::dezip_frames(self.fx.rate);
+                    self.level.ramp_to(1.0, back, Curve::Linear);
+                }
+                continue;
+            }
+            self.fx.chain.end_input();
+            if self.fx.chain.is_quiet() {
+                self.sleep();
+            } else {
+                self.limit_tail(rate);
+            }
+        }
+    }
+
+    /// `n` frames through the chain and its level.
+    fn play(
+        &mut self,
+        part: &mut [f32],
+        stride: usize,
+        n: usize,
+        gain: &mut [f32],
+        shapes: &mut Shapes,
+    ) {
+        self.fx.chain.process(part, stride, n);
+        if self.level.steady() != Some(1.0)
+            && let Some(gain) = gain.get_mut(..n)
+        {
+            self.level.fill(gain, shapes);
+            for c in part.chunks_mut(stride) {
+                c.iter_mut().zip(gain.iter()).for_each(|(x, g)| *x *= g);
+            }
+        }
+    }
+
+    /// Starts to fade a tail that has sounded for nearly as long as one may.
+    fn limit_tail(&mut self, rate: u64) {
+        let last = u64::from(MAX_TAIL_SECONDS).saturating_sub(TAIL_FADE_SECONDS) * rate;
+        if !self.ending && self.fx.chain.tail_frames() >= last {
+            self.ending = true;
+            let fade = (TAIL_FADE_SECONDS * rate / 2).max(1);
+            self.level.ramp_to(0.0, fade, Curve::Linear);
         }
     }
 
@@ -461,6 +590,10 @@ impl Insert {
         gain: &mut [f32],
         shapes: &mut Shapes,
     ) -> Option<usize> {
+        if self.open.is_some() {
+            self.run_open(planar, stride, len, gain, shapes);
+            return None;
+        }
         let rate = u64::from(self.fx.rate);
         let mut at = 0;
         while at < len {
@@ -474,26 +607,13 @@ impl Insert {
                 self.fx.chain.end_input();
             }
             let part = planar.get_mut(at..).unwrap_or_default();
-            self.fx.chain.process(part, stride, n);
-            if self.level.steady() != Some(1.0)
-                && let Some(gain) = gain.get_mut(..n)
-            {
-                self.level.fill(gain, shapes);
-                for c in part.chunks_mut(stride) {
-                    c.iter_mut().zip(gain.iter()).for_each(|(x, g)| *x *= g);
-                }
-            }
+            self.play(part, stride, n, gain, shapes);
             at += n;
             if over && self.fx.chain.frames_to_tick() == crate::effects::TICK_FRAMES {
                 if !fading && self.fx.chain.is_quiet() {
                     return Some(at);
                 }
-                let last = u64::from(MAX_TAIL_SECONDS).saturating_sub(TAIL_FADE_SECONDS) * rate;
-                if !self.ending && self.fx.chain.tail_frames() >= last {
-                    self.ending = true;
-                    let fade = (TAIL_FADE_SECONDS * rate / 2).max(1);
-                    self.level.ramp_to(0.0, fade, Curve::Linear);
-                }
+                self.limit_tail(rate);
             }
         }
         None
@@ -504,7 +624,13 @@ impl Insert {
     }
 }
 
-/// The effects of one voice slot. Without any, [`Inserts::active`] is all that a render asks.
+/// The first of `n` frames of `planar` where a channel is not silent.
+fn first_sound(planar: &[f32], stride: usize, channels: usize, n: usize) -> Option<usize> {
+    let loud = |c: &[f32]| c.iter().take(n).position(|x| *x != 0.0);
+    planar.chunks(stride).take(channels).filter_map(loud).min()
+}
+
+/// The effects of one voice slot, or of one output. Without any, [`Inserts::active`] is all that a render asks.
 pub(super) struct Inserts {
     now: Option<Insert>,
     /// Crossfaded out of into `now` (either may be none: dry), `done` of `len` frames so far;
@@ -516,11 +642,63 @@ pub(super) struct Inserts {
     next: Option<Option<Box<AdmittedEffects>>>,
     /// Nothing sounds in them any more though the voice goes on: it is paused.
     pub(super) idle: bool,
+    /// They are on an output ([`Open`]).
+    open: bool,
 }
 
 impl Inserts {
+    /// Those of an output.
+    pub(super) const fn of_output() -> Self {
+        let mut inserts = Self::new();
+        inserts.open = true;
+        inserts
+    }
+
+    /// Whether nothing sounds in the effects of an output, so that they need not run while
+    /// nothing comes.
+    pub(super) fn rests(&self) -> bool {
+        self.len == 0
+            && self
+                .now
+                .as_ref()
+                .is_none_or(|i| i.open.is_some_and(|o| o.asleep))
+    }
+
+    pub(super) fn sleep(&mut self) {
+        if let Some(now) = &mut self.now {
+            now.sleep();
+        }
+    }
+
+    /// Those of an output are empty at once, on what was last sent for them.
+    pub(super) fn cut(&mut self, outbox: &mut Outbox) {
+        if let Some(old) = self.old.take() {
+            outbox.give_back_effects(old.fx);
+        }
+        (self.done, self.len) = (0, 0);
+        if let Some(next) = self.next.take() {
+            if let Some(now) = self.now.take() {
+                outbox.give_back_effects(now.fx);
+            }
+            self.now = next.map(|fx| self.insert(fx));
+        }
+        if let Some(now) = &mut self.now {
+            now.sleep();
+        }
+    }
+
+    fn insert(&self, fx: Box<AdmittedEffects>) -> Insert {
+        let mut insert = Insert::new(fx);
+        insert.open = self.open.then_some(Open {
+            asleep: false,
+            heard: false,
+        });
+        insert
+    }
+
     pub(super) const fn new() -> Self {
         Inserts {
+            open: false,
             now: None,
             old: None,
             done: 0,
@@ -578,7 +756,10 @@ impl Inserts {
         if silent {
             let idle = self.idle;
             self.clear(outbox);
-            self.now = fx.map(Insert::new);
+            self.now = fx.map(|fx| self.insert(fx));
+            if let Some(now) = self.now.as_mut().filter(|i| i.open.is_some()) {
+                now.sleep();
+            }
             self.idle = idle;
         } else if self.len > 0 {
             if let Some(Some(waited)) = self.next.replace(fx) {
@@ -595,7 +776,7 @@ impl Inserts {
         self.old = self.now.take();
         self.now = fx.map(|mut fx| {
             fx.chain.begin_softly();
-            Insert::new(fx)
+            self.insert(fx)
         });
         self.done = 0;
         self.len = if self.now.is_some() || self.old.is_some() {
