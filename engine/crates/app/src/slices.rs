@@ -287,6 +287,40 @@ impl Seen {
         self.end.or(file)
     }
 
+    /// Where a start trim dragged to `at` stops: short of the first marker, or of the end.
+    pub fn start_near(&self, at: f64, file: Option<f64>) -> f64 {
+        let first = self.slices.first().map(|m| m.time);
+        let end = first.or(self.end_or(file)).unwrap_or(f64::INFINITY);
+        round_ms(at.min(end - MIN_LENGTH).max(0.0))
+    }
+
+    /// Where an end trim dragged to `at` stops: past the last marker, or the start, inside the file.
+    pub fn end_near(&self, at: f64, file: f64) -> f64 {
+        let from = self.slices.last().map_or(self.start, |m| m.time);
+        round_ms(at.min(file).max((from + MIN_LENGTH).min(file)))
+    }
+
+    /// Where the marker at `from` dragged to `at` stops: short of its neighbours, the trims among
+    /// them. It stays where they leave it no room.
+    pub fn marker_near(&self, from: f64, at: f64, file: Option<f64>) -> f64 {
+        let Some(i) = self
+            .slices
+            .iter()
+            .position(|m| (m.time - from).abs() < SLACK)
+        else {
+            return from;
+        };
+        let before = i.checked_sub(1).and_then(|b| self.slices.get(b));
+        let after = self.slices.get(i + 1).map(|m| m.time);
+        let low = before.map_or(self.start, |m| m.time) + MIN_LENGTH;
+        let high = after.or(self.end_or(file)).unwrap_or(f64::INFINITY) - MIN_LENGTH;
+        if low > high {
+            return from;
+        }
+        // To the millisecond, unless that is past a neighbour.
+        round_ms(at.max(low).min(high)).max(low).min(high)
+    }
+
     /// Why the start trim cannot be at `at`.
     pub fn start_refusal(&self, at: f64, file: Option<f64>) -> Option<&'static str> {
         // Until the file's length is known only an end trim bounds the start; the engine reads a

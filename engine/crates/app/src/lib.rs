@@ -28,6 +28,7 @@ pub mod levels;
 #[path = "../../engine/src/platform/local_time.rs"]
 pub mod local_time;
 pub mod message;
+pub mod notes_keeper;
 pub mod paste;
 pub mod prefs;
 pub mod processes;

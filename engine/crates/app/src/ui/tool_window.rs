@@ -904,6 +904,7 @@ pub(crate) mod tests {
             matches!(
                 d,
                 Do::Edit(..)
+                    | Do::Notes(..)
                     | Do::Settings(_)
                     | Do::SettingsThen(..)
                     | Do::CartGrid(..)

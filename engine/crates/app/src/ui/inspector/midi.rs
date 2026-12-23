@@ -12,7 +12,9 @@ use openlab_core::{
     MidiPatchId, MscCommand, PITCH_BEND_MAX, msc_field_problem,
 };
 
-use super::{Chosen, Entry, caption, change, entry, label_sized, pick, popup_width, typed};
+use super::{
+    Chosen, Entry, caption, change, entry, label_sized, notes_keys, pick, popup_width, typed_in,
+};
 use crate::cues::{self, Field};
 use crate::ui::controls::{self as ctl, Size};
 use crate::ui::midi as shared;
@@ -536,7 +538,7 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let note = ctl::text_width(ui, strings::MIDI_SYSEX_NOTE, Size::Small).ceil();
     let width = note.max(SYSEX_WIDTH).min(ui.available_width());
     let size = egui::vec2(width, SYSEX_HEIGHT);
-    typed(
+    typed_in(
         ui,
         view,
         chosen,
@@ -549,14 +551,22 @@ fn sysex(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 }
             }))
         },
-        |text| {
-            TextEdit::multiline(text)
+        |ui, text, id, mixed| {
+            let hint = if mixed {
+                strings::MIXED
+            } else {
+                strings::MIDI_SYSEX_HINT
+            };
+            let edit = TextEdit::multiline(text)
+                .id(id)
                 .font(theme::fixed(Size::Small.font()))
-                .hint_text(strings::MIDI_SYSEX_HINT)
+                .hint_text(hint)
                 .margin(SYSEX_MARGIN)
                 .desired_width(size.x - SYSEX_MARGIN.sum().x)
                 .min_size(size)
-                .desired_rows(2)
+                .desired_rows(2);
+            // Return ends the typing, as on the Mac; Shift-Return is a new line.
+            notes_keys(ui, id, edit, |ui, edit| ui.add(edit))
         },
     );
     let look = Look::from(ui);

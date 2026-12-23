@@ -225,6 +225,8 @@ struct Draft {
     /// What the field held when typing began: text left as it was is not sent.
     shown: String,
     text: String,
+    /// What was sent of it as it was typed, for a field whose every change is an edit.
+    sent: Option<String>,
     commit: Commit,
     /// The pass it was last drawn in.
     pass: u64,
@@ -234,6 +236,8 @@ struct Draft {
     /// each an edit as they are typed, and the notes beside GO, which its Esc keeps); else it
     /// drops it.
     kept: bool,
+    /// A cue's notes: what cannot be stored of them is kept in a file.
+    notes: bool,
 }
 
 /// A type's template as the inspector's tabs show it on the settings' Cue Templates page: a cue
@@ -332,6 +336,8 @@ pub struct State {
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
     wave: time_loops::WaveState,
+    /// Peaks are asked for and have not come, for whatever cue was shown then.
+    wave_reading: bool,
     counts: time_loops::Counts,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
@@ -531,6 +537,12 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
     }
 }
 
+/// The notes being typed, of a window that goes with its workspace.
+pub(super) fn take_notes(state: &mut State) -> Option<String> {
+    let draft = state.draft.take_if(|d| d.notes)?;
+    (draft.text != draft.shown).then_some(draft.text)
+}
+
 /// Sends what is being typed now, before something that needs it: a save, a close.
 pub fn commit_now(view: &mut View<'_>) {
     if let Some(draft) = view.win.inspector.draft.take() {
@@ -545,10 +557,14 @@ pub fn commit_now(view: &mut View<'_>) {
 
 /// What is typed goes to every cue it was typed for, or, refused for one, to none.
 fn send(view: &mut View<'_>, draft: Draft) {
-    if draft.text == draft.shown {
+    if draft.text == *draft.sent.as_ref().unwrap_or(&draft.shown) {
         return;
     }
     let store = &view.doc.store;
+    if draft.notes && !draft.cues.iter().any(|id| store.cue(*id).is_some()) {
+        view.out.push(Do::NotesLost(draft.text));
+        return;
+    }
     if let Some(template) = &draft.template {
         match (draft.commit)(store, &template.cue, &draft.text) {
             Ok(command) => {
@@ -569,10 +585,33 @@ fn send(view: &mut View<'_>, draft: Draft) {
     match commands {
         Ok(commands) => {
             if let Some(command) = cues::all(commands.into_iter().flatten().collect()) {
-                view.edit(command);
+                view.out.push(match draft.cues.first() {
+                    Some(cue) if draft.notes => Do::Notes(command, *cue, draft.text),
+                    _ => Do::Edit(command, None),
+                });
             }
         }
         Err(why) => view.out.push(Do::Refuse(why.to_owned())),
+    }
+}
+
+/// Sends what is typed in a field now, without ending the typing; `join` makes the edits one undo
+/// step. `make` gives the edit whatever the cue holds: it may have the edit before still to come.
+fn send_as_typed(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    name: &str,
+    join: String,
+    make: impl Fn(&Cue, &str) -> Option<Command>,
+) {
+    let id = field_id(chosen.key, name);
+    let Some(draft) = view.win.inspector.draft.as_mut().filter(|d| d.id == id) else {
+        return;
+    };
+    draft.sent = Some(draft.text.clone());
+    let commands = chosen.iter().filter_map(|cue| make(cue, &draft.text));
+    if let Some(command) = cues::all(commands.collect()) {
+        view.out.push(Do::Edit(command, Some(join)));
     }
 }
 
@@ -859,7 +898,9 @@ fn typed_in(
     let mixed = same.is_none();
     let now = same.unwrap_or_default();
     let (shown, mut typing) = match &mine {
-        Some(draft) if draft.text != draft.shown => (draft.shown.clone(), draft.text.clone()),
+        Some(draft) if draft.sent.is_some() || draft.text != draft.shown => {
+            (draft.shown.clone(), draft.text.clone())
+        }
         _ => (now.clone(), now),
     };
     let response = add(ui, &mut typing, id, mixed);
@@ -874,10 +915,12 @@ fn typed_in(
             cues: chosen.iter().map(|c| c.id).collect(),
             shown,
             text: typing,
+            sent: mine.and_then(|d| d.sent),
             commit: Box::new(commit),
             pass,
             template: view.win.inspector.template.clone(),
             kept: name == strings::TEXT_FIELD || name == crate::ui::masthead::NOTES_FIELD,
+            notes: name == strings::NOTES || name == crate::ui::masthead::NOTES_FIELD,
         });
         if let Some(old) = old {
             send(view, old);

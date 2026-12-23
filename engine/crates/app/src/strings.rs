@@ -1531,6 +1531,25 @@ pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don't Save";
 pub const DISMISS: &str = "Dismiss";
+
+// Notes that could not be stored
+pub const NOTES_NOT_SAVED: &str = "Notes not saved";
+pub const NOTES_COPY: &str = "Copy Text";
+pub const NOTES_CUE_GONE: &str = "The cue these notes were typed for was deleted.";
+pub const NOTES_WORKSPACE_GONE: &str = "The workspace these notes were typed in has closed.";
+
+pub fn notes_refused(cue: &str, why: &str) -> String {
+    format!("The notes for \u{201c}{cue}\u{201d} could not be stored. {why}")
+}
+
+pub fn notes_kept(message: &str, file: &str) -> String {
+    format!("{message} Their text is also in {file}.")
+}
+
+/// The footer's line: the file first, or the reason would push it out.
+pub fn notes_kept_in(file: &str) -> String {
+    format!("Notes not saved: their text is in {file}")
+}
 pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
@@ -1608,6 +1627,8 @@ pub const NOT_CLOSED: &str = "The workspace was not closed";
 pub const RENUMBER_TITLE: &str = "Renumber the selected cues";
 pub const RENUMBER_START: &str = "First number";
 pub const RENUMBER_STEP: &str = "Step";
+pub const RENUMBER_PREFIX: &str = "Prefix";
+pub const RENUMBER_SUFFIX: &str = "Suffix";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
 pub const SELECT_TITLE: &str = "Choose a Cue";
 pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";

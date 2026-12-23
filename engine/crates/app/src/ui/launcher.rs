@@ -74,15 +74,15 @@ pub struct Notice<'a> {
 /// The most recents listed, as the macOS app lists.
 pub(super) const MOST: usize = 10;
 
-/// `ready`: an engine answers. `busy`: a workspace is being opened. `row`: the listed recent
+/// `ready`: an engine answers. `busy`: a workspace is being opened. `keys`: the arrows and Return
+/// are the list's. `row`: the listed recent
 /// that is selected, the first one until another is chosen; a click selects it, a double click or
 /// Return opens it. `notice`: a line under the list, with a button that forgets a recent.
 pub fn show(
     ui: &mut Ui,
     recent: &[Recent<'_>],
     notice: Option<Notice<'_>>,
-    ready: bool,
-    busy: bool,
+    (ready, busy, keys): (bool, bool, bool),
     row: &mut Option<usize>,
 ) -> Option<Action> {
     let look = Look::from(ui);
@@ -191,7 +191,7 @@ pub fn show(
         );
         let shown = recent.len().min(MOST);
         let mut at = row.filter(|at| *at < shown).unwrap_or(0);
-        if enabled && !ui.ctx().text_edit_focused() {
+        if enabled && keys && !ui.ctx().text_edit_focused() {
             let step = ui.input_mut(|i| {
                 let down = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
                 let up = i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);

@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 use crate::cues;
 use crate::effects;
+use crate::levels::Levels;
 use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +145,8 @@ impl Prop {
             Category::Io if self == Self::Stage => picture(from) && picture(to),
             Category::Io => sound(from) && sound(to),
             Category::TimeLoops => file(from) && file(to),
-            Category::Levels => same("fade") || sound(from) && sound(to),
+            // A sound cue's levels go onto a Fade as the levels it fades to.
+            Category::Levels => same("fade") || sound(from) && (sound(to) || to == "fade"),
             Category::Geometry if self == Self::FadeGeometry => same("fade"),
             Category::Geometry => picture(from) && picture(to),
             Category::Text => same("text"),
@@ -201,8 +203,9 @@ impl Prop {
                     || cues::sounds(store, source) && cues::sounds(store, cue)
             }
             Self::Levels => {
-                matches!(cue.kind, CueKind::Fade { .. })
-                    || cues::sounds(store, source) && cues::sounds(store, cue)
+                let fade = |c: &Cue| matches!(c.kind, CueKind::Fade { .. });
+                fade(source)
+                    || cues::sounds(store, source) && (fade(cue) || cues::sounds(store, cue))
             }
             _ => true,
         }
@@ -452,10 +455,15 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             }
             _ => None,
         },
-        Prop::Levels if matches!(cue.kind, CueKind::Fade { .. }) => {
+        Prop::Levels if matches!(source.kind, CueKind::Fade { .. }) => {
             kind_fields(&["levels", "patch_levels"])
         }
-        Prop::Levels => kind_fields(&["levels"]),
+        Prop::Levels => {
+            let mut to = cue.clone();
+            Levels::of(&source.kind)?.paste_onto(&mut to.kind);
+            let value = fields(&to, &["levels"]);
+            (!value.is_empty()).then(|| cues::set(cue.id, CueProperty::KindFields { value }))
+        }
         Prop::VideoGeometry => kind_fields(&[
             "fill_stage",
             "fill_style",

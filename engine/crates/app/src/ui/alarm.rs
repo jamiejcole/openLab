@@ -21,27 +21,40 @@ pub struct Shown {
 const WIDTH: f32 = 260.0;
 const INDENT: f32 = 7.0;
 
-/// Draws the alarm as the Mac's standard alert: a card over the window's middle, the icon above
-/// a bold headline and the words, one Dismiss button; true when it is dismissed.
+/// Draws the alarm over the window's middle; true when it is dismissed.
 pub fn draw(ui: &mut Ui, alarm: &Shown) -> bool {
-    let look = Look::from(&*ui);
-    let mut dismissed = false;
+    static ID: std::sync::OnceLock<egui::Id> = std::sync::OnceLock::new();
+    let id = *ID.get_or_init(|| egui::Id::unique("engine alarm"));
+    let place = (egui::Align2::CENTER_CENTER, egui::Vec2::ZERO);
+    card(ui.ctx(), id, place, alarm, &[strings::DISMISS]).is_some()
+}
+
+/// The Mac's standard alert as a card that takes no keys: the icon above a bold headline and the
+/// words, then the buttons, the first the default. The one clicked.
+pub(super) fn card(
+    ctx: &egui::Context,
+    id: egui::Id,
+    (align, offset): (egui::Align2, egui::Vec2),
+    words: &Shown,
+    buttons: &[&str],
+) -> Option<usize> {
+    let look = Look::of(ctx.theme() == egui::Theme::Dark);
+    let mut clicked = None;
     let frame = Frame::new()
         .fill(look.window)
         .stroke(egui::Stroke::new(1.0, look.line))
         .corner_radius(10)
-        .shadow(ui.ctx().global_style().visuals.popup_shadow)
+        .shadow(ctx.global_style().visuals.popup_shadow)
         .inner_margin(Margin {
             left: 15,
             right: 15,
             top: 20,
             bottom: 16,
         });
-    static ID: std::sync::OnceLock<egui::Id> = std::sync::OnceLock::new();
-    egui::Area::new(*ID.get_or_init(|| egui::Id::unique("engine alarm")))
+    egui::Area::new(id)
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ui.ctx(), |ui| {
+        .anchor(align, offset)
+        .show(ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_width(WIDTH - 30.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -76,22 +89,22 @@ pub fn draw(ui: &mut Ui, alarm: &Shown) -> bool {
                     ui.painter()
                         .galley(rect.min + egui::vec2(INDENT, 0.0), galley, look.label);
                 };
-                text(ui, &alarm.headline, super::theme::bold(13.0));
+                text(ui, &words.headline, super::theme::bold(13.0));
                 ui.add_space(10.0);
-                text(ui, &alarm.text, egui::FontId::proportional(13.0));
+                text(ui, &words.text, egui::FontId::proportional(13.0));
                 ui.add_space(16.0);
-                if Button::new(strings::DISMISS)
-                    .default_button(true)
-                    .width(width)
-                    .height(28.0)
-                    .show(ui)
-                    .clicked()
-                {
-                    dismissed = true;
+                for (at, title) in buttons.iter().enumerate() {
+                    if at > 0 {
+                        ui.add_space(8.0);
+                    }
+                    let button = Button::new(title).default_button(at == 0);
+                    if button.width(width).height(28.0).show(ui).clicked() {
+                        clicked = Some(at);
+                    }
                 }
             });
         });
-    dismissed
+    clicked
 }
 
 pub fn banner(ui: &mut Ui, view: &mut View<'_>, alarm: &Shown) {
