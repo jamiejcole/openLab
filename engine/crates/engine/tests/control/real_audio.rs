@@ -2612,6 +2612,43 @@ fn a_devamp_after_an_end_moved_during_a_loop_plays_on_to_the_new_end() {
     assert_eq!(s.stalls(), 0);
 }
 
+/// The end moved earlier while a counted loop plays (its stream has the whole cue written
+/// ahead by then), a devamp out of the loop, then the end moved later: the last slice plays on
+/// to the later end with no frame missed or played twice, and the cue follows on once there.
+#[test]
+fn an_end_moved_later_after_a_devamp_plays_on_without_a_jump() {
+    // 0.5–1 s twice, 1–2 s once.
+    let mut vamp = three_slices(10, [SKIP, PlayCount::from_stored(2), ONCE], false);
+    vamp.continue_mode = ContinueMode::AutoFollow;
+    let devamp = cue(
+        12,
+        CueKind::Devamp {
+            target: Some(id(10)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = app_show(&[vamp, audio(11, &dc_wav(4_800), 1), devamp], R48);
+    let at = crate::show::start(&mut s, 10) as usize;
+    s.run(4_800);
+    set_end(&mut s, 10, Some(1.5));
+    s.run(4_800);
+    crate::show::start(&mut s, 12);
+    s.run(24_000);
+    set_end(&mut s, 10, Some(1.75));
+    s.run(2 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        &[24_000..48_000, 48_000..84_000],
+        "one pass, then on to the later end",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
+    followed_once_at(&s, at + 60_000, "after the later end");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// Flow: the first and the last slice can be skipped. GO starts at the second slice's first
 /// frame; the cue ends at the last slice's start, and its integrated fade-out ends there: by
 /// file position, so each of the two passes of the slice before it falls into it.
