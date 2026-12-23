@@ -265,6 +265,7 @@ impl Guests {
                     message: *message,
                     sent,
                     answered,
+                    wakes: 0,
                 };
                 if let Some(seat) = self.seat(guest) {
                     seat.queue_of(&waiting.message).push_back(waiting);

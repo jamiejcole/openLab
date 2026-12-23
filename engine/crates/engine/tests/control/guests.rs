@@ -979,6 +979,91 @@ fn a_stop_calls_off_no_go_that_no_edit_holds_up() {
     assert_eq!(refused.collect::<Vec<_>>(), [called_off]);
 }
 
+/// More comes at once than a wake may start: the stop waits a wake for the GO before it, which
+/// is not refused, and what was sent after the stop still comes after it.
+#[test]
+fn a_stop_waits_for_a_go_this_wake_can_no_longer_make() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let list = list_id();
+    let to = |n| {
+        let cue = Some(id(n));
+        transport(TransportAction::SetPlayhead { list, cue })
+    };
+    let go = || transport(TransportAction::Go { list });
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    start(&mut r.s, 1);
+    g.outputs();
+    let now = Some(r.door.clock().now_ms());
+    for n in [3, 1, 3, 2] {
+        assert!(g.send(to(n), now));
+    }
+    assert!(g.send(go(), now) && g.send(stop(1), now));
+    assert!(g.send(transport(start_cue(1)), now));
+    r.s.tick();
+    assert!(!r.active(2), "a wake starts and moves four at most");
+    r.s.tick();
+    assert!(r.active(2));
+    assert_eq!(g.results(), [Ok(()); 7]);
+    assert!(r.sounds_on(1), "started again after the stop");
+}
+
+/// Playhead moves and GOs without end, from every other guest, hold a guest's stop up for a few
+/// wakes and no longer, and a wake makes no more of them for that.
+#[test]
+fn a_flood_of_moves_never_holds_a_stop_back_for_long() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut flood: Vec<Guest> = (1..=15).map(|n| r.join(n, CollabRights::ALL)).collect();
+    let mut last = r.join(16, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let list = list_id();
+    let to = |n| {
+        let cue = Some(id(n));
+        transport(TransportAction::SetPlayhead { list, cue })
+    };
+    let go = || transport(TransportAction::Go { list });
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    start(&mut r.s, 1);
+    let mut stopped_after = None;
+    // Which of what each sent is a stop: nothing else of theirs may be made without a bound.
+    let mut stops = BTreeSet::new();
+    for wake in 0..40 {
+        let now = Some(r.door.clock().now_ms());
+        for (who, g) in flood.iter_mut().enumerate() {
+            // The GO last, so that the stop after it waits for all of them.
+            for _ in 0..7 {
+                g.send(to(3), now);
+            }
+            g.send(go(), now);
+            g.send(stop(2), now);
+            stops.insert((who, g.next));
+        }
+        if wake == 5 {
+            assert!(last.send(to(3), now) && last.send(go(), now));
+            assert!(last.send(stop(1), now));
+        }
+        r.s.tick();
+        let mut made = 0;
+        for (who, g) in flood.iter_mut().enumerate() {
+            for out in g.outputs() {
+                if let GuestOutput::Message(m) = out
+                    && let ServerMessage::Result { id, outcome } = *m
+                    && !stops.contains(&(who, id.0))
+                {
+                    made += usize::from(matches!(outcome, Outcome::Ok(_)));
+                }
+            }
+        }
+        assert!(made <= 4, "{made} in one wake");
+        if wake >= 5 && !r.active(1) {
+            stopped_after.get_or_insert(wake - 5);
+        }
+        r.wait(5);
+    }
+    assert!(stopped_after.is_some_and(|w| w <= 8), "{stopped_after:?}");
+}
+
 /// A panic waits in no queue: whatever else a guest has waiting, it is carried out, and an "ok"
 /// means it was. A start sent after it is not called off.
 #[test]
