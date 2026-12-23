@@ -2579,9 +2579,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         return restingDuration(node) ?? (isStill(node) ? 0 : nil)
     }
 
-    /// Where a cue whose effects ring on stood when it ended.
+    /// Where a cue whose effects ring on stood when it ended. One that played to its end stands there: the last
+    /// time heard of it came a moment before.
     private func tailStand(_ node: CueNode) -> ProgressItem? {
-        store.isRingingOut(node.id) ? store.tailStands[node.id] : nil
+        guard store.isRingingOut(node.id), let stood = store.tailStands[node.id] else { return nil }
+        guard let left = stood.remaining, left < 0.15 else { return stood }
+        return ProgressItem(cue: stood.cue, elapsed: stood.elapsed + left, remaining: 0, position: stood.position)
     }
 
     private func isStill(_ node: CueNode) -> Bool {

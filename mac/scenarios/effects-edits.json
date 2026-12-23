@@ -10,7 +10,7 @@
     {"shot": "added"},
     {"focus": "effect-window"},
     {"shot": "added-window"},
-    {"drag": "effect-graph", "from": [0.575, 0.5], "to": [0.62, 0.25]},
+    {"drag": "effect-graph", "from": [0.534, 0.5], "to": [0.62, 0.25]},
     {"shot": "band-dragged"},
     {"type": "effect-param-band_2.gain", "text": "6", "enter": true},
     {"click": "effect-param-band_2.on"},
@@ -24,7 +24,7 @@
     {"focus": "workspace"},
     {"choose": "effect-add", "item": "Reverb"},
     {"shot": "two-effects"},
-    {"drag": "effect-row-2", "from": [0.6, 0.5], "to": [0.6, 2.2]},
+    {"drag": "effect-row-2", "from": [0.6, 0.5], "to": [0.6, -1.2]},
     {"shot": "reordered"},
     {"click": "effect-row-remove-2"},
     {"shot": "one-off"},
@@ -32,6 +32,13 @@
     {"menu_command": "undo"},
     {"menu_command": "undo"},
     {"menu_command": "undo"},
-    {"shot": "adds-undone"}
+    {"shot": "adds-undone"},
+    {"select": "2"},
+    {"click": "effect-row-edit-1"},
+    {"click": "effect-row-edit-4"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"shot": "show-mode"},
+    {"focus": "effect-window"},
+    {"shot": "show-mode-window"}
   ]
 }

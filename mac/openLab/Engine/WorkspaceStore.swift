@@ -43,7 +43,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var cueStates: [ModelID: CueRunState] = [:]
     /// The cues that have ended and still sound: their effects ring on (AUD-16). None of them runs.
     @Published private(set) var tailing: Set<ModelID> = []
-    /// Where each of those stood when it ended, for the Duration cell that keeps the time while it rings.
+    /// Where a cue stood when it last ended, until it starts again. The engine says that its effects ring on a
+    /// moment after it says that it ended, and the Duration cell keeps the time while they do.
     private(set) var tailStands: [ModelID: ProgressItem] = [:]
     /// The audio effects this engine has; nil from an engine without any.
     @Published private(set) var effects: EffectCatalogue?
@@ -654,6 +655,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             // nothing once all is quiet, so an item taken for an ended cue would never be cleared.
             let live = shown.filter { item in cueStates[item.cue].map { Self.keepsProgress($0.state) } ?? true }
             progress = Dictionary(live.map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
+            // A cue that has ended can leave the progress before the engine says that it ended.
+            for (cue, stood) in old where progress[cue] == nil { tailStands[cue] = stood }
             let oldLoaded = loadedAt
             loadedAt = Dictionary(
                 shown.compactMap { item in
@@ -728,7 +731,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             s.cueStates.map { ($0.cue, CueRunState(state: $0.state, reason: $0.reason)) }, uniquingKeysWith: { $1 })
         // Where a cue already ringing stood is not in a snapshot: its row shows its duration, tinted.
         tailing = Set(s.cueStates.filter { $0.tailing == true }.map(\.cue))
-        tailStands = tailStands.filter { tailing.contains($0.key) }
+        tailStands = tailStands.filter { !(cueStates[$0.key].map { Self.keepsProgress($0.state) } ?? false) }
         problems = Dictionary(s.problems.map { ($0.cue, $0.problems) }, uniquingKeysWith: { $1 })
         groupWarnings = Set(s.groupWarnings)
         // The engine reports them again after a snapshot.
@@ -904,18 +907,18 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 cues.insert(cue)
                 if rings == true {
                     tailing.insert(cue)
-                    if let stood = progress[cue] ?? tailStands[cue] { tailStands[cue] = stood }
-                } else if tailing.remove(cue) != nil {
-                    tailStands[cue] = nil
+                } else {
+                    tailing.remove(cue)
                 }
+                if Self.keepsProgress(state) { tailStands[cue] = nil }
                 // A paused or stopping cue keeps its (frozen or elapsed) progress: the engine still
                 // reports it, and dropping it here would only have the next `progress` put it back.
                 if state != .loaded, loadedAt[cue] != nil {
                     loadedAt[cue] = nil
                     progressEnded.insert(cue)
                 }
-                if !Self.keepsProgress(state), progress[cue] != nil {
-                    progress[cue] = nil
+                if !Self.keepsProgress(state), let stood = progress.removeValue(forKey: cue) {
+                    tailStands[cue] = stood
                     progressEnded.insert(cue)
                 }
                 // Stop, Reset and Panic end the countdowns with the run (no last `progress` comes).

@@ -37,6 +37,7 @@ final class EffectParamControl: NSObject, NSTextFieldDelegate {
         field.controlSize = .small
         field.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         field.widthAnchor.constraint(equalToConstant: 62).isActive = true
+        field.heightAnchor.constraint(equalToConstant: 23).isActive = true
         field.toolTip = loc("effect.value.tip")
         field.scrub = GeometryField.Scrub(
             step: Self.scrubStep, range: 0...1, whole: false,
@@ -231,6 +232,8 @@ final class EffectEditorView: NSView {
         if dim { label.textColor = .secondaryLabelColor }
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.setContentHuggingPriority(.required, for: .horizontal)
+        // Stretched to its row's height, a label draws its words at the top of it.
+        label.setContentHuggingPriority(.required, for: .vertical)
         return label
     }
 

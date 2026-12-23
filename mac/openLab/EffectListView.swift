@@ -231,6 +231,7 @@ final class EffectRowView: NSView {
         remove.image = Icon.fieldClear.image(loc("effect.remove"))
         remove.contentTintColor = .secondaryLabelColor
         name.lineBreakMode = .byTruncatingTail
+        name.usesSingleLineMode = true
         name.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         name.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         let stack = NSStackView(views: [check, edit, name, remove])
@@ -273,8 +274,10 @@ final class EffectRowView: NSView {
                         .foregroundColor: MarkColour.caution,
                     ]))
         }
+        let oneLine = NSMutableParagraphStyle()
+        oneLine.lineBreakMode = .byTruncatingTail
+        words.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: words.length))
         name.attributedStringValue = words
-        name.lineBreakMode = .byTruncatingTail
         name.toolTip = words.string
         check.state = row.isOn ? .on : .off
         check.isEnabled = !locked && row.canTick

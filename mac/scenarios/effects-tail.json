@@ -1,5 +1,5 @@
 {
-  "about": "A cue whose reverb rings on (#786), dark: the short cue playing, then ended with its reverb sounding (its own mark, its time standing, the cell tinted), and once it is silent; the long one stopped by hand.",
+  "about": "A cue whose reverb rings on (#786), dark: the short cue playing, then ended with its reverb sounding (its own mark, its time standing, the cell tinted), and once it is silent; started again over its own tail; its effect's window while it plays.",
   "show": "Effects",
   "media": {"media/a.wav": 30, "media/short.wav": 2},
   "window": {"width": 1200, "height": 800},
@@ -12,12 +12,17 @@
     {"shot": "ringing"},
     {"advance": 8},
     {"shot": "silent"},
-    {"select": "2"},
+    {"select": "7"},
     {"key": "space"},
-    {"advance": 3},
-    {"select": "2"},
-    {"key": "s"},
+    {"advance": 2.5},
+    {"select": "7"},
+    {"key": "space"},
     {"advance": 0.5},
-    {"shot": "stopped-ringing"}
+    {"shot": "started-over-its-tail"},
+    {"select": "7"},
+    {"tab": "audioFx"},
+    {"click": "effect-row-edit-1"},
+    {"focus": "effect-window"},
+    {"shot": "window-while-it-plays"}
   ]
 }

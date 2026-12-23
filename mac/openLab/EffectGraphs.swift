@@ -60,6 +60,19 @@ class EffectGraph: NSView {
             ])
     }
 
+    /// Draws a grid of `seconds` in four parts, and gives the area they are drawn over.
+    func timeGrid(_ seconds: Double) -> NSRect {
+        let room = bounds.insetBy(dx: 10, dy: 0)
+        for n in 0...4 {
+            let x = (room.minX + room.width * CGFloat(n) / 4).rounded() + 0.5
+            rule(from: NSPoint(x: x, y: 0), to: NSPoint(x: x, y: bounds.height), Self.grid)
+            guard (1...3).contains(n) else { continue }
+            let text = String(format: "%g", seconds * Double(n) / 4) + " " + loc("effect.unit.s")
+            caption(text, at: NSPoint(x: x + 3, y: bounds.height - 14))
+        }
+        return room
+    }
+
     /// Strokes the curve through `points`, and fills between it and `base` faintly.
     func curve(_ points: [NSPoint], base: CGFloat, colour: NSColor = EffectGraph.line) {
         guard let first = points.first, let last = points.last else { return }
@@ -266,13 +279,7 @@ final class DelayGraph: EffectGraph {
 
     override func drawGraph() {
         let across = seconds
-        let room = bounds.insetBy(dx: 10, dy: 0)
-        for n in 0...4 {
-            let x = (room.minX + room.width * CGFloat(n) / 4).rounded() + 0.5
-            rule(from: NSPoint(x: x, y: 0), to: NSPoint(x: x, y: bounds.height), Self.grid)
-            let text = EffectText.number(across * Double(n) / 4, unit: "s") + " " + loc("effect.unit.s")
-            if n < 4 { caption(text, at: NSPoint(x: x + 3, y: 3)) }
-        }
+        let room = timeGrid(across)
         let middle = (bounds.height / 2).rounded() + 0.5
         rule(from: NSPoint(x: 0, y: middle), to: NSPoint(x: bounds.width, y: middle), Self.strongGrid)
         let most = bounds.height / 2 - 8
@@ -305,13 +312,7 @@ final class ReverbGraph: EffectGraph {
 
     override func drawGraph() {
         let across = seconds
-        let room = bounds.insetBy(dx: 10, dy: 0)
-        for n in 0...4 {
-            let x = (room.minX + room.width * CGFloat(n) / 4).rounded() + 0.5
-            rule(from: NSPoint(x: x, y: 0), to: NSPoint(x: x, y: bounds.height), Self.grid)
-            let text = EffectText.number(across * Double(n) / 4, unit: "s") + " " + loc("effect.unit.s")
-            if n < 4 { caption(text, at: NSPoint(x: x + 3, y: 3)) }
-        }
+        let room = timeGrid(across)
         let start = number("pre_delay") / 1000
         let wet = min(number("mix") / 50, 1)
         let dry = min(2 - number("mix") / 50, 1)

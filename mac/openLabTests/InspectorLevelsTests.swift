@@ -3519,6 +3519,7 @@ final class AudioEffectsTests: XCTestCase {
     private static let mic = id(5)
     private static let fadeOfGone = id(6)
     private static let short = id(7)
+    private static let next = id(8)
 
     private var rig: Rig!
     private var wc: WorkspaceWindowController!
@@ -3555,8 +3556,9 @@ final class AudioEffectsTests: XCTestCase {
 
     // MARK: Using the app
 
-    private func show(_ cue: ModelID, tab: String = "audioFx") {
-        wc.cueList.select([cue])
+    private func show(_ cue: ModelID, tab: String = "audioFx") async {
+        wc.cueList.selectAsUser([cue])
+        await assertEventually("the inspector shows it") { self.vc.cue?.id == cue && self.tabs.contains(tab) }
         vc.tabView.selectTabViewItem(withIdentifier: tab)
         wc.window?.contentView?.layoutSubtreeIfNeeded()
     }
@@ -3612,7 +3614,7 @@ final class AudioEffectsTests: XCTestCase {
     /// Flow 1: an Audio cue with no effects → the equaliser chosen in the add menu → a row, ticked, and its
     /// window; in the least window a long name shortens and the buttons stay; undo takes the row and the window.
     func testAddingAnEqualiserShowsItsRowAndWindowAndUndoTakesBothAway() async throws {
-        show(Self.plain)
+        await show(Self.plain)
         XCTAssertEqual(vc.cueEffects.list.note.stringValue, loc("effect.none"))
         XCTAssertFalse(vc.cueEffects.list.note.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(
@@ -3629,7 +3631,7 @@ final class AudioEffectsTests: XCTestCase {
 
         // The least window: another cue's long name is cut, its buttons whole and inside the row.
         wc.window?.setContentSize(NSSize(width: 800, height: 500))
-        show(Self.full)
+        await show(Self.full)
         let long = rows[4]
         long.layoutSubtreeIfNeeded()
         XCTAssertLessThan(long.name.frame.width, long.name.attributedStringValue.size().width, "the name is cut")
@@ -3639,7 +3641,7 @@ final class AudioEffectsTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(frame.width + 1, button.intrinsicContentSize.width)
         }
 
-        show(Self.plain)
+        await show(Self.plain)
         _ = await store.undo()
         await assertEventually("the row went") { self.rows.isEmpty }
         XCTAssertTrue(effects(Self.plain).isEmpty)
@@ -3649,7 +3651,7 @@ final class AudioEffectsTests: XCTestCase {
     /// Flow 2 (what the app does): a band dragged on the curve moves its handle and its values at every step, is
     /// one undo step, and a value is also typed; one past the range is held, one that is no number is refused.
     func testABandDraggedOnTheCurveIsSetLiveAndIsOneUndoStep() async throws {
-        show(Self.full)
+        await show(Self.full)
         rows[0].edit.performClick(nil)
         let window = try window(Self.full, 0)
         let graph = try XCTUnwrap(window.editor.graph as? EqGraph)
@@ -3692,7 +3694,7 @@ final class AudioEffectsTests: XCTestCase {
     /// Flow 3 (what the app does): two effects → the second dragged above the first, one unticked; the order and
     /// the tick are the engine's, each one undo step; a row dropped where it was sends nothing.
     func testAnEffectIsUntickedAndDraggedAboveAnotherEachInOneStep() async throws {
-        show(Self.full)
+        await show(Self.full)
         let ids = effects(Self.full).map(\.id)
         rows[0].check.performClick(nil)
         await assertEventually("unticked") { self.effects(Self.full)[0].isOn == false }
@@ -3716,13 +3718,27 @@ final class AudioEffectsTests: XCTestCase {
         try move(rows[2], NSPoint(x: middle.x, y: middle.y + 6))
         try release(rows[2], NSPoint(x: middle.x, y: middle.y + 6))
         XCTAssertEqual(undoable, sent, "dropped where it was")
+
+        // Saved, closed and opened again: the order, the ticks and the settings are what they were.
+        _ = await store.redo()
+        await assertEventually { self.effects(Self.full).map(\.id) == [ids[1], ids[0]] + ids[2...] }
+        let held = effects(Self.full)
+        guard case .success = await store.save(), let path = store.document?.path else { return XCTFail("not saved") }
+        let engine = rig.testEngine
+        let doc = rig.doc
+        _ = await engine.app.send({ .close(id: $0, doc: doc, discardChanges: true) })
+        close()
+        rig = Rig(engine: engine, workspace: try await engine.open(path: path))
+        let connected = await rig.connect()
+        XCTAssertTrue(connected)
+        XCTAssertEqual(effects(Self.full), held)
     }
 
     /// Flow 8 (what the app does): a Fade aimed at a cue with effects lists them unticked and is broken; one
     /// ticked, the target's settings taken, one value changed: the Fade holds them and the target is as it was.
     /// A target with none says so; an effect the target lost marks the Fade and says why.
     func testAFadeListsItsTargetsEffectsTakesTheirSettingsAndSaysWhenOneIsGone() async throws {
-        show(Self.fade, tab: "fadeAudioFx")
+        await show(Self.fade, tab: "fadeAudioFx")
         let target = effects(Self.full)
         XCTAssertEqual(fadeRows.map(\.row.id), target.map(\.id), "the target's, in its order")
         XCTAssertEqual(fadeRows.map(\.check.state), Array(repeating: .off, count: 5))
@@ -3762,7 +3778,7 @@ final class AudioEffectsTests: XCTestCase {
         gone.remove.performClick(nil)
         await assertEventually { !self.effects(Self.fade).contains { $0.id == target[0].id } }
 
-        show(Self.fadeOfPlain, tab: "fadeAudioFx")
+        await show(Self.fadeOfPlain, tab: "fadeAudioFx")
         XCTAssertTrue(fadeRows.isEmpty)
         XCTAssertFalse(vc.fadeRate.note.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(vc.fadeRate.note.stringValue, loc("inspector.audioFx.none"))
@@ -3772,15 +3788,19 @@ final class AudioEffectsTests: XCTestCase {
     /// Flow 9 (what the app does): a Mic cue and a Video cue with sound have the same tab, and an effect added
     /// there is the cue's.
     func testMicAndVideoCuesHaveTheSameEffectsTab() async throws {
-        show(Self.mic)
+        await show(Self.mic)
         XCTAssertEqual(names, [loc("effect.kind.eq")])
         try add("compressor")
         await assertEventually { self.effects(Self.mic).map(\.kind) == ["eq", "compressor"] }
 
         try await open("VideoSound")
         let video = try XCTUnwrap(store.model?.cueLists.first?.cues.first { $0.kindType == "video" }?.id)
-        await assertEventually("its sound was probed") { self.store.mediaDurations[video]?.hasSound == true }
-        show(video)
+        await assertEventually("its sound was probed") {
+            // The engine's probes are background work, waited for by an advance.
+            try? await self.rig.advance()
+            return self.store.mediaDurations[video]?.hasSound == true
+        }
+        await show(video)
         XCTAssertEqual(tabs.last, "audioFx")
         try add("reverb")
         await assertEventually { self.effects(video).map(\.kind) == ["reverb"] }
@@ -3790,12 +3810,12 @@ final class AudioEffectsTests: XCTestCase {
     /// Flow 10: several cues selected have no effects tab. Show Mode coming on in the middle of a drag lets go of
     /// it: what follows of that press changes nothing, and the window can be read, not changed.
     func testSeveralCuesHaveNoEffectsTabAndShowModeLetsGoOfADragUnderWay() async throws {
-        show(Self.full)
+        await show(Self.full)
         rows[3].edit.performClick(nil)
         let window = try window(Self.full, 3)
-        wc.cueList.select([Self.plain, Self.full])
-        XCTAssertFalse(tabs.contains("audioFx"))
-        show(Self.full)
+        wc.cueList.selectAsUser([Self.plain, Self.full])
+        await assertEventually("no such tab") { !self.tabs.contains("audioFx") }
+        await show(Self.full)
 
         let mix = try XCTUnwrap(window.editor.controls["mix"])
         let middle = mix.slider.bounds.midY
@@ -3820,7 +3840,7 @@ final class AudioEffectsTests: XCTestCase {
     /// A value typed and not entered is taken as the window closes; the window of a cue that is deleted goes, and
     /// the workspace closing takes the rest.
     func testATypedValueIsTakenAsItsWindowClosesAndAWindowGoesWithItsCue() async throws {
-        show(Self.full)
+        await show(Self.full)
         rows[2].edit.performClick(nil)
         rows[1].edit.performClick(nil)
         XCTAssertEqual(vc.effectWindows.open.count, 2)
@@ -3830,7 +3850,7 @@ final class AudioEffectsTests: XCTestCase {
         await assertEventually { self.effects(Self.full)[2].value("time")?.doubleValue == 500 }
         XCTAssertEqual(vc.effectWindows.open.count, 1)
 
-        show(Self.short)
+        await show(Self.short)
         rows[0].edit.performClick(nil)
         XCTAssertEqual(vc.effectWindows.open.count, 2)
         _ = await store.send(command: .removeCue(Self.full))
@@ -3876,32 +3896,185 @@ final class AudioEffectsTests: XCTestCase {
         }
     }
 
-    /// Flow 4 (what the row shows): the engine says a stopped cue still sounds → its own mark, its time standing
-    /// where it stopped in a tinted cell, and it is not counted as running; the mark goes when it falls silent.
-    func testACueThatEndedAndStillSoundsShowsTheTailMarkAndItsTimeStands() async throws {
-        let entry = { (state: String, tailing: Bool) in
-            try ServerMessage.decode(
-                """
-                {"type":"runtime","seq":\(self.store.runtimeSeq + 1),"changes":[{"type":"cue_state",\
-                "cue":"\(Self.short.raw)","state":"\(state)","tailing":\(tailing)}]}
-                """)
-        }
-        guard case .success = await store.transport(.start(cue: Self.short)) else { return XCTFail("start") }
-        try await rig.advance(1)
-        await assertEventually("it plays") { self.store.progress[Self.short]?.elapsed ?? 0 > 0.9 }
+    // MARK: Heard
+
+    /// The loudest the first device output gets in `seconds`, a tenth after now (the test tone is at 440 Hz).
+    private func heard(_ seconds: Double = 0.3) async throws -> Float {
+        try await rig.advance(0.1)
+        rig.wire.resetDevicePeaks()
+        try await rig.advance(seconds)
+        return rig.wire.devicePeaks.values.compactMap(\.first).max() ?? 0
+    }
+
+    private func transport(_ action: TransportAction) async {
+        if case .failure(let e) = await store.transport(action) { XCTFail("\(action): \(e)") }
+    }
+
+    private func mark(_ cue: ModelID) -> CueStateStyle { store.stateMark(cue).style }
+    private static let running = CueStateStyle.style(for: .running)
+
+    /// Flow 2: the cue plays → a band at its tone turned down 12 dB in the window → the output falls as much
+    /// within a moment and the cue plays on. Flow 3: the tick off → back as it was, no gap.
+    func testABandTurnedDownWhileTheCuePlaysIsHeardAndTheTickTakesItOut() async throws {
+        await show(Self.plain)
+        try add("eq")
+        await assertEventually { self.effects(Self.plain).count == 1 }
+        await transport(.start(cue: Self.plain))
+        let flat = try await heard()
+        XCTAssertGreaterThan(flat, 0.01)
+        let band = try window(Self.plain, 0).editor.controls
+        band["band_2.on"]?.tick.performClick(nil)
+        try type(try XCTUnwrap(band["band_2.freq"]?.field), "440", then: Self.enter)
+        try type(try XCTUnwrap(band["band_2.gain"]?.field), "-12", then: Self.enter)
+        await assertEventually { self.effects(Self.plain)[0].value("band_2.gain")?.doubleValue == -12 }
+        let cut = try await heard()
+        XCTAssertEqual(20 * log10(cut / flat), -12, accuracy: 0.5)
+        XCTAssertEqual(mark(Self.plain), Self.running)
+
+        rows[0].check.performClick(nil)
+        await assertEventually { self.effects(Self.plain)[0].isOn == false }
+        let bypassed = try await heard()
+        XCTAssertEqual(20 * log10(bypassed / flat), 0, accuracy: 0.2)
+    }
+
+    /// Flow 4: a cue with a reverb stopped → its time stands in a tinted cell and its row has the ringing mark
+    /// while the sound falls; started again it shows as running beside the old tail; ended by itself it rings
+    /// too, and the mark goes once it is silent.
+    func testAStoppedCueShowsTheTailMarkWhileItRingsAndThenNone() async throws {
         let node = try XCTUnwrap(wc.cueList.nodes[Self.short])
-        let stood = wc.cueList.durationText(node)
-        XCTAssertEqual(store.receive(try entry("idle", true)), .applied)
-        XCTAssertEqual(store.stateMark(Self.short).style, .tailing)
-        XCTAssertEqual(wc.cueList.durationText(node), stood, "the time stands")
+        await transport(.start(cue: Self.short))
+        let played = try await heard(0.9)
+        await assertEventually("it plays") { self.store.progress[Self.short]?.elapsed ?? 0 > 0.9 }
+        await transport(.stop(cue: Self.short, fadeOut: nil))
+        try await rig.advance(0.3)
+        await assertEventually("it rings") { self.mark(Self.short) == .tailing }
         let bar = try XCTUnwrap(wc.cueList.durationProgress(node))
-        XCTAssertEqual(bar.fraction, 0.5, accuracy: 0.05)
+        XCTAssertEqual(bar.fraction, 0.5, accuracy: 0.05, "where it stopped")
         XCTAssertEqual(bar.colour, MarkColour.caution)
+        let stood = wc.cueList.durationText(node)
+        XCTAssertNotEqual(stood, CueTime.running(2))
         XCTAssertFalse(store.anyActive(), "it does not count as running")
-        XCTAssertEqual(store.receive(try entry("running", true)), .applied)
-        XCTAssertEqual(store.stateMark(Self.short).style, .style(for: .running), "started afresh beside its tail")
-        XCTAssertEqual(store.receive(try entry("idle", false)), .applied)
-        XCTAssertEqual(store.stateMark(Self.short).style, .style(for: .idle))
+        let ringing = try await heard()
+        XCTAssertGreaterThan(ringing, 0.0001)
+        XCTAssertLessThan(ringing, played)
+        XCTAssertEqual(wc.cueList.durationText(node), stood, "the time stands")
+
+        await transport(.start(cue: Self.short))
+        try await rig.advance(0.2)
+        await assertEventually("afresh beside its tail") { self.mark(Self.short) == Self.running }
+        try await rig.advance(2.2)
+        await assertEventually("its file ended") { self.mark(Self.short) == .tailing }
+        try await rig.advance(12)
+        await assertEventually("silent") { self.mark(Self.short) == .style(for: .idle) }
         XCTAssertNil(wc.cueList.durationProgress(node))
+        XCTAssertEqual(wc.cueList.durationText(node), CueTime.running(2))
+        let silent = try await heard()
+        XCTAssertLessThan(silent, 0.0001)
+    }
+
+    /// Flow 5: a cue with a reverb set to auto-follow → its file ends → the next cue starts there and then, and the
+    /// first rings on under it. Flow 7: a looping cue with a delay paused → its echoes die away and its time stands
+    /// still; resumed, it plays on from there.
+    func testTheNextCueStartsAtTheFilesEndAndAPausedCuesEchoesDieAway() async throws {
+        _ = await store.send(command: .setProperty(Self.short, .continueMode("auto_follow")))
+        await transport(.start(cue: Self.short))
+        try await rig.advance(1.9)
+        XCTAssertEqual(mark(Self.next), .style(for: .idle), "not before the file's end")
+        try await rig.advance(0.4)
+        await assertEventually("the next plays, the first rings") {
+            self.mark(Self.next) == Self.running && self.mark(Self.short) == .tailing
+        }
+        await transport(.hardStopAll)
+        try await rig.advance(0.1)
+
+        await show(Self.plain)
+        try add("delay")
+        await assertEventually { self.effects(Self.plain).count == 1 }
+        await transport(.start(cue: Self.plain))
+        let playing = try await heard()
+        await transport(.pause(cue: Self.plain))
+        let echoing = try await heard(0.4)
+        XCTAssertGreaterThan(echoing, 0.001, "its echoes sound")
+        let node = try XCTUnwrap(wc.cueList.nodes[Self.plain])
+        let stood = wc.cueList.durationText(node)
+        try await rig.advance(20)
+        let still = try await heard()
+        XCTAssertLessThan(still, 0.0001, "they have died away")
+        XCTAssertEqual(mark(Self.plain), .style(for: .paused))
+        XCTAssertEqual(wc.cueList.durationText(node), stood, "its time stands")
+        await transport(.resume(cue: Self.plain))
+        let again = try await heard()
+        XCTAssertEqual(20 * log10(again / playing), 0, accuracy: 6)
+        XCTAssertEqual(mark(Self.plain), Self.running)
+    }
+
+    /// Flow 6: Hard Stop on a ringing cue silences it and takes its mark at once; a panic while it plays leaves
+    /// nothing ringing; a panic with only a tail left silences that too. Flow 12: so does a lost device, and
+    /// nothing sounds when it is back.
+    func testHardStopPanicAndALostDeviceLeaveNothingRinging() async throws {
+        func ring() async throws {
+            await transport(.start(cue: Self.short))
+            try await rig.advance(1)
+            await transport(.stop(cue: Self.short, fadeOut: nil))
+            try await rig.advance(0.3)
+            await assertEventually("it rings") { self.mark(Self.short) == .tailing }
+        }
+        try await ring()
+        await transport(.hardStop(cue: Self.short))
+        let cut = try await heard()
+        XCTAssertLessThan(cut, 0.0001)
+        await assertEventually("its mark went") { self.store.tailing.isEmpty }
+
+        await transport(.start(cue: Self.short))
+        try await rig.advance(0.5)
+        await transport(.panic)
+        try await rig.advance(3.2)
+        let panicked = try await heard()
+        XCTAssertLessThan(panicked, 0.0001)
+        XCTAssertTrue(store.tailing.isEmpty)
+
+        try await ring()
+        await transport(.panic)
+        try await rig.advance(3.2)
+        await assertEventually("the tail alone is panicked") { self.store.tailing.isEmpty }
+
+        try await ring()
+        guard case .success = await rig.testEngine.request(.loseDevice()) else { return XCTFail("lose_device") }
+        try await rig.advance(0.5)
+        await assertEventually("lost with its device") { self.store.tailing.isEmpty }
+        guard case .success = await rig.testEngine.request(.restoreDevice()) else { return XCTFail("restore_device") }
+        try await rig.advance(3)
+        let back = try await heard()
+        XCTAssertLessThan(back, 0.0001, "nothing until GO")
+    }
+
+    /// Flow 8, heard: a Fade ticked for its target's equaliser and set to cut the tone → GO → it glides down over
+    /// the Fade's time; the window of the target goes on showing what is stored.
+    func testAFadeGlidesABandOfItsTarget() async throws {
+        await show(Self.plain)
+        try add("eq")
+        await assertEventually { self.effects(Self.plain).count == 1 }
+        await show(Self.fadeOfPlain, tab: "fadeAudioFx")
+        await assertEventually { self.fadeRows.count == 1 }
+        fadeRows[0].check.performClick(nil)
+        await assertEventually { self.effects(Self.fadeOfPlain).first?.isOn == true }
+        fadeRows[0].edit.performClick(nil)
+        let band = try window(Self.fadeOfPlain, 0).editor.controls
+        band["band_2.on"]?.tick.performClick(nil)
+        try type(try XCTUnwrap(band["band_2.freq"]?.field), "440", then: Self.enter)
+        try type(try XCTUnwrap(band["band_2.gain"]?.field), "-12", then: Self.enter)
+        await assertEventually { self.effects(Self.fadeOfPlain)[0].value("band_2.gain")?.doubleValue == -12 }
+
+        await transport(.start(cue: Self.plain))
+        let flat = try await heard()
+        await transport(.start(cue: Self.fadeOfPlain))
+        try await rig.advance(1.4)
+        let midway = 20 * log10(try await heard(0.1) / flat)
+        XCTAssertLessThan(midway, -1)
+        XCTAssertGreaterThan(midway, -11)
+        try await rig.advance(2)
+        let end = 20 * log10(try await heard() / flat)
+        XCTAssertEqual(end, -12, accuracy: 0.5)
+        XCTAssertEqual(effects(Self.plain)[0].value("band_2.gain")?.doubleValue, 0, "stored as it was")
     }
 }

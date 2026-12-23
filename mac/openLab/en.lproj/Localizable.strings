@@ -827,6 +827,9 @@
 "warnings.device.patch_device_unusable" = "Listed, but openLab cannot use it, so the cues routed to it cannot play. Workspace Settings > Audio says why.";
 "warnings.systemOutputNone" = "The Mac has no output device selected, so the cues on patches set to the system output cannot play. Choose an output in the Mac’s Sound settings, or another device for those patches in Workspace Settings > Audio.";
 "warning.notice.audio_track_missing" = "The audio track chosen for it is not in its file; the file’s first track plays.";
+"warning.notice.effects_over_budget" = "There was no room for all of its audio effects. Use fewer effects at once, or a longer buffer on the audio device.";
+"warning.notice.effects_failed" = "Its audio effects could not be made ready, so it plays without them. Start it again to try once more.";
+"warning.notice.effect_fault" = "Its audio effects failed while it played, so it played on without them. Start it again to have them back.";
 "warning.notice.underrun" = "The disk could not keep up, so it went silent for a moment and plays on late from there.";
 "warning.notice.disk_behind" = "Disk reads are falling behind: cues playing from disk may drop out or play late.";
 "warning.notice.wall_clock_missed" = "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late.";
@@ -1553,7 +1556,7 @@
 "inspector.timecode.endBeforeStart" = "The end time cannot come before the start time.";
 "inspector.timecode.refused" = "The timecode setting was not accepted.";
 "inspector.videoFx.none" = "There are no video effects to set yet.";
-"inspector.audioFx.none" = "There are no sound effects to fade.";
+"inspector.audioFx.none" = "There are no audio effects to fade.";
 "inspector.text.editor" = "Text";
 "inspector.text.font" = "Font, size and style";
 "inspector.text.fontMissing" = "%@ is not installed; shown in another font";
