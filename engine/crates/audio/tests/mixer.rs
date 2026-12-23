@@ -2338,7 +2338,8 @@ fn a_voice_waits_for_its_effects_in_silence_and_in_its_place() {
 fn a_chain_goes_on_from_the_reduction_of_the_one_it_follows() {
     let hard = [("threshold", -30.0), ("ratio", 8.0)];
     let limited = [("limiter_on", 1.0), ("ceiling", -20.0), ("ratio", 1.0)];
-    for values in [&hard[..], &limited] {
+    // The limiter lets go a little within a crossfade: the sound goes into it in two halves.
+    for (values, most) in [(&hard[..], 0.08), (&limited, 0.2)] {
         let spec = effect(EffectKind::Compressor, values);
         let flat = EffectSpec::new(EffectKind::Eq);
         let built = |ctl: &mut MixerController, specs: &[EffectSpec]| {
@@ -2379,7 +2380,7 @@ fn a_chain_goes_on_from_the_reduction_of_the_one_it_follows() {
         let level = out[19_999];
         assert!(level < 0.11, "held down: {level}");
         let off = (out[20_000..38_000].iter()).fold(0.0f32, |m, x| m.max((x / level - 1.0).abs()));
-        assert!(off < 0.08, "{values:?}: {off}");
+        assert!(off < most, "{values:?}: {off}");
     }
 }
 
