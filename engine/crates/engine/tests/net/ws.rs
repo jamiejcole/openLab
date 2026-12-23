@@ -410,8 +410,10 @@ async fn a_valid_hello_is_welcomed_with_a_snapshot() {
             protocol_version,
             doc,
             snapshot: Some(snapshot),
-            ..
+            workspaces: None,
+            effects: Some(effects),
         }) => {
+            assert_eq!(*effects, openlab_core::EffectCatalogue::new());
             assert_eq!(protocol_version, PROTOCOL_VERSION);
             assert_eq!(doc, Some(DOC));
             assert_eq!(snapshot.revision, 7);

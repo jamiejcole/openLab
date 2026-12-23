@@ -492,10 +492,12 @@ final class StatusLogTests: XCTestCase {
         await log.refresh()
         XCTAssertFalse(log.rows.isEmpty)
         push(rig.store, logEntry(rig.store.logSeq + 50, "a late record of the old run"))
-        guard case .welcome(_, let snapshot) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(_, let snapshot, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome fixture")
         }
-        rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot))  // a new run's first frame
+        rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot, effects: nil))  // a new run's first frame
         XCTAssertTrue(log.rows.isEmpty, "the old run's records are gone")
         push(rig.store, logEntry(1, "first after restart"))
         await assertEventually { log.rows.contains { $0.message == "first after restart" } }
@@ -507,12 +509,14 @@ final class StatusLogTests: XCTestCase {
         let rig = try Rig.offline()
         push(rig.store, logEntry(7))
         XCTAssertEqual(rig.store.logSeq, 7)
-        guard case .welcome(_, let snapshot) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(_, let snapshot, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome fixture")
         }
         rig.store.receive(.snapshot(snapshot))
         XCTAssertEqual(rig.store.logSeq, 7)
-        rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot))
+        rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot, effects: nil))
         XCTAssertEqual(rig.store.logSeq, 0)
     }
 
@@ -552,10 +556,12 @@ final class StatusLogTests: XCTestCase {
         let late = LogWindowController(store: rig.store)
         XCTAssertTrue(late.rows.map(\.message).contains(lost))
         // A new run drops the old records and keeps the notes.
-        guard case .welcome(_, let snapshot) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard
+            case .welcome(_, let snapshot, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome"))
+        else {
             return XCTFail("welcome fixture")
         }
-        rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot))
+        rig.store.receive(.welcome(protocolVersion: 1, snapshot: snapshot, effects: nil))
         XCTAssertEqual(log.rows.map(\.message), [lost, "after the GO"])
     }
 

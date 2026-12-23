@@ -610,7 +610,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @discardableResult
     func receive(_ message: ServerMessage) -> ApplyOutcome {
         switch message {
-        case .welcome(_, let snapshot):
+        case .welcome(_, let snapshot, _):
             // A new connection may be a new engine run, whose records count from 1 again; a same-run
             // resync (`snapshot`) keeps the number, or the first entry after it could not show a gap.
             logSeq = 0
@@ -887,7 +887,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         var noticed = false
         for change in changes {
             switch change {
-            case .cueState(let cue, let state, let reason):
+            case .cueState(let cue, let state, let reason, _):
                 cueStates[cue] = CueRunState(state: state, reason: reason)
                 cues.insert(cue)
                 // A paused or stopping cue keeps its (frozen or elapsed) progress: the engine still

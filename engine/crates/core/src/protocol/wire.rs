@@ -652,6 +652,10 @@ pub enum RuntimeChange {
         state: WireCueState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<WireBrokenReason>,
+        /// The cue's effects still sound after it ended (a reverb dying away). Always false for
+        /// now: effects do not play yet. Absent: false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        tailing: bool,
     },
     /// The cue's full list of static problems; empty when it has none.
     Problems {
@@ -827,6 +831,7 @@ impl RuntimeChange {
                 cue: *cue,
                 state: (*state).into(),
                 reason: engine.state_reason(*cue, *state).map(Into::into),
+                tailing: false,
             },
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,

@@ -1081,6 +1081,7 @@ mod tests {
             cue: cue_id(n),
             state,
             reason: None,
+            tailing: false,
         }
     }
 
@@ -1461,6 +1462,7 @@ mod tests {
                 cue: cue_id(1),
                 state: WireCueState::Broken,
                 reason: None,
+                tailing: false,
             }],
             problems: vec![],
             group_warnings: vec![],

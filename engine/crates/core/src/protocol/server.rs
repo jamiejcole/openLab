@@ -14,6 +14,7 @@ use super::{
 };
 use crate::command::CommandError;
 use crate::cue::Cue;
+use crate::effects::EffectCatalogue;
 use crate::model::{
     CueId, CueListId, NetworkPatch, NetworkPatchId, NetworkProtocol, OutputPatch, PatchId,
     Workspace, WorkspaceId, WorkspaceSettings,
@@ -60,6 +61,10 @@ pub enum ServerMessage {
         snapshot: Option<Box<Snapshot>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspaces: Option<Vec<WorkspaceInfo>>,
+        /// The effects this engine has, with their parameters and ranges, for the client's
+        /// editors. Only on a connection bound to a workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effects: Option<Box<EffectCatalogue>>,
     },
     /// The whole state again, after the `snapshot` request (or a resync). A client replaces
     /// everything it holds.
@@ -1136,6 +1141,9 @@ pub struct CueStateEntry {
     pub state: WireCueState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<WireBrokenReason>,
+    /// As in the `cue_state` runtime change.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tailing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

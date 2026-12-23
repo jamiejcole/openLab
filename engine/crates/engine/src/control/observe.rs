@@ -741,7 +741,9 @@ impl DocCx<'_> {
         use WireCueState::{PreWaiting, Running, Stopping};
         for change in changes {
             match change {
-                RuntimeChange::CueState { cue, state, reason } => {
+                RuntimeChange::CueState {
+                    cue, state, reason, ..
+                } => {
                     let at = (self.doc.id, *cue);
                     let before = self.eng.observe.states.get(&at).copied();
                     if *state == Idle {

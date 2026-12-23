@@ -104,6 +104,7 @@ fn snapshot() -> Snapshot {
             cue: cue_id(10),
             state: WireCueState::Running,
             reason: None,
+            tailing: false,
         }],
         problems: vec![CueProblems {
             cue: cue_id(11),
@@ -1421,6 +1422,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             doc: Some(DocId(3)),
             snapshot: Some(Box::new(snapshot())),
             workspaces: None,
+            effects: Some(Box::default()),
         }),
     );
     add(
@@ -1430,6 +1432,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             doc: None,
             snapshot: None,
             workspaces: Some(workspace_list()),
+            effects: None,
         }),
     );
     add(
@@ -1781,6 +1784,18 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "runtime_state_tailing",
+        server(ServerMessage::Runtime {
+            seq: 43,
+            changes: vec![RuntimeChange::CueState {
+                cue: cue_id(10),
+                state: WireCueState::Idle,
+                reason: None,
+                tailing: true,
+            }],
+        }),
+    );
+    add(
         "runtime",
         server(ServerMessage::Runtime {
             seq: 43,
@@ -1789,11 +1804,13 @@ fn fixtures() -> Vec<(String, Sample)> {
                     cue: cue_id(10),
                     state: WireCueState::Broken,
                     reason: Some(WireBrokenReason::DeviceLost),
+                    tailing: false,
                 },
                 RuntimeChange::CueState {
                     cue: cue_id(11),
                     state: WireCueState::PreWaiting,
                     reason: None,
+                    tailing: false,
                 },
                 RuntimeChange::Problems {
                     cue: cue_id(10),
@@ -4006,6 +4023,7 @@ fn engine_actions_map_to_runtime_changes() {
             cue: c,
             state: WireCueState::PostWaiting,
             reason: None,
+            tailing: false,
         })
     );
     assert_eq!(
@@ -5168,6 +5186,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
                 cue: c,
                 state,
                 reason: None,
+                tailing: false,
             }]),
         );
     }
@@ -5177,6 +5196,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             cue: c,
             state: WireCueState::Broken,
             reason: Some(reason),
+            tailing: false,
         };
         add(&name, runtime(vec![change]));
     }
@@ -5187,6 +5207,7 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             cue: c,
             state: WireCueState::Paused,
             reason: Some(WireBrokenReason::DeviceLost),
+            tailing: false,
         }]),
     );
     for code in all_error_codes() {
@@ -6172,6 +6193,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                 cue: c,
                 state,
                 reason: Some(wire),
+                tailing: false,
             }),
             "{changes:?}"
         );
@@ -6190,6 +6212,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
                     cue: c,
                     state: WireCueState::Paused,
                     reason: None,
+                    tailing: false,
                 }),
                 "{changes:?}"
             );
@@ -6219,6 +6242,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
             cue: c,
             state: WireCueState::Broken,
             reason: None,
+            tailing: false,
         }]
     );
     // A reason is only ever attached to a broken state.
@@ -6233,6 +6257,7 @@ fn a_broken_state_change_carries_the_engines_reason() {
             cue: c,
             state: WireCueState::Running,
             reason: None,
+            tailing: false,
         })
     );
 }
@@ -6960,6 +6985,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
                 cue,
                 state: WireCueState::PostWaiting,
                 reason: Some(WireBrokenReason::VoiceRejected),
+                tailing: true,
             })
             .collect(),
         problems: cues

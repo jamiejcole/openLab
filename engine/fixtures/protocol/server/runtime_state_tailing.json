@@ -1,0 +1,12 @@
+{
+  "type": "runtime",
+  "seq": 43,
+  "changes": [
+    {
+      "type": "cue_state",
+      "cue": "00000000-0000-0000-0000-00000000000a",
+      "state": "idle",
+      "tailing": true
+    }
+  ]
+}

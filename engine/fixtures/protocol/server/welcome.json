@@ -464,5 +464,397 @@
         "channels": 2
       }
     ]
+  },
+  "effects": {
+    "max_per_cue": 8,
+    "max_per_output": 4,
+    "kinds": [
+      {
+        "kind": "eq",
+        "params": [
+          {
+            "key": "high_pass.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "high_pass.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 80.0,
+            "unit": "hz"
+          },
+          {
+            "key": "high_pass.slope",
+            "type": "choice",
+            "values": [
+              12.0,
+              24.0
+            ],
+            "default": 12.0,
+            "unit": "db_per_octave"
+          },
+          {
+            "key": "low_shelf.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "low_shelf.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 100.0,
+            "unit": "hz"
+          },
+          {
+            "key": "low_shelf.gain",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "band_1.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "band_1.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 200.0,
+            "unit": "hz"
+          },
+          {
+            "key": "band_1.gain",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "band_1.q",
+            "type": "number",
+            "min": 0.1,
+            "max": 18.0,
+            "default": 1.0,
+            "unit": "none"
+          },
+          {
+            "key": "band_2.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "band_2.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 800.0,
+            "unit": "hz"
+          },
+          {
+            "key": "band_2.gain",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "band_2.q",
+            "type": "number",
+            "min": 0.1,
+            "max": 18.0,
+            "default": 1.0,
+            "unit": "none"
+          },
+          {
+            "key": "band_3.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "band_3.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 2500.0,
+            "unit": "hz"
+          },
+          {
+            "key": "band_3.gain",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "band_3.q",
+            "type": "number",
+            "min": 0.1,
+            "max": 18.0,
+            "default": 1.0,
+            "unit": "none"
+          },
+          {
+            "key": "band_4.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "band_4.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 6000.0,
+            "unit": "hz"
+          },
+          {
+            "key": "band_4.gain",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "band_4.q",
+            "type": "number",
+            "min": 0.1,
+            "max": 18.0,
+            "default": 1.0,
+            "unit": "none"
+          },
+          {
+            "key": "high_shelf.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "high_shelf.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 8000.0,
+            "unit": "hz"
+          },
+          {
+            "key": "high_shelf.gain",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "low_pass.on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "low_pass.freq",
+            "type": "number",
+            "min": 20.0,
+            "max": 20000.0,
+            "default": 12000.0,
+            "unit": "hz"
+          },
+          {
+            "key": "low_pass.slope",
+            "type": "choice",
+            "values": [
+              12.0,
+              24.0
+            ],
+            "default": 12.0,
+            "unit": "db_per_octave"
+          },
+          {
+            "key": "output",
+            "type": "number",
+            "min": -24.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          }
+        ]
+      },
+      {
+        "kind": "compressor",
+        "params": [
+          {
+            "key": "threshold",
+            "type": "number",
+            "min": -60.0,
+            "max": 0.0,
+            "default": -18.0,
+            "unit": "db"
+          },
+          {
+            "key": "ratio",
+            "type": "number",
+            "min": 1.0,
+            "max": 20.0,
+            "default": 3.0,
+            "unit": "ratio"
+          },
+          {
+            "key": "attack",
+            "type": "number",
+            "min": 0.1,
+            "max": 200.0,
+            "default": 10.0,
+            "unit": "ms"
+          },
+          {
+            "key": "release",
+            "type": "number",
+            "min": 5.0,
+            "max": 2000.0,
+            "default": 120.0,
+            "unit": "ms"
+          },
+          {
+            "key": "knee",
+            "type": "number",
+            "min": 0.0,
+            "max": 24.0,
+            "default": 6.0,
+            "unit": "db"
+          },
+          {
+            "key": "makeup",
+            "type": "number",
+            "min": 0.0,
+            "max": 24.0,
+            "default": 0.0,
+            "unit": "db"
+          },
+          {
+            "key": "limiter_on",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "ceiling",
+            "type": "number",
+            "min": -24.0,
+            "max": 0.0,
+            "default": -1.0,
+            "unit": "db"
+          }
+        ]
+      },
+      {
+        "kind": "delay",
+        "params": [
+          {
+            "key": "time",
+            "type": "number",
+            "min": 1.0,
+            "max": 2000.0,
+            "default": 350.0,
+            "unit": "ms"
+          },
+          {
+            "key": "feedback",
+            "type": "number",
+            "min": 0.0,
+            "max": 95.0,
+            "default": 30.0,
+            "unit": "percent"
+          },
+          {
+            "key": "high_cut",
+            "type": "number",
+            "min": 1000.0,
+            "max": 20000.0,
+            "default": 8000.0,
+            "unit": "hz"
+          },
+          {
+            "key": "ping_pong",
+            "type": "switch",
+            "default": false
+          },
+          {
+            "key": "mix",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 25.0,
+            "unit": "percent"
+          }
+        ]
+      },
+      {
+        "kind": "reverb",
+        "params": [
+          {
+            "key": "size",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 50.0,
+            "unit": "percent"
+          },
+          {
+            "key": "decay",
+            "type": "number",
+            "min": 0.2,
+            "max": 20.0,
+            "default": 2.0,
+            "unit": "s"
+          },
+          {
+            "key": "pre_delay",
+            "type": "number",
+            "min": 0.0,
+            "max": 200.0,
+            "default": 20.0,
+            "unit": "ms"
+          },
+          {
+            "key": "damping",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 50.0,
+            "unit": "percent"
+          },
+          {
+            "key": "low_cut",
+            "type": "number",
+            "min": 20.0,
+            "max": 1000.0,
+            "default": 100.0,
+            "unit": "hz"
+          },
+          {
+            "key": "width",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 100.0,
+            "unit": "percent"
+          },
+          {
+            "key": "mix",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 20.0,
+            "unit": "percent"
+          }
+        ]
+      }
+    ]
   }
 }

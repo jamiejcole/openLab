@@ -676,6 +676,7 @@ impl Conn {
                         doc: self.doc,
                         snapshot: Some(snapshot),
                         workspaces: None,
+                        effects: Some(Box::default()),
                     };
                 }
                 Ok(Some(ServerMessage::Workspaces { workspaces })) => {
@@ -684,6 +685,7 @@ impl Conn {
                         doc: None,
                         snapshot: None,
                         workspaces: Some(workspaces),
+                        effects: None,
                     };
                 }
                 Ok(Some(ServerMessage::Result {

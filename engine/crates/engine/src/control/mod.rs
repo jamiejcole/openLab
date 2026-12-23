@@ -1482,6 +1482,7 @@ impl Doc {
                 cue,
                 state: state.into(),
                 reason: self.model.engine().state_reason(cue, state).map(Into::into),
+                tailing: false,
             })
             .collect();
         let problems = self

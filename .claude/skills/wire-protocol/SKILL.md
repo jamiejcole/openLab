@@ -28,6 +28,8 @@ Behaviour, ordering and limits are in `docs/protocol.md` (read the sections for 
 - Test-only requests (`advance`, `lose_device`, `restore_device`, `set_default_device`, `drop_out`) never exist in a release build; `mac/scripts/verify-bundle.sh` checks.
 - Touching `engine/fixtures/protocol/` or `engine/crates/core/src/protocol` triggers the mac PR checks (`scripts/paths.sh`) and the app's real-engine tests in the dev Mac gate (`scripts/mac-local-gate.sh`).
 
+The effect catalogue (`EffectCatalogue`, core `effects/catalogue.rs`) goes to each workspace connection in `welcome.effects`: keys, ranges, units and defaults, never words. A new kind or parameter changes the `welcome` fixture and needs a name in both apps.
+
 `set_cue_template` and `set_cue_template_property` are model commands (fixtures `command_set_cue_template*.json`); the template travels in the `settings` upsert as `cue_templates`.
 
 ## Related

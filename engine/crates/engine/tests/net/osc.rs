@@ -1054,6 +1054,7 @@ async fn disconnect_frees_the_session() {
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1156,6 +1157,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(2),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1183,6 +1185,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(2),
                 state: WireCueState::Idle,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1205,6 +1208,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
                 cue: id(1),
                 state: WireCueState::Running,
                 reason: None,
+                tailing: false,
             }],
         })
         .await
@@ -1593,6 +1597,7 @@ async fn updates_to_a_subscriber_are_not_held_to_the_byte_budget_of_a_stranger()
                         WireCueState::Running
                     },
                     reason: None,
+                    tailing: false,
                 }],
             })
             .await

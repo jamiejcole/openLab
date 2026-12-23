@@ -38,7 +38,7 @@ final class WorkspaceKeyMapTests: XCTestCase {
     }
 
     func testTheSnapshotDecodesTheSelectedCueKeys() throws {
-        guard case .welcome(_, let snap) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard case .welcome(_, let snap, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
             return XCTFail("welcome")
         }
         let ws = snap.workspace
