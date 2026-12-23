@@ -3821,8 +3821,7 @@ fn a_patch_brought_back_by_undo_shows_its_device() {
     s.click_at(at.center(), NONE);
     s.settle();
     let pick = (s.h.query_all_by_label(words::SYSTEM_OUTPUT))
-        .filter(|n| n.accesskit_node().role() != Role::ComboBox)
-        .last()
+        .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
         .unwrap()
         .rect()
         .center();

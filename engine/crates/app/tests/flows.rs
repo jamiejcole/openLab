@@ -7830,8 +7830,7 @@ fn down_in_a_new_list_window_goes_on_from_the_cue_stands_by() {
     let foot =
         s.h.query_all_by_label_contains(&s.store().workspace().cue_lists[0].name)
             .map(|n| n.rect())
-            .filter(|r| r.top() > last.bottom())
-            .last();
+            .rfind(|r| r.top() > last.bottom());
     let foot = foot.expect("the list window's foot");
     s.click_at(pos2(foot.right() + 120.0, foot.center().y), NONE);
     s.settle();
