@@ -40,9 +40,14 @@ use crate::persist::BoundedThreads;
 
 /// How long a code is good for.
 const CODE_LIFE: Duration = Duration::from_secs(10 * 60);
-/// The least time between two connections taken from the system: closing one costs little, not
-/// nothing. The rest wait in the system's queue, a known computer among them for under a second.
-const ACCEPT_PACE: Duration = Duration::from_millis(5);
+/// Connections the system may keep for this thread (it may allow fewer: 128 on a Mac). One that
+/// finds no room there tries again only after a second, then ever later.
+const SYSTEM_QUEUE: i32 = 1024;
+/// So many connections are taken at once, then none for [`ACCEPT_PAUSE`]. Closing one costs
+/// little, not nothing. Measured on Linux with 600 sockets connecting without end: a known
+/// computer joins in 0.13 s and this thread takes 7 % of a core; with no pause, 85 %.
+const ACCEPT_BATCH: u32 = 32;
+const ACCEPT_PAUSE: Duration = Duration::from_millis(5);
 /// Accepted links.
 const MAX_LINKS: usize = 16;
 /// How long ending every link may take when sharing is switched off.
@@ -393,6 +398,18 @@ impl Shared {
     }
 }
 
+/// When to stop taking connections for a moment ([`ACCEPT_BATCH`]).
+#[derive(Default)]
+struct Pace(u32);
+
+impl Pace {
+    /// One more was taken: how long to take no other.
+    fn taken(&mut self) -> Option<Duration> {
+        self.0 = (self.0 + 1) % ACCEPT_BATCH;
+        (self.0 == 0).then_some(ACCEPT_PAUSE)
+    }
+}
+
 /// A place at the door, given back when dropped.
 struct AtDoor {
     shared: Arc<Shared>,
@@ -578,6 +595,7 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
 
     let mut tasks = JoinSet::new();
     let mut next_accept = Instant::now();
+    let mut pace = Pace::default();
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     {
@@ -606,7 +624,9 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
                     listener.accept().await
                 } => match accepted {
                     Ok((tcp, from)) => {
-                        next_accept = Instant::now() + ACCEPT_PACE;
+                        if let Some(pause) = pace.taken() {
+                            next_accept = Instant::now() + pause;
+                        }
                         match AtDoor::take(shared, from.ip().to_canonical()) {
                             Ok(door) => {
                                 tasks.spawn(serve(shared.clone(), host.clone(), tcp, from, door));
@@ -683,7 +703,7 @@ fn listen(bind: IpAddr, port: u16) -> io::Result<TcpListener> {
         #[cfg(unix)]
         socket.set_reuse_address(true)?;
         socket.bind(&address.into())?;
-        socket.listen(128)?;
+        socket.listen(SYSTEM_QUEUE)?;
         socket.set_nonblocking(true)?;
         TcpListener::from_std(socket.into())
     };
@@ -1548,6 +1568,16 @@ mod tests {
         );
         // One line for the first; the rest are counted until ten seconds have passed.
         assert_eq!(host.log_text().matches("refused").count(), 1);
+    }
+
+    /// A known computer behind a full queue waits for the pauses of those before it.
+    #[test]
+    fn a_crowd_in_the_system_s_queue_costs_a_tenth_of_a_second() {
+        let mut pace = Pace::default();
+        let waited: Duration = (0..600).filter_map(|_| pace.taken()).sum();
+        assert!(waited <= Duration::from_millis(100), "{waited:?}");
+        // And a flood is still held back, to 6400 a second.
+        assert!(waited >= Duration::from_millis(90), "{waited:?}");
     }
 
     /// Eight strangers connecting as fast as they can: only so many handshakes are begun for them,
