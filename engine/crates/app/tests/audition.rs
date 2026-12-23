@@ -1025,3 +1025,40 @@ fn go_straight_after_always_audition_is_switched_goes_where_the_window_says() {
         quiet(&mut s);
     }
 }
+
+/// While always audition is on a cart tile's start button still plays its cue in the show, and the
+/// cart's GO, which is the app's own, auditions it.
+#[test]
+fn a_cart_tiles_start_button_plays_in_the_show_while_always_audition_is_on() {
+    let mut s = show();
+    in_headphones(&mut s);
+    always(&mut s, true);
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(strings::NEW_CART);
+    s.settle();
+    let at = s.at(&strings::empty_tile(1, 1)).center();
+    let file = s.dir.path().join("Audition/media/d.wav");
+    s.drop_files_at(at, &[file]);
+    let place = openlab_core::CartPosition { row: 1, column: 1 };
+    let on_tile =
+        |s: &Screen| openlab_app::cues::cart_cue(s.store(), s.window().list, place).map(|c| c.id);
+    s.until("the tile's cue", |s| {
+        on_tile(s).is_some_and(|id| s.store().state(id).state == WireCueState::Idle)
+    });
+    let id = on_tile(&s).unwrap();
+    let title = openlab_app::cues::title(s.store(), s.store().cue(id).unwrap());
+
+    s.click(&strings::start_tile(&title));
+    s.settle();
+    let (in_house, in_phones) = heard(&mut s);
+    assert_eq!(s.store().state(id).state, WireCueState::Running);
+    assert!(s.store().auditioning.is_empty());
+    assert!(in_house > 0.05 && in_phones == 0.0);
+    quiet(&mut s);
+
+    s.click_at(s.row(&title).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    only_in_headphones(&mut s, "the cart's GO");
+    assert!(s.store().auditioning.contains(&id));
+}
