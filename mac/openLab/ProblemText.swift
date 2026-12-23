@@ -53,10 +53,21 @@ enum ProblemText {
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 
+    /// Whether `w` is about the effects on an output of a patch, not about a cue's own: the engine keeps it in
+    /// force while it is so, and its text names the output.
+    static func isOfOutputEffects(_ w: WireWarning) -> Bool {
+        w.type == "notice" && w.json["cue"]?.stringValue == nil && w.json["patch"]?.stringValue != nil
+            && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
+    }
+
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
             if isOfOutputEffects(w), let text = text(for: "warning.output.\(code)") { return fill(text, w.json, label) }
+            // A notice of a cue's trigger with no cue is about a list or cart that starts itself.
+            if w.json["cue"] == nil, let text = text(for: "warning.notice.\(code).list") {
+                return fill(text, w.json, label)
+            }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -172,15 +183,12 @@ enum ProblemText {
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
-        "effects_failed",
+        "effects_failed", "effect_fault",
     ]
 
-    /// Whether a notice is about the effects on an output of a patch: the engine keeps it in force while it is so,
-    /// and its text names the output.
-    static func isOfOutputEffects(_ w: WireWarning) -> Bool {
-        w.type == "notice" && w.json["patch"]?.stringValue != nil
-            && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
-    }
+    /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that
+    /// text is their second line, so the row says which one.
+    static let listNamingNotices: Set<String> = ["wall_clock_missed", "list_trigger_clash"]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.
@@ -209,8 +217,9 @@ enum ProblemText {
     /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
     /// less the system's error number ("(os error 61)"); nil for any other notice.
     static func namedDetail(_ w: WireWarning) -> String? {
-        guard w.type == "notice",
-            detailQuotingNotices.contains(w.json["code"]?.stringValue ?? "") || isOfOutputEffects(w),
+        let code = w.json["code"]?.stringValue ?? ""
+        let names = detailQuotingNotices.contains(code) || (w.json["cue"] == nil && listNamingNotices.contains(code))
+        guard w.type == "notice", names,
             var message = w.json["message"]?.stringValue, !message.isEmpty
         else { return nil }
         while let r = message.range(of: #"\s*\(os error -?\d+\)"#, options: .regularExpression) {

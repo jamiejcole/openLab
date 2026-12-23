@@ -69,7 +69,8 @@ extension AppController {
             return TimecodeIncomingRow(
                 id: "\(doc.raw):\(list.id.raw)", list: list.name, workspace: workspace,
                 source: sourceText(settings, model: model), state: status?.state, problem: status?.problem,
-                code: TimecodeInputText.frame(status, format: settings.format), detail: detail, mismatch: seen != nil || off,
+                code: TimecodeInputText.frame(status, format: settings.format), detail: detail,
+                mismatch: seen != nil || off,
                 freewheelLeft: share, onStop: settings.onStop,
                 order: status?.state == .running || status?.state == .freewheel
                     ? store.timecodeRunSince[list.id] ?? 0 : 0)

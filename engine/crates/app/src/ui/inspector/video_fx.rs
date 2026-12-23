@@ -124,7 +124,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 
 /// The blend mode and the add menu, over the cue's effects down to the tab's foot.
 fn cue_column(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let width = ui.max_rect().width();
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
@@ -206,7 +206,7 @@ fn fade_column(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let target = target_effects(view, cue);
     let any = target.iter().any(|e| e.kind().is_some());
     let button = ui
-        .add_enabled_ui(!view.doc.show_mode() && any, |ui| {
+        .add_enabled_ui(!view.doc.edit_locked() && any, |ui| {
             Button::new(words::TAKE)
                 .size(Size::Small)
                 .width(whole.width())

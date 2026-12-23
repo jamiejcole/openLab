@@ -59,6 +59,26 @@ final class WarningsTests: XCTestCase {
                 + #"{"type":"problems","cue":"\#(cue)","problems":[{"type":"media_missing","media":"\#(media)"}]}"#)
     }
 
+    /// A cue list whose time of day passed unstarted: the engine's notice has no cue and names the list in its
+    /// text, so the row says which one; a cue's row is titled with the cue and quotes nothing.
+    func testAMissedTimeOfDayOfAListNamesTheList() async throws {
+        try await make()
+        func missed(_ label: String, cue: String = "") -> String {
+            let text =
+                #"time of day: \#(label) was not started: its time passed while the clock was not followed "#
+                + "(asleep, held up, set, or skipped by a time change)"
+            return #"{"type":"warning","warning":{"type":"notice","code":"wall_clock_missed","message":"\#(text)"\#(cue)}}"#
+        }
+        try runtime(missed(#"cue list \"Second\""#))
+        try runtime(missed("cue 1", cue: #","cue":"\#(rain)""#))
+        let rows = WarningRows.make(store: store).filter { $0.id.hasPrefix("r") }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?.title, loc("warning.notice.wall_clock_missed.list"))
+        XCTAssertTrue(rows.first?.detail.contains("cue list \u{201C}Second\u{201D}") == true, "\(rows)")
+        XCTAssertEqual(rows.last?.cue, rain)
+        XCTAssertEqual(rows.last?.detail, loc("warning.notice.wall_clock_missed"))
+    }
+
     // MARK: Text for every variant
 
     private func warningVariants() throws -> [(String, WireWarning)] {
@@ -243,6 +263,31 @@ final class WarningsTests: XCTestCase {
             XCTAssertEqual(row.cue, rain)
         }
         XCTAssertFalse(side.rows.contains { ($0.title + $0.detail).contains("engine words") })
+    }
+
+    /// Effects on a patch's output that are not heard are one entry while the engine lists them, in words about the
+    /// output, which the engine's sentence names; the same code on a cue keeps the cue's words.
+    func testEffectsOfAPatchsOutputNotHeardAreOneEntryWhileTheyAreListed() async throws {
+        try await make()
+        let before = side.rows.count
+        let said = #"too many effects at once: cue output 2 of patch "Main" plays without its effects"#
+        let notice = JSONValue.object([
+            "type": .string("notice"), "code": .string("effects_over_budget"), "message": .string(said),
+            "patch": .string("00000000-0000-0000-0000-0000000000f0"),
+        ])
+        let text = try notice.text()
+        try runtime(#"{"type":"warning","warning":\#(text)}"#)
+        try receive(#"{"type":"warnings","warnings":[\#(text)]}"#)
+        XCTAssertEqual(side.rows.count, before + 1, "\(side.rows)")
+        let row = try XCTUnwrap(side.rows.last)
+        XCTAssertNil(row.cue)
+        XCTAssertTrue(row.title.contains("effects on the outputs of patch"), row.title)
+        XCTAssertTrue(row.detail.contains("cue output 2 of patch “Main”"), row.detail)
+        try receive(#"{"type":"warnings","warnings":[]}"#)
+        XCTAssertEqual(side.rows.count, before, "heard again")
+        try runtime(
+            #"{"type":"warning","warning":{"type":"notice","code":"effects_failed","message":"m","cue":"\#(rain)"}}"#)
+        XCTAssertTrue(side.rows.contains { $0.cue == rain && $0.detail.contains(loc("warning.notice.effects_failed")) })
     }
 
     func testRowsUpdateInPlaceWithoutReloading() async throws {

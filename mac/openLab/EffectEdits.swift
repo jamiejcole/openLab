@@ -84,10 +84,13 @@ final class EffectEdits {
         }
     }
 
+    /// Nothing can be edited: Show Mode, or another computer's show that this one may not edit.
+    private var isLocked: Bool { store.showMode || store.editRefusal != nil }
+
     /// Sends `edits` to the effects of `holder`. Every edit with the same `gesture` is one undo step. Nothing is
-    /// sent in Show Mode, or for a cue or an output that has gone.
+    /// sent while the show cannot be edited, or for a cue or an output that has gone.
     func send(_ edits: [EffectEdit], to holder: EffectHolder, gesture: String? = nil) {
-        guard !store.showMode, isThere(holder) else { return }
+        guard !isLocked, isThere(holder) else { return }
         for edit in edits { send(.effects(edit), to: holder, gesture: gesture) }
         if !edits.isEmpty { changed.send(holder) }
     }
@@ -98,7 +101,7 @@ final class EffectEdits {
 
     /// Adds an effect of `kind` after the others of `holder`; gives the one added.
     func add(_ kind: String, to holder: EffectHolder) -> CueEffect? {
-        guard !store.showMode, let spec = store.effects?.spec(kind) else { return nil }
+        guard !isLocked, let spec = store.effects?.spec(kind) else { return nil }
         let effect = CueEffect(new: spec)
         send([.add(effect, at: effects(of: holder).count)], to: holder)
         return effect
@@ -133,7 +136,7 @@ final class EffectEdits {
     /// Has `count` channels (1, or 2 with the next output) go through the effects of an output of `patch`.
     func setChannels(_ count: Int, of patch: ModelID, at place: PatchPlace) {
         let holder = EffectHolder.output(patch, place)
-        guard !store.showMode, isThere(holder) else { return }
+        guard !isLocked, isThere(holder) else { return }
         send(.channels(count), to: holder, gesture: nil)
         changed.send(holder)
     }

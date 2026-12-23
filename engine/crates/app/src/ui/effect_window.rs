@@ -172,7 +172,7 @@ struct Shown {
 }
 
 fn shown(view: &View<'_>, of: Holder, effect: EffectId) -> Option<Shown> {
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let cue = match of {
         Holder::Cue(id, _) => view.doc.store.cue(id)?,
         Holder::Output(id, at) => {

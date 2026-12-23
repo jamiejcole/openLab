@@ -290,6 +290,24 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             newCartButton.isEnabled = !listEditLocked
         }
     }
+    /// Another computer's show takes no transport from here now: the four buttons are greyed.
+    var transportLocked = false {
+        didSet {
+            for id in [AX.transportReset, AX.transportPanic] { transportButtons[id]?.isEnabled = !transportLocked }
+            updateTransport()
+        }
+    }
+    /// The link to the show computer is down: the lists and the active cues are drawn as they last were.
+    var isStale = false {
+        didSet {
+            guard isStale != oldValue else { return }
+            for table in [listTable, activeTable] { table.alphaValue = isStale ? RemoteStrip.staleAlpha : 1 }
+            redraw(Set(activeCues))
+            var shown = Set<ModelID>()
+            for case .cue(_, let id, _) in listRows { shown.insert(id) }
+            redrawTree(shown)
+        }
+    }
     /// Why a list edit was refused (the window shows it as a sheet).
     var onNotice: ((String) -> Void)?
 
@@ -307,8 +325,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// act on the whole workspace, so the strip reads every cue of every list.
     func updateTransport() {
         guard isViewLoaded else { return }
-        let playing = store.anyPlaying()
-        let held = store.anyPaused()
+        let playing = store.anyPlaying() && !transportLocked
+        let held = store.anyPaused() && !transportLocked
         if let pause = transportButtons[AX.transportPause] as? TransportButton {
             pause.isEnabled = playing
             pause.plate = playing ? MarkColour.caution : nil
@@ -705,17 +723,33 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// The confirmation before a list goes (QLab 5 asks for every list): names the list and how many
     /// cues go with it; an empty list says no count. Delete is the default button.
-    static func deleteAlert(name: String, cues: Int) -> NSAlert {
+    /// `final`: another person can edit the show now, so the list cannot be brought back: it says so, and
+    /// Cancel comes first, so a stray Return deletes nothing. `confirms` reads the answer.
+    static func deleteAlert(name: String, cues: Int, final: Bool = false) -> NSAlert {
         let alert = NSAlert()
         alert.messageText = String(format: loc("sidebar.list.delete.prompt"), name)
         alert.informativeText =
             cues == 0
             ? loc("sidebar.list.delete.empty")
             : cues == 1 ? loc("sidebar.list.delete.one") : String(format: loc("sidebar.list.delete.many"), cues)
+        if final { alert.informativeText = loc("collab.delete.list") }
         alert.alertStyle = .warning
+        if final { alert.addButton(withTitle: loc("edit.cancel")) }
         alert.addButton(withTitle: loc("sidebar.list.delete.ok"))
-        alert.addButton(withTitle: loc("edit.cancel"))
+        if !final { alert.addButton(withTitle: loc("edit.cancel")) }
         return alert
+    }
+
+    /// Whether `answer` to a `deleteAlert` was its Delete.
+    static func confirms(_ answer: NSApplication.ModalResponse, final: Bool) -> Bool {
+        answer == (final ? .alertSecondButtonReturn : .alertFirstButtonReturn)
+    }
+
+    /// Asks before `list` goes; true for Delete.
+    private func confirmDelete(_ list: CueList) async -> Bool {
+        let shared = store.sharesEditing
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list), final: shared)
+        return Self.confirms(await presentAlert(alert), final: shared)
     }
 
     /// The cue ids of the list's warnings: broken cues and the like inside it.
@@ -749,7 +783,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             entry.tag = item.rawValue
             entry.isEnabled = isEnabled(item, list: list)
         }
-        // A list has no flag, colour or arming here (only its name), so the submenu holds Rename.
+        // A list's flag, colour and arming are on its inspector's Basics tab, so the submenu holds Rename.
         let edit = NSMenuItem(title: loc("cuelist.menu.edit"), action: nil, keyEquivalent: "")
         let editMenu = NSMenu()
         editMenu.autoenablesItems = false
@@ -838,8 +872,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// as one undo step. Cancel changes nothing.
     func confirmAndDelete(list id: ModelID) async {
         guard !listEditLocked, let list = current(list: id), canRemove(list) else { return }
-        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
-        guard await presentAlert(alert) == .alertFirstButtonReturn else { return }
+        guard await confirmDelete(list) else { return }
         await delete(list: id)
     }
 
@@ -854,7 +887,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     @discardableResult
     func copy(list id: ModelID) -> Bool {
         guard let list = current(list: id) else { return false }
-        return CueEditor.copyCues(list.cues, showPath: store.document?.path, to: pasteboard)
+        return CueEditor.copyCues(
+            list.cues, showPath: store.document?.path, to: pasteboard, from: CueEditor.farShow(store))
     }
 
     /// Cut in the list menu: asks as Delete does, then copies the cues and deletes the list.
@@ -862,8 +896,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard !listEditLocked, let list = current(list: id), canRemove(list),
             !list.cues.isEmpty
         else { return }
-        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
-        guard await presentAlert(alert) == .alertFirstButtonReturn, copy(list: id) else { return }
+        guard await confirmDelete(list), copy(list: id) else { return }
         await delete(list: id)
     }
 
@@ -873,6 +906,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard let text = pasteboard.string(forType: CueEditor.pasteType),
             let clipboard = CueEditor.decodeClipboard(text)
         else { return NSSound.beep() }
+        if CueEditor.isForeignFiles(text, in: store) { return onNotice?(loc("collab.paste.files")) ?? () }
         let at = Command.position(list: id, parent: nil, index: list.cues.count)
         report(
             await store.send(
@@ -1134,12 +1168,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.disclosure.state = openLists.contains(lists[i].id) ? .on : .off
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name
-                cell.name.textColor = .labelColor
+                // A disarmed list, which no trigger starts, reads faint; its tooltip says so.
+                cell.name.textColor = lists[i].isArmed ? .labelColor : .secondaryLabelColor
+                cell.name.toolTip =
+                    lists[i].isArmed ? nil : String(format: loc("sidebar.list.disarmed"), lists[i].name)
                 // A cart's row carries the grid mark where a cue row has its state.
                 cell.showState(
                     lists[i].isCart ? CueStateStyle(icon: .listCart, labelKey: "sidebar.cart", tint: .labelColor) : nil)
             case .cue(_, let id, let depth):
                 let cue = store.model?.cue(id)
+                cell.name.toolTip = nil
                 cell.indent = CGFloat(depth) * 12
                 cell.disclosure.isHidden = true
                 let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.cue($0) }) } ?? ""
@@ -1193,7 +1231,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let barGone = pass?.gone ?? elapsed
             let total = barGone + (remaining ?? 0)
             cell.bar.doubleValue = remaining != nil && total > 0 ? min(1, barGone / total) : 0
-            cell.bar.fill = paused ? MarkColour.caution : .systemGreen
+            cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         } else {
             cell.times.stringValue = CueStateStyle.style(for: state).label
             cell.bar.doubleValue = 0

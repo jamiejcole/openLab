@@ -110,7 +110,11 @@ fn left_group(ui: &mut Ui, view: &mut View<'_>) {
         Segment::named(strings::MODE_SHOW, strings::action(Action::ShowMode)),
     ];
     let chosen = Some(usize::from(show_mode));
-    match controls::segments(ui, "mode-switch", &parts, chosen, Size::Regular, None) {
+    // Another computer's Show Mode is that computer's.
+    let switch = ui.add_enabled_ui(!view.doc.is_remote(), |ui| {
+        controls::segments(ui, "mode-switch", &parts, chosen, Size::Regular, None)
+    });
+    match switch.inner {
         Some(0) if show_mode => view.act(Action::EditMode),
         Some(1) if !show_mode => view.act(Action::ShowMode),
         _ => {}
@@ -140,11 +144,16 @@ fn right_group(ui: &mut Ui, view: &mut View<'_>) {
     // Laid out from the right: the settings button first.
     let look = view.look;
     let settings = strings::action(Action::Settings);
-    let gear = Button::icon("settings", settings)
-        .bezel(Bezel::Textured)
-        .width(TOGGLE.x)
-        .height(TOGGLE.y)
-        .show(ui)
+    // So are its settings.
+    let gear = ui
+        .add_enabled_ui(!view.doc.is_remote(), |ui| {
+            Button::icon("settings", settings)
+                .bezel(Bezel::Textured)
+                .width(TOGGLE.x)
+                .height(TOGGLE.y)
+                .show(ui)
+        })
+        .inner
         .on_hover_text(strings::FOOTER_SETTINGS_TIP);
     if gear.clicked() {
         view.act(Action::Settings);
@@ -295,6 +304,17 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         tip: None,
         opens_warnings: false,
     }];
+    if view.doc.is_remote() {
+        let rights = strings::collab::rights(store.remote.as_ref(), view.doc.show_mode());
+        parts.push(Part {
+            text: rights.to_owned(),
+            colour: look.label,
+            icon: None,
+            font: semibold(SMALL),
+            tip: None,
+            opens_warnings: false,
+        });
+    }
     // An engine that is away has its own alarm: a stale status says nothing here.
     if view.bound
         && let Some(text) = store.status.as_ref().and_then(alarm_text)
@@ -316,6 +336,19 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             icon: None,
             font: semibold(SMALL),
             tip: None,
+            opens_warnings: false,
+        });
+    }
+    // With the GO area, which says it, put away.
+    if !super::masthead::shown(view)
+        && let Some(list) = store.go_elsewhere(view.win.list)
+    {
+        parts.push(Part {
+            text: strings::go_elsewhere(list),
+            colour: look.caution,
+            icon: None,
+            font: semibold(SMALL),
+            tip: Some(list.to_owned()),
             opens_warnings: false,
         });
     }

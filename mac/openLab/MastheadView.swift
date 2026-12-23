@@ -12,6 +12,19 @@ final class MastheadView: NSView, NSTextViewDelegate {
     private(set) var cueID: ModelID?
     /// Show Mode (or no cue): the notes cannot be typed in.
     var isLocked = false { didSet { applyEditable() } }
+    /// Another computer's show takes no GO from here now: the button is greyed. (Space still says why.)
+    var isGoLocked = false {
+        didSet {
+            goButton.isEnabled = !isGoLocked
+            goButton.alphaValue = isGoLocked ? 0.35 : 1
+        }
+    }
+    /// The link to the show computer is down: the cue named is the one that stood by when it dropped.
+    var isStale = false {
+        didSet {
+            for v in [standbyField, notesScroll] as [NSView] { v.alphaValue = isStale ? RemoteStrip.staleAlpha : 1 }
+        }
+    }
     /// The typed notes for the shown cue; the window sends them the way the inspector does.
     var onCommitNotes: ((ModelID, String) -> Void)?
     /// Show Mode: bigger GO, standby and notes (SM-01), the same colours.
@@ -141,7 +154,7 @@ final class MastheadView: NSView, NSTextViewDelegate {
         goHeight.constant = m.goSize.height
         applyGoTitle()
         standbyField.font = .systemFont(ofSize: m.standbyFontSize)
-        standbyField.textColor = .labelColor
+        standbyField.textColor = goList == nil ? .labelColor : MarkColour.caution
         // Plain notes in the field's size and colour; styled parts scale with it.
         notesView.baseSize = Double(m.notesFontSize)
         applyColours()
@@ -251,10 +264,14 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// The text last handed over by `pendingNotes`.
     private var handedOver: String?
 
-    /// Shows `cue` as standing by. While notes are being typed for another cue the masthead keeps
+    /// The list GO fires while the window shows another; nil: the one shown.
+    private(set) var goList: String?
+
+    /// Shows `cue` as standing by; `goList` names its list when the window shows another one, so the line
+    /// always says what GO starts. While notes are being typed for another cue the masthead keeps
     /// showing that cue, the text and the focus: a Space typed next must go into the text, not fire
     /// GO. The new standby cue is shown once typing ends.
-    func show(standby cue: Cue?, name: String? = nil) {
+    func show(standby cue: Cue?, name: String? = nil, goList: String? = nil) {
         if let editing = editingID, editing != cue?.id { return }
         let changed = cueID != cue?.id
         cueID = cue?.id
@@ -265,6 +282,15 @@ final class MastheadView: NSView, NSTextViewDelegate {
         } else {
             standbyField.stringValue = loc("masthead.standby.none")
         }
+        self.goList = goList
+        if let goList {
+            // The name is cut before the cue is: both must be read at a glance.
+            standbyField.stringValue = String(
+                format: loc("masthead.standby.otherList"), WorkspaceSettingsModel.middleCut(goList, limit: 24),
+                standbyField.stringValue)
+        }
+        standbyField.toolTip = goList.map { String(format: loc("go.elsewhere"), $0) }
+        standbyField.textColor = goList == nil ? .labelColor : MarkColour.caution
         var notes = cue?.raw["notes"]?.stringValue ?? ""
         var runs = cue?.raw["notes_runs"]?.arrayValue ?? []
         if let held = committing, held.id == cue?.id {

@@ -192,6 +192,8 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     /// reach, which reads only what is above the last contiguous one (at most the ring's worth);
     /// 0, or nothing held yet: the whole tail.
     func refresh(newest: UInt64 = 0) async {
+        // Another computer keeps its show log to itself, and this Mac's says nothing of that show.
+        guard !store.isRemote else { return rebuild() }
         var count = UInt64(Self.maxRows)
         var merge = false
         if newest > 0, contiguous > 0 {

@@ -464,7 +464,7 @@ const DEVICE_NAME: usize = 48;
 const STAGE_NAME: usize = 24;
 
 /// `text` cut in the middle to `limit` characters (WorkspaceSettingsModel.middleCut).
-fn middle_cut(text: &str, limit: usize) -> String {
+pub(super) fn middle_cut(text: &str, limit: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= limit || limit <= 2 {
         return text.to_owned();
@@ -701,7 +701,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     status::bezel(&painter, list, &look);
     let inner = list.shrink(1.0);
     let chosen = view.win.status.chosen.clone();
-    let locked = view.doc.show_mode();
+    let locked = view.doc.show_mode() || view.doc.is_remote();
     let mut picked: Option<usize> = None;
     let mut relink = false;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {

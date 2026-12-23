@@ -90,7 +90,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let Some(now) = style(chosen.first()).cloned() else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let zoom = zoom(view);
     let bar_height = Size::Regular.height();
     let height = (ui.available_height() - bar_height - GAP).max(40.0);

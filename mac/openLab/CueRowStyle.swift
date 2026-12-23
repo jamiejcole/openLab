@@ -116,10 +116,13 @@ extension WorkspaceStore {
         return state == .idle || state == .loaded
     }
 
-    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds.
+    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds. Grey while the
+    /// link to the show computer is down: the state is the last one heard of, not the cue's now.
     func stateMark(_ id: ModelID) -> (style: CueStateStyle, state: WireCueState, detail: String?) {
         let (state, detail) = displayState(id)
-        return (isRingingOut(id) ? .tailing : .style(for: state), state, detail)
+        var style: CueStateStyle = isRingingOut(id) ? .tailing : .style(for: state)
+        if isLinkDown, state != .broken { style.tint = .secondaryLabelColor }
+        return (style, state, detail)
     }
 }
 

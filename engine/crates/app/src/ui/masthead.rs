@@ -35,6 +35,8 @@ const SIDE: f32 = 12.0;
 const TOP: f32 = 10.0;
 const GAP: f32 = 12.0;
 const BOX_GAP: f32 = 6.0;
+/// The letters kept of the list's name GO is on, before its standing-by cue.
+const LIST_NAME: usize = 24;
 /// The standing-by box's text inset.
 const INSET: egui::Vec2 = vec2(6.0, 3.0);
 
@@ -89,7 +91,10 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let m = Metrics::of(show_mode, window);
     let doc = view.doc;
     let store = &doc.store;
-    let standby = store.playhead(view.win.list).and_then(|id| store.cue(id));
+    // GO can be on another list than the one shown: the line says what GO starts, and where.
+    let standby = store
+        .playhead(store.go_from(view.win.list))
+        .and_then(|id| store.cue(id));
     // Notes being typed stay those of their cue, whatever stands by meanwhile.
     let noted = view
         .win
@@ -113,12 +118,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         return;
     }
     let standby_rect = egui::Rect::from_min_size(right.min, vec2(right.width(), m.standby_box));
-    standing_by(ui, view, standby, standby_rect, m.standby_font);
     let notes_rect = egui::Rect::from_min_max(
         egui::pos2(right.left(), standby_rect.bottom() + BOX_GAP),
         right.max,
     );
-    notes(ui, view, noted, notes_rect, m.notes_font, show_mode);
+    super::remote_strip::as_last_seen(ui, view, |ui, view| {
+        standing_by(ui, view, standby, standby_rect, m.standby_font);
+        notes(ui, view, noted, notes_rect, m.notes_font);
+    });
 }
 
 /// The notes field here: apart from the inspector's, which may be open on the same cue.
@@ -127,7 +134,8 @@ pub(super) const NOTES_FIELD: &str = "Notes of the cue standing by";
 fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool) {
     let look = view.look;
     let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
-    let on = view.bound;
+    view.win.go_button = rect;
+    let on = view.bound && view.doc.control_refusal().is_none();
     let title = if cart {
         strings::PREVIEW
     } else {
@@ -199,21 +207,25 @@ fn standing_by(ui: &mut Ui, view: &View<'_>, cue: Option<&Cue>, rect: egui::Rect
         Some(cue) => cues::title(store, cue),
         None => strings::NOTHING_STANDING_BY.to_owned(),
     };
+    let elsewhere = store.go_elsewhere(view.win.list);
+    let (text, ink) = match elsewhere {
+        // The name is cut before the cue is: both must be read at a glance.
+        Some(list) => {
+            let list = super::warnings::middle_cut(list, LIST_NAME);
+            (strings::standby_elsewhere(&list, &text), look.caution)
+        }
+        None => (text, look.text),
+    };
     let font = if font >= 20.0 {
         super::theme::display(font)
     } else {
         FontId::proportional(font)
     };
-    super::cue_list::clipped(
-        ui.painter(),
-        rect.shrink2(INSET),
-        0.0,
-        &text,
-        &font,
-        look.text,
-    );
+    super::cue_list::clipped(ui.painter(), rect.shrink2(INSET), 0.0, &text, &font, ink);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
-    if let Some(cue) = cue
+    if let Some(list) = elsewhere {
+        response.on_hover_text(strings::go_elsewhere(list));
+    } else if let Some(cue) = cue
         && let Some(detail) = super::cue_list::state_detail(store, cue.id)
     {
         response.on_hover_text(detail);
@@ -229,14 +241,7 @@ fn box_fill(look: &super::theme::Look) -> Color32 {
     }
 }
 
-fn notes(
-    ui: &mut Ui,
-    view: &mut View<'_>,
-    cue: Option<&Cue>,
-    rect: egui::Rect,
-    font: f32,
-    show_mode: bool,
-) {
+fn notes(ui: &mut Ui, view: &mut View<'_>, cue: Option<&Cue>, rect: egui::Rect, font: f32) {
     let look = view.look;
     ui.painter().rect(
         rect.shrink(0.5),
@@ -264,7 +269,7 @@ fn notes(
     // box's inset and right under its top.
     child.spacing_mut().button_padding = vec2(3.5, 0.0);
     match cue {
-        Some(cue) if !show_mode => {
+        Some(cue) if !view.doc.notes_locked() => {
             let cue = Chosen::one(&cue);
             basics::notes(
                 &mut child,

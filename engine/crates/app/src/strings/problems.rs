@@ -303,6 +303,19 @@ fn state_words(state: WireCueState) -> &'static str {
     }
 }
 
+/// The text for a notice about a cue list or cart that starts itself, which names no cue.
+fn list_notice(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "wall_clock_missed" => {
+            "The time of day set for a cue list or cart passed without starting it."
+        }
+        "list_trigger_clash" => {
+            "The MIDI trigger of a cue list or cart is also a MIDI control of this workspace, which wins."
+        }
+        _ => return None,
+    })
+}
+
 /// The text for a notice's code, or `None` for a code only the binary knows.
 fn notice_text(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -398,6 +411,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
         }
+        "undo_left_out" => {
+            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+        }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,
     })
@@ -420,16 +436,17 @@ fn output_effects_text(code: &str, patch: &str) -> Option<String> {
     })
 }
 
-/// Whether a notice is about the effects on an output of a patch: the engine keeps it in force
-/// while it is so.
+/// Whether a notice is about the effects on an output of a patch, not a cue's own: the engine
+/// keeps it in force while it is so.
 pub fn is_of_output_effects(warning: &WireWarning) -> bool {
-    matches!(warning, WireWarning::Notice { code, patch: Some(_), .. }
+    matches!(warning, WireWarning::Notice { code, cue: None, patch: Some(_), .. }
         if output_effects_text(code, "").is_some())
 }
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 11] = [
+const DETAIL_NOTICES: [&str; 12] = [
+    "effect_fault",
     "effects_over_budget",
     "effects_failed",
     "damaged_media",
@@ -524,11 +541,15 @@ fn naming_ids(text: &str, label: Label) -> String {
 /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
 /// less the system's error number; `None` for any other warning.
 pub fn named_detail(warning: &WireWarning) -> Option<String> {
-    let WireWarning::Notice { code, message, .. } = warning else {
+    let WireWarning::Notice {
+        code, message, cue, ..
+    } = warning
+    else {
         return None;
     };
-    let names = DETAIL_NOTICES.contains(&code.as_str()) || is_of_output_effects(warning);
-    if !names || message.is_empty() {
+    // A notice about a list that starts itself names it in the engine's words alone.
+    let of_list = cue.is_none() && list_notice(code).is_some();
+    if !(of_list || DETAIL_NOTICES.contains(&code.as_str())) || message.is_empty() {
         return None;
     }
     let mut text = message.clone();
@@ -689,13 +710,14 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             patch,
             ..
         } => {
-            if let Some(patch) = patch {
+            if let (None, Some(patch)) = (id, patch) {
                 let named = label(Item::Patch(*patch));
                 if let Some(text) = output_effects_text(code, &named) {
                     return text;
                 }
             }
-            if let Some(text) = notice_text(code) {
+            let of_list = id.is_none().then(|| list_notice(code)).flatten();
+            if let Some(text) = of_list.or_else(|| notice_text(code)) {
                 return text.to_owned();
             }
             // A notice only the binary knows: its own (English) message beats an opaque code.

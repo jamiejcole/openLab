@@ -239,9 +239,15 @@ final class TestEngine {
 
     /// A new engine of its own (a test that ends or kills it must not share it). `displays`
     /// (`ID:WxH,...`) gives it a stage host on virtual displays, drawn offscreen; `settings` is
-    /// this machine's `settings.json` as it finds it at start.
-    static func start(displays: String? = nil, settings: Data? = nil, osc: Bool = false) async throws -> TestEngine {
+    /// this machine's `settings.json` as it finds it at start. `collaboration`: it shares and joins shows under
+    /// that name, over the loopback.
+    static func start(
+        displays: String? = nil, settings: Data? = nil, osc: Bool = false, collaboration: String? = nil
+    ) async throws -> TestEngine {
         try skipIfOff()
+        if let collaboration {
+            return try await launch(displays: displays, settings: settings, osc: osc, collaboration: collaboration)
+        }
         guard settings == nil, !osc else { return try await launch(displays: displays, settings: settings, osc: osc) }
         let kind = displays ?? ""
         let spare = spares.removeValue(forKey: kind)
@@ -267,7 +273,9 @@ final class TestEngine {
         for spare in waiting { (try? await spare.value)?.stopInBackground() }
     }
 
-    private static func launch(displays: String?, settings: Data?, osc: Bool = false) async throws -> TestEngine {
+    private static func launch(
+        displays: String?, settings: Data?, osc: Bool = false, collaboration: String? = nil
+    ) async throws -> TestEngine {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
             "openlab-unit-\(UUID().uuidString)", isDirectory: true)
         let support = folder.appendingPathComponent("support", isDirectory: true)
@@ -282,7 +290,9 @@ final class TestEngine {
         let process = Process()
         process.executableURL = executable
         process.arguments =
-            TestEngineOptions(clock: .stepped, appSupport: support, displays: displays, osc: osc).engineArguments
+            TestEngineOptions(
+                clock: .stepped, appSupport: support, displays: displays, osc: osc, collaboration: collaboration
+            ).engineArguments
         let stdin = Pipe()
         process.standardInput = stdin
         process.standardOutput = FileHandle.nullDevice
@@ -694,11 +704,12 @@ final class EngineRuns {
         try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
     }
 
-    /// Starts a new run (a new token) and connects `app` to it.
-    func start() async throws {
+    /// Starts a new run (a new token) and connects `app` to it. `collaboration`: it joins shows under that name.
+    func start(collaboration: String? = nil) async throws {
         let processes = SystemEngineProcesses(
             infoURL: infoURL, watchStderr: false,
-            arguments: TestEngineOptions(clock: .stepped, appSupport: support).engineArguments, watchStdin: true)
+            arguments: TestEngineOptions(clock: .stepped, appSupport: support, collaboration: collaboration)
+                .engineArguments, watchStdin: true)
         let pid = try processes.spawnEngine()
         runs.append((processes, pid))
         let found = await eventually {
@@ -712,6 +723,19 @@ final class EngineRuns {
             transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: url) }, workspace: nil)
         app.start()
         guard await eventually({ self.app.state == .connected }) else { throw TestEngineError.notConnected }
+    }
+
+    /// Between two runs: this machine's settings name `host`, reached at `address`, as a computer whose show
+    /// was joined before.
+    func remember(host: String, at address: String) throws {
+        let file = support.appendingPathComponent("openLab/settings.json")
+        let written = (try? String(contentsOf: file, encoding: .utf8)).flatMap { JSONValue.parse($0) }
+        var settings = written ?? .object(["settings_version": .int(1)])
+        let known: JSONValue = .object([
+            "key": .string(String(repeating: "a", count: 64)), "name": .string(host), "address": .string(address),
+        ])
+        settings.set("collaboration", .object(["hosts": .array([known])]))
+        try settings.text().write(to: file, atomically: true, encoding: .utf8)
     }
 
     /// Ends the current run as a crash does: SIGKILL, its files left behind.

@@ -8,6 +8,7 @@
 //! [`Do::Settings`]: super::window::Do::Settings
 
 mod audio;
+mod collaboration;
 mod drafts;
 mod general;
 mod inputs;
@@ -70,11 +71,12 @@ pub enum Page {
     MidiOutputs,
     Network,
     Osc,
+    Collaboration,
 }
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
@@ -88,6 +90,7 @@ impl Page {
         Self::MidiOutputs,
         Self::Network,
         Self::Osc,
+        Self::Collaboration,
     ];
 
     pub fn name(self) -> &'static str {
@@ -103,6 +106,7 @@ impl Page {
             Self::VideoDevices => words::PAGE_VIDEO_DEVICES,
             Self::Network => words::PAGE_NETWORK,
             Self::Osc => words::PAGE_OSC,
+            Self::Collaboration => strings::collab::PAGE,
             Self::MidiControls => words::PAGE_MIDI_CONTROLS,
             Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
         }
@@ -118,6 +122,7 @@ impl Page {
             Self::Video | Self::VideoOutputs | Self::VideoDevices => Category::Video,
             Self::MidiOutputs => Category::Midi,
             Self::Network | Self::Osc => Category::Network,
+            Self::Collaboration => Category::Collaboration,
         }
     }
 }
@@ -133,10 +138,11 @@ pub enum Category {
     Video,
     Midi,
     Network,
+    Collaboration,
 }
 
 impl Category {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::General,
         Self::Controls,
         Self::Templates,
@@ -144,6 +150,7 @@ impl Category {
         Self::Video,
         Self::Midi,
         Self::Network,
+        Self::Collaboration,
     ];
 
     pub fn name(self) -> &'static str {
@@ -155,6 +162,7 @@ impl Category {
             Self::Video => words::GROUP_VIDEO,
             Self::Midi => words::GROUP_MIDI,
             Self::Network => words::GROUP_NETWORK,
+            Self::Collaboration => strings::collab::PAGE,
         }
     }
 
@@ -292,6 +300,8 @@ pub struct State {
     /// Find Missing Files is open.
     pub missing: Option<crate::ui::missing_files::State>,
     pub overrides_open: bool,
+    /// Why the engine gives no answer about who may join (it was started without that).
+    collab_unavailable: Option<String>,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.
@@ -805,6 +815,7 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::VideoDevices => video::devices(ui, view),
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
+        Page::Collaboration => collaboration::show(ui, view),
         // Show Mode locks MIDI controls and patches, as the Mac does.
         Page::MidiControls => {
             ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi_controls::show(ui, view));
@@ -860,6 +871,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
                 }),
             ));
         }
+        Page::Collaboration => collaboration::read(view),
         Page::General => general::read_backups_size(view),
         Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {

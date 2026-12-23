@@ -616,7 +616,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(reverts.first?.1.action, #selector(AppDelegate.revertFade(_:)))
         XCTAssertEqual(
             MainMenu.make().bar.items[1].submenu?.items.map(
-                \.keyEquivalent), ["n", "", "o", "", "", "", "w", "w", "s", "S", "", "", ""])
+                \.keyEquivalent), ["n", "", "o", "", "K", "", "", "w", "w", "s", "S", "", "", ""])
     }
 
     // MARK: Front-window routing
@@ -624,17 +624,17 @@ final class AppControllerTests: XCTestCase {
     func testGoAndPauseAllAddressTheKeyWindowsWorkspace() async throws {
         let second = try await addWorkspace()
         keyDoc = second
-        await app.perform(.go)
-        await app.perform(.pauseAll)
+        await app.perform(.go).value
+        await app.perform(.pauseAll).value
         XCTAssertEqual(gos(), [second])
         XCTAssertEqual(transports(.pauseAll), [second])
 
         keyDoc = "1"
-        await app.perform(.go)
+        await app.perform(.go).value
         XCTAssertEqual(gos(), [second, "1"])
 
         keyDoc = nil  // no workspace window is key: nothing is sent
-        await app.perform(.go)
+        await app.perform(.go).value
         XCTAssertEqual(gos().count, 2)
     }
 
@@ -664,17 +664,17 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { wc.isShowMode }
         XCTAssertTrue(app.canPerform(.panicSelected))
         wc.cueList.select([roots[0]])
-        await app.perform(.panicSelected)
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.panicCue(cue: roots[0])), ["1", "1"])
         XCTAssertTrue(transports(.panicCue(cue: roots[1])).isEmpty, "an unselected cue is left alone")
         // A held key fires once.
-        await app.perform(.panicSelected, isRepeat: true)
+        await app.perform(.panicSelected, isRepeat: true).value
         XCTAssertEqual(transports(.panicCue(cue: roots[0])).count, 2)
         // Several selected cues: one batch, so they fade from the same sample.
         wc.cueList.select(roots)
         let order = wc.cueList.selectedIDs()
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.batch(actions: order.map { .panicCue(cue: $0) })), ["1"])
     }
 
@@ -708,19 +708,19 @@ final class AppControllerTests: XCTestCase {
 
         // Group + child: only the group.
         wc.cueList.select([ModelID(gOuter), ModelID(child)])
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.panicCue(cue: ModelID(gOuter))), ["1"])
         XCTAssertTrue(transports(.panicCue(cue: ModelID(child))).isEmpty)
         // Group + grandchild, and a top-level sibling: one panic each for group and sibling.
         wc.cueList.select([ModelID(gOuter), ModelID(grandchild), sibling])
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(
             transports(.panicCue(cue: ModelID(gOuter))).count, 1, "the second press went out inside the batch")
         XCTAssertTrue(transports(.panicCue(cue: ModelID(grandchild))).isEmpty)
         XCTAssertEqual(transports(.batch(actions: [.panicCue(cue: ModelID(gOuter)), .panicCue(cue: sibling)])), ["1"])
         // A child alone, with no selected ancestor, is still panicked.
         wc.cueList.select([ModelID(child)])
-        await app.perform(.panicSelected)
+        await app.perform(.panicSelected).value
         XCTAssertEqual(transports(.panicCue(cue: ModelID(child))), ["1"])
     }
 
@@ -740,16 +740,23 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(transports(.resetAll), [second])
         XCTAssertTrue(app.canPerform(.resetAll))
         XCTAssertNil(app.frontKeys.chord(for: .resetAll), "QLab has no Reset All key")
-        await app.perform(.resetAll)
+        await app.perform(.resetAll).value
         XCTAssertEqual(transports(.resetAll), [second, "1"])
     }
 
     func testPanicButtonIsAppScope() async throws {
-        _ = try await addWorkspace()
-        app.windows["1"]?.sidebar.transportButtons[AX.transportPanic]?.performClick(nil)
+        let second = try await addWorkspace()
+        keyDoc = second
+        let store = try XCTUnwrap(app.session.stores["1"])
+        XCTAssertEqual(store.cueStates[intro]?.state, .running)
+        app.windows[second]?.sidebar.transportButtons[AX.transportPanic]?.performClick(nil)
         await assertEventually { panics().count == 1 }
-        // Sent on the unbound app connection, not a workspace's.
-        XCTAssertEqual(panics().map { $0 == nil }, [true])
+        XCTAssertEqual(panics(), [nil], "on the app's own connection")
+        XCTAssertTrue(transports(.panic).isEmpty)
+        try await real.advance(seconds: 1)
+        await assertEventually("the other workspace stops too") {
+            store.cueStates[self.intro]?.state ?? .idle == .idle
+        }
     }
 
     private func escEvent(flags: NSEvent.ModifierFlags = [], keyCode: UInt16 = 53) throws -> NSEvent {
@@ -779,7 +786,7 @@ final class AppControllerTests: XCTestCase {
         _ = app.handleKeyDown(try escEvent())
         await assertEventually { panics().count == 2 }
         window.close()
-        XCTAssertEqual(panics().map { $0 == nil }, [true, true])
+        XCTAssertEqual(panics().count, 2)
         XCTAssertTrue(transports(.panic).isEmpty, "the app-scope panic message, not transport: panic")
     }
 
@@ -860,11 +867,11 @@ final class AppControllerTests: XCTestCase {
         for (command, action) in [
             (TransportCommand.go, TransportAction.go(list: list)), (.pauseAll, .pauseAll), (.resumeAll, .resumeAll),
         ] {
-            await app.perform(command)
+            await app.perform(command).value
             XCTAssertEqual(transports(action), [second], "\(command)")
         }
         keyDoc = "1"
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         XCTAssertEqual(transports(.pauseAll), [second, "1"])
     }
 
@@ -880,15 +887,15 @@ final class AppControllerTests: XCTestCase {
         keyDoc = nil
         XCTAssertTrue(app.canPerform(.panic))
         XCTAssertFalse(app.canPerform(.go))
-        await app.perform(.panic)
-        XCTAssertEqual(panics().map { $0 == nil }, [true])
+        await app.perform(.panic).value
+        XCTAssertEqual(panics().count, 1)
     }
 
     func testStopAllSendsStopAllToTheKeyWindowsWorkspaceOnly() async throws {
         let second = try await addWorkspace()
         keyDoc = second
         XCTAssertTrue(app.canPerform(.stopAll))
-        await app.perform(.stopAll)
+        await app.perform(.stopAll).value
         XCTAssertEqual(transports(.stopAll), [second])
         XCTAssertTrue(transports(.hardStop(cue: "00000000-0000-0000-0000-00000000000a")).isEmpty, "no per-cue loop")
     }
@@ -1080,7 +1087,7 @@ final class AppControllerTests: XCTestCase {
         app.beep = { beeps += 1 }
         let store = try XCTUnwrap(app.session.stores["1"])
         engine.dropConnections()
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         XCTAssertEqual(beeps, 1)
         let errors = store.logEntries.filter { $0.level == .error }.map(\.message)
         XCTAssertEqual(errors.count, 1, "\(errors)")
@@ -1091,7 +1098,7 @@ final class AppControllerTests: XCTestCase {
         keyDoc = "1"
         var beeps = 0
         app.beep = { beeps += 1 }
-        await app.perform(.pauseAll)
+        await app.perform(.pauseAll).value
         XCTAssertEqual(beeps, 0)
     }
 
@@ -1175,9 +1182,9 @@ final class AppControllerTests: XCTestCase {
         let running: ModelID = "00000000-0000-0000-0000-00000000000a"
         clicked.cueList.select([running])
         keyDoc = second  // the other window is in front, with nothing selected
-        await app.perform(.loadSelected)
+        await app.perform(.loadSelected).value
         XCTAssertEqual(transports(.load(cue: running, at: 0)), [], "the front window has no selection")
-        await app.perform(.loadSelected, on: clicked)
+        await app.perform(.loadSelected, on: clicked).value
         XCTAssertEqual(transports(.load(cue: running, at: 0)), ["1"])
     }
 
@@ -1187,18 +1194,18 @@ final class AppControllerTests: XCTestCase {
         let running: ModelID = "00000000-0000-0000-0000-00000000000a"
         wc.cueList.select([running])
         XCTAssertEqual(wc.cueList.selectedIDs(), [running])
-        await app.perform(.pauseResumeSelected)  // running -> pause
-        await app.perform(.startSelected)
-        await app.perform(.stopSelected)
-        await app.perform(.resetSelected)
-        await app.perform(.loadSelected)
+        await app.perform(.pauseResumeSelected).value  // running -> pause
+        await app.perform(.startSelected).value
+        await app.perform(.stopSelected).value
+        await app.perform(.resetSelected).value
+        await app.perform(.loadSelected).value
         XCTAssertEqual(transports(.pause(cue: running)), ["1"])
         XCTAssertEqual(transports(.start(cue: running)), ["1"])
         XCTAssertEqual(transports(.hardStop(cue: running)), ["1"])
         XCTAssertEqual(transports(.reset(cue: running)), ["1"])
         XCTAssertEqual(transports(.load(cue: running, at: 0)), ["1"])
         wc.cueList.select([])  // nothing selected: nothing sent
-        await app.perform(.startSelected)
+        await app.perform(.startSelected).value
         XCTAssertEqual(transports(.start(cue: running)).count, 1)
     }
 
@@ -1213,9 +1220,9 @@ final class AppControllerTests: XCTestCase {
         var beeps = 0
         app.beep = { beeps += 1 }
         let before = engine.sent.count
-        await app.perform(.startSelected)
-        await app.perform(.stopSelected)
-        await app.perform(.resetSelected)
+        await app.perform(.startSelected).value
+        await app.perform(.stopSelected).value
+        await app.perform(.resetSelected).value
         let sent = engine.sent[before...].compactMap { m -> TransportAction? in
             if case .transport(_, let a) = m { return a } else { return nil }
         }
@@ -1245,7 +1252,7 @@ final class AppControllerTests: XCTestCase {
         wc.cueList.reveal(b)
         wc.cueList.select([b, a])
         let order = wc.cueList.selectedIDs()
-        await app.perform(.pauseResumeSelected)
+        await app.perform(.pauseResumeSelected).value
         let toggles = order.map { $0 == a ? TransportAction.pause(cue: a) : .resume(cue: b) }
         XCTAssertEqual(transports(.batch(actions: toggles)), ["1"])
         try await advance()
@@ -1266,7 +1273,7 @@ final class AppControllerTests: XCTestCase {
         guard case .success = await real.request(.loseDevice()) else { return XCTFail("lose_device") }
         await assertEventually { store.cueStates[cue]?.state == .broken }
         wc.cueList.select([cue])
-        await app.perform(.pauseResumeSelected)
+        await app.perform(.pauseResumeSelected).value
         XCTAssertEqual(transports(.resume(cue: cue)), ["1"])
     }
 
@@ -1328,7 +1335,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(app.frontKeys.chord(for: .previewSelected), KeyChord("v"))
         wc.cueList.select([audio])
         keyDoc = nil  // no workspace window is key: nothing is sent
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         XCTAssertTrue(transports(.preview(cue: audio)).isEmpty)
         keyDoc = "1"
         XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
@@ -1343,7 +1350,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(transports(.preview(cue: audio)), ["1"], "the second press sent nothing")
         XCTAssertTrue(store.previewing.contains(audio), "it plays on")
         wc.cueList.select([fade])
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         XCTAssertTrue(transports(.preview(cue: fade)).isEmpty, "only audio, group and Network cues")
     }
 
@@ -1461,7 +1468,7 @@ final class AppControllerTests: XCTestCase {
         try await advance()
         await assertEventually("V restarts D") { store.previewing.contains(d) }
         wc.cueList.select([g, d])
-        await app.perform(.stopSelected)
+        await app.perform(.stopSelected).value
         await assertEventually("Stop Selected ends D too") { !store.previewing.contains(d) }
     }
 
@@ -1535,11 +1542,11 @@ final class AppControllerTests: XCTestCase {
         await assertEventually("and its marks") { self.previewMark(g) == nil && self.previewMark(child) == nil }
 
         try await preview(g)
-        await app.perform(.stopSelected)
+        await app.perform(.stopSelected).value
         await assertEventually("Stop Selected ends it") { store.previewing.isEmpty }
 
         try await preview(g)
-        await app.perform(.panicSelected)  // the row menu's Panic runs this command
+        await app.perform(.panicSelected).value  // the row menu's Panic runs this command
         await assertEventually("the row's Panic ends it") { store.previewing.isEmpty }
 
         // A cue both playing in the show and previewing: the batch cannot name it twice, so the stop is apart.
@@ -1881,7 +1888,7 @@ final class AppControllerTests: XCTestCase {
 
     func testAHeldKeyFiresOnce() async throws {
         keyDoc = "1"
-        await app.perform(.go, isRepeat: true)
+        await app.perform(.go, isRepeat: true).value
         XCTAssertTrue(transports(.go(list: "00000000-0000-0000-0000-000000000001")).isEmpty)
     }
 
@@ -3753,6 +3760,306 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(show["workspace"]?["stages"]?.arrayValue?.first?["name"]?.stringValue, "Stage")
     }
 
+    // MARK: Typed text and Show Mode, Close and Quit
+
+    /// Types `text` over what `field` holds, as the operator does, and leaves the caret there.
+    private func typeText(_ text: String, over field: NSTextField, line: UInt = #line) throws {
+        let window = try XCTUnwrap(field.window, "the field is in a window", line: line)
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertTrue(field.isEnabled && field.isEditable, "the field takes typing", line: line)
+        XCTAssertTrue(window.makeFirstResponder(field), line: line)
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView, line: line)
+        editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+    }
+
+    /// Intro's Start with `text` typed in Time & Loops, not left yet.
+    private func typeStart(_ text: String) throws -> WorkspaceWindowController {
+        let wc = try XCTUnwrap(app.windows["1"])
+        wc.cueList.select([intro])
+        wc.inspector.setSelection([intro])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        try typeText(text, over: wc.inspector.timeLoops.startField)
+        return wc
+    }
+
+    private func savedStart(at path: String) throws -> Double? {
+        let file = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: path, encoding: .utf8)))
+        let cues = file["workspace"]?["cue_lists"]?.arrayValue?.first?["cues"]?.arrayValue
+        return cues?.first?["kind"]?["start_time"]?.doubleValue
+    }
+
+    /// A Start typed in Time & Loops without Return, then Show Mode: the cue has it when the show starts; one
+    /// that is refused keeps Edit Mode, and the inspector says why.
+    func testAStartTypedInTimeAndLoopsIsKeptByShowModeAndARefusalKeepsEditMode() async throws {
+        let wc = try typeStart("0.2")
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(wc.store.model?.cue(intro)?.raw["kind"]?["start_time"]?.doubleValue, 0.2)
+        await wc.requestShowMode(false)
+        _ = try typeStart("soon")
+        await wc.requestShowMode(true)
+        XCTAssertFalse(wc.isShowMode)
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.invalid.time"))
+    }
+
+    func testAStartTypedInTimeAndLoopsIsSavedByClose() async throws {
+        let wc = try typeStart("0.3")
+        let path = try XCTUnwrap(wc.store.document?.path)
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed)
+        XCTAssertEqual(try savedStart(at: path), 0.3)
+    }
+
+    func testAStartTypedInTimeAndLoopsIsSavedByQuit() async throws {
+        let wc = try typeStart("0.4")
+        let path = try XCTUnwrap(wc.store.document?.path)
+        alerts.saveChoices = [.save]
+        let quit = await quitApp()
+        XCTAssertTrue(quit)
+        XCTAssertEqual(try savedStart(at: path), 0.4)
+    }
+
+    /// Save writes what is typed too, and leaves the caret in the box with the typing, so the next Space is
+    /// not GO.
+    func testSaveWritesAStartBeingTypedAndLeavesTheCaretThere() async throws {
+        let wc = try typeStart("0.25")
+        let store = wc.store
+        let saved = await app.saveWorkspace(store)
+        XCTAssertTrue(saved)
+        XCTAssertEqual(try savedStart(at: try XCTUnwrap(store.document?.path)), 0.25)
+        XCTAssertNotNil(wc.inspector.timeLoops.startField.currentEditor(), "the caret stays in the box")
+    }
+
+    /// Every box of the inspector is covered, whatever tab it is on: a Fade's duration and a cue list's
+    /// lookback time, typed and not left, are in the show when Show Mode starts.
+    func testTextTypedOnOtherInspectorTabsIsKeptByShowMode() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        wc.inspector.setSelection([fade])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "curve")
+        try typeText("3.5", over: wc.inspector.fadeSettings.durationField)
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(wc.store.model?.cue(fade)?.raw["kind"]?["duration"]?.doubleValue, 3.5)
+        await wc.requestShowMode(false)
+
+        wc.inspector.showCueList(list)
+        try typeText("41", over: wc.inspector.cueListView.numberField)
+        await wc.requestShowMode(true)
+        XCTAssertTrue(wc.isShowMode)
+        XCTAssertEqual(wc.store.model?.cueLists.first { $0.id == list }?.number, "41")
+    }
+
+    /// A box on each settings page that is a pane of its own, the text typed there, and what the show then
+    /// holds. A text the page refuses comes last.
+    private func panePages(_ sc: WorkspaceSettingsWindowController) async throws -> [(
+        page: SettingsPage, field: () -> NSTextField?, text: String, held: () -> String?
+    )] {
+        let store = sc.model.store
+        for (command, count) in [
+            (
+                Command.addMidiPatch(MidiSettingsPane.patchJSON(name: "Desk", device: nil), index: 0),
+                { store.model?.midiPatches.count }
+            ),
+            (
+                Command.addInputPatch(InputPatchDevice.none.newPatchJSON(among: []).1, index: 0),
+                { store.model?.inputPatches.count }
+            ),
+        ] as [(Command, () -> Int?)] {
+            guard case .success = await store.send(command: command) else {
+                XCTFail("add a patch")
+                break
+            }
+            await assertEventually { count() == 1 }
+        }
+        sc.templatesPane.select(.audio)
+        return [
+            (
+                .midi, { sc.midiPane.nameFields.first }, "Lights",
+                { store.model?.midiPatches.first?.raw["name"]?.stringValue }
+            ),
+            (
+                .midiControls, { sc.midiControlsPane.mscDeviceField }, "17",
+                { MidiControlsSpec(json: store.model?.settings["midi_controls"]).mscDeviceID.description }
+            ),
+            (
+                .audioInputs, { sc.inputsPane.nameFields.first }, "Vocal",
+                { store.model?.inputPatches.first?.raw["name"]?.stringValue }
+            ),
+            (
+                .cueTemplates, { sc.templatesPane.inspector.nameField }, "Sound",
+                { store.model.flatMap { CueTemplates.stored("audio", in: $0) }?["name"]?.stringValue }
+            ),
+        ]
+    }
+
+    /// A name or number typed on the MIDI, MIDI controls, Audio Inputs and Cue Templates pages and not left is
+    /// in the show when Show Mode starts, and when the workspace closes.
+    func testTextTypedOnThePanesOfTheSettingsIsKeptByShowModeAndClose() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let store = wc.store
+        for typed in try await panePages(sc) {
+            await wc.showSettings(page: typed.page).value
+            await assertEventually("\(typed.page) has the box") { typed.field() != nil }
+            try typeText(typed.text, over: try XCTUnwrap(typed.field()))
+            await wc.requestShowMode(true)
+            XCTAssertTrue(wc.isShowMode, "\(typed.page)")
+            XCTAssertEqual(typed.held(), typed.text, "\(typed.page)")
+            await wc.requestShowMode(false)
+        }
+        await wc.showSettings(page: .midi).value
+        try typeText("Closing", over: try XCTUnwrap(sc.midiPane.nameFields.first))
+        let path = try XCTUnwrap(store.document?.path)
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed)
+        let show = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: path, encoding: .utf8)))
+        XCTAssertEqual(show["workspace"]?["midi_patches"]?.arrayValue?.first?["name"]?.stringValue, "Closing")
+    }
+
+    /// What such a page refuses stops Show Mode, Close and Quit once: the settings window is up with the reason.
+    func testARefusedEntryOnAPaneOfTheSettingsStopsShowModeCloseAndQuit() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        alerts.saveChoices = [.dontSave]
+        for (what, leave) in [
+            (
+                "Show Mode",
+                {
+                    await wc.requestShowMode(true)
+                    return wc.isShowMode
+                }
+            ),
+            ("Close", { await self.app.closeWorkspace("1") }),
+            ("Quit", { await self.quitApp() }),
+        ] as [(String, () async -> Bool)] {
+            await wc.showSettings(page: .midiControls).value
+            await assertEventually("the page is drawn") { sc.midiControlsPane.mscDeviceField.isEnabled }
+            try typeText("900", over: sc.midiControlsPane.mscDeviceField)
+            let left = await leave()
+            XCTAssertFalse(left, what)
+            XCTAssertTrue(sc.window?.isVisible == true, what)
+            XCTAssertEqual(
+                sc.midiControlsPane.messageLabel.stringValue, loc("settings.midiControls.badDevice"), what)
+        }
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed, "the next one goes on")
+    }
+
+    /// Every box that can be typed in, on every page of the settings, belongs to the window or to a pane that
+    /// it waits for, so a page added later cannot lose what is typed on it.
+    func testEveryBoxOfTheSettingsBelongsToSomethingTheWindowWaitsFor() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        _ = try await panePages(sc)
+        func boxes(_ view: NSView) -> [NSTextField] {
+            ((view as? NSTextField).map { $0.isEditable ? [$0] : [] } ?? []) + view.subviews.flatMap(boxes)
+        }
+        var seen = 0
+        for item in sc.tabs.tabViewItems {
+            let id = try XCTUnwrap(item.identifier as? String)
+            await wc.showSettings(page: try XCTUnwrap(SettingsPage(rawValue: id))).value
+            let pane = sc.panes.first { $0.messageLabel.isDescendant(of: item.view ?? NSView()) }
+            for box in boxes(try XCTUnwrap(item.view)) {
+                seen += 1
+                XCTAssertTrue(
+                    box is SettingsField || pane != nil,
+                    "\(id): \(box.accessibilityIdentifier())")
+            }
+        }
+        XCTAssertGreaterThan(seen, 20)
+    }
+
+    /// A box typed in on a pane of the settings, or in a patch editor, does not bring its window back once that
+    /// is closed: whatever is drawn afterwards (the box is off in Show Mode, a name changes) stays out of sight.
+    func testAClosedSettingsOrPatchWindowStaysClosedWhenItsPagesAreDrawnAgain() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let window = try XCTUnwrap(sc.window)
+        let patch = try XCTUnwrap(wc.store.model?.patches.first?.id)
+        // AppKit orders a closed window in again when a box last typed in has `enabled` set, the same value too;
+        // a test host's window may not come, so a set that changes nothing counts as well.
+        var sets = 0
+        func watch(_ box: NSTextField) -> NSKeyValueObservation {
+            sets = 0
+            return box.observe(\.isEnabled) { _, _ in MainActor.assumeIsolated { sets += 1 } }
+        }
+        var edits = 0
+        func redraw() async {
+            edits += 1
+            let name = "Changed \(edits)"
+            _ = await wc.store.send(command: .setProperty(intro, .name(name)))
+            await settle()
+            XCTAssertEqual(sets, 0, "nothing was set again")
+            for on in [true, false] {
+                wc.setShowMode(on)
+                await assertEventually { wc.isShowMode == on }
+                await settle()
+            }
+        }
+        for typed in try await panePages(sc) {
+            await wc.showSettings(page: typed.page).value
+            await assertEventually("\(typed.page) has the box") { typed.field()?.isEnabled == true }
+            let box = try XCTUnwrap(typed.field())
+            try typeText(typed.text, over: box)
+            let watching = watch(box)
+            sc.doneButton.performClick(nil)
+            XCTAssertFalse(window.isVisible)
+            await redraw()
+            watching.invalidate()
+            XCTAssertFalse(window.isVisible, "\(typed.page)")
+            XCTAssertEqual(typed.held(), typed.text, "\(typed.page): what was typed is kept")
+        }
+        let editor = sc.openPatchEditor(patch)
+        await editor.editing?.value
+        try typeText("Foyer", over: editor.nameField)
+        let watching = watch(editor.nameField)
+        editor.window?.close()
+        await redraw()
+        watching.invalidate()
+        XCTAssertFalse(editor.window?.isVisible == true, "the patch editor")
+    }
+
+    /// Return in a box of a pane takes the entry and leaves the settings open: it never reaches Done.
+    func testReturnInAPaneOfTheSettingsTakesTheEntryAndLeavesTheWindowOpen() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let window = try XCTUnwrap(sc.window)
+        for typed in try await panePages(sc) {
+            await wc.showSettings(page: typed.page).value
+            window.makeKeyAndOrderFront(nil)
+            await assertEventually("\(typed.page) has the box") { typed.field()?.isEnabled == true }
+            try typeText(typed.text, over: try XCTUnwrap(typed.field()))
+            window.sendEvent(
+                try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, characters: "\r",
+                        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
+            XCTAssertTrue(window.isVisible, "\(typed.page)")
+            await assertEventually("\(typed.page) took it") { typed.held() == typed.text }
+        }
+    }
+
+    /// Edit > Undo while a patch editor is in front takes back the workspace's last edit.
+    func testUndoIsOnWhileAPatchEditorIsInFront() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let editor = sc.openPatchEditor(try XCTUnwrap(wc.store.model?.patches.first?.id))
+        await editor.editing?.value
+        guard case .success = await wc.store.send(command: .setProperty(intro, .name("Changed"))) else {
+            return XCTFail("rename")
+        }
+        await assertEventually { wc.store.document?.undoName != nil }
+        app.keyWindow = { editor.window }
+        let delegate = menuDelegate()
+        let undo = try XCTUnwrap(allMenuItems().first { $0.action == #selector(AppDelegate.undoEdit(_:)) })
+        XCTAssertTrue(delegate.validateMenuItem(undo))
+        delegate.undoEdit(undo)
+        await assertEventually("undone") { wc.store.model?.cue(self.intro)?.name != "Changed" }
+    }
+
     func testQuitWhileTypingInTheSettingsSavesItWithTheWorkspace() async throws {
         _ = try await typePanicTime("7")
         let path = try XCTUnwrap(app.session.stores["1"]?.document?.path)
@@ -4451,7 +4758,7 @@ final class AppControllerTests: XCTestCase {
         let wc = try XCTUnwrap(app.windows["1"])
         wc.sidebar.listTable.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
         XCTAssertEqual(wc.cueList.listID, second)
-        await app.perform(.go)
+        await app.perform(.go).value
         XCTAssertEqual(transports(.go(list: second)), ["1"])
         XCTAssertTrue(transports(.go(list: "00000000-0000-0000-0000-000000000001")).isEmpty)
         wc.masthead.goButton.performClick(nil)  // the GO button follows the same list
@@ -5658,6 +5965,91 @@ final class AppControllerTests: XCTestCase {
         assertNoBeep(tap, 1, beeps, "nothing running")
     }
 
+    /// Esc with an alert up that a task opened (a save that failed, with cues playing): the main queue then
+    /// serves nothing until the alert closes, so the panic, and the end of the guides, are sent by the press
+    /// itself. Esc leaves the alert, whose one button is not a Cancel, where it is.
+    func testEscPanicsWhileAnAlertOpenedByATaskIsUp() async throws {
+        let (wc, _) = try keyWindow { $0.cueList.outlineView }
+        final class Seen: @unchecked Sendable {
+            var panics = 0
+            var pressed = false
+        }
+        let seen = Seen()
+        nonisolated(unsafe) let test = self
+        // Each turn of the run loop until the alert is up.
+        let esc = Timer(timeInterval: 0.01, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                guard !seen.pressed, let window = NSApp.modalWindow else { return }
+                seen.pressed = true
+                try? test.pressEsc(in: window)
+                seen.panics = test.panics().count
+                NSApp.stopModal()  // the alert's one button, as the operator presses it later
+            }
+        }
+        let deadline = Timer(timeInterval: 5, repeats: false) { _ in
+            MainActor.assumeIsolated { NSApp.stopModal() }
+        }
+        await Task { @MainActor in
+            for timer in [esc, deadline] {
+                RunLoop.main.add(timer, forMode: .common)
+                RunLoop.main.add(timer, forMode: .modalPanel)
+            }
+            app.alerts = AppKitAlerts()
+            saveURL = URL(fileURLWithPath: "/no-such-folder/Show.openlab")
+            _ = await app.saveWorkspace(wc.store, asNew: true)
+        }.value
+        esc.invalidate()
+        deadline.invalidate()
+        XCTAssertTrue(seen.pressed, "the alert was up")
+        XCTAssertEqual(seen.panics, 1, "the panic was sent by the press, with the alert still up")
+        try await real.advance(seconds: 1)  // past the show's 0.5 s panic time
+        await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
+    }
+
+    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on.
+    func testEscStopsTheUnansweredGosOfTwoWorkspaces() async throws {
+        let (first, window) = try keyWindow { $0.cueList.outlineView }
+        let doc = try await addWorkspace()
+        let other = try XCTUnwrap(app.windows[doc])
+        let long = CueProperty.preWait(30)
+        guard case .success = await first.store.transport(.hardStopAll),
+            case .success = await first.store.transport(.setPlayhead(list: list, cue: intro)),
+            case .success = await first.store.setProperty(intro, long)
+        else { return XCTFail("setup") }
+        _ = await other.editor.add(.memo)
+        let memo = try XCTUnwrap(other.cueList.roots.first?.id)
+        guard case .success = await other.store.setProperty(memo, long) else { return XCTFail("setup") }
+        await assertEventually { other.store.playheads.values.contains(memo) }
+        try await advance()
+        engine.forgetSent()
+        var left = 0
+        // The front one is the first to read its GO: the other's comes long after every panic.
+        for (wc, cue, count) in [(first, intro, 100), (other, memo, 600)] {
+            left += count
+            for n in 0..<count {
+                wc.store.client.sendNow(
+                    { .command(id: $0, .setProperty(cue, .notes("\(n)")), coalesce: "flood") },
+                    completion: { _ in left -= 1 })
+            }
+            app.perform(.go, on: wc)
+        }
+        await assertEventually { self.gos().count == 2 }
+        XCTAssertTrue(first.store.client.awaitsPress && other.store.client.awaitsPress, "neither is answered")
+        try pressEsc(in: window)
+        await assertEventually { left == 0 }
+        for wc in [first, other] { _ = await wc.store.client.send { .request(id: $0, .listPatchMappings) } }
+        try await advance(1.5)
+        await settle()
+        for (wc, cue) in [(first, intro), (other, memo)] {
+            await assertEventually { wc.store.played.contains(cue) }
+            await assertEventually("the GO's cue does not play on") {
+                wc.store.cueStates[cue]?.state.isActive != true
+            }
+        }
+        XCTAssertEqual(panics(), [nil])
+        XCTAssertEqual(transports(.panic).count, 2, "one behind each GO")
+    }
+
     func testDoubleEscStopsAtOnceWithoutABeep() async throws {
         let tap = try CancelTap()
         defer { tap.restore() }
@@ -5671,6 +6063,32 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { store.cueStates[self.intro] == nil || store.cueStates[self.intro]?.state == .idle }
         XCTAssertTrue(try statusIcon(wc, row: 0).isHidden)
         assertNoBeep(tap, 2, beeps, "double Esc")
+    }
+
+    /// Up and Down after a click in the waveform or a fade graph move the selection, as after a click on any
+    /// other control of the inspector; the keys these views use themselves stay theirs.
+    func testUpAndDownAfterAClickInAWaveformOrFadeGraphMoveTheSelection() async throws {
+        let (wc, window) = try keyWindow { $0.cueList.outlineView }
+        func press(_ code: UInt16, _ character: Int) throws {
+            let text = String(UnicodeScalar(UInt16(character))!)
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            if let passed = app.handleKeyDown(event) { window.sendEvent(passed) }
+        }
+        wc.cueList.select([intro])
+        wc.inspector.setSelection([intro])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.timeLoops.waveform))
+        try press(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [fade])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "curve")
+        wc.inspector.fadeSettings.risingView.isEditable = true  // as with a custom curve
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.fadeSettings.risingView))
+        try press(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [intro])
     }
 
     func testEscFromTheInspectorPanicsWithoutABeep() async throws {

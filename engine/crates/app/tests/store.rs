@@ -326,6 +326,32 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     assert_eq!(down(&held, &rows), Some(cue_id(5)));
 }
 
+/// A missed time of day of a list has our words, then the engine's, which name the list; a cue's is
+/// under the cue's title and names no list.
+#[test]
+fn a_missed_time_of_day_of_a_list_names_the_list() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let missed = |cue| RuntimeChange::Warning {
+        warning: WireWarning::Notice {
+            code: "wall_clock_missed".to_owned(),
+            message: "time of day: list \"Doors\" was not started: its time passed".to_owned(),
+            cue,
+            device: None,
+            patch: None,
+            count: None,
+        },
+    };
+    runtime(&mut held, vec![missed(None), missed(Some(first))]);
+    let all = rows(&held);
+    let list = all.iter().find(|r| r.cue.is_none()).unwrap();
+    assert!(list.title.contains("a cue list or cart"), "{list:?}");
+    assert!(list.detail.contains("\u{201c}Doors\u{201d}"), "{list:?}");
+    let cue = all.iter().find(|r| r.cue == Some(first)).unwrap();
+    assert!(!cue.detail.contains("Doors"), "{cue:?}");
+}
+
 /// The Warnings list says each thing once (WarningRows): refusals count on their cue's row, a late
 /// start is one row whatever its lateness, a device's notices are one row per device, and a
 /// warning that comes again carries its count.
@@ -456,6 +482,48 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
         assert_eq!(of(words), [Some(first)], "{code}: {all:?}");
     }
     assert!(of("engine words").is_empty(), "{all:?}");
+}
+
+/// Effects on a patch's output that are not heard are one row while the engine lists them, in words
+/// about the output, which the engine's sentence names; the same code on a cue keeps the cue's.
+#[test]
+fn effects_of_a_patchs_output_not_heard_are_one_row_while_they_are_listed() {
+    use openlab_app::ui::warnings::rows;
+    let (mut held, ..) = small_show();
+    let first = held.workspace().cue_lists[0].cues[0].id;
+    let said = "too many effects at once: cue output 2 of patch \"Main\" plays without its effects";
+    let mut warning = WireWarning::notice("effects_over_budget", said.to_owned(), None);
+    if let WireWarning::Notice { patch, .. } = &mut warning {
+        *patch = Some(openlab_core::PatchId(Uuid::from_u128(0xf0)));
+    }
+    let before = rows(&held).len();
+    let told = RuntimeChange::Warning {
+        warning: warning.clone(),
+    };
+    runtime(&mut held, vec![told]);
+    held.warnings = vec![warning];
+    let all = rows(&held);
+    assert_eq!(all.len(), before + 1, "{all:?}");
+    let row = all.last().unwrap();
+    assert_eq!(row.cue, None);
+    assert!(
+        row.title.contains("effects on the outputs of patch"),
+        "{row:?}"
+    );
+    assert!(
+        row.detail
+            .contains("cue output 2 of patch \u{201c}Main\u{201d}"),
+        "{row:?}"
+    );
+    held.warnings.clear();
+    assert_eq!(rows(&held).len(), before, "heard again");
+    let warning = WireWarning::notice("effects_failed", "m".to_owned(), Some(first));
+    runtime(&mut held, vec![RuntimeChange::Warning { warning }]);
+    let all = rows(&held);
+    assert!(
+        (all.iter()).any(|r| r.cue == Some(first) && r.detail.contains("Start it again")),
+        "{all:?}"
+    );
 }
 
 #[test]

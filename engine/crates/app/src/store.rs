@@ -6,11 +6,13 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::lists::GoList;
 use openlab_core::protocol::{
-    CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry, MediaCopyReport, OutputMeter,
-    PatchLiveLevel, ProgressItem, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
-    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
-    WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
+    CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
+    MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
+    RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus, TimecodeInputState,
+    TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored,
+    WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
@@ -94,6 +96,8 @@ pub struct Store {
     problems: HashMap<CueId, Vec<WireProblem>>,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
+    /// Which list this app's GO fires.
+    pub go_list: GoList,
     pub previewing: HashSet<CueId>,
     pub played: HashSet<CueId>,
     pub playlist_next: HashMap<CueId, CueId>,
@@ -146,6 +150,14 @@ pub struct Store {
     /// When each list in `timecode_inputs` last began to run on its code, in the order shared by
     /// every store, so the monitor can show the stream that started last.
     pub timecode_run_since: HashMap<CueListId, u64>,
+    /// The name of the computer whose show this is, for one joined over the network; `None`: ours.
+    pub host: Option<String>,
+    /// What the show computer allows here and how the link to it is, once it has said.
+    pub remote: Option<RemoteShowState>,
+    /// Who may join this show from another computer (a show of ours), once the engine has said.
+    pub collaboration: Option<CollaborationState>,
+    /// Counts what the engine said of that: a join code's time counts from the saying.
+    pub collaboration_said: u64,
 }
 
 /// The MIDI input and output devices by name.
@@ -182,6 +194,7 @@ impl Store {
     pub fn new(snapshot: Snapshot) -> Self {
         let index = CueIndex::build(&snapshot.workspace);
         let mut store = Self {
+            go_list: GoList::first(&snapshot.workspace, snapshot.active_list),
             index,
             workspace: snapshot.workspace,
             structure: 0,
@@ -228,6 +241,10 @@ impl Store {
             video: None,
             timecode_inputs: HashMap::new(),
             timecode_run_since: HashMap::new(),
+            host: None,
+            remote: None,
+            collaboration: None,
+            collaboration_said: 0,
         };
         store.tailing = snapshot
             .cue_states
@@ -273,6 +290,8 @@ impl Store {
     fn replace(&mut self, snapshot: Snapshot) {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
+        let before = std::mem::take(&mut self.go_list);
+        new.go_list.take_snapshot(before, &new.workspace);
         new.effects = self.effects.take();
         new.tail_stands = std::mem::take(&mut self.tail_stands);
         new.edits = self.edits + 1;
@@ -303,6 +322,10 @@ impl Store {
         new.timecode_inputs.retain(|l, _| lists.contains(l));
         new.timecode_run_since = std::mem::take(&mut self.timecode_run_since);
         new.timecode_run_since.retain(|l, _| lists.contains(l));
+        new.host = self.host.take();
+        new.remote = self.remote.take();
+        new.collaboration = self.collaboration.take();
+        new.collaboration_said = self.collaboration_said;
         *self = new;
     }
 
@@ -342,6 +365,26 @@ impl Store {
 
     pub fn playhead(&self, list: CueListId) -> Option<CueId> {
         self.playheads.get(&list).copied()
+    }
+
+    /// The operator went to `list` (picked it, or a cue in it, or came to its window): GO goes with
+    /// them.
+    pub fn go_to(&mut self, list: CueListId) {
+        self.go_list.go_to(&self.workspace, list);
+    }
+
+    /// The list a GO from a view on `shown` fires, whose standing-by cue its GO area names: the list
+    /// GO is on, but a cart's own (a cart has no playhead: its GO starts the selected tiles).
+    pub fn go_from(&self, shown: CueListId) -> CueListId {
+        let cart = self.list(shown).is_some_and(CueList::is_cart);
+        self.go_list.now().filter(|_| !cart).unwrap_or(shown)
+    }
+
+    /// The name of the list GO fires when that is not `shown`, the one on screen.
+    pub fn go_elsewhere(&self, shown: CueListId) -> Option<&str> {
+        let list = self.go_from(shown);
+        let elsewhere = self.list(list).filter(|_| list != shown);
+        elsewhere.map(|l| l.name.as_str())
     }
 
     /// A cue's problems that keep it from playing.
@@ -510,12 +553,15 @@ impl Store {
             | ServerMessage::WaveformPartial { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
-            // Collaboration (NET-06): no engine sends these yet, and the app shows none of it.
-            ServerMessage::Collaboration { .. } | ServerMessage::RemoteShow { .. } => {
-                return Applied::Ignored;
-            }
+            ServerMessage::Collaboration { state } => self.set_collaboration(*state),
+            ServerMessage::RemoteShow { state } => self.remote = Some(*state),
         }
         Applied::Yes
+    }
+
+    pub fn set_collaboration(&mut self, state: CollaborationState) {
+        self.collaboration = Some(state);
+        self.collaboration_said += 1;
     }
 
     /// The answer to a `log_tail`: it takes the place of the live entries.
@@ -581,6 +627,7 @@ impl Store {
             }
             self.index = CueIndex::build(&self.workspace);
             self.structure += 1;
+            self.go_list.keep(&self.workspace);
         }
         self.revision = revision;
         self.edits += 1;
@@ -684,14 +731,19 @@ impl Store {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
             }
-            RuntimeChange::Playhead { list, cue, .. } => match cue {
-                Some(cue) => {
-                    self.playheads.insert(list, cue);
+            RuntimeChange::Playhead { list, cue, active } => {
+                match cue {
+                    Some(cue) => {
+                        self.playheads.insert(list, cue);
+                    }
+                    None => {
+                        self.playheads.remove(&list);
+                    }
                 }
-                None => {
-                    self.playheads.remove(&list);
+                if active {
+                    self.go_list.moved(list, self.runtime_seq);
                 }
-            },
+            }
             RuntimeChange::Preview { cue, active } => {
                 set(&mut self.previewing, cue, active);
                 if !active && !is_running(self.state(cue).state) {

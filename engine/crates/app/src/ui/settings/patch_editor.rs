@@ -796,7 +796,7 @@ fn output_row(
     let holder = Holder::Output(patch.id, at);
     let pairing = effects::pairing(patch, at, count);
     let second = pairing == Pairing::Second;
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let owner = fx::place(at);
     let menu_h = Size::Small.height();
     let menus = Rect::from_min_size(
@@ -874,7 +874,7 @@ fn channels(
     };
     let next_has_effects = effects::chain(patch, effects::beside(at, number + 1))
         .is_some_and(|c| !c.effects.is_empty());
-    let enabled = pairing != Pairing::Second && !view.doc.show_mode();
+    let enabled = pairing != Pairing::Second && !view.doc.edit_locked();
     let mut picked = None;
     let popup = ui
         .add_enabled_ui(enabled, |ui| {

@@ -115,7 +115,7 @@ fn rows(
     now: &effects::FadeEffect,
     fade: Option<Option<&Effect>>,
 ) {
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let mut open = held(ui, view, cue, &now.entry, locked);
     if let Some(kind) = now.entry.kind() {
         let specs = specs_of(view, holder(cue), kind);
@@ -239,7 +239,7 @@ fn heading(ui: &mut Ui, view: &View<'_>, now: &effects::FadeEffect) -> bool {
         let at = Rect::from_center_size(pos2(end - side / 2.0, line.center().y), vec2(side, side));
         end = at.left() - 8.0;
         taken = ctl::keyed(ui, now.entry.id.0)
-            .add_enabled_ui(!view.doc.show_mode(), |ui| {
+            .add_enabled_ui(!view.doc.edit_locked(), |ui| {
                 let button = Button::icon("field-clear", words::REMOVE)
                     .size(Size::Small)
                     .bezel(ctl::Bezel::Borderless)
@@ -289,7 +289,7 @@ fn header(
     area: Rect,
     (cue, now, specs): (CueId, &effects::FadeEffect, &[ParamSpec]),
 ) {
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let line = Rect::from_min_size(area.min, vec2(area.width(), HEADER));
     let mut right = ui.new_child(
         egui::UiBuilder::new()
