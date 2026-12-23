@@ -10,7 +10,7 @@ use crate::tree;
 use super::run::{self, Exit, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, BrokenReason, CueState, EngineWarning, RunId};
-use super::{Ctx, CueEngine, control, group, level, starts_next_on_devamp};
+use super::{Ctx, CueEngine, group, level, starts_next_on_devamp};
 
 impl CueEngine {
     // ----- timers -----
@@ -115,6 +115,7 @@ impl CueEngine {
             // The voice leaves its loop here at the latest, whether the devamp sent to it has
             // been answered yet or not.
             let devamp = run.devamp.take();
+            let rate = run.rate(at);
             let played = run.voice != Voice::None;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
@@ -135,19 +136,22 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
-            let looped = control::ends_in_a_loop(cx.ws, cue);
             if played && devamp.is_none() && at > cx.now {
-                self.ended_ahead.insert(cue, (at, looped));
+                self.ended_ahead.insert(cue, (at, rate));
             }
             if follow {
                 self.continue_after(cue, at, cx);
             }
             if let Some(d) = devamp {
-                // Not answered: the slice under way is the cue's last, a loop or not.
-                if d.at.is_none() && !looped {
-                    cx.warn(EngineWarning::DevampIgnored { cue });
-                } else if d.start_next {
-                    self.continue_after(d.by, at, cx);
+                // Not answered: by the slice under way when it was sent.
+                let left = match d.at {
+                    Some(left) => Some(left.min(at)),
+                    None => self.loop_left(cx.ws, cue, (d.sent, at), rate),
+                };
+                match left {
+                    Some(left) if d.start_next => self.continue_after(d.by, left, cx),
+                    Some(_) => {}
+                    None => cx.warn(EngineWarning::DevampIgnored { cue }),
                 }
             }
             if let Some(rest) = halt {

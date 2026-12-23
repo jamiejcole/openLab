@@ -1766,6 +1766,63 @@ fn a_devamp_in_the_last_block_of_a_cue_that_does_not_end_in_a_loop_is_ignored() 
     }
 }
 
+/// Which slice is under way is judged at the GO, not when the audio side answers or the cue ends:
+/// GO in a loop before a short outro starts the next cue as the loop ends, with no answer, a
+/// refusal that came after it, or the cue's end carried out already; GO in the outro is ignored.
+#[test]
+fn a_devamp_is_of_the_slice_under_way_at_the_go() {
+    // 0.3 s three times, then 20 ms once: the loop ends on 900, the cue on 920.
+    let mark = openlab_core::SliceMarker {
+        time: 0.3,
+        play_count: 3.into(),
+    };
+    for (pass, end_time) in [
+        (Some(320), None),
+        (None, Some(0.32)),
+        (Some(320), Some(9.0)),
+    ] {
+        for refused in [false, true] {
+            for go in 850..920 {
+                let mut rig = devamp_rig(true, false, 64);
+                if let CueKind::Audio {
+                    slices,
+                    end_time: end,
+                    last_slice_play_count,
+                    ..
+                } = &mut rig.find_mut(1).kind
+                {
+                    (*slices, *end) = (vec![mark], end_time);
+                    *last_slice_play_count = 1.into();
+                }
+                let lengths = vec![(id(1), pass)];
+                rig.at(5, Input::CuePassLengths { lengths });
+                let (cue, run) = (id(1), rig.run(1));
+                rig.at(
+                    10,
+                    Input::ActionLength {
+                        cue,
+                        run,
+                        frames: 920,
+                    },
+                );
+                rig.tick(go - 1);
+                let mut calls = vec![rig.go(go)];
+                if refused {
+                    calls.push(rig.at(go.max(905), Input::DevampIgnored { cue, run }));
+                }
+                calls.push(rig.tick(1100));
+                let what = format!("pass {pass:?}, refused {refused}, GO at {go}");
+                let want: &[SampleTime] = if go < 900 { &[900] } else { &[] };
+                assert_eq!(next_starts(&calls), want, "{what}");
+                let ignored = EngineWarning::DevampIgnored { cue };
+                let all = calls.iter().flat_map(|c| warnings(c));
+                let said = all.filter(|w| *w == ignored).count();
+                assert_eq!(said, usize::from(go >= 900), "{what}");
+            }
+        }
+    }
+}
+
 /// A second Devamp in that last block finds the loop already being left.
 #[test]
 fn a_second_devamp_in_the_last_block_starts_nothing_more() {

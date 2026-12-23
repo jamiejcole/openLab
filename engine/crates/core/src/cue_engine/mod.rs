@@ -105,10 +105,10 @@ pub struct CueEngine {
     duck_held: u32,
     duck_owed: Vec<(SampleTime, SampleTime)>,
     /// Cues whose playing action's end was carried out ahead of its sample (the lookahead), with
-    /// that sample, while it is still ahead, and whether they end in a loop: it is heard to
-    /// there, so a Devamp fired meanwhile starts its next cue there (`devamp`). Not one that was
-    /// being devamped.
-    ended_ahead: BTreeMap<CueId, (SampleTime, bool)>,
+    /// that sample, while it is still ahead, and the rate they play at: they are heard to there,
+    /// so a Devamp fired meanwhile still finds its loop (`loop_left`). Not one that was being
+    /// devamped.
+    ended_ahead: BTreeMap<CueId, (SampleTime, Option<f64>)>,
     /// Groups whose run has fired its continue during the playhead's current visit (forgotten
     /// when they start again, are reset, or the playhead enters them any way but the GO on the
     /// group: `forget_continues`): the playhead leaving such a group from a child skips its

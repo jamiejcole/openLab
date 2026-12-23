@@ -268,6 +268,8 @@ pub(super) struct DevampWait {
     pub start_next: bool,
     /// End the voice there ("stop target when slice ends").
     pub stop: bool,
+    /// The sample it is of: the voice leaves the loop under way then.
+    pub sent: SampleTime,
     /// Where the voice leaves the loop, once the audio side has said (`DevampScheduled`).
     pub at: Option<SampleTime>,
 }
@@ -494,6 +496,14 @@ impl Run {
     /// Nothing left to do: the action is complete and no post-wait or fade-out is pending.
     pub fn is_finished(&self) -> bool {
         self.phase == Phase::Done && self.post_wait.is_none() && self.stop_end.is_none()
+    }
+
+    /// The rate its file plays at on sample `at`, if it has one.
+    pub fn rate(&self, at: SampleTime) -> Option<f64> {
+        let faded = self.levels.get(&LevelParam::Rate).map(|l| l.value(at));
+        faded
+            .or_else(|| self.given.as_ref().and_then(|g| g.rate))
+            .map(f64::from)
     }
 
     /// Samples into the action the voice has reached at sample `at` (the action offset while

@@ -219,6 +219,55 @@ fn a_devamp_of_a_slice_that_does_not_loop_does_nothing() {
     }
 }
 
+/// A counted loop, then an outro shorter than the blocks a devamp's answer takes, so the cue may
+/// have ended by then: GO in the loop's last blocks still starts the next cue, once, as the loop
+/// ends; GO in the outro starts nothing. By the slice under way at the GO, at any rate.
+#[test]
+fn a_devamp_in_a_loop_before_a_very_short_outro_starts_the_next_cue() {
+    for (tail, rate) in [
+        (8, 1.0),
+        (40, 1.0),
+        (100, 1.0),
+        (140, 1.0),
+        (100, 2.0),
+        (60, 0.5),
+    ] {
+        for more in [0, 1, 17, 40, 63] {
+            let secs = |played: u64| played as f64 * rate / f64::from(RATE);
+            let loop_end = 3 * (800 + more);
+            let long = ((loop_end / 3 + tail) as f64 * rate).round() as usize;
+            let path = wav(&dc(long, 0.5));
+            let next_path = wav(&dc(1600, 0.5));
+            let mut looped = with_slices(audio(1, &path, 0), &[(secs(800 + more), 3)], 1);
+            if let CueKind::Audio { rate: r, .. } = &mut looped.kind {
+                *r = rate;
+            }
+            for back in 0..4 {
+                let next = audio(3, &next_path, 1);
+                let mut s = show(workspace(vec![looped.clone(), devamp_on(false), next]));
+                let t0 = go(&mut s);
+                s.run((loop_end + tail - 1) / BLOCK * BLOCK - back * BLOCK);
+                s.take_outbound();
+                let at = go(&mut s) - t0;
+                s.run(3200);
+                let what = format!("tail {tail}, rate {rate}, GO at {at} of {loop_end}");
+                let on = first_nonzero(&s.channel(1)).map(|on| on as u64 - t0);
+                if at >= loop_end {
+                    assert_eq!((on, ignored(&mut s)), (None, 1), "{what}");
+                    continue;
+                }
+                let on = on.unwrap_or_else(|| panic!("{what}: lost"));
+                assert!(
+                    on >= loop_end && on <= loop_end + 2 * BLOCK,
+                    "{what}: on {on}"
+                );
+                let heard = s.channel(1).iter().filter(|&&x| x != 0.0).count();
+                assert_eq!((heard, ignored(&mut s)), (1600, 0), "{what}: once");
+            }
+        }
+    }
+}
+
 #[test]
 fn pause_all_and_resume_all() {
     let a = wav(&dc(3000, 0.5));

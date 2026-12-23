@@ -10,36 +10,9 @@ use crate::tree;
 
 use super::playhead;
 use super::run::{DevampWait, Phase, Run, Slot, Voice};
-use super::time::SampleTime;
+use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, EngineWarning, GoIgnoredReason, RunId};
 use super::{Ctx, CueEngine};
-
-/// Whether the last slice `cue` plays is one that loops, so its end is the end of a loop: the
-/// slice its end time falls in (or its last), or the one before that if it is skipped.
-pub(super) fn ends_in_a_loop(ws: &Workspace, cue: CueId) -> bool {
-    let (start, end, slices, last) = match ws.find_cue(cue).map(|c| &c.kind) {
-        Some(CueKind::Audio {
-            start_time,
-            end_time,
-            slices,
-            last_slice_play_count,
-            ..
-        }) => (*start_time, *end_time, slices, *last_slice_play_count),
-        Some(CueKind::Video { timing: t, .. }) => {
-            (t.start_time, t.end_time, &t.slices, t.last_slice_play_count)
-        }
-        _ => return false,
-    };
-    let mut marks: Vec<_> = slices.iter().filter(|m| m.time > start).collect();
-    marks.sort_by(|a, b| a.time.total_cmp(&b.time));
-    let inside = marks.partition_point(|m| end.is_none_or(|e| m.time < e));
-    let last = marks.get(inside).map_or(last, |m| m.play_count);
-    let counts = marks.iter().take(inside).map(|m| m.play_count);
-    let mut from_the_end = std::iter::once(last).chain(counts.rev());
-    from_the_end
-        .find(|c| *c != PlayCount::Skip)
-        .is_some_and(|c| c != PlayCount::ONCE)
-}
 
 /// What a devamp is asked to do: a Devamp cue's settings, or the second trigger `devamp`
 /// (no next cue, no stop, the current slice).
@@ -353,6 +326,78 @@ impl CueEngine {
         moved
     }
 
+    /// Where the loop that `cue` was in on sample `go` ends, the cue ending on `end`: known from
+    /// the model, for a devamp the audio side has not answered. Counted back from the end through
+    /// its slices, as the audio side plans them, at the rate `rate` it plays at. `None` if the
+    /// slice under way on `go` did not loop.
+    pub(super) fn loop_left(
+        &self,
+        ws: &Workspace,
+        cue: CueId,
+        (go, end): (SampleTime, SampleTime),
+        rate: Option<f64>,
+    ) -> Option<SampleTime> {
+        let kind = &ws.find_cue(cue)?.kind;
+        let (from, to, slices, last) = match kind {
+            CueKind::Audio {
+                start_time,
+                end_time,
+                slices,
+                last_slice_play_count,
+                ..
+            } => (*start_time, *end_time, slices, *last_slice_play_count),
+            CueKind::Video { timing: t, .. } => {
+                (t.start_time, t.end_time, &t.slices, t.last_slice_play_count)
+            }
+            _ => return None,
+        };
+        let own = kind.playback_rate().filter(|r| *r > 0.0).unwrap_or(1.0);
+        let sample = |t: f64| seconds_to_samples(t / own, self.config.sample_rate());
+        let to = to.map(sample);
+        let mut marks: Vec<_> = (slices.iter())
+            .map(|m| (sample(m.time), m.play_count))
+            .filter(|(at, _)| *at > sample(from))
+            .collect();
+        marks.sort_by_key(|(at, _)| *at);
+        marks.dedup_by_key(|(at, _)| *at);
+        let inside = marks.partition_point(|(at, _)| to.is_none_or(|to| *at < to));
+        let last = marks.get(inside).map_or(last, |(_, count)| *count);
+        marks.truncate(inside);
+        // Each slice's length and count; the last one's from the whole pass, which counts the
+        // slices that play once each.
+        let mut start = sample(from);
+        let mut parts = Vec::new();
+        for (at, count) in marks {
+            parts.push((Some(at.saturating_sub(start)), count));
+            start = at;
+        }
+        parts.retain(|(_, count)| *count != PlayCount::Skip);
+        if last != PlayCount::Skip {
+            let before = parts.iter().filter_map(|(frames, _)| *frames).sum();
+            let pass = self.pass_lengths.get(&cue);
+            let frames = pass
+                .map(|pass| pass.saturating_sub(before))
+                .or_else(|| to.map(|to| to.saturating_sub(start)));
+            parts.push((frames, last));
+        }
+        // Samples of the cue's own rate against those it is played in.
+        let scale = rate.filter(|r| *r > 0.0).map_or(1.0, |r| r / own);
+        let left = ((end.saturating_sub(go)) as f64 * scale).round() as SampleTime;
+        let mut after: SampleTime = 0;
+        for (frames, count) in parts.into_iter().rev() {
+            let whole = match (frames, count) {
+                (Some(f), PlayCount::Times(n)) => f.saturating_mul(u64::from(n.get())),
+                _ => SampleTime::MAX,
+            };
+            if left <= after.saturating_add(whole) {
+                let after = (after as f64 / scale).round() as SampleTime;
+                return (count != PlayCount::ONCE).then_some(end.saturating_sub(after));
+            }
+            after = after.saturating_add(whole);
+        }
+        None
+    }
+
     /// Devamp: an audio target's voice leaves its loop (the audio side answers); a looping
     /// playlist finishes its current child and then completes. `by` is the Devamp cue, or `None`
     /// for the target's own second trigger, which warns only `DevampIgnored` when there is
@@ -401,15 +446,17 @@ impl CueEngine {
                 let playing = matches!(self.slots.get(&target), Some(Slot::Active(r))
                     if matches!(r.voice, Voice::Started { .. }));
                 if !playing
-                    && let Some(&(end, looped)) = self.ended_ahead.get(&target)
+                    && let Some(&(end, rate)) = self.ended_ahead.get(&target)
                     && at < end
                 {
-                    if !looped || (mode == DevampMode::LoopingCue && !slices.is_empty()) {
+                    let sliced = mode == DevampMode::LoopingCue && !slices.is_empty();
+                    let left = self.loop_left(cx.ws, target, (at, end), rate);
+                    let Some(left) = left.filter(|_| !sliced) else {
                         return cx.warn(EngineWarning::DevampIgnored { cue: target });
-                    }
+                    };
                     self.ended_ahead.remove(&target);
                     if start_next {
-                        self.continue_after(by, end, cx);
+                        self.continue_after(by, left, cx);
                     }
                     return;
                 }
@@ -444,8 +491,10 @@ impl CueEngine {
                 // so the resume sends it for the resumed segment, dated on the resume (see
                 // `resume_one`). Holding it rather than sending it to the paused segment as well
                 // gives the mixer one devamp, after the resume, instead of two.
+                let mut sent = at.max(now);
                 if run.paused_at.is_none() {
                     let at = run.commit(at.max(now).max(started));
+                    sent = at;
                     cx.out.push(Action::DevampVoice {
                         cue: target,
                         run: run.run,
@@ -457,6 +506,7 @@ impl CueEngine {
                     by,
                     start_next,
                     stop,
+                    sent,
                     at: None,
                 });
             }
@@ -506,13 +556,27 @@ impl CueEngine {
     pub(super) fn devamp_ignored(&mut self, cue: CueId, run_id: RunId, cx: &mut Ctx) {
         // Not for a run whose voice ended while it is paused (its end and the devamp's next cue
         // held for the resume, `action_ended`): the voice left its loop, so the answer is late.
-        if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
-            && run.run == run_id
-            && !(run.paused_at.is_some() && run.voice == Voice::None)
-            && run.devamp.take().is_some()
-        {
-            cx.warn(EngineWarning::DevampIgnored { cue });
-            self.move_held(cue, cx);
+        let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
+            return;
+        };
+        if run.run != run_id || (run.paused_at.is_some() && run.voice == Voice::None) {
+            return;
         }
+        let Some(d) = run.devamp.take() else { return };
+        // It came too late for the audio side: the loop under way at the GO has ended since.
+        let rate = run.rate(d.sent);
+        let end = match run.phase {
+            Phase::Action { end, .. } if run.paused_at.is_none() => end,
+            _ => None,
+        };
+        let left = end
+            .and_then(|end| self.loop_left(cx.ws, cue, (d.sent, end), rate))
+            .filter(|left| *left <= cx.now);
+        match left {
+            Some(left) if d.start_next => self.continue_after(d.by, left, cx),
+            Some(_) => {}
+            None => cx.warn(EngineWarning::DevampIgnored { cue }),
+        }
+        self.move_held(cue, cx);
     }
 }

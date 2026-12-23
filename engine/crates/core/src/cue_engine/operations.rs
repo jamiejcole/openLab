@@ -374,7 +374,7 @@ impl CueEngine {
             // A devamp still pending is sent again for the resumed segment (QLab keeps it
             // through a pause); answers for the paused segment's id are stale.
             if let Some(d) = run.devamp.as_mut() {
-                d.at = None;
+                (d.at, d.sent) = (None, voice_at);
                 devamp = Some(Action::DevampVoice {
                     cue,
                     run: fresh,

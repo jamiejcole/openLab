@@ -149,7 +149,7 @@ impl CueEngine {
                 if run.paused_at.is_none()
                     && let Some(d) = run.devamp.as_mut()
                 {
-                    d.at = None;
+                    (d.at, d.sent) = (None, at);
                     cx.out.push(Action::DevampVoice {
                         cue,
                         run: fresh,
