@@ -352,7 +352,7 @@ final class ScenarioRunner {
             "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"], "tile_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
-            "focus": ["recents", "state", "size", "notice", "templates", "default", "tab"],
+            "focus": ["recents", "state", "size", "notice", "templates", "default", "list_tab"],
         ]
         let allowed = options[kind, default: []].union([kind])
         if let extra = o.keys.first(where: { !allowed.contains($0) }) {
@@ -570,7 +570,7 @@ final class ScenarioRunner {
                 )
             }
             guard which == "launcher" || Self.templateFocus.contains(which) else {
-                if let extra = ["recents", "state", "size", "notice", "templates", "default", "tab"].first(where: {
+                if let extra = ["recents", "state", "size", "notice", "templates", "default", "list_tab"].first(where: {
                     o[$0] != nil
                 }) {
                     throw Failure("\"\(extra)\" is for {\"focus\": \"launcher\"}")
@@ -597,7 +597,7 @@ final class ScenarioRunner {
             look.notice = o["notice"] as? Bool ?? false
             look.templates = o["templates"] as? [String] ?? []
             look.defaultTemplate = o["default"] as? String
-            look.tab = o["tab"] as? String ?? "recent"
+            look.tab = o["list_tab"] as? String ?? "recent"
             return .focus(which, launcher: look)
         default:
             let name = try string("shot")

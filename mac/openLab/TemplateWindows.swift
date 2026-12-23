@@ -6,11 +6,17 @@ import AppKit
 final class TemplateTile: NSView {
     static let size = NSSize(width: 92, height: 124)
     let item: TemplateItem
+    private let icon = NSImageView()
     private(set) var label = NSTextField(wrappingLabelWithString: "")
     /// Told of a press; `true` for the second press of a double-click.
     var onPress: ((Bool) -> Void)?
     var selected = false {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            if icon.image?.isTemplate == true {
+                icon.contentTintColor = selected ? .white : item.valid ? .secondaryLabelColor : .systemOrange
+            }
+        }
     }
     /// A tile the window's action cannot use: drawn faint, and a press does nothing.
     let usable: Bool
@@ -27,7 +33,7 @@ final class TemplateTile: NSView {
         } else {
             picture = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil) ?? NSImage()
         }
-        let icon = NSImageView(image: picture)
+        icon.image = picture
         if picture.isTemplate {
             icon.symbolConfiguration = .init(pointSize: 40, weight: .light)
             icon.contentTintColor = item.valid ? .secondaryLabelColor : .systemOrange
@@ -405,14 +411,20 @@ final class TemplateRenameController: NSWindowController, NSWindowDelegate, NSTe
         column.orientation = .vertical
         column.alignment = .trailing
         column.spacing = 10
-        column.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 14, right: 20)
+        column.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(column)
         NSLayoutConstraint.activate([
-            column.widthAnchor.constraint(equalToConstant: 390),
+            column.topAnchor.constraint(equalTo: content.topAnchor, constant: 16),
+            column.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
+            column.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+            column.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            column.widthAnchor.constraint(equalToConstant: 350),
             field.widthAnchor.constraint(equalToConstant: 350),
             messageLabel.widthAnchor.constraint(equalToConstant: 350),
         ])
-        window.contentView = column
-        window.setContentSize(column.fittingSize)
+        window.contentView = content
+        window.setContentSize(content.fittingSize)
         window.initialFirstResponder = field
     }
 
@@ -422,7 +434,7 @@ final class TemplateRenameController: NSWindowController, NSWindowDelegate, NSTe
     func say(_ text: String) {
         messageLabel.stringValue = text
         messageLabel.isHidden = false
-        if let column = window?.contentView { window?.setContentSize(column.fittingSize) }
+        if let content = window?.contentView { window?.setContentSize(content.fittingSize) }
     }
 
     func controlTextDidChange(_ notification: Notification) {

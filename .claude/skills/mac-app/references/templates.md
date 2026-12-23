@@ -7,4 +7,4 @@ The engine lists, saves, renames, deletes and reads templates (docs/protocol.md 
 - Save As Template is a sheet on the workspace window, off in Show Mode (entering it cancels the sheet). Save sends `replace: false`; `already_exists` asks, then sends `replace: true`. Names are checked by the engine only.
 - Every action is off while the app connection is not connected. A refusal is said in the window it was asked from, never in a modal alert.
 - New copying a default that cannot be read: the engine's `template_unavailable` notice is a Warnings row and a footer notice naming the template.
-- Scenarios: `focus` `template-new`, `template-manage`, `template-save`, `template-rename` and `launcher` take `templates` (names, "Name!" unusable), `default` and `tab` ("templates"), drawn with that listing, not the engine's (`mac/scenarios/templates-*.json`).
+- Scenarios: `focus` `template-new`, `template-manage`, `template-save`, `template-rename` and `launcher` take `templates` (names, "Name!" unusable), `default` and `list_tab` ("templates"), drawn with that listing, not the engine's (`mac/scenarios/templates-*.json`).

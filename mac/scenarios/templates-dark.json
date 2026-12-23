@@ -4,7 +4,6 @@
  "steps": [
   {
    "focus": "launcher",
-   "tab": "templates",
    "templates": [
     "House",
     "Studio",
@@ -14,7 +13,8 @@
    "default": "House",
    "recents": [
     "Autumn"
-   ]
+   ],
+   "list_tab": "templates"
   },
   {
    "shot": "launcher-templates"
@@ -37,7 +37,6 @@
   },
   {
    "focus": "launcher",
-   "tab": "templates",
    "templates": [
     "Show 01",
     "Show 02",
@@ -67,15 +66,16 @@
    "size": [
     560,
     380
-   ]
+   ],
+   "list_tab": "templates"
   },
   {
    "shot": "launcher-least"
   },
   {
    "focus": "launcher",
-   "tab": "templates",
-   "state": "starting"
+   "state": "starting",
+   "list_tab": "templates"
   },
   {
    "shot": "launcher-starting"
