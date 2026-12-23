@@ -57,7 +57,9 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - `admit` is asked when a message is acted on, not when it comes. An edit that names a new file waits at the head of its sender's queue while `files_inside` looks at the disk on another thread, and is then judged again.
 - What a guest may have done is listed again in `do_guest_work`; a kind of message core admits but this list lacks is refused.
 - `Seat.held` is the cues a guest plays by holding a trigger; `unseat` lets go of them, drops its undo steps and its waveform requests. Anything new a guest can have under way ends there too.
-- `Doc.sharing` is whether others may join; `sharing_at` keeps it for the doc's file (skill `persistence`).
+- `Doc.sharing` is whether others may join; `sharing_at` keeps it for the doc's file (skill `persistence`). `follow_sharing` has the link listen while any doc is shared.
+- `guests/link.rs` answers the link (`People`) from a copy of the settings' list in memory (`Book`). Every change to that list goes through `guests_kept`, before the link is told to let anyone go, or one joining at that moment slips through. `remember` keeps the rights a known computer has.
+- The join code goes to this computer's app in `collaboration` and nowhere else: never in a log line or anything a guest is sent.
 - Tests (`tests/control/guests.rs`) play the link themselves and move the clock by hand.
 
 ## Inbox and replies

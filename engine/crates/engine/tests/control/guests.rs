@@ -19,12 +19,16 @@ use openlab_core::{
     CollabKey, CollabRights, Command, Cue, CueKind, CueProperty, CueState, GroupMode, MediaRef,
     Position, SecondTrigger, Workspace, WorkspaceSetting,
 };
+use openlab_engine::control::guests::HostLink;
 use openlab_engine::control::guests::{
     GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, JoinAnswer,
     JoinRequest, MAX_GUESTS,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, DocId, DocSource};
+use openlab_engine::net::collab::{
+    Admission, Bye, Credential, Ended, Hello, HostState, Identity, Listener, People, connect,
+};
 
 use crate::common::{Env, env};
 use crate::show::*;
@@ -115,15 +119,28 @@ impl Rig {
         paired: bool,
         workspace: Option<openlab_core::WorkspaceId>,
     ) -> JoinAnswer {
+        if paired {
+            let _ = self.remember(n);
+        }
         let mut answer = self.door.join(JoinRequest {
             key: key(n),
             name: format!("Desk {n}"),
             address: format!("192.0.2.{n}"),
-            paired,
             workspace,
         });
         self.s.tick();
         answer.try_recv().expect("an answer at the next tick")
+    }
+
+    /// A computer gave the right code: the link asks from its own thread, and waits.
+    fn remember(&mut self, n: u8) -> Result<(), String> {
+        let door = self.door.clone();
+        let asks = std::thread::spawn(move || door.remember(&key(n), &format!("Desk {n}")));
+        while !asks.is_finished() {
+            self.s.wait_step();
+            self.s.tick();
+        }
+        asks.join().unwrap()
     }
 
     fn join(&mut self, n: u8, rights: CollabRights) -> Guest {
@@ -384,7 +401,8 @@ fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
 fn only_a_shared_show_can_be_joined() {
     let mut r = rig(memos(1));
     r.host(Request::SetSharing { on: false });
-    assert_eq!(refusal(r.ask(1, true)), ErrorCode::NoAccess);
+    assert!(r.remember(1).is_err());
+    assert_eq!(refusal(r.ask(1, false)), ErrorCode::CodeNeeded);
     assert!(r.s.control().machine().collaboration.guests.is_empty());
     r.host(Request::SetSharing { on: true });
     let first = r.s.control().workspace().id;
@@ -1056,4 +1074,172 @@ fn a_computer_joining_again_replaces_its_dead_link() {
     assert!(!guests[0].send(|id| edit(id, rename(1, "old link")), None));
     let mut last = guests.pop().unwrap();
     assert_eq!(r.edit(&mut last, rename(1, "new link")), Ok(()));
+}
+
+/// Stands in for the link: what it is told, and what its thread would read at that moment.
+#[derive(Default)]
+struct StandIn {
+    told: Mutex<Vec<String>>,
+    door: std::sync::OnceLock<GuestDoor>,
+}
+
+impl HostLink for StandIn {
+    fn set(&self, port: Option<u16>) {
+        self.told.lock().unwrap().push(format!("{port:?}"));
+    }
+    fn state(&self) -> HostState {
+        HostState {
+            code: openlab_core::CollabCode::parse("ABCDE-12345"),
+            problem: Some("the port is taken".into()),
+            ..HostState::default()
+        }
+    }
+    fn code_expires_in(&self) -> Option<Duration> {
+        Some(Duration::from_millis(90_500))
+    }
+    fn let_go(&self, key: &CollabKey, why: Bye) {
+        let now = self.door.get().unwrap().admission(key);
+        self.told.lock().unwrap().push(format!("{why:?} {now:?}"));
+    }
+    fn stop(&self) {
+        self.told.lock().unwrap().push("stop".into());
+    }
+}
+
+/// The link listens only while a show is shared. A computer let go is off the list the link's
+/// thread reads before the link is told, so one joining at that moment is refused; joining again
+/// with a code gives it no more, and no less, than it was given. The code reaches the show
+/// computer's app and nobody else.
+#[test]
+fn the_link_follows_the_sharing_and_never_admits_a_computer_just_let_go() {
+    let link = Arc::new(StandIn::default());
+    let given = Arc::clone(&link);
+    let mut r = rig_with(
+        memos(1),
+        |c| {
+            c.set_link(given);
+            c.with_port(7)
+        },
+        |_| {},
+    );
+    assert!(link.door.set(r.door.clone()).is_ok());
+    r.s.tick();
+    let told = |link: &StandIn| std::mem::take(&mut *link.told.lock().unwrap());
+    assert_eq!(told(&link), ["Some(7)"]);
+    assert_eq!(r.door.admission(&key(1)), Admission::Unknown);
+    let mut g = r.join(1, EDIT);
+    assert_eq!(r.door.admission(&key(1)), Admission::Welcome);
+    assert_eq!(r.remember(1), Ok(()));
+    let rights = |r: &Rig| r.s.control().machine().guest_rights(&key(1));
+    assert_eq!(rights(&r), Some(EDIT));
+
+    let Some(ResultData::Collaboration(state)) = r.host(Request::Collaboration) else {
+        panic!("no state");
+    };
+    let code = state.code.expect("the code is shown here");
+    assert_eq!(code.expires_in, 90);
+    assert_eq!(state.error.as_deref(), Some("the port is taken"));
+    let code = String::from(code.code);
+    assert_eq!(r.edit(&mut g, rename(1, "x")), Ok(()));
+    let out = r.s.take_outbound_tagged();
+    assert!(!out.is_empty());
+    for out in out {
+        if let Some(sent) = g.feed.broadcast(&out) {
+            assert!(!serde_json::to_string(&sent).unwrap().contains(&code));
+        }
+        if !matches!(out.message, ServerMessage::Collaboration { .. }) {
+            assert!(!serde_json::to_string(&out.message).unwrap().contains(&code));
+        }
+    }
+
+    r.host(Request::SetGuestRights {
+        key: key(1),
+        rights: CollabRights::NONE,
+    });
+    assert_eq!(r.remember(1), Ok(()));
+    assert_eq!(
+        rights(&r),
+        Some(CollabRights::NONE),
+        "a code gives no View back"
+    );
+    r.host(Request::ForgetGuest { key: key(1) });
+    assert_eq!(told(&link), ["AccessEnded NoAccess", "Forgotten Unknown"]);
+    r.host(Request::SetSharing { on: false });
+    r.s.tick();
+    r.s.shutdown();
+    assert_eq!(told(&link), ["None", "stop"]);
+}
+
+/// The real link over the loopback, with the control loop behind it: a computer joins with the
+/// code shown, is kept with View alone, and its link ends as it is forgotten.
+#[test]
+fn a_computer_joins_through_the_real_link_and_is_let_go() {
+    let mut config = None;
+    let mut r = rig_with(
+        memos(1),
+        |c| {
+            let c = c.with_port(0);
+            config = Some(c.clone());
+            c
+        },
+        |_| {},
+    );
+    // Off until the link is there: it follows the sharing from then on.
+    r.host(Request::SetSharing { on: false });
+    r.s.tick();
+    let key_file = r.env.root.path().join("collab.key");
+    let mut listener = r.door.listener_config(key_file, "Booth".into());
+    listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
+    let listener = Arc::new(Listener::new(listener));
+    config.unwrap().set_link(Arc::<Listener>::clone(&listener));
+    r.host(Request::SetSharing { on: true });
+    let until = |r: &mut Rig, what: &str, done: &dyn Fn(&Rig) -> bool| {
+        for _ in 0..30_000 {
+            if done(r) {
+                return;
+            }
+            r.s.wait_step();
+            r.s.tick();
+        }
+        panic!("never: {what}");
+    };
+    until(&mut r, "a code", &|_| listener.state().code.is_some());
+    let state = listener.state();
+    let (port, code) = (state.listening.unwrap(), state.code.unwrap());
+    let own_key = r.env.root.path().join("laptop.key");
+    let guest = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let me = Hello {
+                protocol: openlab_core::protocol::PROTOCOL_VERSION,
+                version: "0.1.0".into(),
+                name: "Laptop".into(),
+                proof: None,
+            };
+            let long = Duration::from_secs(3600);
+            let who = Identity::load_or_make(&own_key).unwrap().0;
+            let code = Credential::Code(code);
+            let mut joined = connect("127.0.0.1", port, &who, &code, &me, long)
+                .await
+                .unwrap();
+            joined.follow(long).await
+        })
+    });
+    until(&mut r, "a guest", &|_| {
+        !listener.state().connected.is_empty()
+    });
+    let guests = &r.s.control().machine().collaboration.guests;
+    let (key, kept) = guests.iter().next().expect("kept");
+    assert_eq!(kept.name, "Laptop");
+    assert_eq!(kept.rights, openlab_core::NEW_GUEST_RIGHTS);
+    let key = key.clone();
+    r.host(Request::ForgetGuest { key });
+    until(&mut r, "the end", &|_| guest.is_finished());
+    assert!(matches!(guest.join().unwrap(), Ended::Bye(Bye::Forgotten)));
+    r.s.shutdown();
+    assert_eq!(listener.state().listening, None);
 }

@@ -24,6 +24,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::inbox::{Inbox, Outgoing, ReplyRx};
 use super::super::{DocId, ProbeClock, failed};
+use super::link::Book;
 use super::{GuestConfig, GuestMail};
 
 /// Messages of one guest whose answers are not taken yet, by what they are. Stops are counted
@@ -54,9 +55,12 @@ impl HostClock {
         self.clock.now()
     }
 
+    pub(super) fn elapsed(&self) -> Duration {
+        self.now().saturating_duration_since(self.epoch)
+    }
+
     pub fn now_ms(&self) -> u64 {
-        let since = self.now().saturating_duration_since(self.epoch);
-        u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        u64::try_from(self.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
     /// How long ago `sent` was; `u64::MAX` when that is not known: not said, or in the future.
@@ -66,7 +70,8 @@ impl HostClock {
     }
 }
 
-/// Another computer asking to join a show shared here, its key proven by the link.
+/// Another computer asking to join a show shared here, its key proven by the link and known to
+/// this machine's settings.
 #[derive(Clone, Debug)]
 pub struct JoinRequest {
     pub key: CollabKey,
@@ -74,8 +79,6 @@ pub struct JoinRequest {
     pub name: String,
     /// Where it is, for the show computer's operator.
     pub address: String,
-    /// It gave the right join code just now. Without, only a computer known here may join.
-    pub paired: bool,
     /// Which of the shared shows; `None`: the only one.
     pub workspace: Option<WorkspaceId>,
 }
@@ -116,8 +119,9 @@ impl Join {
 /// Where links ask for a place at a show.
 #[derive(Clone)]
 pub struct GuestDoor {
-    inbox: Sender<Inbox>,
-    clock: HostClock,
+    pub(super) inbox: Sender<Inbox>,
+    pub(super) clock: HostClock,
+    pub(super) book: Book,
     joins: Arc<AtomicUsize>,
 }
 
@@ -127,6 +131,7 @@ impl GuestDoor {
         Self {
             inbox,
             clock: config.clock.clone(),
+            book: config.book.clone(),
             joins: Arc::default(),
         }
     }

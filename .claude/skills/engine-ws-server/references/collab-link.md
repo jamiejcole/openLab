@@ -36,7 +36,8 @@ Files: `keys.rs` (key pair, code, proofs), `wire.rs` (frames and messages), `lin
 - `People` (`admission`, `remember`) is the list in the machine's settings (core `settings.rs`, `CollabSettings::guests`). To forget someone or take View away, change the list first, then `let_go`.
 - The port is core's `COLLAB_PORT`. Off by default is the caller's: core's `is_shared` says whether an open show is shared.
 - Joining side: `Identity::load_or_make` (disk), `connect(address, port, identity, credential, hello, limit)`, then `Joined::follow` until `Ended`. `Lost` and `Silent` may be retried with `Credential::Known(host.key)`, `Bye` may not. `leave` says goodbye.
-- `stop` waits up to `STOP_WAIT` (2 s): add it to `EXIT_DEADLINE` (skill `engine-lifecycle`) when the host calls it.
+- `stop` waits up to `STOP_WAIT` (2 s). `Control::shutdown` runs it beside the final recovery writes, so it is not added to `EXIT_DEADLINE`: that would pass the 25 s after which the app kills the engine.
+- The control loop's side (`control/guests/link.rs`: `People`, `HostLink`, `GuestDoor::listener_config`): skill `engine-control`, "Guests".
 
 ## Known limits of the design
 - Somebody with ten IPv4 addresses can keep new computers out by guessing without pause, never known ones. A flood from four or more can take the 32 places and delay every join, never end a link that is up.

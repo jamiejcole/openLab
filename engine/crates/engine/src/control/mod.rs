@@ -875,7 +875,7 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
-        let guests = guests::Guests::new(config.guests.clone());
+        let guests = guests::Guests::new(config.guests.clone(), &config.machine);
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -1619,8 +1619,12 @@ impl Control {
         });
         self.eng.outputs.pump();
         self.eng.keep_awake(false);
+        // Side by side, so the link's end adds nothing to the longest a quit can take.
+        let mut link = self.eng.stop_link();
         let wait = self.eng.config.shutdown_wait;
-        self.final_recovery_writes(wait)
+        let written = self.final_recovery_writes(wait);
+        link.finish(crate::net::collab::STOP_WAIT);
+        written
     }
 
     /// Whether the loop last asked to keep the computer awake (SM-07; tests).
