@@ -286,6 +286,61 @@ fn a_drag_of_a_parameter_is_one_undo_step() {
     assert_eq!(e.param("output"), Some(ParamValue::Number(3.0)));
 }
 
+/// A gesture that changes a cue's kind, its effects and its kind again undoes: the effects go
+/// back into the kind that holds them, not into the one the cue ended as, which has none.
+#[test]
+fn a_merged_kind_change_keeps_its_place_before_the_effects() {
+    let mut ws = workspace(vec![cue(10, CueKind::Memo)]);
+    let before = ws.clone();
+    let mut history = History::new();
+    for property in [
+        CueProperty::Kind { value: audio() },
+        CueProperty::Effects {
+            list: Medium::Sound,
+            value: vec![eq(1)].into(),
+        },
+        CueProperty::Kind {
+            value: CueKind::Memo,
+        },
+    ] {
+        history
+            .execute_coalescing(&mut ws, set(10, property), Some("one"))
+            .unwrap();
+    }
+    assert_eq!(history.undo_len(), 1);
+    assert_eq!(history.undo(&mut ws), Ok(true));
+    assert_eq!(ws, before);
+}
+
+/// Edits of two outputs' effects, or pairs, under one key are two values: undoing the step puts
+/// both back.
+#[test]
+fn a_gesture_over_two_outputs_undoes_both() {
+    let mut ws = workspace(vec![]);
+    ws.patches = vec![patch(1, 4)];
+    let before = ws.clone();
+    for channels in [false, true] {
+        let mut history = History::new();
+        for output in [0, 2] {
+            let at = PatchPlace::Output { output };
+            let property = if channels {
+                PatchProperty::Channels { at, value: 2 }
+            } else {
+                PatchProperty::Effects {
+                    at,
+                    value: vec![eq(1)].into(),
+                }
+            };
+            history
+                .execute_coalescing(&mut ws, of_patch(property), Some("one"))
+                .unwrap();
+        }
+        assert_eq!(history.undo_len(), 1);
+        history.undo(&mut ws).unwrap();
+        assert_eq!(ws, before);
+    }
+}
+
 /// Edits that name what is not there, and cues that hold no effects.
 #[test]
 fn an_edit_of_what_is_not_there_is_refused() {

@@ -528,33 +528,9 @@ fn audio(workspace: &Workspace, patches: &[OutputPatch], out: &mut Vec<Command>)
         put(PatchProperty::Crosspoints {
             value: patch.crosspoints.clone(),
         });
-        let old = workspace.patches.iter().find(|p| p.id == id);
-        let mut device_outputs: Vec<u32> = patch
-            .device_outputs
-            .iter()
-            .map(|d| d.device_output)
-            .collect();
-        device_outputs.extend(
-            old.iter()
-                .flat_map(|o| o.device_outputs.iter().map(|d| d.device_output)),
-        );
-        device_outputs.sort_unstable();
-        device_outputs.dedup();
-        for d in device_outputs {
-            let level = patch.device_output(d);
-            put(PatchProperty::DeviceOutputLevel {
-                device_output: d,
-                value: level.level_db,
-            });
-            put(PatchProperty::DeviceOutputMute {
-                device_output: d,
-                value: level.mute,
-            });
-            put(PatchProperty::DeviceOutputSolo {
-                device_output: d,
-                value: level.solo,
-            });
-        }
+        put(PatchProperty::DeviceOutputs {
+            value: patch.device_outputs.clone(),
+        });
     }
 }
 

@@ -5,10 +5,12 @@
 //! under them. Every value is the engine's; an edit goes to it, which puts a level within the
 //! workspace's limits.
 
+use std::collections::BTreeSet;
+
 use eframe::egui::{self, Align, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
 use openlab_core::{
-    Command, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS, OutputPatch, PatchCrosspoint, PatchId,
-    PatchOutput, PatchProperty, SILENCE_DB,
+    Command, DeviceOutputLevel, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS, OutputPatch, PatchCrosspoint,
+    PatchId, PatchOutput, PatchProperty, SILENCE_DB,
 };
 
 use super::{Form, patch_routing, set};
@@ -324,16 +326,10 @@ fn copy_popup(
 }
 
 /// Gives `patch` the routing of a new patch or of another one, in one undo step: the main level,
-/// each cue output's level, mute and polarity (names and effects stay), the crosspoints and the device
-/// outputs. Cue outputs the other patch lacks go to 0 dB, unmuted.
+/// each cue output's level, mute and polarity, the crosspoints and each device output's level, mute
+/// and solo. Whatever else its outputs hold (names, effects, pairs) stays. Cue outputs the other
+/// patch lacks go to 0 dB, unmuted.
 fn copy_routing(view: &mut View<'_>, patch: &OutputPatch, from: CopyFrom) {
-    let fresh = |own: &PatchOutput| PatchOutput {
-        name: own.name.clone(),
-        level_db: 0.0,
-        mute: false,
-        polarity_inverted: false,
-        chain: own.chain.clone(),
-    };
     let source = match &from {
         CopyFrom::Defaults => None,
         CopyFrom::Patch(id) => {
@@ -355,25 +351,37 @@ fn copy_routing(view: &mut View<'_>, patch: &OutputPatch, from: CopyFrom) {
         .outputs
         .iter()
         .enumerate()
-        .map(
-            |(i, o)| match source.as_ref().and_then(|s| s.outputs.get(i)) {
-                Some(s) => PatchOutput {
-                    name: o.name.clone(),
-                    chain: o.chain.clone(),
-                    ..s.clone()
-                },
-                None => fresh(o),
-            },
-        )
+        .map(|(i, own)| {
+            let from = source.as_ref().and_then(|s| s.outputs.get(i));
+            PatchOutput {
+                level_db: from.map_or(0.0, |s| s.level_db),
+                mute: from.is_some_and(|s| s.mute),
+                polarity_inverted: from.is_some_and(|s| s.polarity_inverted),
+                ..own.clone()
+            }
+        })
         .collect();
-    let (master, crosspoints, device_outputs) = match &source {
-        None => (0.0, Vec::new(), Vec::new()),
-        Some(source) => (
-            source.master_db,
-            copied_crosspoints(view, patch, source),
-            source.device_outputs.clone(),
-        ),
+    let (master, crosspoints) = match &source {
+        None => (0.0, Vec::new()),
+        Some(source) => (source.master_db, copied_crosspoints(view, patch, source)),
     };
+    let theirs = source.as_ref().map_or(&[][..], |s| &s.device_outputs);
+    let listed: BTreeSet<u32> = (patch.device_outputs.iter().chain(theirs))
+        .map(|d| d.device_output)
+        .collect();
+    let device_outputs: Vec<DeviceOutputLevel> = listed
+        .into_iter()
+        .map(|d| {
+            let from = source.as_ref().map(|s| s.device_output(d));
+            DeviceOutputLevel {
+                level_db: from.as_ref().map_or(0.0, |s| s.level_db),
+                mute: from.as_ref().is_some_and(|s| s.mute),
+                solo: from.as_ref().is_some_and(|s| s.solo),
+                ..patch.device_output(d)
+            }
+        })
+        .filter(|d| !d.is_default())
+        .collect();
     let id = patch.id;
     let mut properties = Vec::new();
     if master != patch.master_db {
