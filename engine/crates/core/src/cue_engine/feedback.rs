@@ -9,8 +9,8 @@ use super::group;
 use super::run::{BrokePaused, DevampWait, Exit, Lost, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::timers::Timer;
-use super::types::{BrokenReason, RunId};
-use super::{Ctx, CueEngine, release};
+use super::types::{BrokenReason, EngineWarning, RunId};
+use super::{Ctx, CueEngine, control, release};
 
 impl CueEngine {
     // ----- feedback -----
@@ -25,6 +25,7 @@ impl CueEngine {
         let paused = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.paused_at.is_some());
         let chains = paused && group::chains_siblings(cx.ws, cue);
         let runless = paused && in_runless_playlist(self, cue, cx.ws);
+        let looped = control::ends_in_a_loop(cx.ws, cue);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -56,7 +57,9 @@ impl CueEngine {
         // while paused. The voice is gone, so the resume sends nothing for it. A stop, reset or
         // panic cancels it.
         if let Some(paused) = run.paused_at {
-            let start_next = run.devamp.is_some_and(|d| d.start_next);
+            let start_next = run
+                .devamp
+                .is_some_and(|d| d.start_next && (d.at.is_some() || looped));
             if (run.follow && chains) || start_next || runless {
                 run.voice = Voice::None;
                 run.length = None;
@@ -65,7 +68,7 @@ impl CueEngine {
                     end: Some(paused.max(start)),
                 };
                 // Its next cue starts there too (`step` carries out the devamp first).
-                run.devamp = run.devamp.filter(|d| d.start_next).map(|d| DevampWait {
+                run.devamp = run.devamp.filter(|_| start_next).map(|d| DevampWait {
                     at: Some(paused),
                     ..d
                 });
@@ -80,9 +83,15 @@ impl CueEngine {
         // The voice ended before the devamp's deadline was carried out, or before the devamp was
         // answered: it left the loop, so the Devamp cue's next cue still starts, on the devamp
         // sample if it is known and else on the end.
-        let devamp = run.devamp.take();
+        // One not answered was of the slice that ended here, the cue's last: nothing if that is
+        // no loop.
+        let mut devamp = run.devamp.take();
         if devamp.is_none() && at > cx.now {
-            self.ended_ahead.insert(cue, at);
+            self.ended_ahead.insert(cue, (at, looped));
+        }
+        if devamp.is_some_and(|d| d.at.is_none()) && !looped {
+            devamp = None;
+            cx.warn(EngineWarning::DevampIgnored { cue });
         }
         self.settle(cue, at, cx);
         self.report(cue, before, at, cx);

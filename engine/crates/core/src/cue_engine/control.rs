@@ -4,8 +4,8 @@
 //! act on their target as the operator would, at their action start; a Target cue gives its
 //! target a temporary target.
 
-use crate::cue::{Cue, CueKind, DevampMode, GroupMode, TargetType};
-use crate::model::{CueId, CueListId};
+use crate::cue::{Cue, CueKind, DevampMode, GroupMode, PlayCount, TargetType};
+use crate::model::{CueId, CueListId, Workspace};
 use crate::tree;
 
 use super::playhead;
@@ -13,6 +13,33 @@ use super::run::{DevampWait, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, GoIgnoredReason, RunId};
 use super::{Ctx, CueEngine};
+
+/// Whether the last slice `cue` plays is one that loops, so its end is the end of a loop: the
+/// slice its end time falls in (or its last), or the one before that if it is skipped.
+pub(super) fn ends_in_a_loop(ws: &Workspace, cue: CueId) -> bool {
+    let (start, end, slices, last) = match ws.find_cue(cue).map(|c| &c.kind) {
+        Some(CueKind::Audio {
+            start_time,
+            end_time,
+            slices,
+            last_slice_play_count,
+            ..
+        }) => (*start_time, *end_time, slices, *last_slice_play_count),
+        Some(CueKind::Video { timing: t, .. }) => {
+            (t.start_time, t.end_time, &t.slices, t.last_slice_play_count)
+        }
+        _ => return false,
+    };
+    let mut marks: Vec<_> = slices.iter().filter(|m| m.time > start).collect();
+    marks.sort_by(|a, b| a.time.total_cmp(&b.time));
+    let inside = marks.partition_point(|m| end.is_none_or(|e| m.time < e));
+    let last = marks.get(inside).map_or(last, |m| m.play_count);
+    let counts = marks.iter().take(inside).map(|m| m.play_count);
+    let mut from_the_end = std::iter::once(last).chain(counts.rev());
+    from_the_end
+        .find(|c| *c != PlayCount::Skip)
+        .is_some_and(|c| c != PlayCount::ONCE)
+}
 
 /// What a devamp is asked to do: a Devamp cue's settings, or the second trigger `devamp`
 /// (no next cue, no stop, the current slice).
@@ -374,9 +401,13 @@ impl CueEngine {
                 let playing = matches!(self.slots.get(&target), Some(Slot::Active(r))
                     if matches!(r.voice, Voice::Started { .. }));
                 if !playing
-                    && !(mode == DevampMode::LoopingCue && !slices.is_empty())
-                    && let Some(end) = self.ended_ahead.remove(&target).filter(|e| at < *e)
+                    && let Some(&(end, looped)) = self.ended_ahead.get(&target)
+                    && at < end
                 {
+                    if !looped || (mode == DevampMode::LoopingCue && !slices.is_empty()) {
+                        return cx.warn(EngineWarning::DevampIgnored { cue: target });
+                    }
+                    self.ended_ahead.remove(&target);
                     if start_next {
                         self.continue_after(by, end, cx);
                     }

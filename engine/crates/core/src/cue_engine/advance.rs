@@ -10,7 +10,7 @@ use crate::tree;
 use super::run::{self, Exit, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, BrokenReason, CueState, EngineWarning, RunId};
-use super::{Ctx, CueEngine, group, level, starts_next_on_devamp};
+use super::{Ctx, CueEngine, control, group, level, starts_next_on_devamp};
 
 impl CueEngine {
     // ----- timers -----
@@ -135,14 +135,20 @@ impl CueEngine {
             }
             self.settle(cue, at, cx);
             self.report(cue, before, at, cx);
+            let looped = control::ends_in_a_loop(cx.ws, cue);
             if played && devamp.is_none() && at > cx.now {
-                self.ended_ahead.insert(cue, at);
+                self.ended_ahead.insert(cue, (at, looped));
             }
             if follow {
                 self.continue_after(cue, at, cx);
             }
-            if let Some(d) = devamp.filter(|d| d.start_next) {
-                self.continue_after(d.by, at, cx);
+            if let Some(d) = devamp {
+                // Not answered: the slice under way is the cue's last, a loop or not.
+                if d.at.is_none() && !looped {
+                    cx.warn(EngineWarning::DevampIgnored { cue });
+                } else if d.start_next {
+                    self.continue_after(d.by, at, cx);
+                }
             }
             if let Some(rest) = halt {
                 self.halt_playlist(cue, seq, started_in, rest.map(|r| at.saturating_add(r)), cx);

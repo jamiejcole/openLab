@@ -6,7 +6,7 @@
 use crate::fade_shape::FadeShape;
 use crate::gain::{Curve, CurveRamp, DbParam, Fade, MAX_GAIN, Param, ramp_value, sanitize_gain};
 use crate::meter::{Meters, next_epoch};
-use crate::plan::{Plays, Slice, StreamLink};
+use crate::plan::{Plays, Slice, StreamLink, slice_loops};
 
 use super::render::deinterleave;
 use super::{
@@ -970,7 +970,7 @@ impl Voice {
     }
 
     /// Arms a devamp at the end of the current play (CT-16), also while an earlier devamp's
-    /// loop exit is still playing. Ignored without a slice table, while a different devamp is
+    /// loop exit is still playing. Ignored without a slice table, in a slice that does not loop, while a different devamp is
     /// pending, or when continuing out of a loop has no link.
     pub(super) fn request_devamp(&mut self, stop: bool, t: SampleTime, outbox: &mut Outbox) {
         let ignored = Event::DevampIgnored {
@@ -989,6 +989,14 @@ impl Voice {
             } else {
                 outbox.emit(ignored);
             }
+            return;
+        }
+        // Only a slice that loops is left, in any of its passes (QLab: a devamp of anything
+        // else does nothing).
+        let rest_of_loop = self.entry == 0 && self.start.as_ref().is_some_and(|s| s.in_loop);
+        let table = self.start.as_ref().map_or(&[][..], |s| &s.slices);
+        if !rest_of_loop && !slice_loops(table, self.entry) {
+            outbox.emit(ignored);
             return;
         }
         let more_plays = self.plays_left != Some(0)

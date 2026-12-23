@@ -105,9 +105,10 @@ pub struct CueEngine {
     duck_held: u32,
     duck_owed: Vec<(SampleTime, SampleTime)>,
     /// Cues whose playing action's end was carried out ahead of its sample (the lookahead), with
-    /// that sample, while it is still ahead: the loop is heard to there, so a Devamp fired
-    /// meanwhile starts its next cue there (`devamp`). Not one that was being devamped.
-    ended_ahead: BTreeMap<CueId, SampleTime>,
+    /// that sample, while it is still ahead, and whether they end in a loop: it is heard to
+    /// there, so a Devamp fired meanwhile starts its next cue there (`devamp`). Not one that was
+    /// being devamped.
+    ended_ahead: BTreeMap<CueId, (SampleTime, bool)>,
     /// Groups whose run has fired its continue during the playhead's current visit (forgotten
     /// when they start again, are reset, or the playhead enters them any way but the GO on the
     /// group: `forget_continues`): the playhead leaving such a group from a child skips its
@@ -338,7 +339,7 @@ impl CueEngine {
             self.clock_went_back(now);
         }
         self.last_now = now;
-        self.ended_ahead.retain(|_, end| *end > now);
+        self.ended_ahead.retain(|_, (end, _)| *end > now);
         // Whole-tree passes (the chain limit, following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
         // compared and, if it changed, the change is counted and followed as if signalled. The

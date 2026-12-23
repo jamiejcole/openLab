@@ -75,7 +75,7 @@ pub use output::{
 };
 pub use plan::{
     MAX_SLICES, MIN_LOOP_MS, PlanError, Plays, Slice, StreamLink, check_loop_lengths,
-    frames_at_rate, min_loop_frames, plan, plan_at_rate, rescale, total_frames,
+    frames_at_rate, min_loop_frames, plan, plan_at_rate, rescale, slice_loops, total_frames,
 };
 #[cfg(unix)]
 pub use regular_file::O_NONBLOCK;

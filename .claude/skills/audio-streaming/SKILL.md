@@ -162,12 +162,12 @@ Leaving a loop early (devamp) is the one place the ring cannot be ahead: it is F
 | `SliceEnded { slice, at }` | the slice's last play ended; the next slice, if any, starts on `at` |
 | `DevampScheduled { at }` | a devamp was accepted, or the same devamp (same `stop`) was sent again while pending; `at` is where the voice leaves the loop unless an underrun intervenes |
 | `MoveEnded { at, moves }` | the voice plays through its current patch only from `at`; `moves` counts `MoveVoice`s taken since start (wrapping) so the control thread can tell a move still on its way |
-| `DevampIgnored { at }` | a devamp that cannot be carried out: no such voice playing, no slice table, a different devamp (other `stop`) pending, one needing a cut while an earlier cut still waits to be sent, or no `link` when needed. Playback unchanged |
+| `DevampIgnored { at }` | a devamp that cannot be carried out: no such voice playing, no slice table, a slice that does not loop, a different devamp (other `stop`) pending, one needing a cut while an earlier cut still waits to be sent, or no `link` when needed. Playback unchanged |
 
 Voices without a slice table report only `VoiceFinished`.
 
 **Devamp** (`CommandKind::Devamp { voice, stop }`, CT-16) leaves the current loop at the end of the play under way when the command applies (a devamp on a loop boundary sample exits at the end of the play that starts there).
-- **Non-looping slice (bridge):** a devamp while a non-looping slice plays leaves at that slice's end, i.e. has no effect, and the next loop keeps looping. Assumed behaviour: QLab's manual is silent (see skill `qlab-behaviour`).
+- **Non-looping slice** (a cue played once, a bridge, an outro): a devamp there is `DevampIgnored`, with `stop` too, and changes nothing; the next loop keeps looping (C-D3, Q225). A slice loops if it is played more than once, in every pass, its last included: `slice_loops` on the table, and `VoiceStart::in_loop` for a table that starts in a loop's last pass (the engine tells it from the plan, `Planned::loops`).
 - **Idempotent.** A devamp equal to the pending one (same `stop`) changes nothing (no second devamp, no new cut) and is answered with `DevampScheduled` at the pending boundary again. The cue engine's re-send after a resume relies on this. A different `stop` while one is pending is `DevampIgnored`.
 - `stop: true` ends the voice there (`SliceEnded`, then `VoiceFinished { reason: OutPoint }`).
 - `stop: false` continues with the next slice. If more plays of the loop may already be in the ring, the voice publishes the boundary on its `StreamLink` and plays the loop exit's buffer at the boundary; the worker stops unrolling there,

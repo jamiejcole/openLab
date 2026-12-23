@@ -1486,11 +1486,24 @@ fn a_temporary_target_deleted_later_only_warns() {
 
 // ----- Devamp (CT-16) -----
 
+/// `sound(n)` played three times.
+fn counted_loop(n: u128) -> Cue {
+    let mut c = sound(n);
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut c.kind
+    {
+        *last_slice_play_count = 3.into();
+    }
+    c
+}
+
 /// A looping sound (1), the Devamp cue (2) and the cue after it (3).
 fn devamp_rig(start_next: bool, stop: bool, lookahead: SampleTime) -> Rig {
     let mut rig = Rig::with_lookahead(
         vec![
-            sound(1),
+            counted_loop(1),
             devamp_cue(2, 1, start_next, stop),
             sound(3),
             memo(4),
@@ -1700,12 +1713,65 @@ fn a_devamp_in_the_last_block_waits_out_a_pause_and_goes_with_a_stop() {
     assert!(next_starts(&[rig.go(960), rig.tick(1100)]).is_empty());
 }
 
+/// QLab check D3: a cue that does not end in a loop has none to leave in its last block either.
+/// Which slice it ends in goes by its end time, and by the slices that are skipped.
+#[test]
+fn a_devamp_in_the_last_block_of_a_cue_that_does_not_end_in_a_loop_is_ignored() {
+    use openlab_core::{PlayCount, SliceMarker};
+    let (once, twice, skip) = (PlayCount::ONCE, PlayCount::from(2), PlayCount::Skip);
+    let mark = |time, play_count| SliceMarker { time, play_count };
+    for (marks, end, last, loops) in [
+        (vec![], None, once, false),
+        (vec![], None, twice, true),
+        (vec![mark(0.4, twice)], None, once, false),
+        (vec![mark(0.4, once)], None, twice, true),
+        (vec![mark(0.4, twice)], Some(0.3), once, true),
+        (vec![mark(0.4, once)], Some(0.3), twice, false),
+        (vec![mark(0.4, twice)], None, skip, true),
+        (vec![mark(0.2, twice), mark(0.4, once)], None, skip, false),
+    ] {
+        // GO as the end is still to come, and as it has been carried out ahead of its sample;
+        // or the end known only by the voice's report.
+        for (go, told) in [(900, true), (960, true), (990, false)] {
+            let mut rig = devamp_rig(true, false, 64);
+            if let CueKind::Audio {
+                slices,
+                end_time,
+                last_slice_play_count,
+                ..
+            } = &mut rig.find_mut(1).kind
+            {
+                *slices = marks.clone();
+                (*end_time, *last_slice_play_count) = (end, last);
+            }
+            let run = rig.run(1);
+            if told {
+                let (cue, frames) = (id(1), 1000);
+                rig.at(10, Input::ActionLength { cue, run, frames });
+            }
+            rig.tick(go - 1);
+            let mut calls = vec![rig.go(go)];
+            if !told {
+                calls.push(rig.ended(1010, 1, 1000));
+            }
+            calls.push(rig.tick(1100));
+            let what = format!("{marks:?} to {end:?}, last {last:?}, GO at {go}");
+            let want: &[SampleTime] = if loops { &[1000] } else { &[] };
+            assert_eq!(next_starts(&calls), want, "{what}");
+            let ignored = EngineWarning::DevampIgnored { cue: id(1) };
+            let all = calls.iter().flat_map(|c| warnings(c));
+            let said = all.filter(|w| *w == ignored).count();
+            assert_eq!(said, usize::from(!loops), "{what}");
+        }
+    }
+}
+
 /// A second Devamp in that last block finds the loop already being left.
 #[test]
 fn a_second_devamp_in_the_last_block_starts_nothing_more() {
     let mut rig = Rig::with_lookahead(
         vec![
-            sound(1),
+            counted_loop(1),
             devamp_cue(2, 1, true, false),
             sound(3),
             devamp_cue(4, 1, true, false),
