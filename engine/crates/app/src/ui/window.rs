@@ -350,7 +350,7 @@ impl Window {
         }
         self.rows.update(store, self.list);
         let asked = self.head_asked.get(&self.list).copied();
-        if let Some(head) = removed_head(store, &self.selection, [asked, self.followed]) {
+        if let Some(head) = removed_head(store, &self.selection, [self.followed, asked]) {
             self.head_removed = true;
             self.followed = Some(head);
         }
@@ -906,6 +906,54 @@ pub(super) mod head_tests {
             warnings: Vec::new(),
             media_durations: Vec::new(),
         })
+    }
+
+    /// A cue asked for long ago, which GO has passed since, goes with the playhead's: the
+    /// playhead's own is the head, also while the engine still names it.
+    #[test]
+    fn a_cue_asked_for_before_is_not_the_head_when_the_playheads_goes_too() {
+        let id = uuid::Uuid::from_u128;
+        let list = CueListId(id(2));
+        let mut doc = Doc::unattached(store(workspace(list)));
+        let cues: Vec<CueId> = (0..3)
+            .map(|index| {
+                let (command, cue) =
+                    crate::cues::add(&doc.store, list, &[], "wait", None, None).unwrap();
+                let Command::AddCue { cue: made, .. } = command else {
+                    panic!("an add");
+                };
+                doc.store.apply(ServerMessage::ModelChanged {
+                    revision: index + 2,
+                    upserts: vec![Upsert::Cue {
+                        list,
+                        parent: None,
+                        index,
+                        cue: Box::new(made),
+                    }],
+                    deletes: Vec::new(),
+                });
+                cue
+            })
+            .collect();
+        let playhead = |doc: &mut Doc, seq, cue| {
+            let changes = vec![RuntimeChange::Playhead { list, cue }];
+            doc.store.apply(ServerMessage::Runtime { seq, changes });
+        };
+        playhead(&mut doc, 1, Some(cues[1]));
+        let mut window = Window::new(&doc, Layout::default());
+        window.sync(&doc, false, 0.0);
+        window.head_asked.insert(list, cues[0]);
+        window.select(&doc, &cues[..2]);
+        doc.store.apply(ServerMessage::ModelChanged {
+            revision: 5,
+            upserts: Vec::new(),
+            deletes: cues[..2].iter().map(|id| Delete::Cue { id: *id }).collect(),
+        });
+        // A frame falls between the two messages.
+        window.sync(&doc, false, 0.0);
+        playhead(&mut doc, 2, Some(cues[2]));
+        window.sync(&doc, false, 0.0);
+        assert_eq!(window.selection.in_order(&doc.store), []);
     }
 
     /// An add undone before the engine has answered the playhead move to the added cue, or
