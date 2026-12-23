@@ -1,18 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! What two engines say to each other over the link before any show message: length-prefixed
-//! frames of a few fixed messages. Read from strangers, so every length is checked before
-//! anything is kept, and bytes left over are an error.
+//! What two engines say to each other over the link: length-prefixed frames of a few fixed
+//! messages. Read from strangers, so every length is checked before anything is kept, and bytes
+//! left over are an error.
 //!
 //! A frame is its body's length (4 bytes, big-endian) and the body: a tag byte, then the
 //! message's fields. Numbers are big-endian; text is its length in one byte, then UTF-8.
+//!
+//! A show's own messages, the JSON the apps are sent too, cross it in parts ([`PART_BYTES`]), so
+//! that a ping or a stop never waits for the end of a long one.
 
-use openlab_core::{MAX_COMPUTER_NAME_BYTES, computer_name_problem, is_invisible};
+use openlab_core::protocol::{MAX_CLIENT_FRAME_BYTES, MAX_SERVER_FRAME_BYTES};
+use openlab_core::{
+    CollabRights, MAX_COMPUTER_NAME_BYTES, WorkspaceId, computer_name_problem, is_invisible,
+};
 
 use super::keys::Proof;
 
-/// The longest body. A hello is at most about 200 bytes.
+/// The longest body before the other side is accepted. A hello is at most about 200 bytes.
 pub const MAX_FRAME_BYTES: usize = 1024;
+/// The most of a show message in one frame.
+pub const PART_BYTES: usize = 16 * 1024;
+/// The longest body of an accepted link: a part and what is said of it.
+pub const MAX_PART_FRAME_BYTES: usize = PART_BYTES + 16;
 /// The longest version string, in bytes.
 pub const MAX_VERSION_BYTES: usize = 32;
 
@@ -22,6 +32,8 @@ pub enum WireError {
     FrameLength,
     #[error("a message that cannot be read")]
     Message,
+    #[error("a show message over its limit")]
+    TooLong,
 }
 
 /// How each side introduces itself.
@@ -70,14 +82,52 @@ pub enum Bye {
     Forgotten,
     /// This computer connected again; the newer link holds.
     Replaced,
+    /// The show was closed on the show computer.
+    ShowClosed,
+}
+
+/// Which of a guest's two streams a part belongs to: a message of one goes between the parts of a
+/// message of the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    /// What takes effect in the order it was sent.
+    Ordered,
+    /// Stops, which go ahead of everything.
+    Urgent,
+}
+
+/// What follows a part.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum End {
+    /// More of its message.
+    More,
+    /// Nothing: the message is whole.
+    Whole,
+    /// Nothing: the sender takes back what it sent of this message.
+    TakenBack,
 }
 
 /// From the joining computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FromGuest {
     Hello(Hello),
-    Pong { seq: u64 },
+    Pong {
+        seq: u64,
+    },
     Bye,
+    /// Asks for a place at a show, once accepted; `None`: the only one that is shared. The answer
+    /// is a `result` (`ok`, `shared_shows` or the refusal) in parts.
+    Join {
+        workspace: Option<WorkspaceId>,
+    },
+    /// Of a `ClientMessage`.
+    Part {
+        stream: Stream,
+        end: End,
+        /// When it was asked for, on the show computer's clock as its pings tell it.
+        sent: Option<u64>,
+        bytes: Vec<u8>,
+    },
 }
 
 /// From the show computer.
@@ -97,6 +147,13 @@ pub enum FromHost {
         clock_ms: u64,
     },
     Bye(Bye),
+    /// What the guest may do now.
+    Rights(CollabRights),
+    /// Of a `ServerMessage`.
+    Part {
+        end: End,
+        bytes: Vec<u8>,
+    },
 }
 
 const REFUSALS: [Refusal; 8] = [
@@ -109,7 +166,15 @@ const REFUSALS: [Refusal; 8] = [
     Refusal::Full,
     Refusal::NotKept,
 ];
-const BYES: [Bye; 4] = [Bye::Off, Bye::AccessEnded, Bye::Forgotten, Bye::Replaced];
+const BYES: [Bye; 5] = [
+    Bye::Off,
+    Bye::AccessEnded,
+    Bye::Forgotten,
+    Bye::Replaced,
+    Bye::ShowClosed,
+];
+const STREAMS: [Stream; 2] = [Stream::Ordered, Stream::Urgent];
+const ENDS: [End; 3] = [End::More, End::Whole, End::TakenBack];
 
 /// `text` as a name or version may be sent: no control, invisible or direction characters
 /// (they could disguise what a log line or a list says), cut to `max` bytes.
@@ -222,6 +287,23 @@ impl<'a> Reader<'a> {
         all.get(i).copied().ok_or(WireError::Message)
     }
 
+    fn flag(&mut self) -> Result<bool, WireError> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(WireError::Message),
+        }
+    }
+
+    /// Everything left: a part's bytes.
+    fn rest(&mut self) -> Result<Vec<u8>, WireError> {
+        let rest = std::mem::take(&mut self.0);
+        if rest.len() > PART_BYTES {
+            return Err(WireError::Message);
+        }
+        Ok(rest.to_vec())
+    }
+
     fn end<T>(self, message: T) -> Result<T, WireError> {
         if self.0.is_empty() {
             Ok(message)
@@ -245,6 +327,20 @@ impl FromGuest {
             Self::Hello(hello) => Writer::new(1).hello(hello),
             Self::Pong { seq } => Writer::new(2).bytes(&seq.to_be_bytes()),
             Self::Bye => Writer::new(3),
+            Self::Join { workspace: None } => Writer::new(4).bytes(&[0]),
+            Self::Join {
+                workspace: Some(id),
+            } => Writer::new(4).bytes(&[1]).bytes(id.0.as_bytes()),
+            Self::Part {
+                stream,
+                end,
+                sent,
+                bytes,
+            } => Writer::new(5)
+                .bytes(&[index_of(&STREAMS, stream), index_of(&ENDS, end)])
+                .bytes(&[u8::from(sent.is_some())])
+                .bytes(&sent.unwrap_or(0).to_be_bytes())
+                .bytes(bytes),
         }
         .frame()
     }
@@ -258,6 +354,24 @@ impl FromGuest {
                 seq: u64::from_be_bytes(r.array()?),
             },
             3 => Self::Bye,
+            4 => Self::Join {
+                workspace: match r.flag()? {
+                    false => None,
+                    true => Some(WorkspaceId(uuid::Uuid::from_bytes(r.array()?))),
+                },
+            },
+            5 => Self::Part {
+                stream: r.one_of(&STREAMS)?,
+                end: r.one_of(&ENDS)?,
+                sent: {
+                    let (known, ms) = (r.flag()?, u64::from_be_bytes(r.array()?));
+                    if !known && ms != 0 {
+                        return Err(WireError::Message);
+                    }
+                    known.then_some(ms)
+                },
+                bytes: r.rest()?,
+            },
             _ => return Err(WireError::Message),
         };
         r.end(message)
@@ -281,6 +395,12 @@ impl FromHost {
                 .bytes(&seq.to_be_bytes())
                 .bytes(&clock_ms.to_be_bytes()),
             Self::Bye(why) => Writer::new(4).bytes(&[index_of(&BYES, why)]),
+            Self::Rights(rights) => {
+                Writer::new(5).bytes(&[rights.view, rights.edit, rights.control].map(u8::from))
+            }
+            Self::Part { end, bytes } => {
+                Writer::new(6).bytes(&[index_of(&ENDS, end)]).bytes(bytes)
+            }
         }
         .frame()
     }
@@ -300,6 +420,15 @@ impl FromHost {
                 clock_ms: u64::from_be_bytes(r.array()?),
             },
             4 => Self::Bye(r.one_of(&BYES)?),
+            5 => Self::Rights(CollabRights {
+                view: r.flag()?,
+                edit: r.flag()?,
+                control: r.flag()?,
+            }),
+            6 => Self::Part {
+                end: r.one_of(&ENDS)?,
+                bytes: r.rest()?,
+            },
             _ => return Err(WireError::Message),
         };
         r.end(message)
@@ -307,12 +436,27 @@ impl FromHost {
 }
 
 /// Cuts received bytes into frames. Holds at most what one read brought and one frame.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Frames {
     held: Vec<u8>,
+    limit: usize,
+}
+
+impl Default for Frames {
+    fn default() -> Self {
+        Self {
+            held: Vec::new(),
+            limit: MAX_FRAME_BYTES,
+        }
+    }
 }
 
 impl Frames {
+    /// The other side was accepted: parts of show messages may come.
+    pub fn accept_parts(&mut self) {
+        self.limit = MAX_PART_FRAME_BYTES;
+    }
+
     pub fn push(&mut self, bytes: &[u8]) {
         self.held.extend_from_slice(bytes);
     }
@@ -324,7 +468,7 @@ impl Frames {
             return Ok(None);
         };
         let length = usize::try_from(u32::from_be_bytes(*length)).unwrap_or(usize::MAX);
-        if length == 0 || length > MAX_FRAME_BYTES {
+        if length == 0 || length > self.limit {
             return Err(WireError::FrameLength);
         }
         let Some(body) = rest.get(..length) else {
@@ -338,6 +482,76 @@ impl Frames {
     /// Bytes received and not yet given out.
     pub fn held(&self) -> usize {
         self.held.len()
+    }
+}
+
+/// Puts the parts of one stream's messages together. Holds at most one message.
+#[derive(Debug)]
+pub struct Parts {
+    held: Vec<u8>,
+    limit: usize,
+}
+
+impl Parts {
+    /// Of a guest's messages.
+    pub fn of_guest() -> Self {
+        Self::up_to(MAX_CLIENT_FRAME_BYTES)
+    }
+
+    /// Of the show computer's.
+    pub fn of_host() -> Self {
+        Self::up_to(MAX_SERVER_FRAME_BYTES)
+    }
+
+    fn up_to(limit: usize) -> Self {
+        Self {
+            held: Vec::new(),
+            limit,
+        }
+    }
+
+    /// The whole message, if this part ends it.
+    pub fn add(&mut self, end: End, bytes: &[u8]) -> Result<Option<String>, WireError> {
+        if self.held.len().saturating_add(bytes.len()) > self.limit {
+            return Err(WireError::TooLong);
+        }
+        self.held.extend_from_slice(bytes);
+        match end {
+            End::More => Ok(None),
+            End::TakenBack => {
+                self.held = Vec::new();
+                Ok(None)
+            }
+            End::Whole => String::from_utf8(std::mem::take(&mut self.held))
+                .map(Some)
+                .map_err(|_| WireError::Message),
+        }
+    }
+}
+
+/// A message on its way out in parts.
+#[derive(Debug)]
+pub struct Cut {
+    text: String,
+    at: usize,
+}
+
+impl Cut {
+    pub fn new(text: String) -> Self {
+        Self { text, at: 0 }
+    }
+
+    /// The next part. After one that ends the message there is none to ask for.
+    pub fn next_part(&mut self) -> (End, Vec<u8>) {
+        let rest = self.text.as_bytes().get(self.at..).unwrap_or_default();
+        let part = rest.get(..PART_BYTES).unwrap_or(rest).to_vec();
+        self.at = self.at.saturating_add(part.len());
+        let end = if part.len() == rest.len() {
+            End::Whole
+        } else {
+            End::More
+        };
+        (end, part)
     }
 }
 
@@ -361,12 +575,33 @@ mod tests {
             FromGuest::Hello(hello(Some(Proof([9; 32])))),
             FromGuest::Pong { seq: u64::MAX },
             FromGuest::Bye,
+            FromGuest::Join { workspace: None },
+            FromGuest::Join {
+                workspace: Some(WorkspaceId(uuid::Uuid::from_u128(7))),
+            },
+            FromGuest::Part {
+                stream: Stream::Ordered,
+                end: End::More,
+                sent: None,
+                bytes: vec![1; PART_BYTES],
+            },
+            FromGuest::Part {
+                stream: Stream::Urgent,
+                end: End::TakenBack,
+                sent: Some(u64::MAX),
+                bytes: vec![],
+            },
         ];
         let mut host = vec![
             FromHost::Welcome(hello(Some(Proof([1; 32])))),
             FromHost::Ping {
                 seq: 1,
                 clock_ms: 2,
+            },
+            FromHost::Rights(openlab_core::NEW_GUEST_RIGHTS),
+            FromHost::Part {
+                end: End::Whole,
+                bytes: vec![2; PART_BYTES],
             },
         ];
         host.extend(REFUSALS.map(|why| FromHost::Refused {
@@ -383,6 +618,7 @@ mod tests {
             .collect();
         for piece in [1, 3, bytes.len()] {
             let mut frames = Frames::default();
+            frames.accept_parts();
             let mut bodies = Vec::new();
             for chunk in bytes.chunks(piece) {
                 frames.push(chunk);
@@ -405,6 +641,36 @@ mod tests {
             frames.push(&length.to_be_bytes());
             assert_eq!(frames.next_body(), Err(WireError::FrameLength));
         }
+    }
+
+    /// A message comes out of its parts as it went in, one taken back never does, and none grows
+    /// past its limit.
+    #[test]
+    fn a_message_in_parts_is_whole_or_nothing() {
+        let mut parts = Parts::up_to(3 * PART_BYTES);
+        for length in [0, 1, PART_BYTES, PART_BYTES + 1, 3 * PART_BYTES] {
+            let text = "x".repeat(length);
+            let mut cut = Cut::new(text.clone());
+            let whole = loop {
+                let (end, bytes) = cut.next_part();
+                assert!(bytes.len() <= PART_BYTES);
+                let got = parts.add(end, &bytes).unwrap();
+                assert_eq!(got.is_some(), end == End::Whole);
+                if let Some(whole) = got {
+                    break whole;
+                }
+            };
+            assert_eq!(whole, text);
+        }
+        assert_eq!(parts.add(End::More, b"never"), Ok(None));
+        assert_eq!(parts.add(End::TakenBack, b""), Ok(None));
+        assert_eq!(parts.add(End::Whole, b"this"), Ok(Some("this".into())));
+        assert_eq!(parts.add(End::Whole, &[0xff]), Err(WireError::Message));
+        let full = [0; PART_BYTES];
+        for _ in 0..3 {
+            assert_eq!(parts.add(End::More, &full), Ok(None));
+        }
+        assert_eq!(parts.add(End::More, b"x"), Err(WireError::TooLong));
     }
 
     #[test]

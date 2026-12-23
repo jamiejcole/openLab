@@ -396,6 +396,9 @@ extension ErrorCode {
     static let hostChanged: ErrorCode = "host_changed"
     /// The other computer has another openLab version (`ErrorBody.version`).
     static let otherVersion: ErrorCode = "other_version"
+    /// The link dropped before the show computer answered: it may have been done or not. (Down
+    /// already, what was asked is `hostUnreachable`: not sent.)
+    static let outcomeUnknown: ErrorCode = "outcome_unknown"
 }
 
 struct ErrorBody: Hashable, Sendable, Decodable {

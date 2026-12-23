@@ -89,6 +89,17 @@ enum RemoteLink: Hashable, Sendable, Decodable {
         case accessEnded = "access_ended"
         /// Joining again needs a code.
         case forgotten
+        // It dropped, and could not be got back:
+        /// the engine has stopped trying,
+        case unreachable
+        /// another computer answers at that address,
+        case hostChanged = "host_changed"
+        /// the show computer has another openLab version now,
+        case otherVersion = "other_version"
+        /// or takes no more computers.
+        case refused
+        /// This computer joined that show computer again.
+        case replaced
     }
 
     case connected

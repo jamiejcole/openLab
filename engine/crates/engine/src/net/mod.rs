@@ -11,6 +11,7 @@ mod gated;
 mod hub;
 pub use hub::TapSlot;
 mod liveness;
+mod order;
 mod osc;
 mod osc_mirror;
 mod refusals;

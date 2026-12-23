@@ -5,7 +5,8 @@ description: "Load when changing or reviewing the engine's WebSocket server: eng
 
 # Engine WebSocket server (`net/`)
 
-Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connections), `hub.rs` (fan-out, tap), `token.rs`, `refusals.rs` (rate-limited refusal logging), `gated.rs` (the pre-auth byte cap). The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `relaunch.rs`/`stopping.rs` (skill `engine-lifecycle`). Tunables are `ServerConfig::default()` in `ws.rs`; tests shorten them, so test timeouts are hang guards only.
+Serves the UI protocol (`docs/protocol.md`). Code: `ws.rs` (accept loop, connections), `hub.rs` (fan-out, tap), `order.rs` (what a client was sent already, held results; also for a guest's link), `token.rs`, `refusals.rs` (rate-limited refusal logging), `gated.rs` (the pre-auth byte cap).
+The OSC listeners share this runtime (skill `osc`); app-connection relaunch is `relaunch.rs`/`stopping.rs` (skill `engine-lifecycle`). Tunables are `ServerConfig::default()` in `ws.rs`; tests shorten them, so test timeouts are hang guards only.
 
 ## Must not break
 - The control thread and audio thread are never blocked by the network: the control side only `send`s or `try_send`s on the reply and outbound channels, which wake net tasks directly.

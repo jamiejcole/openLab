@@ -4,7 +4,6 @@
 //! thread (docs/protocol.md section 2).
 
 use crate::lock;
-use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdListener};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,6 +29,7 @@ use super::NetError;
 use super::gated::Gated;
 use super::hub::{self, Broadcast, Hub, Kind, TapSlot};
 use super::liveness::Liveness;
+use super::order::Order;
 use super::osc::{self, OscConfig, OscListenerStats, OscPorts};
 use super::refusals::Refusals;
 use super::relaunch::{AppProcess, Budget, Next, Relaunch, next};
@@ -394,13 +394,6 @@ async fn serve(shared: Arc<Shared>, tcp: TcpStream, pending: OwnedSemaphorePermi
 /// The connection ended (or must end).
 struct Closed;
 
-/// A `result` waiting for the `model_changed` it reports (docs/protocol.md section 4).
-struct Held {
-    revision: u64,
-    deadline: Instant,
-    message: ServerMessage,
-}
-
 struct Conn {
     ws: Ws,
     shared: Arc<Shared>,
@@ -412,10 +405,8 @@ struct Conn {
     wake: Arc<Notify>,
     reply_tx: ReplyTx,
     reply_rx: ReplyRx,
-    /// Last `model_changed` revision / `runtime` seq this client has been sent or was told by a
-    /// snapshot; older broadcasts are skipped.
-    last_rev: u64,
-    last_seq: u64,
+    /// What this client was sent, and the results held back for their `model_changed`.
+    order: Order,
     /// Client requests sent to the control loop whose `result` has not been written yet.
     inflight: usize,
     /// Requests that answer with a `snapshot` (the server's own, id [`INTERNAL_ID`], and the
@@ -425,8 +416,6 @@ struct Conn {
     /// must not reach the client before it (the snapshot would then take the client back),
     /// and one made before is filtered against the snapshot's revision and seq.
     snapshot_waits: Vec<(RequestId, Instant)>,
-    /// Results held back for their `model_changed`, in arrival order.
-    held: VecDeque<Held>,
     bad_frames: u32,
     liveness: Liveness,
     /// The client said `goodbye`: its end is no crash.
@@ -452,11 +441,9 @@ async fn run(shared: Arc<Shared>, ws: Ws, doc: Option<DocId>, pid: Option<u32>) 
         wake: registration.wake,
         reply_tx,
         reply_rx,
-        last_rev: 0,
-        last_seq: 0,
+        order: Order::default(),
         inflight: 0,
         snapshot_waits: Vec::new(),
-        held: VecDeque::new(),
         bad_frames: 0,
         liveness: Liveness::new(shared.config.ping_interval, shared.config.dead_after),
         said_goodbye: false,
@@ -616,8 +603,7 @@ impl Conn {
         let welcome = loop {
             match timeout(SNAPSHOT_WAIT, self.reply_rx.recv()).await {
                 Ok(Some(ServerMessage::Snapshot { snapshot })) => {
-                    self.last_rev = snapshot.revision;
-                    self.last_seq = snapshot.runtime_seq;
+                    self.order.restart(snapshot.revision, snapshot.runtime_seq);
                     break ServerMessage::Welcome {
                         protocol_version: PROTOCOL_VERSION,
                         doc: self.doc,
@@ -670,12 +656,7 @@ impl Conn {
             }
             // While a snapshot is coming, held results wait for it (it covers their revision:
             // the control loop answered them before taking it).
-            let deadline = self
-                .held
-                .iter()
-                .map(|h| h.deadline)
-                .min()
-                .filter(|_| !waiting);
+            let deadline = self.order.deadline().filter(|_| !waiting);
             let wait_deadline = self
                 .snapshot_waits
                 .iter()
@@ -779,8 +760,8 @@ impl Conn {
     /// `closed`, and the connection ends.
     async fn doc_closed(&mut self, closed: &str) -> Result<(), Closed> {
         // Nothing is held back any more: no later `model_changed` of this doc will come.
-        while let Some(h) = self.held.pop_front() {
-            self.send(&h.message).await?;
+        while let Some(result) = self.order.release_any() {
+            self.send(&result).await?;
         }
         while let Ok(m) = self.reply_rx.try_recv() {
             self.send(&m).await?;
@@ -824,37 +805,17 @@ impl Conn {
     }
 
     async fn broadcast(&mut self, b: Broadcast) -> Result<(), Closed> {
-        match b.kind {
-            Kind::Revision(r) => {
-                if r <= self.last_rev {
-                    return Ok(());
-                }
-                self.last_rev = r;
-            }
-            Kind::Seq(s) => {
-                if s <= self.last_seq {
-                    return Ok(());
-                }
-                self.last_seq = s;
-                return self.send_text(&b.text).await;
-            }
-            Kind::Snapshot { revision, seq } => {
-                // The requester already has it as its reply (a snapshot from the same
-                // numbering, or a later one); everyone else takes it and restarts its
-                // filters from it, like any snapshot.
-                if revision <= self.last_rev && seq <= self.last_seq {
-                    return Ok(());
-                }
-                self.last_rev = revision;
-                self.last_seq = seq;
-                self.send_text(&b.text).await?;
-                return self.release_held().await;
-            }
-            Kind::Closed => return self.doc_closed(&b.text).await,
-            Kind::State | Kind::Lossy => return self.send_text(&b.text).await,
+        if b.kind == Kind::Closed {
+            return self.doc_closed(&b.text).await;
+        }
+        if !self.order.admit(b.kind) {
+            return Ok(());
         }
         self.send_text(&b.text).await?;
-        self.release_held().await
+        match b.kind {
+            Kind::Revision(_) | Kind::Snapshot { .. } => self.release_held().await,
+            _ => Ok(()),
+        }
     }
 
     /// Writes the held results whose `model_changed` has been written (or covered by a
@@ -862,17 +823,10 @@ impl Conn {
     /// `model_changed` was lost (the control loop's outbound channel was full) and the client,
     /// seeing `result.revision` ahead of its own, asks for a snapshot.
     async fn release_held(&mut self) -> Result<(), Closed> {
-        let now = Instant::now();
-        let timed_out_ok = self.snapshot_waits.is_empty();
-        while let Some(i) = self
-            .held
-            .iter()
-            .position(|h| h.revision <= self.last_rev || (timed_out_ok && h.deadline <= now))
-        {
-            if let Some(h) = self.held.remove(i) {
-                self.inflight = self.inflight.saturating_sub(1);
-                self.send(&h.message).await?;
-            }
+        let late = self.snapshot_waits.is_empty().then(Instant::now);
+        while let Some(result) = self.order.release(late) {
+            self.inflight = self.inflight.saturating_sub(1);
+            self.send(&result).await?;
         }
         Ok(())
     }
@@ -880,15 +834,13 @@ impl Conn {
     async fn reply(&mut self, message: ServerMessage) -> Result<(), Closed> {
         match &message {
             ServerMessage::Snapshot { snapshot } => {
-                if snapshot.revision < self.last_rev || snapshot.runtime_seq < self.last_seq {
+                if self.order.restart(snapshot.revision, snapshot.runtime_seq) {
                     // Behind what the client was already sent: stale (a client reusing an id
                     // can lift the wait early) or the numbering restarted. Either way a fresh
                     // snapshot follows at once and settles it. Not dropped: if the numbering
                     // restarted, the fresh one would be "behind" too and never get through.
                     self.lagged.store(true, Ordering::Release);
                 }
-                self.last_rev = snapshot.revision;
-                self.last_seq = snapshot.runtime_seq;
                 self.send(&message).await?;
                 return self.release_held().await;
             }
@@ -906,22 +858,15 @@ impl Conn {
                         return self.release_held().await;
                     }
                 }
-                if let Outcome::Ok(ok) = outcome
-                    && let Some(revision) = ok.revision
-                    && revision > self.last_rev
-                {
-                    self.held.push_back(Held {
-                        revision,
-                        deadline: Instant::now() + self.shared.config.revision_wait,
-                        message,
-                    });
+                let deadline = Instant::now() + self.shared.config.revision_wait;
+                let Some(result) = self.order.hold(message, deadline) else {
                     return Ok(());
-                }
+                };
                 self.inflight = self.inflight.saturating_sub(1);
+                self.send(&result).await
             }
-            _ => {}
+            _ => self.send(&message).await,
         }
-        self.send(&message).await
     }
 
     /// `id`: the request id read leniently from the frame, so the refusal is the one `result`

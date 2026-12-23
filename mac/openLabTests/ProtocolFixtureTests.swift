@@ -705,7 +705,10 @@ final class ProtocolFixtureTests: XCTestCase {
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),
-            ("remote_show_forgotten", .ended(.forgotten)),
+            ("remote_show_forgotten", .ended(.forgotten)), ("remote_show_unreachable", .ended(.unreachable)),
+            ("remote_show_host_changed", .ended(.hostChanged)),
+            ("remote_show_other_version", .ended(.otherVersion)), ("remote_show_refused", .ended(.refused)),
+            ("remote_show_replaced", .ended(.replaced)),
         ] {
             guard case .remoteShow(let show) = try ServerMessage.decode(try Fixtures.text("server", fixture))
             else { return XCTFail(fixture) }
@@ -716,6 +719,10 @@ final class ProtocolFixtureTests: XCTestCase {
         else { return XCTFail("other_version") }
         XCTAssertEqual(refused.code, .otherVersion)
         XCTAssertEqual(refused.version, "0.2.0")
+        let unknown = try Fixtures.text("server", "result_outcome_unknown")
+        guard case .result(_, .error(let dropped)) = try ServerMessage.decode(unknown)
+        else { return XCTFail("outcome_unknown") }
+        XCTAssertEqual(dropped.code, .outcomeUnknown)
         for (fixture, expected) in [("result_shared_shows", "Hamlet"), ("result_hosts", "Booth")] {
             guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", fixture))
             else { return XCTFail(fixture) }

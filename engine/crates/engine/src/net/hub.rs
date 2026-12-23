@@ -40,6 +40,29 @@ pub enum Kind {
     Lossy,
 }
 
+impl Kind {
+    pub fn of(message: &ServerMessage) -> Self {
+        match message {
+            ServerMessage::ModelChanged { revision, .. } => Self::Revision(*revision),
+            ServerMessage::Runtime { seq, .. } => Self::Seq(*seq),
+            ServerMessage::Snapshot { snapshot } => Self::Snapshot {
+                revision: snapshot.revision,
+                seq: snapshot.runtime_seq,
+            },
+            ServerMessage::Closed { .. } => Self::Closed,
+            // A `log` notice is also a show-log record (`log_tail` has it): a burst of them must
+            // not mark every client lagged and cost a snapshot each.
+            ServerMessage::Progress { .. }
+            | ServerMessage::Meters { .. }
+            | ServerMessage::Log { .. }
+            | ServerMessage::LogEntry { .. }
+            | ServerMessage::Status { .. }
+            | ServerMessage::MediaCopyProgress { .. } => Self::Lossy,
+            _ => Self::State,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Broadcast {
     pub kind: Kind,
@@ -125,24 +148,7 @@ impl Hub {
                 out.doc.is_none_or(|d| s.doc == Some(d))
             }
         };
-        let kind = match message {
-            ServerMessage::ModelChanged { revision, .. } => Kind::Revision(*revision),
-            ServerMessage::Runtime { seq, .. } => Kind::Seq(*seq),
-            ServerMessage::Snapshot { snapshot } => Kind::Snapshot {
-                revision: snapshot.revision,
-                seq: snapshot.runtime_seq,
-            },
-            ServerMessage::Closed { .. } => Kind::Closed,
-            // A `log` notice is also a show-log record (`log_tail` has it): a burst of them must
-            // not mark every client lagged and cost a snapshot each.
-            ServerMessage::Progress { .. }
-            | ServerMessage::Meters { .. }
-            | ServerMessage::Log { .. }
-            | ServerMessage::LogEntry { .. }
-            | ServerMessage::Status { .. }
-            | ServerMessage::MediaCopyProgress { .. } => Kind::Lossy,
-            _ => Kind::State,
-        };
+        let kind = Kind::of(message);
         // Encoded before the lock: a multi-MiB message must not hold up `register`/`unregister`.
         let encoded = encode(message);
         let slots = self.lock();
