@@ -5,6 +5,7 @@
 //! show and has a show of its own open. Both on their stepped virtual device, over the loopback.
 //! What no engine does (floods, hostile bytes, stalls) is in the relay's unit tests.
 
+use futures_util::StreamExt as _;
 use openlab_core::protocol::{
     ClientMessage, DocId, ErrorCode, GuestEntry, LogLevel, Outcome, RemoteLink, RemoteShowState,
     Request, RequestId, ResultData, ServerMessage, Snapshot, TransportAction, WireCueState,
@@ -12,7 +13,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{CollabCode, CollabRights, Command, CueProperty, guest_message};
 
-use crate::common::Engine;
+use crate::common::{Cable, Engine, cable};
 use crate::session::{
     App, VRATE, Ws, advance_by, elapsed, end, go, ok_call, open_show, rename, request,
     spawn_virtual_with, three_cue_show,
@@ -124,8 +125,27 @@ impl Computer {
 
 /// Two computers, the second joined to the first's show with every right: its window.
 async fn two() -> (Computer, Computer, Ws, DocId) {
+    let (booth, laptop, remote, doc, _) = two_wired().await;
+    (booth, laptop, remote, doc)
+}
+
+/// The network between them: what it does, and what it has carried.
+struct Net {
+    state: tokio::sync::watch::Sender<Cable>,
+    carried: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    code: String,
+}
+
+/// [`two`], with the network between them in the test's hands.
+async fn two_wired() -> (Computer, Computer, Ws, DocId, Net) {
     let (mut booth, mut laptop) = tokio::join!(Computer::start("Booth"), Computer::start("Laptop"));
     let (port, code) = booth.share().await;
+    let (port, state, carried) = cable(port).await;
+    let net = Net {
+        state,
+        carried,
+        code: String::from(code.clone()),
+    };
     let wrong = CollabCode::parse("0000000000").unwrap();
     assert_eq!(
         refused(laptop.joins(port, wrong).await),
@@ -157,7 +177,34 @@ async fn two() -> (Computer, Computer, Ws, DocId) {
     let given = booth.ask(Request::SetGuestRights { key, rights }).await;
     assert!(matches!(given, Outcome::Ok(_)), "{given:?}");
     state_when(&mut remote, |s| s.rights == rights).await;
-    (booth, laptop, remote, doc)
+    (booth, laptop, remote, doc, net)
+}
+
+/// Works on the show of `ws`, which is shared, until more than a second has gone by for its engine:
+/// the code's time runs out on the clock a GO's age is measured on.
+async fn work_for_a_second(ws: &mut Ws) {
+    let mut first = None;
+    loop {
+        let asked = |id| request(id, Request::Collaboration);
+        let Outcome::Ok(ok) = ws.call(asked).await else {
+            panic!("no answer")
+        };
+        let Some(ResultData::Collaboration(state)) = ok.data else {
+            panic!("{ok:?}")
+        };
+        let left = state.code.expect("a code").expires_in;
+        // Whole seconds: two less is more than one.
+        if left + 2 <= *first.get_or_insert(left) {
+            return;
+        }
+        ok_call(ws, advance_by(0)).await;
+    }
+}
+
+/// How the cues of the show are called, in order.
+fn names(s: &Snapshot) -> Vec<String> {
+    let cues = s.workspace.cue_lists.first().unwrap().cues.iter();
+    cues.map(|c| c.name.clone()).collect()
 }
 
 async fn state_when(ws: &mut Ws, is: impl Fn(&RemoteShowState) -> bool) -> RemoteShowState {
@@ -216,10 +263,6 @@ async fn a_show_on_another_computer_is_worked_on_from_here() {
     .await;
     remote.command(rename(3, "here")).await;
     ok_call(&mut remote, |id| ClientMessage::Undo { id }).await;
-    let names = |s: &Snapshot| {
-        let cues = s.workspace.cue_lists[0].cues.iter();
-        cues.map(|c| c.name.clone()).collect::<Vec<_>>()
-    };
     assert_eq!(
         names(&whole(&mut remote).await),
         ["cue 1", "there", "cue 3"]
@@ -333,6 +376,194 @@ async fn closing_the_show_there_closes_its_window_here() {
     quiet(&laptop);
     end(laptop.engine);
     end(booth.engine);
+}
+
+/// The network stalls, drops and comes back while cues play on the show computer: nothing there
+/// waits for it. What was pressed meanwhile is not made late, but a stop still stops; what was
+/// asked of a link that dropped is not made up for; and each time the show is caught up with.
+#[tokio::test]
+async fn a_network_that_stalls_and_drops_never_touches_the_show_there() {
+    let (mut booth, laptop, mut remote, doc, net) = two_wired().await;
+    let (mut other, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+    remote.transport(go()).await;
+    booth.advance(VRATE / 10).await;
+    let playing = |c: &Ws, n| c.state(n) == Some(WireCueState::Running);
+    (booth.window).wait("cue 1", |c| playing(c, 1)).await;
+
+    net.state.send_replace(Cable::Stalled);
+    let late_go = remote.call(|id| ClientMessage::Transport { id, action: go() });
+    let stop = TransportAction::HardStop { cue: id(1) };
+    let late_stop = other.call(|id| ClientMessage::Transport { id, action: stop });
+    let meanwhile = async {
+        // Every action here is as quick as ever, and the cue plays on.
+        booth.window.command(rename(3, "meanwhile")).await;
+        booth.advance(VRATE / 10).await;
+        work_for_a_second(&mut booth.window).await;
+        assert!(playing(&booth.window, 1) && booth.window.state(2).is_none());
+        net.state.send_replace(Cable::Plugged);
+    };
+    let (go_, stop, ()) = tokio::join!(late_go, late_stop, meanwhile);
+    assert_eq!(refused(go_), ErrorCode::TooLate);
+    assert!(matches!(stop, Outcome::Ok(_)), "{stop:?}");
+    booth.advance(VRATE / 10).await;
+    (booth.window)
+        .wait("cue 1 stopped", |c| c.state(1).is_none())
+        .await;
+    assert!(booth.window.state(2).is_none(), "the late GO");
+    assert_eq!(names(&whole(&mut remote).await)[2], "meanwhile");
+
+    // It drops with a GO on its way: that is not known to be made, and it is made once or never.
+    remote.transport(go()).await;
+    booth.advance(VRATE / 10).await;
+    (booth.window).wait("cue 2", |c| playing(c, 2)).await;
+    net.state.send_replace(Cable::Stalled);
+    let lost = remote.call(|id| ClientMessage::Transport { id, action: go() });
+    let cut = async {
+        ok_call(&mut other, |id| request(id, Request::Snapshot)).await;
+        booth.window.command(rename(3, "cut")).await;
+        net.state.send_replace(Cable::Cut);
+    };
+    let (lost, ()) = tokio::join!(lost, cut);
+    assert!(
+        [ErrorCode::OutcomeUnknown, ErrorCode::HostUnreachable].contains(&refused(lost)),
+        "it was not answered"
+    );
+    state_when(&mut other, |s| s.link == RemoteLink::Retrying).await;
+    let edit = other.command(rename(1, "never")).await;
+    assert_eq!(refused(edit), ErrorCode::HostUnreachable);
+    booth.advance(VRATE / 10).await;
+    assert!(playing(&booth.window, 2));
+    net.state.send_replace(Cable::Plugged);
+    state_when(&mut other, |s| s.link == RemoteLink::Connected).await;
+    assert_eq!(names(&whole(&mut other).await), ["cue 1", "cue 2", "cut"]);
+
+    // Somebody on the network sends what it carried again: the link ends, and is made anew.
+    let from = other.seen.len();
+    net.state.send_replace(Cable::Repeats);
+    let again = other.command(rename(3, "once")).await;
+    if let Outcome::Error(e) = &again {
+        assert_eq!(e.code, ErrorCode::OutcomeUnknown);
+    }
+    // It may have been told so before the answer.
+    let dropped = |c: &Ws| {
+        c.seen[from..].iter().any(|m| {
+            matches!(m, ServerMessage::RemoteShow { state } if state.link == RemoteLink::Retrying)
+        })
+    };
+    other.wait("the link dropped", dropped).await;
+    state_when(&mut other, |s| s.link == RemoteLink::Connected).await;
+    booth.advance(VRATE / 10).await;
+    assert!(playing(&booth.window, 2) && booth.window.state(3).is_none());
+
+    // Nothing of it could be read on the way, and no code or key is in a log.
+    let holds = |all: &[u8], text: &str| all.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(!holds(&net.carried.lock().unwrap(), "meanwhile"));
+    let key = String::from(booth.guest().await.key);
+    quiet(&laptop);
+    for mut computer in [laptop, booth] {
+        drop(computer.engine.child.stdin.take());
+        let status = computer.engine.exit_status();
+        assert!(status.success(), "{status}: {:?}", computer.engine.seen);
+        let mut logs = computer.engine.seen.join("\n").into_bytes();
+        let mut folders = vec![computer._dirs[0].path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|e| e != "json" && e != "key") {
+                    logs.extend(std::fs::read(&path).unwrap());
+                }
+            }
+        }
+        let named = holds(&logs, "Laptop") || holds(&logs, "Booth");
+        assert!(named, "the logs were looked at");
+        assert!(!holds(&logs, &net.code) && !holds(&logs, &key));
+    }
+}
+
+/// Four computers work on one show at once. One stops reading, one crashes in the middle of its
+/// work: the others and the show go on, the cue it started too. Then the show computer quits:
+/// whoever is still there is told, and plays its own show on.
+#[tokio::test]
+async fn four_computers_work_on_one_show_and_two_of_them_fail() {
+    let mut booth = Computer::start("Booth").await;
+    let (port, mut code) = booth.share().await;
+    let (near, wire, _) = cable(port).await;
+    let mut all = Vec::new();
+    for n in 0..4 {
+        let mut laptop = Computer::start(&format!("Laptop {n}")).await;
+        let port = if n == 0 { near } else { port };
+        let doc = match laptop.joins(port, code.clone()).await {
+            Outcome::Ok(ok) => match ok.data {
+                Some(ResultData::Opened { doc }) => doc,
+                other => panic!("{other:?}"),
+            },
+            Outcome::Error(e) => panic!("{e:?}"),
+        };
+        let (mut remote, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+        let state = loop {
+            if let ServerMessage::Collaboration { state } = booth.window.next().await
+                && state.guests.len() == n + 1
+                && let Some(next) = state.code.as_ref().filter(|next| next.code != code)
+            {
+                code = next.code.clone();
+                break state;
+            }
+        };
+        let rights = CollabRights::ALL;
+        for guest in state.guests.into_iter().filter(|g| g.rights != rights) {
+            let key = guest.key;
+            let given = booth.ask(Request::SetGuestRights { key, rights }).await;
+            assert!(matches!(given, Outcome::Ok(_)), "{given:?}");
+        }
+        state_when(&mut remote, |s| s.rights == rights).await;
+        all.push((laptop, remote));
+    }
+
+    let mut work = futures_util::stream::FuturesUnordered::new();
+    for (n, (_, remote)) in all.iter_mut().enumerate() {
+        work.push(async move {
+            for round in 0..10 {
+                let named = remote.command(rename(2, &format!("{n} {round}"))).await;
+                assert!(matches!(named, Outcome::Ok(_)), "{named:?}");
+            }
+        });
+    }
+    while work.next().await.is_some() {}
+    drop(work);
+    let agreed = names(&whole(&mut booth.window).await);
+    assert!(agreed[1].ends_with(" 9"), "{agreed:?}");
+    for (_, remote) in &mut all {
+        while names(&whole(remote).await) != agreed {}
+    }
+
+    wire.send_replace(Cable::Deaf);
+    let (crashed, mut remote) = all.remove(1);
+    remote.transport(go()).await;
+    drop((crashed, remote));
+    booth.advance(VRATE / 10).await;
+    let playing = |c: &Ws, n| c.state(n) == Some(WireCueState::Running);
+    (booth.window).wait("cue 1", |c| playing(c, 1)).await;
+    let (_, second) = &mut all[1];
+    second.transport(go()).await;
+    second.command(rename(3, "still here")).await;
+    booth.advance(VRATE / 10).await;
+    (booth.window)
+        .wait("cues 1 and 2", |c| playing(c, 1) && playing(c, 2))
+        .await;
+    assert_eq!(names(&whole(&mut booth.window).await)[2], "still here");
+
+    end(booth.engine);
+    for (laptop, remote) in &mut all[1..] {
+        let over = state_when(remote, |s| s.link != RemoteLink::Connected).await;
+        let reason = openlab_core::protocol::RemoteEnd::AccessEnded;
+        assert_eq!(over.link, RemoteLink::Ended { reason });
+        laptop.window.transport(go()).await;
+        laptop.advance(VRATE / 10).await;
+        (laptop.window).wait("its own cue", |c| playing(c, 1)).await;
+        quiet(laptop);
+    }
 }
 
 /// Nothing is open or answered unless the engine is started for it.
