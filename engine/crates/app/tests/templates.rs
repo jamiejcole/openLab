@@ -811,6 +811,7 @@ fn a_refusal_for_want_of_an_engine_goes_when_it_is_back() {
         s.h.state().client.is_connected() && !s.h.state().client.is_reattaching()
     });
     s.settle();
+    s.frame();
     assert!(!s.shows(&said));
 }
 

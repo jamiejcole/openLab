@@ -271,34 +271,32 @@ impl App {
     /// Follows the engine's coming and going and Show Mode, before anything is drawn.
     pub(super) fn follow_templates(&mut self) {
         let connected = self.client.is_connected();
-        if connected != self.templates.connected {
-            self.templates.connected = connected;
-            if connected {
-                let gone = |said: &mut Option<Said>| {
-                    if said.as_ref().is_some_and(|s| s.until_connected) {
-                        *said = None;
-                    }
-                };
-                let state = &mut self.templates;
-                for pane in [&mut state.chooser, &mut state.manager]
-                    .into_iter()
-                    .flatten()
-                {
-                    gone(&mut pane.said);
+        let came = connected && !self.templates.connected;
+        self.templates.connected = connected;
+        // Whenever there is one, not as it comes: it can go and be back between two passes.
+        if connected {
+            let gone = |said: &mut Option<Said>| {
+                said.take_if(|s| s.until_connected);
+            };
+            let state = &mut self.templates;
+            for pane in [&mut state.chooser, &mut state.manager]
+                .into_iter()
+                .flatten()
+            {
+                gone(&mut pane.said);
+            }
+            if let Some(renamer) = &mut state.renamer {
+                gone(&mut renamer.said);
+            }
+            let mut saving = false;
+            for (_, question) in &mut self.questions {
+                if let Kind::SaveTemplate(saver) = &mut question.kind {
+                    gone(&mut saver.said);
+                    saving = true;
                 }
-                if let Some(renamer) = &mut state.renamer {
-                    gone(&mut renamer.said);
-                }
-                let mut saving = false;
-                for (_, question) in &mut self.questions {
-                    if let Kind::SaveTemplate(saver) = &mut question.kind {
-                        gone(&mut saver.said);
-                        saving = true;
-                    }
-                }
-                if saving || self.templates.shown() {
-                    self.list_templates();
-                }
+            }
+            if came && (saving || self.templates.shown()) {
+                self.list_templates();
             }
         }
         let docs = self.client.docs().iter();
