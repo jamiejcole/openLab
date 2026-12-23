@@ -17,7 +17,10 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | tokio, tokio-tungstenite | async networking, WebSocket | MIT |
 | socket2 | OSC UDP socket buffer sizes (macOS refuses a reply larger than its default send buffer); network output sockets bound to a chosen interface (feature `all`) | MIT/Apache-2.0 |
 | futures-util (`sink` only) | `StreamExt`/`SinkExt` on the WebSocket stream | MIT/Apache-2.0 |
-| getrandom | OS CSPRNG for the session token (std has none) | MIT/Apache-2.0 |
+| getrandom | OS CSPRNG for the session token and collaboration's join codes (std has none) | MIT/Apache-2.0 |
+| rustls (features `ring`, `std`) | TLS 1.3 with bare public keys for the collaboration link (`engine`, `net/collab/link.rs`); std has no TLS. rustls marks its ring provider deprecated (0.23.48: no post-quantum key exchange); allowed at its one use. Brings rustls-pki-types, rustls-webpki, subtle, untrusted, zeroize | Apache-2.0/ISC/MIT (rustls-pki-types, zeroize: MIT/Apache-2.0; rustls-webpki, untrusted: ISC; subtle: BSD-3-Clause) |
+| tokio-rustls (feature `ring`) | rustls over tokio's sockets, same place | MIT/Apache-2.0 |
+| ring | rustls's cryptography, and directly the collaboration key pair (Ed25519), the join code's PBKDF2 and its HMAC proofs (`net/collab/keys.rs`): one crypto library in the build. Brings getrandom 0.2 beside the 0.4 openLab uses. Its C and assembly are built by its own build script (a C compiler; no libclang) | Apache-2.0 AND ISC |
 | serde, serde_json | serialisation | MIT/Apache-2.0 |
 | uuid | cue/workspace ids | MIT/Apache-2.0 |
 | thiserror | error types | MIT/Apache-2.0 |
