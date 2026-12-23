@@ -44,6 +44,7 @@
 //! The file was probed in a process of its own before it gets here (`--probe`); a read that
 //! still fails here is reported, and the picture goes.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
@@ -52,7 +53,7 @@ use std::time::{Duration, Instant};
 use openlab_core::stage_link::{FileId, GUEST_PICTURES, MAX_PICTURES};
 use openlab_core::video_probe::{MAX_PICTURE_PIXELS, picture_size_plays};
 
-use super::paint::{Colour, Graphics, TextureFormat, hap_texture};
+use super::paint::{Colour, Graphics, Pictures, TextureFormat, hap_texture};
 use crate::hap::Variant;
 use crate::host::{CuePicture, PictureEvent};
 #[cfg(feature = "test-support")]
@@ -158,18 +159,6 @@ pub type Drawable<T> = (T, (u32, u32), Colour);
 /// What a picture is drawn with now: nothing while no frame of it is ready. An error: there is no
 /// room for its texture now.
 pub type Asked<T> = Result<Option<Drawable<T>>, String>;
-
-/// How a picture's texture is asked for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ask {
-    /// With no room for it now, it is asked for again.
-    Now,
-    /// With no room for it, the picture is over.
-    Last,
-    /// The picture is over if it holds a texture: the show needs the memory. An error then says
-    /// that it was let go; nothing is drawn of it either way.
-    LetGo,
-}
 
 /// How long an offscreen probe waits between looks at a picture's decode thread.
 const WAIT_SLICE: Duration = Duration::from_millis(5);
@@ -316,6 +305,8 @@ pub struct Picture<G: Graphics> {
     limits: Limits,
     /// Test support: its file's name asks its decoder to hang, so a probe does not wait for it.
     hangs: bool,
+    /// An audition's, beside the show's: its textures go before the show does without.
+    guest: bool,
 }
 
 /// Ends the count of a decode thread when it ends, however it ends.
@@ -360,6 +351,7 @@ impl<G: Graphics> Picture<G> {
             no_room: false,
             limits: LIMITS,
             hangs: false,
+            guest: false,
         }
     }
 
@@ -419,6 +411,7 @@ impl<G: Graphics> Picture<G> {
             no_room: false,
             limits,
             hangs,
+            guest: false,
         })
     }
 
@@ -542,22 +535,15 @@ impl<G: Graphics> Picture<G> {
     /// `cue`'s texture at its position (plus `ahead` seconds, unless its position is already the
     /// one at the refresh it is shown at), if a frame is ready. With `wait`, waits for the frame
     /// (offscreen probes). An error: the picture is over, and what to tell the host of it. An
-    /// error within: there is no room for its texture now ([`Ask::Now`]).
+    /// error within: there is no room for its texture now, unless this is the `last` time.
     pub fn drawn_for(
         &mut self,
         device: &G,
         cue: &CuePicture,
         ahead: f64,
         wait: bool,
-        ask: Ask,
+        last: bool,
     ) -> Result<Asked<G::Texture>, Vec<PictureEvent>> {
-        if ask == Ask::LetGo {
-            let why = "the show's pictures need the graphics memory it holds".into();
-            return match self.slots.iter().any(Option::is_some) {
-                true => Err(vec![PictureEvent::Failed(cue.picture, why)]),
-                false => Ok(Ok(None)),
-            };
-        }
         // Already where it is when shown: nothing more ahead.
         let ahead = if cue.at_refresh { 0.0 } else { ahead };
         let drawn = self.frame(
@@ -570,7 +556,7 @@ impl<G: Graphics> Picture<G> {
         let no_room = std::mem::take(&mut self.no_room);
         match drawn {
             Ok(frame) => Ok(Ok(frame)),
-            Err(why) if no_room && ask == Ask::Now => Ok(Err(why)),
+            Err(why) if no_room && !last => Ok(Err(why)),
             Err(why) => {
                 let reopened = self.take_reopened();
                 Err((reopened.into_iter())
@@ -579,6 +565,17 @@ impl<G: Graphics> Picture<G> {
                     .collect())
             }
         }
+    }
+
+    /// It is an audition's beside the show's, if `guest`.
+    pub fn of_guest(mut self, guest: bool) -> Self {
+        self.guest = guest;
+        self
+    }
+
+    /// Whether it is an audition's and holds graphics memory.
+    fn guest_holds(&self) -> bool {
+        self.guest && self.slots.iter().any(Option::is_some)
     }
 
     /// What became of it since the last call, as the host is told of picture `id`, and whether
@@ -611,6 +608,7 @@ impl<G: Graphics> Picture<G> {
     #[cfg(windows)]
     pub fn in_place_of(mut self, old: &Self) -> Self {
         self.told_open = old.told_open;
+        self.guest = old.guest;
         self
     }
 
@@ -673,6 +671,104 @@ impl<G: Graphics> Picture<G> {
     fn asked(&self) -> Option<f64> {
         self.asked.1.map(|(p, _)| p)
     }
+}
+
+/// What a platform keeps for a cue's picture.
+pub trait Holds<G: Graphics> {
+    fn picture(&mut self) -> &mut Picture<G>;
+}
+
+impl<G: Graphics> Holds<G> for Picture<G> {
+    fn picture(&mut self) -> &mut Picture<G> {
+        self
+    }
+}
+
+/// Every cue picture there is, drawn on a target or not, as a plan asks for them
+/// ([`Pictures`]). One that is over is taken out of `media`, and `failed` says why (the host
+/// reports it and drops the picture).
+pub struct Shown<'a, G: Graphics, H> {
+    pub device: &'a G,
+    pub media: &'a mut HashMap<u64, H>,
+    pub failed: &'a mut Vec<PictureEvent>,
+    /// Seconds from now to when the frame is shown.
+    pub ahead: f64,
+    /// Waits for each frame (offscreen probes).
+    pub wait: bool,
+    /// Those asked for.
+    pub drawn: Vec<u64>,
+}
+
+impl<'a, G: Graphics, H> Shown<'a, G, H> {
+    pub fn new(
+        device: &'a G,
+        media: &'a mut HashMap<u64, H>,
+        failed: &'a mut Vec<PictureEvent>,
+        ahead: f64,
+        wait: bool,
+    ) -> Self {
+        Self {
+            device,
+            media,
+            failed,
+            ahead,
+            wait,
+            drawn: Vec::new(),
+        }
+    }
+}
+
+impl<G: Graphics, H: Holds<G>> Pictures<G::Texture> for Shown<'_, G, H> {
+    fn drawn(&mut self, cue: &CuePicture, last: bool) -> Asked<G::Texture> {
+        let Some(held) = self.media.get_mut(&cue.picture) else {
+            return Ok(None);
+        };
+        self.drawn.push(cue.picture);
+        let picture = held.picture();
+        match picture.drawn_for(self.device, cue, self.ahead, self.wait, last) {
+            Ok(frame) => frame,
+            Err(events) => {
+                self.media.remove(&cue.picture);
+                self.failed.extend(events);
+                Ok(None)
+            }
+        }
+    }
+
+    fn is_up(&self, picture: u64) -> bool {
+        self.media.contains_key(&picture)
+    }
+
+    fn guests_holding(&mut self) -> Vec<u64> {
+        (self.media.iter_mut())
+            .filter_map(|(id, held)| held.picture().guest_holds().then_some(*id))
+            .collect()
+    }
+
+    fn end(&mut self, picture: u64, why: &str) {
+        if self.media.remove(&picture).is_some() {
+            (self.failed).push(PictureEvent::Failed(picture, why.to_owned()));
+        }
+    }
+}
+
+/// Pictures as `drawn` gives them, all of them the show's.
+#[cfg(all(test, feature = "test-support"))]
+pub fn given<T, F: FnMut(&CuePicture, bool) -> Asked<T>>(drawn: F) -> impl Pictures<T> {
+    struct Given<F>(F);
+    impl<T, F: FnMut(&CuePicture, bool) -> Asked<T>> Pictures<T> for Given<F> {
+        fn drawn(&mut self, cue: &CuePicture, last: bool) -> Asked<T> {
+            self.0(cue, last)
+        }
+        fn is_up(&self, _: u64) -> bool {
+            true
+        }
+        fn guests_holding(&mut self) -> Vec<u64> {
+            Vec::new()
+        }
+        fn end(&mut self, _: u64, _: &str) {}
+    }
+    Given(drawn)
 }
 
 impl<G: Graphics> Drop for Picture<G> {

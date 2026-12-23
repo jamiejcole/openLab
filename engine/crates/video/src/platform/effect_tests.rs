@@ -12,7 +12,7 @@ use openlab_core::{Crop, FillStyle, Orientation, Pair, RouteScaling, StageId, Vi
 
 use super::native::{Gpu, Texture};
 use super::paint::{Colour, Graphics, Item, Painter, Plan, TextureFormat};
-use super::pictures::{self, Ask};
+use super::pictures::{self, Shown, given};
 use crate::effects::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 use crate::host::{CuePicture, Layer, LayerBlend, Picture, Placement};
 
@@ -93,6 +93,7 @@ fn mode(mode: BlendMode) -> Chain {
 /// A layer of a stage of `stage` pixels, filling its target, with pictures `first..` for `cues`.
 fn layer(stage: (u32, u32), first: u64, cues: &[Cue]) -> Layer {
     Layer {
+        guest: false,
         stage: StageId(uuid::Uuid::nil()),
         width: stage.0,
         height: stage.1,
@@ -238,10 +239,16 @@ fn try_planned(
     layers: &[Layer],
     effects: bool,
 ) -> Result<Plan<Rc<u32>>, String> {
-    painter.plan(size, layers, &[], effects, &mut |c, _| {
-        let texture = Rc::new(1000 + c.picture as u32);
-        Ok(Some((texture, (4, 4), Colour::Premultiplied)))
-    })
+    painter.plan(
+        size,
+        layers,
+        &[],
+        effects,
+        &mut given(|c, _| {
+            let texture = Rc::new(1000 + c.picture as u32);
+            Ok(Some((texture, (4, 4), Colour::Premultiplied)))
+        }),
+    )
 }
 
 fn planned(
@@ -672,28 +679,32 @@ impl Room {
     }
 
     fn draw(&mut self, display: usize, layers: &[Layer]) -> (Did, Option<Plan<Rc<u32>>>) {
+        self.draw_at(display, Self::size(display), layers)
+    }
+
+    fn draw_at(
+        &mut self,
+        display: usize,
+        size: (u32, u32),
+        layers: &[Layer],
+    ) -> (Did, Option<Plan<Rc<u32>>>) {
         self.painter.draw_on(display);
         let device = self.painter.device().clone();
-        let (pictures, broken) = (&mut self.pictures, &mut self.broken);
-        let sides = &self.sides;
-        let got = (self.painter).plan(Self::size(display), layers, &[], true, &mut |c, ask| {
-            if broken.contains(&c.picture) {
-                return Ok(None);
+        for cue in layers.iter().flat_map(|l| &l.cues) {
+            if !self.pictures.contains_key(&cue.picture) && !self.broken.contains(&cue.picture) {
+                let side = self.sides.get(&cue.picture).copied().unwrap_or(1);
+                let pixels = vec![9; (side * side * 4) as usize];
+                let up = pictures::Picture::drawn((side, side), pixels).of_guest(cue.guest);
+                self.pictures.insert(cue.picture, up);
             }
-            let side = sides.get(&c.picture).copied().unwrap_or(1);
-            let up = || pictures::Picture::drawn((side, side), vec![9; (side * side * 4) as usize]);
-            let p = pictures.entry(c.picture).or_insert_with(up);
-            p.drawn_for(&device, c, 0.0, false, ask)
-                .unwrap_or_else(|_| {
-                    broken.push(c.picture);
-                    pictures.remove(&c.picture);
-                    if ask == Ask::LetGo {
-                        Err("let go".into())
-                    } else {
-                        Ok(None)
-                    }
-                })
-        });
+        }
+        let mut failed = Vec::new();
+        let mut shown = Shown::new(&device, &mut self.pictures, &mut failed, 0.0, false);
+        let got = (self.painter).plan(size, layers, &[], true, &mut shown);
+        (self.broken).extend(failed.iter().map(|e| match e {
+            crate::host::PictureEvent::Failed(picture, _) => *picture,
+            e => panic!("{e:?}"),
+        }));
         match got {
             Ok(plan) => (Did::Drew, Some(plan)),
             Err(_) if self.painter.may_fit_next() => (Did::Skipped, None),
@@ -1118,9 +1129,10 @@ fn a_new_picture_takes_the_room_of_a_blend() {
     }
 }
 
-/// `layer`, its cues auditioned beside the show's.
+/// `layer`, there for its cues alone, all auditioned beside the show's.
 fn auditioned(mut layer: Layer) -> Layer {
     layer.cues.iter_mut().for_each(|c| c.guest = true);
+    layer.guest = true;
     layer
 }
 
@@ -1206,28 +1218,17 @@ fn show_cue() -> [Cue; 1] {
 /// goes on blended.
 #[test]
 fn an_auditioned_picture_with_no_room_is_over_and_the_shows_blend_stays() {
-    let size = (64, 36);
-    let mut painter = Counting::painter(2);
+    let size = Room::size(0);
+    let mut room = Room::new(3);
     let mut one = layer(size, 1, &show_cue());
-    let first = planned(&mut painter, size, std::slice::from_ref(&one), true);
-    assert_eq!(blended(&first), 1);
+    let (_, first) = room.draw(0, std::slice::from_ref(&one));
+    assert_eq!(first.map(|p| blended(&p)), Some(1));
     let of_audition = auditioned(layer(size, 2, &[Cue::solid([9; 4], plain())]));
     one.cues.extend(of_audition.cues);
-    let mut over = Vec::new();
-    let plan = painter.plan(size, &[one], &[], true, &mut |c, ask| {
-        if c.guest && ask == Ask::Now {
-            return Err("no memory".into());
-        }
-        if ask != Ask::Now {
-            over.push(c.picture);
-            return Ok(None);
-        }
-        let texture = Rc::new(1000 + c.picture as u32);
-        Ok(Some((texture, (4, 4), Colour::Premultiplied)))
-    });
-    assert_eq!(blended(&plan.unwrap()), 1);
-    assert_eq!(over, [2]);
-    assert!(painter.effects_events::<()>(None).is_empty());
+    let (_, both) = room.draw(0, &[one]);
+    assert_eq!(both.map(|p| blended(&p)), Some(1));
+    assert_eq!(room.broken, [2]);
+    assert!(room.painter.effects_events::<()>(None).is_empty());
 }
 
 /// However large what an audition blends, or has masked, on a display of the show's: on another
@@ -1284,6 +1285,11 @@ fn an_audition_never_makes_the_shows_picture_smaller() {
     let told = painter.effects_events::<()>(None);
     let told: Vec<_> = told.into_iter().map(|(p, _)| p).collect();
     assert_eq!(told, [Some(50)]);
+    // One on a stage of its own beside them still is.
+    let own = tried(&blending());
+    let mut painter = Counting::painter(usize::MAX);
+    let three = [other.clone(), shared.clone(), on_stage(4, own)];
+    assert_eq!(blended(&planned(&mut painter, size, &three, true)), 2);
     // With room for both they are both blended.
     let small = |mut l: Layer| {
         l.place.screen = None;
@@ -1298,67 +1304,184 @@ fn an_audition_never_makes_the_shows_picture_smaller() {
     assert_eq!(blended(&plan), 2);
 }
 
-/// Auditions with no effects that hold graphics memory give it up before a cue of the show goes
-/// without its blend mode, its picture or its mask, on the same display or another, with the last
-/// frames still under way too; no more than that is given up, and what does not help is not.
+/// Room that the frames under way give back is waited for: an audition that holds some is not
+/// over for it. The show's mask is changed while the frame with the old one is drawn.
 #[test]
-fn an_audition_that_holds_memory_is_over_before_the_show_goes_without() {
+fn an_audition_is_not_over_for_room_the_frames_under_way_give_back() {
     let size = Room::size(0);
-    let blends = || [Cue::solid([9; 4], mode(BlendMode::Add))];
-    let plains = || [Cue::solid([9; 4], plain())];
-    // What the show comes to draw, and how many textures that takes.
-    let kinds: [(&str, usize, &[Cue], fn(Layer) -> Layer); 3] = [
-        ("a blend", 3, &blends(), |l| l),
-        ("a picture", 1, &plains(), |l| l),
-        ("a mask", 3, &plains(), masked),
-    ];
-    for (what, needs, cues, made) in kinds {
-        for beside in [true, false] {
+    let plains = [Cue::solid([9; 4], plain())];
+    let mut show = masked(on_stage(1, layer(size, 1, &plains)));
+    let tried = auditioned(on_stage(2, layer(size, 5, &plains)));
+    // Two pictures, the mask and what is drawn through it.
+    let mut room = Room::new(4);
+    let mut skipped = 0;
+    for frame in 0..10 {
+        if let (3, Some(mask)) = (frame, &mut show.mask) {
+            mask.generation = 2;
+        }
+        let did = room.frame(frame, 2, &[(0, vec![show.clone(), tried.clone()])]);
+        assert_ne!(did, [Did::Failed], "frame {frame}");
+        skipped += usize::from(did == [Did::Skipped]);
+    }
+    assert!((1..=3).contains(&skipped), "{skipped}");
+    assert!(room.broken.is_empty());
+}
+
+/// Every kind of stage and cue there is a texture of its own for; whether the cue blends.
+type Kind = (&'static str, bool, fn(Layer) -> Layer);
+const KINDS: [Kind; 6] = [
+    ("plain", false, |l| l),
+    ("blending", true, |l| l),
+    ("masked", false, masked),
+    ("warped", false, warped),
+    ("edge blended", false, edges),
+    ("masked and blending", true, masked),
+];
+
+/// Where an audition is as the show's cue starts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    /// On a stage of its own on the show's display.
+    Beside,
+    /// On the show's stage.
+    Mixed,
+    /// On another display.
+    Apart,
+    /// On another display, which is unplugged.
+    Unplugged,
+}
+
+/// Fourteen frames of `show`'s cue on display 0, from the fourth on if an audition is first,
+/// with `tried` auditioned `at`: what display 0 did last and drew of the show, as text, and
+/// whether the show's picture is over.
+fn beside_the_show(
+    most: usize,
+    held: usize,
+    show: Kind,
+    tried: Option<(Kind, At)>,
+    tried_first: bool,
+) -> (Did, String, bool) {
+    let size = Room::size(0);
+    let make = |(_, blends, made): Kind, stage, picture| {
+        let look = if blends {
+            mode(BlendMode::Add)
+        } else {
+            plain()
+        };
+        on_stage(
+            stage,
+            made(layer(size, picture, &[Cue::solid([9; 4], look)])),
+        )
+    };
+    let show = make(show, 1, 1);
+    let tried = tried.map(|(kind, at)| (auditioned(make(kind, 2, 5)), at));
+    let mut room = Room::new(most);
+    let mut last = (Did::Failed, String::new(), false);
+    for frame in 0..14 {
+        room.flying.retain(|(done, _)| *done > frame);
+        let shows = !tried_first || frame >= 3;
+        let mut on = [Vec::new(), Vec::new()];
+        if shows {
+            on[0].push(show.clone());
+        }
+        if frame == 5 && matches!(tried, Some((_, At::Unplugged))) {
+            room.painter.target_gone(1);
+        }
+        match &tried {
+            _ if room.broken.contains(&5) || (!tried_first && frame < 3) => {}
+            Some((l, At::Mixed)) if shows => on[0][0].cues.extend(l.cues.clone()),
+            Some((l, At::Beside | At::Mixed)) => on[0].push(l.clone()),
+            Some((l, At::Apart)) => on[1].push(l.clone()),
+            Some((l, At::Unplugged)) if frame < 5 => on[1].push(l.clone()),
+            _ => {}
+        }
+        for display in [1, 0] {
+            let mut layers = std::mem::take(&mut on[display]);
+            for l in &mut layers {
+                l.cues.retain(|c| !room.broken.contains(&c.picture));
+            }
+            if layers.is_empty() {
+                continue;
+            }
+            let (did, plan) = room.draw(display, &layers);
+            if display == 0 && shows {
+                let kept = room.painter.warp_targets.iter().filter(|k| !k.guest);
+                let mut drawn: Vec<String> =
+                    kept.map(|k| format!("{:?} {}", k.size, k.extra)).collect();
+                drawn.sort();
+                if let Some(plan) = &plan {
+                    let looks =
+                        |i: &Item<_>| matches!(i, Item::Look { chain, .. } if chain.blends());
+                    // The show's stage is drawn first: what goes into its own texture, if any.
+                    let own = match &plan.items[0] {
+                        Item::Quad(_, t, _) | Item::Mesh { texture: t, .. } => t,
+                        _ => panic!("a stage put there otherwise"),
+                    };
+                    let pass = plan.passes.iter().find(|(t, _)| t == own);
+                    let blends = pass.is_some_and(|(_, inside)| inside.iter().any(looks));
+                    drawn.push(format!("{} blends {blends}", words(&plan.items[..1])[0]));
+                }
+                last = (did, drawn.join(", "), room.broken.contains(&1));
+            }
+            if let Some(plan) = plan {
+                let flight = sent(&mut room.painter, plan);
+                room.flying.push((frame + held, flight));
+            }
+        }
+    }
+    last
+}
+
+/// Whatever is auditioned, wherever, before the show's cue or after it, and however little
+/// graphics memory there is: once the frames under way are done the show draws what it draws
+/// alone, at the size it does, and its picture and display are over only where they are alone. A
+/// new kind of texture belongs in `KINDS`.
+#[test]
+fn with_auditions_the_show_draws_what_it_draws_alone() {
+    let ats = [At::Beside, At::Mixed, At::Apart, At::Unplugged];
+    for show in KINDS {
+        for most in 1..=5 {
             for held in [0, 2] {
-                for room in [0, 1] {
-                    let mut r = Room::new(needs + room);
-                    let show = made(on_stage(1, layer(size, 1, cues)));
-                    let tried = auditioned(on_stage(2, layer(size, 5, &plains())));
-                    let what = format!("{what}, beside {beside}, held {held}, room {room}");
-                    let mut last = Vec::new();
-                    for frame in 0..12 {
-                        let shows = frame >= 3;
-                        let tries = !r.broken.contains(&5);
-                        let mut on = [Vec::new(), Vec::new()];
-                        on[0].extend(shows.then(|| show.clone()));
-                        on[usize::from(!beside)].extend(tries.then(|| tried.clone()));
-                        let [first, second] = on;
-                        last = r.frame(frame, held, &[(0, first), (1, second)]);
-                        assert!(!last.contains(&Did::Failed), "{what}, frame {frame}");
+                for tried_first in [true, false] {
+                    let want = beside_the_show(most, held, show, None, tried_first);
+                    for tried in KINDS {
+                        for at in ats {
+                            let mut got =
+                                beside_the_show(most, held, show, Some((tried, at)), tried_first);
+                            if at == At::Mixed && got.0 == want.0 {
+                                // What the stage is drawn with is the audition's look too.
+                                got.1.clone_from(&want.1);
+                            }
+                            assert_eq!(
+                                got, want,
+                                "{} with {} {at:?}, first {tried_first}, held {held}, room {most}",
+                                show.0, tried.0
+                            );
+                        }
                     }
-                    assert_eq!(last, [Did::Drew; 2], "{what}");
-                    let gone: &[u64] = if room == 0 { &[5] } else { &[] };
-                    assert_eq!(r.broken, gone, "{what}");
-                    assert!(
-                        r.painter.effects_events::<()>(None).is_empty(),
-                        "{what}: its blend mode is kept"
-                    );
                 }
             }
         }
     }
-    // Blending past its bound is not for want of memory: nobody is over for it.
+}
+
+/// Blending past its own bound is not for want of memory: no audition is over for it.
+#[test]
+fn an_audition_is_not_over_for_blending_past_its_bound() {
+    let blends = [Cue::solid([9; 4], mode(BlendMode::Add))];
+    let plains = [Cue::solid([9; 4], plain())];
     let mut r = Room::new(usize::MAX);
-    let tried = auditioned(on_stage(2, layer(size, 5, &plains())));
+    let tried = auditioned(on_stage(2, layer((64, 36), 5, &plains)));
     r.draw(0, std::slice::from_ref(&tried));
-    let mut blended_on = |display: u32| {
+    let mut blended_on = |display: usize| {
         // Of a size of its own: displays of one size blend with the same textures in turn.
-        let size = (8192, 4096 - 2 * display);
-        let show = on_stage(1, layer(size, u64::from(display) + 10, &blends()));
-        let layers = [show, tried.clone()];
-        r.painter.draw_on(display);
-        let plan = r.painter.plan(size, &layers, &[], true, &mut |_, ask| {
-            assert_ne!(ask, Ask::LetGo);
-            Ok(Some((Rc::new(1), (4, 4), Colour::Opaque)))
-        });
+        let size = (8192, 4096 - 2 * display as u32);
+        let show = on_stage(1, layer(size, display as u64 + 10, &blends));
+        let (_, plan) = r.draw_at(display, size, &[show, tried.clone()]);
         plan.map(|p| blended(&p))
     };
-    assert_eq!([1, 2, 3].map(&mut blended_on), [Ok(1), Ok(1), Ok(0)]);
+    assert_eq!([1, 2, 3].map(&mut blended_on), [Some(1), Some(1), Some(0)]);
+    assert!(r.broken.is_empty());
 }
 
 /// However many regions blend on one display, their textures and the copies of what is below
@@ -1477,10 +1600,16 @@ fn draw(
     points: &[[f32; 2]],
 ) -> Vec<Px> {
     let made = textures(gpu, cues);
-    gpu.probe(size, layers, &[], points, &mut |c, _| {
-        let i = c.picture as usize;
-        Ok(Some((made[i].clone(), cues[i].size, cues[i].colour)))
-    })
+    gpu.probe(
+        size,
+        layers,
+        &[],
+        points,
+        &mut given(|c, _| {
+            let i = c.picture as usize;
+            Ok(Some((made[i].clone(), cues[i].size, cues[i].colour)))
+        }),
+    )
     .unwrap()
 }
 

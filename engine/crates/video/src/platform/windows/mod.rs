@@ -72,7 +72,7 @@ use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::pictures::{self, Ask, Asked};
+use crate::platform::pictures::{self, Shown};
 
 #[cfg(test)]
 pub use gpu::{Device, Texture};
@@ -157,6 +157,12 @@ type Picture = pictures::Picture<gpu::Device>;
 struct Held {
     picture: Picture,
     from: From,
+}
+
+impl pictures::Holds<gpu::Device> for Held {
+    fn picture(&mut self) -> &mut Picture {
+        &mut self.picture
+    }
 }
 
 enum From {
@@ -393,13 +399,10 @@ impl Win {
             });
         }
         let target = w.chain(&device)?.target()?;
-        let (media, failed) = (&mut self.media, &mut self.failed);
         gpu.painter.draw_on(&display.id);
-        let made = gpu.draw(&target, size, layers, guides, overlay, &mut |c, ask| {
-            // Shown at the next refresh: the frame due then.
-            let ahead = pictures::FRAME_AHEAD;
-            frame_of_cue(&device, media, failed, c, ahead, false, ask)
-        });
+        let ahead = pictures::FRAME_AHEAD;
+        let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, ahead, false);
+        let made = gpu.draw(&target, size, layers, guides, overlay, &mut shown);
         match made {
             // Frames still being drawn hold what it needs.
             Err(_) if gpu.painter.may_fit_next() => return Ok(Presented::Skipped),
@@ -436,19 +439,17 @@ impl Win {
             return Ok(());
         };
         let (target, size) = (chain.target()?, chain.size());
-        let (media, failed) = (&mut self.media, &mut self.failed);
         gpu.painter.draw_on(key);
+        // The frame the displays show at the next refresh.
+        let ahead = pictures::FRAME_AHEAD;
+        let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, ahead, false);
         let made = gpu.draw(
             &target,
             size,
             std::slice::from_ref(layer),
             &[],
             false,
-            // The frame the displays show at the next refresh.
-            &mut |c, ask| {
-                let ahead = pictures::FRAME_AHEAD;
-                frame_of_cue(&device, media, failed, c, ahead, false, ask)
-            },
+            &mut shown,
         );
         match made {
             Err(_) if gpu.painter.may_fit_next() => return Ok(()),
@@ -462,36 +463,6 @@ impl Win {
         (self.windows.iter())
             .flat_map(|w| w.open.values())
             .any(|w| w.owed.is_some())
-    }
-}
-
-/// A cue picture's texture at its position (plus `ahead` seconds, unless its position is
-/// already the one at the refresh it is shown at), from `media`, if a frame is
-/// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
-/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: as
-/// [`Ask`] says.
-fn frame_of_cue(
-    device: &gpu::Device,
-    media: &mut HashMap<u64, Held>,
-    failed: &mut Vec<PictureEvent>,
-    cue: &crate::host::CuePicture,
-    ahead: f64,
-    wait: bool,
-    ask: Ask,
-) -> Asked<gpu::Texture> {
-    let Some(source) = media.get_mut(&cue.picture) else {
-        return Ok(None);
-    };
-    match source.picture.drawn_for(device, cue, ahead, wait, ask) {
-        Ok(frame) => frame,
-        Err(events) => {
-            media.remove(&cue.picture);
-            failed.extend(events);
-            match ask {
-                Ask::LetGo => Err("let go".into()),
-                Ask::Now | Ask::Last => Ok(None),
-            }
-        }
     }
 }
 
@@ -555,13 +526,11 @@ impl Platform for Win {
         self.revive();
         let gpu = self.gpu.as_mut().map_err(|e| e.clone())?;
         let device = gpu.device().clone();
-        let (media, failed) = (&mut self.media, &mut self.failed);
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
         gpu.painter.draw_on("probe");
-        gpu.probe(size, layers, guides, points, &mut |c, ask| {
-            frame_of_cue(&device, media, failed, c, 0.0, true, ask)
-        })
+        let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, 0.0, true);
+        gpu.probe(size, layers, guides, points, &mut shown)
     }
 
     #[cfg(feature = "test-support")]
@@ -611,6 +580,7 @@ impl Platform for Win {
         file: &str,
         still: bool,
         offset: f64,
+        guest: bool,
     ) -> Result<(), String> {
         self.gpu.as_ref().map_err(|e| e.clone())?;
         let source = Picture::open::<media::Movie>(file, still, offset, self.limits_of(file))?;
@@ -621,20 +591,20 @@ impl Platform for Win {
         self.media.insert(
             picture,
             Held {
-                picture: source,
+                picture: source.of_guest(guest),
                 from,
             },
         );
         Ok(())
     }
 
-    fn open_text(&mut self, picture: u64, spec: &TextPicture) -> Result<(), String> {
+    fn open_text(&mut self, picture: u64, spec: &TextPicture, guest: bool) -> Result<(), String> {
         self.gpu.as_ref().map_err(|e| e.clone())?;
         let (size, pixels) = text::render(spec)?;
         self.media.insert(
             picture,
             Held {
-                picture: Picture::drawn(size, pixels),
+                picture: Picture::drawn(size, pixels).of_guest(guest),
                 from: From::Text(Box::new(spec.clone())),
             },
         );
@@ -1052,6 +1022,7 @@ mod tests {
 
     fn black(d: &Display) -> Layer {
         Layer {
+            guest: false,
             stage: openlab_core::StageId(uuid::Uuid::from_u128(1)),
             width: d.width,
             height: d.height,
@@ -1129,8 +1100,8 @@ mod tests {
         testmedia::make(&["hap".into(), movie.clone(), "50".into(), "25".into()]).unwrap();
         testmedia::make(&["png".into(), still.clone()]).unwrap();
         let mut win = Win::new(None);
-        win.open_picture(1, &movie, false, 0.0).unwrap();
-        win.open_picture(2, &still, true, 0.0).unwrap();
+        win.open_picture(1, &movie, false, 0.0, false).unwrap();
+        win.open_picture(2, &still, true, 0.0, false).unwrap();
         let cue = |picture, position| CuePicture {
             picture,
             position,

@@ -32,7 +32,7 @@ use crate::platform::paint::{
 /// A texture the stage drawing samples.
 pub type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
 /// Where a cue's picture comes from when a stage is drawn.
-pub type Pictures<'a> = paint::Pictures<'a, Texture>;
+pub type Pictures<'a> = dyn paint::Pictures<Texture> + 'a;
 
 /// The Metal device, as the drawing and the pictures make textures on it.
 #[derive(Clone)]
