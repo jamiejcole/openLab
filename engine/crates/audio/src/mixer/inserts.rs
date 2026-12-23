@@ -341,9 +341,21 @@ impl EffectLoad {
         }
     }
 
-    /// What the guests' effects, or the others', may cost at the stream's present block size.
+    /// What the guests' effects, or the others', may cost at the stream's present block size: the
+    /// guests' no more than the others leave free.
     pub(crate) fn budget(&self, guest: bool) -> u64 {
-        budget(guest, self.block())
+        let block = self.block();
+        if !guest {
+            return budget(false, block);
+        }
+        budget(true, block).min(budget(false, block).saturating_sub(self.playing(false)))
+    }
+
+    /// What is held for voices that do more than ring.
+    pub(crate) fn playing(&self, guest: bool) -> u64 {
+        let part = self.part(guest);
+        let ringing = part.ringing.load(Ordering::Acquire);
+        self.held(guest).saturating_sub(ringing)
     }
 
     pub(super) fn ring(&self, slot: usize, voice: VoiceId, cost: u64) {

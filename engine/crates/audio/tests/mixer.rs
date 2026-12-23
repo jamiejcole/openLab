@@ -2727,8 +2727,9 @@ fn guests_take_nothing_of_the_others() {
     assert!(alone == beside, "the others were changed");
 }
 
-/// The guests' effects have a budget of their own: full, it refuses a guest and nobody else, and
-/// the other way round; and tails make way only on their own side.
+/// The guests' effects have what the others leave free, up to a budget of their own: full, it refuses
+/// a guest and nobody else, and the others have theirs whatever guests hold. Tails make way only on
+/// their own side.
 #[test]
 fn the_effects_of_guests_take_nothing_of_the_others_budget() {
     let hall = [EffectSpec::new(EffectKind::Reverb); 8];
@@ -2748,6 +2749,7 @@ fn the_effects_of_guests_take_nothing_of_the_others_budget() {
         .map(|_| ctl.admit_effects(chain(), 0).unwrap())
         .collect();
     assert!(ctl.admit_effects(chain(), 0).is_err());
+    assert_eq!(ctl.guest_effects_budget(), EFFECTS_BUDGET - fit * cost);
 
     // All ring, then one voice more starts on each side.
     let silent = u16::try_from(ctl.silent_patch()).unwrap();

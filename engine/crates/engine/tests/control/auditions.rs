@@ -940,7 +940,8 @@ fn an_audition_is_heard_through_its_cues_effects() {
 }
 
 /// Auditions with more effects than there is room for beside the show: those past it play without,
-/// each told of, and the show's effects have all the room they have without auditions.
+/// each told of. The show's effects have all the room they have without auditions, which give theirs
+/// up as it needs it, and play on.
 #[test]
 fn the_effects_of_auditions_take_none_of_the_shows_budget() {
     let a = tone(20_000);
@@ -948,20 +949,25 @@ fn the_effects_of_auditions_take_none_of_the_shows_budget() {
     let cues = (1..=48).map(|n| with_effects(audio(n, &a, 0), &halls));
     let mut s = rig_with(cues.collect(), to_phones(), (64, 256));
     let told = |s: &mut OfflineShow| {
-        let codes = notices(&s.take_outbound());
-        (codes.iter().filter(|c| *c == "effects_over_budget")).count()
+        let msgs = s.take_outbound();
+        let dry = |n: &u128| crate::show::notices(&msgs, id(*n)) == ["effects_over_budget"];
+        (1..=48u128).filter(dry).collect::<Vec<_>>()
     };
     for n in 33..=48 {
         audition(&mut s, n);
     }
     s.run(1600);
     assert_eq!(s.control().engine().auditioning().count(), 16);
-    assert!((1..16).contains(&told(&mut s)));
+    let dry = told(&mut s);
+    assert!((1..16).contains(&dry.len()), "{dry:?}");
     for n in 1..=32 {
         start(&mut s, n);
     }
     s.run(1600);
-    assert_eq!(told(&mut s), 0, "the show's have their effects");
+    let more = told(&mut s);
+    assert!(!more.is_empty(), "the auditions made room");
+    assert!(more.iter().all(|n| *n > 32 && !dry.contains(n)), "{more:?}");
+    assert_eq!(s.control().engine().auditioning().count(), 16);
     let doc = s.control().doc_ids()[0];
     assert!(started(&s, doc, 1..=32));
 }

@@ -1125,8 +1125,13 @@ impl Voices {
             replaces: rack.cost(),
         };
         fx.chains.push((at, install));
-        let text = "the audio device's buffer is too short now for the effects that play: the \
-                    cue plays on without its effects";
+        let text = if self.auditions {
+            "there is no room left for the audition's effects beside those of the show: it plays on \
+             without them"
+        } else {
+            "the audio device's buffer is too short now for the effects that play: the cue plays on \
+             without its effects"
+        };
         fx.notices
             .push((EFFECTS_OVER_BUDGET, text.to_owned(), Some(cue)));
     }

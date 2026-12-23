@@ -145,8 +145,8 @@ impl MixerController {
         AdmittedEffects::admit(effects, false, replaces, self.sample_rate, &self.shared)
     }
 
-    /// [`Self::admit_effects`] for a guest's voice ([`crate::VoiceStart::guest`]): against a budget
-    /// of the guests' own ([`crate::GUEST_EFFECTS_BUDGET`]), which leaves the others theirs.
+    /// [`Self::admit_effects`] for a guest's voice ([`crate::VoiceStart::guest`]): against
+    /// [`Self::guest_effects_budget`]. The others are admitted as if there were none.
     pub fn admit_guest_effects(
         &mut self,
         effects: VoiceEffects,
@@ -164,7 +164,8 @@ impl MixerController {
         self.shared.effects.budget(false)
     }
 
-    /// [`Self::effects_budget`] of the guests' voices.
+    /// [`Self::effects_budget`] of the guests' voices: at most [`crate::GUEST_EFFECTS_BUDGET`], and no
+    /// more than the others leave free, so it shrinks as those start.
     pub fn guest_effects_budget(&self) -> u64 {
         self.shared.effects.budget(true)
     }
@@ -173,6 +174,11 @@ impl MixerController {
     /// guests' not counted.
     pub fn effects_cost(&self) -> u64 {
         self.shared.effects.held(false)
+    }
+
+    /// [`Self::effects_cost`] without the tails.
+    pub fn effects_playing(&self) -> u64 {
+        self.shared.effects.playing(false)
     }
 
     /// [`Self::effects_cost`] of the guests' voices.

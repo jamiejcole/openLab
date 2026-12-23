@@ -75,7 +75,7 @@ impl Control {
     /// theirs, until the rest fit.
     pub(super) fn fit_effects(&mut self) {
         for key in 0..self.eng.outputs.len() {
-            // The auditions have a budget of their own.
+            // The auditions have what the show leaves free: they go dry before it goes late.
             for audition in [false, true] {
                 self.fit_effects_on(key, audition);
             }
@@ -107,6 +107,9 @@ impl Control {
             .filter(|(voice, _)| self.eng.outputs.output_of(*voice) == key)
             .collect();
         let mut cost: u64 = playing.iter().map(|(_, c)| c).sum();
+        // The show needs the room: no matter of one short callback.
+        let shows = output.mixer.effects_playing();
+        let needed = audition && shows.saturating_add(cost) > output.mixer.effects_budget();
         if cost <= budget {
             self.eng.over_budget.remove(&side);
             return;
@@ -115,7 +118,7 @@ impl Control {
         if *last != rendered {
             (*looks, *last) = (*looks + 1, rendered);
         }
-        if *looks < LOOKS {
+        if *looks < LOOKS && !needed {
             return;
         }
         self.eng.over_budget.remove(&side);
