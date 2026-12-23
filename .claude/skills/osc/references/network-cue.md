@@ -8,7 +8,7 @@ Core decides what the cue does; the binary (`engine/crates/engine/src/control/ne
 - **No probing**: no ping, no connect check, no periodic test of a destination. UDP cannot tell if anyone listens; a TCP connect would open connections to the show's devices unasked. Only name resolution runs ahead of time, and IP literals are never looked up.
 - A cue fired seconds late on stage is worse than none: a message older than 1 s in its queue is dropped.
 - The cue is complete once handed over; delivery failure never changes its state.
-- A cue with a duration sends at most 120 messages a second (`MAX_SEND_RATE`), and a tick that comes late sends only the last message it missed, never the burst. Its send problems are reported at most once a second per cue.
+- A cue with a duration sends at most 120 messages a second (`MAX_SEND_RATE`), and a tick that comes late sends only the last message it missed, never the burst. Its send problems are reported at most once a second per cue. So are a 2D fade's with no duration: the live fade preview sends it at its rate as its path is dragged.
 
 ## Cue semantics
 - No duration: when its action starts it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once; pre-wait, post-wait and continue modes behave as for a Memo. A 1D or 2D fade with no duration sends its end values.
@@ -38,7 +38,7 @@ Raw UDP/TCP string messages are not implemented.
 - The control thread encodes (`osc::encode_message`, the encoder the listener uses) and hands the message to a **worker thread per destination** through a bounded queue (`LINK_QUEUE` = 32). Workers start on first use, at most `MAX_LINKS` (64); an idle sender is dropped to make room; a worker ends when its destination changes or the engine stops.
 - UDP: one datagram per message, from one socket per address family (a receiver sees one stable source port). TCP: OSC 1.1 SLIP frame (END at both ends), a new connection per message, closed after it, 2 s connect/send timeout. Length-prefixed OSC 1.0 is not offered (our reading of what a QLab TCP patch sends; unconfirmed).
 - Age: a message waiting more than `MAX_MESSAGE_AGE_MS` (1 s, transport monotonic clock) is dropped with "destination too late". A full queue refuses the message. A failed send (no route, refused, TCP timeout) returns as `Inbox::Net(NetAnswer::SendFailed)`. Both become a runtime `notice` warning `network_send_failed` for the cue plus a show-log line.
-- For a cue with a duration those are reported at most once a second (`NetOut::report`, by cue, at most 256 cues remembered), the next one saying how many were not reported.
+- For a cue with a duration or a 2D fade those are reported at most once a second (`NetOut::report`, by cue, at most 256 cues remembered), the next one saying how many were not reported.
 - The sender uses the addresses the last look-up found, **IPv4 first** (on macOS `localhost` can resolve to `::1` first and an IPv4-bound receiver would never see the datagram). No resolver call per message.
 
 ## Name look-ups
@@ -55,7 +55,7 @@ While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick
 
 ## Output override (PB-10)
 - `Request::SetOutputOverrides { network_disabled, timecode_disabled }` sets two engine-wide flags (the second is the Timecode output override, which mutes a Timecode voice's gain through the mixer without stopping it: `Voices::set_timecode_muted`, followed per doc at each tick); the first is one flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.
-- With it set, `SendOsc` is received and dropped (info log, at most once a second for a cue with a duration; nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
+- With it set, `SendOsc` is received and dropped (info log, at most once a second for a cue with a duration or a 2D fade; nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
 - `network_output_disabled` and `timecode_output_disabled` are in every `status` message and a change sends one early (`docs/protocol.md`). The UI must show it plainly.
 
 ## Interface

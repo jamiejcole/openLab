@@ -1096,6 +1096,23 @@ fn a_rate_set_over_osc_is_the_rate_a_one_second_fade_sends_at() {
     assert!((value(&sent[30].1) - 0.75).abs() < 1e-6);
 }
 
+/// Sets fields of cue 1's kind, as the inspector does, and lets a twentieth of a second pass.
+fn set_fields(s: &mut OfflineShow, fields: serde_json::Value) {
+    let serde_json::Value::Object(value) = fields else {
+        panic!("{fields}")
+    };
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(1),
+            property: openlab_core::CueProperty::KindFields { value },
+        }),
+        coalesce: None,
+    });
+    s.run(u64::from(RATE) / 20);
+}
+
 /// Flow (#951): a 2D fade edited as the inspector edits it (its type, then the path's points),
 /// broken while it has no path; then GO: both values arrive together, along the path, in whole
 /// numbers.
@@ -1114,29 +1131,14 @@ fn a_2d_fades_two_values_arrive_together_along_its_drawn_path() {
         patch("127.0.0.1", 9000, NetworkProtocol::Udp),
         Some(Arc::clone(&fake)),
     );
-    let edit = |s: &mut OfflineShow, fields: serde_json::Value| {
-        let serde_json::Value::Object(value) = fields else {
-            panic!("{fields}")
-        };
-        let rid = s.request_id();
-        s.send(ClientMessage::Command {
-            id: rid,
-            command: Box::new(openlab_core::Command::SetCueProperty {
-                id: id(1),
-                property: openlab_core::CueProperty::KindFields { value },
-            }),
-            coalesce: None,
-        });
-        s.run(u64::from(RATE) / 20);
-    };
-    edit(&mut s, serde_json::json!({"fade_type": "fade_2d"}));
+    set_fields(&mut s, serde_json::json!({"fade_type": "fade_2d"}));
     assert_eq!(
         s.control().engine().problems(id(1)),
         [CueProblem::PathTooShort]
     );
     // 30 along x, then 20 down: 5 a message.
     let points = [(-10, 40), (20, 40), (20, 20)].map(|(x, y)| serde_json::json!({"x": x, "y": y}));
-    edit(&mut s, serde_json::json!({"path": {"points": points}}));
+    set_fields(&mut s, serde_json::json!({"path": {"points": points}}));
     assert!(s.control().engine().problems(id(1)).is_empty());
     go(&mut s);
     run_answered(&mut s, 2);
@@ -1151,4 +1153,60 @@ fn a_2d_fades_two_values_arrive_together_along_its_drawn_path() {
         .map(|d: i32| (d.min(30) - 10, 40 - (d - 30).max(0)))
         .collect();
     assert_eq!(sent, expected);
+}
+
+/// A point of a 2D fade with no duration dragged with the live preview on: the operator is told
+/// once a second of a destination that refuses every message; to one that takes them they keep
+/// to the fade's rate, and the last place is sent.
+#[test]
+fn a_point_dragged_to_a_failing_destination_neither_floods_it_nor_the_log() {
+    let fake = Arc::new(Fake::default());
+    fake.fail_with(Some("no route to host"));
+    let token = |t: &str| OscArg::String { value: t.into() };
+    let mut cue = osc(1, "/pan", vec![token("#x#"), token("#y#")]);
+    if let CueKind::Network { send, .. } = &mut cue.kind {
+        send.fps = 10;
+        send.fade_type = openlab_core::NetworkFadeType::Fade2d;
+        send.number_type = openlab_core::NetworkNumberType::Integers;
+    }
+    let mut s = show_of(
+        vec![cue],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    let path =
+        |x: i32| serde_json::json!({"path": {"points": [{"x": 0, "y": 0}, {"x": x, "y": 1}]}});
+    set_fields(&mut s, path(0));
+    let rid = s.request_id();
+    s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::SetLiveFadePreview { on: true },
+    });
+    // Twenty edits a second for four seconds, twice.
+    for x in 1..=80 {
+        set_fields(&mut s, path(x));
+        s.settle_net();
+    }
+    run_answered(&mut s, 1);
+    let failed = notices(&s.take_outbound())
+        .into_iter()
+        .filter(|(code, _)| code == "network_send_failed")
+        .count();
+    assert!((3..=5).contains(&failed), "{failed}");
+    fake.fail_with(None);
+    let from = s.now();
+    for x in 101..=180 {
+        set_fields(&mut s, path(x));
+    }
+    // One message a tenth of a second of the drag, the first at once and the last after it.
+    let turns = (s.now() - from) / u64::from(RATE / 10);
+    run_answered(&mut s, 1);
+    let sent = fake.sent();
+    let count = sent.len() as u64;
+    assert!(
+        (turns - 1..=turns + 2).contains(&count),
+        "{count} in {turns}"
+    );
+    let last = &sent.last().unwrap().1;
+    assert_eq!(last[last.len() - 8..last.len() - 4], 180_i32.to_be_bytes());
 }
