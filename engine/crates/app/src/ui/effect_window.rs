@@ -372,8 +372,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind)
         .and_then(|c| effects::specs(c, kind))
         .map_or_else(Vec::new, <[ParamSpec]>::to_vec);
     let look = view.look;
-    let whole = ui.max_rect().expand(8.0);
-    let whole = whole.intersect(ui.clip_rect());
+    let whole = super::status::whole(ui).intersect(ui.clip_rect());
     ui.painter().rect_filled(whole, 0.0, look.window);
     let inner = Rect::from_min_max(
         pos2(whole.left() + MARGIN, whole.top() + TOP),
@@ -662,18 +661,30 @@ impl Editor<'_, '_> {
         let now = self.number(key);
         #[allow(clippy::cast_possible_truncation)]
         let knob = from + span * effects::position(min, max, now) as f32;
-        let strength = if enabled { 1.0 } else { 0.4 };
         painter.rect_filled(track, 2.0, look.line);
         painter.rect_filled(
             track.with_max_x(knob.max(track.left())),
             2.0,
-            look.accent.gamma_multiply(strength),
+            // A slider that takes nothing fills in grey, as AppKit's.
+            if enabled {
+                look.accent
+            } else {
+                egui::Color32::from_gray(if look.dark { 110 } else { 170 })
+            },
         );
         painter.circle_filled(
             pos2(knob, rect.center().y),
             KNOB / 2.0,
             egui::Color32::from_gray(if enabled { 230 } else { 130 }),
         );
+        // A light ground needs an edge round the pale knob.
+        if !look.dark {
+            painter.circle_stroke(
+                pos2(knob, rect.center().y),
+                KNOB / 2.0,
+                egui::Stroke::new(0.5, egui::Color32::from_gray(128)),
+            );
+        }
     }
 
     /// A value's box: typed in after a click, or dragged up and down.

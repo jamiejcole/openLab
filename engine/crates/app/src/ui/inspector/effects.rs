@@ -127,6 +127,8 @@ fn add_menu(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, list: &[Effect], locked
     let button = ui
         .add_enabled_ui(enabled, |ui| {
             ctl::popup(ui, words::ADD, Some(ADD_WIDTH), Size::Regular, true, |ui| {
+                ctl::menu_rows(ui);
+                ui.set_min_width(ADD_WIDTH - ui.spacing().menu_margin.sum().x);
                 for &kind in &kinds {
                     if ui.button(words::kind(kind)).clicked() {
                         picked = Some(kind);

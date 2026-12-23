@@ -30,6 +30,14 @@ use openlab_app::ui::actions::Action;
 use openlab_app::ui::window::{MENU_BAR, MIN_SIZE};
 use serde_json::Value;
 
+/// The cue list's rows are list items too: an effect's is named by its kind.
+fn is_effect_row(label: &str) -> bool {
+    use openlab_core::EffectKind as K;
+    [K::Eq, K::Compressor, K::Delay, K::Reverb]
+        .into_iter()
+        .any(|k| label == openlab_app::strings::effects::kind(k))
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let scenario = PathBuf::from(args.next().expect("the scenario file"));
@@ -1211,6 +1219,9 @@ impl<'a> Run<'a> {
     /// A control of the effects tab or an effect window, by the Mac's identifier.
     fn effect_control(&mut self, step: &Value, id: &str) {
         use openlab_app::strings::effects as fx;
+        if id.starts_with("effect-row") {
+            self.close_effect_windows();
+        }
         let at = if id == "fade-effects-take" {
             self.named_at(egui::Role::Button, |n| n == fx::TAKE, 0)
         } else if id == "effect-on" {
@@ -1246,7 +1257,7 @@ impl<'a> Run<'a> {
                     |l| l.starts_with("Take ") && l.ends_with(" off"),
                     n,
                 ),
-                "effect-row" => self.named_at(egui::Role::ListItem, |_| true, n),
+                "effect-row" => self.named_at(egui::Role::ListItem, is_effect_row, n),
                 _ => None,
             }
         } else {
@@ -1280,7 +1291,7 @@ impl<'a> Run<'a> {
                 true
             }
             ("scroll", "effect-list") => {
-                match self.named_at(egui::Role::ListItem, |_| true, 0) {
+                match self.named_at(egui::Role::ListItem, is_effect_row, 0) {
                     Some(row) => self.wheel(step, row.center()),
                     None => return self.skip(step, "no rows"),
                 }
@@ -1301,9 +1312,10 @@ impl<'a> Run<'a> {
                     .is_some()
             }
             ("drag", _) => {
+                self.close_effect_windows();
                 let n = id.rsplit('-').next().and_then(|n| n.parse::<usize>().ok());
                 let row = n.and_then(|n| {
-                    self.named_at(egui::Role::ListItem, |_| true, n.saturating_sub(1))
+                    self.named_at(egui::Role::ListItem, is_effect_row, n.saturating_sub(1))
                 });
                 row.map(|r| {
                     self.s
@@ -1332,6 +1344,14 @@ impl<'a> Run<'a> {
         } else {
             self.skip(step, "no such effect control here");
         }
+    }
+
+    /// The Mac's effect windows stand beside the workspace's; here they lie over its rows.
+    fn close_effect_windows(&mut self) {
+        for which in self.s.window().effect_windows.windows() {
+            tool_shots::close(&mut self.s, which);
+        }
+        self.focus = "workspace".into();
     }
 
     /// The `n`th control of `role`, from the top, whose name `wanted` takes.
