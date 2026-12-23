@@ -3,27 +3,36 @@
 //! The undo histories of a workspace several people edit (NET-06): one [`History`] for the show
 //! computer and one for each guest, so an undo takes back the person's own edits only.
 //!
-//! A step is the command that puts an old value back, so it only fits while nobody else has
-//! changed what it changes. Whatever one person does, the steps of the others that it leaves
-//! without a place to go are dropped:
-//! - a step that sets a value somebody else set since would take their edit back. What is inside a
-//!   cue's kind (levels, times, its file) counts as one value, as the undo of any of it is the
-//!   whole old kind;
-//! - a step about a cue that is gone, or that removes something somebody else edited since;
-//! - after a cue or list is added, removed or moved: every step that adds, removes or moves one,
-//!   as it names a place, or sets numbers, which may be taken.
+//! Nobody's steps are dropped or held up because of what somebody else did. A step is fitted
+//! when it is applied: what no longer fits is left out, and the answer says so ([`Stepped`]).
+//! - A value somebody else set since stays as they set it. Of a cue's kind each field is such a
+//!   value (its levels, its rate), though the step holds the whole old kind.
+//! - What is about a cue or list that is gone is left out.
+//! - A cue the step brings back always comes back: without its number if another cue has it now,
+//!   at the end of its list or of the first one if its place is gone.
 //!
 //! While another person can edit, adding, removing and moving are not undoable at all (as QLab 5,
-//! manual p. 330). Alone, the show computer's history is exactly a [`History`].
+//! manual p. 330), so the places in older steps may be off by then: they are taken as near as
+//! they fit. Until a guest edits, or such an edit is made, the show computer's history is exactly
+//! a [`History`].
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::Discriminant;
 
-use crate::command::{Command, CommandError, CueProperty};
-use crate::cue::Cue;
-use crate::history::{History, replaced_by_kind};
+use crate::changes::Footprint;
+use crate::command::{Command, CommandError, CueProperty, Inverse, NumberAssignment, Position};
+use crate::cue::{Cue, CueKind};
+use crate::edit_cost::{EditCost, MAX_GUEST_EDIT};
+use crate::history::{Entry, History, Step, replaced_by_kind};
 use crate::model::{CueId, CueListId, Workspace};
+use crate::tree::{descendants, walk_mut};
 use crate::weight::Weight;
+
+/// The most one guest's undo and redo steps take together; the oldest go first.
+const MAX_GUEST_HISTORY_BYTES: usize = 4 * 1024 * 1024;
+const MAX_GUEST_STEPS: usize = 1000;
+/// Values remembered as changed before those of cues that are gone are forgotten.
+const MIN_REMEMBERED: usize = 4096;
 
 /// A guest's connection to a show, never reused in one engine run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -32,12 +41,42 @@ pub struct GuestId(pub u64);
 /// Whose edit: `None` is the show computer's own.
 pub type Editor = Option<GuestId>;
 
+/// Who makes an edit, and beside whom.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EditBy {
+    pub who: Editor,
+    /// Another person can edit now, so an add, a removal or a move is not undoable.
+    pub shared: bool,
+    /// What it costs ([`crate::edit_cost`]); of a guest's edits only.
+    pub cost: EditCost,
+}
+
+/// What an undo or redo did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stepped {
+    /// There was a step; it is done with, whether or not anything of it still fitted.
+    pub stepped: bool,
+    /// The workspace changed.
+    pub changed: bool,
+    /// What changed in it.
+    pub footprint: Footprint,
+    /// Parts left out: somebody else has changed or removed what they are about.
+    pub left_out: usize,
+    /// Cues that came back without their number, which another cue has.
+    pub unnumbered: Vec<CueId>,
+    /// Cues that came back in another place, as theirs is gone.
+    pub misplaced: Vec<CueId>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Histories {
     host: History,
     guests: BTreeMap<GuestId, History>,
-    /// A guest has edited: a step may be refused for what they did.
-    mixed: bool,
+    /// The steps may not fit any more: a guest has edited, or an edit was made that has none.
+    loose: bool,
+    /// Counts the edits, to tell which came after a step.
+    clock: u64,
+    changed: Changed,
 }
 
 impl Histories {
@@ -57,13 +96,6 @@ impl Histories {
         }
     }
 
-    fn others(&mut self, who: Editor) -> impl Iterator<Item = &mut History> {
-        let host = who.is_some().then_some(&mut self.host);
-        let guests = self.guests.iter_mut();
-        host.into_iter()
-            .chain(guests.filter_map(move |(g, h)| (Some(*g) != who).then_some(h)))
-    }
-
     /// A guest is gone, and its steps with it.
     pub fn leave(&mut self, guest: GuestId) {
         self.guests.remove(&guest);
@@ -71,69 +103,75 @@ impl Histories {
 
     /// The workspace changed behind the histories' back.
     pub fn clear(&mut self) {
-        self.host.clear();
-        self.guests.clear();
+        *self = Self::default();
     }
 
-    /// As [`History::execute_within`], for `who`. `shared`: another person can edit now, so an
-    /// add, a removal or a move is not undoable.
+    /// As [`History::execute_within`], for `by.who`.
     pub fn execute_within(
         &mut self,
-        who: Editor,
-        shared: bool,
+        by: EditBy,
         workspace: &mut Workspace,
         command: Command,
         key: Option<&str>,
         weight: &mut Weight,
     ) -> Result<bool, CommandError> {
-        if self.guests.is_empty() && who.is_none() && !shared {
+        let who = by.who;
+        if self.guests.is_empty() && who.is_none() && !by.shared {
             return self.host.execute_within(workspace, command, key, weight);
         }
-        self.mixed |= who.is_some();
-        let change = Change::of(&command, workspace, self);
-        let result = self
-            .of_mut(who)
-            .execute_within(workspace, command, key, weight);
+        self.clock += 1;
+        let mut slots = Vec::new();
+        flat(&command).for_each(|c| each_slot(c, &mut |slot| slots.push(slot)));
+        // A step taken before somebody else's edit of the same value holds the value before
+        // theirs: this edit is a step of its own, and holds theirs.
+        let changed = &self.changed;
+        let limit = who.map(|_| MAX_GUEST_EDIT);
+        let history = match who {
+            None => &mut self.host,
+            Some(guest) => self.guests.entry(guest).or_default(),
+        };
+        history.close_gesture_if(|top| {
+            slots.iter().any(|slot| changed.since(slot, top.at, who))
+                || limit.is_some_and(|limit| {
+                    !top.cost.plus(by.cost).within(limit) && !holds_all(&top.command, &slots)
+                })
+        });
+        let entry = Entry {
+            at: self.clock,
+            cost: by.cost,
+            record: !(by.shared && flat(&command).any(is_structural)),
+        };
+        let footprint = command.footprint();
+        let result = history.execute_entry(workspace, command, key, (weight, &footprint), entry);
         match &result {
             Ok(true) => {
-                self.give_way(who, &change);
-                if shared && change.structural {
-                    self.of_mut(who).drop_steps(names_a_place);
+                self.loose |= who.is_some() || !entry.record;
+                self.remember(slots, who, workspace);
+                if who.is_some() {
+                    self.of_mut(who)
+                        .trim(MAX_GUEST_STEPS, MAX_GUEST_HISTORY_BYTES);
                 }
             }
             Ok(false) => {}
-            Err(e) => self.clear_if_partly_changed(e),
+            // A workspace partly changed by a failed rollback fits nobody's steps.
+            Err(CommandError::RollbackFailed { .. }) => self.clear(),
+            Err(_) => {}
         }
         result
     }
 
-    /// As [`History::step_within`], for `who`. A step another person's edit made impossible is
-    /// refused and dropped, so it does not stand in the way of the steps before it.
-    pub fn step_within(
-        &mut self,
-        who: Editor,
-        workspace: &mut Workspace,
-        undo: bool,
-        weight: &mut Weight,
-    ) -> Result<bool, CommandError> {
-        if self.guests.is_empty() && who.is_none() && !self.mixed {
-            return self.host.step_within(workspace, undo, weight);
+    /// Notes who set `slots` last. Not before a guest has a step: no step can be older.
+    fn remember(&mut self, slots: Vec<Slot>, who: Editor, workspace: &Workspace) {
+        if self.guests.is_empty() {
+            return;
         }
-        let Some(step) = self.peek(who, undo).cloned() else {
-            return Ok(false);
-        };
-        let change = Change::of(&step, workspace, self);
-        let result = self.of_mut(who).step_within(workspace, undo, weight);
-        match &result {
-            Ok(true) => self.give_way(who, &change),
-            Ok(false) | Err(CommandError::WorkspaceTooLarge { .. }) => {}
-            Err(e @ CommandError::RollbackFailed { .. }) => self.clear_if_partly_changed(e),
-            Err(_) => self.of_mut(who).drop_next(undo),
+        for slot in slots {
+            self.changed.set(slot, who, self.clock);
         }
-        result
+        self.changed.forget_the_gone(workspace);
     }
 
-    /// The command `who`'s next undo (`undo`) or redo applies.
+    /// The command `who`'s next undo (`undo`) or redo applies, before it is fitted.
     pub fn peek(&self, who: Editor, undo: bool) -> Option<&Command> {
         let history = self.of(who);
         if undo {
@@ -143,138 +181,572 @@ impl Histories {
         }
     }
 
-    /// Drops the steps of everyone but `who` that `change` leaves stale.
-    fn give_way(&mut self, who: Editor, change: &Change) {
-        for history in self.others(who) {
-            history.drop_steps(|step| change.makes_stale(step));
-        }
-    }
-
-    /// A workspace partly changed by a failed rollback fits nobody's steps.
-    fn clear_if_partly_changed(&mut self, error: &CommandError) {
-        if matches!(error, CommandError::RollbackFailed { .. }) {
-            self.clear();
-        }
-    }
-}
-
-/// One value a guest and the show computer can both set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Slot {
-    Cue(CueId, Discriminant<CueProperty>),
-    /// Everything inside the cue's kind.
-    Kind(CueId),
-    /// Every cue's number: they must differ from each other.
-    Numbers,
-    List(CueListId, Discriminant<Command>),
-}
-
-/// What one edit changed, as other people's steps need to know it.
-struct Change {
-    slots: HashSet<Slot>,
-    /// Cues gone with it, those inside them included.
-    removed: HashSet<CueId>,
-    /// The edited cues, the groups around them and their lists: a step that removes one of these
-    /// would take the edit with it. Worked out only when somebody has such a step.
-    cues: BTreeSet<CueId>,
-    lists: BTreeSet<CueListId>,
-    /// A cue or list was added, removed or moved.
-    structural: bool,
-}
-
-impl Change {
-    /// What `command`, about to be applied to `workspace`, changes.
-    fn of(command: &Command, workspace: &Workspace, histories: &Histories) -> Self {
-        let mut change = Self {
-            slots: HashSet::new(),
-            removed: HashSet::new(),
-            cues: BTreeSet::new(),
-            lists: BTreeSet::new(),
-            structural: false,
-        };
-        let mut gone_lists = BTreeSet::new();
-        let mut gone = BTreeSet::new();
-        for command in flat(command) {
-            each_slot(command, &mut |slot| {
-                change.slots.insert(slot);
+    /// As [`History::step_within`], for `who`. Refused only when the workspace would grow too
+    /// large: then nothing changes and the step stays.
+    pub fn step_within(
+        &mut self,
+        who: Editor,
+        workspace: &mut Workspace,
+        undo: bool,
+        weight: &mut Weight,
+    ) -> Result<Stepped, CommandError> {
+        if who.is_none() && !self.loose {
+            let footprint = (self.peek(who, undo).map(Command::footprint)).unwrap_or_default();
+            let changed = self.host.step_within(workspace, undo, weight)?;
+            return Ok(Stepped {
+                stepped: changed,
+                changed,
+                footprint,
+                ..Stepped::default()
             });
-            change.structural |= is_structural(command);
-            match command {
-                Command::RemoveCue { id } => {
-                    gone.insert(*id);
+        }
+        let Some(step) = self.of_mut(who).take_next(undo) else {
+            return Ok(Stepped::default());
+        };
+        let mut doing = Doing {
+            workspace,
+            weight,
+            inverses: Vec::new(),
+            slots: Vec::new(),
+            out: Stepped {
+                stepped: true,
+                ..Stepped::default()
+            },
+        };
+        match self.apply_fitted(&step, who, &mut doing) {
+            Ok(()) => {}
+            Err(e @ CommandError::RollbackFailed { .. }) => {
+                self.clear();
+                return Err(e);
+            }
+            Err(e) => {
+                if let Err(e) = doing.take_back(e.clone()) {
+                    self.clear();
+                    return Err(e);
                 }
-                Command::RemoveCueList { id } => {
-                    gone_lists.insert(*id);
-                }
-                _ => {}
+                self.of_mut(who).put_back(undo, step);
+                return Err(e);
             }
         }
-        if !gone.is_empty() || !gone_lists.is_empty() {
-            for list in &workspace.cue_lists {
-                let all = gone_lists.contains(&list.id);
-                walk(&list.cues, &mut |cue, above| {
-                    if all || gone.contains(&cue.id) || above.iter().any(|a| gone.contains(a)) {
-                        change.removed.insert(cue.id);
-                    }
+        let Doing {
+            workspace,
+            inverses,
+            slots,
+            mut out,
+            ..
+        } = doing;
+        out.changed = !inverses.is_empty();
+        self.clock += 1;
+        if out.changed {
+            let mut commands: Vec<Command> = Vec::new();
+            for inverse in inverses.into_iter().rev() {
+                match inverse {
+                    Command::Transaction { commands: all } => commands.extend(all),
+                    one => commands.push(one),
+                }
+            }
+            let command = match <[Command; 1]>::try_from(commands) {
+                Ok([only]) => only,
+                Err(commands) => Command::Transaction { commands },
+            };
+            let reverse = Step {
+                command,
+                at: self.clock,
+                ..step
+            };
+            self.of_mut(who).push_reverse(undo, reverse);
+            self.remember(slots, who, workspace);
+        }
+        Ok(out)
+    }
+
+    /// Applies what still fits of `step`.
+    fn apply_fitted(
+        &self,
+        step: &Step,
+        who: Editor,
+        doing: &mut Doing<'_>,
+    ) -> Result<(), CommandError> {
+        // First without what somebody else has set since, all at once: as cheap as any edit,
+        // and nearly always all there is to it.
+        let mut parts = Vec::new();
+        for part in flat(&step.command) {
+            parts.extend(self.without_later_values(part, step.at, who, doing));
+        }
+        if parts.is_empty() {
+            return Ok(());
+        }
+        let whole = match <[Command; 1]>::try_from(parts.clone()) {
+            Ok([only]) => only,
+            Err(commands) => Command::Transaction { commands },
+        };
+        match doing.apply(whole) {
+            Ok(()) => return Ok(()),
+            Err(
+                e @ (CommandError::RollbackFailed { .. } | CommandError::WorkspaceTooLarge { .. }),
+            ) => return Err(e),
+            Err(_) => {}
+        }
+        // Something in it has no place any more: part by part, each as it fits by then.
+        for part in parts {
+            let Some(part) = fitted(part, doing) else {
+                doing.out.left_out += 1;
+                continue;
+            };
+            // A cue is never lost for want of its place.
+            let brings_back = match &part {
+                Command::AddCue { cue, .. } => vec![cue.clone()],
+                Command::Paste { cues, .. } => cues.clone(),
+                _ => Vec::new(),
+            };
+            match doing.apply(part) {
+                Ok(()) => {}
+                Err(
+                    e @ (CommandError::RollbackFailed { .. }
+                    | CommandError::WorkspaceTooLarge { .. }),
+                ) => return Err(e),
+                Err(_) if brings_back.is_empty() => doing.out.left_out += 1,
+                Err(_) => {
+                    doing.out.misplaced.extend(brings_back.iter().map(|c| c.id));
+                    let at = end_of_first_list(doing.workspace).ok_or(CommandError::Internal)?;
+                    doing.apply(Command::Paste {
+                        at,
+                        cues: brings_back,
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `part` of a step taken at `at`, without the values somebody but `who` set since; `None`:
+    /// nothing is left of it. Counts what it leaves out.
+    fn without_later_values(
+        &self,
+        part: &Command,
+        at: u64,
+        who: Editor,
+        doing: &mut Doing<'_>,
+    ) -> Option<Command> {
+        let later = |slot: &Slot| self.changed.since(slot, at, who);
+        let kept = match part {
+            // Nobody else set anything in it, if none of its fields is remembered.
+            Command::SetCueProperty {
+                id,
+                property: CueProperty::Kind { value },
+            } if self.changed.has_kind_of(*id) => {
+                let workspace: &Workspace = doing.workspace;
+                let merged = (workspace.find_cue(*id))
+                    .and_then(|now| self.changed.merge_kind(*id, value, &now.kind, at, who));
+                let Some((value, fields)) = merged else {
+                    doing.out.left_out += 1;
+                    return None;
+                };
+                let slots = (fields.into_iter()).map(|f| Slot::Cue(*id, Value::Kind(Some(f))));
+                doing.slots.extend(slots);
+                let property = CueProperty::Kind { value };
+                return Some(Command::SetCueProperty { id: *id, property });
+            }
+            Command::BatchSet { ids, property } => {
+                let values = values_of(property);
+                let mut kept = ids.clone();
+                kept.retain(|id| !values.iter().any(|v| later(&Slot::Cue(*id, v.clone()))));
+                doing.out.left_out += ids.len() - kept.len();
+                (!kept.is_empty()).then(|| Command::BatchSet {
+                    ids: kept,
+                    property: property.clone(),
+                })?
+            }
+            Command::SetCueNumbers { numbers } => {
+                let mut kept = numbers.clone();
+                kept.retain(|n| !later(&Slot::Cue(n.id, Value::Number)));
+                doing.out.left_out += numbers.len() - kept.len();
+                (!kept.is_empty()).then_some(Command::SetCueNumbers { numbers: kept })?
+            }
+            other => {
+                let mut set_since = false;
+                each_slot(other, &mut |slot| set_since |= later(&slot));
+                if set_since {
+                    doing.out.left_out += 1;
+                    return None;
+                }
+                other.clone()
+            }
+        };
+        each_slot(&kept, &mut |slot| doing.slots.push(slot));
+        Some(kept)
+    }
+}
+
+/// A step being applied.
+struct Doing<'a> {
+    workspace: &'a mut Workspace,
+    weight: &'a mut Weight,
+    /// What takes back what is done so far, oldest first.
+    inverses: Vec<Inverse>,
+    /// The values it set.
+    slots: Vec<Slot>,
+    out: Stepped,
+}
+
+impl Doing<'_> {
+    fn apply(&mut self, command: Command) -> Result<(), CommandError> {
+        let footprint = command.footprint();
+        let before = Weight::before(self.workspace, &footprint);
+        let inverse = self.workspace.apply_restoring(command)?;
+        if matches!(&inverse, Command::Transaction { commands } if commands.is_empty()) {
+            return Ok(());
+        }
+        self.inverses.push(inverse);
+        self.weight.after(self.workspace, &footprint, &before)?;
+        self.out.footprint.extend(footprint);
+        Ok(())
+    }
+
+    /// Takes back what was done, `why` being the reason.
+    fn take_back(self, why: CommandError) -> Result<(), CommandError> {
+        for inverse in self.inverses.into_iter().rev() {
+            if let Err(rollback) = self.workspace.apply_restoring(inverse) {
+                return Err(CommandError::RollbackFailed {
+                    index: 0,
+                    source: Box::new(why),
+                    rollback: Box::new(rollback),
                 });
             }
         }
-        let removes = |step: &Command| flat(step).any(is_removal);
-        if std::iter::once(&histories.host)
-            .chain(histories.guests.values())
-            .any(|h| h.any_step(removes))
-        {
-            change.find_containers(workspace);
-        }
-        change
+        self.weight.measure(self.workspace);
+        Ok(())
     }
+}
 
-    fn find_containers(&mut self, workspace: &Workspace) {
-        let mut edited = HashSet::new();
-        for slot in &self.slots {
-            match slot {
-                Slot::Cue(cue, _) | Slot::Kind(cue) => {
-                    edited.insert(*cue);
-                }
-                Slot::List(list, _) => {
-                    self.lists.insert(*list);
-                }
-                Slot::Numbers => {}
+/// `part` as it fits the workspace now; `None`: what it is about is gone.
+fn fitted(part: Command, doing: &mut Doing<'_>) -> Option<Command> {
+    let ws: &Workspace = doing.workspace;
+    let has = |id: &CueId| ws.find_cue(*id).is_some();
+    let list = |id: &CueListId| ws.cue_lists.iter().any(|l| l.id == *id);
+    Some(match part {
+        Command::AddCue { at, cue, .. } => {
+            let (at, mut cues) = returning(at, vec![cue], doing)?;
+            Command::AddCue {
+                at,
+                cue: cues.pop()?,
+                auto_number: false,
             }
         }
-        for list in &workspace.cue_lists {
-            walk(&list.cues, &mut |cue, above| {
-                if edited.contains(&cue.id) {
-                    self.cues.insert(cue.id);
-                    self.cues.extend(above);
-                    self.lists.insert(list.id);
+        Command::Paste { at, cues } => {
+            let (at, cues) = returning(at, cues, doing)?;
+            Command::Paste { at, cues }
+        }
+        Command::BatchSet { ids, property } => Command::BatchSet {
+            ids: Some(ids.into_iter().filter(has).collect::<Vec<_>>()).filter(|i| !i.is_empty())?,
+            property,
+        },
+        Command::SetCueNumbers { numbers } => {
+            let mut numbers: Vec<NumberAssignment> =
+                numbers.into_iter().filter(|n| has(&n.id)).collect();
+            // A number another cue has now stays there; the cue keeps the one it has, which may
+            // in turn be one another of these was to get.
+            loop {
+                let changing: HashSet<CueId> = numbers.iter().map(|n| n.id).collect();
+                let taken: HashSet<&str> = (ws.cues())
+                    .filter(|c| !changing.contains(&c.id))
+                    .filter_map(|c| c.number.as_deref())
+                    .collect();
+                let free = |n: &NumberAssignment| {
+                    n.number
+                        .as_deref()
+                        .is_none_or(|number| !taken.contains(number))
+                };
+                let before = numbers.len();
+                numbers.retain(free);
+                if numbers.len() == before {
+                    break;
                 }
-            });
+            }
+            if numbers.is_empty() {
+                return None;
+            }
+            Command::SetCueNumbers { numbers }
+        }
+        Command::MoveCue { id, index } => {
+            let last = siblings(ws, id)?.saturating_sub(1);
+            Command::MoveCue {
+                id,
+                index: index.min(last),
+            }
+        }
+        Command::ReparentCue { id, to } => {
+            let inside = |parent: &CueId| {
+                (ws.find_cue(id)).is_none_or(|c| descendants(c.children()).any(|d| d.id == *parent))
+            };
+            if !has(&id) || to.parent.as_ref().is_some_and(inside) {
+                return None;
+            }
+            let (to, _) = near(ws, to)?;
+            Command::ReparentCue { id, to }
+        }
+        Command::AddCueList { index, id, name } if !list(&id) => Command::AddCueList {
+            index: index.min(ws.cue_lists.len()),
+            id,
+            name,
+        },
+        Command::AddCart {
+            index,
+            id,
+            name,
+            grid,
+        } if !list(&id) => Command::AddCart {
+            index: index.min(ws.cue_lists.len()),
+            id,
+            name,
+            grid,
+        },
+        // Tried as it is: refused, it is left out.
+        other => other,
+    })
+}
+
+/// The cues of an undone removal and the place they go back to: those not back already, their
+/// numbers only if they are still free.
+fn returning(
+    at: Position,
+    mut cues: Vec<Cue>,
+    doing: &mut Doing<'_>,
+) -> Option<(Position, Vec<Cue>)> {
+    let ws: &Workspace = doing.workspace;
+    let ids: HashSet<CueId> = ws.cues().map(|c| c.id).collect();
+    let numbers: HashSet<&str> = ws.cues().filter_map(|c| c.number.as_deref()).collect();
+    without(&mut cues, &ids);
+    let mut unnumbered = Vec::new();
+    walk_mut(&mut cues, &mut |cue| {
+        if cue.number.as_deref().is_some_and(|n| numbers.contains(n)) {
+            cue.number = None;
+            unnumbered.push(cue.id);
+        }
+    });
+    let (at, near) = near(ws, at).or_else(|| Some((end_of_first_list(ws)?, false)))?;
+    if !near {
+        doing.out.misplaced.extend(cues.iter().map(|c| c.id));
+    }
+    doing.out.unnumbered.extend(unnumbered);
+    (!cues.is_empty()).then_some((at, cues))
+}
+
+/// Takes the cues with these ids out of `cues`, at any depth.
+fn without(cues: &mut Vec<Cue>, ids: &HashSet<CueId>) {
+    cues.retain(|c| !ids.contains(&c.id));
+    walk_mut(cues, &mut |cue| {
+        if let CueKind::Group { children, .. } = &mut cue.kind {
+            children.retain(|c| !ids.contains(&c.id));
+        }
+    });
+}
+
+/// `at`, or the nearest to it there is in its list, and whether that is the same group; `None`:
+/// the list is gone.
+fn near(ws: &Workspace, at: Position) -> Option<(Position, bool)> {
+    let list = ws.cue_lists.iter().find(|l| l.id == at.list)?;
+    let group = |parent| {
+        descendants(&list.cues)
+            .find(|c| c.id == parent)
+            .filter(|c| matches!(c.kind, CueKind::Group { .. }))
+    };
+    Some(match at.parent.map(group) {
+        None => {
+            let index = at.index.min(list.cues.len());
+            (Position { index, ..at }, true)
+        }
+        Some(Some(group)) => {
+            let index = at.index.min(group.children().len());
+            (Position { index, ..at }, true)
+        }
+        Some(None) => {
+            let end = Position {
+                list: at.list,
+                parent: None,
+                index: list.cues.len(),
+            };
+            (end, false)
+        }
+    })
+}
+
+/// The end of the first list that is no cart: there is always one.
+fn end_of_first_list(ws: &Workspace) -> Option<Position> {
+    let list = ws.cue_lists.iter().find(|l| !l.is_cart())?;
+    Some(Position {
+        list: list.id,
+        parent: None,
+        index: list.cues.len(),
+    })
+}
+
+/// How many cues are beside `id`, itself included.
+fn siblings(ws: &Workspace, id: CueId) -> Option<usize> {
+    let of = |cues: &[Cue]| cues.iter().any(|c| c.id == id).then_some(cues.len());
+    (ws.cue_lists.iter())
+        .find_map(|l| of(&l.cues))
+        .or_else(|| ws.cues().find_map(|c| of(c.children())))
+}
+
+/// One value of a cue that two people can both set.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Value {
+    Property(Discriminant<CueProperty>),
+    Number,
+    /// A field of its kind, by its name in the show file; `None`: the whole of it.
+    Kind(Option<String>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Slot {
+    Cue(CueId, Value),
+    List(CueListId, Discriminant<Command>),
+}
+
+/// Who set a value last, and when.
+#[derive(Clone, Copy, Debug)]
+struct Last {
+    by: Editor,
+    at: u64,
+    /// When anyone but `by` set it last.
+    others: Option<u64>,
+}
+
+impl Last {
+    fn next(previous: Option<Self>, by: Editor, at: u64) -> Self {
+        let others = previous.and_then(|p| if p.by == by { p.others } else { Some(p.at) });
+        Self { by, at, others }
+    }
+
+    /// Whether somebody but `who` set it after `at`.
+    fn since(&self, at: u64, who: Editor) -> bool {
+        let theirs = if self.by == who {
+            self.others
+        } else {
+            Some(self.at)
+        };
+        theirs.is_some_and(|theirs| theirs > at)
+    }
+}
+
+/// Who changed what last, of the values people have set beside each other.
+#[derive(Clone, Debug, Default)]
+struct Changed {
+    cues: HashMap<CueId, Vec<(Value, Last)>>,
+    lists: HashMap<CueListId, Vec<(Discriminant<Command>, Last)>>,
+    /// Cues remembered when those gone were last forgotten.
+    swept: usize,
+}
+
+impl Changed {
+    fn set(&mut self, slot: Slot, by: Editor, at: u64) {
+        fn note<T: PartialEq>(values: &mut Vec<(T, Last)>, value: T, by: Editor, at: u64) {
+            match values.iter_mut().find(|(v, _)| *v == value) {
+                Some((_, last)) => *last = Last::next(Some(*last), by, at),
+                None => values.push((value, Last::next(None, by, at))),
+            }
+        }
+        match slot {
+            Slot::Cue(cue, value) => note(self.cues.entry(cue).or_default(), value, by, at),
+            Slot::List(list, value) => note(self.lists.entry(list).or_default(), value, by, at),
         }
     }
 
-    /// Whether `step`, an undo or redo step of another person, no longer fits after this.
-    fn makes_stale(&self, step: &Command) -> bool {
-        if self.structural && names_a_place(step) {
-            return true;
+    /// Whether somebody but `who` set `slot` after `at`.
+    fn since(&self, slot: &Slot, at: u64, who: Editor) -> bool {
+        match slot {
+            Slot::Cue(cue, value) => self.cues.get(cue).is_some_and(|values| {
+                values
+                    .iter()
+                    .any(|(v, last)| overlap(v, value) && last.since(at, who))
+            }),
+            Slot::List(list, value) => (self.lists.get(list))
+                .is_some_and(|values| values.iter().any(|(v, l)| v == value && l.since(at, who))),
         }
-        flat(step).any(|command| {
-            let mut stale = match command {
-                Command::RemoveCue { id } => self.cues.contains(id) || self.removed.contains(id),
-                Command::RemoveCueList { id } => self.lists.contains(id),
-                _ => false,
-            };
-            each_slot(command, &mut |slot| {
-                stale |= self.slots.contains(&slot)
-                    || match slot {
-                        Slot::Cue(cue, _) | Slot::Kind(cue) => self.removed.contains(&cue),
-                        Slot::Numbers => self.structural,
-                        Slot::List(..) => false,
-                    };
-            });
-            stale
-        })
     }
+
+    /// Whether anybody set anything in the kind of `cue`.
+    fn has_kind_of(&self, cue: CueId) -> bool {
+        (self.cues.get(&cue)).is_some_and(|v| v.iter().any(|(v, _)| matches!(v, Value::Kind(_))))
+    }
+
+    /// The kind `old` with each field somebody but `who` set after `at` as it is in `now`, and
+    /// the names of the fields that differ from `now`. `None`: nothing of it is left to put back.
+    fn merge_kind(
+        &self,
+        cue: CueId,
+        old: &CueKind,
+        now: &CueKind,
+        at: u64,
+        who: Editor,
+    ) -> Option<(CueKind, Vec<String>)> {
+        let mut theirs = Vec::new();
+        for (value, last) in self.cues.get(&cue).into_iter().flatten() {
+            if let Value::Kind(field) = value
+                && last.since(at, who)
+            {
+                theirs.push(field.as_deref()?);
+            }
+        }
+        let (Ok(serde_json::Value::Object(mut old)), Ok(serde_json::Value::Object(now))) =
+            (serde_json::to_value(old), serde_json::to_value(now))
+        else {
+            return None;
+        };
+        if !theirs.is_empty() && old.get("type") != now.get("type") {
+            return None;
+        }
+        for field in theirs {
+            match now.get(field) {
+                Some(value) => old.insert(field.to_owned(), value.clone()),
+                None => old.remove(field),
+            };
+        }
+        let differ: Vec<String> = (old.keys().chain(now.keys()))
+            .filter(|field| old.get(*field) != now.get(*field))
+            .cloned()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        if differ.is_empty() {
+            return None;
+        }
+        let kind = serde_json::from_value(serde_json::Value::Object(old)).ok()?;
+        Some((kind, differ))
+    }
+
+    /// Forgets the cues that are gone, now and then, so what is kept is bounded by the show.
+    fn forget_the_gone(&mut self, workspace: &Workspace) {
+        if self.cues.len() <= self.swept.saturating_mul(2).max(MIN_REMEMBERED) {
+            return;
+        }
+        let there: HashSet<CueId> = workspace.cues().map(|c| c.id).collect();
+        self.cues.retain(|cue, _| there.contains(cue));
+        self.lists
+            .retain(|list, _| workspace.cue_lists.iter().any(|l| l.id == *list));
+        self.swept = self.cues.len();
+    }
+}
+
+/// Whether setting one is setting the other, or part of it.
+fn overlap(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Kind(a), Value::Kind(b)) => a.is_none() || b.is_none() || a == b,
+        (a, b) => a == b,
+    }
+}
+
+/// Whether a step whose command is `step` holds each of `slots` already, so an edit of them that
+/// joins it adds nothing to it.
+fn holds_all(step: &Command, slots: &[Slot]) -> bool {
+    let mut held = Vec::new();
+    flat(step).for_each(|c| each_slot(c, &mut |slot| held.push(slot)));
+    let same = |a: &Slot, b: &Slot| match (a, b) {
+        (Slot::Cue(a, x), Slot::Cue(b, y)) => a == b && overlap(x, y),
+        (a, b) => a == b,
+    };
+    slots.iter().all(|slot| held.iter().any(|h| same(h, slot)))
 }
 
 /// The commands of `command`: itself, or those of a transaction.
@@ -284,18 +756,6 @@ fn flat(command: &Command) -> impl Iterator<Item = &Command> {
         other => (Some(other), &[][..]),
     };
     one.into_iter().chain(many)
-}
-
-/// Whether `step` holds a command that names a place in the cue lists.
-fn names_a_place(step: &Command) -> bool {
-    flat(step).any(is_structural)
-}
-
-fn is_removal(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::RemoveCue { .. } | Command::RemoveCueList { .. }
-    )
 }
 
 /// Adds, removes or moves a cue or a list. Everything about patches, stages and routes is the
@@ -319,49 +779,62 @@ fn is_structural(command: &Command) -> bool {
     )
 }
 
+/// The values setting `property` sets.
+fn values_of(property: &CueProperty) -> Vec<Value> {
+    if let CueProperty::KindFields { value } = property {
+        return (value.keys().cloned())
+            .map(|f| Value::Kind(Some(f)))
+            .collect();
+    }
+    if !replaced_by_kind(property)
+        && !matches!(
+            property,
+            CueProperty::Kind { .. } | CueProperty::EditEffects { .. }
+        )
+    {
+        return vec![Value::Property(std::mem::discriminant(property))];
+    }
+    vec![Value::Kind(field_of(property).map(str::to_owned))]
+}
+
+/// The one field of the cue's kind that `property` sets; `None`: more than one, or not told here.
+fn field_of(property: &CueProperty) -> Option<&'static str> {
+    match property {
+        CueProperty::Target { .. } => Some("target"),
+        CueProperty::GroupMode { .. } => Some("mode"),
+        CueProperty::Media { .. } => Some("media"),
+        CueProperty::Stage { .. } => Some("stage"),
+        CueProperty::Destination { .. } => Some("destination"),
+        CueProperty::Address { .. } => Some("address"),
+        CueProperty::Args { .. } => Some("args"),
+        // On a Wait cue the post-wait is its duration.
+        CueProperty::Duration { .. } | CueProperty::PostWait { .. } => Some("duration"),
+        _ => None,
+    }
+}
+
 /// Calls `f` with each value `command` sets that a guest can set too.
 fn each_slot(command: &Command, f: &mut impl FnMut(Slot)) {
-    let slot = |id: CueId, property: &CueProperty| {
-        let kind = replaced_by_kind(property)
-            || matches!(
-                property,
-                CueProperty::Kind { .. }
-                    | CueProperty::KindFields { .. }
-                    | CueProperty::EditEffects { .. }
-            );
-        if kind {
-            Slot::Kind(id)
-        } else {
-            Slot::Cue(id, std::mem::discriminant(property))
+    let mut property = |id: CueId, property: &CueProperty| {
+        for value in values_of(property) {
+            f(Slot::Cue(id, value));
         }
     };
     match command {
-        Command::SetCueProperty { id, property } => f(slot(*id, property)),
-        Command::BatchSet { ids, property } => ids.iter().for_each(|id| f(slot(*id, property))),
-        Command::SetCueNumbers { .. } | Command::Renumber { .. } => f(Slot::Numbers),
+        Command::SetCueProperty { id, property: p } => property(*id, p),
+        Command::BatchSet { ids, property: p } => ids.iter().for_each(|id| property(*id, p)),
+        Command::Renumber { ids, .. } => {
+            ids.iter().for_each(|id| f(Slot::Cue(*id, Value::Number)));
+        }
+        Command::SetCueNumbers { numbers } => {
+            (numbers.iter()).for_each(|n| f(Slot::Cue(n.id, Value::Number)));
+        }
         Command::RenameCueList { id, .. }
         | Command::SetCueListNumber { id, .. }
         | Command::SetCueListTimecode { id, .. } => {
             f(Slot::List(*id, std::mem::discriminant(command)));
         }
         _ => {}
-    }
-}
-
-/// Every cue of `cues` with the groups around it, outermost first. Not recursive: a tree of any
-/// depth is walked.
-fn walk<'a>(cues: &'a [Cue], f: &mut impl FnMut(&'a Cue, &[CueId])) {
-    let mut above = Vec::new();
-    let mut work = vec![cues.iter()];
-    while let Some(level) = work.last_mut() {
-        let Some(cue) = level.next() else {
-            work.pop();
-            above.pop();
-            continue;
-        };
-        f(cue, &above);
-        above.push(cue.id);
-        work.push(cue.children().iter());
     }
 }
 
@@ -424,14 +897,17 @@ mod tests {
         }
 
         fn edit(&mut self, who: Editor, shared: bool, key: Option<&str>, command: Command) {
-            let done = self.histories.execute_within(
+            let limit = EditCost {
+                work: usize::MAX,
+                bytes: usize::MAX,
+            };
+            let by = EditBy {
                 who,
                 shared,
-                &mut self.ws,
-                command,
-                key,
-                &mut self.weight,
-            );
+                cost: crate::edit_cost::edit_cost(&command, &self.ws, limit),
+            };
+            let done =
+                (self.histories).execute_within(by, &mut self.ws, command, key, &mut self.weight);
             assert_eq!(done, Ok(true));
         }
 
@@ -440,14 +916,20 @@ mod tests {
             self.edit(who, true, None, command);
         }
 
-        fn undo(&mut self, who: Editor) -> Result<bool, CommandError> {
-            self.histories
+        fn undo(&mut self, who: Editor) -> Stepped {
+            (self.histories)
                 .step_within(who, &mut self.ws, true, &mut self.weight)
+                .unwrap()
         }
 
-        fn redo(&mut self, who: Editor) -> Result<bool, CommandError> {
-            self.histories
+        fn redo(&mut self, who: Editor) -> Stepped {
+            (self.histories)
                 .step_within(who, &mut self.ws, false, &mut self.weight)
+                .unwrap()
+        }
+
+        fn cue(&self, n: u128) -> &Cue {
+            self.ws.find_cue(id(n)).unwrap()
         }
 
         fn name(&self, n: u128) -> &str {
@@ -495,116 +977,153 @@ mod tests {
         let mut s = Show::new();
         s.by(None, rename(1, "host"));
         s.by(GUEST, rename(2, "guest"));
-        assert_eq!(s.undo(None), Ok(true));
+        assert!(s.undo(None).changed);
         assert_eq!((s.name(1), s.name(2)), ("", "guest"));
-        assert_eq!(
-            s.undo(None),
-            Ok(false),
-            "the guest's edit is not the host's"
-        );
-        assert_eq!(s.undo(GUEST), Ok(true));
-        assert_eq!(s.undo(GUEST), Ok(false));
-        assert_eq!((s.redo(GUEST), s.name(2)), (Ok(true), "guest"));
+        assert!(!s.undo(None).stepped, "the guest's edit is not the host's");
+        assert!(s.undo(GUEST).changed);
+        assert!(!s.undo(GUEST).stepped);
+        s.redo(GUEST);
+        assert_eq!(s.name(2), "guest");
         s.histories.leave(GuestId(1));
-        assert_eq!(s.undo(GUEST), Ok(false));
+        assert!(!s.undo(GUEST).stepped);
     }
 
-    /// The last edit stays: an undo that would put an older value over it is gone, a redo too,
-    /// and the edits of other values are still there to undo.
+    /// The last edit stays: an undo, or a redo, leaves what somebody else set since, does the
+    /// rest, and says so.
     #[test]
-    fn an_undo_never_takes_back_what_somebody_else_changed_since() {
+    fn an_undo_leaves_what_somebody_else_changed_since() {
         let mut s = Show::new();
-        s.by(None, rename(1, "a"));
+        let both = vec![rename(1, "a"), rename(3, "c")];
+        s.by(None, Command::Transaction { commands: both });
         s.by(None, set(1, CueProperty::Flagged { value: true }));
         s.by(GUEST, rename(1, "b"));
-        assert_eq!(s.steps(None), 1);
-        assert_eq!(s.undo(None), Ok(true));
-        assert_eq!((s.undo(None), s.name(1)), (Ok(false), "b"));
+        let out = s.undo(None);
+        assert!(out.changed && out.left_out == 0 && !s.cue(1).flagged);
+        let out = s.undo(None);
+        assert!(out.changed && out.left_out == 1);
+        assert_eq!((s.name(1), s.name(3)), ("b", ""));
 
         s.by(GUEST, rename(2, "x"));
-        s.undo(GUEST).unwrap();
+        s.undo(GUEST);
         s.by(None, rename(2, "y"));
-        assert_eq!((s.redo(GUEST), s.name(2)), (Ok(false), "y"));
+        let out = s.redo(GUEST);
+        assert!(out.stepped && !out.changed && out.left_out == 1);
+        assert_eq!(s.name(2), "y");
     }
 
-    /// The undo of a change inside a cue's kind is the whole old kind, so any two changes in
-    /// there are changes of one value.
+    /// The step of a change inside a cue's kind holds the whole old kind; it puts back the
+    /// fields the person changed, and none that somebody else did.
     #[test]
-    fn a_change_inside_a_kind_drops_other_peoples_steps_inside_it() {
+    fn an_undo_inside_a_kind_leaves_other_peoples_fields() {
         let mut s = Show::new();
+        let kind = |address: &str| CueKind::Network {
+            destination: NetworkPatchId(Uuid::from_u128(1)),
+            address: address.into(),
+            args: Vec::new(),
+            send: Box::default(),
+        };
+        s.ws.cue_lists[0].cues[0].kind = kind("/old");
+        let args = |n| CueProperty::Args {
+            value: vec![crate::OscArg::Int { value: n }],
+        };
+        s.by(GUEST, rename(2, "a guest is here"));
         let mut fields = serde_json::Map::new();
-        fields.insert("duration".into(), 5.0.into());
+        fields.insert("address".into(), "/host".into());
         s.by(None, set(1, CueProperty::KindFields { value: fields }));
-        s.by(None, length(2, 5.0));
-        s.by(GUEST, length(1, 7.0));
-        assert_eq!(s.steps(None), 1);
-        assert_eq!(s.undo(None), Ok(true));
-        assert_eq!(s.undo(None), Ok(false));
-        let kind = |n| s.ws.find_cue(id(n)).unwrap().kind.clone();
-        assert_eq!(kind(1), CueKind::Wait { duration: 7.0 });
-        assert_eq!(kind(2), CueKind::Wait { duration: 1.0 });
+        s.by(GUEST, set(1, args(5)));
+        assert!(s.undo(None).changed);
+        let CueKind::Network { address, args, .. } = &s.cue(1).kind else {
+            panic!("another kind");
+        };
+        assert_eq!((address.as_str(), args.len()), ("/old", 1));
+        assert!(s.undo(GUEST).changed);
+        assert_eq!(s.cue(1).kind, kind("/old"));
     }
 
     #[test]
     fn adding_removing_and_moving_are_undoable_only_while_nobody_else_can_edit() {
         let mut s = Show::new();
         s.edit(None, false, None, rename(1, "a"));
-        s.edit(None, false, None, add(20));
-        // Somebody joins: the step still fits, and a value edit leaves it alone.
         s.by(GUEST, rename(2, "b"));
-        assert_eq!(s.steps(None), 2);
         s.by(None, remove(3));
-        assert_eq!(s.steps(None), 1, "neither the removal nor the older add");
         s.by(
             GUEST,
             Command::MoveCue {
                 id: id(1),
-                index: 0,
+                index: 1,
             },
         );
-        assert_eq!(s.steps(GUEST), 1);
-        assert_eq!((s.undo(None), s.name(1)), (Ok(true), ""));
+        assert_eq!((s.steps(None), s.steps(GUEST)), (1, 1));
+        s.undo(None);
+        assert_eq!(s.name(1), "");
         // Alone again.
         s.histories.leave(GuestId(1));
         s.edit(None, false, None, remove(2));
-        assert_eq!(s.undo(None), Ok(true));
+        assert!(s.undo(None).changed);
         assert_eq!(s.name(2), "b");
     }
 
+    /// The show computer is never stuck: a step about a cue it removed itself, which had no step
+    /// as somebody else could edit, is done with, and the ones before it can be reached.
     #[test]
-    fn a_step_about_a_cue_somebody_removed_is_gone_and_blocks_nothing() {
+    fn a_step_about_a_cue_that_is_gone_holds_nothing_up() {
         let mut s = Show::new();
-        s.by(GUEST, rename(1, "kept"));
-        s.by(GUEST, rename(11, "in the group"));
-        s.by(GUEST, rename(2, "gone"));
-        let both = vec![remove(2), remove(10)];
-        s.by(None, Command::Transaction { commands: both });
-        assert_eq!(s.steps(GUEST), 1);
-        assert_eq!((s.undo(GUEST), s.name(1)), (Ok(true), ""));
+        s.by(None, rename(1, "under"));
+        s.by(None, rename(2, "gone"));
+        s.by(None, remove(2));
+        let out = s.undo(None);
+        assert!(out.stepped && !out.changed && out.left_out == 1);
+        assert!(s.undo(None).changed);
+        assert_eq!(s.name(1), "");
     }
 
-    /// The undo of an add removes the cue: not once somebody else has worked on what is in it.
+    /// A cue that was deleted always comes back: without the number another cue took meanwhile,
+    /// and at the end of the first list if what it was in is gone.
     #[test]
-    fn an_undone_add_never_takes_somebody_elses_edit_with_it() {
+    fn an_undone_removal_always_brings_the_cue_back() {
         let mut s = Show::new();
-        let mut group = s.ws.cue_lists[0].cues[3].clone();
-        group.id = id(30);
-        if let CueKind::Group { children, .. } = &mut group.kind {
-            children[0].id = id(31);
-        }
-        let at = Position {
-            list: list(),
-            parent: None,
-            index: 0,
+        let number = |n, number: &str| Command::SetCueNumbers {
+            numbers: vec![NumberAssignment {
+                id: id(n),
+                number: Some(number.into()),
+            }],
         };
-        let paste = Command::Paste {
-            at,
-            cues: vec![group],
-        };
-        s.edit(None, false, None, paste);
-        s.by(GUEST, rename(31, "mine"));
-        assert_eq!(s.undo(None), Ok(false));
-        assert_eq!(s.name(31), "mine");
+        s.edit(None, false, None, number(2, "7"));
+        s.edit(None, false, None, rename(11, "in the group"));
+        s.edit(None, false, None, remove(11));
+        s.edit(None, false, None, remove(2));
+        s.by(GUEST, number(1, "7"));
+        s.by(GUEST, remove(10));
+        let out = s.undo(None);
+        assert_eq!((out.changed, out.unnumbered), (true, vec![id(2)]));
+        assert_eq!(s.cue(2).number, None);
+        assert_eq!(s.cue(1).number.as_deref(), Some("7"));
+        let out = s.undo(None);
+        assert_eq!((out.changed, out.misplaced), (true, vec![id(11)]));
+        assert_eq!(s.ws.cue_lists[0].cues.last().unwrap().id, id(11));
+        // What is under them is reached, and a redo takes them away again.
+        assert!(s.undo(None).changed);
+        assert_eq!(s.name(11), "");
+        let out = s.undo(None);
+        assert!(out.stepped && s.cue(1).number.is_some());
+        s.redo(None);
+        s.redo(None);
+        assert!(s.ws.find_cue(id(11)).is_none());
+    }
+
+    /// Whatever somebody else did inside it, the undo of an add takes the cue away, and its redo
+    /// brings it back with that.
+    #[test]
+    fn an_add_is_undone_whatever_was_done_to_the_cue_since() {
+        let mut s = Show::new();
+        s.edit(None, false, None, rename(1, "earlier"));
+        s.edit(None, false, None, add(20));
+        s.by(GUEST, set(20, CueProperty::Flagged { value: true }));
+        assert!(s.undo(None).changed);
+        assert!(s.ws.find_cue(id(20)).is_none());
+        assert_eq!(s.name(1), "earlier");
+        s.redo(None);
+        assert!(s.cue(20).flagged);
     }
 
     /// A drag of one person's goes on over another's edit of the same value as a step of its own.
@@ -613,31 +1132,150 @@ mod tests {
         let mut s = Show::new();
         s.by(GUEST, rename(2, "before"));
         s.edit(GUEST, true, Some("drag"), length(1, 2.0));
+        s.by(None, rename(3, "another cue"));
         s.edit(GUEST, true, Some("drag"), length(1, 3.0));
         assert_eq!(s.steps(GUEST), 2);
         s.by(None, length(1, 9.0));
         s.edit(GUEST, true, Some("drag"), length(1, 4.0));
-        assert_eq!(s.steps(GUEST), 2);
-        s.undo(GUEST).unwrap();
-        let kind = &s.ws.find_cue(id(1)).unwrap().kind;
-        assert_eq!(*kind, CueKind::Wait { duration: 9.0 });
+        assert_eq!(s.steps(GUEST), 3);
+        s.undo(GUEST);
+        assert_eq!(s.cue(1).kind, CueKind::Wait { duration: 9.0 });
+        s.undo(GUEST);
+        assert_eq!(s.cue(1).kind, CueKind::Wait { duration: 9.0 });
         assert_eq!(s.name(2), "before");
-        // The other's edit with the same key is no part of it.
-        s.edit(None, true, Some("k"), rename(1, "a"));
-        s.edit(GUEST, true, Some("k"), rename(3, "b"));
-        s.undo(GUEST).unwrap();
-        assert_eq!((s.name(1), s.name(3)), ("a", ""));
     }
 
-    /// Whatever made a step impossible, being refused once is enough: it must not stand in front
-    /// of the steps under it for good.
+    /// A guest's steps are bounded, in number, together and each: a gesture over ever more cues
+    /// is not one step without end, while one that only moves on is.
     #[test]
-    fn a_step_that_is_refused_is_dropped() {
+    fn a_guests_history_and_each_step_of_it_are_bounded() {
         let mut s = Show::new();
-        s.by(GUEST, rename(2, "under"));
-        s.by(GUEST, rename(1, "over"));
-        s.ws.cue_lists[0].cues.remove(0);
-        assert_eq!(s.undo(GUEST), Err(CommandError::CueNotFound(id(1))));
-        assert_eq!((s.undo(GUEST), s.name(2)), (Ok(true), ""));
+        let notes = |n: u128, i: usize| {
+            let value = char::from(b'a' + (i % 26) as u8).to_string().repeat(60_000);
+            let runs = Vec::new();
+            set(n, CueProperty::Notes { value, runs })
+        };
+        for i in 0..90 {
+            s.by(GUEST, notes(1 + i as u128 % 3, i));
+        }
+        let kept = s.steps(GUEST);
+        assert!((60..75).contains(&kept), "{kept}");
+        s.histories.leave(GuestId(1));
+        for i in 0..50 {
+            s.edit(GUEST, true, Some("drag"), length(1, 2.0 + f64::from(i)));
+        }
+        assert_eq!(s.steps(GUEST), 1);
+        // Every cue's old text is held once, however long the gesture goes on.
+        for i in 0..9 {
+            s.edit(GUEST, true, Some("notes"), notes(1 + i as u128 % 3, i));
+        }
+        assert_eq!(s.steps(GUEST), 2);
+        for n in 1..=3 {
+            s.by(
+                GUEST,
+                set(
+                    n,
+                    CueProperty::Notes {
+                        value: String::new(),
+                        runs: Vec::new(),
+                    },
+                ),
+            );
+        }
+        for i in 0..1100 {
+            s.by(GUEST, rename(2, &i.to_string()));
+        }
+        assert_eq!(s.steps(GUEST), MAX_GUEST_STEPS);
+    }
+
+    /// Every property of a cue's kind says which one field it sets, or that it may be any.
+    #[test]
+    fn each_property_of_a_kind_sets_the_field_it_says() {
+        let kinds = [
+            serde_json::json!({"type": "wait", "duration": 1.0}),
+            serde_json::json!({"type": "start", "target": null}),
+        ];
+        let network = CueKind::Network {
+            destination: NetworkPatchId(Uuid::from_u128(1)),
+            address: "/a".into(),
+            args: Vec::new(),
+            send: Box::default(),
+        };
+        let kinds = (kinds
+            .into_iter()
+            .map(|k| serde_json::from_value(k).unwrap()))
+        .chain([network, s_group()])
+        .collect::<Vec<CueKind>>();
+        let mut seen = 0;
+        for kind in kinds {
+            for property in [
+                CueProperty::Target { value: Some(id(2)) },
+                CueProperty::GroupMode {
+                    value: GroupMode::StartRandom,
+                },
+                CueProperty::Address { value: "/b".into() },
+                CueProperty::Args {
+                    value: vec![crate::OscArg::Int { value: 1 }],
+                },
+                CueProperty::Duration { value: 3.0 },
+                CueProperty::PostWait { value: 4.0 },
+            ] {
+                let mut s = Show::new();
+                s.ws.cue_lists[0].cues[0].kind = kind.clone();
+                let json = |s: &Show| serde_json::to_value(&s.cue(1).kind).unwrap();
+                let before = json(&s);
+                if s.ws.apply(set(1, property.clone())).is_err() {
+                    continue;
+                }
+                let after = json(&s);
+                for (field, value) in after.as_object().unwrap() {
+                    if before.get(field) != Some(value) {
+                        assert_eq!(field_of(&property), Some(field.as_str()));
+                        seen += 1;
+                    }
+                }
+            }
+        }
+        assert!(seen >= 6, "{seen}");
+    }
+
+    fn s_group() -> CueKind {
+        CueKind::Group {
+            mode: GroupMode::Timeline,
+            children: Vec::new(),
+        }
+    }
+
+    /// However an edit is made dear, its cost says so.
+    #[test]
+    fn an_edits_cost_counts_cues_texts_and_the_size_of_the_show() {
+        let mut s = Show::new();
+        let cost = |s: &Show, c: &Command| crate::edit_cost::edit_cost(c, &s.ws, MAX_GUEST_EDIT);
+        let within = |s: &Show, c: &Command| cost(s, c).within(MAX_GUEST_EDIT);
+        assert!(within(&s, &rename(1, "x")));
+        let ids: Vec<CueId> = (1..=600).map(id).collect();
+        let property = CueProperty::Flagged { value: true };
+        assert!(!within(&s, &Command::BatchSet { ids, property }));
+        let ids: Vec<CueId> = (1..=60).map(id).collect();
+        let property = CueProperty::Notes {
+            value: "x".repeat(60_000),
+            runs: Vec::new(),
+        };
+        assert!(!within(&s, &Command::BatchSet { ids, property }));
+        let adds = Command::Transaction {
+            commands: (100..150).map(add).collect(),
+        };
+        assert!(within(&s, &adds));
+        s.ws.cue_lists[0].cues = (1000..11_000).map(wait).collect();
+        assert!(!within(&s, &adds), "each is a look through the whole show");
+        assert!(!within(&s, &Command::RemoveCueList { id: list() }));
+        assert!(within(&s, &remove(1000)));
+        // Long texts there already are read and sent again.
+        for cue in &mut s.ws.cue_lists[0].cues[..60] {
+            cue.notes = "x".repeat(60_000);
+        }
+        let ids: Vec<CueId> = (1000..1060).map(id).collect();
+        let property = CueProperty::Flagged { value: true };
+        assert!(!within(&s, &Command::BatchSet { ids, property }));
     }
 }

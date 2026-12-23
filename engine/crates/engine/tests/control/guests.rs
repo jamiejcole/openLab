@@ -608,10 +608,10 @@ fn a_late_start_is_refused_and_a_late_stop_is_not() {
 }
 
 /// A cue a guest plays by holding its trigger stops when the guest lets go, late and in Show
-/// Mode too, and when the guest is gone. A cue the show computer started plays on.
+/// Mode too, and nobody else's letting go does more than they may.
 #[test]
-fn a_held_cue_never_sounds_on_after_its_guest_let_go_or_left() {
-    let mut r = rig(vec![hold(1), hold(2), long(3)]);
+fn a_held_cue_stops_as_its_guest_lets_go_whatever_changed_since() {
+    let mut r = rig(vec![hold(1), hold(2)]);
     let mut g = r.join(1, CONTROL);
     let mut other = r.join(2, CollabRights::ALL);
     assert_eq!(r.transport(&mut g, start_cue(1)), Ok(()));
@@ -628,27 +628,50 @@ fn a_held_cue_never_sounds_on_after_its_guest_let_go_or_left() {
         Err(ErrorCode::ShowModeViewOnly)
     );
     assert!(r.active(1) && r.active(2));
-    assert!(g.send(
-        |id| ClientMessage::Transport {
-            id,
-            action: released(1)
-        },
-        Some(0)
-    ));
+    let release = |id| ClientMessage::Transport {
+        id,
+        action: released(1),
+    };
+    assert!(g.send(release, Some(0)));
     r.s.tick();
     assert_eq!(g.results(), [Ok(())]);
     assert!(!r.sounds_on(1));
-    r.host(Request::SetShowMode { on: false });
+}
 
-    // A press on a paused cue only lets it go on: it stays the show computer's.
-    r.s.transport(TransportAction::Pause { cue: id(2) });
-    assert_eq!(r.transport(&mut g, start_cue(1)), Ok(()));
-    assert_eq!(r.transport(&mut g, start_cue(2)), Ok(()));
-    assert_eq!(r.transport(&mut g, start_cue(3)), Ok(()));
+/// The cues of a guest that is gone play on, the ones it may have been holding too: a held cue
+/// and a clicked one look the same from here.
+#[test]
+fn the_cues_of_a_guest_that_is_gone_play_on() {
+    let mut r = rig(vec![hold(1), long(2)]);
+    let mut g = r.join(1, CONTROL);
+    for n in 1..=2 {
+        assert_eq!(r.transport(&mut g, start_cue(n)), Ok(()));
+    }
+    r.host(Request::SetShowMode { on: true });
     drop(g);
     r.s.tick();
-    assert!(!r.sounds_on(1));
-    assert!(r.sounds_on(2) && r.sounds_on(3));
+    assert!(r.sounds_on(1) && r.sounds_on(2));
+}
+
+/// Nor does its going start anything: a cue that has been set to start again as its trigger is
+/// let go stays in the run it is in.
+#[test]
+fn a_guest_that_vanishes_starts_nothing_again() {
+    let mut r = rig(vec![hold(1)]);
+    let mut g = r.join(1, CONTROL);
+    assert_eq!(r.transport(&mut g, start_cue(1)), Ok(()));
+    let restart = CueProperty::SecondTrigger {
+        value: SecondTrigger::HardStopAndRestart,
+    };
+    r.host_edit(set(1, restart));
+    let run = |r: &Rig| r.s.control().engine().run_of(id(1));
+    let before = run(&r);
+    assert!(before.is_some());
+    r.s.run(BLOCK * 4);
+    drop(g);
+    r.s.tick();
+    r.s.run(BLOCK * 4);
+    assert_eq!(run(&r), before);
 }
 
 /// Undo takes back the person's own last edit: a guest never undoes a setting of the show
@@ -755,10 +778,10 @@ fn everything_a_guest_is_sent_is_filtered() {
     assert!(kinds.len() >= 4, "document and results too");
 }
 
-/// One guest that sends without end is refused what is over its share, and never the stop; the
-/// show computer's GO is carried out in the wake it comes, and a wake does one piece of work.
+/// One guest that sends without end is refused what is over its share; the show computer's GO is
+/// carried out in the wake it comes, and a wake does one edit or read, the guests in turn.
 #[test]
-fn a_guest_that_floods_the_show_delays_neither_a_go_nor_anyones_stop() {
+fn a_guest_that_floods_the_show_delays_neither_a_go_nor_anyones_edit() {
     let mut r = rig(vec![long(1), long(2), long(3)]);
     let mut g = r.join(1, CollabRights::ALL);
     let mut quiet = r.join(2, EDIT);
@@ -771,50 +794,292 @@ fn a_guest_that_floods_the_show_delays_neither_a_go_nor_anyones_stop() {
     assert_eq!(taken, 8);
     let taken = (0..100)
         .filter(|_| {
-            g.send(
-                |id| ClientMessage::Transport {
-                    id,
-                    action: start_cue(2),
-                },
-                now,
-            )
+            let action = start_cue(2);
+            g.send(|id| ClientMessage::Transport { id, action }, now)
         })
         .count();
     assert_eq!(taken, 8);
-    let panic = TransportAction::PanicCue { cue: id(2) };
-    assert!(g.send(|id| ClientMessage::Transport { id, action: panic }, now));
     assert!(quiet.send(|id| edit(id, rename(1, "quiet")), now));
     let revision = r.s.control().revision();
     go(&mut r.s);
     assert!(r.active(1), "before anything of the guests'");
     r.s.tick();
     assert_eq!(r.s.control().revision(), revision + 1);
-    r.wait(20);
-    r.s.tick();
     r.s.tick();
     assert_eq!(r.cue(1).name, "quiet", "the guests take turns");
-    assert!(!r.sounds_on(2), "the panic came after the starts before it");
     // Nothing more is taken until answers are read.
-    assert!(!g.send(
-        |id| ClientMessage::Request {
-            id,
-            request: Request::Save
-        },
-        now
-    ));
+    let save = |id| ClientMessage::Request {
+        id,
+        request: Request::Save,
+    };
+    assert!(!g.send(save, now));
     assert!(!g.results().is_empty());
-    assert!(g.send(
-        |id| ClientMessage::Request {
+    assert!(g.send(save, now));
+}
+
+/// A stop is never refused for how much a guest sent, or left unread, and goes ahead of all it
+/// has waiting.
+#[test]
+fn no_limit_keeps_a_stop_out() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    start(&mut r.s, 1);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| TransportAction::Stop {
+        cue: id(n),
+        fade_out: None,
+    };
+    for _ in 0..300 {
+        assert!(g.send(transport(stop(2)), None));
+        r.s.tick();
+    }
+    while g.send(|id| edit(id, rename(3, "x")), None) {}
+    assert!(g.send(transport(TransportAction::Panic), None));
+    r.s.tick();
+    assert!(!r.sounds_on(1));
+    // Without a turn between them, too.
+    start(&mut r.s, 1);
+    let sent = (0..500).filter(|_| g.send(transport(TransportAction::HardStopAll), None));
+    assert!(sent.count() >= 64);
+    r.s.tick();
+    assert!(!r.active(1));
+    assert!(g.results().iter().all(Result::is_ok));
+}
+
+/// What a guest sends takes effect in the order it sent it: a cue it disarmed does not play on
+/// its start, whatever else waits. A stop goes ahead, and the start it was meant for does not
+/// come after it.
+#[test]
+fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let ask = |request: Request| |id| ClientMessage::Request { id, request };
+    let start_it = |n| {
+        move |id| ClientMessage::Transport {
             id,
-            request: Request::Save
-        },
+            action: start_cue(n),
+        }
+    };
+    let now = Some(r.door.clock().now_ms());
+    // A second snapshot waits for seconds, and holds nothing up behind it.
+    assert!(g.send(ask(Request::Snapshot), now) && g.send(ask(Request::Snapshot), now));
+    assert!(g.send(
+        |id| edit(id, set(1, CueProperty::Armed { value: false })),
         now
     ));
-    // Too much in one edit.
-    let ids = (0..501).map(id).collect();
-    let property = CueProperty::Flagged { value: true };
-    let huge = Command::BatchSet { ids, property };
-    assert_eq!(r.edit(&mut quiet, huge), Err(ErrorCode::BadRequest));
+    assert!(g.send(start_it(1), now) && g.send(start_it(2), now));
+    for _ in 0..4 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert!(!r.cue(1).armed);
+    assert!(!r.sounds_on(1) && r.sounds_on(2));
+
+    // The start waits behind an edit; the stop goes ahead, and holds for it too.
+    let now = Some(r.door.clock().now_ms());
+    let stop = TransportAction::HardStop { cue: id(3) };
+    assert!(g.send(|id| edit(id, rename(3, "a")), now));
+    assert!(g.send(|id| edit(id, rename(3, "b")), now));
+    assert!(g.send(start_it(3), now));
+    assert!(g.send(|id| ClientMessage::Transport { id, action: stop }, now));
+    for _ in 0..4 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert_eq!(r.cue(3).name, "b");
+    assert!(!r.sounds_on(3));
+    // One of the whole show calls off what waits.
+    let now = Some(r.door.clock().now_ms());
+    g.outputs();
+    assert!(g.send(|id| edit(id, rename(3, "c")), now) && g.send(start_it(3), now));
+    let action = TransportAction::HardStopAll;
+    assert!(g.send(|id| ClientMessage::Transport { id, action }, now));
+    for _ in 0..4 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert!(!r.active(3) && !r.active(2));
+    let mut results = g.results();
+    results.sort_by_key(Result::is_ok);
+    assert_eq!(results, [Err(ErrorCode::CommandRefused), Ok(()), Ok(())]);
+}
+
+/// No message makes a wake dear: a batch that starts very many cues is refused, one that stops
+/// them is spread over wakes and all of them stop, and an edit is held to what it costs in this
+/// show, however few cues or commands it has.
+#[test]
+fn what_a_guests_message_costs_is_bounded_on_every_path() {
+    let cues: Vec<Cue> = (1..=2000)
+        .map(long)
+        .chain((2001..=4000).map(|n| cue(n, CueKind::Memo)))
+        .collect();
+    let mut r = rig(cues);
+    let mut g = r.join(1, CollabRights::ALL);
+    let batch = |action: &dyn Fn(u128) -> TransportAction, n| TransportAction::Batch {
+        actions: (1..=n).map(action).collect(),
+    };
+    let starts = |n| batch(&start_cue, n);
+    assert_eq!(
+        r.transport(&mut g, starts(4000)),
+        Err(ErrorCode::BadRequest)
+    );
+    assert_eq!(r.transport(&mut g, starts(50)), Ok(()));
+    r.s.transport(starts(1200));
+    let running = |r: &Rig| (1..=1200).filter(|n| r.active(*n)).count();
+    assert_eq!(running(&r), 1200);
+    let stop = |n| TransportAction::HardStop { cue: id(n) };
+    let action = batch(&stop, 1200);
+    assert!(g.send(|id| ClientMessage::Transport { id, action }, None));
+    r.s.tick();
+    assert_eq!(running(&r), 700, "a wake's share");
+    // Gone in the middle of it: they all stop.
+    drop(g);
+    for _ in 0..4 {
+        r.s.tick();
+    }
+    assert_eq!(running(&r), 0);
+
+    let mut g = r.join(1, EDIT);
+    let adds = (0..250).map(|n| Command::AddCue {
+        at: Position {
+            list: list_id(),
+            parent: None,
+            index: 15 * n,
+        },
+        cue: cue(20_000 + n as u128, CueKind::Memo),
+        auto_number: false,
+    });
+    let adds = Command::Transaction {
+        commands: adds.collect(),
+    };
+    assert_eq!(r.edit(&mut g, adds), Err(ErrorCode::BadRequest));
+    // Nor by adding up: the undo of a gesture costs no more than an edit may.
+    for k in 0..10u128 {
+        let ids = (1..=100).map(|n| id(n + 100 * k)).collect();
+        let property = CueProperty::Flagged { value: true };
+        let id = g.id();
+        let message = ClientMessage::Command {
+            id,
+            command: Box::new(Command::BatchSet { ids, property }),
+            coalesce: Some("drag".into()),
+        };
+        assert_eq!(r.answer(&mut g, message), Ok(()));
+    }
+    assert_eq!(r.undo(&mut g), Ok(()));
+    let flagged = (r.s.control().workspace().cues())
+        .filter(|c| c.flagged)
+        .count();
+    assert!((700..1000).contains(&flagged), "{flagged}");
+}
+
+/// Even a guest that may only watch writes notes, in Show Mode too: long ones to many cues at
+/// once are refused, and what it may send does not come faster than everyone can be sent it.
+#[test]
+fn a_guests_notes_fill_neither_the_undo_history_nor_the_clients() {
+    let mut r = rig(memos(400));
+    let mut g = r.join(1, openlab_core::NEW_GUEST_RIGHTS);
+    r.host(Request::SetShowMode { on: true });
+    let notes = |n: u128| Command::BatchSet {
+        ids: (1..=n).map(id).collect(),
+        property: CueProperty::Notes {
+            value: "x".repeat(60_000),
+            runs: Vec::new(),
+        },
+    };
+    assert_eq!(r.edit(&mut g, notes(400)), Err(ErrorCode::BadRequest));
+    r.wait(1000);
+    assert!(g.send(|id| edit(id, notes(10)), None) && g.send(|id| edit(id, notes(5)), None));
+    r.s.tick();
+    let revision = r.s.control().revision();
+    r.wait(250);
+    r.s.tick();
+    assert_eq!(r.s.control().revision(), revision, "600 kB take a while");
+    r.wait(100);
+    r.s.tick();
+    assert_eq!(g.results(), [Ok(()), Ok(())]);
+}
+
+/// The notices about an undo that could not do all of its step.
+fn undo_notices(s: &mut OfflineShow) -> Vec<String> {
+    let warnings = changes(&s.take_outbound())
+        .into_iter()
+        .filter_map(|c| match c {
+            openlab_core::protocol::RuntimeChange::Warning { warning } => Some(warning),
+            _ => None,
+        });
+    warnings
+        .filter_map(|w| match w {
+            openlab_core::protocol::WireWarning::Notice { code, message, .. } => {
+                (code == "undo_left_out").then_some(message)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A guest that only sits there does not get the show computer's undo stuck: a cue renamed and
+/// then deleted, which cannot be undone meanwhile, leaves a step with nothing to do.
+#[test]
+fn an_idle_guest_does_not_block_the_show_computers_undo() {
+    let mut r = rig(memos(4));
+    let _g = r.join(1, EDIT);
+    r.host_edit(rename(1, "first"));
+    r.host_edit(rename(2, "second"));
+    r.host_edit(Command::RemoveCue { id: id(2) });
+    r.s.take_outbound();
+    r.host_undo();
+    r.host_undo();
+    assert_eq!(r.cue(1).name, "cue 1");
+    assert_eq!(undo_notices(&mut r.s).len(), 1, "said, as its cue is gone");
+}
+
+/// A cue the show computer deleted comes back by its undo though a guest took its number: without
+/// it, and that is said.
+#[test]
+fn a_deleted_cue_comes_back_though_a_guest_took_its_number() {
+    let mut r = rig(memos(4));
+    r.host_edit(Command::RemoveCue { id: id(4) });
+    let mut g = r.join(1, EDIT);
+    let numbers = vec![openlab_core::NumberAssignment {
+        id: id(1),
+        number: Some("4".into()),
+    }];
+    assert_eq!(r.edit(&mut g, Command::SetCueNumbers { numbers }), Ok(()));
+    r.s.take_outbound();
+    r.host_undo();
+    let numbers = |r: &Rig| {
+        let show = r.s.control().workspace();
+        let of = |n| show.find_cue(id(n)).map(|c| c.number.clone());
+        (of(4), of(1))
+    };
+    assert_eq!(numbers(&r), (Some(None), Some(Some("4".into()))));
+    let told = undo_notices(&mut r.s);
+    let named = told.len() == 1 && told[0].contains("cue 4") && told[0].contains("number");
+    assert!(named, "{told:?}");
+}
+
+/// A guest that may only watch flags a cue the show computer added: the undo still takes the cue
+/// away, and not the edit before it.
+#[test]
+fn a_flag_does_not_take_away_the_undo_of_an_added_cue() {
+    let mut r = rig(memos(2));
+    r.host_edit(rename(1, "earlier"));
+    let at = Position {
+        list: list_id(),
+        parent: None,
+        index: 0,
+    };
+    r.host_edit(Command::AddCue {
+        at,
+        cue: cue(9, CueKind::Memo),
+        auto_number: false,
+    });
+    let mut g = r.join(1, openlab_core::NEW_GUEST_RIGHTS);
+    let flag = set(9, CueProperty::Flagged { value: true });
+    assert_eq!(r.edit(&mut g, flag), Ok(()));
+    r.host_undo();
+    assert!(r.s.control().workspace().find_cue(id(9)).is_none());
+    assert_eq!(r.cue(1).name, "earlier");
 }
 
 /// The whole show is copied for one person at most every five seconds, however often it joins,
@@ -845,6 +1110,7 @@ fn a_person_gets_a_snapshot_every_five_seconds_also_by_joining_again() {
 }
 
 /// A costly piece of a guest's work is followed by a rest four times as long, for all of them.
+/// The wake that did it looks at the clock a few times more, which the rest counts from.
 #[test]
 fn guests_work_takes_a_fifth_of_the_loops_time_at_most() {
     let mut r = rig(memos(1));
@@ -859,10 +1125,11 @@ fn guests_work_takes_a_fifth_of_the_loops_time_at_most() {
     r.s.tick();
     step.store(0, Ordering::Release);
     assert_eq!(r.cue(1).name, "a");
-    r.wait(99);
+    // Longer than the time between two edits of one person.
+    r.wait(24);
     r.s.tick();
     assert_eq!(r.cue(1).name, "a");
-    r.wait(1);
+    r.wait(76);
     r.s.tick();
     assert_eq!(r.cue(1).name, "b");
 }
@@ -943,7 +1210,10 @@ fn a_guest_that_vanishes_leaves_nothing_half_done() {
         r.s.wait_step();
         r.s.tick();
     }
-    assert!(!r.sounds_on(2), "started, and let go as it left");
+    assert!(
+        !r.active(2),
+        "a start behind an edit that was not begun is not either"
+    );
     assert_eq!(r.cue(1).kind.media().unwrap().as_str(), "old.wav");
     assert_eq!(r.cue(1).name, "cue 1");
     let mut back = r.join(1, EDIT);

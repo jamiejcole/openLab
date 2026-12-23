@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{
     ClientMessage, ErrorBody, ErrorCode, RemoteEnd, Request, RequestId, ServerMessage, SharedShow,
+    TransportAction,
 };
 use openlab_core::{
     CollabKey, CollabRights, GuestId, StepName, WorkspaceId, guest_message, may_only_stop,
@@ -23,16 +24,22 @@ use openlab_core::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::inbox::{Inbox, Outgoing, ReplyRx};
-use super::super::{DocId, ProbeClock, failed};
+use super::super::{DocId, ProbeClock, failed, ok};
 use super::link::Book;
 use super::{GuestConfig, GuestMail};
 
-/// Messages of one guest whose answers are not taken yet, by what they are. Stops are counted
-/// apart, so nothing else a guest sent can keep one out.
-const MAX_STOPS: usize = 8;
+/// Messages of one guest whose answers are not taken yet, by what they are.
 const MAX_STARTS: usize = 8;
 const MAX_WAVEFORMS: usize = 2;
 const MAX_OTHERS: usize = 8;
+/// A stop is never refused for these limits. Past this many of a guest's whose answers it has not
+/// read, the next ones are carried out and not answered.
+const MAX_STOP_ANSWERS: usize = 64;
+/// One guest's stops the control thread has not got to: of the whole show, past which another
+/// adds nothing to those on their way, and of single cues, which only a guest that sends more
+/// than the loop can carry out for a second gets to.
+const MAX_SHOW_STOPS_WAITING: usize = 64;
+const MAX_CUE_STOPS_WAITING: usize = 16_384;
 /// Joins the control thread has not answered yet, over all links.
 const MAX_JOINS_WAITING: usize = 16;
 
@@ -182,7 +189,7 @@ impl Lane {
 
     fn limit(self) -> usize {
         match self {
-            Self::Stop => MAX_STOPS,
+            Self::Stop => usize::MAX,
             Self::Start => MAX_STARTS,
             Self::Waveform => MAX_WAVEFORMS,
             Self::Other => MAX_OTHERS,
@@ -203,9 +210,51 @@ pub(super) struct UndoState {
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     in_flight: Mutex<VecDeque<(RequestId, Lane)>>,
+    /// Stops handed in and not begun: of the whole show, and cues of the others.
+    pub(super) show_stops: AtomicUsize,
+    pub(super) cue_stops: AtomicUsize,
     pub(super) undo: Mutex<UndoState>,
     /// The guest's place is gone.
     pub(super) over: AtomicBool,
+}
+
+impl Shared {
+    /// Counts a stop in; `false`: too many are waiting.
+    fn take_stop(&self, stop: &TransportAction) -> bool {
+        let (count, more, max) = match stopped_cues(stop) {
+            0 => (&self.show_stops, 1, MAX_SHOW_STOPS_WAITING),
+            cues => (&self.cue_stops, cues, MAX_CUE_STOPS_WAITING),
+        };
+        count
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n.saturating_add(more) <= max).then_some(n.saturating_add(more))
+            })
+            .is_ok()
+    }
+
+    /// The control thread has got to a stop.
+    pub(super) fn stop_begun(&self, stop: &TransportAction) {
+        let (count, less) = match stopped_cues(stop) {
+            0 => (&self.show_stops, 1),
+            cues => (&self.cue_stops, cues),
+        };
+        let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            Some(n.saturating_sub(less))
+        });
+    }
+}
+
+/// How many cues a stop names; 0: it is of the whole show.
+pub(super) fn stopped_cues(stop: &TransportAction) -> usize {
+    match stop {
+        TransportAction::Panic
+        | TransportAction::StopAll
+        | TransportAction::HardStopAll
+        | TransportAction::PauseAll
+        | TransportAction::StopPreview { cue: None } => 0,
+        TransportAction::Batch { actions } => actions.len(),
+        _ => 1,
+    }
 }
 
 /// What the guest is told besides the engine's messages.
@@ -284,17 +333,35 @@ impl GuestLine {
             return Err(refused_here(id, error));
         }
         let lane = Lane::of(&message);
-        {
+        let answered = {
             let mut in_flight = crate::lock(&self.shared.in_flight);
-            if in_flight.iter().filter(|(_, l)| *l == lane).count() >= lane.limit() {
+            let waiting = in_flight.iter().filter(|(_, l)| *l == lane).count();
+            if waiting >= lane.limit() {
                 return Err(refused_here(id, busy()));
             }
-            in_flight.push_back((id, lane));
+            let answered = lane != Lane::Stop || waiting < MAX_STOP_ANSWERS;
+            if answered {
+                in_flight.push_back((id, lane));
+            }
+            answered
+        };
+        if let ClientMessage::Transport { action, .. } = &message
+            && lane == Lane::Stop
+            && !self.shared.take_stop(action)
+        {
+            crate::lock(&self.shared.in_flight).retain(|(of, _)| *of != id);
+            // Of the whole show: those on their way do all this one would.
+            return Err(if stopped_cues(action) == 0 {
+                ok(id, None)
+            } else {
+                refused_here(id, busy())
+            });
         }
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Message {
             guest: self.id,
             message: Box::new(message),
             sent,
+            answered,
         }));
         Ok(())
     }

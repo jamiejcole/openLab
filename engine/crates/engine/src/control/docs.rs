@@ -1561,11 +1561,10 @@ impl DocCx<'_> {
         let now = self.now();
         let command = Command::Transaction { commands };
         let footprint = command.footprint();
-        let shared = self.eng.shared_with_editors(self.doc.id, None);
+        let by = self.edit_by(None, &command);
         let mut edit = self.doc.model.edit();
         let weight = &mut self.doc.weight;
-        let result =
-            (self.doc.history).execute_within(None, shared, &mut edit, command, None, weight);
+        let result = (self.doc.history).execute_within(by, &mut edit, command, None, weight);
         edit.ended(&footprint, &result);
         match result {
             Ok(true) => {
@@ -1636,11 +1635,10 @@ impl DocCx<'_> {
                 }));
             }
             let footprint = command.footprint();
-            let shared = self.eng.shared_with_editors(self.doc.id, None);
+            let by = self.edit_by(None, &command);
             let mut edit = self.doc.model.edit();
             let weight = &mut self.doc.weight;
-            let result =
-                (self.doc.history).execute_within(None, shared, &mut edit, command, None, weight);
+            let result = (self.doc.history).execute_within(by, &mut edit, command, None, weight);
             edit.ended(&footprint, &result);
             match result {
                 Ok(true) => {

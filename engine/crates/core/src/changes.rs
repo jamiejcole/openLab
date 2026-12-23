@@ -43,6 +43,12 @@ impl<T: Ord> Touched<T> {
     pub fn is_empty(&self) -> bool {
         self.changed.is_empty() && self.removed.is_empty() && !self.reordered
     }
+
+    fn extend(&mut self, mut later: Self) {
+        self.changed.append(&mut later.changed);
+        self.removed.append(&mut later.removed);
+        self.reordered |= later.reordered;
+    }
 }
 
 /// The parts of the model a command may have changed, by how.
@@ -79,6 +85,37 @@ impl Footprint {
             edited: ids.into_iter().collect(),
             ..Self::default()
         }
+    }
+
+    /// Takes in what another edit, made after this one, changed.
+    pub(crate) fn extend(&mut self, later: Self) {
+        // Every field is named, so one added is taken in.
+        let Self {
+            lists,
+            patches,
+            network_patches,
+            midi_patches,
+            input_patches,
+            stages,
+            routes,
+            settings,
+            added,
+            removed,
+            moved,
+            edited,
+        } = later;
+        self.lists.extend(lists);
+        self.patches.extend(patches);
+        self.network_patches.extend(network_patches);
+        self.midi_patches.extend(midi_patches);
+        self.input_patches.extend(input_patches);
+        self.stages.extend(stages);
+        self.routes.extend(routes);
+        self.settings |= settings;
+        self.added.extend(added);
+        self.removed.extend(removed);
+        self.moved.extend(moved);
+        self.edited.extend(edited);
     }
 
     /// Whether the edit touched more than cues: lists, patches or settings. The cue engine then

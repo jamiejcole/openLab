@@ -3,10 +3,12 @@
 //! Unlimited undo and redo (ED-07). The engine owns one [`History`] per open workspace and
 //! changes the workspace only through it.
 
+use crate::changes::Footprint;
 use crate::command::{Command, CommandError, CueProperty, Inverse};
+use crate::edit_cost::EditCost;
 use crate::model::Workspace;
 use crate::step_name::{StepName, step_name};
-use crate::weight::Weight;
+use crate::weight::{Weight, json_len};
 
 /// The undo and redo stacks. Each entry is the command that reverses one step, so redo needs no
 /// memory of the original command.
@@ -23,9 +25,32 @@ pub struct History {
 
 /// One undo or redo step: the command that applies it and what it is called.
 #[derive(Clone, Debug)]
-struct Step {
-    command: Inverse,
-    name: Option<StepName>,
+pub(crate) struct Step {
+    pub(crate) command: Inverse,
+    pub(crate) name: Option<StepName>,
+    /// When it was made, and what it costs ([`Entry`]).
+    pub(crate) at: u64,
+    pub(crate) cost: EditCost,
+}
+
+/// How an edit is entered into a history that others edit beside.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Entry {
+    /// When it is made, by the count of edits.
+    pub(crate) at: u64,
+    pub(crate) cost: EditCost,
+    /// It becomes an undo step. If not, it ends the redo steps and an open gesture all the same.
+    pub(crate) record: bool,
+}
+
+impl Default for Entry {
+    fn default() -> Self {
+        Self {
+            at: 0,
+            cost: EditCost::default(),
+            record: true,
+        }
+    }
 }
 
 impl History {
@@ -61,7 +86,7 @@ impl History {
         command: Command,
         key: Option<&str>,
     ) -> Result<bool, CommandError> {
-        self.execute_checked(workspace, command, key, |_| Ok(()))
+        self.execute_checked(workspace, command, key, Entry::default(), |_| Ok(()))
     }
 
     /// As [`execute_coalescing`](Self::execute_coalescing), refused with
@@ -76,9 +101,22 @@ impl History {
         weight: &mut Weight,
     ) -> Result<bool, CommandError> {
         let footprint = command.footprint();
-        let before = Weight::before(workspace, &footprint);
-        self.execute_checked(workspace, command, key, |ws| {
-            weight.after(ws, &footprint, &before)
+        let entry = Entry::default();
+        self.execute_entry(workspace, command, key, (weight, &footprint), entry)
+    }
+
+    /// [`Self::execute_within`] an edit with `footprint`, entered as `entry`.
+    pub(crate) fn execute_entry(
+        &mut self,
+        workspace: &mut Workspace,
+        command: Command,
+        key: Option<&str>,
+        (weight, footprint): (&mut Weight, &Footprint),
+        entry: Entry,
+    ) -> Result<bool, CommandError> {
+        let before = Weight::before(workspace, footprint);
+        self.execute_checked(workspace, command, key, entry, |ws| {
+            weight.after(ws, footprint, &before)
         })
     }
 
@@ -89,6 +127,7 @@ impl History {
         workspace: &mut Workspace,
         command: Command,
         key: Option<&str>,
+        entry: Entry,
         check: impl FnOnce(&Workspace) -> Result<(), CommandError>,
     ) -> Result<bool, CommandError> {
         let name = step_name(&command, workspace);
@@ -119,17 +158,38 @@ impl History {
             return Ok(true);
         }
         self.redo.clear();
+        if !entry.record {
+            self.open = None;
+            return Ok(true);
+        }
         let joins = key.is_some() && self.open.as_deref() == key;
+        let mut cost = entry.cost;
+        if cost.work > 0 {
+            // What it keeps: most often far less than the edit touched.
+            cost.bytes = json_len(&inverse, false, usize::MAX).unwrap_or(cost.bytes);
+        }
         let step = Step {
             command: inverse,
             name,
+            at: entry.at,
+            cost,
         };
         match self.undo.pop() {
-            // A gesture keeps the name of its first edit.
-            Some(older) if joins => self.undo.push(Step {
-                command: merge(older.command, step.command),
-                name: older.name,
-            }),
+            // A gesture keeps the name of its first edit, and is as old as that.
+            Some(older) if joins => {
+                let held = parts(&older.command);
+                let command = merge(older.command, step.command);
+                let cost = if parts(&command) == held {
+                    older.cost
+                } else {
+                    older.cost.plus(step.cost)
+                };
+                self.undo.push(Step {
+                    command,
+                    cost,
+                    ..older
+                });
+            }
             Some(older) => {
                 self.undo.push(older);
                 self.undo.push(step);
@@ -243,30 +303,51 @@ impl History {
         self.open = None;
     }
 
-    /// Drops every undo and redo step `stale` says no longer fits the workspace, another person
-    /// having changed it since. An open gesture whose step goes is closed: its next edit is a
-    /// step of its own, not one joined to an older step.
-    pub(crate) fn drop_steps(&mut self, stale: impl Fn(&Command) -> bool) {
-        if self.undo.last().is_some_and(|s| stale(&s.command)) {
+    /// Closes an open gesture if `is` holds for its step: the next edit is a step of its own.
+    pub(crate) fn close_gesture_if(&mut self, is: impl FnOnce(&Step) -> bool) {
+        if self.open.is_some() && self.undo.last().is_some_and(is) {
             self.open = None;
         }
-        self.undo.retain(|s| !stale(&s.command));
-        self.redo.retain(|s| !stale(&s.command));
     }
 
-    /// Drops the step the next undo (`undo`) or redo would apply.
-    pub(crate) fn drop_next(&mut self, undo: bool) {
+    /// Takes the step the next undo (`undo`) or redo applies.
+    pub(crate) fn take_next(&mut self, undo: bool) -> Option<Step> {
         self.open = None;
-        let _ = if undo {
-            self.undo.pop()
-        } else {
-            self.redo.pop()
-        };
+        if undo { &mut self.undo } else { &mut self.redo }.pop()
     }
 
-    /// Whether some step's command is one `is` holds for.
-    pub(crate) fn any_step(&self, is: impl Fn(&Command) -> bool) -> bool {
-        self.undo.iter().chain(&self.redo).any(|s| is(&s.command))
+    /// The step [`Self::take_next`] gave was not applied.
+    pub(crate) fn put_back(&mut self, undo: bool, step: Step) {
+        if undo { &mut self.undo } else { &mut self.redo }.push(step);
+    }
+
+    /// What reverses the step [`Self::take_next`] gave.
+    pub(crate) fn push_reverse(&mut self, undo: bool, reverse: Step) {
+        self.put_back(!undo, reverse);
+    }
+
+    /// Drops the oldest undo steps, then the redo steps furthest away, until at most `steps`
+    /// are left and they take at most `bytes`.
+    pub(crate) fn trim(&mut self, steps: usize, bytes: usize) {
+        let all = self.undo.iter().chain(&self.redo);
+        let mut left = (
+            all.clone().count(),
+            all.map(|s| s.cost.bytes).sum::<usize>(),
+        );
+        for stack in [&mut self.undo, &mut self.redo] {
+            let over = stack.iter().take_while(|step| {
+                let over = left.0 > steps || left.1 > bytes;
+                if over {
+                    left = (left.0 - 1, left.1.saturating_sub(step.cost.bytes));
+                }
+                over
+            });
+            let over = over.count();
+            stack.drain(..over);
+        }
+        if self.undo.is_empty() {
+            self.open = None;
+        }
     }
 
     /// A transaction that could not be rolled back left the workspace partly changed: the
@@ -379,6 +460,14 @@ pub(crate) fn replaced_by_kind(property: &CueProperty) -> bool {
     )
 }
 
+/// How many commands a step holds.
+fn parts(command: &Command) -> usize {
+    match command {
+        Command::Transaction { commands } => commands.len(),
+        _ => 1,
+    }
+}
+
 fn is_empty_transaction(command: &Command) -> bool {
     matches!(command, Command::Transaction { commands } if commands.is_empty())
 }
@@ -397,7 +486,7 @@ fn step(
         Ok(reverse) => {
             to.push(Step {
                 command: reverse,
-                name: step.name,
+                ..step
             });
             Ok(true)
         }

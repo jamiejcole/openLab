@@ -28,9 +28,9 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 - **An undo or redo is never refused because a cue is playing**, and is never refused for a value problem (`apply_restoring`).
 - **A no-op is not an edit**: no undo step, no revision, no `model_changed`, document stays clean.
 - **A hostile client cannot overflow the stack or fill memory through one command**: depth is checked before recursing; memory bounds are refused.
-- **Each person undoes their own edits only** (`Histories`). An edit, undo or redo by one drops the steps of the others it leaves stale: one that sets the same value (anything inside one cue's kind counts as one value, as its inverse is the whole old kind), is about a removed cue, or would remove what was just edited.
-  While another person can edit (`shared`), adding, removing and moving cues or lists is not recorded, and drops every step that does so or sets cue numbers.
-  A step refused all the same is dropped; the doc that nobody joined keeps `History`'s behaviour exactly. A new `Command` that adds, removes or moves a cue or list goes in `is_structural`; one a guest can send that sets a value goes in `each_slot`.
+- **Each person undoes their own edits only, and nobody's step is dropped or blocked for what somebody else did** (`Histories`). `step_within` applies a step as far as it fits: values somebody else set since stay (`Changed` remembers who set each last; of a cue's kind each field by itself), what is about a missing cue is skipped, and a cue it brings back always comes back. `Stepped` says what was left out.
+  While another person can edit (`EditBy::shared`), adding, removing and moving cues or lists is not recorded. A guest's history is bounded in steps and bytes, the show computer's is not. A doc nobody joined keeps `History`'s behaviour exactly.
+  A new `Command` that adds, removes or moves a cue or list goes in `is_structural`, one a guest can send that sets a value in `each_slot`, a property that sets one field of the kind in `field_of`, and each gets its cost in `edit_cost.rs`.
 - **No edit makes a workspace too large to send.** The engine applies commands, undo and redo through `History::execute_within` / `step_within` with the doc's `Weight`: one that would take the workspace past `MAX_WORKSPACE_WEIGHT` is refused (`WorkspaceTooLarge`) and rolled back, history untouched (`references/limits.md`).
 - **A volume limit can never be exceeded by any command**, fader or peer (see `references/settings-hotkeys-volume.md`).
 

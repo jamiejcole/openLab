@@ -9,7 +9,7 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome, PatchMappingEntry,
     Request, ResultData, ServerMessage, TransportAction, WireResolution,
 };
-use openlab_core::{Command, Editor};
+use openlab_core::{Editor, Footprint};
 
 use super::docs::DocSource;
 
@@ -806,11 +806,10 @@ impl DocCx<'_> {
                 }
                 let footprint = command.footprint();
                 let sets_media = openlab_core::media_set_by(self.doc.model.ws(), &command);
-                let shared = self.eng.shared_with_editors(self.doc.id, who);
+                let by = self.edit_by(who, &command);
                 let mut edit = self.doc.model.edit();
                 let result = self.doc.history.execute_within(
-                    who,
-                    shared,
+                    by,
                     &mut edit,
                     command,
                     coalesce.as_deref(),
@@ -847,33 +846,30 @@ impl DocCx<'_> {
                     reply(to, refused(id, &e));
                     return Flow::Continue;
                 }
-                let footprint = step.map(Command::footprint).unwrap_or_default();
                 // A step that removes an active cue (an undo of its add, a redo of its delete)
                 // is performed, as QLab 5 does; the engine stops the cue as it stops a deleted
                 // one when it follows the edit.
-                let steps = |doc: &super::Doc| {
-                    let history = doc.history.of(who);
-                    (history.undo_len(), history.redo_len())
-                };
-                let before = steps(self.doc);
                 let mut edit = self.doc.model.edit();
                 let result =
                     self.doc
                         .history
                         .step_within(who, &mut edit, undo, &mut self.doc.weight);
-                edit.ended(&footprint, &result);
                 match result {
-                    Ok(true) => {
-                        self.edited(now, &footprint);
-                        reply(to, ok(id, Some(self.doc.revision)));
-                    }
-                    Ok(false) => reply(to, ok(id, None)),
-                    Err(e) => {
-                        self.partly_changed(now, &e);
-                        // The step went with the refusal: undo may not be possible any more.
-                        if steps(self.doc) != before {
+                    Ok(done) => {
+                        edit.ended(&done.footprint, &Ok(done.changed));
+                        if done.changed {
+                            self.edited(now, &done.footprint);
+                        } else if done.stepped {
+                            // Nothing of the step fitted: it is done with all the same.
                             self.document();
                         }
+                        self.tell_left_out(undo, &done);
+                        let revision = done.changed.then_some(self.doc.revision);
+                        reply(to, ok(id, revision));
+                    }
+                    Err(e) => {
+                        edit.ended(&Footprint::default(), &Err(e.clone()));
+                        self.partly_changed(now, &e);
                         reply(to, refused(id, &e));
                     }
                 }

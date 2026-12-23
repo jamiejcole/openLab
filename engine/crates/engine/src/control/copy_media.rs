@@ -248,6 +248,11 @@ impl Copies {
     }
 
     /// Copies running or waiting (tests wait until it is zero).
+    /// Whether cues of `doc` are still being pointed at their copies.
+    pub(super) fn applies_to(&self, doc: DocId) -> bool {
+        self.applying.as_ref().is_some_and(|a| a.doc == doc)
+    }
+
     pub(super) fn busy(&self) -> usize {
         usize::from(self.running.is_some())
             + usize::from(self.applying.is_some())
@@ -773,11 +778,10 @@ impl DocCx<'_> {
         let now = self.now();
         let command = retarget_command(self.doc.model.ws(), &retargets);
         let footprint = command.footprint();
-        let shared = self.eng.shared_with_editors(self.doc.id, None);
+        let by = self.edit_by(None, &command);
         let mut edit = self.doc.model.edit();
         let result = self.doc.history.execute_within(
-            None,
-            shared,
+            by,
             &mut edit,
             command,
             Some(applying.key.as_str()),
