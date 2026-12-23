@@ -5626,3 +5626,40 @@ async fn an_override_address_needs_control_and_refuses_bad_arguments() {
     assert!(override_reads(&real, "midiInputEnabled").await);
     real.stop();
 }
+
+/// A read or a toggle sees what an earlier message set, in the same bundle or in the datagram
+/// just before it, whether or not the control loop has applied it yet.
+#[tokio::test]
+async fn an_override_read_or_toggle_sees_the_set_sent_before_it() {
+    let real = RealLoop::start(test_workspace()).await;
+    let bundle = |content: Vec<OscMessage>| {
+        rosc::encoder::encode(&rosc::OscPacket::Bundle(rosc::OscBundle {
+            timetag: (0, 1).into(),
+            content: content.into_iter().map(rosc::OscPacket::Message).collect(),
+        }))
+        .unwrap()
+    };
+    let set_off = || msg("/overrides/mscOutputEnabled", vec![OscType::Int(0)]);
+    let bytes = bundle(vec![set_off(), msg("/overrides/toggleMscOutput", vec![])]);
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert!(
+        override_reads(&real, "mscOutputEnabled").await,
+        "off, then on"
+    );
+
+    let bytes = bundle(vec![set_off(), msg("/overrides/mscOutputEnabled", vec![])]);
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    let reply = real.recv_at("/reply/overrides/mscOutputEnabled").await;
+    assert_eq!(body(&reply)["data"], false);
+
+    // Datagram after datagram, with no wait.
+    for want in [true, false, true, false] {
+        real.send(msg(
+            "/overrides/mscOutputEnabled",
+            vec![OscType::Int(want.into())],
+        ))
+        .await;
+        assert_eq!(override_reads(&real, "mscOutputEnabled").await, want);
+    }
+    real.stop();
+}

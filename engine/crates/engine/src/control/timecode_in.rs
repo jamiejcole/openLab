@@ -327,7 +327,7 @@ impl super::Control {
         } else {
             "timecode input enabled"
         };
-        self.eng.log(LogLevel::Warn, text.to_owned());
+        self.eng.log_override(text.to_owned());
     }
 }
 

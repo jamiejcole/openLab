@@ -464,3 +464,18 @@ fn a_fresh_engine_has_no_timecode_override() {
     assert!(!s.control().timecode_output_disabled());
     assert!(!s.control().network_output_disabled());
 }
+
+/// A remote flipping switches as fast as it can does not fill the log: a window's worth is
+/// logged and the rest counted.
+#[test]
+fn flipping_an_override_does_not_fill_the_log() {
+    let ws = workspace(vec![timecode_cue(1, TimecodeRate::Fps25, 0, None)]);
+    let mut s = show_at(ws, R48, B);
+    for n in 0..500 {
+        overrides(&mut s, n % 2 == 0, false);
+    }
+    let logged = (s.control().show_log().tail(1000).into_iter())
+        .filter(|e| e.message.starts_with("network output"))
+        .count();
+    assert!((1..=50).contains(&logged), "{logged}");
+}

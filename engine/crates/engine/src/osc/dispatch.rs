@@ -264,6 +264,15 @@ impl OverrideSwitch {
         }
     }
 
+    /// The state word `off` with this switch set to `enabled`.
+    pub fn apply(self, off: u16, enabled: bool) -> u16 {
+        if enabled {
+            off & !self.bit()
+        } else {
+            off | self.bit()
+        }
+    }
+
     /// Its bit of the state word.
     pub fn bit(self) -> u16 {
         1 << self as u16

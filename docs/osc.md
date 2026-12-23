@@ -203,7 +203,7 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 
 The switches of Override Controls. Each is the engine's, for every open workspace, and is on
 again after an engine restart. The right is needed in the workspace the message reaches. A read
-replies `true` (on) or `false`. A set or a toggle has no reply and sends no update. There is no
+replies `true` (on) or `false`. A set or a toggle has no reply and sends no update; the next read or toggle sees it. There is no
 address for OSC received, which openLab has no switch for.
 
 | Address | Arguments | Right | Does |

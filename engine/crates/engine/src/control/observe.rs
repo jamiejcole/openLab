@@ -246,7 +246,7 @@ impl Engine {
         source: String,
         detail: Option<String>,
         count: u64,
-    ) {
+    ) -> bool {
         let now = self.config.clock.now_ms();
         let table = self.observe.triggers.entry(kind).or_default();
         let key = if table.contains_key(&source) || table.len() < MAX_TRIGGER_SOURCES {
@@ -276,6 +276,25 @@ impl Engine {
         if let (true, Some(detail)) = (log_it, detail) {
             self.record(kind, level, detail, None, Some(key));
         }
+        log_it
+    }
+
+    /// An Override Controls switch changed: a warning, unless they are flipping too fast (a
+    /// remote can send them as fast as it likes, and they must not push everything else out of
+    /// the log).
+    pub(super) fn log_override(&mut self, message: String) {
+        let logged = self.limited_many(
+            LogKind::Engine,
+            LogLevel::Warn,
+            OSC_LOGGED_PER_WINDOW,
+            "overrides".to_owned(),
+            Some(message.clone()),
+            1,
+        );
+        if logged {
+            let level = LogLevel::Warn;
+            self.out.send(None, ServerMessage::Log { level, message });
+        }
     }
 
     fn note_suppressed(&mut self, kind: LogKind, source: &str, suppressed: u64) {
@@ -283,6 +302,7 @@ impl Engine {
             let noun = match kind {
                 LogKind::Trigger => "input(s)",
                 LogKind::MidiIn | LogKind::MidiOut => "MIDI message(s)",
+                LogKind::Engine => "override change(s)",
                 _ => "OSC message(s)",
             };
             self.record(

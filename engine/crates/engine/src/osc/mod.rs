@@ -663,7 +663,9 @@ impl Osc {
         match decode_packet(bytes) {
             Ok(messages) => {
                 for message in &messages {
+                    let before = out.inputs.len();
                     self.handle_message(peer, now, arrived, message, docs, out);
+                    self.note_overrides(out.inputs.get(before..).unwrap_or_default());
                 }
             }
             Err(_) => self.stats.malformed += 1,
@@ -700,6 +702,16 @@ impl Osc {
             } else {
                 Some(Budget::Strict)
             },
+        }
+    }
+
+    /// What one message set, for the reads and toggles of those after it. Only once it has
+    /// reached every workspace: a toggle fanned out to two must flip once.
+    fn note_overrides(&mut self, inputs: &[OscInput]) {
+        for input in inputs {
+            if let OscInput::Override { switch, enabled } = input {
+                self.overrides_off = switch.apply(self.overrides_off, *enabled);
+            }
         }
     }
 

@@ -36,8 +36,8 @@ use super::refusals::Refusals;
 use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
     DocShow, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats,
-    Outcome as OscOutcome, Peer, ServerInfo, SlipDecoder, encode_message, named_workspaces,
-    parse_text, slip_encode, upper,
+    Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
+    named_workspaces, parse_text, slip_encode, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -473,6 +473,7 @@ pub fn start(
         held_tap: VecDeque::new(),
         release_due: false,
         inflight: HashSet::new(),
+        overrides_waiting: Vec::new(),
         fail_udp_sends: config.fail_udp_sends,
         start: Instant::now(),
         listener: OscListenerStats::default(),
@@ -1280,6 +1281,9 @@ struct Actor {
     /// A request of ours was answered since held work was last looked at.
     release_due: bool,
     inflight: HashSet<RequestId>,
+    /// Override sets forwarded and not yet answered, in order: the published state does not
+    /// have them yet, and a read or toggle must.
+    overrides_waiting: Vec<(RequestId, OverrideSwitch, bool)>,
     /// UDP sends still to be failed on purpose (see [`OscConfig::fail_udp_sends`]).
     fail_udp_sends: u32,
     start: Instant,
@@ -1440,6 +1444,7 @@ impl Actor {
             }
             ServerMessage::Result { id, outcome } => {
                 self.inflight.remove(&id);
+                self.overrides_waiting.retain(|w| w.0 != id);
                 let held = self.held.take();
                 let ok = matches!(outcome, Outcome::Ok(_));
                 let wait = self.waits.remove(&id);
@@ -1944,8 +1949,10 @@ impl Actor {
             .iter()
             .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
         self.osc.set_log_received(log);
-        self.osc
-            .set_overrides_off(self.config.overrides_off.load(Ordering::SeqCst));
+        let published = self.config.overrides_off.load(Ordering::SeqCst);
+        let off = (self.overrides_waiting.iter())
+            .fold(published, |off, &(_, switch, on)| switch.apply(off, on));
+        self.osc.set_overrides_off(off);
         match event {
             Event::Datagram {
                 ip,
@@ -2217,6 +2224,8 @@ impl Actor {
             });
             if sent.is_err() {
                 self.inflight.remove(&id);
+            } else {
+                self.overrides_waiting.push((id, switch, enabled));
             }
             return;
         }

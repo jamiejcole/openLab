@@ -147,7 +147,7 @@ impl Engine {
                 .collect();
             format!("MIDI {} disabled", off.join(", "))
         };
-        self.log(LogLevel::Warn, text);
+        self.log_override(text);
     }
 }
 
