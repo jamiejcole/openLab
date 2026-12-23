@@ -37,10 +37,6 @@ impl Interfaces {
         }
         Ok(name.to_owned())
     }
-
-    /// Nothing is kept between sends here.
-    #[allow(clippy::unused_self)]
-    pub(super) fn forget(&self) {}
 }
 
 #[cfg(not(windows))]
@@ -52,18 +48,96 @@ fn unknown(name: &str) -> io::Error {
 }
 
 /// How long one reading of the adapter list serves: a cue that resends 120 times a second
-/// does not read it each time, and an adapter that comes back is used at once.
+/// does not read it each time.
 #[cfg(windows)]
 const LIST_AGE: Duration = Duration::from_millis(500);
 
-#[cfg(windows)]
-type Listed = Option<(std::time::Instant, Vec<openlab_adapters::Adapter>)>;
+/// What a reading found, or why it failed.
+#[cfg(any(windows, test))]
+type Reading<T> = Result<std::sync::Arc<T>, (io::ErrorKind, String)>;
+
+/// The last reading of something slow to read, which every sender shares. It is read at most
+/// once in `age`, and never with the lock held: while one sender reads, the others go on with
+/// the last reading, and only before the first do they wait.
+#[cfg(any(windows, test))]
+struct Kept<T> {
+    age: Duration,
+    state: std::sync::Mutex<KeptState<T>>,
+    read: std::sync::Condvar,
+}
+
+#[cfg(any(windows, test))]
+struct KeptState<T> {
+    last: Option<(std::time::Instant, Reading<T>)>,
+    reading: bool,
+}
+
+#[cfg(any(windows, test))]
+impl<T> Kept<T> {
+    fn new(age: Duration) -> Self {
+        Self {
+            age,
+            state: std::sync::Mutex::new(KeptState {
+                last: None,
+                reading: false,
+            }),
+            read: std::sync::Condvar::new(),
+        }
+    }
+
+    fn get(&self, read: impl FnOnce() -> io::Result<T>) -> io::Result<std::sync::Arc<T>> {
+        let mut state = crate::lock(&self.state);
+        loop {
+            if let Some((at, last)) = &state.last
+                && (state.reading || at.elapsed() < self.age)
+            {
+                return unkept(last);
+            }
+            if !state.reading {
+                break;
+            }
+            state = self
+                .read
+                .wait(state)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        state.reading = true;
+        drop(state);
+        // Ends the reading even if `read` panics, so no sender waits for it for ever.
+        let done = Done(self);
+        let found = read()
+            .map(std::sync::Arc::new)
+            .map_err(|e| (e.kind(), e.to_string()));
+        let out = unkept(&found);
+        crate::lock(&self.state).last = Some((std::time::Instant::now(), found));
+        drop(done);
+        out
+    }
+}
+
+#[cfg(any(windows, test))]
+struct Done<'a, T>(&'a Kept<T>);
+
+#[cfg(any(windows, test))]
+impl<T> Drop for Done<'_, T> {
+    fn drop(&mut self) {
+        crate::lock(&self.0.state).reading = false;
+        self.0.read.notify_all();
+    }
+}
+
+#[cfg(any(windows, test))]
+fn unkept<T>(reading: &Reading<T>) -> io::Result<std::sync::Arc<T>> {
+    match reading {
+        Ok(found) => Ok(std::sync::Arc::clone(found)),
+        Err((kind, why)) => Err(io::Error::new(*kind, why.clone())),
+    }
+}
 
 #[cfg(windows)]
 pub(super) struct Interfaces {
     read: Box<dyn Fn() -> io::Result<Vec<openlab_adapters::Adapter>> + Send + Sync>,
-    age: Duration,
-    listed: std::sync::Mutex<Listed>,
+    listed: Kept<Vec<openlab_adapters::Adapter>>,
 }
 
 #[cfg(windows)]
@@ -81,30 +155,14 @@ impl Interfaces {
     ) -> Self {
         Self {
             read,
-            age,
-            listed: std::sync::Mutex::new(None),
+            listed: Kept::new(age),
         }
     }
 
     pub(super) fn route(&self, name: &str, to: &SocketAddr) -> io::Result<Route> {
-        let mut listed = crate::lock(&self.listed);
-        if let Some((at, all)) = &*listed
-            && at.elapsed() < self.age
-            && let Ok(route) = openlab_adapters::route(all, name, to.ip())
-        {
-            return Ok(route);
-        }
-        // Too old, or without the adapter, which may be back since: read it again.
-        *listed = None;
-        let all = (self.read)()?;
-        let route = openlab_adapters::route(&all, name, to.ip());
-        *listed = Some((std::time::Instant::now(), all));
-        route.map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))
-    }
-
-    /// Has the next send read the adapters again.
-    pub(super) fn forget(&self) {
-        *crate::lock(&self.listed) = None;
+        let all = self.listed.get(&self.read)?;
+        openlab_adapters::route(&all, name, to.ip())
+            .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e))
     }
 }
 
@@ -283,6 +341,50 @@ mod tests {
             let e = Interfaces.route(name, &to).unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::NotFound, "{name:?}");
         }
+    }
+
+    /// A missing adapter and a fade at 120 messages a second do not read the list each time.
+    #[test]
+    fn one_reading_serves_every_send_within_its_age_a_failed_one_too() {
+        let reads = std::cell::Cell::new(0);
+        let read = |found: io::Result<u8>| {
+            reads.set(reads.get() + 1);
+            found
+        };
+        let kept = Kept::new(Duration::from_secs(3600));
+        for _ in 0..240 {
+            assert_eq!(*kept.get(|| read(Ok(7))).unwrap(), 7);
+        }
+        assert_eq!(reads.get(), 1);
+
+        let kept = Kept::<u8>::new(Duration::from_secs(3600));
+        for _ in 0..240 {
+            let e = kept
+                .get(|| read(Err(io::Error::other("no list"))))
+                .unwrap_err();
+            assert_eq!(e.to_string(), "no list");
+        }
+        assert_eq!(reads.get(), 2);
+
+        // One too old is read again.
+        let kept = Kept::new(Duration::ZERO);
+        kept.get(|| read(Ok(1))).unwrap();
+        assert_eq!(*kept.get(|| read(Ok(2))).unwrap(), 2);
+        assert_eq!(reads.get(), 4);
+    }
+
+    #[test]
+    fn a_reading_under_way_holds_up_no_other_sender() {
+        let kept = Kept::new(Duration::ZERO);
+        kept.get(|| Ok(1)).unwrap();
+        let fresh = kept.get(|| {
+            assert!(kept.state.try_lock().is_ok());
+            // Another sender meanwhile: the last reading, and no second one.
+            let other = kept.get(|| panic!("read twice at once"))?;
+            assert_eq!(*other, 1);
+            Ok(2)
+        });
+        assert_eq!(*fresh.unwrap(), 2);
     }
 
     #[cfg(windows)]

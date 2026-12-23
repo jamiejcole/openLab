@@ -133,11 +133,10 @@ impl SystemTransport {
         let key = (to.is_ipv4(), self.route(interface, to)?);
         let socket = self.udp(&key)?;
         socket.send_to(packet, to).map(|_| ()).map_err(|e| {
-            if key.1.is_some() {
-                if let Ok(mut sockets) = self.udp.lock() {
-                    sockets.remove(&key);
-                }
-                self.interfaces.forget();
+            if key.1.is_some()
+                && let Ok(mut sockets) = self.udp.lock()
+            {
+                sockets.remove(&key);
             }
             e.to_string()
         })
