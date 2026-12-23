@@ -2173,14 +2173,14 @@ final class InspectorLevelsTests: XCTestCase {
         await assertEventually("the box in the engine") { self.modelKind(Self.fade)?["rate"]?["on"] == .bool(true) }
         XCTAssertEqual(p.rateCheck.state, .on, "and after")
         p.rateField.stringValue = "2"
-        endEditing(p.rateField, p)
+        endEditing(p.rateField, p.rate)
         await assertEventually("the rate to fade to") { self.modelKind(Self.fade)?["rate"]?["to"]?.doubleValue == 2 }
         XCTAssertEqual(modelKind(Self.fade)?["rate"]?["on"], .bool(true), "the box kept")
         let sentBefore = sent.count
         for bad in ["0", "-1", "abc"] {
             vc.messageLabel.stringValue = ""
             p.rateField.stringValue = bad
-            endEditing(p.rateField, p)
+            endEditing(p.rateField, p.rate)
             XCTAssertEqual(vc.messageLabel.stringValue, loc("timeLoops.invalid.rate"), bad)
             XCTAssertEqual(p.rateField.stringValue, "2", "put back after '\(bad)'")
         }
