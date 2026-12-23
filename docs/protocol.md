@@ -300,7 +300,7 @@ A template is an ordinary show file, `<name>.openlab`, in the Templates folder b
 - **`new_from_template { name? }`** answers as `new` does. The new workspace has a fresh id, the name of a new one, no path and nothing unsaved; its cue, list and patch ids and OSC passcodes are the template's. A template that cannot be read is `not_found`, `bad_show_file`, `show_file_too_new` or `io`, and nothing opens.
 - **`rename_template { name, new_name }`** never replaces another (`already_exists`); changing only the case is allowed. **`delete_template { name }`** removes it. Both answer `not_found` for no such template and `already_open` for the file of an open workspace. The default follows a rename and becomes blank when its template is deleted.
 - **`set_default_template { name? }`** answers `not_found` or `bad_show_file` for a template that is not there or cannot be opened, and `io` when this machine's settings cannot be written; nothing changes then.
-- `list_templates`, `save_template`, `rename_template`, `delete_template` and `set_default_template` with a name are done one at a time, in order, apart from document reads, so none of them holds up an `open`. One unfinished after the read timeout answers `io`; with 16 waiting, the next is `command_refused`.
+- `list_templates`, `save_template`, `rename_template`, `delete_template` and `set_default_template` are done one at a time, in order, apart from document reads, so none of them holds up an `open`. One unfinished after the read timeout answers `io`; with 16 waiting, the next is `command_refused`.
 
 ### Error codes
 

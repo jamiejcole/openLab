@@ -33,7 +33,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
   2. each doc's tick (events, streams, deadlines, priming, progress, warnings, saves);
   3. probe and document-worker watchdogs; freed slots handed to docs waiting; autosave removals; settings, health, status; every mixer's `pump()`.
 - Client messages arrive as `Inbox::Conn { doc, .. }` (a WebSocket or OSC connection bound to a doc, or the app connection `None`).
-  `Control::app_scope` takes the app-scope messages first: `new open open_recovery scan_recovery discard_recovery list_devices set_output_device set_buffer_size log_tail set_output_overrides close panic hotkey`. Everything else goes to the sender's doc (`no_workspace` for an app connection or a closed doc). `Inbox::Client` (tests, offline driver) addresses the first doc.
+  `Control::app_scope` takes the app-scope messages first: `new open open_recovery scan_recovery discard_recovery list_devices set_output_device set_buffer_size log_tail set_output_overrides close panic hotkey list_templates new_from_template rename_template delete_template set_default_template`. Everything else goes to the sender's doc (`no_workspace` for an app connection or a closed doc). `Inbox::Client` (tests, offline driver) addresses the first doc.
 - Every broadcast is an `Outgoing { doc, message }`: a doc's reports tagged with it; the engine's own (`log`, `log_entry`, `status`, `workspaces`) with `None`.
 
 ### Threads
@@ -42,7 +42,8 @@ description: "Load when changing or reviewing the engine control thread, engine/
 | control `openlab-control` | `Control` | crossbeam inbox in; bounded tokio outbound channel out; SPSC to the audio thread |
 | probe workers (2, all docs share) | `probe`, `preload_within` | two job queues, high priority first; answers via `Inbox::Probe(doc, _)` |
 | waveform reader | `build_waveform` | one read at a time, bounded queue. **Never a probe worker**: a GO waits on probes. A read past its timeout is abandoned and fails `io` (not counted as a stuck probe worker); after `MAX_ABANDONED_READS` waveforms answer `io` until restart |
-| document worker | show reads, recovery scans, `settings.json` writes | answers via `Inbox::Doc` |
+| document worker | show and template reads, recovery scans, `settings.json` writes | answers via `Inbox::Doc` |
+| templates `openlab-templates` | template listing and changes (skill `persistence`) | answers via `Inbox::Template` |
 | writer `SaveWriter` | serialising/writing saves and autosaves | polled each tick |
 | device, device list | the cpal layer and its stream | via `Inbox::Device`; control never calls the device layer |
 | input `openlab-input` | the audio input streams (Mic cues) and the input list | via `Inbox::Input`; one job at a time, timed out as a device job is (skill `devices`, "Audio inputs") |

@@ -98,6 +98,8 @@ pub enum Inbox {
     /// A copy of media into a show folder is done (internal feedback); one runs at a time, so
     /// its ticket names it.
     Copy(super::copy_media::CopyAnswer),
+    /// The templates thread's answer.
+    Template(super::templates::TemplateAnswer),
     /// The media watch's findings (internal feedback). One
     /// watch serves every doc: its events name files, and the loop hands each to the docs that
     /// watch it.

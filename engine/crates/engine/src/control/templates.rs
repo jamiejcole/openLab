@@ -1,0 +1,710 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Workspace templates: listing, saving, renaming, deleting and choosing the default, on a
+//! thread of their own, one at a time, so none of them holds up a document read. Reading a
+//! template for a new workspace is the document worker's job (`docs.rs`); it uses
+//! [`load_template`] too.
+
+use std::collections::VecDeque;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Instant;
+
+use crossbeam_channel::Sender;
+use openlab_core::protocol::{ErrorCode, LogLevel, RequestId, ResultData, TemplateEntry};
+use openlab_core::{
+    Command, LoadedShow, MediaRef, PathStyle, Relink, Workspace, WorkspaceId, check_template_name,
+    is_absolute, media_of_cues, portable_ref, relink_command, save_show, template_key,
+};
+
+use super::docs::{MAX_STUCK_WORKERS, load_show_text, random_id, read_show_text, reply_data};
+use super::inbox::reply;
+use super::{Control, DocId, Inbox, ReplyTx, fail, ok};
+use crate::persist::{
+    AppDirs, PersistError, Template, file_key, find_template, list_templates, media_path,
+    rename_template, write_template,
+};
+
+/// Templates a listing answers with.
+const MAX_LISTED: usize = 200;
+/// Requests that may wait behind the one being carried out.
+const MAX_WAITING: usize = 16;
+
+pub(super) type Failure = (ErrorCode, String);
+
+/// Reads template file `path` for a listing or a new workspace. Only a regular file is opened:
+/// a link could name anything outside the folder.
+pub(super) fn load_template(path: &Path) -> Result<LoadedShow, Failure> {
+    let meta = fs::symlink_metadata(path).map_err(|e| {
+        let code = match e.kind() {
+            io::ErrorKind::NotFound => ErrorCode::NotFound,
+            _ => ErrorCode::Io,
+        };
+        (code, format!("{}: {e}", path.display()))
+    })?;
+    if !meta.is_file() {
+        return Err((
+            ErrorCode::Io,
+            format!("{} is a link or not a regular file", path.display()),
+        ));
+    }
+    load_show_text(path, &read_show_text(path)?)
+}
+
+/// The template called `name` (checked) in `folder`.
+pub(super) fn existing(folder: &Path, name: &str) -> Result<Template, Failure> {
+    find_template(folder, name)
+        .map_err(|e| (ErrorCode::Io, format!("{}: {e}", folder.display())))?
+        .ok_or_else(|| {
+            (
+                ErrorCode::NotFound,
+                format!("there is no template called {name}"),
+            )
+        })
+}
+
+/// Refuses to change the file of an open workspace (`claimed`: their show files).
+fn unclaimed(template: &Template, claimed: &[PathBuf]) -> Result<(), Failure> {
+    // A link is renamed or deleted itself, whatever it points at.
+    if !fs::symlink_metadata(&template.path).is_ok_and(|m| m.is_file()) {
+        return Ok(());
+    }
+    let key = file_key(&template.path);
+    if claimed.iter().any(|p| file_key(p) == key) {
+        return Err((
+            ErrorCode::AlreadyOpen,
+            format!("the template {} is open as a workspace", template.name),
+        ));
+    }
+    Ok(())
+}
+
+fn persist_failure(e: PersistError) -> Failure {
+    let code = match &e {
+        PersistError::Io { source, .. } if source.kind() == io::ErrorKind::AlreadyExists => {
+            ErrorCode::AlreadyExists
+        }
+        _ => ErrorCode::Io,
+    };
+    (code, e.to_string())
+}
+
+/// Spells every relative media reference of `ws` (cue files and stage masks) out in full from
+/// its show folder, so a copy kept anywhere names the same files. A never-saved workspace has no
+/// folder, and its relative references name no file.
+fn absolute_media(ws: &mut Workspace, show_dir: Option<&Path>) -> Result<(), String> {
+    let Some(show_dir) = show_dir else {
+        return Ok(());
+    };
+    let full = |media: &MediaRef| -> Option<Result<MediaRef, String>> {
+        if is_absolute(media.as_str()) {
+            return None;
+        }
+        let file = media_path(media, Some(show_dir))?;
+        Some(match file.to_str() {
+            Some(text) => Ok(portable_ref(text, None, PathStyle::host())),
+            None => Err("the workspace's folder has a name that cannot be stored".to_owned()),
+        })
+    };
+    let mut relinks = Vec::new();
+    for (cue, media) in media_of_cues(ws) {
+        if let Some(new) = full(&media) {
+            relinks.push(Relink { cue, new: new? });
+        }
+    }
+    let mut masks = Vec::new();
+    for stage in &ws.stages {
+        if let Some(new) = stage.mask.as_ref().and_then(full) {
+            masks.push(Command::SetStageProperty {
+                id: stage.id,
+                property: openlab_core::StageProperty::Mask { value: Some(new?) },
+            });
+        }
+    }
+    if relinks.is_empty() && masks.is_empty() {
+        return Ok(());
+    }
+    let mut command = relink_command(ws, &relinks);
+    if let Command::Transaction { commands } = &mut command {
+        commands.extend(masks);
+    }
+    ws.apply(command).map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// What `save_template` took from the workspace when it was asked.
+pub(super) struct SaveFrom {
+    pub(super) workspace: Box<Workspace>,
+    pub(super) show_dir: Option<PathBuf>,
+}
+
+pub(super) enum Job {
+    List,
+    Save {
+        name: String,
+        replace: bool,
+        from: SaveFrom,
+    },
+    Rename {
+        name: String,
+        new_name: String,
+    },
+    Delete {
+        name: String,
+    },
+    /// Whether `name` can be the default (`None`, blank, always can).
+    SetDefault {
+        name: Option<String>,
+    },
+}
+
+pub(super) enum Done {
+    Listed {
+        templates: Vec<TemplateEntry>,
+        warning: Option<String>,
+    },
+    /// The workspace `from` was written as a template with the id `to`.
+    Saved {
+        from: WorkspaceId,
+        to: WorkspaceId,
+    },
+    Renamed {
+        from: String,
+        to: String,
+    },
+    Deleted {
+        name: String,
+    },
+    DefaultChecked {
+        name: Option<String>,
+    },
+}
+
+pub struct TemplateAnswer {
+    ticket: u64,
+    result: Result<Done, Failure>,
+}
+
+impl std::fmt::Debug for TemplateAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TemplateAnswer")
+            .field("ticket", &self.ticket)
+            .finish_non_exhaustive()
+    }
+}
+
+fn list(folder: &Path) -> Done {
+    let (mut found, mut more) = match list_templates(folder) {
+        Ok(found) => found,
+        Err(e) => {
+            return Done::Listed {
+                templates: Vec::new(),
+                warning: Some(format!("the templates cannot be listed: {e}")),
+            };
+        }
+    };
+    more |= found.len() > MAX_LISTED;
+    found.truncate(MAX_LISTED);
+    Done::Listed {
+        templates: found
+            .into_iter()
+            .map(|t| TemplateEntry {
+                valid: load_template(&t.path).is_ok(),
+                name: t.name,
+            })
+            .collect(),
+        warning: more.then(|| format!("only {MAX_LISTED} templates are listed")),
+    }
+}
+
+fn save(
+    folder: &Path,
+    name: &str,
+    replace: bool,
+    from: SaveFrom,
+    claimed: &[PathBuf],
+    fault: bool,
+) -> Result<Done, Failure> {
+    fs::create_dir_all(folder)
+        .map_err(|e| (ErrorCode::Io, format!("{}: {e}", folder.display())))?;
+    let old = find_template(folder, name)
+        .map_err(|e| (ErrorCode::Io, format!("{}: {e}", folder.display())))?;
+    if let Some(old) = &old {
+        if !replace {
+            return Err((
+                ErrorCode::AlreadyExists,
+                format!("there is a template called {} already", old.name),
+            ));
+        }
+        if !fs::symlink_metadata(&old.path).is_ok_and(|m| m.is_file()) {
+            return Err((
+                ErrorCode::Io,
+                format!("{} is a link or not a regular file", old.path.display()),
+            ));
+        }
+        unclaimed(old, claimed)?;
+    }
+    let mut workspace = *from.workspace;
+    let source = workspace.id;
+    absolute_media(&mut workspace, from.show_dir.as_deref())
+        .map_err(|e| (ErrorCode::CommandRefused, e))?;
+    workspace.id = WorkspaceId(random_id());
+    workspace.show_mode = false;
+    let text = save_show(&workspace).map_err(|e| (ErrorCode::CommandRefused, e.to_string()))?;
+    write_template(folder, name, old.as_ref(), text.as_bytes(), fault).map_err(persist_failure)?;
+    Ok(Done::Saved {
+        from: source,
+        to: workspace.id,
+    })
+}
+
+fn run(folder: &Path, job: Job, claimed: &[PathBuf], fault: bool) -> Result<Done, Failure> {
+    let io_failure = |e: io::Error| {
+        let code = match e.kind() {
+            io::ErrorKind::AlreadyExists => ErrorCode::AlreadyExists,
+            _ => ErrorCode::Io,
+        };
+        (code, format!("the template could not be changed: {e}"))
+    };
+    match job {
+        Job::List => Ok(list(folder)),
+        Job::Save {
+            name,
+            replace,
+            from,
+        } => save(folder, &name, replace, from, claimed, fault),
+        Job::Rename { name, new_name } => {
+            let old = existing(folder, &name)?;
+            unclaimed(&old, claimed)?;
+            let taken = find_template(folder, &new_name).map_err(io_failure)?;
+            if taken.is_some_and(|t| t.path != old.path) {
+                return Err((
+                    ErrorCode::AlreadyExists,
+                    format!("there is a template called {new_name} already"),
+                ));
+            }
+            rename_template(folder, &old, &new_name).map_err(io_failure)?;
+            Ok(Done::Renamed {
+                from: old.name,
+                to: new_name,
+            })
+        }
+        Job::Delete { name } => {
+            let old = existing(folder, &name)?;
+            unclaimed(&old, claimed)?;
+            fs::remove_file(&old.path).map_err(io_failure)?;
+            Ok(Done::Deleted { name: old.name })
+        }
+        Job::SetDefault { name } => {
+            let name = match name {
+                Some(name) => {
+                    let found = existing(folder, &name)?;
+                    load_template(&found.path)?;
+                    Some(found.name)
+                }
+                None => None,
+            };
+            Ok(Done::DefaultChecked { name })
+        }
+    }
+}
+
+struct Order {
+    ticket: u64,
+    folder: PathBuf,
+    job: Job,
+    claimed: Vec<PathBuf>,
+    fault: bool,
+    handover: Arc<AtomicBool>,
+}
+
+struct Waiting {
+    job: Job,
+    id: RequestId,
+    reply: ReplyTx,
+}
+
+struct Running {
+    ticket: u64,
+    id: RequestId,
+    reply: ReplyTx,
+    started: Instant,
+    handover: Arc<AtomicBool>,
+}
+
+/// The templates thread and what waits for it.
+#[derive(Default)]
+pub(super) struct Templates {
+    thread: Option<Sender<Order>>,
+    waiting: VecDeque<Waiting>,
+    running: Option<Running>,
+    ticket: u64,
+    /// Abandoned threads still stuck on a volume.
+    stuck: Arc<AtomicUsize>,
+}
+
+impl Templates {
+    pub(super) fn busy(&self) -> usize {
+        self.waiting.len() + usize::from(self.running.is_some())
+    }
+}
+
+fn spawn(
+    inbox: Sender<Inbox>,
+    hook: Option<super::DocHook>,
+    stuck: Arc<AtomicUsize>,
+) -> io::Result<Sender<Order>> {
+    let (tx, rx) = crossbeam_channel::unbounded::<Order>();
+    std::thread::Builder::new()
+        .name("openlab-templates".into())
+        .spawn(move || {
+            while let Ok(order) = rx.recv() {
+                if let Some(hook) = &hook {
+                    (hook.0)();
+                }
+                let result = run(&order.folder, order.job, &order.claimed, order.fault);
+                // Whoever swaps first decides: either this is answered in time, or it was
+                // counted stuck and is taken back here. Never both, never neither.
+                let gave_up = order.handover.swap(true, Ordering::SeqCst);
+                let sent = inbox.send(Inbox::Template(TemplateAnswer {
+                    ticket: order.ticket,
+                    result,
+                }));
+                if gave_up {
+                    stuck.fetch_sub(1, Ordering::SeqCst);
+                    break;
+                }
+                if sent.is_err() {
+                    break;
+                }
+            }
+        })?;
+    Ok(tx)
+}
+
+impl Control {
+    /// The Templates folder; `None` without an application folder.
+    pub(super) fn templates_folder(&self) -> Option<PathBuf> {
+        self.eng
+            .config
+            .app_dirs
+            .as_ref()
+            .map(AppDirs::templates_dir)
+    }
+
+    /// The name check every request that takes a template name makes; answers a refusal.
+    pub(super) fn template_name(name: &str, id: RequestId, to: &ReplyTx) -> Option<String> {
+        check_template_name(name)
+            .map_err(|why| fail(to, id, ErrorCode::BadRequest, why))
+            .ok()
+    }
+
+    pub(super) fn list_template_request(&mut self, id: RequestId, to: &ReplyTx) {
+        self.queue_template(Job::List, id, to);
+    }
+
+    pub(super) fn save_template(
+        &mut self,
+        doc: DocId,
+        name: &str,
+        replace: bool,
+        id: RequestId,
+        to: &ReplyTx,
+    ) {
+        let Some(name) = Self::template_name(name, id, to) else {
+            return;
+        };
+        let Some(doc) = self.docs.iter().find(|d| d.id == doc) else {
+            return;
+        };
+        let from = SaveFrom {
+            workspace: Box::new(doc.model.ws().clone()),
+            show_dir: doc
+                .show_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf),
+        };
+        self.queue_template(
+            Job::Save {
+                name,
+                replace,
+                from,
+            },
+            id,
+            to,
+        );
+    }
+
+    pub(super) fn rename_template_request(
+        &mut self,
+        name: &str,
+        new_name: &str,
+        id: RequestId,
+        to: &ReplyTx,
+    ) {
+        if let Some(name) = Self::template_name(name, id, to)
+            && let Some(new_name) = Self::template_name(new_name, id, to)
+        {
+            self.queue_template(Job::Rename { name, new_name }, id, to);
+        }
+    }
+
+    pub(super) fn delete_template(&mut self, name: &str, id: RequestId, to: &ReplyTx) {
+        if let Some(name) = Self::template_name(name, id, to) {
+            self.queue_template(Job::Delete { name }, id, to);
+        }
+    }
+
+    pub(super) fn set_default_template(&mut self, name: Option<&str>, id: RequestId, to: &ReplyTx) {
+        let name = match name {
+            Some(name) => match Self::template_name(name, id, to) {
+                Some(name) => Some(name),
+                None => return,
+            },
+            None => None,
+        };
+        self.queue_template(Job::SetDefault { name }, id, to);
+    }
+
+    fn queue_template(&mut self, job: Job, id: RequestId, to: &ReplyTx) {
+        if self.eng.templates.stuck.load(Ordering::SeqCst) >= MAX_STUCK_WORKERS {
+            fail(
+                to,
+                id,
+                ErrorCode::Io,
+                "the templates folder is stuck: its volume has stopped answering",
+            );
+        } else if self.eng.templates.waiting.len() >= MAX_WAITING {
+            fail(
+                to,
+                id,
+                ErrorCode::CommandRefused,
+                "too many template requests are waiting",
+            );
+        } else {
+            self.eng.templates.waiting.push_back(Waiting {
+                job,
+                id,
+                reply: to.clone(),
+            });
+            self.next_template();
+        }
+    }
+
+    /// Hands the oldest waiting request to the thread, if it is free.
+    fn next_template(&mut self) {
+        while self.eng.templates.running.is_none() {
+            let Some(Waiting { job, id, reply: to }) = self.eng.templates.waiting.pop_front()
+            else {
+                return;
+            };
+            let Some(folder) = self.templates_folder() else {
+                if matches!(job, Job::List) {
+                    let none = Done::Listed {
+                        templates: Vec::new(),
+                        warning: Some("there is no application folder".to_owned()),
+                    };
+                    self.template_done(none, Some((id, &to)));
+                } else {
+                    fail(&to, id, ErrorCode::Io, "there is no application folder");
+                }
+                continue;
+            };
+            let claimed = self.claimed_paths(None);
+            #[cfg(any(test, feature = "test-support"))]
+            let fault = self
+                .eng
+                .config
+                .template_write_fault
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::SeqCst));
+            #[cfg(not(any(test, feature = "test-support")))]
+            let fault = false;
+            let handover = Arc::new(AtomicBool::new(false));
+            let templates = &mut self.eng.templates;
+            templates.ticket += 1;
+            let order = Order {
+                ticket: templates.ticket,
+                folder,
+                job,
+                claimed,
+                fault,
+                handover: Arc::clone(&handover),
+            };
+            if templates.thread.is_none() {
+                templates.thread = spawn(
+                    self.eng.inbox.clone(),
+                    self.eng.config.template_hook.clone(),
+                    Arc::clone(&templates.stuck),
+                )
+                .ok();
+            }
+            if templates
+                .thread
+                .as_ref()
+                .is_some_and(|t| t.send(order).is_ok())
+            {
+                templates.running = Some(Running {
+                    ticket: templates.ticket,
+                    id,
+                    reply: to,
+                    started: self.eng.config.stall_clock.now(),
+                    handover,
+                });
+            } else {
+                templates.thread = None;
+                fail(
+                    &to,
+                    id,
+                    ErrorCode::Internal,
+                    "the templates thread has stopped",
+                );
+            }
+        }
+    }
+
+    pub(super) fn template_answer(&mut self, answer: TemplateAnswer) {
+        let running = self
+            .eng
+            .templates
+            .running
+            .take_if(|r| r.ticket == answer.ticket);
+        match (answer.result, running) {
+            (Ok(done), Some(r)) => self.template_done(done, Some((r.id, &r.reply))),
+            // Answered `io` already, but what it did to the files stands.
+            (Ok(done), None) => self.template_done(done, None),
+            (Err((code, message)), Some(r)) => fail(&r.reply, r.id, code, message),
+            (Err(_), None) => {}
+        }
+        self.next_template();
+    }
+
+    /// Applies what the thread did to this machine's settings and answers `to` (`None`: the
+    /// request was answered when it stalled).
+    fn template_done(&mut self, done: Done, to: Option<(RequestId, &ReplyTx)>) {
+        let default = self.eng.config.machine.default_template.clone();
+        let is_default = |name: &str| {
+            default
+                .as_deref()
+                .is_some_and(|d| template_key(d) == template_key(name))
+        };
+        let mut new_default = None;
+        match done {
+            Done::Listed { templates, warning } => {
+                let default = default.map(|d| {
+                    let key = template_key(&d);
+                    templates
+                        .iter()
+                        .find(|t| template_key(&t.name) == key)
+                        .map_or(d, |t| t.name.clone())
+                });
+                let folder = self
+                    .templates_folder()
+                    .map(|f| f.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if let Some((id, to)) = to {
+                    reply_data(
+                        to,
+                        id,
+                        ResultData::Templates {
+                            templates,
+                            default,
+                            folder,
+                            warning,
+                        },
+                    );
+                }
+                return;
+            }
+            Done::Saved { from, to: template } => {
+                if !self.eng.config.machine.copy_workspace(from, template) {
+                    self.eng.log(
+                        LogLevel::Warn,
+                        "this machine keeps settings for too many workspaces: the template \
+                         has none of its own"
+                            .to_owned(),
+                    );
+                }
+                self.eng.save_machine();
+                self.eng
+                    .log(LogLevel::Info, "workspace template saved".to_owned());
+            }
+            Done::Renamed { from, to: name } => {
+                if is_default(&from) {
+                    new_default = Some(Some(name));
+                }
+            }
+            Done::Deleted { name } => {
+                if is_default(&name) {
+                    new_default = Some(None);
+                }
+            }
+            Done::DefaultChecked { name } => {
+                // Too late: the request said it failed.
+                if to.is_none() {
+                    return;
+                }
+                if let Err(e) = self.eng.require_saveable() {
+                    if let Some((id, to)) = to {
+                        fail(to, id, e.code, e.message);
+                    }
+                    return;
+                }
+                new_default = Some(name);
+            }
+        }
+        if let Some(name) = new_default {
+            // Checked already: every name here passed the name check.
+            if self
+                .eng
+                .config
+                .machine
+                .set_default_template(name.as_deref())
+                .is_ok()
+            {
+                self.eng.save_machine();
+            }
+        }
+        if let Some((id, to)) = to {
+            reply(to, ok(id, None));
+        }
+    }
+
+    /// A template request unfinished after the read timeout answers `io`, and its thread is
+    /// left to the volume it waits on.
+    pub(super) fn check_stalled_template(&mut self) {
+        let now = self.eng.config.stall_clock.now();
+        let timeout = self.eng.config.doc_timeout;
+        let Some(running) = self
+            .eng
+            .templates
+            .running
+            .take_if(|r| now.saturating_duration_since(r.started) >= timeout)
+        else {
+            return;
+        };
+        // Counted before the swap, so the thread's take-back never comes first.
+        self.eng.templates.stuck.fetch_add(1, Ordering::SeqCst);
+        if running.handover.swap(true, Ordering::SeqCst) {
+            // It finished this instant: its answer is in the inbox.
+            self.eng.templates.stuck.fetch_sub(1, Ordering::SeqCst);
+            self.eng.templates.running = Some(running);
+            return;
+        }
+        self.eng.templates.thread = None;
+        fail(
+            &running.reply,
+            running.id,
+            ErrorCode::Io,
+            "the templates folder did not answer in time; its volume may have stopped answering",
+        );
+        self.eng.log(
+            LogLevel::Error,
+            "a template request stalled; its thread was abandoned".to_owned(),
+        );
+        self.next_template();
+    }
+}

@@ -124,6 +124,9 @@ impl Workspace {
     /// a network patch set up to send to itself), the defaults of docs/file-format.md section 4.
     /// The ids come from the caller because core draws no randomness. Only new workspaces get
     /// the network patch; a loaded file keeps the patches it has.
+    /// The name of a new workspace.
+    pub const UNTITLED: &str = "Untitled";
+
     pub fn new_empty(
         id: WorkspaceId,
         list: CueListId,
@@ -138,7 +141,7 @@ impl Workspace {
         };
         Self {
             id,
-            name: "Untitled".to_owned(),
+            name: Self::UNTITLED.to_owned(),
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,

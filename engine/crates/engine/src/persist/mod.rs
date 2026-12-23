@@ -16,6 +16,7 @@ mod recovery_scan;
 mod relink;
 mod save;
 mod settings;
+mod templates;
 mod threads;
 mod writer;
 
@@ -48,6 +49,7 @@ pub use save::{SaveReport, save_workspace, save_workspace_with};
 pub use settings::{
     SettingsWriter, load_machine_settings, load_machine_settings_checked, save_machine_settings,
 };
+pub use templates::{Template, find_template, list_templates, rename_template, write_template};
 pub use writer::{
     Autosaved, BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS,
     MAX_WRITERS, SaveWriter,
@@ -122,6 +124,11 @@ impl AppDirs {
     /// run ended without a clean shutdown.
     pub fn run_markers_dir(&self) -> PathBuf {
         self.root.join("Running")
+    }
+
+    /// The workspace templates, `<name>.openlab`.
+    pub fn templates_dir(&self) -> PathBuf {
+        self.root.join("Templates")
     }
 
     pub fn recovery_dir(&self) -> PathBuf {

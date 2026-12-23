@@ -939,6 +939,22 @@ mod tests {
     }
 
     #[test]
+    fn a_default_template_that_is_no_template_name_is_dropped_with_a_warning() {
+        for bad in [r#""../x""#, r#""""#, "7"] {
+            let loaded = load_settings(&format!(
+                r#"{{"settings_version":1,"default_template":{bad}}}"#
+            ));
+            assert_eq!(loaded.settings.default_template, None, "{bad}");
+            assert_eq!(loaded.warnings.len(), 1, "{bad}");
+        }
+        let mut settings = MachineSettings::default();
+        settings.set_default_template(Some("Tour")).unwrap();
+        assert!(settings.set_default_template(Some("a/b")).is_err());
+        let again = load_settings(&save_settings(&settings).unwrap());
+        assert_eq!(again.settings.default_template.as_deref(), Some("Tour"));
+    }
+
+    #[test]
     fn a_wrong_typed_output_device_keeps_the_mappings() {
         let ws = "00000000-0000-0000-0000-000000000001";
         let p = "00000000-0000-0000-0000-000000000002";

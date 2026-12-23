@@ -53,6 +53,7 @@ use super::media::{Indexed, MediaCatalog, index_workspace};
 use super::model::DocModel;
 use super::observe::cue_label_of;
 use super::qlab::{self, ImportedDevices, QlabChoices};
+use super::templates;
 use super::{
     Control, ControlConfig, ControlError, Doc, DocCx, DocId, Engine, Inbox, MAX_DOCS, ReplyTx,
     Scope, fail, notice, ok,
@@ -68,7 +69,7 @@ const MAX_LOAD_NOTICES: usize = openlab_core::MAX_NOTICES_OF_A_KIND;
 /// Document workers abandoned while stuck in a read, at most; beyond this, requests that need
 /// to read a file are refused until one of them comes back (each stuck thread is a leaked
 /// thread, like a stuck probe worker).
-const MAX_STUCK_WORKERS: usize = 4;
+pub(super) const MAX_STUCK_WORKERS: usize = 4;
 
 /// Where "now" in wall-clock milliseconds since the Unix epoch comes from: names backups and
 /// dates what is written. The loop's own time is sample time, which stands still while a
@@ -165,6 +166,11 @@ pub struct Loaded {
     restored_from: Option<PathBuf>,
     /// A workspace converted from a QLab file: the operator's device choices.
     devices: Option<ImportedDevices>,
+    /// Copied from a template: what this machine keeps for the template's id is the new
+    /// workspace's too.
+    template: Option<WorkspaceId>,
+    /// Why the default template is not what opened, for the log.
+    template_failed: Option<String>,
 }
 
 impl Loaded {
@@ -183,6 +189,36 @@ impl Loaded {
             repairs,
             restored_from: None,
             devices: Some(devices),
+            template: None,
+            template_failed: None,
+        }
+    }
+
+    /// A new workspace: untitled and saved nowhere.
+    fn untitled(workspace: Workspace) -> Self {
+        Self {
+            workspace,
+            path: None,
+            dirty: false,
+            notices: Vec::new(),
+            repairs: Vec::new(),
+            restored_from: None,
+            devices: None,
+            template: None,
+            template_failed: None,
+        }
+    }
+
+    /// The blank workspace `New` opens when the default template cannot be read.
+    fn blank_instead(workspace: Workspace, name: &str, why: &str) -> Self {
+        let message = format!(
+            "the default template \"{name}\" could not be opened ({why}): this is a blank \
+             workspace"
+        );
+        Self {
+            notices: vec![notice("template_unavailable", message.clone(), None)],
+            template_failed: Some(message),
+            ..Self::untitled(workspace)
         }
     }
 }
@@ -210,6 +246,8 @@ pub struct DocParts {
     show_mode: bool,
     restored_from: Option<PathBuf>,
     devices: Option<ImportedDevices>,
+    template: Option<WorkspaceId>,
+    template_failed: Option<String>,
 }
 
 impl fmt::Debug for DocParts {
@@ -231,6 +269,8 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         repairs,
         restored_from,
         devices,
+        template,
+        template_failed,
     } = loaded;
     // The live mode is the doc's; the model's workspace never carries it (`Workspace::show_mode`).
     let show_mode = std::mem::take(&mut workspace.show_mode);
@@ -256,14 +296,18 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         show_mode,
         restored_from,
         devices,
+        template,
+        template_failed,
     }
 }
 
 /// What a doc opened with [`Control::open_doc`] starts from.
 #[derive(Debug)]
 pub enum DocSource {
-    /// A new, empty workspace (as `new`).
+    /// As `new`: a copy of the default template, or a blank workspace.
     New,
+    /// A copy of a template, by its checked name (`None`: blank), as `new_from_template`.
+    Template(Option<String>),
     /// A show file (as `open`, recovery offer and choice included).
     Open {
         path: PathBuf,
@@ -276,7 +320,7 @@ pub enum DocSource {
         path_hash: Option<String>,
         modified_ms: Option<i64>,
     },
-    /// A workspace in memory, never saved (tests; a template later).
+    /// A workspace in memory, never saved (tests).
     Workspace(Box<Workspace>),
     /// A QLab workspace file, converted (as `import_qlab`): untitled and unsaved.
     Qlab {
@@ -367,6 +411,15 @@ enum DocJob {
         /// The show files open (or being saved) in other docs: `already_open` if `path` is one
         /// of them under another spelling (a symlink, `/var` for `/private/var`).
         others: Vec<PathBuf>,
+    },
+    /// A doc to add, copied from template `name`. `blank`: what opens instead if it cannot be
+    /// read (the default template); without it the request fails.
+    Template {
+        ticket: u64,
+        name: String,
+        id: WorkspaceId,
+        blank: Option<Box<Workspace>>,
+        config: EngineConfig,
     },
     /// A doc to add from a workspace already in hand.
     Build {
@@ -498,6 +551,9 @@ struct PendingDoc {
     /// Time allowed on top of the engine's read timeout: a folder walk has its own time limit,
     /// which the stall check must outwait.
     extra_ms: i64,
+    /// The template being read: its name, and for the default one what opens if the read
+    /// stalls.
+    template: Option<(String, Option<Box<Workspace>>)>,
 }
 
 struct PendingSave {
@@ -545,6 +601,8 @@ struct WorkerFlags {
     /// The worker is inside a job (set before the read, cleared once its answer is in the
     /// inbox): a timeout while it is not means the answer is on its way, not that it is stuck.
     busy: AtomicBool,
+    /// The read is a template's.
+    template: AtomicBool,
 }
 
 type ClearRx = Receiver<Result<(), PersistError>>;
@@ -562,6 +620,8 @@ pub(super) struct Docs {
     answered: Arc<AtomicU64>,
     /// Abandoned workers still stuck in their read.
     stuck: Arc<AtomicUsize>,
+    /// Of those, the ones reading a template: `new` does not wait on another.
+    stuck_templates: Arc<AtomicUsize>,
     dirs: Option<AppDirs>,
     inbox: Sender<Inbox>,
     hook: Option<DocHook>,
@@ -711,6 +771,7 @@ impl Docs {
             worker: Arc::new(WorkerFlags::default()),
             answered: Arc::new(AtomicU64::new(0)),
             stuck: Arc::new(AtomicUsize::new(0)),
+            stuck_templates: Arc::new(AtomicUsize::new(0)),
             dirs: config.app_dirs.clone(),
             inbox,
             hook: config.doc_hook.clone(),
@@ -741,6 +802,7 @@ impl Docs {
             Arc::clone(&self.stuck),
         );
         let answered = Arc::clone(&self.answered);
+        let stuck_templates = Arc::clone(&self.stuck_templates);
         thread::Builder::new()
             .name("openlab-docs".into())
             .spawn(move || {
@@ -750,7 +812,7 @@ impl Docs {
                     &inbox,
                     hook.as_ref(),
                     &flags,
-                    &stuck,
+                    (&stuck, &stuck_templates),
                     &answered,
                 )
             })
@@ -822,7 +884,7 @@ fn work(
     inbox: &Sender<Inbox>,
     hook: Option<&DocHook>,
     flags: &WorkerFlags,
-    stuck: &AtomicUsize,
+    stuck: (&AtomicUsize, &AtomicUsize),
     answered: &AtomicU64,
 ) {
     while let Ok(job) = jobs.recv() {
@@ -831,6 +893,9 @@ fn work(
             continue;
         }
         flags.busy.store(true, Ordering::SeqCst);
+        flags
+            .template
+            .store(matches!(job, DocJob::Template { .. }), Ordering::SeqCst);
         if let Some(hook) = hook {
             (hook.0)();
         }
@@ -860,6 +925,13 @@ fn work(
                     built(open(ticket, &path, recovery, dirs), config)
                 }
             }
+            DocJob::Template {
+                ticket,
+                name,
+                id,
+                blank,
+                config,
+            } => built(new_from_template(ticket, &name, id, blank, dirs), config),
             DocJob::Build {
                 ticket,
                 loaded,
@@ -923,13 +995,16 @@ fn post(
     answer: DocAnswer,
     inbox: &Sender<Inbox>,
     flags: &WorkerFlags,
-    stuck: &AtomicUsize,
+    (stuck, stuck_templates): (&AtomicUsize, &AtomicUsize),
     answered: &AtomicU64,
 ) -> bool {
     let gone = flags.abandoned.load(Ordering::SeqCst);
     let sent = deliver(answer, inbox, flags, answered);
     if gone {
         // After the send: a count of zero means the stale answer is already in the inbox.
+        if flags.template.load(Ordering::SeqCst) {
+            stuck_templates.fetch_sub(1, Ordering::SeqCst);
+        }
         stuck.fetch_sub(1, Ordering::SeqCst);
     }
     sent && !gone
@@ -960,7 +1035,7 @@ pub(super) fn failed(ticket: u64, code: ErrorCode, message: String) -> DocAnswer
 }
 
 /// Reads a show file; the error carries the protocol code.
-fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
+pub(super) fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
     read_text(path, MAX_SHOW_FILE_BYTES).map_err(|e| {
         let code = match &e {
             PersistError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => {
@@ -973,7 +1048,7 @@ fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
     })
 }
 
-fn load_show_text(path: &Path, text: &str) -> Result<LoadedShow, (ErrorCode, String)> {
+pub(super) fn load_show_text(path: &Path, text: &str) -> Result<LoadedShow, (ErrorCode, String)> {
     load_show(text).map_err(|e| {
         // A file from a newer openLab is not damaged: the app tells the operator to update.
         let code = match e {
@@ -1016,6 +1091,48 @@ pub(super) fn load_notices(shown: &LoadedShow) -> Vec<WireWarning> {
         ));
     }
     notices
+}
+
+/// A new workspace copied from template `name`, with the id `id`.
+fn new_from_template(
+    ticket: u64,
+    name: &str,
+    id: WorkspaceId,
+    blank: Option<Box<Workspace>>,
+    dirs: Option<&AppDirs>,
+) -> DocAnswer {
+    let read = match dirs {
+        Some(dirs) => templates::existing(&dirs.templates_dir(), name)
+            .and_then(|t| templates::load_template(&t.path)),
+        None => Err((
+            ErrorCode::NotFound,
+            "there is no application folder".to_owned(),
+        )),
+    };
+    let loaded = match (read, blank) {
+        (Ok(shown), _) => {
+            let notices = load_notices(&shown);
+            let mut workspace = shown.workspace;
+            let template = workspace.id;
+            workspace.id = id;
+            workspace.name = Workspace::UNTITLED.to_owned();
+            workspace.show_mode = false;
+            Loaded {
+                notices,
+                repairs: shown.warnings,
+                template: Some(template),
+                ..Loaded::untitled(workspace)
+            }
+        }
+        (Err((_, why)), Some(blank)) => Loaded::blank_instead(*blank, name, &why),
+        (Err((code, why)), None) => {
+            return failed(ticket, code, format!("template \"{name}\": {why}"));
+        }
+    };
+    DocAnswer::Loaded {
+        ticket,
+        loaded: Box::new(loaded),
+    }
 }
 
 fn open(
@@ -1078,6 +1195,8 @@ fn open(
             repairs,
             restored_from: None,
             devices: None,
+            template: None,
+            template_failed: None,
         }),
     }
 }
@@ -1148,6 +1267,8 @@ fn open_recovery(
             dirty: true,
             restored_from: entry.stale.then(|| entry.path.clone()),
             devices: None,
+            template: None,
+            template_failed: None,
         }),
     }
 }
@@ -2217,12 +2338,31 @@ impl DocCx<'_> {
     }
 }
 
+impl Control {
+    /// A read past its timeout answers `io` and its worker is replaced; a stalled read of the
+    /// default template opens the blank workspace instead.
+    pub(super) fn check_stalled_read(&mut self) {
+        let Some((id, to, name, blank)) = self.eng.check_stalled_read() else {
+            return;
+        };
+        let config = match self.eng.engine_config(DocId(self.eng.next_doc)) {
+            Ok(config) => config,
+            Err(e) => return fail(&to, id, ErrorCode::Internal, e.to_string()),
+        };
+        // Here, not on the worker: a blank workspace is nothing to build.
+        let why = "it did not answer in time";
+        let parts = build_parts(Loaded::blank_instead(*blank, &name, why), config);
+        self.install_new(parts, id, &to);
+    }
+}
+
 impl Engine {
     /// A read that has not answered within the timeout (a volume that stopped answering): the
     /// request fails with `io`, the worker is abandoned (it ends when its read returns; if it
     /// never does, it is one leaked thread, bounded by [`MAX_STUCK_WORKERS`]) and a fresh one
     /// takes over the shared queue.
-    pub(super) fn check_stalled_read(&mut self) {
+    /// The answer: the request of a stalled default template read, for [`Control`] to carry out.
+    fn check_stalled_read(&mut self) -> Option<(RequestId, ReplyTx, String, Box<Workspace>)> {
         self.check_stalled_walk();
         let stalled = self
             .docs
@@ -2230,20 +2370,28 @@ impl Engine {
             .as_ref()
             .is_some_and(|p| self.stalled(p, &self.docs.worker));
         if !stalled {
-            return;
+            return None;
         }
-        let Some(pending) = self.docs.pending.take() else {
-            return;
-        };
-        fail(
-            &pending.reply,
-            pending.id,
-            ErrorCode::Io,
-            format!(
-                "reading the file did not finish within {} s; its volume may have stopped answering",
-                self.docs.timeout_ms / 1000
-            ),
-        );
+        let pending = self.docs.pending.take()?;
+        if !matches!(&pending.template, Some((_, Some(_)))) {
+            let what = match &pending.template {
+                Some((name, _)) => format!("template \"{name}\""),
+                None => "the file".to_owned(),
+            };
+            fail(
+                &pending.reply,
+                pending.id,
+                ErrorCode::Io,
+                format!(
+                    "reading {what} did not finish within {} s; its volume may have stopped \
+                     answering",
+                    self.docs.timeout_ms / 1000
+                ),
+            );
+        }
+        if self.docs.worker.template.load(Ordering::SeqCst) {
+            self.docs.stuck_templates.fetch_add(1, Ordering::SeqCst);
+        }
         self.docs.worker.abandoned.store(true, Ordering::SeqCst);
         self.docs.stuck.fetch_add(1, Ordering::SeqCst);
         if let Err(e) = self.docs.spawn_worker() {
@@ -2256,6 +2404,8 @@ impl Engine {
             LogLevel::Error,
             "a document read stalled; its worker was abandoned".to_owned(),
         );
+        let (name, blank) = pending.template?;
+        Some((pending.id, pending.reply, name, blank?))
     }
 
     /// Whether `pending`, worked on by the thread with `flags`, has outlived the timeout (plus
@@ -2411,6 +2561,7 @@ impl Engine {
             path: None,
             started: self.config.stall_clock.now(),
             extra_ms: 0,
+            template: None,
         }
     }
 
@@ -2465,7 +2616,7 @@ impl Engine {
     }
 }
 
-fn reply_data(to: &ReplyTx, id: RequestId, data: ResultData) {
+pub(super) fn reply_data(to: &ReplyTx, id: RequestId, data: ResultData) {
     reply(
         to,
         ServerMessage::Result {
@@ -2488,7 +2639,10 @@ impl Control {
     pub fn open_doc(&mut self, source: DocSource, id: RequestId, to: &ReplyTx) {
         let reads = matches!(
             source,
-            DocSource::Open { .. } | DocSource::Recovery { .. } | DocSource::Qlab { .. }
+            DocSource::Open { .. }
+                | DocSource::Recovery { .. }
+                | DocSource::Qlab { .. }
+                | DocSource::Template(Some(_))
         );
         if !self.eng.read_gate(id, to, reads) {
             return;
@@ -2550,26 +2704,19 @@ impl Control {
                     others,
                 }
             }
-            DocSource::New | DocSource::Workspace(_) => {
-                let workspace = match source {
-                    DocSource::Workspace(ws) => *ws,
-                    _ => self.eng.fresh_workspace(),
-                };
-                let ticket = self.eng.next_ticket(Target::New, id, to);
-                DocJob::Build {
-                    ticket,
-                    loaded: Box::new(Loaded {
-                        workspace,
-                        path: None,
-                        dirty: false,
-                        notices: Vec::new(),
-                        repairs: Vec::new(),
-                        restored_from: None,
-                        devices: None,
-                    }),
-                    config,
+            DocSource::New => match self.eng.config.machine.default_template.clone() {
+                Some(name) => self.default_template_job(name, config, id, to),
+                None => {
+                    let blank = self.eng.fresh_workspace();
+                    self.build_job(Loaded::untitled(blank), config, id, to)
                 }
+            },
+            DocSource::Template(Some(name)) => self.template_job(name, None, config, id, to),
+            DocSource::Template(None) => {
+                let blank = self.eng.fresh_workspace();
+                self.build_job(Loaded::untitled(blank), config, id, to)
             }
+            DocSource::Workspace(ws) => self.build_job(Loaded::untitled(*ws), config, id, to),
             DocSource::Qlab { path, choices } => {
                 let ticket = self.eng.next_ticket(Target::New, id, to);
                 DocJob::ImportQlab {
@@ -2583,9 +2730,63 @@ impl Control {
         self.eng.send_job(job, id, to);
     }
 
+    fn build_job(
+        &mut self,
+        loaded: Loaded,
+        config: EngineConfig,
+        id: RequestId,
+        to: &ReplyTx,
+    ) -> DocJob {
+        DocJob::Build {
+            ticket: self.eng.next_ticket(Target::New, id, to),
+            loaded: Box::new(loaded),
+            config,
+        }
+    }
+
+    /// `new` with a default template: read it, unless a template read is stuck already or
+    /// no more reads may start, when the blank workspace opens at once.
+    fn default_template_job(
+        &mut self,
+        name: String,
+        config: EngineConfig,
+        id: RequestId,
+        to: &ReplyTx,
+    ) -> DocJob {
+        let blank = Box::new(self.eng.fresh_workspace());
+        if self.eng.docs.stuck_templates.load(Ordering::SeqCst) > 0
+            || self.eng.docs.stuck.load(Ordering::SeqCst) >= MAX_STUCK_WORKERS
+        {
+            let why = "an earlier read is still waiting for its volume";
+            return self.build_job(Loaded::blank_instead(*blank, &name, why), config, id, to);
+        }
+        self.template_job(name, Some(blank), config, id, to)
+    }
+
+    fn template_job(
+        &mut self,
+        name: String,
+        blank: Option<Box<Workspace>>,
+        config: EngineConfig,
+        id: RequestId,
+        to: &ReplyTx,
+    ) -> DocJob {
+        let ticket = self.eng.next_ticket(Target::New, id, to);
+        if let Some(pending) = &mut self.eng.docs.pending {
+            pending.template = Some((name.clone(), blank.clone()));
+        }
+        DocJob::Template {
+            ticket,
+            name,
+            id: WorkspaceId(random_id()),
+            blank,
+            config,
+        }
+    }
+
     /// The show files docs other than `except` hold or are writing (saves in flight), and the
     /// one an `open` in flight reads: no other doc may open or save over them.
-    fn claimed_paths(&self, except: Option<DocId>) -> Vec<PathBuf> {
+    pub(super) fn claimed_paths(&self, except: Option<DocId>) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = self
             .docs
             .iter()
@@ -2915,6 +3116,8 @@ impl Control {
             show_mode,
             restored_from,
             devices,
+            template,
+            template_failed,
         } = parts;
         // A copy of an open show (a Finder duplicate) has its workspace id: QLab 5 gives the
         // copy a fresh one and marks it unsaved. Ids must be unique: autosaves, OSC
@@ -2953,6 +3156,23 @@ impl Control {
         doc.revision = 1;
         doc.saved_revision = if dirty { 0 } else { 1 };
         self.docs.push(doc);
+        // Before the doc's patches first resolve, so it plays on the template's devices.
+        let workspace = self
+            .docs
+            .iter()
+            .find(|d| d.id == doc_id)
+            .map(|d| d.model.ws().id);
+        if let (Some(template), Some(workspace)) = (template, workspace)
+            && self
+                .eng
+                .config
+                .machine
+                .workspaces
+                .contains_key(&template.to_string())
+            && self.eng.config.machine.copy_workspace(template, workspace)
+        {
+            self.eng.save_machine();
+        }
         // Before the doc's patches first resolve, so the default mapping leaves them alone.
         if let Some(devices) = devices {
             self.apply_imported_devices(doc_id, devices);
@@ -3002,6 +3222,9 @@ impl Control {
                 issue.cue_id,
                 None,
             );
+        }
+        if let Some(message) = template_failed {
+            cx.record(LogKind::Document, LogLevel::Warn, message, None, None);
         }
         if duplicate {
             cx.log(
@@ -3375,7 +3598,9 @@ impl Control {
 
     /// Requests, saves and autosaves still being worked on, the engine's and every doc's.
     pub fn docs_busy(&self) -> usize {
-        self.eng.docs.busy() + self.docs.iter().map(|d| d.file.busy()).sum::<usize>()
+        self.eng.docs.busy()
+            + self.eng.templates.busy()
+            + self.docs.iter().map(|d| d.file.busy()).sum::<usize>()
     }
 
     /// The show file the first doc's workspace is saved to, if it has one.

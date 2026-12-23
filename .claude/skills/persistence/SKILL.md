@@ -1,6 +1,6 @@
 ---
 name: persistence
-description: "Load when changing or reviewing how a show is saved, backed up, autosaved, recovered, opened or closed, or per-machine settings.json (engine/crates/engine/src/persist/, control/docs.rs; core backup.rs, recovery.rs, settings.rs). Stored media path form is skill show-file-format."
+description: "Load when changing or reviewing how a show is saved, backed up, autosaved, recovered, opened or closed, workspace templates, or per-machine settings.json (engine persist/, control/docs.rs, templates.rs; core backup.rs, recovery.rs, settings.rs). Stored media path form is skill show-file-format."
 ---
 
 # Persistence: save, backup, recovery, documents, settings
@@ -28,6 +28,7 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 
 ```
 <app-support>/openLab/settings.json                                       per-machine settings
+<app-support>/openLab/Templates/<name>.openlab                            workspace templates
 <show folder>/<show name> backups/<time>.openlab                           rolling backups, beside the show file
 <app-support>/openLab/Recovery/<workspace-id>-<path-hash>.openlab         autosave of a saved show
 <app-support>/openLab/Recovery/<workspace-id>.openlab                     autosave of a never-saved show
@@ -92,6 +93,14 @@ Details of the replace:
 - `open_recovery` binds to that file, as `open` with `restore`, so relative media resolves, Save goes to the file and the app reopens it next launch, only when all hold: it is the current autosave, not one set aside; `decide_recovery` says it is newer than the file; `show_path` is absolute, at most 4096 bytes, and hashes to the hash in the file's name; the file reads, loads and holds the entry's workspace id; no other doc holds it.
 - Otherwise it is **untitled**: a save chooses a path, the autosave stays until then, and a Save As clears the never-saved autosave of the workspace id. When it named a file that could not be used, a `recovery_untitled` notice says why. A file that does not answer holds up the whole request, as an `open` would (`io`, past the read timeout).
 
+## Workspace templates (`control/templates.rs`, `persist/templates.rs`)
+- **A name becomes a path only after `check_template_name`** (core), on every request and on `default_template` as settings are loaded. A name finds its file by listing the folder (exact, else case and form ignored), so nothing is opened, replaced or deleted outside it.
+- **Only a regular file is read** (`load_template`: `symlink_metadata` first). A link is never followed or written through; rename and delete act on the link itself.
+- **Saving never touches the doc**: a clone of its model, media made absolute (`absolute_media`), a fresh id, Edit Mode. An existing file is replaced atomically; a new one is put in place with `rename_no_replace`. The file of an open workspace is refused (`already_open`) for save, rename and delete.
+- **Machine settings follow by id**: the source workspace's entry is copied to the template's id on save, and the template's to the new workspace's before its patches first resolve.
+- **Two threads.** List, save, rename, delete and set-default run on `openlab-templates`, one at a time, timed by `stall_clock`; a stuck one is abandoned and answered `io`. They never take the document slot. Reading a template for a new workspace is a document-worker job (`DocJob::Template`).
+- **`new` never fails for its default** (`DocSource::New`): any failure to read it, a timeout included, opens the blank workspace built at the request, with a `template_unavailable` notice and a warn log row. While an abandoned template read is still stuck, `new` does not start another. The setting is kept.
+
 ## Documents in the control loop (`control/docs.rs`)
 Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open another doc beside the others; nothing is replaced.
 - `import_qlab` opens a workspace converted from a QLab 5 file the same way, untitled and dirty; `inspect_qlab` reads one for its report. Both are document reads on the worker (skill `qlab-import`).
@@ -126,6 +135,7 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - **Shutdown** writes a final recovery file for every doc with unsaved changes, waited for, and must come before the docs are dropped (see `references/writer-queue.md`).
 
 ## Per-machine settings (WS-06, WS-07)
+`default_template` (a template name; absent: blank) is set by `set_default_template`, follows a rename and is cleared by a delete.
 `settings.json` is never part of a show file. Settings that travel with the show (hotkeys, the autosave and backup boxes, OSC and plain-text ports, passcode) stay in the show file. App preferences are machine settings: `autosave_interval` (seconds, 5 to 600, default 30), `log_level` (0 to 3) and `duplicate_osc_ms` (0 to 1000, default 100), read and set with `preferences` / `set_preferences`.
 
 ```json

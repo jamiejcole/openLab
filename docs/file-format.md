@@ -328,6 +328,10 @@ Limits: the file is at most 2 MiB, at most 256 patches of each kind, 16 passcode
 
 **Patch file** (`.openlabpatch`): `{ "openlab_patch": 1, "kind": "audio" | "network" | "route" | "stage", "patch": {...}, "mapping": {...}?, "display": {...}? }`, one patch as in sections 4.4 and 4.5, one route (4.8, with `display`: where it is shown on this Mac) or one stage (4.7, without its mask) (an audio patch with where it plays on this Mac). Dropped on a settings page of its kind it is added as a new patch with a fresh id and a name no other patch of the kind has (a number from 2 is appended when needed); a dropped stage's regions get fresh ids and no route. Same size and range checks as above.
 
+### 4.12 Workspace templates
+
+A template is an ordinary show file with no keys of its own, `<name>.openlab` in the `Templates` folder beside the machine's settings; its name is the file's. openLab writes it in Edit Mode (no `show_mode`), with an `id` of its own and every media reference absolute (section 4.3), so it refers to the files where they are. A new workspace made from it has a fresh `id` and the default name. Which template `new` copies is `default_template` in the per-machine settings, not part of any show file.
+
 
 ## 5. Cues
 

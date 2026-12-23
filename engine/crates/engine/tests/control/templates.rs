@@ -1,0 +1,868 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Workspace templates through the control loop on the offline driver: list, save, new from,
+//! default, rename and delete, with the Templates folder and the settings in a temp folder.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use crate::common::{Env, env};
+use crate::show::device::device;
+use crate::show::*;
+use openlab_core::protocol::{
+    ClientMessage, DocId, ErrorCode, OkBody, Outcome, Request, ResultData, ServerMessage,
+    TransportAction, WireWarning,
+};
+use openlab_core::{
+    Command, CueKind, CueList, CueProperty, MediaRef, PatchMapping, Workspace, load_show, save_show,
+};
+use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::control::{ControlConfig, DocHook};
+use openlab_engine::persist::load_machine_settings_checked;
+
+/// A hook a test can make block, on the worker that runs it.
+#[derive(Clone, Default)]
+struct Gate {
+    armed: Arc<AtomicBool>,
+    entered: Arc<AtomicBool>,
+    open: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl Gate {
+    fn hook(&self) -> DocHook {
+        let gate = self.clone();
+        DocHook(Arc::new(move || {
+            if gate.armed.load(Ordering::SeqCst) {
+                gate.entered.store(true, Ordering::SeqCst);
+                let (open, changed) = &*gate.open;
+                let mut open = open.lock().unwrap();
+                while !*open {
+                    open = changed.wait(open).unwrap();
+                }
+            }
+        }))
+    }
+
+    fn release(&self) {
+        self.armed.store(false, Ordering::SeqCst);
+        *self.open.0.lock().unwrap() = true;
+        self.open.1.notify_all();
+    }
+}
+
+/// Releases the workers a test held, so a failing assertion leaves none waiting.
+struct Release(Vec<Gate>);
+
+impl Drop for Release {
+    fn drop(&mut self) {
+        for gate in &self.0 {
+            gate.release();
+        }
+    }
+}
+
+struct Rig {
+    s: OfflineShow,
+    env: Env,
+}
+
+fn mixer4() -> openlab_audio::MixerConfig {
+    let mut m = mixer_config();
+    m.output_channels = 4;
+    m
+}
+
+fn rig_tweak(ws: Workspace, env: Env, tweak: impl FnOnce(&mut ControlConfig)) -> Rig {
+    let mut c = config(&ws);
+    c.devices = vec![device("Offline", 4)];
+    c.app_dirs = Some(env.dirs.clone());
+    let (loaded, writable) = load_machine_settings_checked(&env.dirs);
+    c.machine = loaded.settings;
+    c.machine_writable = writable;
+    tweak(&mut c);
+    let mut s = OfflineShow::new(ws, mixer4(), c).unwrap();
+    s.settle_media();
+    Rig { s, env }
+}
+
+fn rig(ws: Workspace) -> Rig {
+    rig_tweak(ws, env(), |_| {})
+}
+
+fn memos(cues: &[u128]) -> Workspace {
+    workspace(cues.iter().map(|&n| cue(n, CueKind::Memo)).collect())
+}
+
+fn folder(r: &Rig) -> PathBuf {
+    r.env.dirs.templates_dir()
+}
+
+fn file(r: &Rig, name: &str) -> PathBuf {
+    folder(r).join(format!("{name}.openlab"))
+}
+
+/// Puts a template on disk as another run of the engine would have left it.
+fn put(r: &Rig, name: &str, ws: &Workspace) {
+    fs::create_dir_all(folder(r)).unwrap();
+    fs::write(file(r, name), save_show(ws).unwrap()).unwrap();
+}
+
+fn request(s: &mut OfflineShow, request: Request) -> Outcome {
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request { id, request });
+    assert_eq!(s.stalls(), 0, "a worker did not answer in time");
+    result_of(replies)
+}
+
+fn result_of(replies: Vec<ServerMessage>) -> Outcome {
+    replies
+        .into_iter()
+        .find_map(|m| match m {
+            ServerMessage::Result { outcome, .. } => Some(outcome),
+            _ => None,
+        })
+        .expect("no result")
+}
+
+fn ok(outcome: Outcome) -> Option<ResultData> {
+    match outcome {
+        Outcome::Ok(OkBody { data, .. }) => data,
+        Outcome::Error(e) => panic!("{e:?}"),
+    }
+}
+
+fn code(outcome: Outcome) -> ErrorCode {
+    match outcome {
+        Outcome::Error(e) => e.code,
+        Outcome::Ok(ok) => panic!("{ok:?}"),
+    }
+}
+
+fn save_as_template(r: &mut Rig, name: &str, replace: bool) -> Outcome {
+    request(
+        &mut r.s,
+        Request::SaveTemplate {
+            name: name.into(),
+            replace,
+        },
+    )
+}
+
+fn set_default(r: &mut Rig, name: Option<&str>) -> Outcome {
+    request(
+        &mut r.s,
+        Request::SetDefaultTemplate {
+            name: name.map(str::to_owned),
+        },
+    )
+}
+
+/// `(name, valid)` of every template, and the default.
+fn listing(r: &mut Rig) -> (Vec<(String, bool)>, Option<String>) {
+    match ok(request(&mut r.s, Request::ListTemplates)) {
+        Some(ResultData::Templates {
+            templates,
+            default,
+            folder: listed,
+            ..
+        }) => {
+            assert_eq!(Path::new(&listed), folder(r));
+            (
+                templates.into_iter().map(|t| (t.name, t.valid)).collect(),
+                default,
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+fn names(r: &mut Rig) -> Vec<String> {
+    listing(r).0.into_iter().map(|t| t.0).collect()
+}
+
+fn opened(outcome: Outcome) -> DocId {
+    match ok(outcome) {
+        Some(ResultData::Opened { doc }) => doc,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Opens a workspace with `new` or `new_from_template`, closing the others so that the
+/// first doc's accessors show it.
+fn open_new(r: &mut Rig, how: Request) -> DocId {
+    let doc = opened(request(&mut r.s, how));
+    for other in r.s.control().doc_ids() {
+        if other != doc {
+            r.s.close_doc(other, true).unwrap();
+        }
+    }
+    r.s.settle_media();
+    doc
+}
+
+fn from(name: &str) -> Request {
+    Request::NewFromTemplate {
+        name: Some(name.into()),
+    }
+}
+
+fn warnings_of(r: &Rig, doc: DocId) -> Vec<WireWarning> {
+    r.s.control().doc(doc).unwrap().warnings().to_vec()
+}
+
+fn told_unavailable(r: &Rig, doc: DocId, name: &str) -> bool {
+    warnings_of(r, doc).iter().any(|w| {
+        matches!(w, WireWarning::Notice { code, message, .. }
+            if code == "template_unavailable" && message.contains(name))
+    })
+}
+
+fn cue_count(r: &Rig, doc: DocId) -> usize {
+    r.s.control().doc(doc).unwrap().workspace().cues().count()
+}
+
+fn command(r: &mut Rig, command: Command) {
+    let id = r.s.request_id();
+    let replies = r.s.send(ClientMessage::Command {
+        id,
+        command: Box::new(command),
+        coalesce: None,
+    });
+    ok(result_of(replies));
+}
+
+fn files_under(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).into_iter().flatten() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    // The settings are written on their own thread, at any moment.
+    found.retain(|p| !p.to_string_lossy().contains("settings.json"));
+    found.sort();
+    found
+}
+
+#[test]
+fn flow_1_save_and_reuse() {
+    let path = wav(&dc(48_000, 0.5));
+    let mut ws = workspace(vec![audio(1, &path, 0), cue(2, CueKind::Memo)]);
+    ws.cue_lists.push(CueList {
+        id: openlab_core::CueListId(uuid::Uuid::from_u128(901)),
+        name: "Second".into(),
+        ..ws.cue_lists[0].clone()
+    });
+    ws.cue_lists[1].cues = vec![cue(3, CueKind::Memo)];
+    ws.settings.cue_templates.insert(
+        "memo".into(),
+        openlab_core::Cue {
+            pre_wait: 2.5,
+            ..cue(4, CueKind::Memo)
+        },
+    );
+    let env = env();
+    let show = env.show_path();
+    let mut r = rig_tweak(ws.clone(), env, |_| {});
+    ok(request(
+        &mut r.s,
+        Request::SetPatchMapping {
+            patch: patch_id(),
+            mapping: Some(PatchMapping {
+                device: "Offline".into(),
+                channels: vec![2, 3],
+                system: false,
+            }),
+        },
+    ));
+    ok(request(
+        &mut r.s,
+        Request::SaveAs {
+            path: show.to_string_lossy().into_owned(),
+        },
+    ));
+    // Unsaved edits.
+    command(
+        &mut r,
+        Command::SetCueProperty {
+            id: id(2),
+            property: CueProperty::Name {
+                value: "edited".into(),
+            },
+        },
+    );
+    let doc = r.s.control().doc_ids()[0];
+    let document = |r: &Rig| r.s.control().doc(doc).unwrap().snapshot().document;
+    let before = (document(&r), r.s.control().revision());
+    let show_files = files_under(&r.env.show_dir());
+    let recovery = files_under(&r.env.dirs.recovery_dir());
+    let text = fs::read(&show).unwrap();
+
+    ok(save_as_template(&mut r, "Tour", false));
+
+    assert_eq!((document(&r), r.s.control().revision()), before);
+    assert!(before.0.dirty && before.0.can_undo);
+    assert_eq!(files_under(&r.env.show_dir()), show_files);
+    assert_eq!(files_under(&r.env.dirs.recovery_dir()), recovery);
+    assert_eq!(fs::read(&show).unwrap(), text);
+    let template = load_show(&fs::read_to_string(file(&r, "Tour")).unwrap())
+        .unwrap()
+        .workspace;
+    assert_ne!(template.id, ws.id);
+    assert!(!template.show_mode);
+
+    let new = open_new(&mut r, from("Tour"));
+    let snapshot = r.s.control().doc(new).unwrap().snapshot();
+    assert_eq!(snapshot.document.path, None);
+    assert!(!snapshot.document.dirty && !snapshot.document.can_undo);
+    let got = &snapshot.workspace;
+    assert_eq!(got.name, Workspace::UNTITLED);
+    assert!(got.id != ws.id && got.id != template.id);
+    assert_eq!(got.cue_lists, template.cue_lists);
+    assert_eq!(got.cue_lists.len(), 2);
+    assert_eq!(got.find_cue(id(2)).unwrap().name, "edited");
+    assert_eq!(got.settings.cue_templates["memo"].pre_wait, 2.5);
+    assert_eq!(got.settings.osc_access, ws.settings.osc_access);
+    // The patch plays on the same device outputs.
+    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.run(2000);
+    assert!(r.s.channel(0).iter().all(|&x| x == 0.0));
+    assert!(first_nonzero(&r.s.channel(2)).is_some());
+    // And this machine remembers it for the new workspace.
+    let workspace = got.id;
+    drop(r.s);
+    let settings = load_machine_settings_checked(&r.env.dirs).0.settings;
+    assert_eq!(
+        settings
+            .patch_mapping(workspace, patch_id())
+            .unwrap()
+            .channels,
+        vec![2, 3]
+    );
+}
+
+#[test]
+fn flow_2_replace_and_names() {
+    let mut r = rig(memos(&[1]));
+    ok(save_as_template(&mut r, "Tour", false));
+    let first = fs::read(file(&r, "Tour")).unwrap();
+    command(
+        &mut r,
+        Command::RenameWorkspace {
+            name: "changed".into(),
+        },
+    );
+    for name in ["Tour", "TOUR", "tour"] {
+        assert_eq!(
+            code(save_as_template(&mut r, name, false)),
+            ErrorCode::AlreadyExists
+        );
+    }
+    assert_eq!(fs::read(file(&r, "Tour")).unwrap(), first);
+    ok(save_as_template(&mut r, "tour", true));
+    assert_ne!(fs::read(file(&r, "Tour")).unwrap(), first);
+    assert_eq!(names(&mut r), ["Tour"]);
+    for name in ["", "a/b", "..", "nul"] {
+        assert_eq!(
+            code(save_as_template(&mut r, name, true)),
+            ErrorCode::BadRequest,
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn flow_3_default() {
+    let mut r = rig(memos(&[1, 2]));
+    ok(save_as_template(&mut r, "Tour", false));
+    ok(set_default(&mut r, Some("TOUR")));
+    assert_eq!(listing(&mut r).1.as_deref(), Some("Tour"));
+    let doc = open_new(&mut r, Request::New {});
+    assert_eq!(cue_count(&r, doc), 2);
+    assert!(warnings_of(&r, doc).is_empty());
+    assert!(!r.s.control().is_unsaved());
+    // Blank stays reachable while there is a default.
+    let blank = open_new(&mut r, Request::NewFromTemplate { name: None });
+    assert_eq!(cue_count(&r, blank), 0);
+    ok(set_default(&mut r, None));
+    assert_eq!(listing(&mut r).1, None);
+    let doc = open_new(&mut r, Request::New {});
+    assert_eq!(cue_count(&r, doc), 0);
+    // The choice is in the settings file for the next run.
+    ok(set_default(&mut r, Some("Tour")));
+    drop(r.s);
+    let settings = load_machine_settings_checked(&r.env.dirs).0.settings;
+    assert_eq!(settings.default_template.as_deref(), Some("Tour"));
+}
+
+#[test]
+fn flow_4_default_gone_while_a_cue_plays() {
+    let path = wav(&dc(48_000 * 4, 0.5));
+    let mut r = rig(workspace(vec![audio(1, &path, 0)]));
+    put(&r, "Tour", &memos(&[5]));
+    ok(set_default(&mut r, Some("Tour")));
+    let playing = r.s.control().doc_ids()[0];
+    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.run(500);
+    fs::remove_file(file(&r, "Tour")).unwrap();
+
+    let doc = opened(request(&mut r.s, Request::New {}));
+
+    assert_eq!(cue_count(&r, doc), 0);
+    assert!(told_unavailable(&r, doc, "Tour"));
+    assert_eq!(r.s.control().doc_ids(), [playing, doc]);
+    let before = r.s.channel(0).len();
+    r.s.run(500);
+    assert!(r.s.channel(0)[before..].iter().all(|&x| x != 0.0));
+    assert_eq!(listing(&mut r).1.as_deref(), Some("Tour"), "kept");
+}
+
+#[test]
+fn a_default_that_cannot_be_read_gives_a_blank_workspace_and_keeps_the_choice() {
+    let mut r = rig(memos(&[1]));
+    let good = save_show(&memos(&[5])).unwrap();
+    let outside = r.env.show_dir().join("outside.openlab");
+    fs::write(&outside, &good).unwrap();
+    fs::create_dir_all(folder(&r)).unwrap();
+    let path = file(&r, "Tour");
+    type Make<'a> = Box<dyn Fn(&Path) + 'a>;
+    let mut kinds: Vec<(&str, Make)> = vec![
+        ("damaged", Box::new(|p| fs::write(p, "{ no").unwrap())),
+        ("not text", Box::new(|p| fs::write(p, [0xff, 0]).unwrap())),
+        (
+            "oversized",
+            Box::new(|p| {
+                let file = fs::File::create(p).unwrap();
+                file.set_len(openlab_core::MAX_SHOW_FILE_BYTES as u64 + 1)
+                    .unwrap();
+            }),
+        ),
+        ("a folder", Box::new(|p| fs::create_dir(p).unwrap())),
+    ];
+    #[cfg(unix)]
+    {
+        // A link to a good show outside the folder is not followed.
+        kinds.push((
+            "a link",
+            Box::new(|p| std::os::unix::fs::symlink(&outside, p).unwrap()),
+        ));
+        kinds.push((
+            "a FIFO",
+            Box::new(|p| {
+                let made = std::process::Command::new("mkfifo").arg(p).status();
+                assert!(made.unwrap().success());
+            }),
+        ));
+    }
+    for (what, make) in kinds {
+        fs::write(&path, &good).unwrap();
+        ok(set_default(&mut r, Some("Tour")));
+        fs::remove_file(&path).unwrap();
+        make(&path);
+
+        let doc = opened(request(&mut r.s, Request::New {}));
+
+        assert_eq!(cue_count(&r, doc), 0, "{what}");
+        assert!(told_unavailable(&r, doc, "Tour"), "{what}");
+        r.s.close_doc(doc, true).unwrap();
+        // Named explicitly it is an error, and nothing opens.
+        let open = r.s.control().doc_ids();
+        let refused = code(request(&mut r.s, from("Tour")));
+        assert!(
+            matches!(refused, ErrorCode::Io | ErrorCode::BadShowFile),
+            "{what}: {refused:?}"
+        );
+        assert_eq!(r.s.control().doc_ids(), open, "{what}");
+        assert_eq!(listing(&mut r).1.as_deref(), Some("Tour"), "{what}");
+        if path.symlink_metadata().unwrap().is_dir() {
+            fs::remove_dir(&path).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+    }
+    assert_eq!(fs::read_to_string(&outside).unwrap(), good);
+}
+
+#[test]
+fn a_default_on_a_stuck_volume_opens_blank_after_the_timeout_and_then_at_once() {
+    let gate = Gate::default();
+    let time = ProbeTime::new();
+    let env = env();
+    let hook = gate.hook();
+    let clock = time.clock();
+    let mut r = rig_tweak(memos(&[1]), env, |c| {
+        c.doc_hook = Some(hook);
+        c.stall_clock = clock;
+    });
+    let _release = Release(vec![gate.clone()]);
+    put(&r, "Tour", &memos(&[5, 6]));
+    ok(set_default(&mut r, Some("Tour")));
+    gate.armed.store(true, Ordering::SeqCst);
+
+    let id = r.s.request_id();
+    let advanced = AtomicBool::new(false);
+    let replies = r.s.send_until(
+        ClientMessage::Request {
+            id,
+            request: Request::New {},
+        },
+        |c| {
+            if gate.entered.load(Ordering::SeqCst) && !advanced.swap(true, Ordering::SeqCst) {
+                time.advance(Duration::from_secs(21));
+            }
+            c.doc_ids().len() == 2
+        },
+    );
+    let doc = opened(result_of(replies));
+    assert_eq!(cue_count(&r, doc), 0);
+    assert!(told_unavailable(&r, doc, "Tour"));
+    r.s.close_doc(doc, true).unwrap();
+
+    // The first read is still stuck: the next New does not try another, which would now
+    // succeed.
+    gate.armed.store(false, Ordering::SeqCst);
+    let again = opened(request(&mut r.s, Request::New {}));
+    assert!(told_unavailable(&r, again, "Tour"));
+    assert_eq!(cue_count(&r, again), 0, "nothing was read");
+    r.s.close_doc(again, true).unwrap();
+
+    // The volume answers: the default is read again.
+    gate.release();
+    assert!(r.s.wait_for(|c| c.stuck_doc_workers() == 0));
+    let doc = opened(request(&mut r.s, Request::New {}));
+    assert_eq!(cue_count(&r, doc), 2);
+}
+
+#[test]
+fn a_stuck_listing_holds_up_no_open_and_times_out() {
+    let gate = Gate::default();
+    let time = ProbeTime::new();
+    let env = env();
+    let hook = gate.hook();
+    let clock = time.clock();
+    let mut r = rig_tweak(memos(&[1]), env, |c| {
+        c.template_hook = Some(hook);
+        c.stall_clock = clock;
+    });
+    let _release = Release(vec![gate.clone()]);
+    put(&r, "Tour", &memos(&[5]));
+    let show = r.env.show_path();
+    fs::write(&show, save_show(&memos(&[7, 8])).unwrap()).unwrap();
+    gate.armed.store(true, Ordering::SeqCst);
+
+    let (tx, mut listed) = openlab_engine::control::reply_channel();
+    let id = r.s.request_id();
+    let message = ClientMessage::Request {
+        id,
+        request: Request::ListTemplates,
+    };
+    r.s.control_mut()
+        .handle(openlab_engine::control::Inbox::Client { message, reply: tx });
+    assert!(r.s.wait_for(|_| gate.entered.load(Ordering::SeqCst)));
+
+    let id = r.s.request_id();
+    let replies = r.s.send_until(
+        ClientMessage::Request {
+            id,
+            request: Request::Open {
+                path: show.to_string_lossy().into_owned(),
+                recovery: None,
+            },
+        },
+        |c| c.doc_ids().len() == 2,
+    );
+    opened(result_of(replies));
+    assert!(listed.try_recv().is_err(), "still listing");
+
+    gate.armed.store(false, Ordering::SeqCst);
+    time.advance(Duration::from_secs(21));
+    assert!(r.s.wait_for(|c| c.docs_busy() == 0));
+    let answer = std::iter::from_fn(|| listed.try_recv().ok()).collect();
+    assert_eq!(code(result_of(answer)), ErrorCode::Io);
+    // A fresh thread takes the next one.
+    assert_eq!(names(&mut r), ["Tour"]);
+}
+
+#[test]
+fn flow_5_a_damaged_template_is_listed_invalid_and_can_be_deleted() {
+    let mut r = rig(memos(&[1]));
+    put(&r, "Good", &memos(&[5]));
+    fs::write(file(&r, "Bad"), "garbage").unwrap();
+    assert_eq!(
+        listing(&mut r).0,
+        [("Bad".to_owned(), false), ("Good".to_owned(), true)]
+    );
+    assert_eq!(
+        code(set_default(&mut r, Some("Bad"))),
+        ErrorCode::BadShowFile
+    );
+    assert_eq!(code(set_default(&mut r, Some("Gone"))), ErrorCode::NotFound);
+    assert_eq!(listing(&mut r).1, None);
+    assert_eq!(code(request(&mut r.s, from("Bad"))), ErrorCode::BadShowFile);
+    ok(request(
+        &mut r.s,
+        Request::DeleteTemplate { name: "Bad".into() },
+    ));
+    assert_eq!(names(&mut r), ["Good"]);
+    let doc = open_new(&mut r, from("good"));
+    assert_eq!(cue_count(&r, doc), 1);
+}
+
+#[test]
+fn flow_6_rename_and_delete_follow_the_default() {
+    let mut r = rig(memos(&[1]));
+    ok(save_as_template(&mut r, "One", false));
+    ok(save_as_template(&mut r, "Two", false));
+    ok(set_default(&mut r, Some("One")));
+    let rename = |r: &mut Rig, name: &str, new_name: &str| {
+        request(
+            &mut r.s,
+            Request::RenameTemplate {
+                name: name.into(),
+                new_name: new_name.into(),
+            },
+        )
+    };
+    let two = fs::read(file(&r, "Two")).unwrap();
+    for taken in ["Two", "TWO"] {
+        assert_eq!(code(rename(&mut r, "One", taken)), ErrorCode::AlreadyExists);
+    }
+    assert_eq!(fs::read(file(&r, "Two")).unwrap(), two);
+    ok(rename(&mut r, "One", "Uno"));
+    assert_eq!(listing(&mut r).1.as_deref(), Some("Uno"));
+    ok(rename(&mut r, "uno", "UNO"));
+    assert_eq!(names(&mut r), ["Two", "UNO"]);
+    assert_eq!(listing(&mut r).1.as_deref(), Some("UNO"));
+    assert_eq!(code(rename(&mut r, "One", "Three")), ErrorCode::NotFound);
+    let delete =
+        |r: &mut Rig, name: &str| request(&mut r.s, Request::DeleteTemplate { name: name.into() });
+    ok(delete(&mut r, "uno"));
+    assert_eq!(listing(&mut r), (vec![("Two".to_owned(), true)], None));
+    assert_eq!(code(delete(&mut r, "UNO")), ErrorCode::NotFound);
+}
+
+#[test]
+fn flow_7_media_stays_where_it_is() {
+    let env = env();
+    let audio_file = env.show_dir().join("tone.wav");
+    fs::copy(wav(&dc(48_000, 0.5)), &audio_file).unwrap();
+    let mut cue_ = audio(1, &audio_file, 0);
+    if let CueKind::Audio { media, .. } = &mut cue_.kind {
+        *media = Some(MediaRef::new("tone.wav"));
+    }
+    let show = env.show_path();
+    let ws = workspace(vec![cue_]);
+    fs::write(&show, save_show(&ws).unwrap()).unwrap();
+    let path = show.clone();
+    let mut r = rig_tweak(ws, env, |c| c.show_path = Some(path));
+
+    ok(save_as_template(&mut r, "Tour", false));
+    let doc = open_new(&mut r, from("Tour"));
+
+    let media = |r: &Rig, doc| {
+        let ws = r.s.control().doc(doc).unwrap().workspace();
+        openlab_core::media_of_cues(ws)[0].1.clone()
+    };
+    assert_eq!(Path::new(media(&r, doc).as_str()), audio_file);
+    assert_eq!(files_under(&folder(&r)), [file(&r, "Tour")], "no copy");
+    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.run(2000);
+    assert!(first_nonzero(&r.s.channel(0)).is_some());
+
+    // Moved: broken in the next one; relink finds it.
+    r.s.transport(TransportAction::HardStopAll);
+    r.s.run(500);
+    let moved = r.env.root.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    fs::rename(&audio_file, moved.join("tone.wav")).unwrap();
+    let doc = open_new(&mut r, from("Tour"));
+    let broken = |r: &Rig, doc| {
+        !r.s.control()
+            .doc(doc)
+            .unwrap()
+            .snapshot()
+            .problems
+            .is_empty()
+    };
+    assert!(broken(&r, doc));
+    ok(request(
+        &mut r.s,
+        Request::Relink {
+            folder: moved.to_string_lossy().into_owned(),
+            preview: false,
+        },
+    ));
+    r.s.settle_media();
+    assert!(!broken(&r, doc));
+}
+
+#[test]
+fn flow_9_saving_a_template_changes_nothing_that_plays() {
+    let path = wav(&dc(48_000 * 4, 0.5));
+    let mut r = rig(workspace(vec![audio(1, &path, 0)]));
+    r.s.transport(TransportAction::Start { cue: id(1) });
+    r.s.run(500);
+    ok(save_as_template(&mut r, "Tour", false));
+    r.s.run(500);
+    let out = r.s.channel(0);
+    let start = first_nonzero(&out).unwrap();
+    assert!(out[start..].iter().all(|&x| x == out[start]));
+}
+
+#[test]
+fn no_name_reaches_outside_the_templates_folder() {
+    let mut r = rig(memos(&[1]));
+    put(&r, "Tour", &memos(&[5]));
+    let victim = r.env.dirs.templates_dir().with_file_name("victim.openlab");
+    fs::write(&victim, save_show(&memos(&[9])).unwrap()).unwrap();
+    let bytes = fs::read(&victim).unwrap();
+    let before = files_under(r.env.root.path());
+    let absolute = victim.with_extension("").to_string_lossy().into_owned();
+    for bad in [
+        "../victim",
+        "..\\victim",
+        absolute.as_str(),
+        "x/../../victim",
+        "..\u{2215}victim",
+        "..\u{FF0F}victim",
+        "CON",
+        "com1.x",
+        ".hidden",
+        "victim:stream",
+        "a\0b",
+    ] {
+        let name = || bad.to_owned();
+        for request_ in [
+            Request::SaveTemplate {
+                name: name(),
+                replace: true,
+            },
+            from(bad),
+            Request::RenameTemplate {
+                name: name(),
+                new_name: "Taken".into(),
+            },
+            Request::RenameTemplate {
+                name: "Tour".into(),
+                new_name: name(),
+            },
+            Request::DeleteTemplate { name: name() },
+            Request::SetDefaultTemplate { name: Some(name()) },
+        ] {
+            let what = format!("{request_:?}");
+            assert_eq!(
+                code(request(&mut r.s, request_)),
+                ErrorCode::BadRequest,
+                "{what}"
+            );
+        }
+    }
+    assert_eq!(files_under(r.env.root.path()), before);
+    assert_eq!(fs::read(&victim).unwrap(), bytes);
+}
+
+#[test]
+fn a_failed_save_leaves_the_old_template_whole() {
+    let full = Arc::new(AtomicBool::new(false));
+    let fault = Arc::clone(&full);
+    let mut r = rig_tweak(memos(&[1]), env(), |c| c.template_write_fault = Some(fault));
+    ok(save_as_template(&mut r, "Tour", false));
+    let before = (
+        files_under(&folder(&r)),
+        fs::read(file(&r, "Tour")).unwrap(),
+    );
+    let after = |r: &Rig| (files_under(&folder(r)), fs::read(file(r, "Tour")).unwrap());
+    command(&mut r, Command::RenameWorkspace { name: "new".into() });
+
+    full.store(true, Ordering::SeqCst);
+    assert_eq!(code(save_as_template(&mut r, "Tour", true)), ErrorCode::Io);
+    assert_eq!(
+        code(save_as_template(&mut r, "Other", false)),
+        ErrorCode::Io
+    );
+    assert_eq!(after(&r), before);
+
+    full.store(false, Ordering::SeqCst);
+    let mut read_only = fs::metadata(file(&r, "Tour")).unwrap().permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(file(&r, "Tour"), read_only).unwrap();
+    assert_eq!(code(save_as_template(&mut r, "Tour", true)), ErrorCode::Io);
+    assert_eq!(after(&r), before);
+}
+
+#[test]
+fn the_file_of_an_open_workspace_is_not_changed_under_it() {
+    let mut r = rig(memos(&[1]));
+    put(&r, "Tour", &memos(&[5]));
+    let bytes = fs::read(file(&r, "Tour")).unwrap();
+    let path = file(&r, "Tour").to_string_lossy().into_owned();
+    opened(request(
+        &mut r.s,
+        Request::Open {
+            path,
+            recovery: None,
+        },
+    ));
+    for request_ in [
+        Request::SaveTemplate {
+            name: "Tour".into(),
+            replace: true,
+        },
+        Request::DeleteTemplate {
+            name: "Tour".into(),
+        },
+        Request::RenameTemplate {
+            name: "Tour".into(),
+            new_name: "Other".into(),
+        },
+    ] {
+        assert_eq!(code(request(&mut r.s, request_)), ErrorCode::AlreadyOpen);
+    }
+    assert_eq!(fs::read(file(&r, "Tour")).unwrap(), bytes);
+}
+
+#[test]
+fn a_default_cannot_be_chosen_where_settings_cannot_be_written() {
+    let env = env();
+    let mut r = rig_tweak(memos(&[1]), env, |c| c.machine_writable = false);
+    put(&r, "Tour", &memos(&[5]));
+    assert_eq!(code(set_default(&mut r, Some("Tour"))), ErrorCode::Io);
+    assert_eq!(listing(&mut r).1, None);
+    assert!(!r.env.dirs.settings_path().exists());
+    // New from a template still works, mapping its patches as any new workspace's.
+    let doc = open_new(&mut r, from("Tour"));
+    assert_eq!(cue_count(&r, doc), 1);
+}
+
+#[test]
+fn a_listing_is_capped() {
+    let mut r = rig(memos(&[1]));
+    fs::create_dir_all(folder(&r)).unwrap();
+    for n in 0..205 {
+        fs::write(file(&r, &format!("t{n:03}")), "x").unwrap();
+    }
+    match ok(request(&mut r.s, Request::ListTemplates)) {
+        Some(ResultData::Templates {
+            templates, warning, ..
+        }) => {
+            assert_eq!(templates.len(), 200);
+            assert!(warning.is_some());
+        }
+        other => panic!("{other:?}"),
+    }
+}

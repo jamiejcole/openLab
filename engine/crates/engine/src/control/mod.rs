@@ -51,6 +51,7 @@ mod qlab;
 mod reports;
 pub mod runner;
 mod stages;
+mod templates;
 mod tick;
 mod timecode_in;
 mod transport;
@@ -242,6 +243,11 @@ pub struct ControlConfig {
     pub save_hook: Option<SaveHook>,
     /// Called on the document worker before each read (tests only).
     pub doc_hook: Option<DocHook>,
+    /// Called on the templates thread before each request (tests only).
+    pub template_hook: Option<DocHook>,
+    /// Test support: while true, writing a template fails part way, as on a full disk.
+    #[cfg(any(test, feature = "test-support"))]
+    pub template_write_fault: Option<Arc<AtomicBool>>,
     /// A document read that has not answered after this long fails with `io` and its worker is
     /// replaced (a stalled network volume), like [`Self::probe_timeout`].
     pub doc_timeout: Duration,
@@ -342,6 +348,9 @@ impl ControlConfig {
             local_zone: wall_clock::LocalZone::fixed(0),
             save_hook: None,
             doc_hook: None,
+            template_hook: None,
+            #[cfg(any(test, feature = "test-support"))]
+            template_write_fault: None,
             doc_timeout: DOC_TIMEOUT,
             relink_limits: crate::persist::ScanLimits::default(),
             copy: copy_media::CopyConfig::default(),
@@ -482,6 +491,8 @@ struct Engine {
     out: Outbound,
     /// The document worker (one read at a time, engine-wide) and the save writer.
     docs: Docs,
+    /// Workspace template requests, on a thread of their own.
+    templates: templates::Templates,
     /// Copies of media into show folders (one at a time, engine-wide).
     copies: copy_media::Copies,
     config: ControlConfig,
@@ -887,6 +898,7 @@ impl Control {
             unwritable_warned: false,
             out: Outbound::new(outbound),
             docs,
+            templates: templates::Templates::default(),
             copies,
             config,
             rate,
@@ -1653,6 +1665,12 @@ fn device_notice(code: &str, message: String, device: &str) -> WireWarning {
 fn request_name(r: &Request) -> &'static str {
     match r {
         Request::New { .. } => "new",
+        Request::ListTemplates => "list_templates",
+        Request::SaveTemplate { .. } => "save_template",
+        Request::NewFromTemplate { .. } => "new_from_template",
+        Request::RenameTemplate { .. } => "rename_template",
+        Request::DeleteTemplate { .. } => "delete_template",
+        Request::SetDefaultTemplate { .. } => "set_default_template",
         Request::Open { .. } => "open",
         Request::OpenRecovery { .. } => "open_recovery",
         Request::ScanRecovery => "scan_recovery",
