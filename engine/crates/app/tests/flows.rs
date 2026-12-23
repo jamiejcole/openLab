@@ -7817,7 +7817,7 @@ fn open_list_window(s: &mut Screen) {
 
 /// A list window opens on the cue standing by, as the Mac's: its first Down goes on from there.
 #[test]
-fn down_in_a_new_list_window_goes_on_from_the_cue_stands_by() {
+fn down_in_a_new_list_window_goes_on_from_the_cue_standing_by() {
     let mut s = Screen::workspace();
     s.add_waits(&[5.0, 5.0, 5.0, 5.0]);
     let third = s.row(&title_at(&s, 2)).center();
