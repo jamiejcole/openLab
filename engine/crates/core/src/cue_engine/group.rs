@@ -713,6 +713,8 @@ impl CueEngine {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
                     cx.secs(*duration, &self.config)
                 }
+                // Round a looping path until it is stopped.
+                CueKind::Network { send, .. } if send.loops() => return None,
                 CueKind::Network { send, .. } => cx.secs(send.duration, &self.config),
                 // No duration: it runs until it is stopped, with no length.
                 CueKind::Mic { duration, .. } if *duration > 0.0 => {

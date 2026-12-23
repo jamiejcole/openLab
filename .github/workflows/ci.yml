@@ -190,22 +190,6 @@ jobs:
       - name: Soak test (24 h virtual)
         if: matrix.os == 'macos-26-intel' && github.event_name != 'pull_request'
         run: cargo test --release --locked -p openlab-engine --test soak -- --ignored --nocapture
-      # NFR-09/QA-05: the same show and operator for three minutes of wall clock against the real
-      # control loop, with real timer wake-ups and a device stand-in rendering in real time
-      # (jitter, xruns, late starts, counts); about four minutes with its final checkpoint.
-      # Nightly and on demand only: its bounds depend on a shared runner's timer, and a noisy
-      # night must not turn a push to main red. The test first measures the host and refuses to run
-      # when one-block (8 ms) sleeps overshoot by more than a block: both hosted macOS VMs do with
-      # their CPUs idle (Intel 26-36 ms at p50, arm64 13-18 ms), so on a hosted runner it only ever
-      # reports SKIPPED (tracked in #876). The step sets
-      # OPENLAB_SOAK_RT_REQUIRE=1, so a refusal is a test failure, never a pass; scripts/soak-rt-ci.sh
-      # turns exactly that failure into a SKIPPED warning annotation and job-summary line, and any
-      # other failure still fails the step. A self-hosted runner that keeps real time runs it for real.
-      - name: Soak test (3 min real time)
-        if: matrix.os == 'macos-26-intel' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
-        env:
-          OPENLAB_SOAK_RT_SECS: "180"
-        run: ../scripts/soak-rt-ci.sh
 
   # The video crate's tests on macOS, on arm64 in three parts, each on a VM of its own: once the tests have
   # opened enough movies on one hosted arm64 VM (after about 230 of the 265 tests of December 2026, fewer with

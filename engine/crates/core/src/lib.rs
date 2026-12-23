@@ -18,6 +18,7 @@ mod cue_index;
 mod effects;
 mod fade_curve;
 mod fade_path;
+pub mod first_frame;
 mod history;
 mod limits;
 mod media_copy;

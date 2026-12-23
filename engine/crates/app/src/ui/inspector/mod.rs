@@ -10,6 +10,7 @@ mod controls;
 pub mod effects;
 mod fade;
 mod fade_geometry;
+mod fade_path;
 pub mod fade_rate;
 mod geometry;
 mod io;
@@ -18,6 +19,7 @@ mod list;
 mod mic;
 mod midi;
 mod network;
+mod network_fade;
 mod scrub;
 mod text;
 mod time_loops;
@@ -78,6 +80,7 @@ impl Tab {
                 | Self::TimeLoops
                 | Self::Geometry
                 | Self::Text
+                | Self::Network
                 | Self::FadeGeometry
                 | Self::AudioFx
         )
@@ -228,7 +231,8 @@ struct Draft {
     /// Typed into a type's template (the settings' Cue Templates), not a cue on the list.
     template: Option<Template>,
     /// Esc ends the typing and sends what was typed (a Text cue's words, which on the Mac are
-    /// each an edit as they are typed); else it drops it.
+    /// each an edit as they are typed, and the notes beside GO, which its Esc keeps); else it
+    /// drops it.
     kept: bool,
 }
 
@@ -323,6 +327,8 @@ pub struct State {
     /// The drag of a Geometry tab's number or picture under way.
     scrub: Option<scrub::Scrub>,
     levels: levels::Picked,
+    /// The canvas of a Fade's path: its tool, view and chosen points.
+    path: fade_path::Canvas,
     /// How high the Triggers tab's rows were when last drawn.
     triggers_height: f32,
     wave: time_loops::WaveState,
@@ -358,6 +364,8 @@ pub struct State {
     pub list_page: list::Page,
     /// What is typed in one of that list's fields.
     list_draft: Option<list::Draft>,
+    /// A save or close waits for what is typed in a list's field: it ends as it is next drawn.
+    list_end_asked: bool,
     /// What the I/O tab's output-format line reads from: this machine's devices and where each
     /// patch plays, as last answered, and what the devices and warnings were when last asked.
     devices: io::Devices,
@@ -369,10 +377,29 @@ impl State {
         self.tab == Tab::Triggers
     }
 
-    /// Esc: what was typed is thrown away, but for a Text cue's words.
+    /// Esc: what was typed is thrown away, but for a Text cue's words and the notes beside GO.
     pub fn cancel_typing(&mut self) {
         self.draft.take_if(|d| !d.kept);
         self.list_draft = None;
+    }
+
+    /// Asks a list's field with something typed to end it as it is next drawn, as Return in it
+    /// would. False when nothing is typed there.
+    pub(super) fn ask_list_end(&mut self) -> bool {
+        self.list_end_asked = self.list_draft.is_some();
+        self.list_end_asked
+    }
+
+    /// Nothing is waited for any more: the field keeps the keys.
+    pub(super) fn forget_list_end(&mut self) {
+        self.list_end_asked = false;
+    }
+
+    /// The inspector has been drawn since [`Self::ask_list_end`].
+    pub(super) fn list_ended(&mut self) {
+        if std::mem::take(&mut self.list_end_asked) {
+            self.list_draft = None;
+        }
     }
 
     /// Whether text is being typed in one of its fields.
@@ -445,6 +472,11 @@ impl State {
         (draft.id == field_id(chosen.key, name)).then_some(draft.text.as_str())
     }
 
+    /// Selects every point of the path whose canvas has the keys, if one does.
+    pub fn select_points(&mut self) -> bool {
+        self.path.select_all()
+    }
+
     fn take_keys(&mut self, id: Id) {
         self.keys.push(id);
     }
@@ -489,6 +521,7 @@ pub fn settle(ctx: &egui::Context, view: &mut View<'_>) {
     if let Some(popped) = view.win.inspector.pop_asked.take() {
         view.win.inspector.set_popped(popped, ctx);
     }
+    view.win.inspector.path.frame_ended();
     let pass = ctx.cumulative_pass_nr();
     if let Some(draft) = view.win.inspector.draft.take_if(|d| d.pass != pass) {
         send(view, draft);
@@ -500,7 +533,9 @@ pub fn commit_now(view: &mut View<'_>) {
     if let Some(draft) = view.win.inspector.draft.take() {
         send(view, draft);
     }
-    if let Some(cell) = view.win.editing.take() {
+    let cells = view.win.list_windows.iter_mut();
+    let cells: Vec<_> = cells.filter_map(|w| w.take_editing()).collect();
+    for cell in view.win.editing.take().into_iter().chain(cells) {
         view.commit(cell.cue, cell.field, &cell.text);
     }
 }
@@ -836,7 +871,7 @@ fn typed_in(
             commit: Box::new(commit),
             pass,
             template: view.win.inspector.template.clone(),
-            kept: name == strings::TEXT_FIELD,
+            kept: name == strings::TEXT_FIELD || name == crate::ui::masthead::NOTES_FIELD,
         });
         if let Some(old) = old {
             send(view, old);
@@ -998,6 +1033,7 @@ const TAB_MARGIN: Margin = Margin {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     view.win.inspector.keys.clear();
+    crate::ui::curve::set_home(ui);
     let look = view.look;
     let doc = view.doc;
     let all = selected(doc, &view.win.selection);
@@ -1045,11 +1081,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let shown = tabs.iter().position(|t| *t == view.win.inspector.tab);
     // Levels is marked while the cue sends a channel anywhere, as on the Mac.
     let routed = !chosen.many() && routed(chosen.first());
+    // A Fade that follows its path leaves its curve and levels alone.
+    let along_path = !chosen.many() && fade_path::follows(view, chosen.first());
     let parts: Vec<ctl::Tab<'_>> = tabs
         .iter()
         .map(|t| ctl::Tab {
             title: strings::tab(*t),
             marked: *t == Tab::Levels && routed,
+            off: along_path && matches!(t, Tab::Curve | Tab::FadeLevels),
         })
         .collect();
     let (picked, room) = strip(ui, view, whole, &parts, shown);
@@ -1153,7 +1192,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let tab = view.win.inspector.tab;
     if tab.fills() {
         // A Geometry tab's columns and preview run to the tab's edges.
-        let edges = matches!(tab, Tab::Geometry | Tab::FadeGeometry);
+        let edges = matches!(tab, Tab::Geometry | Tab::Network | Tab::FadeGeometry);
         let margin = if edges { Margin::ZERO } else { TAB_MARGIN };
         Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.set_min_size(ui.available_size());
@@ -1164,6 +1203,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 Tab::TimeLoops => time_loops::show(ui, view, chosen),
                 Tab::Geometry => geometry::show(ui, view, chosen),
                 Tab::Text => text::show(ui, view, chosen),
+                Tab::Network => network::show(ui, view, chosen),
                 Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
                 Tab::AudioFx if matches!(chosen.first().kind, CueKind::Fade { .. }) => {
                     fade_rate::show(ui, view, chosen);
@@ -1206,7 +1246,6 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             Tab::LoadTime => controls::load_time(ui, view, chosen),
             Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
             Tab::Devamp => controls::devamp(ui, view, chosen),
-            Tab::Network => network::show(ui, view, chosen),
             Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
             Tab::VideoFx => controls::video_fx(ui),
@@ -1217,6 +1256,7 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             | Tab::TimeLoops
             | Tab::Geometry
             | Tab::Text
+            | Tab::Network
             | Tab::FadeGeometry
             | Tab::AudioFx => {}
         });
@@ -1315,7 +1355,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     );
     view.win.tools = frames;
     // The whole panic: it also ends the typing and a hotkey's recording there.
-    if shown.escape {
+    for _ in 0..shown.escapes {
         let panic = super::actions::Action::Panic;
         view.out.push(Do::Press(keys::Press::Act(panic)));
     }

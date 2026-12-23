@@ -637,8 +637,12 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         templatesPane.inspector.effectWindows.commitTyping()
         await edits.answered()
         for pane in panes { await pane.pending?.value }
+        // The patch editors share the message: theirs does not take the place of this window's own.
+        let ownRefusal = edits.refusedSince(mark) ? model.message : nil
+        let editorsTaken = await commitEditors()
+        if let ownRefusal { model.message = ownRefusal }
         let paneRefusal = pane?.messageLabel.stringValue ?? ""
-        guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return true }
+        guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return editorsTaken }
         if window?.isVisible == true || returnsOnRefusal { bringBack(model.message ?? paneRefusal) }
         return false
     }

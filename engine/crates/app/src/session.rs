@@ -111,9 +111,16 @@ pub struct Session {
     events: std_mpsc::Receiver<Event>,
     thread: Option<JoinHandle<()>>,
     next_conn: u64,
+    /// The folder that holds the engine's `openLab/`.
+    app_support: std::path::PathBuf,
 }
 
 impl Session {
+    /// The folder that holds the engine's `openLab/`, its crash reports among it.
+    pub fn app_support(&self) -> &std::path::Path {
+        &self.app_support
+    }
+
     /// Starts the thread, which finds or starts the engine and opens the app connection.
     pub fn start(launch: EngineLaunch, wake: Waker) -> io::Result<Self> {
         let (orders, inbox) = mpsc::unbounded_channel();
@@ -123,6 +130,7 @@ impl Session {
             .enable_io()
             .enable_time()
             .build()?;
+        let app_support = launch.app_support.clone();
         let thread = std::thread::Builder::new()
             .name("openlab-session".to_owned())
             .spawn(move || runtime.block_on(run(launch, inbox, outbox)))?;
@@ -131,6 +139,7 @@ impl Session {
             events,
             thread: Some(thread),
             next_conn: APP.0 + 1,
+            app_support,
         })
     }
 

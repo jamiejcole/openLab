@@ -196,6 +196,18 @@ extension VideoCueTests {
 
     // MARK: Flow: Width, line spacing and the size readout
 
+    /// Return in the Width and Line spacing boxes gives the keys back, so Space is GO again.
+    func testReturnInTheTextBoxesGivesTheKeysBack() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        try typeInto(textPanel.widthField, "600")
+        XCTAssertFalse(wc.window?.firstResponder is NSText, "Width")
+        await soon("600") { self.textKind(id)?["width"]?.doubleValue == 600 }
+        try typeInto(textPanel.spacingField, "2")
+        XCTAssertFalse(wc.window?.firstResponder is NSText, "Line spacing")
+        await soon("2") { self.textKind(id)?["line_spacing"]?.doubleValue == 2 }
+    }
+
     /// A width of 600 makes the picture 600 wide and the readout says so; clearing it returns to auto; line spacing
     /// moves the lines apart (the picture grows); a width of 0, a negative or a non-number is refused with the
     /// field restored; an absurd width marks the cue broken ("invalid size"), which clears when it is fixed.

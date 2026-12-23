@@ -92,23 +92,21 @@ pub fn host_problem(host: &str) -> Option<&'static str> {
     }
 }
 
-/// Longest network interface name: the system's own limit (`IFNAMSIZ` 16, less the terminator).
-pub const MAX_INTERFACE_BYTES: usize = 15;
+/// Longest network interface name, in characters: the longest Windows gives an adapter.
+pub const MAX_INTERFACE_CHARS: usize = 256;
 
 /// Why `name` cannot name a network interface, or none. A name is what the system calls the
-/// interface (`en0`, `eth0`, `wlp3s0`): up to 15 ASCII letters, digits and `. _ - :`, so it can
-/// be handed to the socket layer as it is. Whether such an interface exists on this computer is
-/// asked when a message is sent, not here: a show moves between computers.
+/// interface (`en0`, `wlp3s0`, or Windows' `Ethernet 2`), so it may be any text of up to
+/// [`MAX_INTERFACE_CHARS`] characters with no control character. Whether such an interface
+/// exists on this computer is asked when a message is sent, not here: a show moves between
+/// computers.
 pub fn interface_problem(name: &str) -> Option<&'static str> {
     if name.is_empty() {
         Some("an interface name is not empty; leave the interface automatic instead")
-    } else if name.len() > MAX_INTERFACE_BYTES {
-        Some("an interface name is at most 15 bytes")
-    } else if !name
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
-    {
-        Some("an interface name is made of letters, digits and . _ - :")
+    } else if name.chars().count() > MAX_INTERFACE_CHARS {
+        Some("an interface name is at most 256 characters")
+    } else if name.chars().any(char::is_control) {
+        Some("an interface name cannot contain control characters")
     } else {
         None
     }
@@ -386,11 +384,6 @@ fn field_words(field: &str) -> (String, bool) {
         "fps" => ("send rate (1 to 120 messages a second)", false),
         "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
         "fade_to" => ("fade end value (at most 1,000,000,000 either way)", false),
-        "fade_from_y" => (
-            "fade start Y value (at most 1,000,000,000 either way)",
-            false,
-        ),
-        "fade_to_y" => ("fade end Y value (at most 1,000,000,000 either way)", false),
         "fade_shape" => ("built-in fade shape", false),
         "rate" | "rate.to" => ("playback rate (0.03 to 33)", false),
         "slices.time" => ("slice markers", true),

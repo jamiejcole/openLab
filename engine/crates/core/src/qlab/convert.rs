@@ -1925,8 +1925,8 @@ impl Converter<'_, '_> {
     /// A Network cue's duration, fade, rate, values and number type (`duration`, `fadeType` 0 no
     /// fade / 1 one value / 2 two, `fps`, `startValue`, `endValue`, `fadingFloats`, and the
     /// `upShape` of its `fade`). A fade whose message lacks its token becomes a resend, as
-    /// openLab would show it broken; a 2D fade keeps only its X values and a straight line, QLab's
-    /// path being a drawing openLab has no place for. Values outside openLab's ranges are put at
+    /// openLab would show it broken; a 2D fade comes without its path, how QLab writes its points
+    /// not being known, so it is broken until one is drawn. Values outside openLab's ranges are put at
     /// their nearest end.
     fn network_send(
         &mut self,
@@ -1967,10 +1967,11 @@ impl Converter<'_, '_> {
             }
         }
         if send.fade_type == NetworkFadeType::Fade2d {
-            self.note(
+            self.note_as(
                 Some(common),
                 QlabNoteKind::FadeCurve,
-                "Its 2D fade's path was not kept: X runs from the start to the end value and Y from 0 to 1, in straight lines.",
+                QlabNoteSeverity::Error,
+                "Its 2D fade's path was not kept, so it does not play until a path is drawn on its Settings tab.",
             );
         } else if send.fade_type == NetworkFadeType::Fade1d {
             let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;

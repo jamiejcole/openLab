@@ -42,6 +42,7 @@
 //! comes back by itself. A picture the stage host cannot decode breaks only its own cue, with a
 //! notice. The control thread never waits on the stage host.
 
+mod one_file;
 mod primes;
 mod sequence;
 
@@ -49,7 +50,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use openlab_core::protocol::LogLevel;
-use openlab_core::stage_link::{PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
+use openlab_core::stage_link::{FileId, PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
 use openlab_core::video_probe::ProbeReport;
 
 use super::media::{PictureReady, Probe};
@@ -136,6 +137,8 @@ struct Live {
     ends: Option<SampleTime>,
     /// The stage host said its file is open (since the load was last sent).
     opened: bool,
+    /// Which file that is, for a movie (`one_file.rs`).
+    shows: Option<FileId>,
     /// Where it is, for progress: playing from sample `.0` (`Some`), or held (`None`), at `.1`
     /// seconds into its action then; `None` until it first plays.
     motion: Option<(Option<SampleTime>, f64)>,
@@ -426,6 +429,9 @@ pub(super) struct Pictures {
     primes: primes::Primes,
     /// Cues started together that wait for a picture among them to open.
     sequence: sequence::Sequences,
+    /// Files whose picture and sound were opened from two files: how many times, from when
+    /// (`one_file.rs`).
+    mixed: BTreeMap<String, (u32, SampleTime)>,
     /// Pictures were being tried alone after crashes at the last look (`trials_ended`).
     on_trial: bool,
     /// Pictures the stage host reported failed, for their doc's next tick, and whether their
@@ -792,12 +798,13 @@ impl Engine {
 
     /// The stage host has `picture`'s file open; `true` if it was opened ahead (the docs then
     /// open their next).
-    pub(super) fn picture_opened(&mut self, picture: u64) -> bool {
-        if self.prime_opened(picture) {
+    pub(super) fn picture_opened(&mut self, picture: u64, file: Option<FileId>) -> bool {
+        if self.prime_opened(picture, file) {
             return true;
         }
         if let Some(l) = self.pictures.live.get_mut(&picture) {
             l.opened = true;
+            l.shows = file;
         }
         false
     }
@@ -2197,12 +2204,19 @@ impl DocCx<'_> {
         if !go {
             return false;
         }
+        if self.mixed(id) && self.open_again(id, fx) {
+            return false;
+        }
+        let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+            return false;
+        };
         let Some(w) = l.wait.take() else {
             return false;
         };
         let (cue, run) = (l.cue, l.run);
         let on = w.at.max(self.now());
         self.play_from(cue, run, w, on, fx);
+        self.hold_to_one_file(id, fx);
         true
     }
 
@@ -2379,11 +2393,11 @@ impl DocCx<'_> {
             },
         ) = self.picture_load(cue, offset)?;
         let primed = self.take_picture_prime(cue, &load, file.as_ref());
-        let (id, opened) = match &primed {
-            Some((id, opened, _)) => (*id, *opened),
+        let (id, opened, shows) = match &primed {
+            Some((id, p)) => (*id, p.opened, p.shows),
             None => {
                 self.eng.pictures.next += 1;
-                (self.eng.pictures.next, false)
+                (self.eng.pictures.next, false, None)
             }
         };
         if let ToStage::Load { picture, .. } = &mut load {
@@ -2404,6 +2418,7 @@ impl DocCx<'_> {
                 ramps: BTreeMap::new(),
                 ends: None,
                 opened,
+                shows,
                 suspected: 0,
                 suspected_at: None,
                 held_back: false,
@@ -2426,9 +2441,9 @@ impl DocCx<'_> {
             l.suspected = count;
             l.suspected_at = Some(since);
         }
-        match primed {
+        match primed.map(|(_, p)| p.load) {
             // Already on the stage host: only a geometry edited since it was opened goes.
-            Some((_, _, ToStage::Load { geometry: was, .. })) => {
+            Some(ToStage::Load { geometry: was, .. }) => {
                 if let ToStage::Load { geometry, .. } = load
                     && geometry != was
                 {

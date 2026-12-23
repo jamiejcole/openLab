@@ -1170,8 +1170,6 @@
                     "number_type": "integers",
                     "fade_from": -10.0,
                     "fade_to": 100.0,
-                    "fade_from_y": 0.0,
-                    "fade_to_y": 1.0,
                     "fade_curve": {
                       "type": "custom",
                       "parameter": 1.0,
@@ -1181,6 +1179,23 @@
                           "v": 0.8
                         }
                       ]
+                    },
+                    "path": {
+                      "points": [
+                        {
+                          "x": -30.0,
+                          "y": -20.0
+                        },
+                        {
+                          "x": 0.0,
+                          "y": 30.5
+                        }
+                      ],
+                      "width": 100.0,
+                      "height": 80.0,
+                      "origin": "bottom_left",
+                      "smooth": true,
+                      "loop": false
                     }
                   }
                 },

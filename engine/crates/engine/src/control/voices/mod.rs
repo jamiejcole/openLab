@@ -25,9 +25,11 @@ use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
-    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide,
-    ShapedRamp, Slice, Speed, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
+    GainTarget, KeptFile, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, Speed, StreamHandle, StreamRequest, VoiceId, VoiceStart,
+    total_frames,
 };
+use openlab_core::stage_link::FileId;
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
     FadeCurve, FadeSpec, Input, LevelParam, PatchId, RampCurve, RampShape, RateLine, RunId,
@@ -564,6 +566,13 @@ struct Ready {
     source: Option<Arc<Source>>,
 }
 
+impl Ready {
+    /// Which file its stream has open, for a movie on a volume that tells.
+    fn file_open(&self) -> Option<FileId> {
+        self.source.as_deref()?.kept()?.id()
+    }
+}
+
 /// A file a voice's stream reads: its probe and what the disk worker opens. The catalog may
 /// forget a file once no cue names it (a relink), while a voice still plays it.
 pub(super) struct Source {
@@ -573,6 +582,14 @@ pub(super) struct Source {
 }
 
 impl Source {
+    /// Its file as its streams keep it, for a movie's sound.
+    fn kept(&self) -> Option<&KeptFile> {
+        match &self.media {
+            Media::Track(t) => Some(&t.kept),
+            _ => None,
+        }
+    }
+
     /// `None` for a reader, which cannot be opened again.
     fn of(probe: &Arc<media::Ready>, media: &Media) -> Option<Arc<Self>> {
         Some(Arc::new(Source {
@@ -940,6 +957,31 @@ impl Voices {
             matches!(&r.phase, Phase::Waiting { prepared: Some(p), .. }
                 if p.stream.handle.is_primed())
         })
+    }
+
+    /// Which file the sound of run `run`, loaded and not started, has open, if it is known, and
+    /// how far into its action it was loaded.
+    pub fn loaded_file(&self, run: RunId) -> Option<(FileId, SampleTime)> {
+        let r = self.recs.get(self.by_run.get(&run)?)?;
+        match &r.phase {
+            Phase::Waiting {
+                prepared: Some(p), ..
+            } => Some((p.file_open()?, r.offset)),
+            _ => None,
+        }
+    }
+
+    /// Whether the sound of run `run` reads `file`, as far as can be told. Still to be opened:
+    /// `true`, and it fails unheard if it then finds another ([`Self::file_refused`]).
+    pub fn must_read(&self, run: RunId, file: FileId) -> bool {
+        let source = self.source_of(run);
+        (source.as_deref().and_then(Source::kept)).is_none_or(|kept| kept.must_be(file))
+    }
+
+    /// Whether the sound of run `run` found another file than [`Self::must_read`] asked for.
+    pub fn file_refused(&self, run: RunId) -> bool {
+        let source = self.source_of(run);
+        (source.as_deref().and_then(Source::kept)).is_some_and(KeptFile::refused)
     }
 
     pub fn primed(&self) -> impl Iterator<Item = CueId> + '_ {

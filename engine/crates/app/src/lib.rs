@@ -20,6 +20,7 @@ pub mod applog;
 pub mod client;
 pub mod cues;
 pub mod effects;
+pub mod fade_path;
 pub mod geometry;
 pub mod instance;
 pub mod levels;

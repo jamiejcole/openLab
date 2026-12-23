@@ -46,8 +46,21 @@ pub enum Icon {
     /// A view drawn smaller or larger: a magnifier with a minus or a plus.
     ZoomOut,
     ZoomIn,
+    /// The same in a ring, for a canvas of its own.
+    Less,
+    More,
     /// Back to the beginning: a bar with a triangle pointing at it.
     ToStart,
+    /// The tools of a Fade's path: a dashed box, a pencil, a ring, two halves one over the other
+    /// and side by side with the way they change places, a clockwise arrow, and an arrow both
+    /// ways.
+    SelectBox,
+    Pencil,
+    Ring,
+    FlipVertical,
+    FlipHorizontal,
+    Turn,
+    Reverse,
 }
 
 struct Pen<'a> {
@@ -171,6 +184,15 @@ pub fn drawing(icon: Icon) -> Option<&'static str> {
         | Icon::Reset
         | Icon::ZoomOut
         | Icon::ZoomIn
+        | Icon::Less
+        | Icon::More
+        | Icon::SelectBox
+        | Icon::Pencil
+        | Icon::Ring
+        | Icon::FlipVertical
+        | Icon::FlipHorizontal
+        | Icon::Turn
+        | Icon::Reverse
         | Icon::ToStart => return None,
     })
 }
@@ -233,10 +255,7 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
                 pen.dot(x, 0.5, 0.1);
             }
         }
-        Icon::Reset => {
-            pen.arc(0.5, 0.5, 0.34, 0.1, 0.85);
-            pen.fill(&[(0.38, 0.06), (0.62, 0.17), (0.4, 0.3)]);
-        }
+        Icon::Reset => turned(&pen, false),
         Icon::Locked | Icon::Unlocked => {
             pen.solid(0.22, 0.46, 0.78, 0.9);
             let lift = if icon == Icon::Locked { 0.0 } else { 0.12 };
@@ -330,11 +349,81 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
                 pen.line(&[(0.42, 0.28), (0.42, 0.56)]);
             }
         }
+        Icon::Less | Icon::More => {
+            pen.circle(0.5, 0.5, 0.45);
+            pen.line(&[(0.28, 0.5), (0.72, 0.5)]);
+            if icon == Icon::More {
+                pen.line(&[(0.5, 0.28), (0.5, 0.72)]);
+            }
+        }
+        Icon::SelectBox => {
+            for (a, b) in [(0.08, 0.2), (0.32, 0.44), (0.56, 0.68), (0.8, 0.92)] {
+                for edge in [0.08, 0.92] {
+                    pen.line(&[(a, edge), (b, edge)]);
+                    pen.line(&[(edge, a), (edge, b)]);
+                }
+            }
+        }
+        Icon::Pencil => {
+            pen.fill(&[
+                (0.07, 0.97),
+                (0.13, 0.8),
+                (0.66, 0.25),
+                (0.76, 0.35),
+                (0.22, 0.9),
+            ]);
+            pen.dot(0.82, 0.19, 0.075);
+        }
+        Icon::Ring => pen.circle(0.5, 0.5, 0.41),
+        Icon::FlipVertical => flipped(&pen, |along, across| (across, along)),
+        Icon::FlipHorizontal => flipped(&pen, |along, across| (along, across)),
+        Icon::Turn => turned(&pen, true),
+        Icon::Reverse => {
+            pen.line(&[(0.05, 0.5), (0.95, 0.5)]);
+            pen.line(&[(0.34, 0.09), (0.05, 0.5), (0.34, 0.91)]);
+            pen.line(&[(0.66, 0.09), (0.95, 0.5), (0.66, 0.91)]);
+        }
         Icon::ToStart => {
             pen.solid(0.14, 0.18, 0.28, 0.82);
             pen.fill(&[(0.86, 0.18), (0.86, 0.82), (0.3, 0.5)]);
         }
     }
+}
+
+/// Three quarters of a ring, its arrow at the top.
+fn turned(pen: &Pen, clockwise: bool) {
+    let x = |x: f32| if clockwise { x } else { 1.0 - x };
+    if clockwise {
+        pen.arc(0.46, 0.585, 0.39, 0.24, 1.07);
+    } else {
+        pen.arc(0.54, 0.585, 0.39, -0.07, 0.76);
+    }
+    pen.line(&[(x(0.44), 0.05), (x(0.68), 0.25), (x(0.44), 0.46)]);
+}
+
+/// Two triangles back to back and an arrow both ways beside them; `at` gives a place along the
+/// arrow and across it.
+fn flipped(pen: &Pen, at: impl Fn(f32, f32) -> (f32, f32)) {
+    let thin = Pen {
+        stroke: Stroke::new(pen.stroke.width * 0.7, pen.colour),
+        ..*pen
+    };
+    for first in [true, false] {
+        let along = |a: f32| if first { a } else { 1.0 - a };
+        thin.line(&[
+            at(along(0.42), 0.36),
+            at(along(0.42), 0.9),
+            at(along(0.04), 0.9),
+            at(along(0.42), 0.36),
+            at(along(0.42), 0.9),
+        ]);
+        pen.fill(&[
+            at(along(0.24), 0.03),
+            at(along(0.06), 0.14),
+            at(along(0.24), 0.25),
+        ]);
+    }
+    thin.line(&[at(0.15, 0.14), at(0.85, 0.14)]);
 }
 
 fn draw_kind(pen: &Pen, kind: &str) {

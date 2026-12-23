@@ -28,6 +28,9 @@ pub enum Action {
     /// The Timecode Status window, one for the app.
     TimecodeStatus,
     About,
+    Help,
+    CrashReports,
+    Licences,
     Close,
     CloseAll,
     Save,

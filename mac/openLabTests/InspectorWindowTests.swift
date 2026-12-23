@@ -106,6 +106,32 @@ final class InspectorWindowTests: ListWindowHarness {
         await assertEventually { (try? self.nameText(self.wc.cueList, self.intro)) == "Intro" }
     }
 
+    /// Popped out with the Basics tab in front, hidden and shown again → its window is the key one → Space is GO,
+    /// not a space in the box that comes first; a box clicked into keeps it.
+    func testSpaceIsGOFromTheInspectorPoppedOutAndShownAgain() async throws {
+        wc.cueList.selectAsUser([intro])
+        await assertEventually { self.wc.store.engineHeads[self.list] == self.intro }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+        clickPop()
+        let window = try XCTUnwrap(wc.inspectorWindow?.window)
+        keyWindowOverride = window
+        app.isTextEditing = { (window.firstResponder as? NSText)?.isEditable == true }
+        let space = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+        XCTAssertFalse(window.firstResponder is NSText, "no box has the caret")
+        wc.setVisible(.inspector, false)
+        XCTAssertFalse(window.isVisible)
+        wc.setVisible(.inspector, true)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.firstResponder is NSText, "nor when it is shown again")
+        XCTAssertNil(app.handleKeyDown(space), "GO takes it")
+        await assertEventually { self.wc.store.cueStates[self.intro]?.state.isActive == true }
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.nameField))
+        XCTAssertNotNil(app.handleKeyDown(space), "typed in the box")
+    }
+
     /// Checklist: popped out → its pop-in button → the inspector returns under the list at its previous height
     /// and tab; the separate window is gone.
     func testPopInReturnsTheInspectorAtItsHeightAndTab() async throws {

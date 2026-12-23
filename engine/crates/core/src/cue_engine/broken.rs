@@ -1620,6 +1620,9 @@ fn facts_of<'w>(
                     reason: issue.to_string(),
                 });
             }
+            if send.path_too_short() {
+                fixed.push(CueProblem::PathTooShort);
+            }
             (!fixed.is_empty()).then_some(NetworkFacts { fixed })
         }
         _ => None,

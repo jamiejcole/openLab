@@ -237,6 +237,11 @@ pub const COL_INTERFACE: &str = "Interface";
 /// An empty interface: the system chooses the connection.
 pub const INTERFACE_AUTOMATIC: &str = "Automatic";
 
+/// One of this computer's interfaces in the pop-up: its name and address.
+pub fn interface_item(name: &str, address: std::net::Ipv4Addr) -> String {
+    format!("{name} ({address})")
+}
+
 /// An interface a destination names that this machine does not have.
 pub fn interface_missing(name: &str) -> String {
     format!("{name} \u{2014} missing")

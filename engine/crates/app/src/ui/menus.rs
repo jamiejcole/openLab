@@ -313,5 +313,14 @@ fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
 
 fn help(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
+    let item = |items: &mut Items<'_, '_>, ui: &mut Ui, action| {
+        items.item(ui, action, strings::action(action), true);
+    };
+    item(items, ui, Action::Help);
+    ui.add(egui::Separator::default().spacing(9.0));
+    item(items, ui, Action::CrashReports);
+    ui.add(egui::Separator::default().spacing(9.0));
+    item(items, ui, Action::Licences);
+    ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::About, words::ABOUT, true);
 }

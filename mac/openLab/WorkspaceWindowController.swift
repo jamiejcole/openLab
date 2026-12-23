@@ -1010,7 +1010,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if let popped = inspectorWindow {
                 // Popped out, the inspector's view is never hidden: Show Mode only locks it, and the
                 // toggle shows or hides its window.
-                if !isShowMode { visible ? popped.window?.orderFront(nil) : popped.window?.orderOut(nil) }
+                if !isShowMode { visible ? popped.show() : popped.window?.orderOut(nil) }
             } else {
                 if !visible { inspector.endGestures() }
                 inspector.view.isHidden = !visible

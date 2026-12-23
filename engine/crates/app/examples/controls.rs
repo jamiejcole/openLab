@@ -371,14 +371,17 @@ fn tabs(ui: &mut Ui, _: Rect) -> Response {
         controls::Tab {
             title: "Basics",
             marked: false,
+            off: false,
         },
         controls::Tab {
             title: "Triggers",
             marked: false,
+            off: false,
         },
         controls::Tab {
             title: "Levels",
             marked: true,
+            off: false,
         },
     ];
     controls::tab_strip(ui, "tabs", &tabs, Some(0));

@@ -136,6 +136,8 @@ pub struct CueEngine {
     preview_seen: Option<BTreeMap<CueId, preview_fade::Seen>>,
     /// The workspace limits as the preview last saw them.
     preview_limits: Option<LevelLimits>,
+    /// Points of 2D fades previewed lately, by their Network cue: they are sent at its rate.
+    preview_points: BTreeMap<CueId, preview_fade::PointPreview>,
     /// Cues being previewed (see `preview.rs`); apart from the show's runs.
     previews: BTreeMap<CueId, Preview>,
     /// Groups being previewed and the audio cues inside them that their preview plays still.
@@ -234,6 +236,7 @@ impl CueEngine {
             reverts: BTreeMap::new(),
             preview_seen: None,
             preview_limits: None,
+            preview_points: BTreeMap::new(),
             previews: BTreeMap::new(),
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),
@@ -408,6 +411,7 @@ impl CueEngine {
             self.follow_patch_edits(&mut cx);
             self.follow_fade_preview(&mut cx);
         }
+        self.send_preview_points(&mut cx);
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);
@@ -444,6 +448,9 @@ impl CueEngine {
         for tail in self.tails.values_mut() {
             tail.committed = tail.committed.min(now);
             tail.ends = tail.ends.min(limit);
+        }
+        for point in self.preview_points.values_mut() {
+            point.next = point.next.min(now);
         }
         self.patch_clock_went_back(now);
     }
@@ -484,6 +491,7 @@ impl CueEngine {
             })
             .chain(self.next_preview_end())
             .chain(self.next_tail_end())
+            .chain(self.next_preview_point())
             .min()
     }
 

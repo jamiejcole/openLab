@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, the
-//! workspace's MIDI controls, a cue's effects, which each edit changes in place, a cue list's timecode settings), held from when they are sent until the
+//! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, a
+//! path, whose points go as one list, a Network cue's fade curve, a cue's effects, which each edit
+//! changes in place, the workspace's MIDI controls, a cue list's timecode settings), held from
+//! when they are sent until the
 //! engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
@@ -11,8 +13,12 @@
 use std::borrow::Cow;
 
 use openlab_core::{
-    Command, Cue, CueListId, CueProperty, MidiControls, TimecodeSync, WorkspaceSetting,
+    Command, Cue, CueId, CueKind, CueListId, CueProperty, CurveShape, FadePath, MidiControls,
+    NetworkPath, TimecodeSync, WorkspaceSetting,
 };
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
 use super::window::Do;
 use crate::client::Call;
@@ -26,7 +32,10 @@ pub struct Sent(Vec<(Command, Call)>);
 impl Sent {
     /// Holds `command` until `call` is answered, if it sends a whole value.
     pub fn hold(&mut self, command: Command, call: Call) {
-        self.0.retain(|(_, call)| !call.is_answered());
+        // An edit of the same parts of a path stands in for the one before it, so a drag of many
+        // points on a slow engine holds one list and not one a frame.
+        self.0
+            .retain(|(before, call)| !call.is_answered() && !replaces(&command, before));
         if whole(&command) && !call.is_answered() {
             self.0.push((command, call));
         }
@@ -101,6 +110,10 @@ impl Sent {
 /// Whether the edit sends a whole value, alone or in a transaction.
 pub fn whole(command: &Command) -> bool {
     match command {
+        Command::SetCueProperty {
+            property: CueProperty::KindFields { value },
+            ..
+        } => value.contains_key(PATH) || value.contains_key(CURVE),
         Command::SetCueProperty { property, .. } => matches!(
             property,
             CueProperty::Triggers { .. }
@@ -118,6 +131,87 @@ pub fn whole(command: &Command) -> bool {
     }
 }
 
+/// The kind field a path is in, a Fade's or a Network cue's.
+const PATH: &str = "path";
+/// The kind field of a Network cue's 1D curve, which goes whole.
+const CURVE: &str = "fade_curve";
+
+/// The parts of a path the edit sets, and the cue; none for an edit of anything more.
+fn path_parts(command: &Command) -> Option<(CueId, &Map<String, Value>)> {
+    match command {
+        Command::SetCueProperty {
+            id,
+            property: CueProperty::KindFields { value },
+        } if value.len() == 1 => Some((*id, value.get(PATH)?.as_object()?)),
+        _ => None,
+    }
+}
+
+/// Whether `command` sets every value that `before` set, so that it need not be held too.
+fn replaces(command: &Command, before: &Command) -> bool {
+    if let (Command::Transaction { commands }, Command::Transaction { commands: old }) =
+        (command, before)
+    {
+        return commands.len() == old.len()
+            && commands
+                .iter()
+                .zip(old)
+                .all(|(new, old)| replaces(new, old));
+    }
+    if let (Some((id, new)), Some((of, old))) = (path_parts(command), path_parts(before)) {
+        return id == of && old.keys().all(|k| new.contains_key(k));
+    }
+    matches!((curve_of(command), curve_of(before)), (Some(id), Some(of)) if id == of)
+}
+
+/// The cue whose 1D curve alone the edit sets.
+fn curve_of(command: &Command) -> Option<CueId> {
+    match command {
+        Command::SetCueProperty {
+            id,
+            property: CueProperty::KindFields { value },
+        } if value.len() == 1 && value.contains_key(CURVE) => Some(*id),
+        _ => None,
+    }
+}
+
+/// `value` with the parts sent; `None` for parts it cannot be read with.
+fn with_parts<T: Serialize + DeserializeOwned>(value: &T, parts: &Map<String, Value>) -> Option<T> {
+    let mut all = serde_json::to_value(value).ok()?;
+    let fields = all.as_object_mut()?;
+    fields.extend(parts.iter().map(|(k, v)| (k.clone(), v.clone())));
+    serde_json::from_value(all).ok()
+}
+
+/// The kind with the path and the curve as the edit sets them.
+fn apply_kind(value: &Map<String, Value>, cue: &mut Cow<'_, Cue>) {
+    if let Some(parts) = value.get(PATH).and_then(Value::as_object) {
+        match &cue.kind {
+            CueKind::Fade { path, .. } => {
+                if let Some(new) = with_parts::<FadePath>(path, parts)
+                    && let CueKind::Fade { path, .. } = &mut cue.to_mut().kind
+                {
+                    **path = new;
+                }
+            }
+            CueKind::Network { send, .. } => {
+                if let Some(new) = with_parts::<NetworkPath>(&send.path, parts)
+                    && let CueKind::Network { send, .. } = &mut cue.to_mut().kind
+                {
+                    send.path = new;
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(curve) = value.get(CURVE)
+        && let Ok(curve) = serde_json::from_value::<CurveShape>(curve.clone())
+        && let CueKind::Network { send, .. } = &mut cue.to_mut().kind
+    {
+        send.fade_curve = curve;
+    }
+}
+
 fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
     match command {
         Command::SetCueProperty { id, property } if *id == cue.id => match property {
@@ -130,6 +224,7 @@ fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
             CueProperty::EditEffects { edit, .. } => {
                 effects::edit_kind(&mut cue.to_mut().kind, Ok(edit));
             }
+            CueProperty::KindFields { value } => apply_kind(value, cue),
             _ => {}
         },
         Command::Transaction { commands } => {

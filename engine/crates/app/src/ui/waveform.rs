@@ -142,6 +142,12 @@ impl Wave<'_> {
         if self.editable {
             self.input(ui, &response, waves, &x, &t_at, &mut drag, &mut events);
         }
+        if self.chosen_point().is_some() && !super::curve::keeps_keys(ui, response.id) {
+            events.push(Event::Marks(Marks {
+                point: None,
+                ..self.marks
+            }));
+        }
         self.zoom_and_pan(ui, &response, &t_at, &mut events);
         match &drag {
             Some(d) => {
@@ -149,6 +155,13 @@ impl Wave<'_> {
             }
             None => ui.data_mut(|m| m.remove::<Drag>(drag_id)),
         }
+        // As the marks will be: what was just chosen holds Delete at once.
+        let marked = events.iter().rev().find_map(|e| match e {
+            Event::Marks(m) => Some(m.point.is_some()),
+            _ => None,
+        });
+        let chosen = marked.unwrap_or_else(|| self.chosen_point().is_some());
+        super::curve::holds_keys(ui, response.id, chosen, false);
         self.paint(ui, rect, waves, (a, b), drag.as_ref());
         events
     }
@@ -309,7 +322,7 @@ impl Wave<'_> {
                 events.push(Event::Seek(t));
             }
         }
-        if response.has_focus() {
+        if response.has_focus() && !super::controls::menu_open(ui.ctx()) {
             let pressed = |key: Key, mods: Modifiers| ui.input_mut(|i| i.consume_key(mods, key));
             let here_start = self
                 .marks

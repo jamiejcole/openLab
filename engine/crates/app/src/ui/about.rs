@@ -47,8 +47,8 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     // Drawn inside the workspace window (the test harness), the window stands in front, so Esc
     // that reaches it is its own.
     let escape =
-        shown.escape || (ctx.embed_viewports() && ctx.input(|i| i.key_pressed(Key::Escape)));
-    if shown.escape {
+        shown.escapes > 0 || (ctx.embed_viewports() && ctx.input(|i| i.key_pressed(Key::Escape)));
+    for _ in 0..shown.escapes {
         view.out.push(Do::Act(Action::Panic));
     }
     view.win.about_open = open && !escape;

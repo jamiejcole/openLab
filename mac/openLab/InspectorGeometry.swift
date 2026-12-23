@@ -342,15 +342,15 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         commit(f)
     }
 
-    /// Esc puts the shown value back.
+    /// Esc puts the shown value back and gives the keys to the cue list, as in the other boxes.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let f = control as? NSTextField else {
+        guard selector == #selector(NSResponder.cancelOperation(_:)) else {
             // Return commits and gives the field up, so the next press on it drags.
             return control.endTyping(by: selector)
         }
         typing = nil
+        _ = control.endTyping(by: selector)
         render(shown, stage: thumbnail.stage, picture: thumbnail.picture)
-        f.currentEditor()?.selectAll(nil)
         return true
     }
 

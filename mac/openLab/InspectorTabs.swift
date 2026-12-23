@@ -583,8 +583,14 @@ final class TargetPathControl: NSPathControl {
         return LevelMatrixView.middleCut(name, width: room, font: font)
     }
 
+    /// The font the items draw in: the path control gives its components the system size whatever its
+    /// own `font` says, and a fit measured smaller leaves too many items, each squeezed mid-letter.
+    var drawnFont: NSFont {
+        (cell as? NSPathCell)?.pathComponentCells.first?.font ?? .systemFont(ofSize: NSFont.systemFontSize)
+    }
+
     private func fitItems() {
-        let font = self.font ?? .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let font = drawnFont
         let titles = fullItems.map(\.title)
         guard !titles.isEmpty, bounds.width > 0 else { return }
         if let name = fileAlone(titles, font: font), let file = fullItems.last {

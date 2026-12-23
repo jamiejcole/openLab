@@ -44,7 +44,7 @@ extension WorkspaceSettingsWindowController {
         columns.orientation = .horizontal
         columns.alignment = .top
         columns.distribution = .fillEqually
-        columns.spacing = 16
+        columns.spacing = 12
         // The two columns share the pane equally whatever their contents would ask for.
         workspace.widthAnchor.constraint(equalTo: editing.widthAnchor).isActive = true
         for row in escape { row.widthAnchor.constraint(equalTo: workspace.widthAnchor).isActive = true }
@@ -125,7 +125,8 @@ extension WorkspaceSettingsWindowController {
         row.orientation = .horizontal
         row.alignment = .firstBaseline
         row.distribution = .fill  // the words take what the field and button leave
-        row.spacing = 6
+        // Tight, so the names of the actions fit one line in the least window.
+        row.spacing = 4
         return row
     }
 

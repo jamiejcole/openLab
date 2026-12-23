@@ -58,6 +58,8 @@ impl Run<'_> {
             _ if id.starts_with("settings-") => self.of_settings(id),
             _ if id.starts_with("patch-editor-") => of_patch_editor(id),
             _ if id.starts_with("fade-") => of_fade(id),
+            // A Network cue's path has the Fade's controls.
+            _ if id.starts_with("network-path-") => of_fade(&id.replacen("network", "fade", 1)),
             _ if id.starts_with("inspector-geometry-") => of_geometry(id),
             _ if id.starts_with("inspector-") => of_inspector(id),
             _ if id.starts_with("log-") => of_log(id),
@@ -281,6 +283,16 @@ impl Run<'_> {
                 };
                 let up = step["at"][1].as_f64().unwrap_or(0.0) < 0.5;
                 self.click_words(step, &format!("{name} {}", if up { "+" } else { "-" }));
+                return true;
+            }
+            ("click", "fade-geometry-curve-path") => {
+                let path = step["at"][0].as_f64().unwrap_or(0.0) > 0.5;
+                let name = if path {
+                    strings::FADE_ALONG_PATH
+                } else {
+                    strings::FADE_ALONG_CURVE
+                };
+                self.click_words(step, name);
                 return true;
             }
             // The field a double click on a board's box opened has the keys.
@@ -648,6 +660,21 @@ fn of_fade(id: &str) -> Option<Named> {
         "fade-geometry-set-from-target" => (Role::Button, strings::TAKE_GEOMETRY),
         "fade-geometry-stop-target" => (Role::CheckBox, strings::STOP_TARGET),
         "fade-geometry-scale-lock" => (Role::Button, strings::SCALE_LOCK),
+        "fade-path-canvas" => (Role::Image, strings::PATH_CANVAS),
+        "fade-path-parameters" => (Role::ComboBox, strings::PATH_MOVES),
+        "fade-path-x-axis" => (Role::ComboBox, strings::PATH_X_AXIS),
+        "fade-path-y-axis" => (Role::ComboBox, strings::PATH_Y_AXIS),
+        "fade-path-origin" => (Role::ComboBox, strings::PATH_ORIGIN),
+        "fade-path-tool-select" => (Role::Button, strings::PATH_SELECT),
+        "fade-path-tool-draw" => (Role::Button, strings::PATH_DRAW),
+        "fade-path-tool-circle" => (Role::Button, strings::PATH_CIRCLE),
+        "fade-path-help" => (Role::Button, strings::PATH_HELP),
+        "fade-path-reset-points" => (Role::Button, strings::PATH_RESET),
+        "fade-path-smooth" => (Role::CheckBox, strings::PATH_SMOOTH),
+        "fade-path-loop" => (Role::CheckBox, strings::PATH_LOOP),
+        "fade-path-width" => (Role::TextInput, strings::PATH_WIDTH),
+        "fade-path-height" => (Role::TextInput, strings::PATH_HEIGHT),
+        "fade-path-merge" => (Role::TextInput, strings::PATH_MERGE),
         _ => {
             let field = match id {
                 "fade-geometry-opacity" => Field::Opacity,
@@ -694,6 +721,13 @@ fn of_geometry(id: &str) -> Option<Named> {
 
 fn of_inspector(id: &str) -> Option<Named> {
     let (role, name) = match id {
+        "inspector-network-number-type" => (Role::ComboBox, strings::NET_NUMBERS),
+        "inspector-network-rate" => (Role::ComboBox, strings::NET_RATE),
+        "inspector-network-curve" => (Role::ComboBox, strings::NET_SHAPE),
+        "inspector-network-graph" => (Role::Image, strings::NET_GRAPH),
+        "inspector-network-from" => (Role::TextInput, strings::NET_FROM),
+        "inspector-network-to" => (Role::TextInput, strings::NET_TO),
+        "inspector-network-preview" => (Role::Button, strings::PREVIEW),
         "inspector-wall-clock" => (Role::CheckBox, strings::CLOCK_ON),
         "inspector-wall-clock-time" => (Role::TextInput, strings::CLOCK),
         "inspector-wall-clock-format" => (Role::ComboBox, strings::CLOCK_FACE),
