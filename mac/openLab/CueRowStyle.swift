@@ -32,6 +32,10 @@ struct CueStateStyle: Equatable {
         }
     }
 
+    /// A cue that has ended while its effects still sound: echoes growing smaller.
+    static let tailing = CueStateStyle(
+        icon: .stateTailing, labelKey: "cue.state.tailing", tint: MarkColour.caution)
+
     /// Why a cue is broken, for the tooltip: a run-time reason, else its static problems, else a
     /// group's warning about a descendant.
     /// Problems read as the Warnings list words them, fields filled in (`label` names ids).
@@ -95,6 +99,20 @@ extension WorkspaceStore {
             reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
             label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType)
         return (state, detail)
+    }
+
+    /// The cue has ended and its effects still sound. One started again meanwhile runs, and one that has
+    /// become broken says so.
+    func isRingingOut(_ id: ModelID) -> Bool {
+        guard tailing.contains(id) else { return false }
+        let state = displayState(id).state
+        return state == .idle || state == .loaded
+    }
+
+    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds.
+    func stateMark(_ id: ModelID) -> (style: CueStateStyle, state: WireCueState, detail: String?) {
+        let (state, detail) = displayState(id)
+        return (isRingingOut(id) ? .tailing : .style(for: state), state, detail)
     }
 }
 

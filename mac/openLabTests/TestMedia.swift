@@ -106,6 +106,7 @@ private func runMakeTestMedia(_ url: URL, codec: String, frames: Int, fps: Int) 
 /// (`.mov` H.264, `.mp4` HEVC) or a still (`.png`, `.jpg`, `.tiff`; `seconds` unused). `sound`
 /// gives a movie audio tracks: one per `+`-joined part (`pcm:2:48000`, `aac:2:44100+pcm:6:48000`).
 func writeTestMedia(_ url: URL, seconds: Double, sound: String? = nil) throws {
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     let frames = max(1, Int((seconds * 25).rounded()))
     let tracks = sound.map { "+\($0)" } ?? ""
     switch url.pathExtension.lowercased() {

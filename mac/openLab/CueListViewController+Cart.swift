@@ -89,8 +89,7 @@ extension CueListViewController {
         if let kind = CueKindStyle.typeStyle(kind: cue.raw["kind"]) {
             c.kindIcon = kind.icon.image(kind.label, compact: true)
         }
-        let (state, detail) = displayState(node.id)
-        let style = CueStateStyle.style(for: state)
+        let (style, state, detail) = store.stateMark(node.id)
         c.stateLabel = style.label
         if state == .broken {
             c.broken = detail ?? style.label

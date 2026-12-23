@@ -2431,8 +2431,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if isPlayheadRow(node.id) {
                 cell.setImage(0, icon: .playhead, label: loc("cue.playhead"), tint: .clear)
             }
-            let (state, detail) = displayState(node.id)
-            let style = CueStateStyle.style(for: state)
+            let (style, state, detail) = store.stateMark(node.id)
             if let icon = style.icon {
                 cell.setImage(
                     1, icon: icon, label: style.label, tint: style.tint,
@@ -2568,6 +2567,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The seconds the Duration cell reads, nil for none; the column widths are worked out from the same.
     private func shownDurationSeconds(_ node: CueNode) -> Double? {
         let remaining = timeShown["duration"] == .remaining
+        // The time of a cue whose effects ring on stands where it ended.
+        if let p = tailStand(node) { return shownRunningTime(node, p) }
         // A cue loaded to a time stands there like a paused one: its Duration reads the point.
         if let stand = loadedStand(node) {
             guard let length = stand.length else { return stand.at }
@@ -2576,6 +2577,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         if let p = store.shownProgress(node.id) { return shownRunningTime(node, p) }
         // A still with no duration shows zero, as QLab's list does (it stays up until stopped).
         return restingDuration(node) ?? (isStill(node) ? 0 : nil)
+    }
+
+    /// Where a cue whose effects ring on stood when it ended. One that played to its end stands there: the last
+    /// time heard of it came a moment before.
+    private func tailStand(_ node: CueNode) -> ProgressItem? {
+        guard store.isRingingOut(node.id), let stood = store.tailStands[node.id] else { return nil }
+        guard let left = stood.remaining, left < 0.15 else { return stood }
+        return ProgressItem(cue: stood.cue, elapsed: stood.elapsed + left, remaining: 0, position: stood.position)
     }
 
     private func isStill(_ node: CueNode) -> Bool {
@@ -2616,8 +2625,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// How far a running, paused or previewing cue is, drawn in its Duration cell: green running,
-    /// yellow paused (the Active Cues bar's colours).
+    /// yellow paused (the Active Cues bar's colours), yellow too while its effects ring on.
     func durationProgress(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
+        if store.isRingingOut(node.id) {
+            guard let p = tailStand(node), let left = p.remaining, p.elapsed + left > 0 else {
+                return (1, MarkColour.caution)
+            }
+            return (p.elapsed / (p.elapsed + left), MarkColour.caution)
+        }
         if let stand = loadedStand(node) {
             guard let length = stand.length else { return nil }
             return (stand.at / length, MarkColour.caution)

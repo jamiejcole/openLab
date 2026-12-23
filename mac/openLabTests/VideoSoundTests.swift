@@ -180,9 +180,9 @@ extension VideoCueTests {
 
         // The tabs, and the Levels tab as an Audio cue's.
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim"])
+        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim", "audioFx"])
         XCTAssertEqual(
-            InspectorTabs.ids(forKind: "audio").suffix(2), ["levels", "trim"], "where an Audio cue has them")
+            InspectorTabs.ids(forKind: "audio").suffix(3), ["levels", "trim", "audioFx"], "where an Audio cue has them")
         let panel = inspector.audioLevels
         XCTAssertEqual(panel.matrix.inputs, 2, "one row per file channel")
         XCTAssertEqual(panel.matrix.outputCount, 2, "one column per cue output of Main PA")
@@ -269,6 +269,32 @@ extension VideoCueTests {
         XCTAssertFalse(inspector.editPatchButton.isEnabled)
     }
 
+    /// Audio effects (#786, flow 9): a Video cue with sound has the Audio cue's effects tab. With a reverb its
+    /// picture ends where the movie does, and its sound rings on, marked, until it has died away.
+    func testAMoviesSoundRingsOnInItsReverbAfterItsPictureHasEnded() async throws {
+        try await openSoundShow(seconds: 2)
+        let inspector = try await show(Self.movie, tab: "audioFx")
+        inspector.effectWindows.presents = false
+        let title = loc("effect.kind.reverb")
+        choose(inspector.cueEffects.addPopup, title)
+        await soon("the row") { inspector.cueEffects.list.rowViews.map(\.name.stringValue) == [title] }
+        XCTAssertEqual(CueEffect.list(of: store.model?.cue(Self.movie)).map(\.kind), ["reverb"])
+
+        try await show(Self.movie, tab: "levels")
+        try await perform(.startSelected, on: Self.movie)
+        try await play(1.5)
+        let playing = await shownFrame()
+        XCTAssertNotNil(playing, "the picture is on the stage")
+        try await play(0.8)
+        await soon("its mark") { self.status(Self.movie) == loc("cue.state.tailing") }
+        let ended = await shownFrame()
+        XCTAssertNil(ended, "the picture has ended with the movie")
+        let ringing = try await loudest(.output(Self.mainPA), over: 0.2)
+        XCTAssertGreaterThan(ringing, 0.001, "its sound rings on")
+        try await play(20)
+        await soon("quiet") { self.status(Self.movie) == nil }
+    }
+
     /// Input levels (#803): a Video cue with sound, Levels tab → its input rows have the Audio cue's
     /// input level fields, at 0 dB, and a level typed there reaches the cue; its Trim tab follows.
     func testAVideoCueWithSoundHasTheAudioCuesInputLevelFieldsOnItsLevelsTab() async throws {
@@ -283,7 +309,7 @@ extension VideoCueTests {
         let id = try XCTUnwrap(wc.cueList.roots.last?.id)
         await soon("its sound was probed") { self.store.mediaDurations[id]?.hasSound == true }
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs().suffix(2), ["levels", "trim"])
+        XCTAssertEqual(tabs().suffix(3), ["levels", "trim", "audioFx"])
         let panel = inspector.audioLevels
         XCTAssertTrue(panel.matrix.showsInputs)
         XCTAssertEqual(panel.matrix.inputs, 2)
