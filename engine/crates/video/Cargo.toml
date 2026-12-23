@@ -72,6 +72,9 @@ uuid = { version = "1.29.0", default-features = false }
 # Used by the engine's control-test helpers the stage tests share (`engine/tests/show`).
 crossbeam-channel = "0.5.17"
 tempfile = "3.27.0"
+# Checks the effects' WGSL and makes its Metal and Direct3D texts (`src/effects`); never in the
+# stage host.
+naga = { version = "30.0.2", default-features = false, features = ["wgsl-in", "msl-out", "hlsl-out"] }
 serde_json = "1.0.157"
 # A blocking WebSocket client for the test that drops the app's connections to a real engine
 # process; the engine's own WebSocket crate, so nothing new in the tree.
