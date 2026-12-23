@@ -3523,6 +3523,8 @@ final class AudioEffectsTests: XCTestCase {
 
     private var rig: Rig!
     private var wc: WorkspaceWindowController!
+    private var app: AppController?
+    private var key: NSWindow?
     private var store: WorkspaceStore { rig.store }
     private var vc: InspectorViewController { wc.inspector }
 
@@ -3539,9 +3541,10 @@ final class AudioEffectsTests: XCTestCase {
     }
 
     private func close() {
+        app?.closeAllWindows()
         wc?.window?.close()
         rig?.client.stop()
-        (wc, rig) = (nil, nil)
+        (app, key, wc, rig) = (nil, nil, nil, nil)
     }
 
     override func tearDown() async throws { close() }
@@ -3942,7 +3945,7 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertEqual(bar.colour, MarkColour.caution)
         let stood = wc.cueList.durationText(node)
         XCTAssertNotEqual(stood, CueTime.running(2))
-        XCTAssertFalse(store.anyActive(), "it does not count as running")
+        XCTAssertFalse(store.anyPlaying(), "it does not count as running")
         let ringing = try await heard()
         XCTAssertGreaterThan(ringing, 0.0001)
         XCTAssertLessThan(ringing, played)
@@ -4065,5 +4068,252 @@ final class AudioEffectsTests: XCTestCase {
         let end = 20 * log10(try await heard() / flat)
         XCTAssertEqual(end, -12, accuracy: 0.5)
         XCTAssertEqual(effects(Self.plain)[0].value("band_2.gain")?.doubleValue, 0, "stored as it was")
+    }
+
+    // MARK: The keys with an effect window in front
+
+    /// The whole app on the rig's engine, its windows on the screen; `key` is the window the keys go to.
+    private func startApp() async throws -> WorkspaceWindowController {
+        let url = try XCTUnwrap(rig.realEngine).infoURL
+        let session = EngineSession(
+            transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: url) },
+            scheduler: ManualScheduler())
+        let made = AppController(session: session, scheduler: ManualScheduler())
+        app = made
+        made.alerts = ScriptedAlerts()
+        made.keyWindow = { [unowned self] in key }
+        made.isTextEditing = { [unowned self] in (key?.firstResponder as? NSText)?.isEditable == true }
+        session.start()
+        let doc = rig.doc
+        await assertEventually("the app shows the show") {
+            made.windows[doc]?.store.model != nil && made.windows[doc]?.cueList.listID != nil
+        }
+        let front = try XCTUnwrap(made.windows[doc])
+        front.window?.makeKeyAndOrderFront(nil)
+        key = front.window
+        return front
+    }
+
+    private func keyDown(_ characters: String, _ code: UInt16, in window: NSWindow?) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: window?.windowNumber ?? 0, context: nil, characters: characters,
+                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+    }
+
+    /// A key as the app gets it: its key monitor first, then the window in front.
+    private func stroke(_ characters: String, _ code: UInt16) throws {
+        let event = try keyDown(characters, code, in: key)
+        if let left = app?.handleKeyDown(event) { key?.sendEvent(left) }
+    }
+
+    private func space() throws { try stroke(" ", 49) }
+    private func escape() throws { try stroke("\u{1B}", 53) }
+
+    private var caret: Bool { key?.firstResponder is NSText }
+
+    private func openEffect(_ kind: String, of cue: ModelID, in front: WorkspaceWindowController) async throws
+        -> EffectWindowController
+    {
+        let inspector = front.inspector
+        front.cueList.selectAsUser([cue])
+        await assertEventually("the inspector shows it") { inspector.cue?.id == cue }
+        inspector.tabView.selectTabViewItem(withIdentifier: "audioFx")
+        let popup = inspector.cueEffects.addPopup
+        popup.selectItem(at: popup.indexOfItem(withTitle: loc("effect.kind.\(kind)")))
+        _ = popup.target?.perform(popup.action, with: popup)
+        await assertEventually("the engine holds it") { CueEffect.list(of: front.store.model?.cue(cue)).count == 1 }
+        await assertEventually { !inspector.effectWindows.open.isEmpty }
+        let made = try XCTUnwrap(inspector.effectWindows.open.last)
+        made.window?.contentView?.layoutSubtreeIfNeeded()
+        key = made.window
+        return made
+    }
+
+    private func drag(_ slider: EffectSlider) throws {
+        let from = NSPoint(x: slider.knobX, y: slider.bounds.midY)
+        try press(slider, from)
+        try move(slider, NSPoint(x: from.x + 20, y: from.y))
+        try release(slider, NSPoint(x: from.x + 20, y: from.y))
+    }
+
+    func testTheTransportKeysAndCueHotkeysActFromAnEffectWindow() async throws {
+        let front = try await startApp()
+        let other = try await XCTUnwrap(rig.realEngine).open("Effects")
+        await assertEventually("a second workspace") { self.app?.windows[other]?.store.model != nil }
+        let second = try XCTUnwrap(app?.windows[other])
+        front.window?.makeKeyAndOrderFront(nil)
+        key = front.window
+        _ = await front.store.send(
+            command: .setProperty(Self.next, .triggers(hotkey: KeyChord("x").hotkeyJSON, enabled: true)))
+        await assertEventually { front.store.model?.cueHotkeys.isEmpty == false }
+        let list = try XCTUnwrap(front.cueList.listID)
+        let window = try await openEffect("reverb", of: Self.plain, in: front)
+        XCTAssertEqual(window.window?.isVisible, true)
+        XCTAssertFalse(caret, "no box has the caret as the window opens")
+
+        // Each GO moves the standby on by exactly one cue.
+        var head = 1
+        func go(_ after: String) async throws {
+            try space()
+            head += 1
+            await assertEventually("GO \(after)") { front.store.engineHeads[list] == Self.id(head) }
+            try await rig.advance(0.1)
+            await settle()
+            XCTAssertEqual(front.store.engineHeads[list], Self.id(head), "one GO \(after)")
+        }
+        try await go("as the window opens")
+
+        let mix = try XCTUnwrap(window.editor.controls["mix"])
+        try type(mix.field, "40", then: Self.enter)
+        XCTAssertFalse(caret, "Return leaves no box with the caret")
+        try await go("after Return")
+
+        try drag(mix.slider)
+        XCTAssertFalse(caret)
+        try await go("after a slider drag")
+
+        // A box being typed in keeps its keys; the tick beside it takes what was typed and the keys.
+        try type(mix.field, "45", then: nil)
+        let typed = front.store.engineHeads[list]
+        try space()
+        await settle()
+        XCTAssertEqual(front.store.engineHeads[list], typed, "Space types")
+        try type(mix.field, "45", then: nil)
+        window.onCheck.performClick(nil)
+        XCTAssertFalse(caret, "a tick leaves no box with the caret")
+        await assertEventually { CueEffect.list(of: front.store.model?.cue(Self.plain)).first?.isOn == false }
+        XCTAssertEqual(CueEffect.list(of: front.store.model?.cue(Self.plain))[0].value("mix")?.doubleValue, 45)
+        try await go("after the tick")
+
+        // Resume All's key (this show gives Pause All none). Device time goes on as each state is waited for.
+        _ = await front.store.transport(.pauseAll)
+        await assertEventually("all paused") {
+            try? await self.rig.advance(0.05)
+            return front.store.anyPaused() && !front.store.anyPlaying()
+        }
+        try stroke("]", 30)
+        await assertEventually("Resume All") {
+            try? await self.rig.advance(0.05)
+            return !front.store.anyPaused() && front.store.anyPlaying()
+        }
+        XCTAssertFalse(front.store.cueStates[Self.next]?.state.isActive == true)
+        try stroke("x", 7)
+        await assertEventually("the cue's hotkey") { front.store.cueStates[Self.next]?.state.isActive == true }
+        XCTAssertFalse(second.store.anyActive(), "the other workspace's cues stay still")
+
+        // Esc in a box ends the typing; with no box active it is the panic.
+        try type(mix.field, "90", then: nil)
+        try escape()
+        XCTAssertFalse(caret)
+        await assertEventually("Esc panics") { front.store.cueStates.values.contains { $0.state == .stopping } }
+        try escape()
+        try await rig.advance(0.2)
+        await assertEventually("a second Esc stops") { !front.store.anyActive() }
+    }
+
+    func testSpaceIsGOFromAnEffectWindowInShowMode() async throws {
+        let front = try await startApp()
+        let window = try await openEffect("delay", of: Self.plain, in: front)
+        try type(try XCTUnwrap(window.editor.controls["time"]?.field), "300", then: nil)
+        await front.requestShowMode(true)
+        await assertEventually { front.isShowMode }
+        XCTAssertFalse(caret)
+        try space()
+        await assertEventually("GO in Show Mode") { front.store.anyPlaying() }
+    }
+
+    /// Esc in a value box puts the stored value back, in the box as in the slider, and it stays so.
+    func testEscPutsAValueBoxBack() async throws {
+        await show(Self.full)
+        for (row, key, text) in [(0, "band_2.freq", "440"), (1, "threshold", "-7"), (2, "time", "900"), (3, "mix", "90")] {
+            rows[row].edit.performClick(nil)
+            let window = try window(Self.full, row)
+            let box = try XCTUnwrap(window.editor.controls[key]?.field)
+            let before = box.stringValue
+            XCTAssertNotEqual(before, text)
+            // The keys themselves, as the window takes them: each digit, then Esc.
+            XCTAssertTrue(window.window?.makeFirstResponder(box) == true)
+            (box.currentEditor() as? NSTextView)?.selectAll(nil)
+            for character in text { window.window?.sendEvent(try keyDown(String(character), 0, in: window.window)) }
+            // A turn between the keys, as at a keyboard: the window is laid out and drawn with the text in it.
+            await settle()
+            window.window?.contentView?.layoutSubtreeIfNeeded()
+            window.window?.displayIfNeeded()
+            _ = box.intrinsicContentSize
+            window.window?.sendEvent(try keyDown("\u{1B}", 53, in: window.window))
+            XCTAssertEqual(box.stringValue, before, key)
+            XCTAssertFalse(window.window?.firstResponder is NSText)
+            window.commitTyping()
+            XCTAssertEqual(box.stringValue, before, key)
+        }
+        _ = await vc.effectEdits.settle()
+        XCTAssertEqual(undoable, 0, "nothing was sent")
+    }
+
+    func testAThousandsSeparatorIsNotReadAsADecimalPoint() async throws {
+        let english = Locale(identifier: "en_US"), german = Locale(identifier: "de_DE")
+        XCTAssertEqual(EffectText.typed("1,500", locale: english), 1500)
+        XCTAssertEqual(EffectText.typed("-12,000.5 Hz", locale: english), -12_000.5)
+        XCTAssertNil(EffectText.typed("1,500", locale: german), "a thousand and a half are both too likely")
+        XCTAssertEqual(EffectText.typed("1,5", locale: german), 1.5)
+        XCTAssertEqual(EffectText.typed("0,125", locale: german), 0.125)
+        XCTAssertEqual(EffectText.typed("1,5k", locale: english), 1500)
+
+        await show(Self.full)
+        rows[1].edit.performClick(nil)
+        let window = try window(Self.full, 1)
+        let box = try XCTUnwrap(window.editor.controls["release"]?.field)
+        let before = box.stringValue
+        try type(box, "1,500", then: Self.enter)
+        if Locale.current.groupingSeparator == "," {
+            await assertEventually { self.effects(Self.full)[1].value("release")?.doubleValue == 1500 }
+        } else {
+            XCTAssertEqual(box.stringValue, before)
+            XCTAssertFalse(window.messageLabel.stringValue.isEmpty)
+        }
+    }
+
+    /// With only a tail sounding, the row's Panic is offered and silences it.
+    func testTheRowMenusPanicSilencesATail() async throws {
+        let front = try await startApp()
+        _ = await front.store.transport(.start(cue: Self.short))
+        try await rig.advance(1)
+        _ = await front.store.transport(.stop(cue: Self.short, fadeOut: nil))
+        try await rig.advance(0.3)
+        await assertEventually("it rings") { front.store.isRingingOut(Self.short) }
+        let menu = NSMenu()
+        let node = try XCTUnwrap(front.cueList.node(Self.short))
+        front.cueList.prepareRowMenu(menu, row: front.cueList.outlineView.row(forItem: node))
+        let panic = try XCTUnwrap(menu.items.first { $0.title == loc("cuelist.menu.panic") })
+        XCTAssertTrue(panic.isEnabled)
+        XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(panic.action), to: panic.target, from: panic))
+        await settle()
+        try await rig.advance(5)
+        await assertEventually("silent") { !front.store.isRingingOut(Self.short) }
+    }
+
+    func testTheCeilingIsGreyWithTheLimiterOff() async throws {
+        let front = try await startApp()
+        let window = try await openEffect("compressor", of: Self.plain, in: front)
+        let ceiling = try XCTUnwrap(window.editor.controls["ceiling"])
+        let limiter = try XCTUnwrap(window.editor.controls["limiter_on"])
+        XCTAssertFalse(ceiling.slider.isEnabled, "a new compressor has its limiter off")
+        XCTAssertFalse(ceiling.field.isEnabled)
+        limiter.tick.performClick(nil)
+        await assertEventually("live") { ceiling.slider.isEnabled && ceiling.field.isEnabled }
+        limiter.tick.performClick(nil)
+        await assertEventually("grey again") { !ceiling.slider.isEnabled && !ceiling.field.isEnabled }
+    }
+
+    /// The notice of a cue whose effects were late has the app's words, not the engine's.
+    func testTheLateEffectsNoticeHasItsWords() throws {
+        let message = try ServerMessage.decode(
+            #"{"type":"warnings","warnings":[{"type":"notice","code":"effects_late","message":"engine text"}]}"#)
+        guard case .warnings(let list) = message else { return XCTFail("warnings") }
+        XCTAssertEqual(
+            ProblemText.warning(try XCTUnwrap(list.first), label: { $0.raw }), loc("warning.notice.effects_late"))
+        XCTAssertNotEqual(loc("warning.notice.effects_late"), "warning.notice.effects_late")
     }
 }

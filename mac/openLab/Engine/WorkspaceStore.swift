@@ -1035,11 +1035,12 @@ extension WorkspaceStore {
     /// Whether any of `cues` (all cues when nil) is held paused: Resume has something to resume.
     func anyPaused(in cues: [ModelID]? = nil) -> Bool { states(of: cues).contains(.paused) }
 
-    /// Whether any of `cues` (all cues when nil) is live, or one of them is previewing: Stop and
+    /// Whether any of `cues` (all cues when nil) is live, previewing or still ringing: Stop and
     /// Panic have something to end.
     func anyActive(in cues: [ModelID]? = nil) -> Bool {
         let previews = cues.map { previewing.intersection($0) } ?? previewing
-        return states(of: cues).contains { $0.isActive } || !previews.isEmpty
+        let tails = cues.map { tailing.intersection($0) } ?? tailing
+        return states(of: cues).contains { $0.isActive } || !previews.isEmpty || !tails.isEmpty
     }
 
     private func states(of cues: [ModelID]?) -> [WireCueState] {

@@ -176,8 +176,11 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func onClicked() {
+        // Read before what is typed is taken, which draws the tick as stored.
+        let on = onCheck.state == .on
+        commitTyping()
         guard !isLocked, let shown = Self.shown(effectID, of: cue, in: edits) else { return }
-        edits.setOn(shown, onCheck.state == .on, of: cue)
+        edits.setOn(shown, on, of: cue)
     }
 
     /// Takes what is typed in the window's boxes, as leaving them does.
@@ -250,7 +253,11 @@ final class EffectWindows {
         made.onClosed = { [weak self] closed in self?.open.removeAll { $0 === closed } }
         place(made)
         open.append(made)
-        if presents { made.window?.makeKeyAndOrderFront(nil) }
+        if presents {
+            made.window?.makeKeyAndOrderFront(nil)
+            // Ordering it in gives the first box the caret, which would take GO's key from the workspace.
+            made.window?.makeFirstResponder(nil)
+        }
         return made
     }
 
@@ -269,7 +276,6 @@ final class EffectWindows {
     }
 
     func owns(_ window: NSWindow?) -> Bool { window != nil && open.contains { $0.window === window } }
-    func letGo() { for window in open { window.editor.letGo() } }
     func commitTyping() { for window in open { window.commitTyping() } }
     func closeAll() { for window in open { window.window?.close() } }
 }

@@ -30,12 +30,14 @@ extension WorkspaceWindowController {
         return window === self.window || isListWindow(window)
     }
 
-    /// Whether `window` belongs to this workspace as a window its keys act in: one showing a cue list, or the
-    /// popped-out inspector (whose waveform takes its own keys there).
-    func ownsKeys(of window: NSWindow?) -> Bool { showsCueList(window) || isInspectorWindow(window) }
+    /// Whether `window` belongs to this workspace as a window its keys act in: one showing a cue list, the
+    /// popped-out inspector (whose waveform takes its own keys there) or an effect's window. GO must not go
+    /// dead because one of them is in front.
+    func ownsKeys(of window: NSWindow?) -> Bool {
+        showsCueList(window) || isInspectorWindow(window) || ownsEffectWindow(window)
+    }
 
-    /// Whether `window` is the window of an effect opened from this workspace's inspector: Undo acts from
-    /// there, and none of the workspace's other keys.
+    /// Whether `window` is the window of an effect opened from this workspace's inspector.
     func ownsEffectWindow(_ window: NSWindow?) -> Bool { inspector.effectWindows.owns(window) }
 
     /// Opens `id` in a window of its own (the sidebar's button and list menu), or brings the window that

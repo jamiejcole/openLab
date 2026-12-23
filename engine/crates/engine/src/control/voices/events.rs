@@ -236,6 +236,7 @@ impl Voices {
             self.remove(id);
             return;
         }
+        Self::ended_waiting(r, reason, fx);
         // The mixer dropped the voice because its render kept panicking: the cue breaks, also
         // when a resume that re-keyed it is still on its way.
         let faulted = reason == FinishReason::Faulted;

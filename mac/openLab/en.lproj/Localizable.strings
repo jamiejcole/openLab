@@ -827,6 +827,7 @@
 "warnings.device.patch_device_unusable" = "Listed, but openLab cannot use it, so the cues routed to it cannot play. Workspace Settings > Audio says why.";
 "warnings.systemOutputNone" = "The Mac has no output device selected, so the cues on patches set to the system output cannot play. Choose an output in the Mac’s Sound settings, or another device for those patches in Workspace Settings > Audio.";
 "warning.notice.audio_track_missing" = "The audio track chosen for it is not in its file; the file’s first track plays.";
+"warning.notice.effects_late" = "Its audio effects were not ready when it started, so it began without them; they come in as soon as they are.";
 "warning.notice.effects_over_budget" = "There was no room for all of its audio effects. Use fewer effects at once, or a longer buffer on the audio device.";
 "warning.notice.effects_failed" = "Its audio effects could not be made ready, so it plays without them. Start it again to try once more.";
 "warning.notice.effect_fault" = "Its audio effects failed while it played, so it played on without them. Start it again to have them back.";
