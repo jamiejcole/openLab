@@ -1933,3 +1933,28 @@ fn a_fade_goes_on_when_the_effects_of_its_target_are_moved_or_removed() {
     assert_eq!(rings(&a), vec![(run, 1000, None, true)]);
     assert_eq!(rig.state(2), CueState::Idle);
 }
+
+/// The voice is sent the rest of a curve as a ramp of its own when its effects are laid anew, so a
+/// hold after that is where that ramp is, not where the first one would have been.
+#[test]
+fn a_fade_held_after_its_targets_effects_were_moved_does_not_jump() {
+    let mut first = sound(1);
+    set_effects(
+        &mut first.kind,
+        effects(serde_json::json!([delay(1, 100.0)])),
+    );
+    let mut fade = delay_fade(2, 10.0, 900.0);
+    if let CueKind::Fade { curve, .. } = &mut fade.kind {
+        *curve = FadeCueCurve::like(FadeCurve::SCurve);
+    }
+    let mut rig = Rig::new(vec![first, fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let list = effects(serde_json::json!([delay(2, 90.0), delay(1, 100.0)]));
+    set_effects(&mut rig.find_mut(1).kind, list);
+    let sent = ramps(&rig.tick(5000));
+    assert_eq!((sent[1].gain, sent[1].frames), (900.0, 5000));
+    let halfway = sent[1].curve.gain(sent[0].gain, 900.0, 2500, 5000);
+    assert!((halfway - 700.0).abs() < 0.01, "{halfway}");
+    assert_eq!(ramps(&rig.pause(7500, 2))[0].gain, halfway);
+}

@@ -337,16 +337,18 @@ fn moving(level: &Level, at: SampleTime) -> Option<SampleTime> {
 }
 
 /// Sends the run's voice, on `at`, those values Fade cues have set or are moving that `which`
-/// picks: where each is, then the rest of its way.
+/// picks: where each is, then the rest of its way. That rest is a ramp of its own, on the whole
+/// curve, so the level is that ramp from here on: what a hold or another Fade starts from is what
+/// the voice has.
 pub(super) fn regive(
     cue: CueId,
-    run: &Run,
+    run: &mut Run,
     at: SampleTime,
     which: impl Fn(LevelParam) -> bool,
     cx: &mut Ctx,
 ) {
     let voice = run.run;
-    for (&param, level) in run.levels.iter().filter(|(p, _)| which(**p)) {
+    for (&param, level) in run.levels.iter_mut().filter(|(p, _)| which(**p)) {
         let now = level.value(at);
         let held = Action::Ramp {
             cue,
@@ -359,6 +361,12 @@ pub(super) fn regive(
         };
         cx.out.push(level::with_shape(held, level, now));
         if let Some(frames) = moving(level, at) {
+            // A path goes on from the share of the way it has come.
+            level.path = (level.path.as_ref())
+                .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start))));
+            level.from = now;
+            level.start = at;
+            level.frames = frames;
             let rest = Action::Ramp {
                 cue,
                 run: voice,
@@ -368,13 +376,7 @@ pub(super) fn regive(
                 frames,
                 curve: level.curve.clone(),
             };
-            // A path goes on from the share of the way it has come.
-            let on = Level {
-                path: (level.path.as_ref())
-                    .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start)))),
-                ..level.clone()
-            };
-            cx.out.push(level::with_shape(rest, &on, now));
+            cx.out.push(level::with_shape(rest, level, now));
         }
     }
 }
