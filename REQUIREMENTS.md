@@ -315,7 +315,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 
 ### v0.0.1 — basic playback rehearsal (audio only, macOS)
 Where a tagged requirement is only partly in v0.0.1, the limit is:
-- **NFR-09 / QA-05** soak via accelerated virtual-clock runs (24 h simulated) plus a three-minute real-time run, scheduled nightly in CI but skipped on the hosted runners, which do not keep real time (#876).
+- **NFR-09 / QA-05** soak via accelerated virtual-clock runs (24 h simulated) plus a real-time run that is not in CI, whose hosted runners do not keep real time: it is run on demand on a Mac, for three minutes, with `OPENLAB_SOAK_RT_REQUIRE=1 OPENLAB_SOAK_RT_SECS=180 cargo test --release -p openlab-engine --test soak_rt -- --ignored --nocapture` in `engine/`.
 - **NFR-31** Windows compiles and passes tests in CI; no installer, no hardware validation.
 - **WS-02** at most 8 workspaces open; they share one audio device (AUD-03).
 - **CL-05** cue lists only (carts later).
