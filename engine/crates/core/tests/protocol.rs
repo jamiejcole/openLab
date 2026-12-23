@@ -1702,6 +1702,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x80)),
                     panicked: false,
                     monitor: true,
+                    audition_window: true,
                     grids: vec![
                         openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
                         openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
@@ -1715,6 +1716,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
                     panicked: true,
                     monitor: false,
+                    audition_window: false,
                     grids: vec![],
                     grid_shade: openlab_core::stage_link::GridShade::Dark,
                     grid_blends_off: false,
@@ -2904,6 +2906,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,
+                        audition_window: false,
                         grids: vec![],
                         grid_shade: openlab_core::stage_link::GridShade::Dark,
                     }],

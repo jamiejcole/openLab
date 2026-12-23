@@ -15,13 +15,13 @@ use std::time::Duration;
 use crate::devices::{DEV2, DEV2_NAME, audio_b, patch_b, two_device_show};
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, LogLevel, Outcome, Request, RuntimeChange, ServerMessage,
-    TransportAction, WireCueState, WireWarning,
+    ClientMessage, LogLevel, Outcome, Request, RuntimeChange, ServerMessage, TransportAction,
+    WireCueState, WireWarning,
 };
 use openlab_core::{
-    AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue, CueId,
-    CueKind, CueProperty, CueState, DeviceInfo, FadeCueCurve, FadeCurve, FadeLevels, PatchId,
-    PatchMapping, SliceMarker, WorkspaceSetting,
+    AuditionOutput, AuditionOutputs, AuditionRow, Command, ContinueMode, Cue, CueId, CueKind,
+    CueProperty, CueState, DeviceInfo, FadeCueCurve, FadeCurve, FadeLevels, PatchId, PatchMapping,
+    SliceMarker, WorkspaceSetting,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{DocId, DocSource};
@@ -1152,59 +1152,6 @@ fn every_start_of_two_shows_gets_what_it_gets_without_auditions() {
     }
     assert!(short > 4, "the shows were short of voices in {short} runs");
     assert!(full > 0, "the auditions never had all of theirs");
-}
-
-/// A cue with a picture has no audition output yet: auditioned itself it is refused by name and
-/// nothing starts; inside a sequence it is skipped with a notice and the rest is heard in time.
-#[test]
-fn a_cue_with_a_picture_is_not_auditioned_and_says_so() {
-    let a = tone(2000);
-    let text = CueKind::Text {
-        stage: None,
-        geometry: Default::default(),
-        style: Default::default(),
-        picture: Default::default(),
-    };
-    let cues = vec![
-        then(audio(1, &a, 0), ContinueMode::AutoContinue),
-        then(cue(2, text), ContinueMode::AutoContinue),
-        audio(3, &a, 1),
-    ];
-    let outputs = AuditionOutputs {
-        video: AuditionVideo::None,
-        ..to_phones()
-    };
-    let mut s = rig_with(cues, outputs, (64, 256));
-    let (cue, audition) = (id(2), true);
-    let start = |cue| TransportAction::Start { cue, audition };
-    let actions = vec![start(id(1)), start(cue)];
-    for action in [
-        start(cue),
-        TransportAction::Preview { cue, audition },
-        TransportAction::Batch { actions },
-    ] {
-        let Outcome::Error(e) = result(&s.transport(action.clone())) else {
-            panic!("{action:?}");
-        };
-        assert_eq!(e.code, ErrorCode::Unsupported);
-    }
-    s.run(400);
-    assert_eq!(s.control().engine().auditioning().count(), 0);
-    assert_eq!(s.control().live_voices(), 0);
-    let list = list_id();
-    let from = s.channel(2).len();
-    s.transport(TransportAction::Go { list, audition });
-    s.run(3000);
-    assert_eq!(notices(&s.take_outbound()), vec!["audition_failed"]);
-    assert!(!heard(&s, HOUSE));
-    for c in PHONES {
-        assert_eq!(
-            first_nonzero(&s.channel(c)[from..]),
-            Some(BLOCK as usize),
-            "{c}"
-        );
-    }
-    assert!(s.control().is_idle());
 }
 
 /// The two devices of `two_device_show`, the show on the first and auditions on the second, which

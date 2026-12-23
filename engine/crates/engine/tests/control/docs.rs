@@ -3075,14 +3075,6 @@ fn always_audition_is_seen_by_all_unsaved_and_off_at_open() {
     assert!(!warned(&mut r.s));
 }
 
-/// The audition windows are refused by name: pictures are not auditioned yet.
-#[test]
-fn audition_windows_are_refused() {
-    let mut r = saved_rig(memo_ws("one", &[1]));
-    let replies = request(&mut r.s, Request::SetAuditionWindows { open: true });
-    assert_eq!(error_code(&replies), ErrorCode::Unsupported);
-}
-
 /// The live fade preview belongs to one workspace: it is reported in `document`, is no edit,
 /// is never written to the file, and a workspace opened or created next starts with it off.
 #[test]

@@ -49,7 +49,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use openlab_core::stage_link::{FileId, MAX_PICTURES};
+use openlab_core::stage_link::{FileId, GUEST_PICTURES, MAX_PICTURES};
 use openlab_core::video_probe::{MAX_PICTURE_PIXELS, picture_size_plays};
 
 use super::paint::{Colour, Graphics, TextureFormat, hap_texture};
@@ -122,7 +122,7 @@ const OPEN_TRIES: u32 = 3;
 
 /// Decode threads alive at once, stuck ones included: past this a new picture is refused
 /// instead of starting another thread.
-const MAX_DECODERS: usize = 2 * MAX_PICTURES;
+const MAX_DECODERS: usize = 2 * (MAX_PICTURES + GUEST_PICTURES);
 
 /// Decode threads alive now.
 static DECODERS: AtomicUsize = AtomicUsize::new(0);
@@ -2196,6 +2196,7 @@ mod tests {
                 at_refresh: false,
                 look: Default::default(),
                 geometry: Default::default(),
+                guest: false,
             }
         };
         // A redraw each refresh, as a display's window draws: through the plan's end (where a

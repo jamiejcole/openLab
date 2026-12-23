@@ -62,7 +62,10 @@ impl Control {
         self.eng.resend_closed();
         self.publish_workspaces();
         self.sync_stages();
-        self.each_doc(|cx| cx.fonts_tick());
+        self.each_doc(|cx| {
+            cx.sync_audition_stages();
+            cx.fonts_tick();
+        });
         self.eng.stages_alive();
         self.eng.answer_late_stand_backs();
         let gone = self.eng.prune_pictures();
@@ -72,6 +75,7 @@ impl Control {
             self.reprime();
         }
         self.eng.picture_clock(false);
+        self.eng.audition_pictures_tick();
         self.eng.flush_report_lines();
         self.push_video_outputs();
         let awake = self
@@ -406,7 +410,10 @@ impl DocCx<'_> {
     /// This doc's part of a wake ([`Control::tick`]).
     fn tick(&mut self) {
         let now = self.now();
-        self.picture_failures(now);
+        for fx in self.picture_failures() {
+            self.follow(fx, now);
+        }
+        self.end_failed_audition_pictures(now);
         self.flush_media(now);
         let mut fx = Effects::default();
         let muted = self.eng.timecode_disabled();
