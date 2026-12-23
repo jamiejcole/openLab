@@ -165,7 +165,7 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate, SettingsPane {
             let field = nameFields[i]
             if field.currentEditor() == nil, field.stringValue != name { field.stringValue = name }
             fillDevices(i, device: InputPatchDevice(patch.raw["device"]), devices: devices)
-            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.isEnabled = !locked }
+            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.enable(!locked) }
         }
     }
 

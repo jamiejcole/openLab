@@ -20,6 +20,7 @@ final class WorkspaceWindow: NSWindow {
     /// Takes the keys when nothing else is focused (typing ended, a focused control went): the window
     /// itself would leave the arrow keys driving nothing.
     weak var keyTarget: NSView?
+    private var passingToTarget = false
 
     @discardableResult
     override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
@@ -42,6 +43,15 @@ final class WorkspaceWindow: NSWindow {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { return }
+        // Up and Down that the focused view has no use for (a waveform, a fade graph) move the selection, as
+        // with nothing focused. One the list has no use for either comes back here and goes on.
+        if event.keyCode == 125 || event.keyCode == 126, !passingToTarget, let keyTarget, keyTarget.window === self,
+            firstResponder !== keyTarget, event.modifierFlags.isDisjoint(with: [.command, .option, .control])
+        {
+            passingToTarget = true
+            defer { passingToTarget = false }
+            return keyTarget.keyDown(with: event)
+        }
         super.keyDown(with: event)
     }
 }

@@ -104,5 +104,6 @@ extension WorkspaceSettingsWindowController {
         self.window === window || stageEditors.values.contains { $0.window === window }
             || routeEditor?.window === window
             || stageEditors.values.contains { $0.resizeDialog?.window === window }
+            || patchEditors.values.contains { $0.window === window }
     }
 }

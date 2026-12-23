@@ -227,7 +227,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
             missingMarks[i].toolTip =
                 missing ? String(format: loc("settings.midi.deviceMissing"), row.device ?? "") : nil
             missingMarks[i].setAccessibilityValue(missingMarks[i].toolTip ?? "")
-            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.isEnabled = !locked }
+            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.enable(!locked) }
             grips[i].isEnabled = !locked
         }
     }
@@ -599,7 +599,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         mscCheck.state = spec.msc ? .on : .off
         musicalCheck.state = spec.musical ? .on : .off
         if force || mscDeviceField.currentEditor() == nil { mscDeviceField.stringValue = String(spec.mscDeviceID) }
-        for c in [channelPopup, mscCheck, musicalCheck, mscDeviceField] as [NSControl] { c.isEnabled = editable }
+        for c in [channelPopup, mscCheck, musicalCheck, mscDeviceField] as [NSControl] { c.enable(editable) }
         for action in OscControlAction.listed {
             let row = spec.controls[action]
             let waiting = captureAction == action
@@ -620,7 +620,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
                     text = ""
                 }
                 if force || field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
-                field.isEnabled = editable && uses && !waiting
+                field.enable(editable && uses && !waiting)
             }
             if let button = captureButtons[action] {
                 button.state = waiting ? .on : .off

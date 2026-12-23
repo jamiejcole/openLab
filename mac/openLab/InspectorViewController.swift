@@ -1589,7 +1589,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         typing.selectedRange = NSRange(location: start, length: min(caret.length, length - start))
     }
 
-    /// Runs `task` as one of the edits `answered` waits for.
+    /// Runs `work`, an edit sent without `send`, as one that `answered` waits for.
     func track(_ work: @escaping @MainActor () async -> Void) {
         nextTask += 1
         let id = nextTask

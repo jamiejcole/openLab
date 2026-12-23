@@ -3964,6 +3964,95 @@ final class AppControllerTests: XCTestCase {
         XCTAssertGreaterThan(seen, 20)
     }
 
+    /// A box typed in on a pane of the settings, or in a patch editor, does not bring its window back once that
+    /// is closed: whatever is drawn afterwards (the box is off in Show Mode, a name changes) stays out of sight.
+    func testAClosedSettingsOrPatchWindowStaysClosedWhenItsPagesAreDrawnAgain() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let window = try XCTUnwrap(sc.window)
+        let patch = try XCTUnwrap(wc.store.model?.patches.first?.id)
+        // AppKit orders a closed window in again when a box last typed in has `enabled` set, the same value too;
+        // a test host's window may not come, so a set that changes nothing counts as well.
+        var sets = 0
+        func watch(_ box: NSTextField) -> NSKeyValueObservation {
+            sets = 0
+            return box.observe(\.isEnabled) { _, _ in MainActor.assumeIsolated { sets += 1 } }
+        }
+        var edits = 0
+        func redraw() async {
+            edits += 1
+            let name = "Changed \(edits)"
+            _ = await wc.store.send(command: .setProperty(intro, .name(name)))
+            await settle()
+            XCTAssertEqual(sets, 0, "nothing was set again")
+            for on in [true, false] {
+                wc.setShowMode(on)
+                await assertEventually { wc.isShowMode == on }
+                await settle()
+            }
+        }
+        for typed in try await panePages(sc) {
+            await wc.showSettings(page: typed.page).value
+            await assertEventually("\(typed.page) has the box") { typed.field()?.isEnabled == true }
+            let box = try XCTUnwrap(typed.field())
+            try typeText(typed.text, over: box)
+            let watching = watch(box)
+            sc.doneButton.performClick(nil)
+            XCTAssertFalse(window.isVisible)
+            await redraw()
+            watching.invalidate()
+            XCTAssertFalse(window.isVisible, "\(typed.page)")
+            XCTAssertEqual(typed.held(), typed.text, "\(typed.page): what was typed is kept")
+        }
+        let editor = sc.openPatchEditor(patch)
+        await editor.editing?.value
+        try typeText("Foyer", over: editor.nameField)
+        let watching = watch(editor.nameField)
+        editor.window?.close()
+        await redraw()
+        watching.invalidate()
+        XCTAssertFalse(editor.window?.isVisible == true, "the patch editor")
+    }
+
+    /// Return in a box of a pane takes the entry and leaves the settings open: it never reaches Done.
+    func testReturnInAPaneOfTheSettingsTakesTheEntryAndLeavesTheWindowOpen() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let window = try XCTUnwrap(sc.window)
+        for typed in try await panePages(sc) {
+            await wc.showSettings(page: typed.page).value
+            window.makeKeyAndOrderFront(nil)
+            await assertEventually("\(typed.page) has the box") { typed.field()?.isEnabled == true }
+            try typeText(typed.text, over: try XCTUnwrap(typed.field()))
+            window.sendEvent(
+                try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: window.windowNumber, context: nil, characters: "\r",
+                        charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
+            XCTAssertTrue(window.isVisible, "\(typed.page)")
+            await assertEventually("\(typed.page) took it") { typed.held() == typed.text }
+        }
+    }
+
+    /// Edit > Undo while a patch editor is in front takes back the workspace's last edit.
+    func testUndoIsOnWhileAPatchEditorIsInFront() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        let editor = sc.openPatchEditor(try XCTUnwrap(wc.store.model?.patches.first?.id))
+        await editor.editing?.value
+        guard case .success = await wc.store.send(command: .setProperty(intro, .name("Changed"))) else {
+            return XCTFail("rename")
+        }
+        await assertEventually { wc.store.document?.undoName != nil }
+        app.keyWindow = { editor.window }
+        let delegate = menuDelegate()
+        let undo = try XCTUnwrap(allMenuItems().first { $0.action == #selector(AppDelegate.undoEdit(_:)) })
+        XCTAssertTrue(delegate.validateMenuItem(undo))
+        delegate.undoEdit(undo)
+        await assertEventually("undone") { wc.store.model?.cue(self.intro)?.name != "Changed" }
+    }
+
     func testQuitWhileTypingInTheSettingsSavesItWithTheWorkspace() async throws {
         _ = try await typePanicTime("7")
         let path = try XCTUnwrap(app.session.stores["1"]?.document?.path)
@@ -5923,6 +6012,32 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { store.cueStates[self.intro] == nil || store.cueStates[self.intro]?.state == .idle }
         XCTAssertTrue(try statusIcon(wc, row: 0).isHidden)
         assertNoBeep(tap, 2, beeps, "double Esc")
+    }
+
+    /// Up and Down after a click in the waveform or a fade graph move the selection, as after a click on any
+    /// other control of the inspector; the keys these views use themselves stay theirs.
+    func testUpAndDownAfterAClickInAWaveformOrFadeGraphMoveTheSelection() async throws {
+        let (wc, window) = try keyWindow { $0.cueList.outlineView }
+        func press(_ code: UInt16, _ character: Int) throws {
+            let text = String(UnicodeScalar(UInt16(character))!)
+            let event = try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: text,
+                    charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
+            if let passed = app.handleKeyDown(event) { window.sendEvent(passed) }
+        }
+        wc.cueList.select([intro])
+        wc.inspector.setSelection([intro])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.timeLoops.waveform))
+        try press(125, NSDownArrowFunctionKey)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [fade])
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "curve")
+        wc.inspector.fadeSettings.risingView.isEditable = true  // as with a custom curve
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.fadeSettings.risingView))
+        try press(126, NSUpArrowFunctionKey)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [intro])
     }
 
     func testEscFromTheInspectorPanicsWithoutABeep() async throws {
