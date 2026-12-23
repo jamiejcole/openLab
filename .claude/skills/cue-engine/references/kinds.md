@@ -10,7 +10,7 @@ A control cue is a cue like any other. At its action start `A` (after its own pr
 | Cue | Action at `A` |
 |---|---|
 | Start | Start operation on the target dated `A`: idle/loaded starts; paused resumes (whatever its option); other active: its second-trigger option; broken: `CueBroken`; disarmed target skipped as on GO |
-| Stop | Hard stop of the target at once (QLab 5 has no fade setting on it; a stop with a fade is a Fade cue that stops its target when done) |
+| Stop | Stop of the target at once, its effects ringing on (`effects.md`) (QLab 5 has no fade setting on it; a stop with a fade is a Fade cue that stops its target when done) |
 | Pause | Pause (a paused or idle target is left) |
 | Load | Load to `load_to_time` (active target: `LoadIgnored`; broken: `CueBroken`). Negative: that long before the target's end, its nominal span (pre-wait + action, as a playlist times it, audio from `CueLengths`); an Audio or Video cue that loops forever ends after one pass (`CuePassLengths`); further back than the start or no known end (unprobed audio, an endless group): the start (QLab 5 pp. 680-681, measured 5.6.5, Q351-Q352) |
 | Reset | Reset (clears broken) of the target and its descendants, which also become unplayed (first colour again, `panic-transport.md` "Played"). Does not undo Arm/Disarm. Aimed at a patch (`target_type` patch): that patch's saved levels again (`fade-levels.md` "Aimed at a patch") |

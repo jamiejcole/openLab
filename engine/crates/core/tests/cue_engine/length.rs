@@ -312,3 +312,88 @@ fn a_stale_or_unknown_length_is_ignored() {
     assert!(a.is_empty());
     assert_eq!(r.engine.next_deadline(), None);
 }
+
+/// Flow 5: the next cue starts at the file's end, not when the echoes are over.
+#[test]
+fn a_follow_goes_by_the_files_end_and_the_echoes_go_on_under_it() {
+    let mut first = echoing(1);
+    first.continue_mode = AF;
+    let mut r = Rig::with_lookahead(vec![first, sound(2, DNC)], 0);
+    r.at(0, Input::Go { list: list_id(1) });
+    let run = r.run(1);
+    r.length(0, 1, 500);
+    let a = r.tick(500);
+    assert_eq!(starts(&a), vec![(cue_id(2), 500)]);
+    assert_eq!(r.state(1), CueState::Idle);
+    // Not shown before the mixer says it sounds, and not running once it does.
+    assert!(!r.engine.is_tailing(cue_id(1)) && r.engine.lets_ring(run));
+    r.at(
+        501,
+        Input::ActionEnded {
+            cue: cue_id(1),
+            run,
+            at: 500,
+        },
+    );
+    let a = r.tail_began(501, 1, run);
+    assert_eq!(
+        a,
+        vec![Action::TailChanged {
+            cue: cue_id(1),
+            tailing: true,
+            at: 501
+        }]
+    );
+    assert_eq!(r.state(1), CueState::Idle);
+    assert_eq!(r.engine.timers(600).count(), 0);
+    let a = r.tail_ended(1200, 1, run);
+    assert_eq!(tail_changes(&a), vec![(cue_id(1), false, 1200)]);
+    assert!(!r.engine.lets_ring(run));
+}
+
+/// A playlist and the group around it go by the file's end too.
+#[test]
+fn a_group_and_a_playlist_do_not_wait_for_a_tail() {
+    let list = cue(
+        10,
+        CueKind::Group {
+            mode: GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            },
+            children: vec![echoing(1), echoing(2)],
+        },
+    );
+    let mut r = Rig::new(vec![list]);
+    r.start(0, 10);
+    let run = r.run(1);
+    r.ended(500, 1, 500);
+    assert_eq!(r.state(2), CueState::Running);
+    r.tail_began(500, 1, run);
+    let last = r.run(2);
+    r.ended(900, 2, 900);
+    r.tail_began(900, 2, last);
+    assert_eq!(r.state(10), CueState::Idle);
+    assert!(r.engine.tailing().eq([cue_id(1), cue_id(2)]));
+}
+
+/// The mixer's reports can be lost: a tail's beginning also tells that the sound ended, and a
+/// tail nobody ends is cut.
+#[test]
+fn a_lost_report_neither_holds_the_show_nor_leaves_a_cue_ringing() {
+    let mut first = echoing(1);
+    first.continue_mode = AF;
+    let mut r = Rig::with_lookahead(vec![first, sound(2, DNC)], 0);
+    r.at(0, Input::Go { list: list_id(1) });
+    let run = r.run(1);
+    let a = r.tail_began(500, 1, run);
+    assert_eq!(starts(&a), vec![(cue_id(2), 500)]);
+    assert!(r.engine.is_tailing(cue_id(1)));
+    let limit = 500 + (TAIL_LIMIT_SECONDS * 1000.0) as SampleTime;
+    assert_eq!(r.engine.next_deadline(), Some(limit));
+    assert!(tail_changes(&r.tick(limit - 1)).is_empty());
+    let a = r.tick(limit);
+    assert_eq!(rings(&a), vec![(run, limit, None, false)]);
+    assert_eq!(tail_changes(&a), vec![(cue_id(1), false, limit)]);
+    assert_eq!(r.engine.next_deadline(), None);
+}

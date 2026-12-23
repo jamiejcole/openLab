@@ -67,7 +67,7 @@ impl CueEngine {
         }
         let before = self.state(cue);
         if let Some(old) = self.slots.remove(&cue) {
-            release(cue, &old, cx);
+            release(cue, &old, false, cx);
         }
         let run = self.new_run();
         let voice = self.is_armed(model);

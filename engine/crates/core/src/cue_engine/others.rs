@@ -16,6 +16,7 @@ use crate::tree;
 
 use super::group::{ancestors, descendants};
 use super::level::{self, LevelParam, db_to_gain};
+use super::operations::StopHow;
 use super::run::{DuckLevel, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::transport::PANIC_CURVE;
@@ -382,7 +383,7 @@ impl CueEngine {
         };
         self.with_ducks_held(cx, |e, cx| {
             for (_, id) in targets {
-                e.stop_one(id, Some(fade), cx);
+                e.stop_one(id, StopHow::Fade(fade), cx);
             }
         });
     }

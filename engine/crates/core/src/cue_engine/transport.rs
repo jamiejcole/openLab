@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use crate::cue::{Cue, FadeCurve};
 use crate::model::{CueId, Workspace};
 
+use super::operations::StopHow;
 use super::run::{Phase, Run, Slot, Voice};
 use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, StopFade};
@@ -56,6 +57,8 @@ impl CueEngine {
         // Previews are the operator's own listening, not the show, but Panic means everything
         // stops: they fade out with the show (QLab checks V4, V6).
         self.panic_previews((!hard).then_some(end), cx);
+        // Panic leaves nothing ringing.
+        self.silence_tails(|_, _| true, (!hard).then_some(end), cx);
         // Only cues with a runtime are touched: with none, the walk of every cue is skipped
         // (closing an idle 2,000-cue doc panics it twice, within one audio block).
         if self.slots.is_empty() {
@@ -68,7 +71,7 @@ impl CueEngine {
                         continue;
                     }
                     if hard {
-                        e.stop_one(cue, None, cx);
+                        e.stop_one(cue, StopHow::Cut, cx);
                     } else {
                         e.panic_one(cue, end, cx);
                     }
@@ -78,16 +81,18 @@ impl CueEngine {
     }
 
     /// Stop All: everything stops at once, children before their groups (as in Stop), and so do
-    /// the previews. No fade, no panic window (an earlier panic's is over).
-    pub(super) fn stop_all(&mut self, cx: &mut Ctx) {
+    /// the previews. No fade, no panic window (an earlier panic's is over). `how` (`Ring` or
+    /// `Cut`): whether effects ring on; what a panic is fading out is cut either way.
+    pub(super) fn stop_all(&mut self, how: StopHow, cx: &mut Ctx) {
         // Also the voices of previews still fading out in a panic.
         self.panic_previews(None, cx);
         self.panic = None;
+        self.silence_tails(|_, t| t.fading || how == StopHow::Cut, None, cx);
         self.with_ducks_held(cx, |e, cx| {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
                     if e.slots.contains_key(&cue) {
-                        e.stop_one(cue, None, cx);
+                        e.stop_one(cue, how, cx);
                     }
                 }
             }
@@ -100,7 +105,7 @@ impl CueEngine {
     /// playhead goes back to its first cue, as when the workspace was opened. Priming the cue
     /// now standing by is the binary's job, as after any playhead move.
     pub(super) fn reset_all(&mut self, cx: &mut Ctx) {
-        self.stop_all(cx);
+        self.stop_all(StopHow::Cut, cx);
         if !self.slots.is_empty() {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
@@ -135,6 +140,7 @@ impl CueEngine {
     /// nothing scheduled before the loss starts by itself after the device returns. Loaded cues
     /// and settled broken cues stay as they are.
     pub(super) fn device_lost(&mut self, cx: &mut Ctx) {
+        self.silence_tails(|_, _| true, None, cx);
         self.with_ducks_held(cx, |e, cx| {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
@@ -143,7 +149,7 @@ impl CueEngine {
                     if matches!(e.slots.get(&cue), Some(Slot::Active(_)))
                         && !e.end_group_as_lost(cue, cx.now, cx)
                     {
-                        e.stop_one(cue, None, cx);
+                        e.stop_one(cue, StopHow::Cut, cx);
                     }
                 }
             }
@@ -160,10 +166,10 @@ impl CueEngine {
         self.release_moved_runs(cue, cx.ws);
         let busy_children = self.any_busy_child(cue);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
-            return self.stop_one(cue, None, cx);
+            return self.stop_one(cue, StopHow::Cut, cx);
         };
         if !panic_keeps(run, busy_children, now, end) {
-            return self.stop_one(cue, None, cx);
+            return self.stop_one(cue, StopHow::Cut, cx);
         }
         match (run.voice, run.group.as_mut()) {
             (_, Some(g)) => {
@@ -189,6 +195,7 @@ impl CueEngine {
                         frames: end - at,
                         curve: PANIC_CURVE,
                     }),
+                    ring: false,
                 });
                 run.stop_end = Some(end);
                 super::others::hold_duck(cue, run, at, rate, cx);
@@ -198,7 +205,7 @@ impl CueEngine {
                 run.devamp = None;
                 self.report(cue, before, now, cx);
             }
-            _ => self.stop_one(cue, None, cx),
+            _ => self.stop_one(cue, StopHow::Cut, cx),
         }
     }
 
@@ -235,16 +242,23 @@ impl CueEngine {
     /// its child is one press of each, so the child fades with its group instead of being cut.
     pub(super) fn press_panic(&mut self, cue: CueId, cx: &mut Ctx) {
         if self.fading_in_panic(cue, cx) {
-            return self.stop_tree(cue, None, cx);
+            return self.stop_tree(cue, StopHow::Cut, cx);
         }
         let mut tree = self.inside(cue, cx);
         tree.push(cue);
         let calm: Vec<CueId> = (tree.into_iter())
-            .filter(|id| matches!(self.slots.get(id), Some(Slot::Active(r)) if !r.panicked))
+            .filter(|id| match self.slots.get(id) {
+                Some(Slot::Active(r)) => !r.panicked,
+                _ => self.tails.values().any(|t| t.cue == *id && !t.fading),
+            })
             .collect();
         self.panic_tree(cue, cx);
         for id in calm {
-            if matches!(self.slots.get(&id), Some(Slot::Active(r)) if r.panicked) {
+            let fades = match self.slots.get(&id) {
+                Some(Slot::Active(r)) => r.panicked,
+                _ => self.tails.values().any(|t| t.cue == id && t.fading),
+            };
+            if fades {
                 self.batch_panicked.insert(id);
             }
         }
@@ -262,8 +276,17 @@ impl CueEngine {
         if panicked(&cue) == Some(true) {
             return true;
         }
-        let below: Vec<bool> = self.inside(cue, cx).iter().filter_map(panicked).collect();
-        !below.is_empty() && below.iter().all(|p| *p)
+        let inside = self.inside(cue, cx);
+        let below: Vec<bool> = inside.iter().filter_map(panicked).collect();
+        if !below.is_empty() || panicked(&cue).is_some() {
+            return !below.is_empty() && below.iter().all(|p| *p);
+        }
+        // Nothing of it runs: what it still sounds of ended runs, all fading out.
+        let mut tails = (self.tails.values())
+            .filter(|t| t.cue == cue || inside.contains(&t.cue))
+            .map(|t| t.fading && !self.batch_panicked.contains(&t.cue))
+            .peekable();
+        tails.peek().is_some() && tails.all(|fades| fades)
     }
 
     /// One cue's own panic (its second-trigger option): the cue and everything in it as in a
@@ -273,7 +296,7 @@ impl CueEngine {
     pub(super) fn panic_tree(&mut self, cue: CueId, cx: &mut Ctx) {
         let frames = self.panic_frames(cx.ws);
         if frames == 0 {
-            return self.stop_tree(cue, None, cx);
+            return self.stop_tree(cue, StopHow::Cut, cx);
         }
         let end = cx.now.saturating_add(frames);
         self.with_ducks_held(cx, |e, cx| {
@@ -284,6 +307,7 @@ impl CueEngine {
             }
             e.panic_one(cue, end, cx);
         });
+        self.silence_tree(cue, Some(end), cx);
     }
 
     /// Pause All: pauses every active cue, groups before their children (as Pause does), and

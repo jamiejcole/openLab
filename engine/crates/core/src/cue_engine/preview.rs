@@ -40,6 +40,9 @@ pub(super) struct Preview {
     pub timed: bool,
     /// The sample a timed preview ends on, once its length is known.
     pub ends: Option<SampleTime>,
+    /// It has effects that can sound on after it has ended by itself. A stop fades it to silence,
+    /// and a timed one is cut on its known end, so neither leaves a tail.
+    pub rings: bool,
 }
 
 /// The voice of a preview fading out in a Panic: no longer a preview (it is reported ended), but
@@ -214,6 +217,8 @@ impl CueEngine {
             .ws
             .find_cue(cue)
             .is_some_and(|c| matches!(c.kind, CueKind::Video { .. } | CueKind::Text { .. }));
+        let effects = cx.ws.find_cue(cue).and_then(|c| c.kind.effects());
+        let rings = effects.is_some_and(|e| super::effects::any_on(e));
         self.previews.insert(
             cue,
             Preview {
@@ -223,6 +228,7 @@ impl CueEngine {
                 paused_at: None,
                 timed,
                 ends: None,
+                rings,
             },
         );
         cx.out.push(Action::PreviewStart { cue, run, at });
@@ -251,6 +257,10 @@ impl CueEngine {
             None => self.previews.keys().copied().collect(),
         };
         let frames = seconds_to_samples(PREVIEW_STOP_FADE_SECONDS, self.config.sample_rate());
+        // What previews that ended by themselves still sound goes the same way.
+        let end = (!hard && frames > 0).then(|| cx.now.saturating_add(frames));
+        let all = cue.is_none();
+        self.silence_tails(|_, t| t.preview && (all || cues.contains(&t.cue)), end, cx);
         for cue in cues {
             let Some(preview) = self.previews.remove(&cue) else {
                 continue;
@@ -398,6 +408,7 @@ impl CueEngine {
                 paused_at: None,
                 timed: preview.timed,
                 ends: None,
+                rings: preview.rings,
             };
             cx.out.push(Action::ResumeVoice {
                 cue,
@@ -473,6 +484,9 @@ impl CueEngine {
         }
         self.previews.remove(&cue);
         let at = at.max(preview.started);
+        if preview.rings {
+            self.leave_tail(cue, run, at, preview.started).preview = true;
+        }
         cx.out.push(Action::PreviewChanged {
             cue,
             active: false,

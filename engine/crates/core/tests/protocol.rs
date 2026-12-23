@@ -4071,6 +4071,20 @@ fn engine_actions_map_to_runtime_changes() {
             cue: None
         })
     );
+    // The state goes with it, as the clients keep one entry a cue.
+    assert_eq!(
+        map(Action::TailChanged {
+            cue: c,
+            tailing: true,
+            at: 0
+        }),
+        Some(RuntimeChange::CueState {
+            cue: c,
+            state: engine.state(c).into(),
+            reason: None,
+            tailing: true,
+        })
+    );
     assert_eq!(
         map(Action::GoProtection { active: true }),
         Some(RuntimeChange::GoProtection { active: true })

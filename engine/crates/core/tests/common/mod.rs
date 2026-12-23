@@ -630,3 +630,91 @@ impl Rig {
         find(&mut self.ws.cue_lists[0].cues, id(n)).unwrap()
     }
 }
+
+// ---- Effects (AUD-16) ----
+
+pub fn effect_id(n: u128) -> EffectId {
+    EffectId(Uuid::from_u128(n))
+}
+
+/// Effects as a file holds them.
+pub fn effects(json: serde_json::Value) -> Effects {
+    serde_json::from_value(json).unwrap()
+}
+
+/// Effect `n`, a delay of `time` ms, the rest at its defaults.
+pub fn delay(n: u128, time: f64) -> serde_json::Value {
+    serde_json::json!({
+        "id": effect_id(n), "on": true, "kind": "delay", "params": { "time": time },
+    })
+}
+
+pub fn set_effects(kind: &mut CueKind, new: Effects) {
+    match kind {
+        CueKind::Audio { effects, .. } | CueKind::Mic { effects, .. } => *effects = new,
+        CueKind::Fade { effects, .. } => **effects = new,
+        CueKind::Video { sound, .. } => sound.effects = new,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// An Audio cue whose sound goes through delay 1.
+pub fn echoing(n: u128) -> Cue {
+    let mut c = sound(n);
+    set_effects(&mut c.kind, effects(serde_json::json!([delay(1, 350.0)])));
+    c
+}
+
+/// What the tails did: `(cue, sounding, at)`.
+pub fn tail_changes(actions: &[Action]) -> Vec<(CueId, bool, SampleTime)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::TailChanged { cue, tailing, at } => Some((*cue, *tailing, *at)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether each `StopVoice` lets its voice ring: `(run, at, fade frames, ring)`.
+pub fn rings(actions: &[Action]) -> Vec<(RunId, SampleTime, Option<SampleTime>, bool)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::StopVoice {
+                run,
+                at,
+                fade,
+                ring,
+                ..
+            } => Some((*run, *at, fade.map(|f| f.frames), *ring)),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Rig {
+    pub fn tail_began(&mut self, now: SampleTime, n: u128, run: RunId) -> Vec<Action> {
+        let (cue, at) = (id(n), now);
+        self.at(now, Input::TailBegan { cue, run, at })
+    }
+
+    pub fn tail_ended(&mut self, now: SampleTime, n: u128, run: RunId) -> Vec<Action> {
+        let (cue, at) = (id(n), now);
+        self.at(now, Input::TailEnded { cue, run, at })
+    }
+
+    pub fn hard_stop(&mut self, now: SampleTime, n: u128) -> Vec<Action> {
+        self.at(now, Input::HardStop { cue: id(n) })
+    }
+
+    /// Starts cue `n` on `now`, stops it 100 samples later and hears that it rings.
+    pub fn ringing(&mut self, now: SampleTime, n: u128) -> RunId {
+        self.start(now, n);
+        let run = self.run(n);
+        self.stop(now + 100, n);
+        self.tail_began(now + 100, n, run);
+        assert!(self.engine.is_tailing(id(n)));
+        run
+    }
+}

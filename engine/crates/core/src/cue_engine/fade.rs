@@ -16,6 +16,7 @@ use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, Video
 
 use super::group;
 use super::level::{self, Level, LevelParam, LevelRamp};
+use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
@@ -380,7 +381,7 @@ impl CueEngine {
         };
         let seq = run.seq;
         if let Some(target) = fade.stop_target {
-            self.as_of(at, cx, |e, cx| e.stop_tree(target, None, cx));
+            self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
         }
         if fade.retimed {
             // Shortened while it ran (QLab 5 keeps the rate): a level still on its way stays

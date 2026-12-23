@@ -22,6 +22,7 @@ impl CueEngine {
         // most one per run), so this ends; the guard is a second line of defence against a bug
         // turning into a hung show.
         self.end_timed_previews(cx);
+        self.end_tails(cx);
         let mut steps = 0usize;
         while let Some((cue, at)) = self.earliest_due(cx.horizon) {
             // A Network cue's next message starts nothing and moves its run on by one message,
@@ -110,6 +111,7 @@ impl CueEngine {
             if run.group.is_some() {
                 return self.resolve_group(cue, Exit::Completed, at, cx);
             }
+            let rings = run.may_ring().then_some((run.run, run.committed));
             run.phase = Phase::Done;
             run.net = None;
             // An audio action ended on its known length: its voice is done with, and the
@@ -121,7 +123,12 @@ impl CueEngine {
             let started_in = run.started_in;
             // A playlist child that broke while paused: its playlist hears of it now.
             let halt = run.broke_paused.take().and_then(|b| b.halt);
-            if run.fade.is_some() {
+            let fades = run.fade.is_some();
+            // Its file's end, whatever its effects still sound.
+            if let Some((ended, committed)) = rings {
+                self.leave_tail(cue, ended, at, committed);
+            }
+            if fades {
                 self.fade_finish(cue, at, cx);
                 // Stopping its target stopped the Fade cue too (it is inside the group); that
                 // stop reported it.
@@ -249,6 +256,7 @@ impl CueEngine {
                         model: levels.clone(),
                         played: level::played(levels),
                         rate: model.kind.playback_rate().map(|r| r as f32),
+                        may_ring: (model.kind.effects()).is_some_and(|e| super::effects::any_on(e)),
                     });
                 }
             }

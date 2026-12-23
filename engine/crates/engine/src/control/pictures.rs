@@ -1553,7 +1553,13 @@ impl DocCx<'_> {
                 self.picture_action(&start, fx)
             }
             Action::PreviewStop { cue, run, at, fade } => {
-                let stop = Action::StopVoice { cue, run, at, fade };
+                let stop = Action::StopVoice {
+                    cue,
+                    run,
+                    at,
+                    fade,
+                    ring: false,
+                };
                 self.picture_action(&stop, fx)
             }
             Action::LoadVoice { cue, run, offset } => match self.load_picture(cue, run, offset) {

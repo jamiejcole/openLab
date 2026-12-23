@@ -1,6 +1,6 @@
 ---
 name: cue-engine
-description: "Load when changing or reviewing the cue state machine in engine/crates/core/src/cue_engine/: timing, states, chains, groups, GO, playhead, second trigger, level edits, fades, panic, Stop/Reset All, preview, broken cues, display_name (cue.rs), cues_with_hotkey (model.rs), wall_clock.rs."
+description: "Load when changing or reviewing the cue state machine in engine/crates/core/src/cue_engine/: timing, states, chains, groups, GO, playhead, second trigger, level edits, fades, effects, tails, panic, Stop/Reset All, preview, broken cues, display_name, cues_with_hotkey (model.rs), wall_clock.rs."
 ---
 
 # Cue engine (`openlab-core::cue_engine`)
@@ -14,7 +14,8 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - A caught fault never reaches other cues: a cue breaks, its group goes on (rule 2).
 - Commands for one voice never go back in time; committed deadlines cannot be withdrawn.
 - A level edit or a nudged fader never cuts sound (takeover completes a Fade but does not stop its target).
-- Panic ends every voice on one sample `E`; nothing scheduled fires after it.
+- Panic ends every voice on one sample `E`; nothing scheduled fires after it, and no effect rings on.
+- A cue whose effects only sound on is not running: nothing waits for it, and a lost mixer report never leaves it ringing (`references/effects.md`).
 - Core stays pure: no threads, clocks, files, sockets. Time and randomness (seeded SplitMix64) come in.
 - A missed model-change signal costs a late edit, never a lost start or a lost GO.
 
@@ -73,6 +74,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Does a new "ends" path respect rule 2 and the paused hold?
 - Does a new path that matches on `Slot` treat `Slot::Lost` as owning nothing (no voice, no deadline, cleared by resume, stop and reset)?
 - Is every new command for a voice dated no earlier than the run's last committed command?
+- Does a new path that stops a voice say whether its effects ring (`StopHow`)?
 - Does anything new read the clock or I/O in core, or iterate a hash map?
 - Does a new input name a cue/run pair and ignore stale runs?
 - Does an edit path signal `model_changed` / `model_changed_cues`?
@@ -83,5 +85,6 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - `references/groups-playhead.md`: group action, modes, playlist, halted playlist, random, child started on its own, group operations, GO, double-GO, playhead, stepping. Read for group, GO or playhead work.
 - `references/kinds.md`: control cues, GoTo, Target, Arm/Disarm, Devamp, Wait/Memo, Network cue semantics, `display_name`. Read when touching a cue kind's action.
 - `references/fade-levels.md`: Fade cues and live level edits on playing cues, volume limits, edit takeover, duck or boost others. Read for Fade, duck or level code.
+- `references/effects.md`: tails (what effects sound after their cue), Stop against Hard Stop. Read for any path that stops a voice.
 - `references/panic-transport.md`: Panic, Stop All, a cue's own panic, Reset All, Pause/Resume All, fade and stop others, played (second colour), previews. Read for any stop-everything, stop-others or preview change.
 - `references/broken-and-edits.md`: static problems, availability inputs, incremental cache contract, model-edit following, running groups under edits. Read for broken-cue or edit work.

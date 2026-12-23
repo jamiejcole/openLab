@@ -831,8 +831,18 @@ impl RuntimeChange {
                 cue: *cue,
                 state: (*state).into(),
                 reason: engine.state_reason(*cue, *state).map(Into::into),
-                tailing: false,
+                tailing: engine.is_tailing(*cue),
             },
+            // Sent with the state the cue has, which has not changed.
+            Action::TailChanged { cue, tailing, .. } => {
+                let state = engine.state(*cue);
+                Self::CueState {
+                    cue: *cue,
+                    state: state.into(),
+                    reason: engine.state_reason(*cue, state).map(Into::into),
+                    tailing: *tailing,
+                }
+            }
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,
                 cue: *cue,

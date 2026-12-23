@@ -11,6 +11,17 @@ use super::time::SampleTime;
 use super::types::{Action, EngineWarning, StopFade};
 use super::{Ctx, CueEngine, release};
 
+/// How a stop ends a cue's sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum StopHow {
+    /// At once; its effects ring until they have died away.
+    Ring,
+    /// At once, effects included, and whatever its earlier runs still sound.
+    Cut,
+    /// Fading out, to silence. Of no length: as `Ring`.
+    Fade(FadeSpec),
+}
+
 impl CueEngine {
     // ----- operations (CUE-05) -----
 
@@ -66,7 +77,7 @@ impl CueEngine {
         }
         cx.budget -= 1;
         if panicked {
-            self.as_of(at, cx, |e, cx| e.stop_tree(cue, None, cx));
+            self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
         let before = self.state(cue);
         let (run, split, voice, seek) = match self.slots.get(&cue) {
@@ -201,9 +212,13 @@ impl CueEngine {
     }
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
-    pub(super) fn stop_one(&mut self, cue: CueId, fade_out: Option<FadeSpec>, cx: &mut Ctx) {
+    pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
         let before = self.state(cue);
         let now = cx.now;
+        let fade_out = match how {
+            StopHow::Fade(f) => Some(f),
+            StopHow::Ring | StopHow::Cut => None,
+        };
         let frames = fade_out.map_or(0, |f| cx.secs(f.duration, &self.config));
         let rate = self.config.sample_rate().get();
         self.release_moved_runs(cue, cx.ws);
@@ -254,6 +269,7 @@ impl CueEngine {
                         run: run.run,
                         at,
                         fade: Some(StopFade { frames, curve }),
+                        ring: false,
                     });
                     run.stop_end = Some(at.saturating_add(frames));
                     super::others::hold_duck(cue, run, at, rate, cx);
@@ -267,7 +283,20 @@ impl CueEngine {
             Some(_) => {}
         }
         if let Some(slot) = self.remove_slot(cue, now, Exit::Stopped, cx) {
-            release(cue, &slot, cx);
+            let mut ring = false;
+            // One fading out already is on its way to silence: a second stop cuts it.
+            if how != StopHow::Cut
+                && let Slot::Active(run) = &slot
+                && let Voice::Started { at: started, .. } = run.voice
+                && run.stop_end.is_none()
+            {
+                let at = now.max(started).max(run.committed);
+                ring = run.may_ring() && !run.is_silent(at);
+                if ring {
+                    self.leave_tail(cue, run.run, at, at);
+                }
+            }
+            release(cue, &slot, ring, cx);
         }
         self.report(cue, before, now, cx);
     }
@@ -409,7 +438,7 @@ impl CueEngine {
         }
         let before = self.state(cue);
         if let Some(old) = self.slots.remove(&cue) {
-            release(cue, &old, cx);
+            release(cue, &old, false, cx);
         }
         let run = self.new_run();
         let offset = cx.secs(time, &self.config);
@@ -464,7 +493,7 @@ impl CueEngine {
         let before = self.state(cue);
         self.continued.remove(&cue);
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
-            release(cue, &slot, cx);
+            release(cue, &slot, false, cx);
         }
         self.report(cue, before, cx.now, cx);
     }

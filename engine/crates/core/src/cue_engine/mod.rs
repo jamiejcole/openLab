@@ -10,6 +10,7 @@ mod broken;
 mod control;
 mod cross_check;
 mod edits;
+mod effects;
 mod fade;
 mod feedback;
 mod go;
@@ -30,6 +31,7 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod tails;
 mod time;
 mod timers;
 mod transport;
@@ -45,6 +47,7 @@ pub use level::{
 };
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
+pub use tails::TAIL_LIMIT_SECONDS;
 pub use time::*;
 pub use timers::{Timer, TimerProgress};
 pub use transport::PANIC_CURVE;
@@ -53,6 +56,7 @@ pub use types::*;
 use crate::cue::{Cue, CueKind, LevelLimits};
 use crate::model::{CueId, CueListId, Workspace};
 
+use operations::StopHow;
 use playhead::Playhead;
 use preview::{PanickedPreview, Preview};
 use rng::SplitMix64;
@@ -141,6 +145,8 @@ pub struct CueEngine {
     /// Cues the `PanicCue` presses of the batch under way set fading out in a panic (each
     /// `PanicCue` starts a new record; a `PanicCueInBatch` adds to it): see `press_panic`.
     batch_panicked: BTreeSet<CueId>,
+    /// What ended runs' effects still sound, by the run (`tails.rs`).
+    tails: BTreeMap<RunId, tails::Tail>,
     next_preview: u64,
     /// `chain_limit` of the workspace as of the last such pass.
     limit: usize,
@@ -232,6 +238,7 @@ impl CueEngine {
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),
             batch_panicked: BTreeSet::new(),
+            tails: BTreeMap::new(),
             next_preview: 0,
             limit: 0,
             last_now: 0,
@@ -433,6 +440,11 @@ impl CueEngine {
                 level.start = level.start.min(now);
             }
         }
+        let limit = self.tail_limit(now);
+        for tail in self.tails.values_mut() {
+            tail.committed = tail.committed.min(now);
+            tail.ends = tail.ends.min(limit);
+        }
         self.patch_clock_went_back(now);
     }
 
@@ -462,7 +474,7 @@ impl CueEngine {
             .min()
     }
 
-    /// The earliest sample at which a timer of a cue expires, if any.
+    /// The earliest sample at which a timer of a cue expires or a tail is over, if any.
     pub fn next_deadline(&self) -> Option<SampleTime> {
         self.slots
             .values()
@@ -471,6 +483,7 @@ impl CueEngine {
                 Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
             })
             .chain(self.next_preview_end())
+            .chain(self.next_tail_end())
             .min()
     }
 
@@ -691,7 +704,13 @@ impl CueEngine {
             }
             Input::Stop { cue, fade_out } => {
                 if self.known(cue, cx) {
-                    self.stop_tree(cue, fade_out, cx);
+                    let how = fade_out.map_or(StopHow::Ring, StopHow::Fade);
+                    self.stop_tree(cue, how, cx);
+                }
+            }
+            Input::HardStop { cue } => {
+                if self.known(cue, cx) {
+                    self.stop_tree(cue, StopHow::Cut, cx);
                 }
             }
             Input::Pause { cue } => {
@@ -728,6 +747,8 @@ impl CueEngine {
                 self.set_playhead_by_number(list, number, cx)
             }
             Input::ActionEnded { cue, run, at } => self.action_ended(cue, run, at, cx),
+            Input::TailBegan { cue, run, at } => self.tail_began(cue, run, at, cx),
+            Input::TailEnded { cue, run, at } => self.tail_ended(cue, run, at, cx),
             Input::ActionLength { cue, run, frames } => self.action_length(cue, run, frames),
             Input::ActionLengthUnknown { cue, run } => self.action_length_unknown(cue, run),
             Input::CueLengths { lengths } => {
@@ -763,7 +784,8 @@ impl CueEngine {
             Input::Preview { cue } => self.preview(cue, cx),
             Input::StopPreview { cue } => self.stop_previews(cue, false, cx),
             Input::Panic => self.panic(cx),
-            Input::StopAll => self.stop_all(cx),
+            Input::StopAll => self.stop_all(StopHow::Ring, cx),
+            Input::HardStopAll => self.stop_all(StopHow::Cut, cx),
             Input::ResetAll => self.reset_all(cx),
             Input::RevertFade { cue } => {
                 if self.known(cue, cx) {
@@ -809,8 +831,9 @@ impl CueEngine {
     }
 }
 
-/// Sends what is needed to silence and free a slot's voice at once.
-fn release(cue: CueId, slot: &Slot, cx: &mut Ctx) {
+/// Sends what is needed to stop and free a slot's voice at once; `ring`: its effects go on until
+/// they have died away.
+fn release(cue: CueId, slot: &Slot, ring: bool, cx: &mut Ctx) {
     match slot {
         Slot::Loaded(Loaded {
             run, voice: true, ..
@@ -822,6 +845,7 @@ fn release(cue: CueId, slot: &Slot, cx: &mut Ctx) {
                 // Never before a command already committed for the voice.
                 at: cx.now.max(at).max(run.committed),
                 fade: None,
+                ring,
             }),
             Voice::Loaded => cx.out.push(Action::UnloadVoice { cue, run: run.run }),
             Voice::None => {}

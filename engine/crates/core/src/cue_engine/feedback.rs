@@ -39,7 +39,15 @@ impl CueEngine {
         if run.paused_at.is_some_and(|paused| at > paused) {
             return;
         }
-        if run.stop_end.is_some() {
+        let rings = run.may_ring();
+        let committed = run.committed;
+        if let Some(end) = run.stop_end {
+            // Its file ended while it faded out: what its effects still sound fades on with it.
+            if rings && at < end {
+                let tail = self.leave_tail(cue, run_id, at, committed);
+                tail.fading = true;
+                tail.ends = end;
+            }
             self.remove_slot(cue, at, Exit::Stopped, cx);
             return self.report(cue, before, at, cx);
         }
@@ -79,6 +87,9 @@ impl CueEngine {
                         at: Some(paused),
                         ..d
                     });
+                if rings {
+                    self.leave_tail(cue, run_id, at, committed);
+                }
                 return self.report(cue, before, cx.now, cx);
             }
         }
@@ -90,6 +101,9 @@ impl CueEngine {
         // The voice ended before the devamp's deadline was carried out (it left the loop
         // there): the Devamp cue's next cue still starts, on the devamp sample.
         let devamp = run.devamp.take();
+        if rings {
+            self.leave_tail(cue, run_id, at, committed);
+        }
         self.settle(cue, at, cx);
         self.report(cue, before, at, cx);
         if follow {
@@ -163,6 +177,10 @@ impl CueEngine {
         if self.preview_failed(cue, run_id, reason, cx) {
             return;
         }
+        // Of a run that had ended only the tail is lost.
+        if self.lets_ring(run_id) {
+            return self.silence_tails(|run, _| run == run_id, None, cx);
+        }
         let before = self.state(cue);
         // A group owns no voice, so no feedback can concern it.
         let group = cx
@@ -193,7 +211,7 @@ impl CueEngine {
         let Some(old) = self.slots.remove(&cue) else {
             return;
         };
-        release(cue, &old, cx);
+        release(cue, &old, false, cx);
         match old {
             // Its device went away while it played or waited (QLab 5, measured: playing in its
             // action, fading, or counting its pre-wait; its post-wait assumed like the

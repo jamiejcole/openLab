@@ -8,6 +8,7 @@ use crate::cue::{Cue, CueKind, DevampMode, GroupMode, TargetType};
 use crate::model::{CueId, CueListId};
 use crate::tree;
 
+use super::operations::StopHow;
 use super::playhead;
 use super::run::{DevampWait, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
@@ -57,7 +58,9 @@ impl CueEngine {
         match &model.kind {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
             CueKind::Start { .. } => self.start(target, at, cx),
-            CueKind::Stop { .. } => self.as_of(at, cx, |e, cx| e.stop_tree(target, None, cx)),
+            CueKind::Stop { .. } => {
+                self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx))
+            }
             CueKind::Pause { .. } => self.as_of(at, cx, |e, cx| e.pause_tree(target, cx)),
             CueKind::Load { load_to_time, .. } => {
                 let time = self.load_time(target, *load_to_time, cx);

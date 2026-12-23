@@ -5,10 +5,11 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use crate::cue::{ContinueMode, Cue, CueKind, FadeSpec, GroupMode};
+use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
 use crate::model::{CueId, Workspace};
 use crate::tree;
 
+use super::operations::StopHow;
 use super::run::{Exit, GroupRun, Halt, Lost, Phase, PlaylistRun, Run, Slot};
 use super::time::SampleTime;
 use super::types::EngineWarning;
@@ -471,12 +472,12 @@ impl CueEngine {
             // "Previous" with no child before the current one (and no loop to wrap round) stops
             // the playlist (QLab check S4).
             if back && !e.playlist_rewind(group, &ids, &playable, loop_) {
-                return e.stop_tree(group, None, cx);
+                return e.stop_tree(group, StopHow::Ring, cx);
             }
             if let Some((child, _)) = current
                 && matches!(e.slots.get(&child), Some(Slot::Active(_)))
             {
-                e.stop_tree(child, None, cx);
+                e.stop_tree(child, StopHow::Ring, cx);
             }
             if paused {
                 // Whatever the paused playlist owed is replaced by the move asked for here.
@@ -1003,15 +1004,27 @@ impl CueEngine {
     }
 
     /// Stops the cue and every descendant, children before their groups.
-    pub(super) fn stop_tree(&mut self, cue: CueId, fade_out: Option<FadeSpec>, cx: &mut Ctx) {
+    pub(super) fn stop_tree(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
         self.with_ducks_held(cx, |e, cx| {
             for id in e.inside(cue, cx).into_iter().rev() {
                 if e.slots.contains_key(&id) {
-                    e.stop_one(id, fade_out, cx);
+                    e.stop_one(id, how, cx);
                 }
             }
-            e.stop_one(cue, fade_out, cx);
+            e.stop_one(cue, how, cx);
         });
+        if how == StopHow::Cut {
+            self.silence_tree(cue, None, cx);
+        }
+    }
+
+    /// Silences what the cue and every descendant still sound of runs that have ended: with a
+    /// fade ending on `end`, or at once.
+    pub(super) fn silence_tree(&mut self, cue: CueId, end: Option<SampleTime>, cx: &mut Ctx) {
+        if !self.tails.is_empty() {
+            let inside = self.inside(cue, cx);
+            self.silence_tails(|_, t| t.cue == cue || inside.contains(&t.cue), end, cx);
+        }
     }
 
     /// Resets the cue and every descendant, children before their groups; each shows its first
@@ -1025,6 +1038,7 @@ impl CueEngine {
             self.drop_temp_target(id);
         }
         self.reset_one(cue, cx);
+        self.silence_tree(cue, None, cx);
         self.forget_played(cue, cx);
         // A temporary target set by a Target cue goes too (QLab 5 manual p. 681).
         self.drop_temp_target(cue);

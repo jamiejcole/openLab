@@ -1135,7 +1135,7 @@ impl CueEngine {
                 && matches!(self.slots.get(&cue), Some(Slot::Loaded(_)))
                 && let Some(slot) = self.slots.remove(&cue)
             {
-                super::release(cue, &slot, cx);
+                super::release(cue, &slot, false, cx);
             }
             self.report(cue, before, cx.now, cx);
         }

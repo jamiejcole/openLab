@@ -115,7 +115,9 @@ fn voice_stops(actions: &[Action]) -> Vec<(CueId, RunId, SampleTime, Option<Stop
     actions
         .iter()
         .filter_map(|a| match a {
-            Action::StopVoice { cue, run, at, fade } => Some((*cue, *run, *at, *fade)),
+            Action::StopVoice {
+                cue, run, at, fade, ..
+            } => Some((*cue, *run, *at, *fade)),
             _ => None,
         })
         .collect()
