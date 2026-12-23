@@ -54,7 +54,7 @@ extension WorkspaceWindowController {
         listWindows.append(made)
         place(made)
         made.workspaceName = titledName
-        made.setLocks(showMode: isShowMode, edits: isEditLocked, notes: isNotesLocked)
+        made.setLocks(showMode: isShowMode, edits: isEditLocked, notes: isNotesLocked, stale: store.isLinkDown)
         if present { made.window?.makeKeyAndOrderFront(nil) }
         return made
     }

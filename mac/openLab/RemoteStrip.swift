@@ -4,17 +4,30 @@ import AppKit
 
 /// The strip across the top of a window on another computer's show (NET-06): whose show it is, so it is
 /// never taken for one of this Mac's, or that the link to it is down. Why something asked for here was not
-/// done is said at its right end. Hidden over a show of ours.
+/// done is said at its right end. A lost link comes first: its message stands whole and a refusal takes what
+/// room is left, or none. A computer's name too long for the strip is cut in its middle, never the words after
+/// it. Hidden over a show of ours.
 final class RemoteStrip: NSView {
     static let height: CGFloat = 24
     /// How long a refusal stays up.
     static let refusalLifetime: TimeInterval = 12
+    private static let side: CGFloat = 12
+    private static let gap: CGFloat = 16
+    /// Less room than this says nothing: beside a lost link's message a refusal is then left out.
+    private static let leastRefusal: CGFloat = 120
+    /// The most of the strip a refusal takes while the link is up.
+    private static let refusalShare: CGFloat = 0.75
+    /// How strongly cues and what stands by are drawn while the link is down: as they last were, not as they are.
+    static let staleAlpha: CGFloat = 0.5
 
     let stateLabel = NSTextField(labelWithString: "")
     let refusalLabel = NSTextField(labelWithString: "")
     /// The link is down: the strip is drawn as a caution.
     private(set) var isDown = false
+    /// What the refusal shown rests on (`WorkspaceStore.stillHolds`).
+    private(set) var refusalCode: ErrorCode?
     private var refusals = 0
+    private var state: RemoteShowState?
     /// Runs `work` after `delay` seconds on the main queue (a seam: tests fire it by hand).
     var scheduleClear: (TimeInterval, @escaping @MainActor () -> Void) -> Void = { delay, work in
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { MainActor.assumeIsolated { work() } }
@@ -25,27 +38,14 @@ final class RemoteStrip: NSView {
         setAX("remote-strip")
         stateLabel.setAX("remote-strip-state")
         stateLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        stateLabel.lineBreakMode = .byTruncatingMiddle
+        stateLabel.lineBreakMode = .byTruncatingTail
         refusalLabel.setAX("remote-strip-refusal")
         refusalLabel.font = .systemFont(ofSize: 12)
         refusalLabel.lineBreakMode = .byTruncatingTail
         refusalLabel.alignment = .right
-        // Neither ever widens the window: a long computer name gives way first, then the refusal.
-        stateLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        refusalLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
-        stateLabel.setContentHuggingPriority(.defaultHigh, for: .horizontal)
-        let row = NSStackView(views: [stateLabel, refusalLabel])
-        row.orientation = .horizontal
-        row.spacing = 16
-        row.distribution = .fill
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: Self.height),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        // Placed by their frames (`place`), so neither ever widens the window.
+        for label in [stateLabel, refusalLabel] { addSubview(label) }
+        heightAnchor.constraint(equalToConstant: Self.height).isActive = true
         setContentHuggingPriority(.required, for: .vertical)
         setContentCompressionResistancePriority(.required, for: .vertical)
         show(nil)
@@ -56,17 +56,71 @@ final class RemoteStrip: NSView {
 
     /// `state`: nil before the show computer has said anything.
     func show(_ state: RemoteShowState?) {
+        self.state = state
         isDown = state.map { $0.link != .connected } ?? false
         let text = RemoteText.strip(state)
-        stateLabel.stringValue = text
         stateLabel.toolTip = state.map { "\(text)\n\($0.address)" }
         // Dark words on the bright caution colour, white on the strip's own.
         for label in [stateLabel, refusalLabel] { label.textColor = isDown ? MarkColour.onCaution : .white }
         needsDisplay = true
+        place()
     }
 
-    func showRefusal(_ text: String) {
+    override func layout() {
+        super.layout()
+        place()
+    }
+
+    /// Gives the two labels their room, and the computer's name what is left of its own.
+    private func place() {
+        let room = bounds.width - 2 * Self.side
+        let refusal = Self.width(refusalLabel)
+        guard room > 0 else {
+            stateLabel.stringValue = RemoteText.strip(state)
+            return
+        }
+        var share: CGFloat = 0
+        if !refusalLabel.stringValue.isEmpty {
+            if isDown {
+                let left = room - Self.gap - Self.width(RemoteText.strip(state), stateLabel.font)
+                if left >= min(refusal, Self.leastRefusal) { share = min(refusal, left) }
+            } else {
+                share = min(refusal, (room * Self.refusalShare).rounded(.down))
+            }
+        }
+        let forState = share > 0 ? room - Self.gap - share : room
+        let text = fitted(forState)
+        if stateLabel.stringValue != text { stateLabel.stringValue = text }
+        refusalLabel.isHidden = share == 0
+        for (label, x, width) in [
+            (stateLabel, Self.side, forState), (refusalLabel, bounds.width - Self.side - share, share),
+        ] {
+            let height = label.intrinsicContentSize.height
+            label.frame = NSRect(
+                x: x, y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
+        }
+    }
+
+    /// The strip's words in `width`: the computer's name gives way, in its middle.
+    private func fitted(_ width: CGFloat) -> String {
+        let whole = RemoteText.strip(state)
+        guard let state, let font = stateLabel.font, Self.width(whole, font) > width else { return whole }
+        let left = width - Self.width(RemoteText.strip(state, host: ""), font)
+        return RemoteText.strip(state, host: LevelMatrixView.middleCut(state.host, width: max(0, left), font: font))
+    }
+
+    private static func width(_ label: NSTextField) -> CGFloat { width(label.stringValue, label.font) }
+
+    /// What a label needs for `text`: AppKit keeps 2 points clear at each end of it.
+    private static func width(_ text: String, _ font: NSFont?) -> CGFloat {
+        ((text as NSString).size(withAttributes: [.font: font ?? .systemFont(ofSize: 12)]).width + 4).rounded(.up)
+    }
+
+    /// `code`: what the refusal rests on. Empty: nothing to say.
+    func showRefusal(_ text: String, code: ErrorCode? = nil) {
         refusalLabel.stringValue = text
+        refusalCode = code
+        place()
         refusalLabel.toolTip = text.isEmpty ? nil : text
         refusals += 1
         let mine = refusals

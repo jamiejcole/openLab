@@ -2,12 +2,22 @@
 
 import Foundation
 
+/// Why something asked for in another computer's show was not done, in words for its window. `code`: what the
+/// refusal rests on, so that it goes once that is over (`WorkspaceStore.stillHolds`); nil: it stays its time.
+struct RemoteRefusal: Equatable {
+    var code: ErrorCode?
+    var text: String
+}
+
 /// A show on another computer (NET-06, docs/protocol.md "Collaboration"): what may be done in it from
 /// here, and why not. The show computer decides; what is known to be refused is not sent, so the operator
 /// is told at once and nothing asked for while the link is down can happen later.
 extension WorkspaceStore {
     /// The show is another computer's.
     var isRemote: Bool { joined || remote != nil }
+
+    /// The show computer cannot be reached, or has not said yet what is allowed: what is shown is what it last was.
+    var isLinkDown: Bool { isRemote && remote?.link != .connected }
 
     /// Why no cue can be edited here; nil: they can, as ever in a show of ours.
     var editRefusal: ErrorCode? { refusal(lacking: .needsEdit) { $0.edit } }
@@ -39,13 +49,26 @@ extension WorkspaceStore {
 
     /// Says why something asked of the show computer was not done.
     func tellRefusal(_ error: EngineError) {
-        refused.send(RemoteText.reason(error) ?? FailureText.detail(error))
+        var code: ErrorCode?
+        if case .engine(let c, _) = error { code = c }
+        refused.send(RemoteRefusal(code: code, text: RemoteText.reason(error) ?? FailureText.detail(error)))
+    }
+
+    /// Whether a refusal shown is still true, now that the rights, the link or the show's mode may have changed.
+    /// One that tells what happened to a single press (too late, a file) stays true.
+    func stillHolds(_ code: ErrorCode?) -> Bool {
+        if code == .hostUnreachable { return isLinkDown }
+        if code == .needsEdit { return editRefusal == code }
+        if code == .needsControl { return controlRefusal == code }
+        if code == .noAccess { return noteRefusal == code }
+        if code == .showModeViewOnly { return document?.showMode == true && !isLinkDown }
+        return true
     }
 
     /// A file of the show computer's cannot be chosen from here: says so. False for a show of ours.
     func refusesFiles() -> Bool {
         guard isRemote else { return false }
-        refused.send(loc("collab.files"))
+        refused.send(RemoteRefusal(text: loc("collab.files")))
         return true
     }
 
@@ -86,10 +109,11 @@ enum RemoteText {
     }
 
     /// The strip at the top of another computer's show: whose it is, and how the link is.
-    static func strip(_ state: RemoteShowState?) -> String {
+    /// `host`: its name as it fits there; nil: whole.
+    static func strip(_ state: RemoteShowState?, host: String? = nil) -> String {
         guard let state else { return loc("collab.strip.joining") }
         let key = state.link == .connected ? "collab.strip.connected" : "collab.strip.retrying"
-        return String(format: loc(key), state.host)
+        return String(format: loc(key), host ?? state.host)
     }
 
     /// Why another computer's show closed here by itself: a headline and what to do.

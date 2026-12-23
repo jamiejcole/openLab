@@ -354,7 +354,7 @@ extension AppController {
         if store.isRemote {
             guard !store.refuses(asNew ? .hostOnly : store.editRefusal) else { return false }
             if store.document?.path == nil {
-                store.refused.send(loc("collab.neverSaved"))
+                store.refused.send(RemoteRefusal(text: loc("collab.neverSaved")))
                 return false
             }
         }

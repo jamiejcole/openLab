@@ -22,8 +22,17 @@ final class CollaborationPane: NSObject {
     let problemLabel = NSTextField(wrappingLabelWithString: "")
     let emptyLabel = NSTextField(labelWithString: loc("settings.collab.nobody"))
     let messageLabel = NSTextField(wrappingLabelWithString: "")
-    private let howTo = NSGridView()
+    let howTo = NSGridView()
+    private let codeTitle = NSTextField(labelWithString: loc("settings.collab.code"))
     private let grid = NSGridView()
+    private let scroll = NSScrollView()
+    private static let listInset: CGFloat = 8
+    private static let columnSpacing: CGFloat = 10
+    /// The list's columns after the name and the address. The address takes what it needs up to `mostPlace`, the
+    /// name the room they all leave and never less than `leastName`.
+    private static let widths: [CGFloat] = [46, 46, 56, 76]
+    private static let mostPlace: CGFloat = 150
+    private static let leastName: CGFloat = 170
     private(set) var nameLabels: [NSTextField] = []
     private(set) var placeLabels: [NSTextField] = []
     private(set) var viewBoxes: [NSButton] = []
@@ -94,11 +103,16 @@ final class CollaborationPane: NSObject {
         let code = NSStackView(views: [codeLabel, codeTimeLabel])
         code.alignment = .lastBaseline
         code.spacing = 12
-        howTo.addRow(with: [NSTextField(labelWithString: loc("settings.collab.address")), addressLabel])
-        howTo.addRow(with: [NSTextField(labelWithString: loc("settings.collab.code")), code])
+        let addressTitle = NSTextField(labelWithString: loc("settings.collab.address"))
+        howTo.addRow(with: [addressTitle, addressLabel])
+        howTo.addRow(with: [codeTitle, code])
         howTo.rowSpacing = 8
         howTo.columnSpacing = 10
-        howTo.column(at: 0).xPlacement = .trailing
+        // From the page's left edge, as its other rows, and as wide as the longest title whatever the rows
+        // hold: a grid left to share its width out put them in the middle of the page and moved them.
+        howTo.column(at: 0).xPlacement = .leading
+        howTo.column(at: 0).width = [addressTitle, codeTitle].map { $0.fittingSize.width.rounded(.up) }.max() ?? 0
+        howTo.column(at: 1).xPlacement = .leading
         howTo.rowAlignment = .lastBaseline
 
         for label in [problemLabel, messageLabel] {
@@ -110,7 +124,7 @@ final class CollaborationPane: NSObject {
         messageLabel.setAX("\(Self.id)-message")
 
         grid.rowSpacing = 6
-        grid.columnSpacing = 10
+        grid.columnSpacing = Self.columnSpacing
         grid.yPlacement = .center
         grid.addRow(
             with: ["name", "place", "view", "edit", "control"].map { id -> NSView in
@@ -118,7 +132,8 @@ final class CollaborationPane: NSObject {
                 title.font = .systemFont(ofSize: 12, weight: .semibold)
                 return title
             } + [NSView()])
-        for (c, width) in [CGFloat(170), 150, 46, 46, 56, 76].enumerated() { grid.column(at: c).width = width }
+        for (c, width) in Self.widths.enumerated() { grid.column(at: c + 2).width = width }
+        for c in 0...1 { grid.column(at: c).xPlacement = .fill }
         for c in 2...4 { grid.column(at: c).xPlacement = .center }
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.setAX("\(Self.id)-nobody")
@@ -129,16 +144,15 @@ final class CollaborationPane: NSObject {
         let holder = FlippedView()
         for v in [rows, holder] { v.translatesAutoresizingMaskIntoConstraints = false }
         holder.addSubview(rows)
-        let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.borderType = .bezelBorder
         scroll.documentView = holder
         NSLayoutConstraint.activate([
-            rows.topAnchor.constraint(equalTo: holder.topAnchor, constant: 8),
-            rows.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 8),
-            rows.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -8),
+            rows.topAnchor.constraint(equalTo: holder.topAnchor, constant: Self.listInset),
+            rows.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: Self.listInset),
+            rows.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -Self.listInset),
             holder.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             holder.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             holder.widthAnchor.constraint(greaterThanOrEqualTo: scroll.contentView.widthAnchor),
@@ -152,6 +166,36 @@ final class CollaborationPane: NSObject {
             v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
         }
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        scroll.contentView.postsFrameChangedNotifications = true
+        subs.append(
+            NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.fitNames() } })
+        fitNames()
+    }
+
+    /// Gives the names the room the other columns leave, so a long one is cut only when it is used up.
+    private func fitNames() {
+        var place: CGFloat = 0
+        for row in 0..<grid.numberOfRows {
+            let width = grid.cell(atColumnIndex: 1, rowIndex: row).contentView?.intrinsicContentSize.width ?? 0
+            place = min(Self.mostPlace, max(place, width.rounded(.up)))
+        }
+        if grid.column(at: 1).width != place { grid.column(at: 1).width = place }
+        let others = place + Self.widths.reduce(0, +) + Self.columnSpacing * CGFloat(Self.widths.count + 1)
+        let room = (scroll.contentView.bounds.width - 2 * Self.listInset - others).rounded(.down)
+        let width = max(Self.leastName, room)
+        if grid.column(at: 0).width != width { grid.column(at: 0).width = width }
+    }
+
+    /// Why nobody can join, and what to do about it.
+    private static func problem(_ error: String) -> String {
+        let reason = FailureText.osReason(error)
+        guard let named = error.range(of: #"port \d+"#, options: .regularExpression) else {
+            return String(format: loc("settings.collab.problem"), reason)
+        }
+        let port = String(error[named].dropFirst("port ".count))
+        if error.contains("in use") { return String(format: loc("settings.collab.portBusy"), port) }
+        return String(format: loc("settings.collab.portFailed"), port, reason)
     }
 
     // MARK: Drawing
@@ -165,11 +209,13 @@ final class CollaborationPane: NSObject {
         addressLabel.stringValue = state?.addresses.joined(separator: "   ") ?? ""
         addressLabel.toolTip = state?.addresses.joined(separator: "\n")
         codeLabel.stringValue = state?.code.map { RemoteText.code($0.code) } ?? ""
+        // With no code there is nothing to name; its row goes where a problem takes its place, and stays for
+        // the moment in which one code is replaced by the next.
+        codeTitle.isHidden = state?.code == nil
+        howTo.row(at: 1).isHidden = state?.code == nil && state?.error != nil
         if fresh { codeEnds = state?.code.map { now() + TimeInterval($0.expiresIn) } }
         showTime()
-        let problem = (sharing ? state?.error : nil).map {
-            String(format: loc("settings.collab.problem"), FailureText.osReason($0))
-        }
+        let problem = (sharing ? state?.error : nil).map(Self.problem)
         problemLabel.stringValue = unavailable ?? problem ?? ""
         problemLabel.isHidden = problemLabel.stringValue.isEmpty
         showGuests(state?.guests ?? [])
@@ -212,6 +258,7 @@ final class CollaborationPane: NSObject {
             editBoxes[i].state = guest.rights.edit ? .on : .off
             controlBoxes[i].state = guest.rights.control ? .on : .off
         }
+        fitNames()
     }
 
     private func buildRows(_ guests: [GuestEntry]) {
@@ -223,11 +270,12 @@ final class CollaborationPane: NSObject {
         (nameLabels, placeLabels, viewBoxes, editBoxes, controlBoxes, forgetButtons) = ([], [], [], [], [], [])
         for (i, guest) in guests.enumerated() {
             let n = i + 1
-            func label(_ id: String, width: CGFloat) -> NSTextField {
+            func label(_ id: String) -> NSTextField {
                 let label = NSTextField(labelWithString: "")
                 label.lineBreakMode = .byTruncatingTail
                 label.setAX("\(Self.id)-\(id)-\(n)")
-                label.widthAnchor.constraint(equalToConstant: width).isActive = true
+                // As wide as its column (`xPlacement` fill), cut where that ends.
+                label.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
                 return label
             }
             func box(_ right: String) -> NSButton {
@@ -237,8 +285,8 @@ final class CollaborationPane: NSObject {
                 box.toolTip = loc("settings.collab.\(right).tip")
                 return box
             }
-            let name = label("name", width: 170)
-            let place = label("place", width: 150)
+            let name = label("name")
+            let place = label("place")
             let (see, edit, control) = (box("view"), box("edit"), box("control"))
             let forget = NSButton(
                 title: loc("settings.collab.forget"), target: self, action: #selector(forgetClicked(_:)))

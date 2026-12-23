@@ -1,5 +1,5 @@
 {
-  "about": "The inspector over another computer's show (#949): View only leaves the notes and the flag open and greys the rest; with Edit the Choose button is greyed (its tip says why), the I/O tab names the file, and a Video cue's Geometry preview is the named outline.",
+  "about": "The inspector over another computer's show (#949): View only leaves the notes and the flag open and greys the rest; with Edit the Choose button is greyed (its tip says why), a file missing there is said to be chosen there and Clear is greyed too, the I/O tab names the file, and a Video cue's Geometry preview is the named outline.",
   "show": "Video",
   "media": {
     "media/clip.mov": 2
@@ -61,6 +61,39 @@
     },
     {
       "shot": "edit-basics"
+    },
+    {
+      "set_media": "1",
+      "file": "media/gone.mov"
+    },
+    {
+      "receive": {
+        "type": "document",
+        "document": {
+          "path": ":/Video.openlab",
+          "dirty": false,
+          "can_undo": false,
+          "can_redo": false
+        }
+      }
+    },
+    {
+      "shot": "edit-basics-file-missing"
+    },
+    {
+      "set_media": "1",
+      "file": "media/clip.mov"
+    },
+    {
+      "receive": {
+        "type": "document",
+        "document": {
+          "path": ":/Video.openlab",
+          "dirty": false,
+          "can_undo": false,
+          "can_redo": false
+        }
+      }
     },
     {
       "tab": "io"

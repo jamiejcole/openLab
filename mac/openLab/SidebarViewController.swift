@@ -297,6 +297,17 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             updateTransport()
         }
     }
+    /// The link to the show computer is down: the lists and the active cues are drawn as they last were.
+    var isStale = false {
+        didSet {
+            guard isStale != oldValue else { return }
+            for table in [listTable, activeTable] { table.alphaValue = isStale ? RemoteStrip.staleAlpha : 1 }
+            redraw(Set(activeCues))
+            var shown = Set<ModelID>()
+            for case .cue(_, let id, _) in listRows { shown.insert(id) }
+            redrawTree(shown)
+        }
+    }
     /// Why a list edit was refused (the window shows it as a sheet).
     var onNotice: ((String) -> Void)?
 
@@ -1216,7 +1227,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let barGone = pass?.gone ?? elapsed
             let total = barGone + (remaining ?? 0)
             cell.bar.doubleValue = remaining != nil && total > 0 ? min(1, barGone / total) : 0
-            cell.bar.fill = paused ? MarkColour.caution : .systemGreen
+            cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         } else {
             cell.times.stringValue = CueStateStyle.style(for: state).label
             cell.bar.doubleValue = 0

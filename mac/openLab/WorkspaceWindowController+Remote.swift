@@ -22,7 +22,7 @@ extension WorkspaceWindowController {
     func followRemote() {
         remoteSubs = [
             store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.remoteChanged() } },
-            store.refused.sink { [weak self] text in MainActor.assumeIsolated { self?.sayRefused(text) } },
+            store.refused.sink { [weak self] refusal in MainActor.assumeIsolated { self?.sayRefused(refusal) } },
         ]
         if store.isRemote { remoteChanged() }
     }
@@ -34,6 +34,7 @@ extension WorkspaceWindowController {
             remoteStrip.isHidden = false
             syncRowSizeMinimums()
         }
+        dropUntrueRefusals()
         remoteStrip.show(store.remote)
         footer.showRemote(RemoteText.rights(store.remote, showMode: store.document?.showMode == true))
         refreshTitle()
@@ -41,11 +42,19 @@ extension WorkspaceWindowController {
 
     /// Why something asked for in another computer's show was not done: on the strip (and in the list window
     /// the keys are in), and in the show log. Never an alert: it would hold the keys of a show that runs.
-    private func sayRefused(_ text: String) {
-        _ = store.receive(.log(.warn, text))
-        remoteStrip.showRefusal(text)
+    private func sayRefused(_ refusal: RemoteRefusal) {
+        _ = store.receive(.log(.warn, refusal.text))
+        remoteStrip.showRefusal(refusal.text, code: refusal.code)
         let key = keyWindow()
-        for open in listWindows { open.showRefusal(open.window === key ? text : "") }
+        for open in listWindows {
+            open.showRefusal(open.window === key ? refusal.text : "", code: refusal.code)
+        }
+    }
+
+    /// The rights or the link changed: what was refused for want of them and is not any more is no longer said.
+    private func dropUntrueRefusals() {
+        if !store.stillHolds(remoteStrip.refusalCode) { remoteStrip.showRefusal("") }
+        for open in listWindows where !store.stillHolds(open.refusalCode) { open.showRefusal("") }
     }
 
     /// The settings of another computer's show, its patches, stages and Show Mode are that computer's: says so.

@@ -2317,6 +2317,7 @@
 "connect.forget" = "Forget Computer";
 "connect.refused.bad_request" = "That address or code cannot be right. An address reads like 192.168.1.20, a code has 10 letters and digits.";
 "connect.refused.unsupported" = "This openLab cannot join other computers now. Quit openLab and open it again.";
+"connect.noAnswer" = "No answer from %@. Check that the show is open there, that other computers may join it, and that both are on the same network.";
 "connect.refused.no_access" = "That computer does not let this one in: nothing is shared there now, or View is not ticked for this computer.";
 "collab.window.title" = "%1$@ (on %2$@)";
 "collab.strip.joining" = "Joining another computer…";
@@ -2329,9 +2330,9 @@
 "collab.rights.control" = "View and control";
 "collab.rights.all" = "View, edit and control";
 "collab.refused.host_only" = "Only the show computer can do that.";
-"collab.refused.no_access" = "The show computer does not allow this computer to do that.";
-"collab.refused.needs_edit" = "Not changed: this computer may not edit this show. Edit is ticked on the show computer.";
-"collab.refused.needs_control" = "Not done: this computer may not run this show. Control is ticked on the show computer.";
+"collab.refused.no_access" = "Not done: this computer needs View. Have it ticked on the show computer.";
+"collab.refused.needs_edit" = "Not changed: this computer needs Edit. Have it ticked on the show computer.";
+"collab.refused.needs_control" = "Not done: this computer needs Control. Have it ticked on the show computer.";
 "collab.refused.show_mode_view_only" = "Not done: the show computer is in Show Mode, and other computers only watch.";
 "collab.refused.too_late" = "Not started: it reached the show computer too late.";
 "collab.refused.file_outside_show" = "Not changed: a file has to be in the show’s own folder on the show computer.";
@@ -2342,7 +2343,9 @@
 "collab.refused.host_changed" = "Another computer than before answers at that address. If that is right, type the code it shows.";
 "collab.refused.other_version" = "The show computer has openLab %1$@ and this one has %2$@. Both need the same version.";
 "collab.refused.outcome_unknown" = "The connection dropped before the show computer answered: it may have been done or not.";
-"collab.files" = "Files are chosen on the show computer.";
+"collab.files" = "Files can only be chosen on the show computer.";
+"collab.file.missing" = "Missing. Choose it on the show computer.";
+"collab.file.unsupported" = "Unplayable. Change it on the show computer.";
 "collab.hotkey" = "Cue hotkeys of this show work on the show computer only.";
 "collab.preview" = "%@: the picture is seen on the show computer";
 "collab.neverSaved" = "Not saved: this show has no file yet. Save it on the show computer first.";
@@ -2381,6 +2384,8 @@
 "settings.collab.control.tip" = "Start, pause and stop cues and move the playhead.";
 "settings.collab.forget" = "Forget";
 "settings.collab.forget.tip" = "Lets the computer go. It needs a new code to come back.";
+"settings.collab.portBusy" = "Nobody can join: another program on this Mac uses port %@. Quit that program; openLab then tries again by itself.";
+"settings.collab.portFailed" = "Nobody can join: port %1$@ cannot be used (%2$@). Restart this Mac if it stays so.";
 "settings.collab.problem" = "There is a problem with joining: %@";
 "settings.collab.unsupported" = "Sharing is not available until openLab has been quit and opened again.";
 "warning.notice.undo_left_out" = "Part of that undo or redo was left out, as somebody else has changed the same cues since.";

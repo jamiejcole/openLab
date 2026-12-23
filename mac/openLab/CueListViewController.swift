@@ -30,6 +30,8 @@ final class CueRowView: NSTableRowView {
     /// Find's match (the bar is up and this cue contains the text): a yellow tint.
     var isFound = false { didSet { if isFound != oldValue { needsDisplay = true } } }
     var isPlayhead = false { didSet { if isPlayhead != oldValue { needsDisplay = true } } }
+    /// The playhead is where it last was known to be (the link to the show computer is down): only its outline.
+    var isStale = false { didSet { if isStale != oldValue { needsDisplay = true } } }
     /// Disarmed or skipped: drawn over the colour, and over the highlight of a selected row.
     var pattern: RowPattern? { didSet { if pattern != oldValue { needsDisplay = true } } }
     /// The parts of the group boxes that cross this row's Name cell (`GroupBoxes`).
@@ -134,8 +136,14 @@ final class CueRowView: NSTableRowView {
         path.line(to: NSPoint(x: 0, y: bounds.height))
         path.close()
         // White on the dark list and on a highlighted row; the text colour on a light list.
-        (isSelected && isEmphasized ? NSColor.white : PlayheadStyle.colour).setFill()
-        path.fill()
+        let colour = isSelected && isEmphasized ? NSColor.white : PlayheadStyle.colour
+        if isStale {
+            colour.setStroke()
+            path.stroke()
+        } else {
+            colour.setFill()
+            path.fill()
+        }
     }
 }
 
@@ -465,9 +473,15 @@ final class CueCell: NSTableCellView {
     /// Shows the Target cell's button.
     /// `file`: the cue's file as the show holds it, its tooltip under the label. `copying`: the file is
     /// being copied into the show folder (WS-04), drawn as such until the cue switches to the copy.
-    func showChoose(missing: Bool, copying: Bool = false, file: String? = nil, onChoose: @escaping () -> Void) {
-        let label = loc(
-            copying ? "cuelist.target.copying" : missing ? "cuelist.target.fileMissing" : "inspector.target.choose")
+    /// `remote`: the show and its file are another computer's.
+    func showChoose(
+        missing: Bool, copying: Bool = false, remote: Bool = false, file: String? = nil,
+        onChoose: @escaping () -> Void
+    ) {
+        var key = missing ? "cuelist.target.fileMissing" : "inspector.target.choose"
+        if remote { key = missing ? "collab.file.missing" : "collab.files" }
+        if copying { key = "cuelist.target.copying" }
+        let label = loc(key)
         let icon: Icon = copying ? .targetFileCopying : missing ? .targetFileMissing : .targetFile
         let image = icon.image(label, compact: true)
         // Plain, not a template, for the same reason as `setImage`.
@@ -1104,6 +1118,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             cartGrid.isLocked = isEditLocked
             guard isEditLocked != oldValue else { return }
             refresh(Set(nodes.keys), columns: ["target"])
+        }
+    }
+    /// The link to the show computer is down: the rows are drawn as they last were, dimmed, their marks grey.
+    var isStale = false {
+        didSet {
+            guard isStale != oldValue else { return }
+            for v in [outlineView, cartGrid] as [NSView] { v.alphaValue = isStale ? RemoteStrip.staleAlpha : 1 }
+            refresh(Set(nodes.keys))
+            refreshCart(Set(nodes.keys))
         }
     }
     /// Notes and flags are locked too (`CueEditor.isNotesLocked`).
@@ -1776,6 +1799,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         view.isRelated = highlightRelated && relatedIDs.contains(node.id)
         view.isFound = foundIDs.contains(node.id)
         view.isPlayhead = isPlayheadRow(node.id)
+        view.isStale = store.isLinkDown
         view.boxes = boxParts(node)
     }
 
@@ -2470,7 +2494,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                         "\(WarningRows.cueLabel(cue, name: store.model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)))\n\(style.label): \($0)"
                     })
             }
-            cell.showStopping(state == .stopping)
+            cell.showStopping(state == .stopping && !store.isLinkDown)
             // A preview is outside the show, so it has its own mark next to the cue's state.
             cell.images[2].setAccessibilityIdentifier("cue-preview")
             if store.previewing.contains(node.id) {
@@ -2573,7 +2597,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // A file that is gone shows a trash can until it is back (the engine re-checks, so it clears itself).
         let missing = (store.problems[id] ?? []).contains { $0.type == "media_missing" }
         let file = cue.raw["kind"]?["media"]?.stringValue
-        cell.showChoose(missing: missing, copying: store.copyingMedia.contains(id), file: file) { [weak self] in
+        cell.showChoose(
+            missing: missing, copying: store.copyingMedia.contains(id), remote: store.isRemote, file: file
+        ) { [weak self] in
             guard let self, !self.refusesEdit() else { return }
             self.onChooseFile?(id)
         }
@@ -2658,6 +2684,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// How far a running, paused or previewing cue is, drawn in its Duration cell: green running,
     /// yellow paused (the Active Cues bar's colours), yellow too while its effects ring on.
     func durationProgress(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
+        guard let bar = progressBar(node) else { return nil }
+        return (bar.fraction, store.isLinkDown ? .secondaryLabelColor : bar.colour)
+    }
+
+    private func progressBar(_ node: CueNode) -> (fraction: Double, colour: NSColor)? {
         if store.isRingingOut(node.id) {
             guard let p = tailStand(node), let left = p.remaining, p.elapsed + left > 0 else {
                 return (1, MarkColour.caution)

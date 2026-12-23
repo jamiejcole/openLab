@@ -1,5 +1,5 @@
 {
-  "about": "A show on another computer (#949), fed the messages its link would bring: the strip, title and rights in the footer with View only, Edit, every right and the link down; the greyed GO, transport and editing; the reason for a refused Space; a long computer name.",
+  "about": "A show on another computer (#949), fed the messages its link would bring: the strip, title and rights in the footer with View only, Edit, every right and the link down with a cue playing (its rows dimmed, the message whole beside a refusal) and back (the refusal gone); the greyed GO, transport and editing; the reason for a refused Space; a long computer name.",
   "show": "Demo",
   "steps": [
     {
@@ -89,6 +89,15 @@
       "shot": "remote-all-rights"
     },
     {
+      "key": "space"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "remote-playing"
+    },
+    {
       "receive": {
         "type": "remote_show",
         "state": {
@@ -113,6 +122,46 @@
     },
     {
       "shot": "remote-link-down-go-refused"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "The rehearsal room's old computer beside the piano",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": false,
+            "control": false
+          },
+          "link": {
+            "type": "retrying"
+          }
+        }
+      }
+    },
+    {
+      "shot": "remote-link-down-long-host-name"
+    },
+    {
+      "receive": {
+        "type": "remote_show",
+        "state": {
+          "host": "Booth",
+          "address": "192.168.1.20:53100",
+          "rights": {
+            "view": true,
+            "edit": true,
+            "control": true
+          },
+          "link": {
+            "type": "connected"
+          }
+        }
+      }
+    },
+    {
+      "shot": "remote-link-back"
     },
     {
       "receive": {

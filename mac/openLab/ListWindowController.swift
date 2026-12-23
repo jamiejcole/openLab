@@ -24,6 +24,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
     private(set) var isNotesLocked = false
     /// Why something was refused in another computer's show, cleared by the next press or key that is not.
     let refusalLabel = NSTextField(labelWithString: "")
+    /// What that refusal rests on (`WorkspaceStore.stillHolds`).
+    private(set) var refusalCode: ErrorCode?
 
     static let footerHeight: CGFloat = 28
     static let minSize = NSSize(width: 480, height: 200)
@@ -133,19 +135,21 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
 
     /// Show Mode is entered or left by the workspace, or another computer's show allows other things than
     /// before: the list takes the edits left to it, and the footer names Show Mode.
-    func setLocks(showMode: Bool, edits: Bool, notes: Bool) {
+    func setLocks(showMode: Bool, edits: Bool, notes: Bool, stale: Bool) {
         isShowMode = showMode
         isEditLocked = edits
         isNotesLocked = notes
         cueList.areNotesLocked = notes
         cueList.isEditLocked = edits
+        cueList.isStale = stale
         showModeLabel.isHidden = !showMode
         refresh()
     }
 
     /// Why something was not done in another computer's show; empty: nothing to say.
-    func showRefusal(_ text: String) {
+    func showRefusal(_ text: String, code: ErrorCode? = nil) {
         refusalLabel.stringValue = text
+        refusalCode = code
         refusalLabel.toolTip = text.isEmpty ? nil : text
     }
 

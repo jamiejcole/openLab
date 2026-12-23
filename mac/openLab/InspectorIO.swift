@@ -472,11 +472,12 @@ extension InspectorViewController {
         }
         v.fileProblem.isHidden = problem == nil
         if let problem {
-            v.fileProblem.stringValue = loc(
-                problem.type == "media_missing" ? "inspector.target.fileMissing" : "inspector.target.fileUnsupported")
-            v.fileProblem.toolTip = model.map { ProblemText.problem(problem, label: WarningRows.labeler($0)) }
+            v.fileProblem.stringValue = fileNote(problem)
+            v.fileProblem.toolTip = model.map { fileTip(problem, model: $0) }
         }
-        v.clearButton.isEnabled = !isLocked && !isBatch && !media.isEmpty
+        // Another computer's file could not be chosen again from here.
+        v.clearButton.isEnabled = !isLocked && !isBatch && !media.isEmpty && !store.isRemote
+        v.clearButton.toolTip = loc(store.isRemote ? "collab.files" : "inspector.target.clear")
         v.revealButton.isEnabled = url != nil && !isBatch
     }
 

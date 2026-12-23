@@ -442,7 +442,7 @@ final class AppController {
         if !matched, let far = frontController?.store, far.isRemote,
             cueHotkeys(for: far).contains(where: { $0.chord == chord })
         {
-            if !event.isARepeat { far.refused.send(loc("collab.hotkey")) }
+            if !event.isARepeat { far.refused.send(RemoteRefusal(text: loc("collab.hotkey"))) }
             return true
         }
         guard matched, let hotkey = chord.hotkeyJSON, let key = hotkey["key"]?.stringValue else { return false }

@@ -28,10 +28,11 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     let hostsTable = NSTableView()
     let forgetButton = NSButton(title: loc("connect.forget"), target: nil, action: nil)
     let emptyLabel = NSTextField(labelWithString: loc("connect.recent.none"))
-    /// Which of several shows to open; hidden until a computer that shares several has answered.
+    /// Which of several shows to open; hidden until a computer that shares several has answered. Its row keeps
+    /// its place all along, so nothing in the form moves when it comes.
     let showsPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private let form = NSGridView()
-    private var showsRow: NSGridRow?
+    private let showsTitle = NSTextField(labelWithString: loc("connect.show"))
     private(set) var hosts: [CollabHost] = []
     private(set) var shows: [SharedShow] = []
     /// A computer is being asked; its number, so an answer after the window was closed is known as such.
@@ -49,12 +50,12 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         self.listHosts = listHosts
         self.forgetHost = forgetHost
         let window = PanicKeyWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 420),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 460),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = loc("connect.title")
         window.identifier = NSUserInterfaceItemIdentifier("connect-window")
         window.isReleasedWhenClosed = false
-        window.contentMinSize = NSSize(width: 420, height: 380)
+        window.contentMinSize = NSSize(width: 420, height: 440)
         super.init(window: window)
         window.delegate = self
         window.contentView = buildContent()
@@ -100,9 +101,18 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         }
         showsPopup.setAX("\(Self.id)-shows", label: loc("connect.show"))
         (showsPopup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
-        form.addRow(with: [NSTextField(labelWithString: loc("connect.address")), addressField])
-        form.addRow(with: [NSTextField(labelWithString: loc("connect.code")), codeField])
-        showsRow = form.addRow(with: [NSTextField(labelWithString: loc("connect.show")), showsPopup])
+        // A long show name is cut; it never widens the window or narrows the fields.
+        showsPopup.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let titles = [
+            NSTextField(labelWithString: loc("connect.address")), NSTextField(labelWithString: loc("connect.code")),
+            showsTitle,
+        ]
+        for (title, control) in zip(titles, [addressField, codeField, showsPopup] as [NSView]) {
+            form.addRow(with: [title, control])
+        }
+        // As wide as its longest title, whatever the rows hold: the fields take all the rest.
+        form.column(at: 0).width = titles.map { $0.fittingSize.width.rounded(.up) }.max() ?? 0
+        form.row(at: 2).height = showsPopup.fittingSize.height.rounded(.up)
         form.rowSpacing = 8
         form.columnSpacing = 8
         form.rowAlignment = .firstBaseline
@@ -172,7 +182,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     }
 
     private func redraw() {
-        showsRow?.isHidden = shows.isEmpty
+        for v in [showsTitle, showsPopup] as [NSView] { v.isHidden = shows.isEmpty }
         for control in [addressField, codeField, showsPopup, hostsTable] as [NSControl] { control.isEnabled = !isBusy }
         let typed = !addressField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
         connectButton.isEnabled = !isBusy && typed
@@ -236,7 +246,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
             say(loc("connect.several"), refused: false)
             Task { await readHosts() }
         case .failure(let e):
-            say(Self.reason(e))
+            say(Self.reason(e, address: address))
             // The code is what is wrong or missing: the caret goes there.
             if case .engine(let code, _) = e, [.wrongCode, .codeNeeded, .hostChanged].contains(code) {
                 window?.makeFirstResponder(codeField)
@@ -244,8 +254,11 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         }
     }
 
-    /// Why a computer could not be joined, in plain words.
-    static func reason(_ e: EngineError) -> String {
+    /// Why a computer could not be joined, in plain words. `address`: the one it was asked at.
+    static func reason(_ e: EngineError, address: String? = nil) -> String {
+        if case .engine(.hostUnreachable, _) = e, let address {
+            return String(format: loc("connect.noAnswer"), address)
+        }
         if case .engine(let code, _) = e, let text = ProblemText.text(for: "connect.refused.\(code.raw)") {
             return text
         }

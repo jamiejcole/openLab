@@ -617,7 +617,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let transport = store.controlRefusal != nil
         masthead.isGoLocked = transport
         sidebar.transportLocked = transport
-        for open in listWindows { open.setLocks(showMode: isShowMode, edits: edits, notes: notes) }
+        // While the link is down the window shows how things last were, and looks it.
+        let stale = store.isLinkDown
+        masthead.isStale = stale
+        cueList.isStale = stale
+        sidebar.isStale = stale
+        for open in listWindows { open.setLocks(showMode: isShowMode, edits: edits, notes: notes, stale: stale) }
     }
 
     private func applyShowMode(_ on: Bool) {

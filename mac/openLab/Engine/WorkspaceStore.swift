@@ -448,7 +448,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     let rightsChanged = PassthroughSubject<Void, Never>()
     /// Why something the operator asked for in another computer's show was not done, in words for the
     /// window to say.
-    let refused = PassthroughSubject<String, Never>()
+    let refused = PassthroughSubject<RemoteRefusal, Never>()
 
     /// The show is another computer's. Its requests wait as long as the engine's link to that computer
     /// does: a slow one is no sign that our engine is gone.

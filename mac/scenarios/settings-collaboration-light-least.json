@@ -161,7 +161,7 @@
             "192.168.1.20:53100",
             "10.0.0.4:53100"
           ],
-          "error": "could not listen on port 53100: it is already in use"
+          "error": "other computers cannot join: port 53100 cannot be used: it is already in use"
         }
       }
     },
