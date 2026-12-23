@@ -217,7 +217,7 @@ pub(super) struct Rack {
     next: Next,
     playing: Option<Playing>,
     /// The voice was started without its chain: the mixer holds it silent for so many frames at most,
-    /// until it is there.
+    /// until it is there (0: it is too short to wait, and plays dry until then).
     awaited: Option<u64>,
     /// The latest sample a moving value was sent for: nothing sent later may come before it, or
     /// that value would have the last word.
@@ -533,7 +533,7 @@ impl VoiceRec {
     fn began_dry(&self, at: SampleTime) -> bool {
         let awaited = self.rack.as_ref().and_then(|k| k.awaited);
         let began = self.start_at.saturating_add(self.paused_frames);
-        self.paused_at.is_none() && awaited.is_some_and(|wait| at >= began.saturating_add(wait))
+        self.paused_at.is_none() && awaited.is_some_and(|wait| at > began.saturating_add(wait))
     }
 
     /// The earliest sample a command to its effects sent now may be dated.
@@ -677,6 +677,15 @@ impl Voices {
         }
         rack.awaited = rack.is_due().then_some(wait);
         rack.awaited.unwrap_or(0)
+    }
+
+    /// A voice that played to its end without the effects it waited for is told of.
+    pub(super) fn ended_waiting(r: &mut VoiceRec, reason: FinishReason, fx: &mut Effects) {
+        let awaited = r.rack.as_mut().and_then(|k| k.awaited.take());
+        if awaited.is_some() && matches!(reason, FinishReason::OutPoint | FinishReason::EndOfStream)
+        {
+            fx.notices.push(late_notice(r.cue));
+        }
     }
 
     /// The cues that are heard without the effects they waited for are told of.

@@ -1094,6 +1094,12 @@ impl Voices {
                 let format = (scale.local_rate(), vs.channels);
                 let mut vs = vs;
                 let wait = seconds_to_samples(chains::WAIT, env.rate).saturating_add(env.window);
+                // One that would be over within the wait is better heard dry than not at all.
+                let wait = if total.is_some_and(|t| t <= wait) {
+                    0
+                } else {
+                    wait
+                };
                 vs.effects_within = self.chain_start(id, at, format, (replaces, wait), fx);
                 fx.commands.push((at, CommandKind::StartVoice(vs)));
                 let Some(r) = self.recs.get_mut(&id) else {
