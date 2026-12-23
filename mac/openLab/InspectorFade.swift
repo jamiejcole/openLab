@@ -28,7 +28,9 @@ final class FadeCurveView: NSView {
             needsDisplay = true
         }
     }
-    var duration = 0.0 { didSet { if duration != oldValue { needsDisplay = true } } }
+    private static let columns = 10
+    /// Seconds along the top; nil where the curve has no one length, and then no times are shown.
+    var duration: Double? = 0 { didSet { if duration != oldValue { needsDisplay = true } } }
     /// Words for the curve's own height `v` at `t`. Set, they stand at the graph's foot while a point
     /// is chosen, with a dot on the curve above the point's time, in place of a drag's own readout.
     var readout: ((_ t: Double, _ v: Double) -> String)? { didSet { needsDisplay = true } }
@@ -151,7 +153,7 @@ final class FadeCurveView: NSView {
         NSBezierPath.clip(bounds)
         NSColor(white: 0.12, alpha: 1).setFill()
         bounds.fill()
-        let columns = 10
+        let columns = Self.columns
         let rows = 4
         NSColor(white: 0, alpha: 1).setStroke()
         let grid = NSBezierPath()
@@ -171,9 +173,8 @@ final class FadeCurveView: NSView {
             .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular),
             .foregroundColor: NSColor(white: 0.85, alpha: 1),
         ]
-        for c in 0..<columns where bounds.width / CGFloat(columns) >= 28 {
-            let seconds = duration * Double(c) / Double(columns)
-            String(format: "%.1f", seconds).draw(
+        for (c, text) in timeLabels.enumerated() where bounds.width / CGFloat(columns) >= 28 {
+            text.draw(
                 at: NSPoint(x: bounds.width * CGFloat(c) / CGFloat(columns) + 3, y: bounds.height - 14),
                 withAttributes: attrs)
         }
@@ -195,8 +196,10 @@ final class FadeCurveView: NSView {
         } else if let i = dragging, shape.points.indices.contains(i) {
             // While a point is dragged: where it is, as a share of the change and a time into the fade.
             let p = shape.points[i]
-            let text = String(
-                format: loc("fade.curve.readout"), String(format: "%.1f", p.v * 100), CueTime.running(p.t * duration))
+            let share = String(format: "%.1f", p.v * 100)
+            let text =
+                duration.map { String(format: loc("fade.curve.readout"), share, CueTime.running(p.t * $0)) }
+                ?? "\(share)%"
             let label: [NSAttributedString.Key: Any] = [
                 .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
                 .foregroundColor: NSColor.systemYellow,
@@ -207,6 +210,12 @@ final class FadeCurveView: NSView {
             let y = at.y - 8 - size.height >= 2 ? at.y - 8 - size.height : at.y + 8
             text.draw(at: NSPoint(x: x, y: y), withAttributes: label)
         }
+    }
+
+    /// The times drawn along the top, one a column.
+    var timeLabels: [String] {
+        guard let duration else { return [] }
+        return (0..<Self.columns).map { String(format: "%.1f", duration * Double($0) / Double(Self.columns)) }
     }
 
     /// The words the graph's foot shows, nil with no point chosen.

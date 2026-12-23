@@ -277,6 +277,139 @@ extension NetworkInspectorTests {
         fade.previewButton.performClick(nil)
     }
 
+    /// Return in a path box gives the keys back: Space after it is GO, and the box keeps its number.
+    func testReturnInAPathBoxGivesTheKeysBackSoSpaceFiresGo() async throws {
+        try await makeFade("/x #x# #y#", "inspector.network.fade2d")
+        let path = fade.path
+        path.toolButtons[PathTool.draw.rawValue].performClick(nil)
+        clickPath(-40, 0)
+        clickPath(40, 0)
+        clickPath(40, 0, clicks: 2)
+        await assertEventually { self.pathPoints == 2 }
+        path.toolButtons[PathTool.select.rawValue].performClick(nil)
+        path.canvas.select([1])
+        let typed: [(NSTextField, String, String)] = [
+            (path.widthField, "300", "300"), (path.heightField, "200", "200"),
+            (path.pointXField, "25", "25.0"), (path.pointYField, "12", "12.0"),
+        ]
+        for (field, text, reads) in typed {
+            XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+            field.currentEditor()?.selectAll(nil)
+            try type(text)
+            try press("\r", code: 36)
+            XCTAssertFalse(wc.window?.firstResponder is NSText, "Return gave the keys back from \(text)")
+            try press(" ", code: 49)
+            let sent = await received(one)
+            XCTAssertNotNil(sent, "Space after \(text) is GO")
+            XCTAssertEqual(field.stringValue, reads)
+            // The fade runs on for its second; the next round starts clean.
+            _ = await eventually {
+                try? await self.engine.advance(seconds: 0.2)
+                return self.store.cueStates[self.net]?.state != .running
+            }
+            while one.receiveMessage() != nil {}
+            click(net)
+            await assertEventually { self.inspector.cue?.id == self.net }
+        }
+        // Esc drops what was typed and gives the keys back too.
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(path.widthField))
+        path.widthField.currentEditor()?.selectAll(nil)
+        try type("9")
+        try press("\u{1B}", code: 53)
+        XCTAssertFalse(wc.window?.firstResponder is NSText)
+        XCTAssertEqual(path.widthField.stringValue, "300")
+        XCTAssertEqual(held(net, "path", "width")?.doubleValue, 300)
+    }
+
+    /// A pinch on the canvas zooms it (QLab 5 manual p. 369).
+    func testAPinchOnThePathCanvasZooms() async throws {
+        try await makeFade("/x #x# #y#", "inspector.network.fade2d")
+        let canvas = fade.path.canvas
+        inspector.view.window?.layoutIfNeeded()
+        let before = canvas.scale
+        let pinch = GestureEvent()
+        pinch.mag = 0.5
+        canvas.magnify(with: pinch)
+        XCTAssertEqual(canvas.scale, before * 1.5, accuracy: 1e-9)
+        pinch.mag = -0.5
+        canvas.magnify(with: pinch)
+        XCTAssertEqual(canvas.scale, before * 0.75, accuracy: 1e-9)
+    }
+
+    /// A canvas opens showing its cue's whole path, however the last one was left; the view stays while
+    /// that cue is edited and undone.
+    func testTheCanvasOpensOnEachCuesWholePathAndKeepsItsViewWhileThatCueIsEdited() async throws {
+        try await makeFade("/x #x# #y#", "inspector.network.fade2d")
+        let same = (kind?.objectValue ?? [:]).filter { ["fade_type", "duration"].contains($0.key) }
+        func path(_ ps: [(Double, Double)]) -> JSONValue {
+            .object(["points": points(ps, "x", "y")])
+        }
+        let near = try await addCue(.network, same.merging(["path": path([(-40, 0), (40, 0)])]) { $1 })
+        let far = try await addCue(.network, same.merging(["path": path([(3000, 2000), (8000, 6000)])]) { $1 })
+        let canvas = fade.path.canvas
+        func shown() -> Bool {
+            canvas.points.allSatisfy { canvas.drawingRoom.contains(canvas.viewPoint($0)) }
+        }
+        await select(near, tab: "network")
+        await assertEventually { canvas.points.count == 2 }
+        XCTAssertEqual(canvas.zoom, 1)
+        canvas.zoomBy(4)
+        canvas.pan = CGPoint(x: 500, y: 700)
+        await select(far, tab: "network")
+        await assertEventually { canvas.points.first?.x == 3000 }
+        inspector.view.window?.layoutIfNeeded()
+        XCTAssertTrue(shown(), "the whole path, not the view the last cue was left in")
+        await select(near, tab: "network")
+        await assertEventually { canvas.points.first?.x == -40 }
+        XCTAssertEqual(canvas.zoom, 1)
+        XCTAssertEqual(canvas.pan, .zero)
+        canvas.zoomBy(2)
+        canvas.pan = CGPoint(x: 30, y: -10)
+        canvas.select([0])
+        canvas.moveSelected(x: -900)
+        await assertEventually { self.held(near, "path", "points")?.arrayValue?.first?["x"]?.doubleValue == -900 }
+        await wc.editor.undo()
+        await assertEventually { canvas.points.first?.x == -40 }
+        XCTAssertEqual(canvas.zoom, 2)
+        XCTAssertEqual(canvas.pan, CGPoint(x: 30, y: -10))
+    }
+
+    /// The pointer's and a chosen point's coordinates are drawn clear of the X and Y boxes.
+    func testTheCoordinateReadoutsStandClearOfThePointBoxes() async throws {
+        try await makeFade("/x #x# #y#", "inspector.network.fade2d")
+        let canvas = fade.path.canvas
+        fade.path.toolButtons[PathTool.draw.rawValue].performClick(nil)
+        clickPath(-20, 0)
+        clickPath(20, 0)
+        clickPath(20, 0, clicks: 2)
+        await assertEventually { self.pathPoints == 2 }
+        canvas.select([1])
+        inspector.view.window?.layoutIfNeeded()
+        for field in [fade.path.pointXField, fade.path.pointYField] {
+            let box = canvas.convert(field.bounds, from: field)
+            for at in [CGPoint(x: box.midX, y: box.midY), CGPoint(x: box.minX - 6, y: box.minY + 10)] {
+                let (_, frame) = canvas.readout(canvas.value(at: at), at: at, dx: 14, dy: -18)
+                XCTAssertFalse(frame.intersects(box), "\(frame) over \(box)")
+                XCTAssertTrue(canvas.bounds.contains(frame))
+            }
+        }
+    }
+
+    /// With no duration, or durations that differ, the 1D graph shows no times.
+    func testTheGraphShowsNoTimesWithoutOneDuration() async throws {
+        try await makeFade("/x #v#", "inspector.network.fade1d")
+        XCTAssertEqual(fade.graph.timeLabels.first, "0.0")
+        XCTAssertNotEqual(Set(fade.graph.timeLabels).count, 1)
+        try typeDuration("0")
+        await assertEventually { self.fade.graph.timeLabels.isEmpty }
+        let same = (kind?.objectValue ?? [:]).filter { ["fade_type"].contains($0.key) }
+        try typeDuration("2")
+        await assertEventually { !self.fade.graph.timeLabels.isEmpty }
+        let other = try await addCue(.network, same.merging(["duration": .double(5)]) { $1 })
+        wc.cueList.selectAsUser([net, other])
+        await assertEventually { self.fade.graph.timeLabels.isEmpty }
+    }
+
     func testShowModeLocksTheFadesControls() async throws {
         try await makeFade("/x #v#", "inspector.network.fade1d")
         choose(fade.curvePopup, loc("inspector.network.curve.custom"))

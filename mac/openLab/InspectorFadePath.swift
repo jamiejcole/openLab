@@ -165,6 +165,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             customChosen = false
             canvas.endDrag()
             canvas.select([])
+            canvas.openView()
         }
     }
     private(set) var path = FadePathModel()
@@ -197,6 +198,7 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         reverseButton = tool("arrow.left.and.right", "reverse")
         super.init()
         canvas.dragKey = use.prefix
+        canvas.keepClear = [pointXField, pointYField]
         canvas.setAX("\(use.prefix)-canvas", label: loc("inspector.fadePath.canvas"))
         parametersPopup.setAX("\(use.prefix)-parameters", label: loc("inspector.fadePath.parameters"))
         parametersPopup.controlSize = .small
@@ -632,6 +634,17 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
     }
 
     func controlTextDidBeginEditing(_ obj: Notification) { typing = obj.object as? NSTextField }
+
+    /// Return commits and gives the keys back, as in the tab's other boxes; Esc puts the shown value back.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        // An aborted edit posts no end of editing.
+        if selector == #selector(NSResponder.cancelOperation(_:)) { typing = nil }
+        guard control.endTyping(by: selector) else { return false }
+        if selector == #selector(NSResponder.cancelOperation(_:)), let f = control as? NSTextField {
+            if [pointXField, pointYField].contains(f) { refreshPointFields() } else { f.stringValue = reading(f) }
+        }
+        return true
+    }
 
     func controlTextDidEndEditing(_ obj: Notification) {
         typing = nil
