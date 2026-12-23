@@ -1112,7 +1112,7 @@ fn hold(s: &mut Screen, from: egui::Pos2, by: egui::Vec2) {
 
 /// A Geometry number dragged up and down changes while it is dragged, on the stage too, as one
 /// undo step; pressed and let go it takes typing over all it holds. The picture dragged in the
-/// preview moves as it goes.
+/// preview moves as it goes, and a wheel over it scales it.
 #[test]
 fn geometry_numbers_and_the_picture_are_dragged_live() {
     let mut s = Screen::workspace();
@@ -1155,6 +1155,20 @@ fn geometry_numbers_and_the_picture_are_dragged_live() {
     assert!(moved > 25.0, "before it is let go: {moved}");
     let_go(&mut s, from + egui::vec2(20.0, 0.0));
     assert_eq!(picture(&s).translation.x, moved);
+
+    // A notch of the wheel up over it makes it a little smaller, as the Mac's.
+    s.h.event(egui::Event::PointerMoved(from));
+    s.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, 1.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: PLAIN,
+    });
+    s.settle();
+    let scale = picture(&s).scale;
+    assert!((scale.x - 0.987).abs() < 1e-9, "{scale:?}");
+    assert_eq!(scale.x, scale.y);
 }
 
 #[test]

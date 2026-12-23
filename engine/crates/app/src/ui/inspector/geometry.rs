@@ -538,9 +538,10 @@ fn preview(
     };
     response.widget_info(|| WidgetInfo::labeled(Role::Image, movable, strings::STAGE_PREVIEW));
     if movable {
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if response.hovered() && scroll != 0.0 {
-            let by = (1.0 + f64::from(scroll) / 400.0).clamp(0.5, 2.0);
+        let lines: f64 = ui.input(|i| i.events.iter().map(wheel_lines).sum());
+        if response.hovered() && lines != 0.0 {
+            // As the Mac's: up is smaller, a little for each line.
+            let by = 0.987_f64.powf(lines).clamp(0.5, 2.0);
             let key = Some(format!("geometry-scroll-{}", cue.id.0));
             edit(view, chosen, key, move |g| {
                 g.scale.x = (g.scale.x * by).clamp(-MAX_SCALE, MAX_SCALE);
@@ -552,6 +553,21 @@ fn preview(
     let name = crate::cues::label(store, cue);
     let inside = inside(&painter, view.doc, cue);
     draw(&painter, area, fit, stage, picture, g, &name, &inside);
+}
+
+/// How many lines a wheel was turned up: a notch is one, ten of a trackpad's points are one.
+fn wheel_lines(event: &egui::Event) -> f64 {
+    match event {
+        egui::Event::MouseWheel { unit, delta, .. } => {
+            let up = f64::from(delta.y);
+            if *unit == egui::MouseWheelUnit::Point {
+                up / 10.0
+            } else {
+                up
+            }
+        }
+        _ => 0.0,
+    }
 }
 
 /// What a picture in a preview holds.
