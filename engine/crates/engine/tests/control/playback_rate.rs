@@ -551,6 +551,49 @@ fn a_pause_and_a_seek_while_the_rate_fades_go_on_at_its_rate() {
     assert!(frame(ch[ch.len() - 1]) > 95_000.0);
 }
 
+/// A rate Fade that runs while its target is paused (QLab check F3): the cue goes on at the rate
+/// the Fade has it at by the resume, from its first sample.
+#[test]
+fn a_rate_fade_over_a_pause_is_there_on_the_resume() {
+    let path = wav(&ramp(20 * RATE as usize));
+    // Begun while the cue is paused, or gliding already as it is; ended by the resume, or half way.
+    for (begun, paused_for, want) in [
+        (false, 2 * SEC, 2.0),
+        (false, SEC / 2, 1.5),
+        (true, 2 * SEC, 2.0),
+        (true, SEC / 4, 1.5),
+    ] {
+        let mut s = show(workspace(vec![
+            audio(1, &path, 0),
+            rate_fade(2, 2.0, 1.0, false),
+        ]));
+        start(&mut s, 1);
+        s.run(SEC / 4);
+        if begun {
+            start(&mut s, 2);
+        }
+        s.run(SEC / 4);
+        s.transport(TransportAction::Pause { cue: id(1) });
+        if !begun {
+            start(&mut s, 2);
+        }
+        s.run(paused_for);
+        let on = s.now() as usize;
+        s.transport(TransportAction::Resume { cue: id(1) });
+        s.run(2 * SEC);
+        let ch = s.channel(0);
+        // Once its 10 ms fade-in is over.
+        let v = speed_at(&ch, on + 130);
+        // A glide begun while it sounded starts a lead (0.1 s) after its GO.
+        let by = if begun && want < 2.0 { 0.15 } else { 0.05 };
+        assert!((v - want).abs() < by, "resumed at {v}, not {want}");
+        assert!((speed_at(&ch, ch.len() - 100) - 2.0).abs() < 0.02);
+        // On from the frame it was paused on.
+        let first = frame(ch[on + 90]) - 90.0 * want;
+        assert!((first - 4000.0).abs() < 200.0, "from {first}");
+    }
+}
+
 /// Flow "devamp", with the Devamp set to end the whole cue: at a rate, and while the rate fades,
 /// the cue stops at the end of the loop's pass under way, nothing after it played.
 #[test]
