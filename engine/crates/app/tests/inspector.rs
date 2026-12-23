@@ -785,6 +785,49 @@ fn a_fades_curve_is_drawn_by_hand_mirrored_and_its_points_removed() {
     assert_eq!(field(&s, "Strength"), "2.5");
 }
 
+/// A drag whose release the graph never saw (Show Mode took the inspector away) is not taken up
+/// again, by that Fade's graph or by another's.
+#[test]
+fn a_cut_off_drag_of_a_fades_curve_never_writes_into_another_fade() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, "Curve shape", "Custom");
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, "Curve shape", "Custom");
+    let graph = widget(&s, Role::Image, "Curve of a level going up");
+    s.h.drag_at(graph.lerp_inside(egui::vec2(0.3, 0.6)));
+    s.frame();
+    s.h.hover_at(graph.lerp_inside(egui::vec2(0.3, 0.3)));
+    s.frame();
+    let key = s.window().key;
+    for on in [true, false] {
+        s.h.state_mut()
+            .client
+            .tell(key, openlab_core::protocol::Request::SetShowMode { on });
+        s.until("the mode", |s| s.store().document.show_mode == on);
+        if on {
+            s.h.drop_at(graph.lerp_inside(egui::vec2(0.3, 0.3)));
+            s.frame();
+        }
+    }
+    s.settle();
+    s.settle();
+    let held = fade_curve(&s);
+    // The button is up: a pointer passing over the graph moves nothing.
+    s.h.hover_at(graph.lerp_inside(egui::vec2(0.8, 0.2)));
+    s.frame();
+    s.settle();
+    assert_eq!(fade_curve(&s), held);
+    s.key(PLAIN, Key::ArrowUp);
+    s.settle();
+    let other = fade_curve(&s);
+    let graph = widget(&s, Role::Image, "Curve of a level going up");
+    s.h.hover_at(graph.lerp_inside(egui::vec2(0.6, 0.4)));
+    s.frame();
+    s.settle();
+    assert_eq!(fade_curve(&s), other);
+}
+
 fn timing(s: &Screen) -> slices::Seen {
     slices::seen(&cue(s).kind).expect("a cue with timing")
 }
