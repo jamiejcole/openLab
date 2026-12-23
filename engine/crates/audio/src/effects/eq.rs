@@ -12,7 +12,11 @@ use super::smoothing::{Channel, Lines, TICK_FRAMES, flush};
 use super::{BuildError, filled};
 
 const fn freq(name: &'static str, default: f32) -> ParamSpec {
-    ParamSpec::freq(name, 20.0, 20_000.0, default)
+    ParamSpec::ratio(name, 20.0, 20_000.0, default)
+}
+
+const fn cut(name: &'static str, default: f32) -> ParamSpec {
+    ParamSpec::cut(name, 20.0, 20_000.0, default)
 }
 
 const fn level(name: &'static str) -> ParamSpec {
@@ -20,12 +24,12 @@ const fn level(name: &'static str) -> ParamSpec {
 }
 
 const fn q(name: &'static str) -> ParamSpec {
-    ParamSpec::freq(name, 0.1, 18.0, 1.0)
+    ParamSpec::ratio(name, 0.1, 18.0, 1.0)
 }
 
 pub(super) const PARAMS: [ParamSpec; 29] = [
     ParamSpec::switch("high_pass.on"),
-    freq("high_pass.freq", 80.0),
+    cut("high_pass.freq", 80.0),
     ParamSpec::ends("high_pass.slope", 12.0, 24.0),
     ParamSpec::switch("low_shelf.on"),
     freq("low_shelf.freq", 100.0),
@@ -50,7 +54,7 @@ pub(super) const PARAMS: [ParamSpec; 29] = [
     freq("high_shelf.freq", 8_000.0),
     level("high_shelf.gain"),
     ParamSpec::switch("low_pass.on"),
-    freq("low_pass.freq", 12_000.0),
+    cut("low_pass.freq", 12_000.0),
     ParamSpec::ends("low_pass.slope", 12.0, 24.0),
     level("output"),
 ];
@@ -75,7 +79,7 @@ pub(super) struct Eq {
 
 impl Eq {
     pub(super) fn new(rate: f64, channels: usize, params: &Params) -> Result<Self, BuildError> {
-        let mut stages = [Svf::new([1.0, 1.0, 1.0, 0.0, 0.0]); STAGES];
+        let mut stages = [Svf::new([1.0, 1.0, 1.0, 1.0, 0.0, 0.0]); STAGES];
         for (stage, shape) in stages.iter_mut().zip(shapes(params, rate)) {
             *stage = Svf::new(shape);
         }
@@ -110,8 +114,16 @@ impl Eq {
 
     pub(super) fn process(&mut self, block: &mut [Channel], frames: usize) {
         let level = !self.output.rests_at([1.0]);
-        if !level && self.stages.iter().all(Svf::is_flat) {
-            self.clear();
+        let mut flat = !level;
+        for states in self.states.as_chunks_mut::<STAGES>().0 {
+            for (stage, state) in self.stages.iter().zip(states) {
+                if stage.is_out() {
+                    *state = [0.0; 2];
+                }
+                flat &= stage.is_flat(state);
+            }
+        }
+        if flat {
             return;
         }
         let (mut stages, mut output) = (self.stages, self.output);
@@ -127,9 +139,7 @@ impl Eq {
                 *x = f64::from(flush(*s));
             }
             for ((stage, after), state) in self.stages.iter().zip(&mut stages).zip(states) {
-                if stage.is_flat() {
-                    *state = [0.0; 2];
-                } else {
+                if !stage.is_flat(state) {
                     *after = stage.run(x, state);
                 }
             }

@@ -553,7 +553,8 @@ const STEP_EXTRA: f32 = 0.01;
 
 #[test]
 fn a_gliding_parameter_never_clicks() {
-    let frames = 9_600;
+    // The slowest glide, a cut-off going all the way, takes 250 ms.
+    let frames = 14_400;
     let x = sine(RATE, 440.0, 0.25, 3 * frames);
     for mut base in busy() {
         if base.kind == EffectKind::Eq {
@@ -750,6 +751,10 @@ fn no_value_and_no_sample_upsets_an_effect() {
 fn what_cannot_be_built_or_reached_is_refused() {
     let eq = EffectSpec::new(EffectKind::Eq);
     let build = |rate, channels, n| Chain::new(rate, channels, &vec![eq; n]).err();
+    let delays = [EffectSpec::new(EffectKind::Delay); MAX_EFFECTS];
+    let widest = Chain::new(384_000, 64, &delays).err();
+    assert_eq!(widest, Some(BuildError::TooMuchMemory));
+    assert!(Chain::new(96_000, 24, &delays).is_ok());
     assert_eq!(build(0, 2, 1), Some(BuildError::SampleRate));
     assert_eq!(build(384_001, 2, 1), Some(BuildError::SampleRate));
     assert_eq!(build(RATE, 0, 1), Some(BuildError::Channels));
@@ -792,4 +797,214 @@ fn no_allocation_on_the_audio_thread() {
         c.reset();
         c.process(&mut x, 1_000, 1_000);
     });
+}
+
+/// While an equaliser's parameter moves, and after, the peak stays under this much more than the
+/// largest settled one: at the old value, at the new one, and for a frequency that passes the
+/// sound's own on its way, there too.
+const PEAK_MARGIN: f32 = 1.1;
+
+#[test]
+fn eq_changes_never_burst() {
+    let band = |n: usize, freq: f32, gain: f32, q: f32| {
+        vec![
+            (format!("band_{n}.on"), 1.0),
+            (format!("band_{n}.freq"), freq),
+            (format!("band_{n}.gain"), gain),
+            (format!("band_{n}.q"), q),
+        ]
+    };
+    let group = |name: &str, freq: f32, last: &str, v: f32| {
+        vec![
+            (format!("{name}.on"), 1.0),
+            (format!("{name}.freq"), freq),
+            (format!("{name}.{last}"), v),
+        ]
+    };
+    // What is set, the parameter that moves, its two values (tried both ways), and the sound.
+    type Case = (Vec<(String, f32)>, String, f32, f32, f32);
+    let mut cases: Vec<Case> = Vec::new();
+    for (n, f) in [(1, 79.0f32), (2, 789.0), (3, 2_467.0), (4, 5_923.0)] {
+        for (gain, q) in [(12.0, 10.0), (24.0, 18.0), (-24.0, 10.0)] {
+            cases.push((band(n, f, gain, 1.0), format!("band_{n}.q"), q, 1.0, f));
+        }
+        cases.push((
+            band(n, f, 0.0, 18.0),
+            format!("band_{n}.gain"),
+            24.0,
+            -24.0,
+            f,
+        ));
+        cases.push((
+            band(n, f, 0.0, 1.0),
+            format!("band_{n}.gain"),
+            24.0,
+            0.0,
+            f * 1.1,
+        ));
+        cases.push((
+            band(n, f, 24.0, 4.0),
+            format!("band_{n}.freq"),
+            f,
+            f * 3.0,
+            f,
+        ));
+        cases.push((band(n, f, 24.0, 18.0), format!("band_{n}.on"), 1.0, 0.0, f));
+    }
+    for (name, f) in [("low_shelf", 98.7f32), ("high_shelf", 7_901.0)] {
+        for sound in [f * 0.5, f, f * 2.0] {
+            let gain = format!("{name}.gain");
+            cases.push((group(name, f, "gain", 0.0), gain, 24.0, -24.0, sound));
+            for level in [24.0, -24.0] {
+                let freq = format!("{name}.freq");
+                cases.push((
+                    group(name, f, "gain", level),
+                    freq,
+                    f * 0.25,
+                    f * 2.0,
+                    sound,
+                ));
+            }
+        }
+    }
+    for (name, f) in [("high_pass", 79.0f32), ("low_pass", 11_839.0)] {
+        for sound in [f * 0.5, f, f * 1.5] {
+            for slope in [12.0, 24.0] {
+                let set = group(name, f, "slope", slope);
+                cases.push((set.clone(), format!("{name}.on"), 1.0, 0.0, sound));
+                let freq = format!("{name}.freq");
+                cases.push((set.clone(), freq.clone(), f * 0.25, f * 1.5, sound));
+                cases.push((set, freq, 20.0, 20_000.0, sound));
+            }
+            let slope = format!("{name}.slope");
+            cases.push((group(name, f, "slope", 12.0), slope, 12.0, 24.0, sound));
+        }
+    }
+    let check = &|rate: u32| {
+        let mut failed = Vec::new();
+        for (set, moved, a, b, sound) in &cases {
+            let i = param(EffectKind::Eq, moved);
+            let at = |v: f32| {
+                let mut s = EffectSpec::new(EffectKind::Eq);
+                for (name, v) in set {
+                    assert!(s.set(param(EffectKind::Eq, name), *v));
+                }
+                assert!(s.set(i, v));
+                Chain::new(rate, 1, &[s]).unwrap()
+            };
+            // Long enough for the narrowest band to settle.
+            let frames = (30.0 * rate as f32 / sound).max(0.05 * rate as f32) as usize;
+            let x = sine(rate, f64::from(*sound), 0.05, 4 * frames);
+            let settled = |v: f32| peak(&run(&mut at(v), &x)[2 * frames..]);
+            let mut most = settled(*a).max(settled(*b));
+            if moved.ends_with("freq") && (a.min(*b)..=a.max(*b)).contains(sound) {
+                most = most.max(settled(*sound));
+            }
+            for (from, to) in [(*a, *b), (*b, *a)] {
+                // Set once; dragged there and back over and over; and faded there slowly.
+                for way in 0..3 {
+                    let mut c = at(from);
+                    run(&mut c, &x[..2 * frames]);
+                    let mut y = x[2 * frames..].to_vec();
+                    if way == 0 {
+                        assert!(c.set(0, i, to));
+                    }
+                    let ticks = y.len() / TICK_FRAMES;
+                    for (n, part) in y.chunks_mut(TICK_FRAMES).enumerate() {
+                        // Turns round 70 times a second.
+                        let turns = n * TICK_FRAMES * 70 / rate as usize;
+                        let v = match way {
+                            0 => to,
+                            1 if turns.is_multiple_of(2) => to,
+                            1 => from,
+                            _ => from + (to - from) * (n as f32 / ticks as f32),
+                        };
+                        assert!(c.set(0, i, v));
+                        run_in(&mut c, part, &[TICK_FRAMES]);
+                    }
+                    let got = peak(&y) / most;
+                    if got > PEAK_MARGIN {
+                        failed.push(format!(
+                            "{moved} {from} to {to}, way {way}, {sound} Hz at {rate}: {got:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+        failed
+    };
+    let failed: Vec<String> = std::thread::scope(|threads| {
+        let runs = [44_100, 48_000, 96_000, 192_000].map(|rate| threads.spawn(move || check(rate)));
+        runs.into_iter().flat_map(|r| r.join().unwrap()).collect()
+    });
+    assert!(failed.is_empty(), "{}: {failed:#?}", failed.len());
+}
+
+/// Switching an effect off, or shortening its delay, takes nothing from the time the effects after it
+/// still hold sound for.
+#[test]
+fn a_tail_goes_on_when_an_earlier_effect_goes_away() {
+    let reverb = [("pre_delay", 200.0), ("mix", 100.0)];
+    let first = [("time", 1_000.0), ("feedback", 0.0), ("mix", 100.0)];
+    let second = [("time", 2_000.0), ("feedback", 0.0), ("mix", 100.0)];
+    let second = spec(EffectKind::Delay, &second);
+    for (first, off) in [
+        (spec(EffectKind::Reverb, &reverb), true),
+        (spec(EffectKind::Delay, &first), false),
+    ] {
+        let mut c = Chain::new(RATE, 1, &[first, second]).unwrap();
+        run(&mut c, &noise(0.5, 4_800));
+        c.end_input();
+        let mut quiet_at = None;
+        let mut last_loud = 0;
+        for block in 0..1_000 {
+            if block == 50 {
+                let time = param(EffectKind::Delay, "time");
+                assert!(if off {
+                    c.set_on(0, false)
+                } else {
+                    c.set(0, time, 1.0)
+                });
+            }
+            if peak(&run(&mut c, &[0.0; 480])) >= 3.2e-5 {
+                last_loud = block;
+            }
+            if c.is_quiet() && quiet_at.is_none() {
+                quiet_at = Some(block);
+            }
+        }
+        let quiet_at = quiet_at.unwrap();
+        assert!(
+            quiet_at > last_loud,
+            "quiet at {quiet_at}0 ms, heard at {last_loud}0 ms"
+        );
+        assert!(last_loud > 200);
+    }
+}
+
+/// A new length moves the read position; it never jumps. Heard wet only, where a jump is a step of
+/// up to the sound's whole height.
+#[test]
+fn a_new_delay_or_room_never_jumps() {
+    let sound = sine(RATE, 440.0, 0.25, 2 * 48_000);
+    for (kind, name, from, to, pitch) in [
+        (EffectKind::Delay, "time", 350.0, 100.4, 2.5),
+        (EffectKind::Delay, "time", 100.4, 350.0, 2.5),
+        (EffectKind::Reverb, "size", 100.0, 0.0, 6.0),
+        (EffectKind::Reverb, "size", 0.0, 100.0, 2.5),
+    ] {
+        let mut c = chain(RATE, 1, kind, &[(name, from), ("mix", 100.0)]);
+        // A reverb's tail alone: the room's echoes would add up differently at each size.
+        let mut x = sound.clone();
+        if kind == EffectKind::Reverb {
+            x[48_000..].fill(0.0);
+        }
+        // The slope of the sound at `pitch` times its own, which moving may give it.
+        let mut y = run(&mut c, &x[..48_000]);
+        let most = peak(&y) * (2.0 * PI * 440.0 * pitch / f64::from(RATE)) as f32;
+        assert!(c.set(0, param(kind, name), to));
+        y.extend(run(&mut c, &x[48_000..]));
+        let step = largest_step(&y[40_000..]);
+        assert!(step <= most, "{name} {from} to {to}: {step}, over {most}");
+    }
 }

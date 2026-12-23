@@ -15,7 +15,7 @@ use super::{BuildError, MAX_CHANNELS, filled};
 pub(super) const PARAMS: [ParamSpec; 5] = [
     ParamSpec::even("time", 1.0, 2_000.0, 350.0),
     ParamSpec::even("feedback", 0.0, 95.0, 30.0),
-    ParamSpec::freq("high_cut", 1_000.0, 20_000.0, 8_000.0),
+    ParamSpec::ratio("high_cut", 1_000.0, 20_000.0, 8_000.0),
     ParamSpec::switch("ping_pong"),
     ParamSpec::even("mix", 0.0, 100.0, 25.0),
 ];

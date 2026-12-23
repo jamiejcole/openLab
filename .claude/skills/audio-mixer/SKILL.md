@@ -160,11 +160,12 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - **Dating.** A `ResumeVoice` dated earlier than its `PauseVoice` applies first, to a voice not paused yet, and is ignored; the voice then stays paused, silent, under its old id until another resume.
 
 ## Effects (`effects/`, not yet joined to the mixer)
-`Chain` runs up to 8 effects (EQ, compressor with limiter, delay, reverb) in place on a voice's planar channels, with no added delay. `EffectKind::params` lists every parameter's name, range and default. `Chain::new` allocates everything and reports missing memory; the rest is for the audio thread. Tests: `tests/effects.rs`.
+`Chain` runs up to 8 effects (EQ, compressor with limiter, delay, reverb) in place on a voice's planar channels, with no added delay. `EffectKind::params` lists every parameter's name, range and default. `Chain::new` allocates everything (delay lines up to `MAX_LINE_BYTES`) and reports missing memory; the rest is for the audio thread. Tests: `tests/effects.rs`.
 - Parameters step every `TICK_FRAMES` (64) frames of the voice and what is computed from them moves frame by frame between, so output never depends on the block size: per-tick work (coefficients, flushing filter states) never hangs on a block boundary.
 - A new delay time, pre-delay or room size moves the read position at a steady speed: the pitch bends, nothing clicks. Emptying a delay line resets its count of written frames; its memory is never cleared on the audio thread.
 - A sample that is not finite is silenced in the input, and resets the effect it comes from; `faults` counts both. Output is held to ±16.
-- `is_quiet` adds up the delays of the effects in use. At its 60 s limit the tail may still sound: the caller fades it.
+- An EQ bell's gain scales what goes into its filter, never what comes out: a filter holds sound, and scaling that on a change of Q or gain is a loud burst. Cut-off frequencies also move no faster than their period allows. Any new filter setting goes through `eq_changes_never_burst`.
+- `is_quiet` adds up the delays of the effects in use, and counts afresh when that sum falls (an effect went out, a delay got shorter): a later effect may still hold sound. At its 60 s limit the tail may still sound: the caller fades it.
 - The reverb runs one network per pair of channels, so a channel is never heard in another pair.
 
 ## Reference files

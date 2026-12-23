@@ -16,8 +16,8 @@ use super::smoothing::{Channel, Lines, TICK_FRAMES, flush};
 pub(super) const PARAMS: [ParamSpec; 8] = [
     ParamSpec::even("threshold", -60.0, 0.0, -18.0),
     ParamSpec::even("ratio", 1.0, 20.0, 3.0),
-    ParamSpec::freq("attack", 0.1, 200.0, 10.0),
-    ParamSpec::freq("release", 5.0, 2_000.0, 120.0),
+    ParamSpec::ratio("attack", 0.1, 200.0, 10.0),
+    ParamSpec::ratio("release", 5.0, 2_000.0, 120.0),
     ParamSpec::even("knee", 0.0, 24.0, 6.0),
     ParamSpec::even("makeup", 0.0, 24.0, 0.0),
     ParamSpec::switch("limiter_on"),

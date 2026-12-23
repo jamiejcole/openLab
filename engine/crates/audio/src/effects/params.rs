@@ -2,7 +2,7 @@
 
 //! The effects' parameters: names, ranges, defaults, and their values as they glide.
 
-use super::smoothing::Glide;
+use super::smoothing::{Glide, Path};
 use super::{delay, dynamics, eq, reverb};
 
 /// The most parameters an effect has (the equaliser's).
@@ -42,16 +42,6 @@ impl EffectKind {
     }
 }
 
-/// How a value is cleaned and how it glides.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Scale {
-    Even,
-    /// Equal ratios take equal time (frequencies).
-    Ratio,
-    /// Only the two ends exist: a switch (0 or 1) or a slope (12 or 24 dB per octave).
-    Ends,
-}
-
 /// One parameter. Switches are 0 (off) or 1 (on).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParamSpec {
@@ -59,7 +49,9 @@ pub struct ParamSpec {
     pub min: f32,
     pub max: f32,
     pub default: f32,
-    scale: Scale,
+    /// Only the two ends exist: a switch (0 or 1) or a slope (12 or 24 dB per octave).
+    ends: bool,
+    path: Path,
 }
 
 impl ParamSpec {
@@ -69,28 +61,34 @@ impl ParamSpec {
             min,
             max,
             default,
-            scale: Scale::Even,
+            ends: false,
+            path: Path::Even,
         }
     }
 
-    pub(super) const fn freq(name: &'static str, min: f32, max: f32, default: f32) -> Self {
+    /// Times and frequencies.
+    pub(super) const fn ratio(name: &'static str, min: f32, max: f32, default: f32) -> Self {
+        let path = Path::Ratio;
         ParamSpec {
-            name,
-            min,
-            max,
-            default,
-            scale: Scale::Ratio,
+            path,
+            ..Self::even(name, min, max, default)
+        }
+    }
+
+    /// The frequency of a high-pass or a low-pass.
+    pub(super) const fn cut(name: &'static str, min: f32, max: f32, default: f32) -> Self {
+        let path = Path::Period;
+        ParamSpec {
+            path,
+            ..Self::even(name, min, max, default)
         }
     }
 
     /// One of the two values `min` (the default) and `max`.
     pub(super) const fn ends(name: &'static str, min: f32, max: f32) -> Self {
         ParamSpec {
-            name,
-            min,
-            max,
-            default: min,
-            scale: Scale::Ends,
+            ends: true,
+            ..Self::even(name, min, max, min)
         }
     }
 
@@ -105,10 +103,10 @@ impl ParamSpec {
             return self.default;
         }
         let v = value.clamp(self.min, self.max);
-        match self.scale {
-            Scale::Ends if v < (self.min + self.max) * 0.5 => self.min,
-            Scale::Ends => self.max,
-            Scale::Even | Scale::Ratio => v,
+        match self.ends {
+            true if v < (self.min + self.max) * 0.5 => self.min,
+            true => self.max,
+            false => v,
         }
     }
 }
@@ -158,7 +156,7 @@ impl Params {
         let specs = spec.kind.params();
         let mut glides = [Glide::default(); MAX_PARAMS];
         for ((g, p), v) in glides.iter_mut().zip(specs).zip(spec.values) {
-            *g = Glide::new(p.clean(v), p.scale == Scale::Ratio);
+            *g = Glide::new(p.clean(v), p.path);
         }
         Params { specs, glides }
     }

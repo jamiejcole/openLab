@@ -19,27 +19,30 @@ pub(super) fn gain(db: f64) -> f64 {
     10f64.powf(db / 20.0)
 }
 
-/// What a [`Svf`] is set to: its frequency `g`, its damping `k`, and how much of the input, the
-/// band-pass and the low-pass its output is made of.
-pub(super) type Shape = [f64; 5];
+/// What a [`Svf`] is set to: its frequency `g`, its damping `k`, how much of the input drives it, and
+/// how much of the input, the band-pass and the low-pass its output is made of.
+pub(super) type Shape = [f64; 6];
 
 fn warped(freq: f64, rate: f64) -> f64 {
     (PI * usable(freq, rate) / rate).tan()
 }
 
 pub(super) fn low_pass(freq: f64, q: f64, rate: f64) -> Shape {
-    [warped(freq, rate), 1.0 / q, 0.0, 0.0, 1.0]
+    [warped(freq, rate), 1.0 / q, 1.0, 0.0, 0.0, 1.0]
 }
 
 pub(super) fn high_pass(freq: f64, q: f64, rate: f64) -> Shape {
     let k = 1.0 / q;
-    [warped(freq, rate), k, 1.0, -k, -1.0]
+    [warped(freq, rate), k, 1.0, 1.0, -k, -1.0]
 }
 
+/// The gain is in the drive, not in the output, so what the filter holds is already at the level it
+/// is heard at. Scaling the output instead would multiply what a narrow band has stored by the
+/// damping of a wide one when Q drops, a burst many times louder than either.
 pub(super) fn bell(freq: f64, q: f64, db: f64, rate: f64) -> Shape {
     let a = gain(db * 0.5);
     let k = 1.0 / (q * a);
-    [warped(freq, rate), k, 1.0, k * (a * a - 1.0), 0.0]
+    [warped(freq, rate), k, k * (a * a - 1.0), 1.0, 1.0, 0.0]
 }
 
 /// Half the gain (in dB) at `freq`, all of it well below.
@@ -47,7 +50,7 @@ pub(super) fn low_shelf(freq: f64, db: f64, rate: f64) -> Shape {
     let a = gain(db * 0.5);
     let k = 1.0 / BUTTERWORTH;
     let g = warped(freq, rate) / a.sqrt();
-    [g, k, 1.0, k * (a - 1.0), a * a - 1.0]
+    [g, k, 1.0, 1.0, k * (a - 1.0), a * a - 1.0]
 }
 
 /// Half the gain (in dB) at `freq`, all of it well above.
@@ -55,12 +58,19 @@ pub(super) fn high_shelf(freq: f64, db: f64, rate: f64) -> Shape {
     let a = gain(db * 0.5);
     let k = 1.0 / BUTTERWORTH;
     let g = warped(freq, rate) * a.sqrt();
-    [g, k, a * a, k * (1.0 - a) * a, 1.0 - a * a]
+    [g, k, 1.0, a * a, k * (1.0 - a) * a, 1.0 - a * a]
 }
 
 /// `shape` faded in by `amount`: 0 passes the input through, 1 is all of the filter.
-pub(super) fn faded([g, k, m0, m1, m2]: Shape, amount: f64) -> Shape {
-    [g, k, 1.0 + (m0 - 1.0) * amount, m1 * amount, m2 * amount]
+pub(super) fn faded([g, k, drive, m0, m1, m2]: Shape, amount: f64) -> Shape {
+    [
+        g,
+        k,
+        drive,
+        1.0 + (m0 - 1.0) * amount,
+        m1 * amount,
+        m2 * amount,
+    ]
 }
 
 /// A second-order filter in the trapezoidal state-variable form ("topology-preserving transform").
@@ -68,7 +78,7 @@ pub(super) fn faded([g, k, m0, m1, m2]: Shape, amount: f64) -> Shape {
 /// and `k` above 0 it is stable however they move from one frame to the next, which a direct-form
 /// biquad is not.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Svf(Lines<5>);
+pub(super) struct Svf(Lines<6>);
 
 impl Svf {
     pub(super) fn new(shape: Shape) -> Self {
@@ -79,10 +89,17 @@ impl Svf {
         self.0.aim(shape);
     }
 
-    /// Whether it passes its input through unchanged, now and for the rest of the tick.
-    pub(super) fn is_flat(&self) -> bool {
-        let [_, _, m0, m1, m2] = self.0.now;
-        !self.0.moving() && m0 == 1.0 && m1 == 0.0 && m2 == 0.0
+    /// Whether it passes its input through unchanged, now and for the rest of the tick, whatever it
+    /// holds.
+    pub(super) fn is_out(&self) -> bool {
+        let [.., m0, m1, m2] = self.0.now;
+        !self.0.moving() && [m0, m1, m2] == [1.0, 0.0, 0.0]
+    }
+
+    /// [`Svf::is_out`], or a bell without gain that has rung out.
+    pub(super) fn is_flat(&self, state: &[f64; 2]) -> bool {
+        let [_, _, drive, ..] = self.0.now;
+        self.is_out() || (!self.0.moving() && drive == 0.0 && *state == [0.0; 2])
     }
 
     /// Filters one channel's frames; the filter as it is after them (every channel starts from the
@@ -114,8 +131,8 @@ fn solved([g, k, ..]: Shape) -> [f64; 3] {
 }
 
 #[inline]
-fn step(x: f64, [_, _, m0, m1, m2]: Shape, a: [f64; 3], s1: &mut f64, s2: &mut f64) -> f64 {
-    let v3 = x - *s2;
+fn step(x: f64, [_, _, drive, m0, m1, m2]: Shape, a: [f64; 3], s1: &mut f64, s2: &mut f64) -> f64 {
+    let v3 = drive * x - *s2;
     let band = a[0] * *s1 + a[1] * v3;
     let low = *s2 + a[1] * *s1 + a[2] * v3;
     *s1 = 2.0 * band - *s1;

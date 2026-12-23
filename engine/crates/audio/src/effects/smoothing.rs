@@ -10,8 +10,13 @@ pub const TICK_FRAMES: usize = 64;
 /// One channel's frames of a tick, or the first of them.
 pub(super) type Channel = [f32; TICK_FRAMES];
 
-/// How long a parameter takes to reach a new value.
-const GLIDE_SECONDS: f64 = 0.02;
+/// How long a parameter takes to reach a new value. Much less, and an equaliser's gain at a low
+/// frequency changes within one wave, which overshoots.
+const GLIDE_SECONDS: f64 = 0.05;
+
+/// The most the period of a [`Path::Period`] parameter changes per second: a high-pass that drops
+/// faster keeps part of the wave it was following, and lets it out as a thump.
+const PERIOD_SPEED: f64 = 0.2;
 
 /// [`GLIDE_SECONDS`] in ticks at `rate`.
 pub(super) fn glide_ticks(rate: f64) -> u32 {
@@ -38,24 +43,34 @@ pub(super) fn flush_wide(x: f64) -> f64 {
     if x.abs() < f64::from(TINY) { 0.0 } else { x }
 }
 
-/// One parameter on its way to its target, one step per tick. Frequencies glide by ratio.
+/// The scale a parameter moves evenly on. All but the first need values above 0.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Path {
+    #[default]
+    Even,
+    /// Equal ratios take equal time.
+    Ratio,
+    /// A cut-off frequency: its period moves evenly, and takes longer when it has far to go.
+    Period,
+}
+
+/// One parameter on its way to its target, one step per tick.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Glide {
     target: f32,
     value: f64,
-    /// The value on the scale it glides on, and its step.
+    /// The value on the scale it moves on, and its step.
     at: f64,
     step: f64,
     left: u32,
-    by_ratio: bool,
+    path: Path,
 }
 
 impl Glide {
-    /// `by_ratio` needs values above 0.
-    pub(super) fn new(value: f32, by_ratio: bool) -> Self {
+    pub(super) fn new(value: f32, path: Path) -> Self {
         let mut g = Glide {
             target: value,
-            by_ratio,
+            path,
             ..Glide::default()
         };
         g.snap();
@@ -63,16 +78,29 @@ impl Glide {
     }
 
     fn scaled(&self, v: f64) -> f64 {
-        if self.by_ratio { v.ln() } else { v }
+        match self.path {
+            Path::Even => v,
+            Path::Ratio => v.ln(),
+            Path::Period => 1.0 / v,
+        }
     }
 
+    /// `ticks` is [`glide_ticks`].
     pub(super) fn aim(&mut self, target: f32, ticks: u32) {
         if target == self.target {
             return;
         }
         self.target = target;
-        self.left = ticks.max(1);
-        self.step = (self.scaled(f64::from(target)) - self.at) / f64::from(self.left);
+        let ticks = ticks.max(1);
+        let way = self.scaled(f64::from(target)) - self.at;
+        self.left = match self.path {
+            Path::Even | Path::Ratio => ticks,
+            Path::Period => {
+                let per_tick = PERIOD_SPEED * GLIDE_SECONDS / f64::from(ticks);
+                ticks.max((way.abs() / per_tick).ceil() as u32)
+            }
+        };
+        self.step = way / f64::from(self.left);
     }
 
     /// Goes to the target at once.
@@ -90,10 +118,10 @@ impl Glide {
             _ => {
                 self.left -= 1;
                 self.at += self.step;
-                self.value = if self.by_ratio {
-                    self.at.exp()
-                } else {
-                    self.at
+                self.value = match self.path {
+                    Path::Even => self.at,
+                    Path::Ratio => self.at.exp(),
+                    Path::Period => 1.0 / self.at,
                 };
             }
         }
@@ -165,16 +193,18 @@ mod tests {
 
     #[test]
     fn a_glide_ends_exactly_on_its_target() {
-        let mut g = Glide::new(100.0, true);
-        g.aim(3_000.3, 15);
-        let mut last = g.value();
-        for _ in 0..15 {
-            assert!(g.tick());
-            assert!(g.value() > last);
-            last = g.value();
+        for path in [Path::Even, Path::Ratio, Path::Period] {
+            let mut g = Glide::new(100.0, path);
+            g.aim(3_000.3, 38);
+            let mut last = g.value();
+            for _ in 0..38 {
+                assert!(g.tick());
+                assert!(g.value() > last);
+                last = g.value();
+            }
+            assert_eq!(g.value(), f64::from(3_000.3f32));
+            assert!(!g.tick());
         }
-        assert_eq!(g.value(), f64::from(3_000.3f32));
-        assert!(!g.tick());
     }
 
     #[test]

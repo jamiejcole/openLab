@@ -11,7 +11,7 @@
 use std::f64::consts::PI;
 
 use super::delay::mix_levels;
-use super::filter::{BUTTERWORTH, Svf, flush_states, high_pass, usable};
+use super::filter::{BUTTERWORTH, Shape, Svf, flush_states, high_pass, usable};
 use super::line::{Ring, Tap};
 use super::params::{ParamSpec, Params};
 use super::smoothing::{Channel, Lines, TICK_FRAMES, flush};
@@ -19,10 +19,10 @@ use super::{BuildError, filled};
 
 pub(super) const PARAMS: [ParamSpec; 7] = [
     ParamSpec::even("size", 0.0, 100.0, 50.0),
-    ParamSpec::freq("decay", 0.2, 20.0, 2.0),
+    ParamSpec::ratio("decay", 0.2, 20.0, 2.0),
     ParamSpec::even("pre_delay", 0.0, 200.0, 20.0),
     ParamSpec::even("damping", 0.0, 100.0, 50.0),
-    ParamSpec::freq("low_cut", 20.0, 1_000.0, 100.0),
+    ParamSpec::cut("low_cut", 20.0, 1_000.0, 100.0),
     ParamSpec::even("width", 0.0, 100.0, 100.0),
     ParamSpec::even("mix", 0.0, 100.0, 20.0),
 ];
@@ -65,7 +65,8 @@ const DAMPED_HZ: f64 = 5_000.0;
 /// steep enough to kill the highs of a short decay at once would take the middle with them.
 const DECAY_HZ: f64 = 500.0;
 
-/// How fast the read positions move while the size or the pre-delay changes: a slight bend.
+/// How fast the read positions move while the size or the pre-delay changes. Sound going round bends
+/// by an eighth each time, so a tail in a room that shrinks a lot rises by an octave or two.
 const TAP_SPEED: f64 = 0.125;
 
 /// A line never holds more than this, whatever is fed in (inputs stop at 16).
@@ -153,7 +154,7 @@ fn settings(p: &Params, rate: f64) -> Settings {
     }
 }
 
-fn low_cut(p: &Params, rate: f64) -> [f64; 5] {
+fn low_cut(p: &Params, rate: f64) -> Shape {
     high_pass(p.value(LOW_CUT), BUTTERWORTH, rate)
 }
 

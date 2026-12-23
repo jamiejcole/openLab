@@ -16,6 +16,10 @@ pub const MAX_EFFECTS: usize = 8;
 /// The widest voice there is.
 pub const MAX_CHANNELS: usize = MAX_VOICE_CHANNELS;
 
+/// The most memory one chain's delay lines may take: 24 channels of [`MAX_EFFECTS`] delays at 96 kHz
+/// take 147 MB of it.
+pub const MAX_LINE_BYTES: f64 = 256e6;
+
 /// No sample leaves a chain further from 0 than this (+24 dB).
 pub const OUTPUT_LIMIT: f32 = 16.0;
 
@@ -40,6 +44,8 @@ pub enum BuildError {
     Channels,
     /// More than [`MAX_EFFECTS`].
     TooManyEffects,
+    /// Delay lines over [`MAX_LINE_BYTES`].
+    TooMuchMemory,
     OutOfMemory,
 }
 
@@ -49,6 +55,7 @@ impl std::fmt::Display for BuildError {
             BuildError::SampleRate => "unusable sample rate",
             BuildError::Channels => "unusable channel count",
             BuildError::TooManyEffects => "too many effects",
+            BuildError::TooMuchMemory => "too much memory for the channels and the sample rate",
             BuildError::OutOfMemory => "out of memory",
         })
     }
@@ -165,6 +172,8 @@ pub struct Chain {
     /// Frames since the input ended, and quiet ones in a row up to now.
     since_end: u64,
     quiet: u64,
+    /// The most frames the effects can hold sound back, as of the last tick.
+    held: u64,
 }
 
 impl Chain {
@@ -180,6 +189,16 @@ impl Chain {
             return Err(BuildError::TooManyEffects);
         }
         let rate = f64::from(rate);
+        // Seconds of delay line per channel, a little over what a reverb takes.
+        let seconds = effects.iter().map(|e| match e.kind {
+            EffectKind::Eq | EffectKind::Compressor => 0.0,
+            EffectKind::Delay => 2.0,
+            EffectKind::Reverb => 0.7,
+        });
+        let bytes = seconds.sum::<f64>() * rate * channels as f64 * size_of::<f32>() as f64;
+        if bytes > MAX_LINE_BYTES {
+            return Err(BuildError::TooMuchMemory);
+        }
         let switch_frames = (SWITCH_SECONDS * rate).round().max(1.0) as u32;
         let mut slots = Vec::new();
         slots
@@ -195,7 +214,7 @@ impl Chain {
                 faded: if spec.on { switch_frames } else { 0 },
             });
         }
-        Ok(Chain {
+        let mut chain = Chain {
             slots,
             channels,
             rate,
@@ -208,11 +227,38 @@ impl Chain {
             ended: false,
             since_end: 0,
             quiet: 0,
-        })
+            held: 0,
+        };
+        chain.held = chain.longest_delay();
+        Ok(chain)
+    }
+
+    fn longest_delay(&self) -> u64 {
+        let playing = self.slots.iter().filter(|s| s.on || s.faded > 0);
+        // One after another, so their delays add up.
+        let (count, held) = playing.fold((0, 0), |(n, held), s| {
+            (n + 1, held + s.effect.longest_delay() as u64)
+        });
+        let least = if count == 0 {
+            0
+        } else {
+            (QUIET_SECONDS * self.rate).ceil() as u64
+        };
+        held.max(least)
+    }
+
+    /// Once a tick: an effect that went out, or whose delay got shorter, may just have handed sound to
+    /// the ones after it, so the quiet before that no longer counts.
+    fn update_held(&mut self) {
+        let held = self.longest_delay();
+        if held < self.held {
+            self.quiet = 0;
+        }
+        self.held = held;
     }
 
     /// Moves a parameter (its number is its place in [`EffectKind::params`]) to `value`, held to its
-    /// range, over 20 ms from the next tick. False when there is no such effect or parameter.
+    /// range, over 50 ms from the next tick (a cut-off frequency going low takes up to 250 ms). False when there is no such effect or parameter.
     pub fn set(&mut self, effect: usize, param: usize, value: f32) -> bool {
         let Some(slot) = self.slots.get_mut(effect) else {
             return false;
@@ -230,6 +276,7 @@ impl Chain {
             slot.restart();
         }
         slot.on = on;
+        self.held = self.held.max(self.longest_delay());
         true
     }
 
@@ -243,24 +290,13 @@ impl Chain {
     }
 
     /// Whether the tail is over: the input has ended, and since then the output has stayed under
-    /// -90 dB for longer than the effects can hold sound back, or [`MAX_TAIL_SECONDS`] have passed
+    /// -90 dB for longer than the effects can hold sound back (counted afresh when one goes out or its
+    /// delay gets shorter), or [`MAX_TAIL_SECONDS`] have passed
     /// (a tail that still sounds then is the caller's to fade).
     pub fn is_quiet(&self) -> bool {
-        if !self.ended {
-            return false;
-        }
-        let playing = self.slots.iter().filter(|s| s.on || s.faded > 0);
-        // One after another, so their delays add up.
-        let (count, held) = playing.fold((0, 0), |(n, held), s| {
-            (n + 1, held + s.effect.longest_delay() as u64)
-        });
-        let least = if count == 0 {
-            0
-        } else {
-            (QUIET_SECONDS * self.rate).ceil() as u64
-        };
-        self.quiet > held.max(least)
-            || self.since_end as f64 >= f64::from(MAX_TAIL_SECONDS) * self.rate
+        self.ended
+            && (self.quiet > self.held
+                || self.since_end as f64 >= f64::from(MAX_TAIL_SECONDS) * self.rate)
     }
 
     /// Back to the start of a voice: no sound held, every parameter on its last set value, the input
@@ -274,6 +310,7 @@ impl Chain {
         self.ended = false;
         self.since_end = 0;
         self.quiet = 0;
+        self.held = self.longest_delay();
     }
 
     /// Samples found not to be finite numbers since the chain was built. One in the input is replaced
@@ -291,6 +328,7 @@ impl Chain {
         while done < frames {
             if self.phase == 0 {
                 self.slots.iter_mut().for_each(Slot::tick);
+                self.update_held();
             }
             let n = (TICK_FRAMES - self.phase).min(frames - done);
             self.block.fill([0.0; TICK_FRAMES]);
