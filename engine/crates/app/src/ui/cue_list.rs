@@ -59,6 +59,9 @@ const SPARE_ROWS: usize = 3;
 /// The playhead's pointer width, and the patterns' line pitch.
 const POINTER: f32 = 10.0;
 const PITCH: f32 = 8.0;
+/// How strong the pointer is while GO is on another list, and a disarmed row's words.
+const POINTER_ASIDE: f32 = 0.35;
+pub(super) const DISARMED: f32 = 0.5;
 
 /// A row size's height, text size and the scale of its marks and its status and time columns.
 fn row_height(size: RowSize) -> f32 {
@@ -1006,26 +1009,28 @@ fn draw_row(
     let words = if cue.armed {
         ink.text
     } else {
-        ink.text.gamma_multiply(0.5)
+        ink.text.gamma_multiply(DISARMED)
     };
     let words_dim = if cue.armed {
         ink.dim
     } else {
-        ink.dim.gamma_multiply(0.5)
+        ink.dim.gamma_multiply(DISARMED)
     };
     if !cue.armed {
         let line = if on_accent {
             Color32::WHITE.gamma_multiply(0.3)
         } else {
-            look.text.gamma_multiply(0.16 / 0.847)
+            disarmed_line(&look)
         };
         pattern(&painter, rect, line, cue.skipped(cue.armed));
     }
     if playhead {
-        let colour = if on_accent || look.dark {
-            Color32::WHITE
+        let colour = pointer_colour(on_accent || look.dark);
+        // GO fires another list's cue: the pointer steps back.
+        let colour = if store.go_elsewhere(view.win.list).is_some() {
+            colour.gamma_multiply(POINTER_ASIDE)
         } else {
-            Color32::from_gray(38)
+            colour
         };
         // With the link to the show computer down, where it last was known to be: its outline.
         let (fill, edge) = if doc.link_down() {
@@ -1033,15 +1038,7 @@ fn draw_row(
         } else {
             (colour, Stroke::NONE)
         };
-        painter.add(Shape::convex_polygon(
-            vec![
-                pos2(rect.left(), rect.top()),
-                pos2(rect.left() + POINTER, rect.center().y),
-                pos2(rect.left(), rect.bottom()),
-            ],
-            fill,
-            edge,
-        ));
+        pointer(&painter, rect, fill, edge);
     }
     let boxes = boxes(store, view.win.rows.all(), parts.at, row);
     let name_cell = Columns::cell(columns.name, rect);
@@ -1546,9 +1543,36 @@ fn progress(painter: &Painter, cell: Rect, part: f32, colour: Color32) {
     }
 }
 
+/// The playhead's pointer's colour: white on dark and on the accent, near black on light.
+pub(super) fn pointer_colour(on_dark: bool) -> Color32 {
+    if on_dark {
+        Color32::WHITE
+    } else {
+        Color32::from_gray(38)
+    }
+}
+
+/// The playhead's pointer at the left edge of a row.
+pub(super) fn pointer(painter: &Painter, rect: Rect, fill: Color32, edge: Stroke) {
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(rect.left(), rect.top()),
+            pos2(rect.left() + POINTER, rect.center().y),
+            pos2(rect.left(), rect.bottom()),
+        ],
+        fill,
+        edge,
+    ));
+}
+
+/// The lines over a disarmed row that is not on the accent.
+pub(super) fn disarmed_line(look: &Look) -> Color32 {
+    look.text.gamma_multiply(0.16 / 0.847)
+}
+
 /// A disarmed cue's row: lines rising to the right; one that is skipped as well: upright lines
 /// that swing a little to each side.
-fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
+pub(super) fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
     if skipped {
         let mut x = rect.left() + PITCH / 2.0;
         while x < rect.right() {

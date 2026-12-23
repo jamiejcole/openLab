@@ -143,11 +143,14 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 
 ## A list's own triggers, and the list GO is on
 - A list or cart in the inspector is read on a stand-in cue with its id (`lists::as_cue`), so its Triggers tab, notes, colour and boxes are a cue's, held in `Sent` as a cue's. `perform.rs` turns their edits into the list's as they are sent (`lists::rewrite`). What looks a draft's, a capture's or a recorded key's cue up uses `lists::subject`, never `Store::cue` alone.
-- A disarmed list says so beside its tabs and its sidebar row is faint. A hotkey waited for is let go when its row is no longer drawn (`State::recording_pass`). What is compared between frames is the app's pass (`inspector::pass_of`), never a window's own count: the inspector's window counts apart from its workspace window's. A test of that draws with `tool_window::tests::drawn_apart`.
+- A disarmed list says so beside its tabs, and its sidebar row has a disarmed cue's lines and half-strong words. A hotkey waited for is let go when its row is no longer drawn (`State::recording_pass`). What is compared between frames is the app's pass (`inspector::pass_of`), never a window's own count: the inspector's window counts apart from its workspace window's. A test of that draws with `tool_window::tests::drawn_apart`.
 - A key belongs to one cue, list, cart or key-map action: `triggers::record` and `settings::record_key` look at them all, and `keys::press` sends `hotkey` for a list's key as for a cue's.
 - `Store::go_list` (`lists::GoList`) is the list this app's GO fires: the engine's active one (`snapshot.active_list`, `playhead.active`), or the one the operator has gone to since; a late report of something sent before does not undo that.
   - Going there is a list picked (`Window::go_to`), a cue chosen in it, or coming to a window of the workspace that shows it (`App::come_to`). A Warnings row, the GO button's press and a GO from the inspector's window are not: they fire what the GO area names.
 - The list on screen never follows GO. While they differ the GO area names GO's list and its standing-by cue in the caution colour, the footer says it with the GO area hidden, and a list window in its own footer. What acts on the cue standing by asks `Store::go_from(shown)`, not `playhead(win.list)`. A cart's GO is its own.
+  - In the GO area the cue is read before its list's name (`masthead::fitted_elsewhere`, Q1880): the name is cut in the middle to what the cue leaves it, then the line is set smaller, down to its Edit Mode size.
+  - The shown list's pointer is faint and, in the sidebar, GO's list has the pointer (Q1881).
+- A cart's own Triggers tab has a cart's words (`triggers::Plan`, Q1882).
 - A notice with no cue about a list that starts itself (`problems::list_notice`) has the engine's sentence, which names the list, under our words.
 
 ## Inspector
@@ -205,10 +208,10 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - The I/O tab's stage row (Video and Text) names each stage by where it goes (`strings::stage_title`, the Mac's display, absent or no-display wording), then Monitor (the stage's monitor; off with no stage or no stage host), the stage's size and Edit… (its stage editor alone, as on the Mac).
   Its pop-up lists no stage, the stages, then what opens the Video settings and a submenu that adds a stage (empty or on a route) and puts the cues on it, one undo step. Several cues say the formats they share, else mixed.
 - The I/O rows are 20 high as the Mac's grid; the file row is the small path control with clear and reveal (the file in Explorer, its folder when it is gone, looked for on a thread of its own).
-- Each line of the Triggers tab is as high as what is in it, and rows higher than the tab take its margins before they scroll, so the least window shows them all, as the Mac's.
+- Each line of the Triggers tab is as high as what is in it, and rows higher than the tab take its margins before they scroll, as the Mac's. Where they scroll (a cart's at the least window) the bar stands there, the pointer over it or not (`controls::legacy_scroller`, Q1884).
 - The Triggers tab's duck box says boost while the level, as typed too, is above 0 dB.
 - The Triggers tab's Time of day is read from the right, as the Mac reads it: `10:30` is 00:10:30 and `5` 00:00:05. On a 12-hour face the hour is 0 to 12 in the half shown (12 is noon or midnight, 13 is refused). Typing a time never switches its trigger on or off.
-- The Triggers tab's second-trigger-on-release box is off for one cue without a hotkey (several cues: always on), as the Mac's.
+- The Triggers tab's second-trigger-on-release box is off, saying why, for one cue, list or cart with nothing to let go of: no hotkey, no note-on trigger on, no tile in a cart (`releases`, Q1883; several cues: always on), as the Mac's.
 - A one-line inspector field not being typed in ends a value too wide for it in an ellipsis, as AppKit's.
 - Audio FX (`inspector/effects.rs`, the Mac's): a single Audio or Mic cue, and a single Video cue with sound, has the add menu beside its effects as rows (tick, Open, name, remove, drag to reorder); several cues have none and Show Mode leaves Open only. An effect openLab lacks is named, noted and not opened.
   A Fade aimed at an Audio, Video or Mic cue, or at none, has the tab too (`inspector/fade_rate.rs`): Take Settings from Target, the rate fade (aimed at an Audio or Video cue only), and the target's effects with a tick for each the Fade moves; an entry it has none for yet is added by the first tick or value, and a ticked effect the target lost stays, marked, until it is taken off.

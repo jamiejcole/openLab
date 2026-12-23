@@ -90,6 +90,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let secondTriggerPopup = NSPopUpButton()
     /// The second trigger's question, drawn beside or over its menu.
     let secondTriggerQuestion = NSTextField(labelWithString: "")
+    let othersHeading = NSTextField(labelWithString: "")
+    /// The Triggers tab's columns in their scroll view.
+    private(set) var triggersPage: TriggersPage?
     let onReleaseCheck = NSButton(checkboxWithTitle: loc("inspector.onRelease"), target: nil, action: nil)
     /// Seams: the workspace's transport keys and the menu bar's keys, for hotkey validation.
     var transportKeys: (() -> TransportKeys)?
@@ -954,10 +957,20 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         columns.rows = [hotkeyRow, midiRow, clockRow, timecodeRow] + rightRows
         columns.alignment = .height
         columns.spacing = 12
-        Self.clipsAtTheBottom(columns)
+        let page = TriggersPage(columns: columns, insets: Self.pageInsets)
+        triggersPage = page
+        let content = NSView()
+        page.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: content.topAnchor),
+            page.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            page.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            page.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ])
         let item = NSTabViewItem(identifier: "triggers")
         item.label = loc("inspector.tab.triggers")
-        item.view = columns
+        item.view = content
         // Tab goes down the left column, then down the right, and round again, so the time-of-day
         // field is reached from the keyboard (the hotkey box lets Tab pass when Tab brought the
         // focus to it). Controls that cannot take the focus (off, or without the system's full
@@ -1441,7 +1454,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let hotkey = triggers?["hotkey"].flatMap { $0 == .null ? nil : $0 }
         hotkeyField.stringValue = hotkey.map { KeyChord(hotkey: $0)?.display ?? ($0["key"]?.stringValue ?? "") } ?? ""
         hotkeyClear.isEnabled = hotkey != nil && !isLocked
-        onReleaseCheck.isEnabled = hotkey != nil && !isLocked
+        let releases = InspectorEdit.releases(cue)
+        onReleaseCheck.isEnabled = releases && !isLocked
+        onReleaseCheck.toolTip = releases ? nil : loc("inspector.onRelease.off")
         // The box shows the stored switch and can be ticked before a key is typed (QLab 5, manual p. 128);
         // a key switched off stays shown, faint.
         let hotkeyOn = triggers?["hotkey_enabled"] != .bool(false)

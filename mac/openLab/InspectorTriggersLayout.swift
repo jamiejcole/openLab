@@ -45,19 +45,80 @@ final class WrappingRow {
 final class TriggersColumns: NSStackView {
     var rows: [WrappingRow] = []
     private(set) var compact = false
+    /// The width there is to lay out in: what the page shows beside its scroller. The columns' own width is no
+    /// measure of it: left alone they keep the width their controls ask for.
+    var room: CGFloat = 0 { didSet { if room != oldValue { needsLayout = true } } }
     private var wideWidth: CGFloat = 0
 
     override func layout() {
         super.layout()
         if !compact { wideWidth = fittingSize.width }
-        // The room is the tab's, not this view's own width: left alone this view keeps the width its
-        // controls ask for.
-        let narrow = (superview?.bounds.width ?? bounds.width) < wideWidth
+        let narrow = room < wideWidth
         if narrow != compact {
             compact = narrow
             for row in rows { row.setWrapped(narrow) }
             needsLayout = true
         }
+    }
+}
+
+/// The Triggers tab's page: its columns, which scroll where the tab is shorter than their rows (the least
+/// window with a cart above it), with a scroller that stands there as long as there is more. Rows a little
+/// higher than the tab take the page's margins, the lower first, before they scroll.
+@MainActor
+final class TriggersPage: NSScrollView {
+    let columns: TriggersColumns
+
+    init(columns: TriggersColumns, insets: NSEdgeInsets) {
+        self.columns = columns
+        super.init(frame: .zero)
+        setAX("inspector-triggers-scroll")
+        let page = FlippedView()
+        columns.edgeInsets = NSEdgeInsets(top: 0, left: insets.left, bottom: 0, right: insets.right)
+        for v in [page, columns] { v.translatesAutoresizingMaskIntoConstraints = false }
+        page.addSubview(columns)
+        documentView = page
+        hasVerticalScroller = true
+        autohidesScrollers = true
+        // Seen whatever the system's scroll bar setting, as the Paste Properties sheet's.
+        scrollerStyle = .legacy
+        drawsBackground = false
+        borderType = .noBorder
+        let clip = contentView
+        // The page is as wide as what is shown. Weaker than a window's hold on its own size: controls that
+        // need more never widen the window.
+        let wide = page.widthAnchor.constraint(equalTo: clip.widthAnchor)
+        wide.priority = NSLayoutConstraint.Priority(490)
+        // It fills the tab and is higher only by what its rows need.
+        let tall = page.heightAnchor.constraint(equalTo: clip.heightAnchor)
+        tall.priority = NSLayoutConstraint.Priority(250)
+        let above = columns.topAnchor.constraint(equalTo: page.topAnchor, constant: insets.top)
+        above.priority = NSLayoutConstraint.Priority(240)
+        let below = page.bottomAnchor.constraint(equalTo: columns.bottomAnchor, constant: insets.bottom)
+        below.priority = NSLayoutConstraint.Priority(230)
+        NSLayoutConstraint.activate([
+            page.topAnchor.constraint(equalTo: clip.topAnchor),
+            page.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            wide,
+            page.heightAnchor.constraint(greaterThanOrEqualTo: clip.heightAnchor),
+            tall,
+            columns.leadingAnchor.constraint(equalTo: page.leadingAnchor),
+            columns.trailingAnchor.constraint(equalTo: page.trailingAnchor),
+            columns.topAnchor.constraint(greaterThanOrEqualTo: page.topAnchor),
+            columns.topAnchor.constraint(lessThanOrEqualTo: page.topAnchor, constant: insets.top),
+            above,
+            page.bottomAnchor.constraint(greaterThanOrEqualTo: columns.bottomAnchor),
+            page.bottomAnchor.constraint(lessThanOrEqualTo: columns.bottomAnchor, constant: insets.bottom),
+            below,
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func tile() {
+        super.tile()
+        columns.room = contentView.bounds.width
     }
 }
 

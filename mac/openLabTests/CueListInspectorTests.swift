@@ -434,12 +434,7 @@ final class CueListTriggerFlowTests: ListWindowHarness {
     /// Flow: a time typed on a cart's Triggers tab is stored on the cart; one that is no time is refused in the
     /// message line and the field goes back.
     func testACartsTimeOfDayIsTypedAndARefusalIsShown() async throws {
-        let cart = ModelID(UUID().uuidString.lowercased())
-        guard
-            case .success = await store.send(
-                command: .addCart(id: cart, name: "Spots", index: 2, grid: CartGrid(rows: 2, columns: 2)))
-        else { return XCTFail("cart") }
-        await assertEventually { self.store.model?.isList(cart) == true }
+        let cart = try await addCart()
         try inspectTriggers(of: cart)
         let field = inspector.wallClockField
         func type(_ text: String) throws {
@@ -535,12 +530,145 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         let cell = try XCTUnwrap(
             wc.sidebar.tableView(wc.sidebar.listTable, viewFor: nil, row: row) as? CueListNameCell)
         XCTAssertEqual(cell.name.toolTip, String(format: loc("sidebar.list.disarmed"), "Second"))
+        XCTAssertEqual(cell.name.alphaValue, 0.5, "as a disarmed cue's words")
+        XCTAssertEqual(sidebarRow(second)?.pattern, .disarmed, "and its lines over the row")
+        XCTAssertNil(sidebarRow(list)?.pattern)
         XCTAssertNil(app.handleKeyDown(try event("k", code: 40)))
         try await real.advance(seconds: 0.1)
         XCTAssertFalse(running(wait), "its trigger starts nothing")
         XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
         try await real.advance(seconds: 0.05)
         await assertEventually("GO works") { self.running(self.wait) }
+    }
+
+    /// The sidebar's row of a list as it is drawn.
+    private func sidebarRow(_ id: ModelID) -> CueRowView? {
+        guard let row = wc.sidebar.lists.firstIndex(where: { $0.id == id }) else { return nil }
+        return wc.sidebar.listTable.rowView(atRow: row, makeIfNecessary: true) as? CueRowView
+    }
+
+    /// Flow: GO on another list with a long name, Show Mode, the least window: the number and the whole name of
+    /// the cue GO fires are read, the list's name is cut in its middle and whole in the tooltip; also with the
+    /// sidebar taking its room.
+    func testInShowModeAtTheLeastWindowTheCueIsReadBeforeItsListsName() async throws {
+        let later = try await takeGoToSecond()
+        let long = "Interval music for the foyer and both bars"
+        for command in [
+            Command.renameCueList(id: second, name: long), .setNumber(later, "12"),
+            .setProperty(later, .name("Interval playlist")),
+        ] {
+            guard case .success = await store.send(command: command) else { return XCTFail("names") }
+        }
+        let window = try XCTUnwrap(wc.window)
+        wc.setShowMode(true)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        let field = wc.masthead.standbyField
+        var heights: [CGFloat] = []
+        var sizes: [CGFloat] = []
+        for sidebar in [false, true] {
+            wc.setVisible(.sidebar, sidebar)
+            window.layoutIfNeeded()
+            await assertEventually { field.stringValue.hasSuffix(": 12 \u{00B7} Interval playlist") }
+            window.layoutIfNeeded()
+            XCTAssertTrue(field.stringValue.contains("\u{2026}"), field.stringValue)
+            let font = try XCTUnwrap(field.font)
+            let wide = (field.stringValue as NSString).size(withAttributes: [.font: font]).width
+            XCTAssertLessThanOrEqual(wide, field.bounds.width - 2 * StandbyField.inset.width, field.stringValue)
+            sizes.append(font.pointSize)
+            heights.append(field.frame.height)
+        }
+        XCTAssertGreaterThan(sizes[0], sizes[1], "set smaller where cutting the list's name is not enough")
+        XCTAssertGreaterThanOrEqual(sizes[1], MastheadMetrics.editStandbyFont)
+        XCTAssertEqual(heights[0], heights[1], accuracy: 0.5, "the box keeps its height")
+        XCTAssertEqual(field.toolTip, String(format: loc("go.elsewhere"), long))
+    }
+
+    /// Flow: while GO is on the second list the playhead's pointer of the list on screen is faint and the second
+    /// list's row in the sidebar has the pointer; Main picked again, both are as before.
+    func testTheListGoIsOnIsMarkedInTheSidebarAndTheShownPlayheadStepsBack() async throws {
+        wc.setVisible(.sidebar, true)
+        _ = try await takeGoToSecond()
+        wc.window?.layoutIfNeeded()
+        func shownHead() throws -> CueRowView {
+            let node = try XCTUnwrap(store.playheads[list].flatMap { wc.cueList.node($0) })
+            let row = wc.cueList.outlineView.row(forItem: node)
+            return try XCTUnwrap(wc.cueList.outlineView.rowView(atRow: row, makeIfNecessary: true) as? CueRowView)
+        }
+        await assertEventually { self.sidebarRow(self.second)?.isPlayhead == true }
+        XCTAssertEqual(sidebarRow(list)?.isPlayhead, false)
+        var head = try shownHead()
+        XCTAssertTrue(head.isPlayhead && head.isAside)
+        wc.sidebar.onChooseList?(list)
+        XCTAssertEqual(store.goList, list)
+        await assertEventually { self.sidebarRow(self.second)?.isPlayhead == false }
+        head = try shownHead()
+        XCTAssertTrue(head.isPlayhead && !head.isAside)
+    }
+
+    private func addCart() async throws -> ModelID {
+        let cart = ModelID(UUID().uuidString.lowercased())
+        guard
+            case .success = await store.send(
+                command: .addCart(id: cart, name: "Spots", index: 2, grid: CartGrid(rows: 2, columns: 2)))
+        else { throw TestEngineError.refused("a cart") }
+        await assertEventually { self.store.model?.isList(cart) == true }
+        return cart
+    }
+
+    /// Flow: a cart's Triggers tab speaks of the cart, a list's as before. Its release box is off, saying why,
+    /// until a note-on trigger or a hotkey is set, as a list's: the engine takes both releases for a cart.
+    func testACartsTriggersSpeakOfTheCartAndItsReleaseBoxFollowsWhatCanBeLetGo() async throws {
+        let cart = try await addCart()
+        for (id, own) in [(cart, ".cart"), (second, "")] {
+            try inspectTriggers(of: id)
+            XCTAssertEqual(inspector.othersHeading.stringValue, loc("inspector.others.heading\(own)"))
+            XCTAssertEqual(inspector.duckCheck.title, loc("inspector.duckOthers\(own)"))
+            XCTAssertEqual(
+                inspector.fadeOthersScopePopup.itemTitles,
+                ["peers", "list", "all"].map { loc("inspector.fadeOthers.\($0)\(own)") })
+            XCTAssertFalse(inspector.onReleaseCheck.isEnabled, "nothing to let go of")
+            XCTAssertEqual(inspector.onReleaseCheck.toolTip, loc("inspector.onRelease.off"))
+        }
+        try inspectTriggers(of: cart)
+        inspector.midiTrigger.check.performClick(nil)
+        await assertEventually("a note-on trigger's note") { self.inspector.onReleaseCheck.isEnabled }
+        XCTAssertNil(inspector.onReleaseCheck.toolTip)
+        inspector.midiTrigger.check.performClick(nil)
+        await assertEventually { !self.inspector.onReleaseCheck.isEnabled }
+        try recordKey("k", code: 40)
+        await assertEventually("a hotkey") { self.inspector.onReleaseCheck.isEnabled }
+        inspector.onReleaseCheck.performClick(nil)
+        await assertEventually { self.settings(cart)?["second_trigger_on_release"] == .bool(true) }
+    }
+
+    /// Flow: a cart's Triggers tab in an inspector lower than its rows: a scroller says that there is more and
+    /// the last row can be scrolled to; in a high one there is none.
+    func testACartsTriggersCutAtTheFootShowAScroller() async throws {
+        let cart = try await addCart()
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: false)
+        try inspectTriggers(of: cart)
+        let page = try XCTUnwrap(inspector.triggersPage)
+        let scroller = try XCTUnwrap(page.verticalScroller)
+        func setInspector(_ height: CGFloat) {
+            let split = wc.verticalSplit
+            split.setPosition(split.bounds.height - height, ofDividerAt: 0)
+            for _ in 0..<2 {
+                window.layoutIfNeeded()
+                window.displayIfNeeded()
+            }
+        }
+        setInspector(WorkspaceWindowController.minInspectorHeight)
+        let shown = page.contentView
+        XCTAssertGreaterThan(page.documentView?.frame.height ?? 0, shown.bounds.height + 1)
+        XCTAssertFalse(scroller.isHidden, "there is more below")
+        let last = inspector.onReleaseCheck
+        last.scrollToVisible(last.bounds)
+        XCTAssertTrue(shown.bounds.insetBy(dx: -1, dy: -1).contains(shown.convert(last.bounds, from: last)))
+        window.setContentSize(NSSize(width: 1200, height: 900))
+        setInspector(420)
+        XCTAssertTrue(scroller.isHidden, "everything shows")
+        XCTAssertEqual(page.documentView?.frame.height ?? 0, page.contentView.bounds.height, accuracy: 1)
     }
 
     /// Flow: a key one has is refused to the other, both ways round, and to the key map; each says whose it is.
@@ -565,22 +693,20 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         XCTAssertEqual(model.keyRefusal?.text, String(format: loc("settings.keys.refused.list"), "Second"))
     }
 
-    /// Flow: a GoTo cue in the list on screen aims at the second list's cue: GO moves there with the playhead,
-    /// Main stays on screen and the GO area names the other list and its cue; Space fires that one; the
-    /// sidebar's click on Main brings GO back.
-    func testAfterAGoToToAnotherListTheGoAreaNamesItAndSpaceFiresIt() async throws {
+    /// GO taken to the second list by a GoTo cue in the list on screen, and the cue GO then fires there.
+    private func takeGoToSecond() async throws -> ModelID {
         // The target is not the cue already standing by there: the engine reports a playhead that moves.
         let later = ModelID(UUID().uuidString.lowercased())
         var cue = try XCTUnwrap(NewCueKind.wait.cueJSON(id: later, patch: nil))
         cue["kind"]?.set("duration", .double(600))
         guard case .success = await store.send(command: .addCue(cue, list: second, parent: nil, index: 1)) else {
-            return XCTFail("a second cue")
+            throw TestEngineError.refused("a second cue")
         }
         let made = await wc.editor.add(.goto)
         let goto = try XCTUnwrap(made)
         await assertEventually { self.wc.cueList.node(goto) != nil }
         guard case .success = await store.send(command: .setProperty(goto, .target(later))) else {
-            return XCTFail("target")
+            throw TestEngineError.refused("a target")
         }
         wc.cueList.selectAsUser([goto])
         await assertEventually { self.store.engineHeads[self.list] == goto }
@@ -588,6 +714,14 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         try await real.advance(seconds: 0.05)
         await assertEventually("the engine says GO is on Second") { self.store.activeList == self.second }
         await assertEventually { self.store.goList == self.second }
+        return later
+    }
+
+    /// Flow: a GoTo cue in the list on screen aims at the second list's cue: GO moves there with the playhead,
+    /// Main stays on screen and the GO area names the other list and its cue; Space fires that one; the
+    /// sidebar's click on Main brings GO back.
+    func testAfterAGoToToAnotherListTheGoAreaNamesItAndSpaceFiresIt() async throws {
+        let later = try await takeGoToSecond()
         XCTAssertEqual(wc.cueList.listID, list, "the list on screen stays")
         XCTAssertTrue(wc.masthead.standbyField.stringValue.contains("Second"), "the GO area names the list")
         XCTAssertEqual(wc.masthead.cueID, later, "and shows the cue GO starts")

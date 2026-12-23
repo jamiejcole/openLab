@@ -11,7 +11,7 @@ use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
 use crate::ui::controls::{self, Size};
-use crate::ui::cue_list::{clipped, cue_mark};
+use crate::ui::cue_list::{self, clipped, cue_mark};
 use crate::ui::icons;
 use crate::ui::questions::{Kind, Question};
 use crate::ui::window::{Do, View};
@@ -206,8 +206,19 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             };
             let (id, name, empty) = (list.id, list.name.clone(), list.cues.is_empty());
             let cart = list.is_cart();
-            // One no trigger starts reads faint, and its tooltip says so.
+            // One no trigger starts is drawn as a disarmed cue's row, and its tooltip says so.
             let armed = list.settings.armed;
+            if !armed {
+                let line = cue_list::disarmed_line(&look);
+                cue_list::pattern(&ui.painter_at(rect), rect, line, false);
+            }
+            // GO is on this list and another is shown: the playhead's pointer stands here.
+            let store = &view.doc.store;
+            let go = id != view.win.list && store.go_from(view.win.list) == id;
+            if go {
+                let colour = cue_list::pointer_colour(look.dark);
+                cue_list::pointer(ui.painter(), rect, colour, Stroke::NONE);
+            }
             let open = view.win.sidebar_open.contains(&id);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &name));
             // A cart's row carries the grid mark where a cue's row has its state.
@@ -251,7 +262,11 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 text_at(0) - rect.left(),
                 &name,
                 &font,
-                if armed { look.text } else { look.dim },
+                if armed {
+                    look.text
+                } else {
+                    look.text.gamma_multiply(cue_list::DISARMED)
+                },
             );
             if response.clicked() && !on_disclosure {
                 view.win.show_list(id);
@@ -259,8 +274,13 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 view.win.go_to = Some(id);
             }
             response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
-            if !armed {
-                response.on_hover_text(strings::sidebar_disarmed(&name));
+            let says = [
+                go.then(|| strings::go_elsewhere(&name)),
+                (!armed).then(|| strings::sidebar_disarmed(&name)),
+            ];
+            let says: Vec<String> = says.into_iter().flatten().collect();
+            if !says.is_empty() {
+                response.on_hover_text(says.join("\n"));
             }
         }
         Line::Cue { cue, depth, .. } => {

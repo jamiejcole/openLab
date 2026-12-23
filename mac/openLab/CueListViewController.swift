@@ -32,6 +32,9 @@ final class CueRowView: NSTableRowView {
     var isPlayhead = false { didSet { if isPlayhead != oldValue { needsDisplay = true } } }
     /// The playhead is where it last was known to be (the link to the show computer is down): only its outline.
     var isStale = false { didSet { if isStale != oldValue { needsDisplay = true } } }
+    /// GO fires another list's cue: this list's pointer is drawn faint.
+    var isAside = false { didSet { if isAside != oldValue { needsDisplay = true } } }
+    static let asideAlpha: CGFloat = 0.35
     /// Disarmed or skipped: drawn over the colour, and over the highlight of a selected row.
     var pattern: RowPattern? { didSet { if pattern != oldValue { needsDisplay = true } } }
     /// The parts of the group boxes that cross this row's Name cell (`GroupBoxes`).
@@ -136,7 +139,8 @@ final class CueRowView: NSTableRowView {
         path.line(to: NSPoint(x: 0, y: bounds.height))
         path.close()
         // White on the dark list and on a highlighted row; the text colour on a light list.
-        let colour = isSelected && isEmphasized ? NSColor.white : PlayheadStyle.colour
+        let full = isSelected && isEmphasized ? NSColor.white : PlayheadStyle.colour
+        let colour = isAside ? full.withAlphaComponent(Self.asideAlpha) : full
         if isStale {
             colour.setStroke()
             path.stroke()
@@ -1811,8 +1815,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         view.isRelated = highlightRelated && relatedIDs.contains(node.id)
         view.isFound = foundIDs.contains(node.id)
         view.isPlayhead = isPlayheadRow(node.id)
+        view.isAside = store.goListElsewhere(notShown: listID) != nil
         view.isStale = store.isLinkDown
         view.boxes = boxParts(node)
+    }
+
+    /// GO went to another list or came back to this one: the pointer steps back or stands as before.
+    func syncPointer() {
+        let aside = store.goListElsewhere(notShown: listID) != nil
+        outlineView.enumerateAvailableRowViews { view, _ in (view as? CueRowView)?.isAside = aside }
     }
 
     /// The group boxes `node`'s row draws: every open group around it, and its own when it is an open

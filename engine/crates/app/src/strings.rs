@@ -603,17 +603,26 @@ pub const CLOCK_24: &str = "24-hour";
 pub const CLOCK_AM: &str = "AM";
 pub const CLOCK_PM: &str = "PM";
 pub const WHEN_STARTS: &str = "As this cue's action starts:";
+pub const WHEN_CART_STARTS: &str = "As this cart starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
 pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
 pub const DUCK_OTHERS: &str = "Duck the list's other audio cues while it runs";
 pub const BOOST_OTHERS: &str = "Boost the list's other audio cues while it runs";
+pub const DUCK_CART_OTHERS: &str = "Duck the cart's other audio cues while it runs";
+pub const BOOST_CART_OTHERS: &str = "Boost the cart's other audio cues while it runs";
+/// The tooltip of a cart's two boxes over.
+pub const CART_ONLY_LOADS: &str =
+    "Starting a cart only loads its cues, so it fades out and ducks nothing.";
 pub const DUCK_BY: &str = "by";
 pub const DUCK_LEVEL: &str = "Change in dB";
 pub const DUCK_TIME: &str = "Time to change it";
 pub const SECOND: &str = "When triggered a second time while playing";
 pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
+/// Why that box is off.
+pub const NOTHING_RELEASED: &str =
+    "Set a hotkey or a MIDI note-on trigger first: only a key or note can be let go of.";
 
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
@@ -1463,6 +1472,15 @@ pub fn others(scope: OthersScope) -> &'static str {
         OthersScope::Peers => "its peers",
         OthersScope::List => "its list",
         OthersScope::All => "every list",
+    }
+}
+
+/// The same for a cart's own triggers.
+pub fn cart_others(scope: OthersScope) -> &'static str {
+    match scope {
+        OthersScope::Peers => "its own cues",
+        OthersScope::List => "the whole cart",
+        OthersScope::All => "every cart and list",
     }
 }
 

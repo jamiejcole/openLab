@@ -10,9 +10,7 @@ use openlab_core::{
     TriggerTimeFormat, Triggers, VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
-use super::{
-    Chosen, Entry, entry, label_at, label_sized, pick_sized, popup_width, set, tick_sized,
-};
+use super::{Chosen, Entry, entry, label_at, label_sized, pick_sized, popup_width, set, tick_told};
 use crate::store::Store;
 use crate::strings::timecode as words;
 use crate::ui::actions;
@@ -39,13 +37,46 @@ const DB_FIELD: f32 = 52.0;
 /// The tail of a wrapped row on the right starts this far in.
 const RIGHT_INDENT: f32 = 20.0;
 
-/// What the tab measures before it draws: the left labels' width, and whether its rows wrap.
+/// What the tab measures before it draws: the left labels' width, and whether its rows wrap; and
+/// whether it is a cart's own, whose words are not a cue's.
 struct Plan {
     labels: f32,
     wrapped: bool,
+    cart: bool,
 }
 
 impl Plan {
+    fn when_starts(&self) -> &'static str {
+        if self.cart {
+            strings::WHEN_CART_STARTS
+        } else {
+            strings::WHEN_STARTS
+        }
+    }
+
+    fn scopes(&self) -> [(OthersScope, String); 3] {
+        let words = if self.cart {
+            strings::cart_others
+        } else {
+            strings::others
+        };
+        SCOPES.map(|s| (s, words(s).to_owned()))
+    }
+
+    fn duck_words(&self, boost: bool) -> &'static str {
+        match (self.cart, boost) {
+            (true, true) => strings::BOOST_CART_OTHERS,
+            (true, false) => strings::DUCK_CART_OTHERS,
+            (false, true) => strings::BOOST_OTHERS,
+            (false, false) => strings::DUCK_OTHERS,
+        }
+    }
+
+    /// What the boxes about other cues do for a cart, which plays nothing by itself.
+    fn others_tip(&self) -> Option<&'static str> {
+        self.cart.then_some(strings::CART_ONLY_LOADS)
+    }
+
     /// The height of a line with `alone` on it when the rows wrap, else beside a regular control.
     fn line(&self, alone: f32) -> f32 {
         if self.wrapped { alone } else { LINE }
@@ -65,6 +96,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let mut plan = Plan {
         labels,
         wrapped: false,
+        cart: !chosen.many()
+            && view
+                .doc
+                .store
+                .list(lists::of(chosen.first().id))
+                .is_some_and(|l| l.is_cart()),
     };
     // One line a row where the tab is wide enough; else each row's tail goes under it.
     let wide = left_width(ui, view, chosen, &plan)
@@ -290,9 +327,10 @@ fn left_width(ui: &Ui, view: &View<'_>, chosen: Chosen<'_>, plan: &Plan) -> f32 
         .max(code_head + GAP + code_tail)
 }
 
-fn right_width(ui: &Ui, chosen: Chosen<'_>, _plan: &Plan) -> f32 {
+fn right_width(ui: &Ui, chosen: Chosen<'_>, plan: &Plan) -> f32 {
     let check = |t: &str| 16.0 + 6.0 + ctl::text_width(ui, t, Size::Regular).ceil();
-    let scopes = popup_width(ui, SCOPES.map(strings::others), Size::Small);
+    let scopes = plan.scopes();
+    let scopes = popup_width(ui, scopes.iter().map(|(_, t)| t.as_str()), Size::Small);
     let fade = check(strings::FADE_OTHERS)
         + GAP
         + scopes
@@ -300,7 +338,7 @@ fn right_width(ui: &Ui, chosen: Chosen<'_>, _plan: &Plan) -> f32 {
         + word_width(ui, strings::OVER)
         + GAP
         + TIME_FIELD;
-    let duck = check(strings::DUCK_OTHERS);
+    let duck = check(plan.duck_words(false));
     let by = RIGHT_INDENT
         + word_width(ui, strings::DUCK_BY)
         + GAP
@@ -316,9 +354,9 @@ fn right_width(ui: &Ui, chosen: Chosen<'_>, _plan: &Plan) -> f32 {
 const SCOPES: [OthersScope; 3] = [OthersScope::Peers, OthersScope::List, OthersScope::All];
 
 fn right_column(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
-    caption_line(ui, strings::WHEN_STARTS);
+    caption_line(ui, plan.when_starts());
     others(ui, view, chosen, plan);
-    duck(ui, view, chosen);
+    duck(ui, view, chosen, plan);
     ui.add_space(12.0 - GAP);
     second(ui, view, chosen, plan);
 }
@@ -948,7 +986,8 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 check_width(ui, strings::FADE_OTHERS),
                 line,
                 |ui| {
-                    tick_sized(ui, chosen, strings::FADE_OTHERS, Size::Regular, |c| {
+                    let tip = plan.others_tip();
+                    tick_told(ui, chosen, strings::FADE_OTHERS, Size::Regular, tip, |c| {
                         c.fade_and_stop_others.enabled
                     })
                 },
@@ -957,7 +996,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 change(view, &|f| f.enabled = on);
             }
             ui.add_enabled_ui(enabled, |ui| {
-                let scopes = SCOPES.map(|s| (s, strings::others(s).to_owned()));
+                let scopes = plan.scopes();
                 let width = popup_width(ui, scopes.iter().map(|(_, t)| t.as_str()), Size::Small);
                 let now = chosen.same(|c| c.fade_and_stop_others.scope);
                 let picked = cell_in(ui, line, width, Size::Small.height(), |ui| {
@@ -1027,18 +1066,15 @@ fn typed_level(text: &str) -> Option<f64> {
     number.parse::<f64>().ok().filter(|db| db.is_finite())
 }
 
-fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
     // The words follow the sign, as it is typed too: a level above 0 dB boosts.
     let level = match view.win.inspector.typed_text(chosen, strings::DUCK_LEVEL) {
         Some(text) => typed_level(text),
         None => chosen.same(|c| c.duck_others.db),
     };
     let boost = level.is_some_and(|db| db > 0.0);
-    let words = if boost {
-        strings::BOOST_OTHERS
-    } else {
-        strings::DUCK_OTHERS
-    };
+    let words = plan.duck_words(boost);
+    let tip = plan.others_tip();
     let room = ui.available_width();
     let on = ui
         .horizontal_top(|ui| {
@@ -1047,7 +1083,11 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                 TICK_LINE,
                 check_width(ui, words).min(room),
                 TICK_LINE,
-                |ui| tick_sized(ui, chosen, words, Size::Regular, |c| c.duck_others.enabled),
+                |ui| {
+                    tick_told(ui, chosen, words, Size::Regular, tip, |c| {
+                        c.duck_others.enabled
+                    })
+                },
             )
         })
         .inner;
@@ -1129,6 +1169,15 @@ fn second_items(chosen: Chosen<'_>) -> Vec<(SecondTrigger, String)> {
     .collect()
 }
 
+/// Whether the engine can hear a trigger of the cue, or of the list or cart it stands in for, let go
+/// of: its hotkey, the note of a note-on trigger, or the start button of its tile in a cart.
+fn releases(cue: &Cue) -> bool {
+    let midi = &cue.triggers.midi;
+    cue.triggers.hotkey.is_some()
+        || midi.enabled && midi.command == MidiCommand::NoteOn
+        || cue.cart_position.is_some()
+}
+
 fn second_width(ui: &Ui, chosen: Chosen<'_>) -> f32 {
     let items = second_items(chosen);
     popup_width(ui, items.iter().map(|(_, t)| t.as_str()), Size::Regular)
@@ -1157,9 +1206,9 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
             }
         },
     );
-    // A release is a hotkey's: one cue's box is on only while it has a key; several cues' always.
-    let keyed =
-        chosen.iter().nth(1).is_some() || chosen.iter().any(|c| c.triggers.hotkey.is_some());
+    // One cue's, list's or cart's box is on only while something can be let go of; several cues' always.
+    let on = chosen.many() || releases(chosen.first());
+    let tip = (!on).then_some(strings::NOTHING_RELEASED);
     let on = ui
         .horizontal_top(|ui| {
             cell_in(
@@ -1168,8 +1217,9 @@ fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, plan: &Plan) {
                 check_width(ui, strings::SECOND_ON_RELEASE),
                 TICK_LINE,
                 |ui| {
-                    ui.add_enabled_ui(keyed, |ui| {
-                        tick_sized(ui, chosen, strings::SECOND_ON_RELEASE, Size::Regular, |c| {
+                    ui.add_enabled_ui(on, |ui| {
+                        let name = strings::SECOND_ON_RELEASE;
+                        tick_told(ui, chosen, name, Size::Regular, tip, |c| {
                             c.second_trigger_on_release
                         })
                     })

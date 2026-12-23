@@ -126,6 +126,7 @@ extension InspectorViewController {
             secondTriggerPopup, Self.secondTriggers, cues.map { $0.raw["second_trigger"]?.stringValue ?? "nothing" })
         hotkeyField.stringValue = ""
         onReleaseCheck.isEnabled = true
+        onReleaseCheck.toolTip = nil
         showTicks(onReleaseCheck, cues.map { $0.raw["second_trigger_on_release"] == .bool(true) })
         showTicks(flaggedCheck, cues.map { $0.raw["flagged"] == .bool(true) })
         showTicks(armedCheck, cues.map { $0.raw["armed"] != .bool(false) })

@@ -1,5 +1,5 @@
 {
-  "about": "A cue list started by its own triggers, dark: the list chosen in the sidebar, its Basics (armed, flag, colour, notes edit) and its Triggers tab, the same as a cue's, with its key K; the time of day, fade out and stop others and a time refused (message under the tab); disarmed (the words beside the tabs, the faint row in the sidebar); then a cart's Triggers tab.",
+  "about": "A cue list started by its own triggers, dark: the list chosen in the sidebar, its Basics (armed, flag, colour, notes edit) and its Triggers tab, the same as a cue's, with its key K; the time of day, fade out and stop others and a time refused (message under the tab); disarmed (the words beside the tabs, the faint striped row in the sidebar); then a cart's Triggers tab in a cart's words, also at the least window with the bar that says there is more; then Show Mode there.",
   "show": "list-triggers.openlab",
   "window": {"width": 1200, "height": 800},
   "steps": [
@@ -23,6 +23,11 @@
     {"click": "inspector-tab-triggers"},
     {"shot": "list-disarmed-triggers"},
     {"list": "Spots"},
-    {"shot": "cart-triggers"}
+    {"shot": "cart-triggers"},
+    {"resize": [800, 500]},
+    {"shot": "cart-triggers-least"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"shot": "disarmed-least-show-mode"}
   ]
 }

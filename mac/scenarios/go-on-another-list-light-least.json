@@ -1,5 +1,5 @@
 {
-  "about": "As go-on-another-list, light, at the least window, then in Show Mode (the larger GO area).",
+  "about": "As go-on-another-list, light, at the least window, then in Show Mode (the larger GO area), then with the sidebar and its mark of the list GO is on; then the same with a long list name, cut in its middle before the cue's name is.",
   "show": "list-triggers.openlab",
   "appearance": "light",
   "window": {"width": 800, "height": 500},
@@ -13,6 +13,21 @@
     {"click": "toggle-masthead"},
     {"click": "mode-switch", "at": [0.75, 0.5]},
     {"advance": 0.2},
-    {"shot": "least-show-mode"}
+    {"shot": "least-show-mode"},
+    {"click": "toggle-sidebar"},
+    {"shot": "least-show-mode-sidebar"},
+    {"click": "mode-switch", "at": [0.25, 0.5]},
+    {"advance": 0.2},
+    {"list": "Interval music"},
+    {"type": "inspector-cue-list-name", "text": "Interval music for the foyer and both bars"},
+    {"select": "11"},
+    {"list": "Main"},
+    {"select": "2"},
+    {"advance": 2},
+    {"key": " "},
+    {"click": "toggle-sidebar"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"shot": "least-show-mode-long-list-name"}
   ]
 }
