@@ -303,6 +303,19 @@ fn state_words(state: WireCueState) -> &'static str {
     }
 }
 
+/// The text for a notice about a cue list or cart that starts itself, which names no cue.
+fn list_notice(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "wall_clock_missed" => {
+            "The time of day set for a cue list or cart passed without starting it."
+        }
+        "list_trigger_clash" => {
+            "The MIDI trigger of a cue list or cart is also a MIDI control of this workspace, which wins."
+        }
+        _ => return None,
+    })
+}
+
 /// The text for a notice's code, or `None` for a code only the binary knows.
 fn notice_text(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -521,10 +534,15 @@ fn naming_ids(text: &str, label: Label) -> String {
 /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
 /// less the system's error number; `None` for any other warning.
 pub fn named_detail(warning: &WireWarning) -> Option<String> {
-    let WireWarning::Notice { code, message, .. } = warning else {
+    let WireWarning::Notice {
+        code, message, cue, ..
+    } = warning
+    else {
         return None;
     };
-    if !DETAIL_NOTICES.contains(&code.as_str()) || message.is_empty() {
+    // A notice about a list that starts itself names it in the engine's words alone.
+    let of_list = cue.is_none() && list_notice(code).is_some();
+    if !(of_list || DETAIL_NOTICES.contains(&code.as_str())) || message.is_empty() {
         return None;
     }
     let mut text = message.clone();
@@ -688,7 +706,8 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             if let (None, Some(_), Some(text)) = (id, patch, output_effects(code)) {
                 return text.to_owned();
             }
-            if let Some(text) = notice_text(code) {
+            let of_list = id.is_none().then(|| list_notice(code)).flatten();
+            if let Some(text) = of_list.or_else(|| notice_text(code)) {
                 return text.to_owned();
             }
             // A notice only the binary knows: its own (English) message beats an opaque code.

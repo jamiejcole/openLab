@@ -447,6 +447,22 @@ pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
 }
 
 // The window
+/// Beside the tabs of a list or cart that its triggers do not start.
+pub const LIST_DISARMED: &str = "Disarmed: its triggers do not start it";
+
+pub fn sidebar_disarmed(list: &str) -> String {
+    format!("{list} is disarmed: its triggers do not start it. GO on it still works.")
+}
+
+/// The standing-by line while GO is on another list than the one shown.
+pub fn standby_elsewhere(list: &str, cue: &str) -> String {
+    format!("GO on {list}: {cue}")
+}
+
+pub fn go_elsewhere(list: &str) -> String {
+    format!("GO is on the list \u{201c}{list}\u{201d}")
+}
+
 pub const NOTHING_STANDING_BY: &str = "No cue standing by";
 pub const MODE_EDIT: &str = "Edit";
 pub const MODE_SHOW: &str = "Show";
@@ -579,6 +595,7 @@ pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace
 pub const HOTKEY_MENU: &str = "That key belongs to a menu command.";
 pub const HOTKEY_UNUSABLE: &str = "That key cannot be a hotkey.";
 pub const HOTKEY_TAKEN: &str = "Another cue already has that hotkey.";
+pub const HOTKEY_TAKEN_LIST: &str = "A cue list or cart already has that hotkey.";
 pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
 pub const CLOCK_FACE: &str = "Clock face";

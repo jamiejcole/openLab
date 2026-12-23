@@ -258,6 +258,13 @@ pub struct Window {
     /// until a cue is chosen again, and the selection it was chosen over (noted once the list
     /// shown has selected its playhead's cue).
     inspected_list: Option<(CueListId, Option<Vec<CueId>>)>,
+    /// A list the operator has gone to in this frame: GO goes there with them.
+    pub go_to: Option<CueListId>,
+    /// Which of this workspace's windows the operator was in when last looked: a list window's
+    /// number, `None` the workspace window.
+    pub go_view: Option<u64>,
+    /// Where the GO button was last drawn.
+    pub go_button: egui::Rect,
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
@@ -351,6 +358,9 @@ impl Window {
             flash_until: 0.0,
             placed: false,
             inspected_list: None,
+            go_to: None,
+            go_view: None,
+            go_button: egui::Rect::NOTHING,
             notices_seen: 0,
             notice_at: 0.0,
             notice: None,
@@ -377,6 +387,7 @@ impl Window {
         {
             self.show_list(made);
             self.inspect_list(made);
+            self.go_to = Some(made);
         }
         if store.list(self.list).is_none()
             && let Some(first) = first_list(doc)
@@ -507,6 +518,10 @@ impl Window {
             }
             None => self.selection.clear(),
         }
+        // The playhead moved by itself, the operator chose no cue: a list in the inspector stays.
+        if let Some((_, since)) = &mut self.inspected_list {
+            *since = None;
+        }
     }
 
     /// Opens `list` in a window of its own, or brings the one it has to the front.
@@ -566,6 +581,19 @@ impl Window {
             .acting_in
             .and_then(|id| self.list_windows.iter().find(|l| l.id == id));
         traded.map_or(self.list, |l| l.list)
+    }
+
+    /// The list a view of this workspace shows: a list window's, or the workspace window's.
+    pub fn list_of_view(&self, view: Option<u64>) -> Option<CueListId> {
+        match view {
+            None => Some(self.own_list()),
+            Some(id) if self.acting_in == Some(id) => Some(self.list),
+            Some(id) => self
+                .list_windows
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.list),
+        }
     }
 
     /// Selects cues of the shown list and brings the last into view. The caller moves the
@@ -768,6 +796,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
+    view.win.go_button = egui::Rect::NOTHING;
     if masthead::shown(view) {
         Panel::top("masthead")
             .frame(plain)

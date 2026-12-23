@@ -468,7 +468,7 @@ const DEVICE_NAME: usize = 48;
 const STAGE_NAME: usize = 24;
 
 /// `text` cut in the middle to `limit` characters (WorkspaceSettingsModel.middleCut).
-fn middle_cut(text: &str, limit: usize) -> String {
+pub(super) fn middle_cut(text: &str, limit: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= limit || limit <= 2 {
         return text.to_owned();

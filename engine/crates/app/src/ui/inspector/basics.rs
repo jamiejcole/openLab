@@ -842,7 +842,7 @@ fn right(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
 
 /// A colour pop-up as the macOS app's: small, 40 points wide, its swatch for a title; its menu
 /// lists no colour, then each colour's swatch with its name.
-fn colour(
+pub(super) fn colour(
     ui: &mut Ui,
     view: &mut View<'_>,
     chosen: Chosen<'_>,

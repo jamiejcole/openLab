@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
+use crate::lists::GoList;
 use openlab_core::protocol::{
     CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
     MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
@@ -95,6 +96,8 @@ pub struct Store {
     problems: HashMap<CueId, Vec<WireProblem>>,
     group_warnings: HashSet<CueId>,
     playheads: HashMap<CueListId, CueId>,
+    /// Which list this app's GO fires.
+    pub go_list: GoList,
     pub previewing: HashSet<CueId>,
     pub played: HashSet<CueId>,
     pub playlist_next: HashMap<CueId, CueId>,
@@ -191,6 +194,7 @@ impl Store {
     pub fn new(snapshot: Snapshot) -> Self {
         let index = CueIndex::build(&snapshot.workspace);
         let mut store = Self {
+            go_list: GoList::first(&snapshot.workspace, snapshot.active_list),
             index,
             workspace: snapshot.workspace,
             structure: 0,
@@ -286,6 +290,8 @@ impl Store {
     fn replace(&mut self, snapshot: Snapshot) {
         let mut new = Self::new(snapshot);
         new.structure = self.structure + 1;
+        let before = std::mem::take(&mut self.go_list);
+        new.go_list.take_snapshot(before, &new.workspace);
         new.effects = self.effects.take();
         new.tail_stands = std::mem::take(&mut self.tail_stands);
         new.edits = self.edits + 1;
@@ -359,6 +365,26 @@ impl Store {
 
     pub fn playhead(&self, list: CueListId) -> Option<CueId> {
         self.playheads.get(&list).copied()
+    }
+
+    /// The operator went to `list` (picked it, or a cue in it, or came to its window): GO goes with
+    /// them.
+    pub fn go_to(&mut self, list: CueListId) {
+        self.go_list.go_to(&self.workspace, list);
+    }
+
+    /// The list a GO from a view on `shown` fires, whose standing-by cue its GO area names: the list
+    /// GO is on, but a cart's own (a cart has no playhead: its GO starts the selected tiles).
+    pub fn go_from(&self, shown: CueListId) -> CueListId {
+        let cart = self.list(shown).is_some_and(CueList::is_cart);
+        self.go_list.now().filter(|_| !cart).unwrap_or(shown)
+    }
+
+    /// The name of the list GO fires when that is not `shown`, the one on screen.
+    pub fn go_elsewhere(&self, shown: CueListId) -> Option<&str> {
+        let list = self.go_from(shown);
+        let elsewhere = self.list(list).filter(|_| list != shown);
+        elsewhere.map(|l| l.name.as_str())
     }
 
     /// A cue's problems that keep it from playing.
@@ -601,6 +627,7 @@ impl Store {
             }
             self.index = CueIndex::build(&self.workspace);
             self.structure += 1;
+            self.go_list.keep(&self.workspace);
         }
         self.revision = revision;
         self.edits += 1;
@@ -704,14 +731,19 @@ impl Store {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
             }
-            RuntimeChange::Playhead { list, cue, .. } => match cue {
-                Some(cue) => {
-                    self.playheads.insert(list, cue);
+            RuntimeChange::Playhead { list, cue, active } => {
+                match cue {
+                    Some(cue) => {
+                        self.playheads.insert(list, cue);
+                    }
+                    None => {
+                        self.playheads.remove(&list);
+                    }
                 }
-                None => {
-                    self.playheads.remove(&list);
+                if active {
+                    self.go_list.moved(list, self.runtime_seq);
                 }
-            },
+            }
             RuntimeChange::Preview { cue, active } => {
                 set(&mut self.previewing, cue, active);
                 if !active && !is_running(self.state(cue).state) {

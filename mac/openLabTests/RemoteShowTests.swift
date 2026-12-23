@@ -779,6 +779,44 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(try on(), Array(repeating: false, count: 5))
     }
 
+    /// A cue list of a remote show chosen in the sidebar: with View alone its settings are only read, notes and
+    /// flag too, as that right is for those of cues; with Edit a key set on its Triggers tab is in both windows,
+    /// and pressed here it is a key of the show computer.
+    func testARemoteListsOwnTriggersAreReadWithViewOnlyEditedWithEditAndItsKeyIsRefused() async throws {
+        let (host, remote) = try await joined()
+        func hotkey(_ wc: WorkspaceWindowController) -> JSONValue? {
+            wc.store.model?.cueLists.first { $0.id == list }?.settings?["triggers"]?["hotkey"]
+        }
+        let inspector = remote.inspector
+        remote.cueList.selectAsUser([intro])
+        await assertEventually { inspector.cue?.id == self.intro }
+        XCTAssertTrue(inspector.opens("flagged"), "a cue's")
+        remote.sidebar.onSelectList?(list)
+        remote.sidebar.onChooseList?(list)
+        let view = inspector.cueListView
+        XCTAssertFalse(inspector.opens("flagged"), "not a list's")
+        XCTAssertFalse(view.notesView.isEditable)
+        try XCTUnwrap(view.tabBar.buttons.first { $0.tabID == "triggers" }).performClick(nil)
+        let controls: [NSControl] = [
+            view.flaggedCheck, view.armedCheck, inspector.hotkeyField, inspector.hotkeyEnableCheck,
+            inspector.secondTriggerPopup,
+        ]
+        for c in controls { XCTAssertFalse(c.isEnabled, c.accessibilityIdentifier()) }
+        XCTAssertFalse(inspector.record(KeyChord("k")))
+
+        try await give(host, edit: true, control: false, seenBy: remote)
+        for c in controls { XCTAssertTrue(c.isEnabled, c.accessibilityIdentifier()) }
+        XCTAssertNil(hotkey(host).flatMap { $0 == .null ? nil : $0 }, "nothing was sent")
+        XCTAssertTrue(inspector.record(KeyChord("k")))
+        await assertEventually("the key in both") {
+            hotkey(host) == KeyChord("k").hotkeyJSON && hotkey(remote) == hotkey(host)
+        }
+        _ = remote.window?.makeFirstResponder(remote.cueList.outlineView)
+        try laptop.press("k", 40)
+        await assertEventually { self.refusal(remote) == loc("collab.hotkey") }
+        XCTAssertNil(host.store.cueStates[intro].flatMap { $0.state == .running ? $0 : nil })
+    }
+
     func testAFileMissingOnTheHostIsSaidToBeChosenThereAndCannotBeClearedHere() async throws {
         let (host, remote) = try await joined(edit: true)
         let set = await host.store.send(command: .setProperty(intro, .media("media/gone.wav")))

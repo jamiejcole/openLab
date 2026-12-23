@@ -4,8 +4,8 @@ import XCTest
 
 @testable import openLab
 
-/// A cue list chosen in the sidebar's Lists tab shows its own inspector (Basics and Triggers; QLab 5's
-/// cue list has a Timecode tab too, not built). The demo show plus a second list, no engine.
+/// A cue list chosen in the sidebar's Lists tab shows its own inspector (Basics, Triggers and Timecode). The
+/// demo show plus a second list, no engine.
 @MainActor
 final class CueListInspectorTests: XCTestCase {
     private static let main: ModelID = "00000000-0000-0000-0000-000000000001"
@@ -49,7 +49,8 @@ final class CueListInspectorTests: XCTestCase {
         XCTAssertEqual(inspector.cueListView.nameField.stringValue, "Main")
     }
 
-    /// The tabs switch: Triggers shows its pane, Basics comes back with the name.
+    /// The tabs switch: Triggers shows the cue's own Triggers tab in the list's place, Basics comes back with
+    /// the name, and a cue chosen after has all its tabs again.
     func testTheCueListInspectorSwitchesBetweenItsTabs() throws {
         let wc = try make()
         pick(wc, row: 1)
@@ -57,11 +58,25 @@ final class CueListInspectorTests: XCTestCase {
         let triggers = try XCTUnwrap(view.tabBar.buttons.first { $0.tabID == "triggers" })
         triggers.performClick(nil)
         XCTAssertEqual(view.shownTab, "triggers")
-        XCTAssertTrue(view.triggersNote.superview?.isHidden == false)
+        let inspector = wc.inspector
+        XCTAssertFalse(inspector.tabView.isHidden)
+        XCTAssertEqual(inspector.tabView.selectedTabViewItem?.identifier as? String, "triggers")
+        XCTAssertTrue(inspector.tabBar.isHidden, "the list's own tabs stay")
+        inspector.view.setFrameSize(NSSize(width: 1000, height: 300))
+        inspector.view.layoutSubtreeIfNeeded()
+        let field = inspector.hotkeyField
+        let point = field.convert(NSPoint(x: field.bounds.midX, y: field.bounds.midY), to: inspector.view.superview)
+        XCTAssertTrue(
+            inspector.view.hitTest(point)?.isDescendant(of: inspector.tabView) == true,
+            "a click on the tab reaches it, not the list view behind it")
         let basics = try XCTUnwrap(view.tabBar.buttons.first { $0.tabID == "basics" })
         basics.performClick(nil)
         XCTAssertEqual(view.shownTab, "basics")
         XCTAssertEqual(view.nameField.stringValue, "Second")
+        XCTAssertTrue(inspector.tabView.isHidden)
+        wc.sidebar.onSelectCue?(TestSnapshots.intro)
+        XCTAssertFalse(inspector.tabView.isHidden)
+        XCTAssertGreaterThan(inspector.tabView.numberOfTabViewItems, 2, "the cue's own tabs are back")
     }
 
     /// Back to cues: a press in the cue list (also on the row already selected) or a cue chosen under a
@@ -160,15 +175,23 @@ final class CueListInspectorTests: XCTestCase {
     /// M2: Basics draws the list armed (as QLab's does) and the fields a list does not model dim.
     func testTheCueListBasicsDrawsArmedAndDimsTheFieldsItDoesNotHave() throws {
         let wc = try make()
-        pick(wc, row: 0)
+        // The shown list's row is highlighted from the start: a click on it is what shows its inspector.
+        wc.sidebar.chooseList(atRow: 0)
         let view = wc.inspector.cueListView
+        XCTAssertFalse(view.isHidden)
+        XCTAssertEqual(view.nameField.stringValue, "Main")
         XCTAssertEqual(view.armedCheck.state, .on)
         for f in [view.durationField, view.preWaitField, view.postWaitField] as [NSView] {
             XCTAssertEqual(f.alphaValue, InspectorViewController.offAlpha)
         }
         XCTAssertTrue(view.numberField.isEnabled, "a list's number is edited here")
         XCTAssertEqual(view.numberField.alphaValue, 1)
-        XCTAssertEqual(view.notesView.enclosingScrollView?.alphaValue, InspectorViewController.offAlpha)
+        XCTAssertTrue(view.disarmedLabel.isHidden)
+        for c in [view.flaggedCheck, view.autoLoadCheck, view.armedCheck, view.colourPopup] as [NSControl] {
+            XCTAssertTrue(c.isEnabled, "a list has it, so it edits")
+        }
+        XCTAssertTrue(view.notesView.isEditable)
+        XCTAssertEqual(view.notesView.enclosingScrollView?.alphaValue, 1)
         XCTAssertEqual(view.nameField.alphaValue, 1)
     }
 
@@ -184,7 +207,6 @@ final class CueListInspectorTests: XCTestCase {
         wc.inspector.view.layoutSubtreeIfNeeded()
         view.layoutSubtreeIfNeeded()
         func frame(_ v: NSView) -> NSRect { view.convert(v.bounds, from: v) }
-        XCTAssertFalse(view.colourPopup.isEnabled)
         XCTAssertGreaterThan(frame(view.colourPopup).minY, frame(view.flaggedCheck).minY, "colour above Flagged")
         let notes = frame(try XCTUnwrap(view.notesView.enclosingScrollView))
         XCTAssertGreaterThan(notes.height, 100, "Notes takes the height")
@@ -297,5 +319,329 @@ final class CueListInspectorEngineTests: XCTestCase {
         wc.sidebar.onChooseList?(list)
         type("", in: view)
         await assertEventually { wired.store.model?.cueLists.first?.number == nil }
+    }
+}
+
+/// A cue list or cart started by its own triggers (Q1710 to Q1717, Q1800 to Q1804), as the operator sets and
+/// uses them: the app with the real engine, a second list holding a Wait cue beside the Demo show's.
+@MainActor
+final class CueListTriggerFlowTests: ListWindowHarness {
+    private var second: ModelID = "none"
+    private var wait: ModelID = "none"
+    private var inspector: InspectorViewController { wc.inspector }
+
+    override func setUp() async throws {
+        try await super.setUp()
+        keyDoc = try XCTUnwrap(app.windows.keys.first)
+        app.menuChords = { [] }
+        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isRecordingKey = { [unowned self] in wc.window?.firstResponder is HotkeyRecorder }
+        second = try await addList("Second")
+        wait = try await addWait(to: second)
+    }
+
+    private func addWait(to list: ModelID, seconds: Double = 600) async throws -> ModelID {
+        let id = ModelID(UUID().uuidString.lowercased())
+        var cue = try XCTUnwrap(NewCueKind.wait.cueJSON(id: id, patch: nil))
+        cue["kind"]?.set("duration", .double(seconds))
+        guard case .success = await store.send(command: .addCue(cue, list: list, parent: nil, index: 0)) else {
+            throw TestEngineError.refused("add a cue")
+        }
+        await assertEventually { self.store.model?.cue(id) != nil && self.store.playheads[list] == id }
+        return id
+    }
+
+    private func event(
+        _ chars: String, code: UInt16, type: NSEvent.EventType = .keyDown, repeats: Bool = false
+    ) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: type, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                characters: chars, charactersIgnoringModifiers: chars, isARepeat: repeats, keyCode: code))
+    }
+
+    /// The list's row clicked in the sidebar, then its Triggers tab.
+    private func inspectTriggers(of id: ModelID) throws {
+        wc.sidebar.onSelectList?(id)
+        wc.sidebar.onChooseList?(id)
+        let tab = try XCTUnwrap(inspector.cueListView.tabBar.buttons.first { $0.tabID == "triggers" })
+        tab.performClick(nil)
+        XCTAssertFalse(inspector.tabView.isHidden)
+    }
+
+    private func settings(_ id: ModelID) -> JSONValue? {
+        store.model?.cueLists.first { $0.id == id }?.settings
+    }
+
+    /// The hotkey field clicked and `chars` pressed in it.
+    private func recordKey(_ chars: String, code: UInt16) throws {
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(inspector.hotkeyField))
+        inspector.hotkeyField.beginCapture()
+        let press = try event(chars, code: code)
+        XCTAssertTrue(app.handleKeyDown(press) === press, "the key goes to the recorder")
+        inspector.hotkeyField.keyDown(with: press)
+    }
+
+    private func giveSecondTheKeyK() async throws {
+        try inspectTriggers(of: second)
+        try recordKey("k", code: 40)
+        await assertEventually("stored on the list") {
+            self.settings(self.second)?["triggers"]?["hotkey"] == KeyChord("k").hotkeyJSON
+        }
+        wc.sidebar.onSelectList?(list)
+        wc.sidebar.onChooseList?(list)
+        inspector.leaveCueList()
+        _ = wc.window?.makeFirstResponder(wc.cueList.outlineView)
+    }
+
+    private func running(_ id: ModelID) -> Bool { store.cueStates[id]?.state == .running }
+
+    private func hotkeyMessages() async -> Int {
+        guard case .success(let ok) = await real.request(.logTail(max: nil)),
+            case .logTail(let entries, _, _)? = ok.data
+        else { return -1 }
+        return entries.filter { $0.kind == "trigger" && $0.message == "hotkey" }.count
+    }
+
+    /// Flow: the list chosen in the sidebar, Triggers, a key recorded, the second trigger, the time of day and
+    /// the others' fade set: each is stored in the list's settings and shown; Undo takes them back.
+    func testTheTriggersTabEditsTheListsOwnSettings() async throws {
+        try inspectTriggers(of: second)
+        XCTAssertEqual(inspector.hotkeyEnableCheck.state, .off, "a new list starts by nothing")
+        XCTAssertEqual(inspector.hotkeyField.stringValue, "")
+        try recordKey("k", code: 40)
+        await assertEventually { self.inspector.hotkeyField.stringValue == "K" }
+        XCTAssertEqual(inspector.hotkeyEnableCheck.state, .on)
+        inspector.wallClockCheck.performClick(nil)
+        await assertEventually {
+            self.settings(self.second)?["triggers"]?["wall_clock"]?["enabled"] == .bool(true)
+        }
+        XCTAssertEqual(
+            settings(second)?["triggers"]?["hotkey"], KeyChord("k").hotkeyJSON, "the other triggers are kept")
+        inspector.fadeOthersCheck.performClick(nil)
+        await assertEventually { self.settings(self.second)?["fade_and_stop_others"]?["enabled"] == .bool(true) }
+        inspector.secondTriggerPopup.selectItem(at: 2)
+        _ = inspector.secondTriggerPopup.target?.perform(
+            inspector.secondTriggerPopup.action, with: inspector.secondTriggerPopup)
+        await assertEventually { self.settings(self.second)?["second_trigger"] == .string("stop") }
+        XCTAssertEqual(store.model?.cue(wait)?.raw["second_trigger"], .string("nothing"), "no cue was changed")
+        await wc.editor.undo()
+        await assertEventually { self.settings(self.second)?["second_trigger"] == .string("nothing") }
+        await assertEventually { self.inspector.secondTriggerPopup.indexOfSelectedItem == 0 }
+    }
+
+    /// Flow: a time typed on a cart's Triggers tab is stored on the cart; one that is no time is refused in the
+    /// message line and the field goes back.
+    func testACartsTimeOfDayIsTypedAndARefusalIsShown() async throws {
+        let cart = ModelID(UUID().uuidString.lowercased())
+        guard
+            case .success = await store.send(
+                command: .addCart(id: cart, name: "Spots", index: 2, grid: CartGrid(rows: 2, columns: 2)))
+        else { return XCTFail("cart") }
+        await assertEventually { self.store.model?.isList(cart) == true }
+        try inspectTriggers(of: cart)
+        let field = inspector.wallClockField
+        func type(_ text: String) throws {
+            XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+            if field.currentEditor() == nil { field.selectText(nil) }
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        }
+        try type("10:30")
+        await assertEventually { self.settings(cart)?["triggers"]?["wall_clock"]?["minutes"] == .int(10) }
+        try type("99:99:99")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.invalid.wallClock"))
+        XCTAssertEqual(field.stringValue, "00:10:30")
+    }
+
+    /// Flow: Main on screen, K (the second list's key) pressed, held and let go: its cue runs once, Main stays
+    /// on screen with GO on it, one down and one up reach the engine.
+    func testAListsKeyStartsItWhileTheShownListAndGoStay() async throws {
+        try await giveSecondTheKeyK()
+        let before = await hotkeyMessages()
+        XCTAssertNil(app.handleKeyDown(try event("k", code: 40)), "taken")
+        XCTAssertNil(app.handleKeyDown(try event("k", code: 40, repeats: true)), "a repeat too, and dropped")
+        app.handleKeyUp(try event("k", code: 40, type: .keyUp))
+        await assertEventually { await self.hotkeyMessages() == before + 2 }
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.running(self.wait) }
+        XCTAssertEqual(wc.cueList.listID, list, "the list on screen stays")
+        XCTAssertEqual(store.goList, list)
+        XCTAssertFalse(wc.masthead.standbyField.stringValue.contains("Second"))
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        try await real.advance(seconds: 0.05)
+        await assertEventually("Space fired the list on screen") { self.store.played.contains(self.intro) }
+    }
+
+    /// Flow: the key typed in a text field, with a question up and while a hotkey waits: no list starts.
+    func testAListsKeyIsLeftToTypingQuestionsAndKeyCapture() async throws {
+        try await giveSecondTheKeyK()
+        let before = await hotkeyMessages()
+        let press = try event("k", code: 40)
+        app.isModalUp = { true }
+        XCTAssertTrue(app.handleKeyDown(press) === press, "a question has the keys")
+        app.isModalUp = { false }
+        wc.cueList.selectAsUser([intro])
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(inspector.nameField))
+        if inspector.nameField.currentEditor() == nil { inspector.nameField.selectText(nil) }
+        XCTAssertTrue(app.handleKeyDown(press) === press, "typed")
+        _ = wc.window?.makeFirstResponder(nil)
+        inspector.tabView.selectTabViewItem(withIdentifier: "triggers")
+        inspector.hotkeyField.beginCapture()
+        XCTAssertTrue(app.handleKeyDown(press) === press, "recorded")
+        _ = wc.window?.makeFirstResponder(nil)
+        await settle()
+        let after = await hotkeyMessages()
+        XCTAssertEqual(after, before)
+        XCTAssertFalse(running(wait))
+    }
+
+    /// Flow: the box Armed cleared on the list's Basics: the inspector and the sidebar row say so, its key
+    /// starts nothing, and GO on the list still runs its cue.
+    func testADisarmedListSaysSoAndItsKeyStartsNothing() async throws {
+        try await giveSecondTheKeyK()
+        wc.sidebar.onSelectList?(second)
+        wc.sidebar.onChooseList?(second)
+        let view = inspector.cueListView
+        view.armedCheck.performClick(nil)
+        await assertEventually { self.settings(self.second)?["armed"] == .bool(false) }
+        await assertEventually { !view.disarmedLabel.isHidden && view.armedCheck.state == .off }
+        XCTAssertEqual(view.disarmedLabel.stringValue, loc("inspector.cueList.disarmed"))
+        let row = try XCTUnwrap(wc.sidebar.lists.firstIndex { $0.id == second })
+        let cell = try XCTUnwrap(
+            wc.sidebar.tableView(wc.sidebar.listTable, viewFor: nil, row: row) as? CueListNameCell)
+        XCTAssertEqual(cell.name.toolTip, String(format: loc("sidebar.list.disarmed"), "Second"))
+        XCTAssertNil(app.handleKeyDown(try event("k", code: 40)))
+        try await real.advance(seconds: 0.1)
+        XCTAssertFalse(running(wait), "its trigger starts nothing")
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        try await real.advance(seconds: 0.05)
+        await assertEventually("GO works") { self.running(self.wait) }
+    }
+
+    /// Flow: a key one has is refused to the other, both ways round, and to the key map; each says whose it is.
+    func testKeysClashBetweenListsCuesAndTheKeyMapBothWays() async throws {
+        try await giveSecondTheKeyK()
+        wc.cueList.selectAsUser([intro])
+        XCTAssertFalse(inspector.record(KeyChord("k")), "a list's key for a cue")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.hotkey.otherList"))
+        XCTAssertTrue(inspector.record(KeyChord("j")))
+        await assertEventually { self.store.model?.cueHotkeys.contains { $0.cue == self.intro } == true }
+        try inspectTriggers(of: second)
+        XCTAssertFalse(inspector.record(KeyChord("j")), "a cue's key for a list")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.hotkey.otherCue"))
+        XCTAssertFalse(inspector.record(KeyChord(" ")), "the key map's for a list")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.hotkey.transport"))
+        try inspectTriggers(of: list)
+        XCTAssertFalse(inspector.record(KeyChord("k")), "another list's")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.hotkey.otherList"))
+        let model = WorkspaceSettingsModel(store: store)
+        let taken = await model.assignKey(.pauseAll, KeyChord("k"))
+        XCTAssertFalse(taken, "a list's key for the key map")
+        XCTAssertEqual(model.keyRefusal?.text, String(format: loc("settings.keys.refused.list"), "Second"))
+    }
+
+    /// Flow: a GoTo cue in the list on screen aims at the second list's cue: GO moves there with the playhead,
+    /// Main stays on screen and the GO area names the other list and its cue; Space fires that one; the
+    /// sidebar's click on Main brings GO back.
+    func testAfterAGoToToAnotherListTheGoAreaNamesItAndSpaceFiresIt() async throws {
+        // The target is not the cue already standing by there: the engine reports a playhead that moves.
+        let later = ModelID(UUID().uuidString.lowercased())
+        var cue = try XCTUnwrap(NewCueKind.wait.cueJSON(id: later, patch: nil))
+        cue["kind"]?.set("duration", .double(600))
+        guard case .success = await store.send(command: .addCue(cue, list: second, parent: nil, index: 1)) else {
+            return XCTFail("a second cue")
+        }
+        let made = await wc.editor.add(.goto)
+        let goto = try XCTUnwrap(made)
+        await assertEventually { self.wc.cueList.node(goto) != nil }
+        guard case .success = await store.send(command: .setProperty(goto, .target(later))) else {
+            return XCTFail("target")
+        }
+        wc.cueList.selectAsUser([goto])
+        await assertEventually { self.store.engineHeads[self.list] == goto }
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        try await real.advance(seconds: 0.05)
+        await assertEventually("the engine says GO is on Second") { self.store.activeList == self.second }
+        await assertEventually { self.store.goList == self.second }
+        XCTAssertEqual(wc.cueList.listID, list, "the list on screen stays")
+        XCTAssertTrue(wc.masthead.standbyField.stringValue.contains("Second"), "the GO area names the list")
+        XCTAssertEqual(wc.masthead.cueID, later, "and shows the cue GO starts")
+        wc.setVisible(.masthead, false)
+        XCTAssertFalse(wc.footer.goListLabel.isHidden, "with the GO area away the footer says it")
+        wc.setVisible(.masthead, true)
+        XCTAssertTrue(wc.footer.goListLabel.isHidden)
+        app.handleKeyUp(try event(" ", code: 49, type: .keyUp))
+        // Past the double-GO protection, if the show has any.
+        try await real.advance(seconds: 2)
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.running(later) }
+        wc.sidebar.onChooseList?(list)
+        XCTAssertEqual(store.goList, list)
+        XCTAssertFalse(wc.masthead.standbyField.stringValue.contains("Second"))
+    }
+
+    /// Flow: a list picked in the sidebar just after a GO on the one before: the GO's late echo does not take
+    /// GO back, and Space fires the list picked.
+    func testAListPickedRightAfterAGoKeepsGo() async throws {
+        let sent = Task { await self.store.go(list: self.list) }
+        await assertEventually { self.store.isAwaitingTransport }
+        wc.sidebar.onSelectList?(second)
+        _ = await sent.value
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.store.activeList == self.list && self.store.played.contains(self.intro) }
+        XCTAssertEqual(store.goList, second)
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.running(self.wait) }
+    }
+
+    /// Flow: with a list's Triggers tab up and a box of it focused, Space is GO and Escape panics.
+    func testSpaceAndEscapeWorkWithTheListsTriggersTabUp() async throws {
+        try inspectTriggers(of: second)
+        _ = wc.window?.makeFirstResponder(inspector.hotkeyEnableCheck)
+        XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        try await real.advance(seconds: 0.05)
+        await assertEventually { self.running(self.wait) }
+        XCTAssertFalse(inspector.cueListView.isHidden, "the list stays in the inspector as its playhead moves")
+        XCTAssertEqual(inspector.hotkeyEnableCheck.state, .off, "Space did not press the box")
+        _ = app.handleKeyDown(try event("\u{1b}", code: 53))
+        await assertEventually {
+            try? await self.real.advance(seconds: 0.1)
+            return !self.store.anyActive()
+        }
+    }
+
+    /// Flow: notes typed on the list's Basics are kept with the list, and typing a list's key there types it.
+    func testAListsNotesAreTypedAndKept() async throws {
+        wc.sidebar.onSelectList?(second)
+        wc.sidebar.onChooseList?(second)
+        let notes = inspector.cueListView.notesView
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(notes))
+        notes.insertText("House to half", replacementRange: notes.selectedRange())
+        _ = wc.window?.makeFirstResponder(nil)
+        await assertEventually { self.settings(self.second)?["notes"] == .string("House to half") }
+        XCTAssertEqual(notes.string, "House to half")
+        XCTAssertNotEqual(store.model?.cue(wait)?.raw["notes"], .string("House to half"))
+    }
+
+    /// Show Mode locks a list's triggers as a cue's.
+    func testShowModeLocksTheListsTriggers() async throws {
+        try await giveSecondTheKeyK()
+        try inspectTriggers(of: second)
+        inspector.isLocked = true
+        for c in [
+            inspector.hotkeyField, inspector.hotkeyClear, inspector.hotkeyEnableCheck, inspector.wallClockCheck,
+            inspector.secondTriggerPopup, inspector.onReleaseCheck, inspector.cueListView.armedCheck,
+        ] as [NSControl] {
+            XCTAssertFalse(c.isEnabled)
+        }
+        XCTAssertFalse(inspector.record(KeyChord("g")))
+        inspector.isLocked = false
+        XCTAssertTrue(inspector.hotkeyClear.isEnabled)
     }
 }

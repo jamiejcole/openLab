@@ -1101,9 +1101,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         return lists.first { $0.id == chosenList } ?? lists.first { !$0.isCart } ?? lists.first
     }
 
-    /// Shows another cue list (the sidebar's selection). Unknown ids are ignored.
-    func showList(_ id: ModelID) {
-        guard id != listID, store.model?.cueLists.contains(where: { $0.id == id }) == true else { return }
+    /// Shows another cue list (the sidebar's selection). Unknown ids are ignored. The operator going to a
+    /// list takes GO there with them; `takingGo` false only shows it (a Warnings row's cue), and GO stays.
+    func showList(_ id: ModelID, takingGo: Bool = true) {
+        guard store.model?.isList(id) == true else { return }
+        if takingGo { store.goTo(list: id) }
+        guard id != listID else { return }
         chosenList = id
         rebuild()
         followAfterLoad()
@@ -1159,8 +1162,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         selectAsUser([node.id])
     }
 
+    /// The operator chose cues by a command, also the ones already selected: the inspector shows them.
+    var onSelectAsUser: (() -> Void)?
+
     /// Selects and shows `ids` as a click would: the inspector follows and the playhead moves.
     func selectAsUser(_ ids: [ModelID]) {
+        onSelectAsUser?()
         for id in ids { if let node = nodes[id] { openGroups(above: node) } }
         let rows = IndexSet(ids.compactMap { nodes[$0] }.map { outlineView.row(forItem: $0) }.filter { $0 >= 0 })
         outlineView.selectRowIndexes(rows, byExtendingSelection: false)
@@ -1296,7 +1303,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// (a move on its way), where a click that sent nothing would leave GO on another cue.
     private func sendPlayhead(_ id: ModelID) {
         // A cart has no playhead (CL-04): choosing a tile moves none.
-        guard let list = listID, sentPlayhead != id, !showsCart else { return }
+        guard let list = listID, !showsCart else { return }
+        store.goTo(list: list)
+        guard sentPlayhead != id else { return }
         sentPlayhead = id
         lastSentHead = id
         playheadSends += 1

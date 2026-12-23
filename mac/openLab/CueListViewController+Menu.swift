@@ -337,6 +337,7 @@ extension CueListViewController: NSMenuDelegate {
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {
         guard let list = listID, !store.refuses(store.controlRefusal) else { return }
+        store.goTo(list: list)
         Task { [store] in
             if case .failure(let e) = await store.transport(.setPlayhead(list: list, cue: id)), store.isRemote {
                 store.tellRefusal(e)

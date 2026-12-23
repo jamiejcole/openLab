@@ -237,6 +237,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// The inspector's preferred height while a cart has lowered it for its row of tiles.
     var inspectorHeightBeforeCart: CGFloat?
 
+    /// The list view of the window the operator last sent GO from or went to (`goTarget`).
+    weak var goView: CueListViewController?
+
     init(store: WorkspaceStore) {
         self.store = store
         cueList = CueListViewController(store: store)
@@ -254,6 +257,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.minSize = NSSize(width: Self.minWindowWidth, height: Self.minWindowHeight)
         window.collectionBehavior.insert(.fullScreenPrimary)
         super.init(window: window)
+        goView = cueList
         window.delegate = self
         // The log window belongs to this workspace: it goes when the workspace's window does.
         closeObserver = NotificationCenter.default.addObserver(
@@ -277,6 +281,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
         cueList.onCartPress = { [weak self] in self?.inspector.leaveCueList() }
+        cueList.onSelectAsUser = { [weak self] in self?.inspector.leaveCueList() }
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
         inspector.onShowTimecodeStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
@@ -434,7 +439,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.onOpenInWindow = { [weak self] in self?.openListWindow($0) }
         sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
         cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
-        sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
+        sidebar.onChooseList = { [weak self] id in
+            // Also a click on the row of the list already shown: GO comes back to it.
+            self?.store.goTo(list: id)
+            self?.inspector.showCueList(id)
+        }
         sidebar.onSelectCue = { [weak self] id in
             self?.inspector.leaveCueList()
             self?.choose(cue: id)
@@ -479,7 +488,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// never change what GO fires next.
     func reveal(cue id: ModelID) {
         guard let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }) else { return }
-        if cueList.listID != list.id { cueList.showList(list.id) }
+        inspector.leaveCueList()
+        if cueList.listID != list.id { cueList.showList(list.id, takingGo: false) }
         cueList.reveal(id)
     }
 
@@ -555,6 +565,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // Key, not only in front: GO goes to the key window, and with two workspaces the other
         // one may hold the keys while this one's report is used.
         if window?.isMiniaturized == true { window?.deminiaturize(nil) }
+        // Shown for its fault, not gone to: GO stays where it is.
+        goView = cueList
         window?.makeKeyAndOrderFront(nil)
         guard !isShowMode else { return }
         setVisible(.inspector, true)
@@ -652,6 +664,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let size = window?.contentView?.bounds.size ?? NSSize(width: 1200, height: 800)
         masthead.apply(showMode: isShowMode, window: size)
     }
+
+    func windowDidBecomeKey(_ notification: Notification) { followKeyWindow() }
 
     func windowDidResize(_ notification: Notification) {
         refreshMasthead()
@@ -771,7 +785,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             cuePrompt = nil
             if usePlayhead {
-                if let head = standingByCue { cueList.selectAsUser([head]) }
+                if let head = standingByCue { choose(cue: head) }
                 return
             }
             guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead) else { return }
@@ -830,13 +844,23 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func syncMasthead() {
-        let id = cueList.listID.flatMap { store.playheads[$0] }
-        let cue = id.flatMap { store.model?.cue($0) }
+        let cue = standingByCue.flatMap { store.model?.cue($0) }
+        let elsewhere = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
         masthead.showsCart = cueList.showsCart
         cueToolbar.refusesGroup = cueList.showsCart
-        masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
+        masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) }, goList: elsewhere)
         applyMastheadShown()
+        syncFooterGoList()
+        for open in listWindows { open.syncGoLabel() }
         syncLoadBar()
+    }
+
+    /// With the GO area put away the footer says which list GO fires while it is not the one shown.
+    private func syncFooterGoList() {
+        let name = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
+        // While notes are typed the GO area keeps their cue's line, and says nothing of another list.
+        let said = !masthead.isHidden && masthead.goList == name
+        footer.showGoList(said ? nil : name)
     }
 
     /// A cart has no playhead to stand by: in Show Mode the window shows no masthead over one (QLab 5,
@@ -1049,7 +1073,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             } else {
                 cueToolbar.isHidden = !visible
             }
-        case .masthead: masthead.isHidden = !visible || hidesMastheadOverCart
+        case .masthead:
+            masthead.isHidden = !visible || hidesMastheadOverCart
+            syncFooterGoList()
         case .toolbox: toolbox.isHidden = !visible
         case .inspector:
             if let popped = inspectorWindow {

@@ -378,6 +378,25 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
                 lw.scroll_to = None;
                 lw.head_removed = false;
                 lw.placed = false;
+                view.win.go_to = Some(id);
+            }
+            if let Some(list) = view.doc.store.go_elsewhere(lw.list) {
+                ui.add_space(8.0);
+                let words = strings::go_elsewhere(list);
+                let show_mode = if view.doc.show_mode() { 90.0 } else { 0.0 };
+                let mut room = (ui.available_width() - show_mode).max(0.0);
+                if super::remote_strip::refusal(view).is_some() {
+                    room /= 2.0;
+                }
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    words.clone(),
+                    super::theme::semibold(11.0),
+                    look.caution,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let said = ui.add(egui::Label::new(job).selectable(false));
+                free.min.x = said.rect.right() + 12.0;
+                said.on_hover_text(list);
             }
         });
     });

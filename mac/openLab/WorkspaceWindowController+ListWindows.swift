@@ -14,6 +14,34 @@ extension WorkspaceWindowController {
     /// The cue list the keyboard is in: a list window's own while that window is key, else this window's.
     var keyList: CueListViewController { keyListWindow?.cueList ?? cueList }
 
+    /// The list a GO from `view`'s window fires: the list GO is on (`WorkspaceStore.goList`). An operator who
+    /// has come to this window from another one of the workspace's is on the list it shows, so GO goes there
+    /// first; in the window they were in already it stays where the engine has put it since. The popped-out
+    /// inspector and an effect's window show no list: GO there fires what the GO area names.
+    func goTarget(from view: CueListViewController) -> ModelID? {
+        let key = keyWindow()
+        if goView !== view, !isInspectorWindow(key), !ownsEffectWindow(key) {
+            goView = view
+            if let id = view.listID { store.goTo(list: id) }
+        }
+        return store.goList ?? view.listID
+    }
+
+    /// One of the workspace's windows has the keys now: GO goes with them, and the GO area says so. A press
+    /// on the GO button that brings this window the keys is no such coming: it fires what is written beside it.
+    func followKeyWindow(byPressAt event: NSEvent? = NSApp.currentEvent) {
+        if isOnGoButton(event) { goView = keyList }
+        _ = goTarget(from: keyList)
+        syncMasthead()
+    }
+
+    /// Whether `event` is a press on this window's GO button.
+    private func isOnGoButton(_ event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, event.window === window else { return false }
+        let button = masthead.goButton
+        return button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+    }
+
     /// The editor of `keyList`.
     var keyEditor: CueEditor { keyListWindow?.editor ?? editor }
 
@@ -75,6 +103,7 @@ extension WorkspaceWindowController {
     private func wireListWindow(_ made: ListWindowController) {
         let list = made.cueList
         let editor = made.editor
+        made.onBecameKey = { [weak self] in self?.followKeyWindow() }
         made.onClosed = { [weak self] closed in
             guard let self else { return }
             listWindows.removeAll { $0 === closed }

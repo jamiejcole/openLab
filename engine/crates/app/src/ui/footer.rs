@@ -339,6 +339,19 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             opens_warnings: false,
         });
     }
+    // With the GO area, which says it, put away.
+    if !super::masthead::shown(view)
+        && let Some(list) = store.go_elsewhere(view.win.list)
+    {
+        parts.push(Part {
+            text: strings::go_elsewhere(list),
+            colour: look.caution,
+            icon: None,
+            font: semibold(SMALL),
+            tip: Some(list.to_owned()),
+            opens_warnings: false,
+        });
+    }
     if let Some(notice) = notice(view) {
         parts.push(Part {
             text: notice.text,

@@ -13,6 +13,10 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
     let editor: CueEditor
     let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     let showModeLabel = NSTextField(labelWithString: loc("listWindow.showMode"))
+    /// Names the list GO fires while that is not the one shown here; hidden while it is.
+    let goLabel = NSTextField(labelWithString: "")
+    /// The window has the keys now: its list is where the operator is.
+    var onBecameKey: (() -> Void)?
     /// The window was closed by the user (the main window forgets it).
     var onClosed: ((ListWindowController) -> Void)?
     /// The workspace's name, which leads the title.
@@ -48,7 +52,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         // This window has no toolbar to add a cue from.
         cueList.emptyLabel?.stringValue = loc("cuelist.empty.window")
         window.initialFirstResponder = cueList.outlineView
-        cueList.showList(list)
+        // Making the window is not going to its list: that comes with its keys (`windowDidBecomeKey`).
+        cueList.showList(list, takingGo: false)
         cueList.onModelApplied = { [weak self] in self?.refresh() }
         editor.isLocked = { [weak self] in self?.isEditLocked ?? true }
         editor.isNotesLocked = { [weak self] in self?.isNotesLocked ?? true }
@@ -90,7 +95,14 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         refusalLabel.lineBreakMode = .byTruncatingTail
         refusalLabel.setAX("list-window-refusal")
         refusalLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let footer = NSStackView(views: [picker, NSView(), refusalLabel, showModeLabel])
+        goLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        goLabel.textColor = MarkColour.caution
+        goLabel.lineBreakMode = .byTruncatingTail
+        // Of the two a refusal is cut first: it goes by itself, and the strip has it too.
+        goLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+        goLabel.setAX("list-window-go-list")
+        goLabel.isHidden = true
+        let footer = NSStackView(views: [picker, goLabel, NSView(), refusalLabel, showModeLabel])
         footer.orientation = .horizontal
         footer.spacing = 8
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
@@ -125,6 +137,7 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         let name = lists.first { $0.id == shown }?.name
         let titled = name.map { String(format: loc("window.main.title.list"), workspaceName, $0) } ?? workspaceName
         window?.title = isShowMode ? String(format: loc("window.main.title.showMode"), titled) : titled
+        syncGoLabel()
     }
 
     @objc private func pickerChanged() {
@@ -132,6 +145,17 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         cueList.showList(ModelID(raw))
         refresh()
     }
+
+    /// The words that say where GO goes while it is not this window's list; none over a cart, whose GO starts
+    /// the selected tiles.
+    func syncGoLabel() {
+        let elsewhere = cueList.showsCart ? nil : store.goListName(notShown: cueList.listID)
+        goLabel.stringValue = elsewhere.map { String(format: loc("go.elsewhere"), $0) } ?? ""
+        goLabel.toolTip = elsewhere
+        goLabel.isHidden = elsewhere == nil
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) { onBecameKey?() }
 
     /// Show Mode is entered or left by the workspace, or another computer's show allows other things than
     /// before: the list takes the edits left to it, and the footer names Show Mode.

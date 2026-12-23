@@ -783,7 +783,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             entry.tag = item.rawValue
             entry.isEnabled = isEnabled(item, list: list)
         }
-        // A list has no flag, colour or arming here (only its name), so the submenu holds Rename.
+        // A list's flag, colour and arming are on its inspector's Basics tab, so the submenu holds Rename.
         let edit = NSMenuItem(title: loc("cuelist.menu.edit"), action: nil, keyEquivalent: "")
         let editMenu = NSMenu()
         editMenu.autoenablesItems = false
@@ -1168,12 +1168,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.disclosure.state = openLists.contains(lists[i].id) ? .on : .off
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name
-                cell.name.textColor = .labelColor
+                // A disarmed list, which no trigger starts, reads faint; its tooltip says so.
+                cell.name.textColor = lists[i].isArmed ? .labelColor : .secondaryLabelColor
+                cell.name.toolTip =
+                    lists[i].isArmed ? nil : String(format: loc("sidebar.list.disarmed"), lists[i].name)
                 // A cart's row carries the grid mark where a cue row has its state.
                 cell.showState(
                     lists[i].isCart ? CueStateStyle(icon: .listCart, labelKey: "sidebar.cart", tint: .labelColor) : nil)
             case .cue(_, let id, let depth):
                 let cue = store.model?.cue(id)
+                cell.name.toolTip = nil
                 cell.indent = CGFloat(depth) * 12
                 cell.disclosure.isHidden = true
                 let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.cue($0) }) } ?? ""

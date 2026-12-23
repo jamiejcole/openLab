@@ -886,6 +886,130 @@ fn a_hotkey_both_shows_use_starts_the_cue_here_with_the_remote_window_in_front()
     assert_eq!(pair.laptop.doc().refused, None);
     pair.booth.settle();
     assert_eq!(pair.booth.state_of(7), WireCueState::Idle);
+
+    // The same of a cue list's own hotkey, a GO on it: the playhead goes on.
+    let next = common::cue(9, openlab_core::CueKind::Wait { duration: 30.0 });
+    let plain = next.triggers.clone();
+    let triggers = |hotkey: Option<openlab_core::Hotkey>| CueProperty::Triggers {
+        value: openlab_core::Triggers {
+            hotkey_enabled: hotkey.is_some(),
+            hotkey,
+            ..plain.clone()
+        },
+    };
+    let commands = vec![
+        Command::SetCueProperty {
+            id: cue_id(8),
+            property: triggers(None),
+        },
+        Command::AddCue {
+            at: openlab_core::Position {
+                list,
+                parent: None,
+                index: 1,
+            },
+            cue: next,
+            auto_number: true,
+        },
+        Command::SetCueListProperty {
+            id: list,
+            property: triggers(Some(hotkey.clone())),
+        },
+    ];
+    let command = Command::Transaction { commands };
+    pair.laptop.h.state_mut().client.edit(own, command, None);
+    pair.until("the list's hotkey", |_, l| {
+        l.store_of(own)
+            .is_some_and(|s| s.cue(cue_id(9)).is_some() && s.playhead(list) == Some(cue_id(8)))
+    });
+    pair.laptop.key(NONE, Key::F5);
+    pair.until("GO on the list here", |_, l| {
+        l.store_of(own)
+            .is_some_and(|s| s.playhead(list) == Some(cue_id(9)))
+    });
+    assert_eq!(pair.laptop.doc().refused, None);
+    pair.booth.settle();
+    assert_eq!(pair.booth.state_of(7), WireCueState::Idle);
+}
+
+#[test]
+fn a_remote_lists_own_triggers_are_read_with_view_only_edited_with_edit_and_its_key_is_refused() {
+    let mut pair = Pair::joined(false, false);
+    let shown = pair.booth.window().list;
+    let settings = |s: &Screen| s.store().list(shown).map(|l| (*l.settings).clone());
+    let name = pair.laptop.store().list(shown).unwrap().name.clone();
+    pair.laptop.key(CTRL, Key::L);
+    pair.laptop.settle();
+    let row = pair.laptop.by_role(Role::ListItem, &name).unwrap();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.settle();
+    // Its notes and flag take Edit too: View is for those of cues.
+    for (role, field) in [
+        (Role::CheckBox, strings::FLAGGED),
+        (Role::CheckBox, strings::ARMED),
+        (Role::TextInput, strings::NOTES),
+    ] {
+        assert!(!pair.laptop.enabled(role, field), "{field}");
+    }
+    pair.laptop.click("Triggers");
+    pair.laptop.settle();
+    assert!(!pair.laptop.enabled(Role::CheckBox, strings::HOTKEY_ON));
+    assert!(!pair.laptop.enabled(Role::Button, strings::HOTKEY_SET));
+    pair.laptop.click(strings::HOTKEY_SET);
+    pair.laptop.settle();
+    assert!(!pair.laptop.shows(strings::HOTKEY_PRESS));
+
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    let edit = words::of_computer(words::EDIT, "Laptop");
+    let at = pair.booth.by_role(Role::CheckBox, &edit).unwrap();
+    pair.booth.click_at(at, NONE);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
+    pair.laptop.click(strings::HOTKEY_SET);
+    pair.laptop.settle();
+    pair.laptop.key(NONE, Key::F5);
+    pair.until("the key in both", |b, l| {
+        settings(b).is_some_and(|s| s.triggers.hotkey_enabled) && settings(l) == settings(b)
+    });
+    // Pressed here, it is a key of the show computer.
+    pair.laptop.key(NONE, Key::F5);
+    assert_eq!(pair.laptop.strip(), words::HOTKEY);
+    pair.booth.settle();
+    assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+}
+
+/// Where GO is and why a key did nothing stand side by side in a list window's foot.
+#[test]
+fn a_remote_list_windows_foot_has_room_for_where_go_is_and_for_a_refusal() {
+    let mut pair = Pair::joined(false, false);
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    pair.booth.edit(Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
+    });
+    pair.until("the list", |_, l| l.store().list(other).is_some());
+    pair.laptop.key(CTRL, Key::L);
+    pair.laptop.click(strings::OPEN_IN_WINDOW);
+    pair.laptop.settle();
+    let key = pair.laptop.window().key;
+    pair.laptop.key(NONE, Key::Space);
+    let app = pair.laptop.h.state_mut();
+    app.client.doc_mut(key).unwrap().store.go_to(other);
+    pair.laptop.frame();
+    pair.laptop.frame();
+    let reason = refused(ErrorCode::NeedsControl);
+    let go = strings::go_elsewhere("Other");
+    let mut feet: Vec<_> = (pair.laptop.h.query_all_by_label(&reason))
+        .chain(pair.laptop.h.query_all_by_label(&go))
+        .map(|n| n.rect())
+        .collect();
+    feet.sort_by(|a, b| a.center().y.total_cmp(&b.center().y));
+    let [.., a, b] = feet.as_slice() else {
+        panic!("{feet:?}");
+    };
+    assert!((a.center().y - b.center().y).abs() < 4.0, "{feet:?}");
+    assert!(!a.intersects(*b), "{a:?} over {b:?}");
 }
 
 #[test]

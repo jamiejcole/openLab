@@ -206,6 +206,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             };
             let (id, name, empty) = (list.id, list.name.clone(), list.cues.is_empty());
             let cart = list.is_cart();
+            // One no trigger starts reads faint, and its tooltip says so.
+            let armed = list.settings.armed;
             let open = view.win.sidebar_open.contains(&id);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &name));
             // A cart's row carries the grid mark where a cue's row has its state.
@@ -249,13 +251,17 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 text_at(0) - rect.left(),
                 &name,
                 &font,
-                look.text,
+                if armed { look.text } else { look.dim },
             );
             if response.clicked() && !on_disclosure {
                 view.win.show_list(id);
                 view.win.inspect_list(id);
+                view.win.go_to = Some(id);
             }
             response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
+            if !armed {
+                response.on_hover_text(strings::sidebar_disarmed(&name));
+            }
         }
         Line::Cue { cue, depth, .. } => {
             let store = &view.doc.store;

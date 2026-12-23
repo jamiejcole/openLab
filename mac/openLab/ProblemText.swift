@@ -63,6 +63,10 @@ enum ProblemText {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
             if isOutputEffects(w), let text = text(for: "warning.notice.\(code).output") { return text }
+            // A notice of a cue's trigger with no cue is about a list or cart that starts itself.
+            if w.json["cue"] == nil, let text = text(for: "warning.notice.\(code).list") {
+                return fill(text, w.json, label)
+            }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -181,6 +185,10 @@ enum ProblemText {
         "effects_failed", "effect_fault",
     ]
 
+    /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that
+    /// text is their second line, so the row says which one.
+    static let listNamingNotices: Set<String> = ["wall_clock_missed", "list_trigger_clash"]
+
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.
     static func curlyQuotes(_ text: String) -> String {
@@ -208,7 +216,9 @@ enum ProblemText {
     /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
     /// less the system's error number ("(os error 61)"); nil for any other notice.
     static func namedDetail(_ w: WireWarning) -> String? {
-        guard w.type == "notice", detailQuotingNotices.contains(w.json["code"]?.stringValue ?? ""),
+        let code = w.json["code"]?.stringValue ?? ""
+        let names = detailQuotingNotices.contains(code) || (w.json["cue"] == nil && listNamingNotices.contains(code))
+        guard w.type == "notice", names,
             var message = w.json["message"]?.stringValue, !message.isEmpty
         else { return nil }
         while let r = message.range(of: #"\s*\(os error -?\d+\)"#, options: .regularExpression) {

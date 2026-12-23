@@ -15,7 +15,6 @@ pub const LIST_POST_WAIT: &str = "Post-Wait";
 pub const LIST_TARGET: &str = "Target";
 pub const LIST_NOTES: &str = "Notes";
 pub const LIST_COLOUR: &str = "Color";
-pub const NO_TRIGGERS: &str = "A cue list has no triggers here.";
 pub const TAB: &str = "Timecode";
 
 // The list's Timecode tab

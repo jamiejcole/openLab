@@ -1720,6 +1720,7 @@ fn press(
                     list: view.win.list,
                     cue: Some(cue.id),
                 }]));
+            view.win.go_to = Some(view.win.list);
         }
         let selected = view.win.selection.contains(cue.id);
         let Window {

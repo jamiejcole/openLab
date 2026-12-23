@@ -819,7 +819,7 @@ extension InspectorViewController {
             showRefusal(loc("settings.midiControls.captureUnusable"))
             return render()
         }
-        let cues = ids.compactMap { store.model?.cue($0) }.map(withPendingEdits)
+        let cues = ids.compactMap(modelCue).map(withPendingEdits)
         let commands = cues.compactMap { cue in
             InspectorEdit.setMidiTrigger(cue) { t in
                 t.command = command
