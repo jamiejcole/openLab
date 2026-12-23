@@ -10,7 +10,7 @@ use std::ops::{Deref, DerefMut};
 
 use openlab_core::{
     Action, CommandError, CueEngine, CueId, EngineConfigError, Footprint, Input, RunId, SampleTime,
-    Workspace,
+    Workspace, is_audition_run,
 };
 
 /// A doc's workspace and cue engine. Both fields are private to this module: the rest of the
@@ -53,6 +53,10 @@ impl DocModel {
     /// Whether the cue engine still holds `run` of `cue` (a show run that is not broken, or
     /// the cue's preview): only such a run can still be resumed by name.
     pub(super) fn holds_run(&self, cue: CueId, run: RunId) -> bool {
+        if is_audition_run(run) {
+            let mut runs = self.engine.audition_runs();
+            return runs.any(|(c, r, _)| (c, r) == (cue, run));
+        }
         self.engine.run_of(cue) == Some(run) || self.engine.preview_run(cue) == Some(run)
     }
 

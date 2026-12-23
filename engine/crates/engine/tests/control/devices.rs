@@ -2320,15 +2320,15 @@ fn a_workspace_created_during_an_outage_is_mapped_when_the_device_is_back() {
 
 // AUD-02: a device per output patch, several devices at once.
 
-const DEV2: &str = "fake:2";
+pub(super) const DEV2: &str = "fake:2";
 pub(super) const DEV2_NAME: &str = "Fake 2";
 
-fn patch_b() -> openlab_core::PatchId {
+pub(super) fn patch_b() -> openlab_core::PatchId {
     openlab_core::PatchId(uuid::Uuid::from_u128(902))
 }
 
 /// Audio cue `n` on patch B.
-fn audio_b(n: u128, path: &std::path::Path, out: u32) -> openlab_core::Cue {
+pub(super) fn audio_b(n: u128, path: &std::path::Path, out: u32) -> openlab_core::Cue {
     let mut c = audio(n, path, out);
     if let CueKind::Audio { patch, .. } = &mut c.kind {
         *patch = patch_b();

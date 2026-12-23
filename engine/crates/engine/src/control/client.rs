@@ -744,10 +744,11 @@ impl DocCx<'_> {
     fn client(&mut self, message: ClientMessage, to: &ReplyTx) -> Flow {
         let now = self.now();
         match message {
-            ClientMessage::Transport { id, action } if action.auditions() => {
-                fail(to, id, ErrorCode::Unsupported, NO_AUDITION);
-            }
             ClientMessage::Transport { id, action } => {
+                if let Some(why) = self.audition_refusal(&action) {
+                    fail(to, id, ErrorCode::Unsupported, why);
+                    return Flow::Continue;
+                }
                 self.transport(action, now);
                 reply(
                     to,

@@ -262,12 +262,16 @@ impl Control {
     /// Voice records alive in every doc (none once a show has stopped and every voice has
     /// ended).
     pub fn live_voices(&self) -> usize {
-        self.docs.iter().map(|d| d.voices.live()).sum()
+        (self.docs.iter())
+            .map(|d| d.voices.live() + d.auditions.live())
+            .sum()
     }
 
     /// Stream handles the loop holds (voices, loads and primes), every doc's.
     pub fn held_streams(&self) -> usize {
-        self.docs.iter().map(|d| d.voices.streams()).sum()
+        (self.docs.iter())
+            .map(|d| d.voices.streams() + d.auditions.streams())
+            .sum()
     }
 
     /// Streams the disk workers have open.
@@ -435,7 +439,8 @@ impl Control {
     pub fn stream_needs(&self, t: SampleTime) -> Vec<(&openlab_audio::StreamHandle, u64)> {
         self.docs
             .iter()
-            .flat_map(|d| d.voices.stream_needs(t))
+            .flat_map(|d| [&d.voices, &d.auditions])
+            .flat_map(|v| v.stream_needs(t))
             .collect()
     }
 
@@ -443,7 +448,8 @@ impl Control {
     pub fn prepared_streams(&self) -> Vec<&openlab_audio::StreamHandle> {
         self.docs
             .iter()
-            .flat_map(|d| d.voices.waiting_streams())
+            .flat_map(|d| [&d.voices, &d.auditions])
+            .flat_map(|v| v.waiting_streams())
             .collect()
     }
 
@@ -483,7 +489,7 @@ impl Control {
     pub fn is_idle(&self) -> bool {
         self.docs
             .iter()
-            .all(|d| d.voices.is_idle() && d.deferred.is_empty())
+            .all(|d| d.voices.is_idle() && d.auditions.is_idle() && d.deferred.is_empty())
     }
 }
 
@@ -527,7 +533,7 @@ impl<'a> DocView<'a> {
 
     /// Voice records alive.
     pub fn live_voices(&self) -> usize {
-        self.doc.voices.live()
+        self.doc.voices.live() + self.doc.auditions.live()
     }
 
     /// Mixer events routed to this doc so far.
@@ -537,7 +543,7 @@ impl<'a> DocView<'a> {
 
     /// No voice, alias or deferred report is left.
     pub fn is_idle(&self) -> bool {
-        self.doc.voices.is_idle() && self.doc.deferred.is_empty()
+        self.doc.voices.is_idle() && self.doc.auditions.is_idle() && self.doc.deferred.is_empty()
     }
 
     /// Probes still running.

@@ -84,6 +84,7 @@ impl DocCx<'_> {
         }
         self.follow(fx, now);
         self.follow_plans(now, footprint.edited.iter().copied().collect());
+        self.follow_audition_ends(now, &footprint.edited.iter().copied().collect());
     }
 
     /// Slice markers or play counts edited while their cue plays are heard at once: each
@@ -217,7 +218,7 @@ impl DocCx<'_> {
         self.map_unmapped_patches();
         // A slot belongs to one doc's patch at a time, so only this doc's voices can be on its
         // slots: its own slots in use are all that hold a retired one back.
-        let busy = self.doc.voices.slots_in_use();
+        let busy = self.slots_in_use();
         let now = self.now();
         let (cmds, changed) = self.eng.patches.sync(
             self.doc.id,
@@ -247,6 +248,7 @@ impl DocCx<'_> {
         if !moves.is_empty() {
             self.send_commands(moves);
         }
+        self.follow_audition_patches(now);
         self.doc.warnings_dirty = true;
         let patches = if all {
             self.eng.patches.resolutions(self.doc.id)

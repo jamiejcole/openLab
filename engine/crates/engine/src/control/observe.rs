@@ -678,6 +678,10 @@ impl DocCx<'_> {
             return;
         }
         for action in actions {
+            let (action, how) = match action {
+                Action::Audition { action, .. } => (&**action, "audition of "),
+                action => (action, ""),
+            };
             let (cue, what, needs) = match action {
                 Action::StartVoice { cue, at, .. } => {
                     (*cue, format!("starts playing at sample {at}"), 1)
@@ -691,7 +695,7 @@ impl DocCx<'_> {
             };
             if level >= needs {
                 let label = self.cue_label(cue);
-                self.log(LogLevel::Debug, format!("playback: {label} {what}"));
+                self.log(LogLevel::Debug, format!("playback: {how}{label} {what}"));
             }
         }
     }

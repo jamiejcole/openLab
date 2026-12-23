@@ -94,7 +94,7 @@ impl Voices {
             }
             let Some((patch, levels)) = ws
                 .find_cue(r.cue)
-                .and_then(|c| Some((c.kind.sound_patch()?, c.kind.levels()?)))
+                .and_then(|c| Some((outlet_patch(&c.kind, r.outlet)?, c.kind.levels()?)))
             else {
                 continue;
             };
@@ -113,11 +113,12 @@ impl Voices {
             let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
             let outputs = patches.outputs(doc, patch);
             if outputs > r.levelled {
-                let faded: BTreeSet<LevelParam> = engine
-                    .fade_ramps(r.cue, at)
-                    .iter()
-                    .map(|l| l.param)
-                    .collect();
+                let ramps = if self.auditions {
+                    engine.audition_fade_ramps(r.cue, at)
+                } else {
+                    engine.fade_ramps(r.cue, at)
+                };
+                let faded: BTreeSet<LevelParam> = ramps.iter().map(|l| l.param).collect();
                 let new = r.levelled..outputs;
                 let mut give = |param: LevelParam, gain: f32| {
                     if gain != 0.0
@@ -171,6 +172,64 @@ impl Voices {
             ));
         }
         commands
+    }
+
+    /// The patch voice `voice` plays through and the outputs it was given, for an audition's
+    /// voice: `None` for one that goes nowhere.
+    pub fn plays_through(&self, voice: VoiceId, ws: &Workspace) -> Option<PatchId> {
+        let r = self.recs.get(&voice)?;
+        outlet_patch(&ws.find_cue(r.cue)?.kind, r.outlet)
+    }
+
+    /// Outputs the patch of voice `voice` has (its meter's width).
+    pub fn width_of(&self, voice: VoiceId) -> usize {
+        self.recs.get(&voice).map_or(0, |r| r.levelled)
+    }
+
+    /// Whether mixer slot `slot` is where the sound of voice `voice` goes, asked of the slot's
+    /// owner rather than of the lookup that put it there: checked before an audition's voice
+    /// reaches the mixer.
+    pub fn belongs_on(
+        &self,
+        voice: VoiceId,
+        slot: u16,
+        doc: super::super::DocId,
+        ws: &Workspace,
+        patches: &Patches,
+    ) -> bool {
+        let Some(r) = self.recs.get(&voice) else {
+            return false;
+        };
+        match r.outlet {
+            AuditionOutput::None => patches.silent() == Some(slot),
+            AuditionOutput::Patch(patch) => patches.owner(slot) == Some((doc, patch)),
+            AuditionOutput::Unchanged => {
+                let own = ws.find_cue(r.cue).and_then(|c| c.kind.sound_patch());
+                own.is_some() && patches.owner(slot) == own.map(|patch| (doc, patch))
+            }
+        }
+    }
+
+    /// Lets go of voice `voice`, which must not play: its run, to fail.
+    pub fn refuse(&mut self, voice: VoiceId) -> Option<(CueId, RunId)> {
+        self.remove(voice).map(|r| (r.cue, r.run))
+    }
+
+    /// Whether a voice that goes nowhere is held (the mixer's silent slot is needed).
+    pub fn needs_silence(&self) -> bool {
+        self.recs.values().any(|r| r.outlet == AuditionOutput::None)
+    }
+
+    /// The voices in the mixer, the first started first: for those to make room for the show.
+    pub fn oldest(&self) -> Vec<(VoiceId, CueId, RunId)> {
+        let mut v: Vec<(SampleTime, VoiceId, CueId, RunId)> = (self.recs.iter())
+            .filter(|(_, r)| matches!(r.phase, Phase::Playing) && !r.retired)
+            .map(|(id, r)| (r.start_at, *id, r.cue, r.run))
+            .collect();
+        v.sort_by_key(|(at, id, ..)| (*at, id.0));
+        v.into_iter()
+            .map(|(_, id, cue, run)| (id, cue, run))
+            .collect()
     }
 
     /// Every voice started in the mixer (previews included).

@@ -39,6 +39,7 @@ impl Control {
         self.sync_osc_listeners();
         self.clear_left_autosaves();
         self.end_meter_round();
+        self.auditions_settle();
         self.balance_primes();
         // A Save As into another folder taken up this wake gave its catalog thousands of new
         // keys: the watch share takes them at the start of the next wake, so the wake that
@@ -386,7 +387,12 @@ impl DocCx<'_> {
             .set_timecode_muted(self.doc.model.ws(), muted, now, &mut fx);
         // The mixer's events of this doc's voices, routed here by the engine this wake.
         let mut events = std::mem::take(&mut self.doc.events);
+        let mut of_auditions = Vec::new();
         for e in events.drain(..) {
+            if event_voice(&e).is_some_and(|v| self.doc.auditions.knows(v)) {
+                of_auditions.push(e);
+                continue;
+            }
             let model = &self.doc.model;
             let held = |cue, run| model.holds_run(cue, run);
             self.doc.voices.event(e, &held, &mut fx);
@@ -412,6 +418,7 @@ impl DocCx<'_> {
         self.follow_paces(now, &mut fx);
         self.follow_sound_clocks(now, &mut fx);
         self.follow(fx, now);
+        self.auditions_tick(of_auditions, (start_limit, hold), now);
         self.flush_underruns();
         // A move to another device given up on a slow disk is tried again when due.
         if self.doc.voices.take_due_moves(now) {
@@ -451,15 +458,19 @@ impl DocCx<'_> {
         self.docs_tick();
     }
 
+    /// The mixer slots a voice of this doc may still play through, an audition's too.
+    pub(super) fn slots_in_use(&self) -> std::collections::BTreeSet<u16> {
+        let mut busy = self.doc.voices.slots_in_use();
+        busy.extend(self.doc.auditions.slots_in_use());
+        busy
+    }
+
     /// A retired patch slot whose last voice has left is freed (zeroed), and a patch waiting
     /// for a slot gets it.
     fn reclaim_slots(&mut self, now: SampleTime) {
         let doc = self.doc.id;
         if !self.eng.patches.has_retired(doc)
-            || !self
-                .eng
-                .patches
-                .reclaimable(doc, &self.doc.voices.slots_in_use())
+            || !self.eng.patches.reclaimable(doc, &self.slots_in_use())
         {
             return;
         }

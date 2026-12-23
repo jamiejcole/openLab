@@ -103,6 +103,10 @@ Q1728 | An audition, with all it starts, keeps the outputs chosen when it began:
 Q1729 | An audition marks no cue as played, loads nothing ahead for auto-load, and has random picks of its own, so it changes nothing the show does next but the playhead (GO) and what Q1730 names | assumed 2026-12-23 (searched: second colour, auto-load, random)
 Q1730 | An auditioned Arm, Disarm, Target or GoTo acts as in the show, for the show too: they change the list, not a sound | assumed 2026-12-23 (searched: audition, arm, goto)
 Q1731 | An audition whose device is lost ends with what it would have started, is not left paused or broken, and can be tried again at once | assumed 2026-12-23 (searched: device lost, audition)
+Q1770 | Clearing the device of the patch an audition plays through ends that audition, with a notice; a cue playing in the show on it pauses as before | assumed 2026-12-23 (searched: audition, unmapped, clear patch)
+Q1771 | When the voices or disk streams run out, a start in the show ends the oldest audition, with a notice; an audition that finds none fails and nothing in the show changes | assumed 2026-12-23 (searched: audition, limit, voices)
+Q1772 | An audition with no output, while the primary audio device is lost and another plays, ends as one on a lost device does | assumed 2026-12-23 (searched: audition, device lost, no output)
+Q1773 | An auditioning cue shows its time and its level meter as a playing one does; when the cue also plays in the show, those are the show's | assumed 2026-12-23 (searched: audition, meters, progress)
 
 ## Basics and Triggers fields
 Q270 | Auto-load: superseded by Q296 (measured). An auto-load cue that is disarmed, broken, already loaded or running is left alone; a group auto-loads as Load does | manual p. 128 + assumed

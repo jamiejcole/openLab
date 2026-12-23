@@ -19,6 +19,7 @@
 //! ([`offline::OfflineShow`], tests) advances it. Both call the same
 //! [`Control::handle`] for each inbox message and [`Control::tick`] on every wake.
 
+mod auditions;
 mod checks;
 mod client;
 mod copy_media;
@@ -457,6 +458,8 @@ struct Engine {
     streamer: DiskStreamer,
     /// Mixer voice ids: engine-wide, never reused (shared by every workspace).
     voice_ids: VoiceIds,
+    /// What every doc has taken as of the last wake ([`DocCx::make_room`]).
+    load: auditions::Load,
     patches: Patches,
     /// What patches resolve against: the devices that play, each with its output (a device is
     /// left out while it is away).
@@ -622,6 +625,10 @@ struct Doc {
     /// The cue engine's temporary-target changes already primed for.
     seen_temp_targets: u64,
     voices: Voices,
+    /// The voices of this doc's auditions, which no function of the show's reaches.
+    auditions: Voices,
+    /// This doc's part of the engine's `load`.
+    load: auditions::Load,
     checks: PlanChecks,
     /// The show file, if saved: relative media references resolve against its folder.
     show_path: Option<PathBuf>,
@@ -881,6 +888,7 @@ impl Control {
             patches,
             playable: Vec::new(),
             outputs_dirty: true,
+            load: auditions::Load::default(),
             output_warned: std::collections::HashSet::new(),
             unusable: std::collections::HashMap::new(),
             settings_writer,
@@ -1403,6 +1411,8 @@ impl Doc {
             seen_unsignalled: 0,
             seen_temp_targets: 0,
             voices: Voices::new(),
+            auditions: Voices::for_auditions(),
+            load: auditions::Load::default(),
             checks: PlanChecks::default(),
             show_path,
             file: DocFile::new(),

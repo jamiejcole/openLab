@@ -126,6 +126,24 @@ impl Voices {
         }
     }
 
+    /// Carries out an audition's `action`: a voice it makes plays on `outputs`.
+    pub fn apply_audition(
+        &mut self,
+        outputs: &AuditionOutputs,
+        cue: CueId,
+        action: &Action,
+        env: &mut Env<'_>,
+        fx: &mut Effects,
+    ) {
+        self.outlet = if is_timecode(env, cue) {
+            outputs.timecode
+        } else {
+            outputs.audio
+        };
+        self.apply(action, env, fx);
+        self.outlet = AuditionOutput::Unchanged;
+    }
+
     /// Loads run `run` of `cue` `offset` frames into its action, or at frame `file` of its
     /// file (a seek; `offset` 0).
     fn load(
@@ -152,6 +170,7 @@ impl Voices {
                 file,
                 shown: offset,
                 media: cue_media(env.ws, cue),
+                outlet: self.outlet,
                 ..rec(cue, run, false)
             },
         );
@@ -169,10 +188,14 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run) = (r.cue, r.run);
         let from = r.plan_of();
+        let reads = Reads {
+            outlet: r.outlet,
+            ..Reads::default()
+        };
         if r.file.is_some() {
             self.close_seek_gate(cue, env);
         }
-        match self.prepare(cue, from, &Reads::default(), env, fx) {
+        match self.prepare(cue, from, &reads, env, fx) {
             Ok(made) => {
                 if let Some(r) = self.recs.get_mut(&id)
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -252,11 +275,13 @@ impl Voices {
             SeekTo::File(_) => (None, None),
         };
         let mut wish = None;
+        let mut outlet = self.outlet;
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
             let mut drop_old = false;
             if let Some(r) = self.recs.get_mut(&old) {
                 preview = r.preview;
+                outlet = r.outlet;
                 // The moved voice plays the fades the run started with; a run loaded part way
                 // in and not started yet plays none of the fade-in.
                 fades = match &r.fades {
@@ -380,6 +405,7 @@ impl Voices {
                 speed,
                 line,
                 wish,
+                outlet,
                 ..rec(cue, run, preview)
             },
         );
@@ -504,6 +530,7 @@ impl Voices {
         let (media, source) = (r.media.clone(), r.source.clone());
         let fades = rate::fades_at(r.fades.clone(), r.speed, plan.speed);
         let wish = r.wish.clone();
+        let outlet = r.outlet;
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
@@ -579,6 +606,7 @@ impl Voices {
                 line: plan.line,
                 leaves: plan.leaves,
                 wish,
+                outlet,
                 ..rec(cue, run, false)
             },
         );
@@ -689,6 +717,7 @@ impl Voices {
                         offset,
                         shown: offset,
                         media: cue_media(env.ws, cue),
+                        outlet: self.outlet,
                         ..rec(cue, run, preview)
                     },
                 );
@@ -780,7 +809,7 @@ impl Voices {
         }
         // A stream made for another device rate than its patch's device has now (the patch was
         // moved to a device at another rate since) would play at the wrong pitch: made again.
-        let rate = self.recs.get(&id).map(|r| rate_for(env, r.cue));
+        let rate = self.recs.get(&id).map(|r| rate_for(env, r.cue, r.outlet));
         let ahead = self.recs.get(&id).and_then(VoiceRec::ahead);
         if let Some(r) = self.recs.get_mut(&id)
             && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -985,9 +1014,10 @@ impl Voices {
         }
         let handed_over = std::mem::take(&mut r.hands_over);
         let muted = self.timecode_muted;
+        let outlet = r.outlet;
         let started = fades.and_then(|f| {
             let onto = (first, hand_over, r.line.is_some());
-            let started = voice_start(muted, env, cue, prepared, id, &f, onto)?;
+            let started = voice_start((muted, outlet), env, cue, prepared, id, &f, onto)?;
             Some((started, f))
         });
         match started {
@@ -1039,9 +1069,11 @@ impl Voices {
                 let held = r.held.take().is_some();
                 r.start_id = Some(id);
                 r.slot = Some(vs.patch);
-                if let Some(patch) = env.ws.find_cue(cue).and_then(|c| c.kind.sound_patch()) {
-                    r.patch = Some(patch);
-                    r.levelled = env.patches.outputs(env.doc, patch);
+                if let Some(to) = (env.ws.find_cue(cue))
+                    .and_then(|c| place(env.patches, env.doc, &c.kind, outlet))
+                {
+                    r.patch = to.patch;
+                    r.levelled = to.outputs;
                 }
                 // A move swapped in while playing takes over levels already on their way:
                 // each where it stands on the swap, then the rest of its ramp, so it ends on

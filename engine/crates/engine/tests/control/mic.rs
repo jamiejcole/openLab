@@ -1456,3 +1456,49 @@ fn a_starved_input_is_not_a_slow_disk() {
         log.iter().map(|e| &e.message).collect::<Vec<_>>()
     );
 }
+
+/// A Mic cue auditioned (PB-09) is heard on the audition patch alone, also once it reads another
+/// channel; its input unplugged, the audition ends and is not left paused.
+#[test]
+fn a_mic_cue_auditions_on_the_audition_patch_and_ends_with_its_input() {
+    let phones = openlab_core::PatchId(uuid::Uuid::from_u128(0x77));
+    let setup = |ws: &mut Workspace, _: &VirtualInputs| {
+        let mut patch = ws.patches[0].clone();
+        patch.id = phones;
+        ws.patches.push(patch);
+        ws.settings.audition.audio = openlab_core::AuditionOutput::Patch(phones);
+    };
+    let mut r = Rig::at_with(RATE, BLOCK, vec![mic(1, Some(1), 1, 1)], setup, |c| {
+        let ws = openlab_core::WorkspaceId(uuid::Uuid::from_u128(1));
+        let mapping = openlab_core::PatchMapping {
+            device: "Offline".into(),
+            channels: vec![1, 0],
+            system: false,
+        };
+        c.machine.set_patch_mapping(ws, phones, mapping).unwrap();
+    });
+    r.s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: true,
+    });
+    r.run(1600);
+    steady(&r.tail(1, 400), heard(DEVICE, 0), "the phones");
+    r.set_fields(1, serde_json::json!({ "first_channel": 2 }));
+    r.run(2400);
+    steady(
+        &r.tail(1, 400),
+        heard(DEVICE, 1),
+        "the phones, another channel",
+    );
+    r.take_out();
+    r.unplug(DEVICE);
+    r.run(1600);
+    let told = r.take_out();
+    assert!(warnings(&told).iter().any(|w| matches!(w,
+        openlab_core::protocol::WireWarning::Notice { code, .. } if code == "audition_failed")));
+    let engine = r.s.control().engine();
+    assert_eq!(engine.auditioning().count(), 0);
+    assert_ne!(engine.shown_state(id(1)), CueState::Paused);
+    silent(&r.tail(1, 400), "the phones, unplugged");
+    silent(&r.s.channel(0), "the house");
+}

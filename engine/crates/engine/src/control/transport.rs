@@ -5,13 +5,14 @@
 
 use openlab_audio::CommandKind;
 use openlab_core::protocol::TransportAction;
-use openlab_core::{CueId, CueState, Input, SampleTime, descendants};
+use openlab_core::{CueId, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::{Control, DocCx, voices};
 
-/// The refusal of everything that auditions (PB-09, #692): the engine has no audition outputs to
-/// play on, and the show's must not be used in their place.
-pub(crate) const NO_AUDITION: &str = "this openLab cannot audition cues; nothing was started";
+/// The refusal of what cannot audition yet (PB-09): always audition and its windows, and the MIDI
+/// and OSC controls. Nothing starts, in the show either.
+pub(crate) const NO_AUDITION: &str =
+    "this openLab cannot audition cues so yet; nothing was started";
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -27,7 +28,7 @@ impl DocCx<'_> {
     /// A transport action on this doc (from its client, or an app-scope panic or hotkey).
     pub(super) fn transport(&mut self, action: TransportAction, now: SampleTime) {
         // Refused before it comes here; whatever else asks starts nothing either.
-        if action.auditions() {
+        if self.audition_refusal(&action).is_some() {
             return;
         }
         // Every item at this one `now`, in order, before anything else is handled: cues started
@@ -98,6 +99,10 @@ impl DocCx<'_> {
                 self.release_held_stops(end);
             }
             self.silence_orphans(scope, now);
+            // Incoming timecode stops the show alone.
+            if press != Press::Timecode {
+                self.silence_audition_orphans(scope, now);
+            }
         }
         // QLab 5 manual p. 227: a panic takes down the black of every stage that keeps it,
         // once the pictures on it have faded.
@@ -120,18 +125,7 @@ impl DocCx<'_> {
                     CueState::Running | CueState::Paused | CueState::Fading | CueState::Stopping
                 )
         };
-        let in_scope = |cue: CueId| match scope {
-            Scope::All => true,
-            Scope::Cue(root) => {
-                root == cue
-                    || self
-                        .doc
-                        .model
-                        .ws()
-                        .find_cue(root)
-                        .is_some_and(|r| descendants(r.children()).any(|c| c.id == cue))
-            }
-        };
+        let in_scope = |cue: CueId| scope.holds(cue, self.doc.model.ws());
         let orphans = self
             .doc
             .voices
@@ -139,14 +133,7 @@ impl DocCx<'_> {
         if orphans.is_empty() {
             return;
         }
-        // A Panic fades them out with everything else, ending on the panic's end; otherwise
-        // (or past it) they are cut at once.
-        let fade = match (scope, self.doc.model.engine().panic_end()) {
-            (Scope::All, Some(end)) if end > now => {
-                openlab_audio::Fade::new(end - now, voices::to_curve(openlab_core::PANIC_CURVE))
-            }
-            _ => openlab_audio::Fade::NONE,
-        };
+        let fade = self.orphan_fade(scope, now);
         let floor = self.stop_floor();
         let commands = orphans
             .into_iter()
@@ -156,6 +143,17 @@ impl DocCx<'_> {
             })
             .collect();
         self.send_commands(commands);
+    }
+
+    /// How orphaned voices go: a Panic fades them out with everything else, ending on the
+    /// panic's end; otherwise (or past it) they are cut at once.
+    pub(super) fn orphan_fade(&self, scope: Scope, now: SampleTime) -> openlab_audio::Fade {
+        match (scope, self.doc.model.engine().panic_end()) {
+            (Scope::All, Some(end)) if end > now => {
+                openlab_audio::Fade::new(end - now, voices::to_curve(openlab_core::PANIC_CURVE))
+            }
+            _ => openlab_audio::Fade::NONE,
+        }
     }
 }
 
@@ -204,13 +202,18 @@ impl Control {
 }
 
 /// The cue-engine input for a transport action (docs/protocol.md, Transport actions); `None`
-/// for a `batch`, which is one input per item, and for an audition ([`NO_AUDITION`]).
+/// for a `batch`, which is one input per item.
 pub fn transport_input(action: TransportAction) -> Option<Input> {
-    if action.auditions() {
-        return None;
-    }
     Some(match action {
         TransportAction::Batch { .. } => return None,
+        TransportAction::Go { list, audition } if audition => Input::AuditionGo { list },
+        TransportAction::GoFrom {
+            list,
+            cue,
+            audition,
+        } if audition => Input::AuditionGoFrom { list, cue },
+        TransportAction::Start { cue, audition } if audition => Input::AuditionStart { cue },
+        TransportAction::Preview { cue, audition } if audition => Input::AuditionPreview { cue },
         TransportAction::Go { list, .. } => Input::Go { list },
         TransportAction::Panic => Input::Panic,
         TransportAction::GoFrom { list, cue, .. } => Input::GoFrom { list, cue },
@@ -254,6 +257,20 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
 pub(super) enum Scope {
     All,
     Cue(CueId),
+}
+
+impl Scope {
+    pub(super) fn holds(self, cue: CueId, ws: &Workspace) -> bool {
+        match self {
+            Self::All => true,
+            Self::Cue(root) => {
+                root == cue
+                    || ws
+                        .find_cue(root)
+                        .is_some_and(|r| descendants(r.children()).any(|c| c.id == cue))
+            }
+        }
+    }
 }
 
 fn orphan_scope(action: &TransportAction) -> Option<Scope> {
