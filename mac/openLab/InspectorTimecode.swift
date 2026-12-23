@@ -187,8 +187,10 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
     /// Escape gives the field back what the cue holds.
     private var cancelled = false
 
-    func control(_ control: NSControl, textView: NSTextView, doCommand selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else {
+            return control.endTyping(by: selector)
+        }
         cancelled = true
         typing = nil
         if control === channelField {

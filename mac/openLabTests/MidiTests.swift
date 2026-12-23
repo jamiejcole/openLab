@@ -209,6 +209,8 @@ final class MidiTests: XCTestCase {
                 with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                 context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
         editor.keyDown(with: enter)
+        // In the workspace window Return gives the keys back, so Space is GO again.
+        if window === wc.window { XCTAssertFalse(window.firstResponder is NSText, "Return gave the keys back") }
         window.makeFirstResponder(nil)
     }
 

@@ -8,13 +8,16 @@ Core decides what the cue does; the binary (`engine/crates/engine/src/control/ne
 - **No probing**: no ping, no connect check, no periodic test of a destination. UDP cannot tell if anyone listens; a TCP connect would open connections to the show's devices unasked. Only name resolution runs ahead of time, and IP literals are never looked up.
 - A cue fired seconds late on stage is worse than none: a message older than 1 s in its queue is dropped.
 - The cue is complete once handed over; delivery failure never changes its state.
-- A cue with a duration sends at most 120 messages a second (`MAX_SEND_RATE`), and a tick that comes late sends only the last message it missed, never the burst. Its send problems are reported at most once a second per cue.
+- A cue with a duration sends at most 120 messages a second (`MAX_SEND_RATE`), and a tick that comes late sends only the last message it missed, never the burst. Its send problems are reported at most once a second per cue. So are a 2D fade's with no duration: the live fade preview sends it at its rate as its path is dragged.
 
 ## Cue semantics
 - No duration: when its action starts it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once; pre-wait, post-wait and continue modes behave as for a Memo. A 1D or 2D fade with no duration sends its end values.
-- With a duration (`NetworkSend`, core `network_send.rs`; QLab 5 manual pp. 366-368): its action lasts that long and the cue runs with a countdown, like a Wait. Message `k` is due at `round(k * rate / fps)` samples after the action start, `k = 0..=ceil(duration * fps)`, the last capped at the end, so the first goes on GO and the last on the end.
+- With a duration (`NetworkSend`, core `network_send.rs`; QLab 5 manual pp. 366-369): its action lasts that long and the cue runs with a countdown, like a Wait. Message `k` is due at `round(k * rate / fps)` samples after the action start, `k = 0..=ceil(duration * fps)`, the last capped at the end, so the first goes on GO and the last on the end.
 - Each message is a deadline of the run (`Run.net`, `cue_engine/send.rs`), carried out by `advance` up to the horizon like any other and not counted against its step guard. Pause freezes it (no deadline while paused), resume carries on with the next message, stop, hard stop and panic send no more. A tick that comes late skips the messages it missed but the last.
-- `fade_type` `none` resends the message. `fade_1d` replaces each `#v#`, `fade_2d` each `#x#` and `#y#`, in the address and in string arguments, by the value at that message's share of the duration on `fade_curve` (a rising shape, linear or custom; straight by default), from `fade_from` to `fade_to` (and `fade_from_y` to `fade_to_y`); the last message carries the end values.
+- `fade_type` `none` resends the message. `fade_1d` replaces each `#v#`, in the address and in string arguments, by the value at that message's share of the duration on `fade_curve` (a rising shape, linear or custom; straight by default), from `fade_from` to `fade_to`; the last message carries the end value.
+- `fade_2d` replaces each `#x#` and `#y#` by the point that share of the way along `path` by its length (`NetworkPath`, core `fade_path.rs`: a Fade's path without its axes and merge, followed by the same `PathTrack`), relative to nothing. No From, To or curve. Fewer than two points (a new path has none): `path_too_short`.
+- A looping path with a duration (`NetworkSend::loops`): the action has no end, `NetRun` has no last message, and it goes round until stopped. On the sample a time round ends it sends the path's end, as a Fade's loop does.
+- The curve's points are drawn in From/To values, so a `kind_fields` edit of `fade_from` or `fade_to` without `fade_curve` drops them (`merge_kind_fields`), whoever sends it.
 - A string argument that is only the token becomes a float or (with `number_type` `integers`, rounded and kept within i32) an int argument; a token inside text becomes the number's digits (`{:.6}` for floats). The cue reads its fields when it starts; an edit while it runs is sent from its next start.
 - Its duration is `/cue/{number}/duration` (read and written) and the inspector's Duration; a positive duration on a cue with none makes it resend (`fade_type` stays `none`).
 - `at` is the sample the action started on. OSC is not sample accurate: the binary sends when `at` enters its lookahead window (up to one device block early) or at once if late.
@@ -23,7 +26,7 @@ Core decides what the cue does; the binary (`engine/crates/engine/src/control/ne
 - Per destination, messages leave in the order the cues fired.
 
 ## Problems found before GO (from the model, by core)
-`network_patch_missing`, `network_host_invalid { reason }` (empty host, neither an IP nor a valid host name, digits-and-dots that are not an IPv4 address, port 0; IPv4, IPv6 with or without brackets, or a name), `network_message_invalid { reason }` (also a fade whose message lacks `#v#`, or `#x#` and `#y#`, and a message that its values would take past the limits: each token is counted at 18 characters, a token-only argument as a float).
+`network_patch_missing`, `network_host_invalid { reason }` (empty host, neither an IP nor a valid host name, digits-and-dots that are not an IPv4 address, port 0; IPv4, IPv6 with or without brackets, or a name), `network_message_invalid { reason }` (also a fade whose message lacks `#v#`, or `#x#` and `#y#`, `path_too_short` for a 2D fade with fewer than two points, and a message that its values would take past the limits: each token is counted at 18 characters, a token-only argument as a float).
 
 Message limits, so one message is one datagram on every platform (macOS default limit 9216); invalid is a cue problem, never a panic:
 - Address starts with `/`, printable ASCII, no spaces, at most 512 bytes. `* ? [ ] { }` are allowed and sent as written.
@@ -35,7 +38,7 @@ Raw UDP/TCP string messages are not implemented.
 - The control thread encodes (`osc::encode_message`, the encoder the listener uses) and hands the message to a **worker thread per destination** through a bounded queue (`LINK_QUEUE` = 32). Workers start on first use, at most `MAX_LINKS` (64); an idle sender is dropped to make room; a worker ends when its destination changes or the engine stops.
 - UDP: one datagram per message, from one socket per address family (a receiver sees one stable source port). TCP: OSC 1.1 SLIP frame (END at both ends), a new connection per message, closed after it, 2 s connect/send timeout. Length-prefixed OSC 1.0 is not offered (our reading of what a QLab TCP patch sends; unconfirmed).
 - Age: a message waiting more than `MAX_MESSAGE_AGE_MS` (1 s, transport monotonic clock) is dropped with "destination too late". A full queue refuses the message. A failed send (no route, refused, TCP timeout) returns as `Inbox::Net(NetAnswer::SendFailed)`. Both become a runtime `notice` warning `network_send_failed` for the cue plus a show-log line.
-- For a cue with a duration those are reported at most once a second (`NetOut::report`, by cue, at most 256 cues remembered), the next one saying how many were not reported.
+- For a cue with a duration or a 2D fade those are reported at most once a second (`NetOut::report`, by cue, at most 256 cues remembered), the next one saying how many were not reported.
 - The sender uses the addresses the last look-up found, **IPv4 first** (on macOS `localhost` can resolve to `::1` first and an IPv4-bound receiver would never see the datagram). No resolver call per message.
 
 ## Name look-ups
@@ -52,7 +55,7 @@ While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick
 
 ## Output override (PB-10)
 - `Request::SetOutputOverrides { network_disabled, timecode_disabled }` sets two engine-wide flags (the second is the Timecode output override, which mutes a Timecode voice's gain through the mixer without stopping it: `Voices::set_timecode_muted`, followed per doc at each tick); the first is one flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.
-- With it set, `SendOsc` is received and dropped (info log, at most once a second for a cue with a duration; nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
+- With it set, `SendOsc` is received and dropped (info log, at most once a second for a cue with a duration or a 2D fade; nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
 - `network_output_disabled` and `timecode_output_disabled` are in every `status` message and a change sends one early (`docs/protocol.md`). The UI must show it plainly.
 
 ## Interface

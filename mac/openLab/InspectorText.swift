@@ -505,6 +505,10 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         guard let field = notification.object as? NSTextField else { return }
         if field === widthField { widthCommitted() } else if field === spacingField { spacingCommitted() }
     }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        control.endTyping(by: selector)
+    }
 }
 
 extension InspectorViewController {

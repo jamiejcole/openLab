@@ -664,12 +664,11 @@ impl OscShow for MirrorShow<'_> {
             },
             // A cue has no grid; a cart answers for its own (`cart_grid`).
             CueField::CartRows | CueField::CartColumns => return None,
-            CueField::PathSmooth => {
-                let CueKind::Fade { path, .. } = &cue.kind else {
-                    return None;
-                };
-                json!(path.smooth)
-            }
+            CueField::PathSmooth => match &cue.kind {
+                CueKind::Fade { path, .. } => json!(path.smooth),
+                CueKind::Network { send, .. } => json!(send.path.smooth),
+                _ => return None,
+            },
             CueField::FadeType
             | CueField::FadeFrom
             | CueField::FadeTo
@@ -768,7 +767,9 @@ impl OscShow for MirrorShow<'_> {
             | CueField::CropBottom
             | CueField::CropLeft
             | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
-            CueField::PathSmooth => matches!(cue.kind, CueKind::Fade { .. }),
+            CueField::PathSmooth => {
+                matches!(cue.kind, CueKind::Fade { .. } | CueKind::Network { .. })
+            }
             // Every Network patch sends OSC, so every Network cue can fade (QLab: only a cue
             // whose patch is an OSC message can).
             CueField::FadeType

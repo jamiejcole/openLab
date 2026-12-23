@@ -168,6 +168,28 @@ extension VideoCueTests {
         XCTAssertEqual(timecodeKind(id)?["channel"]?.doubleValue, 1)
     }
 
+    /// Return gives the keys back from the Timecode tab's boxes; Esc drops what was typed.
+    func testReturnAndEscInTheTimecodeBoxesGiveTheKeysBack() async throws {
+        try await openNewWorkspace()
+        let id = try await addTimecodeCue()
+        for (field, text) in [
+            (timecodePanel.channelField, "1"), (timecodePanel.startField, "1:00:10:00"),
+            (timecodePanel.endField, "1:30:00:00"),
+        ] {
+            try typeInto(field, text)
+            XCTAssertFalse(wc.window?.firstResponder is NSText, "Return from \(text)")
+        }
+        await soon("taken") { self.timecodeKind(id)?["end_frame"]?.doubleValue == 162_000 }
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(timecodePanel.startField))
+        let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("2", replacementRange: editor.selectedRange())
+        editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertFalse(window.firstResponder is NSText, "Esc")
+        XCTAssertEqual(timecodePanel.startField.stringValue, "1:00:10:00")
+    }
+
     // MARK: Flow: Edit the times and the duration
 
     /// Typing an end time moves the Duration; typing a Duration moves the end time; a bad label or an end before the
@@ -239,7 +261,7 @@ extension VideoCueTests {
         try type(timecodePanel.endField, "1:30:00:00")
         _ = timecodePanel.control(
             timecodePanel.endField, textView: try XCTUnwrap(window.firstResponder as? NSTextView),
-            doCommand: #selector(NSResponder.cancelOperation(_:)))
+            doCommandBy: #selector(NSResponder.cancelOperation(_:)))
         XCTAssertEqual(timecodePanel.endField.stringValue, "2:00:00:00", "Escape gives back the stored end")
         XCTAssertEqual(timecodeKind(id)?["end_frame"]?.doubleValue, 216_000, "and nothing was sent")
     }

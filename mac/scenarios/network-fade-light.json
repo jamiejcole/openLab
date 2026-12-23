@@ -1,0 +1,29 @@
+{
+  "about": "A Network cue's fades in light mode, and Show Mode closing the inspector.",
+  "show": "NetworkFade",
+  "window": {
+    "width": 1760,
+    "height": 930
+  },
+  "appearance": "light",
+  "steps": [
+    {"advance": 0.2},
+    {"select": "1"},
+    {"tab": "network"},
+    {"shot": "no-fade"},
+    {"select": "3"},
+    {"click": "inspector-network-graph", "at": [0.65, 0.807]},
+    {"shot": "1d-point-chosen"},
+    {"select": "6"},
+    {"shot": "1d-no-token"},
+    {"select": "4"},
+    {"shot": "2d-path"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.1},
+    {"shot": "2d-show-mode"},
+    {"click": "mode-switch", "at": [0.25, 0.5]},
+    {"select": "4"},
+    {"resize": [1000, 700]},
+    {"shot": "2d-middle"}
+  ]
+}

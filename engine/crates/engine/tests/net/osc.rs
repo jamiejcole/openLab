@@ -4479,9 +4479,10 @@ async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
 
 /// #870 "Smooth and straight": an OSC client sets and reads a Fade cue's path smoothing
 /// (`pathSmooth`, QLab 5 manual p. 559), the same setting the Geometry tab's box shows; on a cue
-/// that is not a Fade, or with an argument that is no flag, it gets an error and nothing changes.
+/// with no path, or with an argument that is no flag, it gets an error and nothing changes. A
+/// Network cue's 2D path is set the same way.
 #[tokio::test]
-async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
+async fn an_osc_client_sets_and_reads_a_paths_smoothing() {
     let fade = CueKind::Fade {
         target: None,
         duration: 5.0,
@@ -4502,15 +4503,26 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
         target_patch: None,
         target_type: Default::default(),
     };
-    let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo)]);
+    let network = CueKind::Network {
+        destination: openlab_core::NetworkPatchId(uuid::Uuid::from_u128(9)),
+        address: "/pan".into(),
+        args: vec![],
+        send: Default::default(),
+    };
+    let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo), cue(3, network)]);
     let real = RealLoop::start(ws.clone()).await;
     real.send(msg("/updates", vec![OscType::Int(1)])).await;
-    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(1));
-    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(false));
-    real.send(msg("/cue/1/pathSmooth", vec![OscType::Int(1)]))
-        .await;
-    real.recv_at(&updated).await;
-    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(true));
+    for n in [1, 3] {
+        let (number, updated) = (
+            n.to_string(),
+            format!("/update/workspace/{}/cue_id/{}", ws_id(), id(n)),
+        );
+        assert_eq!(real.read(&number, "pathSmooth").await["data"], json!(false));
+        real.send(msg(&format!("/cue/{n}/pathSmooth"), vec![OscType::Int(1)]))
+            .await;
+        real.recv_at(&updated).await;
+        assert_eq!(real.read(&number, "pathSmooth").await["data"], json!(true));
+    }
     for (number, arg) in [("1", OscType::String("yes".into())), ("2", OscType::Int(1))] {
         real.send(msg(&format!("/cue/{number}/pathSmooth"), vec![arg.clone()]))
             .await;
