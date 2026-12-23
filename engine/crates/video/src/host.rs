@@ -127,6 +127,8 @@ pub struct Layer {
     /// what the layer shows (black, pictures, grid) is drawn as the region unwarped, then
     /// through these onto its route; `None`: unwarped.
     pub warp: Option<Arc<[WarpVertex]>>,
+    /// It is there for auditions alone: without them nothing of its stage would be drawn here.
+    pub guest: bool,
 }
 
 /// A region's blend as its layer draws it: every routed region of its stage (stage pixels),
@@ -1025,19 +1027,26 @@ pub trait Platform {
     }
     /// Starts opening a Video cue's file for `picture` (a video, or a still with `still`), to
     /// be shown from `offset` seconds; the open never blocks the caller: its end is a
-    /// [`PictureEvent`]. An error here (nothing was started) fails the picture at once.
+    /// [`PictureEvent`]. An error here (nothing was started) fails the picture at once. `guest`:
+    /// it is an audition's beside the show's.
     fn open_picture(
         &mut self,
         _picture: u64,
         _file: &str,
         _still: bool,
         _offset: f64,
+        _guest: bool,
     ) -> Result<(), String> {
         Err("this computer's openLab has no video output".into())
     }
     /// Opens a Text cue's picture for `picture`: the text drawn into a still of its own. Made
     /// here at once (the text is small); its open is a [`PictureEvent`] like a file's.
-    fn open_text(&mut self, _picture: u64, _text: &TextPicture) -> Result<(), String> {
+    fn open_text(
+        &mut self,
+        _picture: u64,
+        _text: &TextPicture,
+        _guest: bool,
+    ) -> Result<(), String> {
         Err("this computer's openLab has no video output".into())
     }
     /// Which of the fonts (PostScript names) this machine does not have.
@@ -1433,8 +1442,8 @@ impl<P: Platform> Host<P> {
                     });
                 } else {
                     let opened = match &text {
-                        Some(text) => self.platform.open_text(picture, text),
-                        None => self.platform.open_picture(picture, &file, still, offset),
+                        Some(text) => self.platform.open_text(picture, text, guest),
+                        None => (self.platform).open_picture(picture, &file, still, offset, guest),
                     };
                     match opened {
                         Ok(()) => {
@@ -2556,7 +2565,7 @@ impl<P: Platform> Host<P> {
                 }
             }
             // Off, a stage with nothing to show draws nothing: the desktop shows there.
-            let idle = !stage.keep_black && picture == Picture::Black && on.is_empty();
+            let idle = is_idle(stage, picture) && on.is_empty();
             for (index, region) in stage.regions.iter().enumerate() {
                 // An idle stage draws only the regions showing a grid.
                 if idle && region.grid.is_none() {
@@ -2594,6 +2603,9 @@ impl<P: Platform> Host<P> {
                     let mut layer =
                         layer_of(stage, picture, on, Some((region, route, screen)), mask);
                     layer.warp = self.meshes.get(&(stage.id, index)).cloned();
+                    layer.guest = layer.grid.is_none()
+                        && is_idle(stage, picture)
+                        && layer.cues.iter().all(|c| c.guest);
                     layers.push(((stage.stack, index), route.id, layer));
                 }
             }
@@ -3047,6 +3059,11 @@ fn probe_answer(
     }
 }
 
+/// Whether `stage`, showing `picture` behind its cues, draws nothing but for them.
+fn is_idle(stage: &StageOutput, picture: Picture) -> bool {
+    !stage.keep_black && picture == Picture::Black
+}
+
 /// `stage`'s layer: one of its regions on its route, or (`None`) the whole stage fitted.
 fn layer_of(
     stage: &StageOutput,
@@ -3078,6 +3095,7 @@ fn layer_of(
         blend: part.and_then(|(region, ..)| layer_blend(stage, region)),
         mask: mask.cloned(),
         warp: None,
+        guest: false,
     }
 }
 
@@ -3329,6 +3347,10 @@ pub(crate) mod tests {
         shown: HashMap<String, Vec<StageId>>,
         /// Where each of those layers was placed.
         places: HashMap<String, Vec<Placement>>,
+        /// Whether each of those layers was there for auditions alone.
+        theirs: HashMap<String, Vec<bool>>,
+        /// The auditioned pictures opened.
+        guests: Vec<u64>,
         /// How many triangles each of those layers was warped by (0: unwarped).
         warps: HashMap<String, Vec<usize>>,
         /// Each display's guides as last presented.
@@ -3428,6 +3450,7 @@ pub(crate) mod tests {
                 .insert(d.id.clone(), layers.iter().map(|l| l.stage).collect());
             self.places
                 .insert(d.id.clone(), layers.iter().map(|l| l.place).collect());
+            (self.theirs).insert(d.id.clone(), layers.iter().map(|l| l.guest).collect());
             let warps = layers
                 .iter()
                 .map(|l| l.warp.as_ref().map_or(0, |w| w.len()));
@@ -3469,7 +3492,9 @@ pub(crate) mod tests {
             file: &str,
             _: bool,
             _: f64,
+            guest: bool,
         ) -> Result<(), String> {
+            self.guests.extend(guest.then_some(picture));
             if file == "bad" {
                 Err("cannot open\nthis".into())
             } else {
@@ -5409,6 +5434,48 @@ pub(crate) mod tests {
         assert_eq!(out, vec![FromStage::StoodBack { seq: 3 }]);
     }
 
+    /// An audition on a stage that would draw nothing without it: the layer is there for it alone,
+    /// and is the show's as soon as a cue of the show plays on the stage, while the stage keeps
+    /// black or while a region's grid shows. Its picture is opened as an audition's.
+    #[test]
+    fn a_layer_is_an_auditions_while_nothing_else_draws_its_stage() {
+        for (keep_black, grid, cue) in [
+            (false, false, false),
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut h = greeted(&["D"]);
+            let mut on = stage(1, Some("D"), keep_black);
+            on.out.regions[0].grid = grid.then_some(GridShade::Dark);
+            send(&mut h, stages_msg(vec![on]));
+            send(
+                &mut h,
+                ToStage::Load {
+                    look: Default::default(),
+                    picture: 3,
+                    stage: id(1),
+                    file: "clip.mov".into(),
+                    still: false,
+                    offset: 0.0,
+                    geometry: VideoGeometry::default(),
+                    text: None,
+                    guest: true,
+                },
+            );
+            play(&mut h, 3, 0);
+            if cue {
+                load(&mut h, 4, 1);
+                play(&mut h, 4, 0);
+            }
+            clock(&mut h, 100);
+            h.step(None, &mut Vec::new());
+            assert_eq!(h.platform.guests, [3]);
+            let theirs = !keep_black && !grid && !cue;
+            assert_eq!(h.platform.theirs.get("D"), Some(&vec![theirs]));
+        }
+    }
+
     /// #795: the app gone (force-quit) → every stage window comes down, its stage hidden, said
     /// once in the log, whatever plays (the picture runs on unseen, its monitor not drawn); the app
     /// back → every window up again with what it shows. The app's process is the one a click on a
@@ -5603,6 +5670,8 @@ pub(crate) mod tests {
             displays: displays.iter().map(|d| display(d)).collect(),
             shown: HashMap::new(),
             places: HashMap::new(),
+            theirs: HashMap::new(),
+            guests: Vec::new(),
             warps: HashMap::new(),
             guides: HashMap::new(),
             pictures_drawn: HashMap::new(),

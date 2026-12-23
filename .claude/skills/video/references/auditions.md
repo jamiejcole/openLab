@@ -44,7 +44,17 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 
 ## Beside the show's pictures (`load`'s `guest`)
 - Layers: starts are numbered through both tables (`Pictures::share_clock`), so auditions and cues of the show on one layer lie in the order they were started.
-- Room for textures (`Painter::plan`): auditions give way first. The first texture there is no room for turns off the blend modes of auditions alone (`Painter::guests_off`), and an auditioned picture with no room for its own is over; only then does the rule for the show's blends apply. On their own stage host they are no guests.
+- Room for textures (`Painter::plan`): auditions give way first; on their own stage host they are no guests.
+- Whose a texture is has one answer, given where it is made: the show's, if it is needed without the auditions.
+  - A picture's: `Picture::of_guest`, from its `load`. The platform's `media` holds every one (`Shown`, the one source a plan asks), drawn or not, so one on an unplugged display is found too.
+  - A stage's (what it is drawn into, its mask, what it blends with): `Kept::guest`, `KeptMask::guest`, from `Room::guests`. A layer is there for auditions alone (`Layer::guest`, set in `host.rs`) if its stage keeps no black, shows no grid or card and has no cue of the show.
+  - A new kind cannot be forgotten: a graphics device's error does not turn into a `Missing` by itself, so it does not compile until it says whose it is (`Missing::of_show`, `of_layer`); one kept between draws goes in `guests_hold` and `end_guests`, and in `KINDS` of the test `with_auditions_the_show_draws_what_it_draws_alone`.
+- For want of a texture, in this order:
+  - the blend modes of auditions go off (`guests_off`); what they blended with is the show's to take;
+  - one that only auditions need: those are over, and a layer there for them alone goes with them;
+  - one the show needs: every audition that holds graphics memory is over (`end_guests`), but not for a blend past `MAX_WARP_KEPT_PIXELS`, which that would not help;
+  - then the rule for the show's own blends. Draws under way are waited for before an audition ends and after.
+- They never make a picture of the show smaller (`rooms`, `guests_crowd`): layers there for auditions alone are fitted into what the show's leave of `MAX_WARP_DRAW_PIXELS`, however little, and blend there; on a layer of the show's they are blended as Normal, told once, where their blending would.
 
 ## Windows
 - Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.
