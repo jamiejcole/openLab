@@ -12,6 +12,7 @@ use openlab_core::protocol::{
 use openlab_core::{Editor, Footprint};
 
 use super::docs::DocSource;
+use crate::osc::OverrideSwitch;
 
 /// The `osc` answer.
 fn osc_result(
@@ -53,6 +54,15 @@ impl Control {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
                 return self.client(Addr::Doc(first), message, &to);
+            }
+            Inbox::Override {
+                id,
+                switch,
+                enabled,
+                reply: to,
+            } => {
+                self.set_override(switch, enabled);
+                reply(&to, ok(id, None));
             }
             Inbox::Conn {
                 doc: Some(doc),
@@ -417,10 +427,12 @@ impl Control {
                     self.set_network_disabled(network_disabled);
                     self.eng.set_timecode_disabled(timecode_disabled);
                     self.eng.set_midi_overrides(midi);
+                    self.publish_overrides();
                     reply(to, ok(id, None));
                 }
                 Request::SetTimecodeInputOverride { disabled } => {
                     self.set_timecode_input_disabled(disabled);
+                    self.publish_overrides();
                     reply(to, ok(id, None));
                 }
                 Request::New {} => self.open_doc(DocSource::New, id, to),
@@ -1056,5 +1068,48 @@ impl DocCx<'_> {
             ),
         }
         Flow::Continue
+    }
+}
+
+impl Control {
+    /// Sets one Override Controls switch, the others left as they are.
+    fn set_override(&mut self, switch: OverrideSwitch, enabled: bool) {
+        let off = !enabled;
+        let mut midi = self.eng.midi.overrides;
+        match switch {
+            OverrideSwitch::NetworkOutput => self.set_network_disabled(off),
+            OverrideSwitch::TimecodeInput => self.set_timecode_input_disabled(off),
+            OverrideSwitch::TimecodeOutput => self.eng.set_timecode_disabled(off),
+            OverrideSwitch::MidiInput => midi.voice_input_disabled = off,
+            OverrideSwitch::MidiOutput => midi.voice_output_disabled = off,
+            OverrideSwitch::MscInput => midi.msc_input_disabled = off,
+            OverrideSwitch::MscOutput => midi.msc_output_disabled = off,
+            OverrideSwitch::SysexInput => midi.sysex_input_disabled = off,
+            OverrideSwitch::SysexOutput => midi.sysex_output_disabled = off,
+        }
+        self.eng.set_midi_overrides(midi);
+        self.publish_overrides();
+    }
+
+    /// Tells the OSC listeners which switches are off.
+    fn publish_overrides(&self) {
+        let Some(osc) = &self.eng.config.osc else {
+            return;
+        };
+        let midi = self.eng.midi.overrides;
+        let off = (OverrideSwitch::ALL.into_iter())
+            .filter(|switch| match switch {
+                OverrideSwitch::NetworkOutput => self.eng.network_disabled(),
+                OverrideSwitch::TimecodeInput => self.eng.timecode_input_disabled,
+                OverrideSwitch::TimecodeOutput => self.eng.timecode_disabled(),
+                OverrideSwitch::MidiInput => midi.voice_input_disabled,
+                OverrideSwitch::MidiOutput => midi.voice_output_disabled,
+                OverrideSwitch::MscInput => midi.msc_input_disabled,
+                OverrideSwitch::MscOutput => midi.msc_output_disabled,
+                OverrideSwitch::SysexInput => midi.sysex_input_disabled,
+                OverrideSwitch::SysexOutput => midi.sysex_output_disabled,
+            })
+            .fold(0, |bits, switch| bits | switch.bit());
+        osc.publish_overrides(off);
     }
 }

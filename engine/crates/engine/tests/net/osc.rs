@@ -5589,3 +5589,180 @@ async fn until(met: impl AsyncFn() -> bool) {
     .await;
     assert!(found.is_ok(), "not met in time");
 }
+
+// ---- Override Controls over OSC (PB-10)
+
+/// The nine switches: the word that reads and sets each, and the word that flips it.
+const OVERRIDE_WORDS: [(&str, &str); 9] = [
+    ("midiInputEnabled", "toggleMidiInput"),
+    ("midiOutputEnabled", "toggleMidiOutput"),
+    ("mscInputEnabled", "toggleMscInput"),
+    ("mscOutputEnabled", "toggleMscOutput"),
+    ("sysexInputEnabled", "toggleSysexInput"),
+    ("sysexOutputEnabled", "toggleSysexOutput"),
+    (
+        "networkExternalOutputEnabled",
+        "toggleNetworkExternalOutput",
+    ),
+    ("timecodeInputEnabled", "toggleTimecodeInput"),
+    ("timecodeOutputEnabled", "toggleTimecodeOutput"),
+];
+
+/// What `/overrides/{word}` reads in the first workspace to answer.
+async fn override_reads(real: &RealLoop, word: &str) -> bool {
+    let addr = format!("/overrides/{word}");
+    real.send(msg(&addr, vec![])).await;
+    body(&real.recv_at(&format!("/reply{addr}")).await)["data"]
+        .as_bool()
+        .unwrap()
+}
+
+/// Asks until `/overrides/{word}` reads `want`: the control loop applies a set in its own time.
+async fn override_becomes(real: &RealLoop, word: &str, want: bool) {
+    guard(word, async {
+        while override_reads(real, word).await != want {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// Every Override Controls switch is read, set and flipped over UDP, on its own, in the real
+/// control loop; the app's requests are what OSC reads.
+#[tokio::test]
+async fn each_override_switch_is_read_set_and_flipped_over_osc() {
+    let real = RealLoop::start(test_workspace()).await;
+    for (word, toggle) in OVERRIDE_WORDS {
+        assert!(override_reads(&real, word).await, "{word}: on at start");
+        let set = format!("/overrides/{word}");
+        real.send(msg(&set, vec![OscType::Int(0)])).await;
+        override_becomes(&real, word, false).await;
+        for (other, _) in OVERRIDE_WORDS.iter().filter(|(o, _)| *o != word) {
+            assert!(
+                override_reads(&real, other).await,
+                "{word} leaves {other} alone"
+            );
+        }
+        real.send(msg(&format!("/overrides/{toggle}"), vec![]))
+            .await;
+        override_becomes(&real, word, true).await;
+    }
+    real.ask(Request::SetTimecodeInputOverride { disabled: true })
+        .await;
+    override_becomes(&real, "timecodeInputEnabled", false).await;
+    real.ask(Request::SetOutputOverrides {
+        network_disabled: true,
+        timecode_disabled: false,
+        midi: Default::default(),
+    })
+    .await;
+    override_becomes(&real, "networkExternalOutputEnabled", false).await;
+    assert!(!override_reads(&real, "timecodeInputEnabled").await);
+    real.stop();
+}
+
+/// One toggle without a workspace prefix reaches both open workspaces and flips the engine's
+/// switch once.
+#[tokio::test]
+async fn a_toggle_reaching_two_workspaces_flips_the_switch_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = RealLoop::start(test_workspace()).await;
+    let mut other = test_workspace();
+    other.id = WorkspaceId(uuid::Uuid::from_u128(0x77));
+    other.name = "other".into();
+    real.open_doc(&other, dir.path()).await;
+    guard("both workspaces to be listed", async {
+        while !real.workspace_names().await.contains(&"other".to_owned()) {}
+    })
+    .await;
+    // The second copy answers once it is ready: two replies.
+    guard("both copies to be ready", async {
+        loop {
+            real.send(msg("/overrides/midiInputEnabled", vec![])).await;
+            let first = real.recv_at("/reply/overrides/midiInputEnabled").await;
+            let second = real.recv_at("/reply/overrides/midiInputEnabled").await;
+            if body(&first)["workspace_id"] != body(&second)["workspace_id"] {
+                break;
+            }
+        }
+    })
+    .await;
+    real.send(msg("/overrides/toggleTimecodeInput", vec![]))
+        .await;
+    override_becomes(&real, "timecodeInputEnabled", false).await;
+    // Whatever else that message made has been applied by now: an app request answers after it.
+    real.ask(Request::SetStandBack { on: false }).await;
+    assert!(!override_reads(&real, "timecodeInputEnabled").await);
+    real.stop();
+}
+
+/// A remote with View reads a switch and is refused setting or flipping it; arguments that are
+/// not one flag (or, for a toggle, any at all) are an error. Neither changes anything.
+#[tokio::test]
+async fn an_override_address_needs_control_and_refuses_bad_arguments() {
+    let real = RealLoop::start(with_table(rights_table(rights(true, true, false)))).await;
+    for (addr, args) in [
+        ("/overrides/timecodeInputEnabled", vec![OscType::Int(0)]),
+        ("/overrides/toggleTimecodeInput", vec![]),
+    ] {
+        real.send(msg(addr, args)).await;
+        let reply = real.recv_at(&format!("/reply{addr}")).await;
+        assert_eq!(status(&reply), "denied", "{addr}");
+    }
+    assert!(override_reads(&real, "timecodeInputEnabled").await);
+    real.stop();
+
+    let real = RealLoop::start(with_table(rights_table(rights(true, true, true)))).await;
+    for (addr, args) in [
+        ("/overrides/midiInputEnabled", vec![text("off")]),
+        (
+            "/overrides/midiInputEnabled",
+            vec![OscType::Int(0), OscType::Int(0)],
+        ),
+        ("/overrides/toggleMidiInput", vec![OscType::Int(1)]),
+        ("/overrides/oscInputEnabled", vec![OscType::Int(0)]),
+    ] {
+        real.send(msg(addr, args.clone())).await;
+        let reply = real.recv_at(&format!("/reply{addr}")).await;
+        assert_eq!(status(&reply), "error", "{addr} {args:?}");
+    }
+    assert!(override_reads(&real, "midiInputEnabled").await);
+    real.stop();
+}
+
+/// A read or a toggle sees what an earlier message set, in the same bundle or in the datagram
+/// just before it, whether or not the control loop has applied it yet.
+#[tokio::test]
+async fn an_override_read_or_toggle_sees_the_set_sent_before_it() {
+    let real = RealLoop::start(test_workspace()).await;
+    let bundle = |content: Vec<OscMessage>| {
+        rosc::encoder::encode(&rosc::OscPacket::Bundle(rosc::OscBundle {
+            timetag: (0, 1).into(),
+            content: content.into_iter().map(rosc::OscPacket::Message).collect(),
+        }))
+        .unwrap()
+    };
+    let set_off = || msg("/overrides/mscOutputEnabled", vec![OscType::Int(0)]);
+    let bytes = bundle(vec![set_off(), msg("/overrides/toggleMscOutput", vec![])]);
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert!(
+        override_reads(&real, "mscOutputEnabled").await,
+        "off, then on"
+    );
+
+    let bytes = bundle(vec![set_off(), msg("/overrides/mscOutputEnabled", vec![])]);
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    let reply = real.recv_at("/reply/overrides/mscOutputEnabled").await;
+    assert_eq!(body(&reply)["data"], false);
+
+    // Datagram after datagram, with no wait.
+    for want in [true, false, true, false] {
+        real.send(msg(
+            "/overrides/mscOutputEnabled",
+            vec![OscType::Int(want.into())],
+        ))
+        .await;
+        assert_eq!(override_reads(&real, "mscOutputEnabled").await, want);
+    }
+    real.stop();
+}

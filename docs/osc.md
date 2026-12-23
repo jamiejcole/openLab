@@ -199,6 +199,34 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
 | `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
 
+### Override Controls
+
+The switches of Override Controls. Each is the engine's, for every open workspace, and is on
+again after an engine restart. The right is needed in the workspace the message reaches. A read
+replies `true` (on) or `false`. A set or a toggle has no reply and sends no update; the next read or toggle sees it. There is no
+address for OSC received, which openLab has no switch for.
+
+| Address | Arguments | Right | Does |
+|---|---|---|---|
+| `/overrides/midiInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MIDI voice messages received |
+| `/overrides/toggleMidiInput` | none | Control | flips MIDI voice messages received |
+| `/overrides/midiOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MIDI voice messages sent |
+| `/overrides/toggleMidiOutput` | none | Control | flips MIDI voice messages sent |
+| `/overrides/mscInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MSC received |
+| `/overrides/toggleMscInput` | none | Control | flips MSC received |
+| `/overrides/mscOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | MSC sent |
+| `/overrides/toggleMscOutput` | none | Control | flips MSC sent |
+| `/overrides/sysexInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | SysEx received |
+| `/overrides/toggleSysexInput` | none | Control | flips SysEx received |
+| `/overrides/sysexOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | SysEx sent |
+| `/overrides/toggleSysexOutput` | none | Control | flips SysEx sent |
+| `/overrides/networkExternalOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | what Network cues send, to this computer too |
+| `/overrides/toggleNetworkExternalOutput` | none | Control | flips what Network cues send, to this computer too |
+| `/overrides/timecodeInputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | incoming timecode |
+| `/overrides/toggleTimecodeInput` | none | Control | flips incoming timecode |
+| `/overrides/timecodeOutputEnabled` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the LTC Timecode cues send |
+| `/overrides/toggleTimecodeOutput` | none | Control | flips the LTC Timecode cues send |
+
 ### Questions about the workspace
 
 All need View. Each replies with `data` as shown.

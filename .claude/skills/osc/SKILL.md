@@ -99,6 +99,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
 | `/cue/{number}/reset`, `/preview` | none | `transport reset` / `preview` |
+| `/overrides/{switch}Enabled`, `/overrides/toggle{Switch}` | none or one flag; toggle none | `OscInput::Override` to control (`Inbox::Override`): one switch, the others left (references/network-cue.md) |
 | `/liveFadePreview`, `/toggleLiveFadePreview` | none or one flag (0/1 or boolean) | `request set_live_fade_preview { on }` (`OscInput::Request`), the menu-item switch, new state from the copy's `document.live_fade_preview`. `/liveFadePreview` alone reads (`data` true/false, View); the toggle alone flips; a flag sets; setting what it is sends nothing; other arguments: `error`. Control to set, in Show Mode too (Q1300). A change sends `/update/workspace/{ws}/liveFadePreview` |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
