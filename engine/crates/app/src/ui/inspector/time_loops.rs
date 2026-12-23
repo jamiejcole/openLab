@@ -208,7 +208,8 @@ fn count_field_text(count: PlayCount, last: NonZeroU32) -> String {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let cue = chosen.first();
-    let Some(now) = seen(cue) else {
+    // As the edits not answered yet leave it: a marker dragged again is where it was let go.
+    let Some(now) = seen(&view.win.sent.cue(view.out, cue)) else {
         return;
     };
     let free = !view.doc.show_mode();
@@ -308,9 +309,12 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
             );
         });
     }
-    let sliced = |c: &Cue| seen(c).is_some_and(|s| !s.slices.is_empty());
     // The one count is for cues with no slices: a sliced cue's are its slices' own.
-    let whole: Vec<&Cue> = chosen.iter().filter(|c| !sliced(c)).collect();
+    let whole: Vec<&Cue> = {
+        let sent = |c: &Cue| seen(&view.win.sent.cue(view.out, c));
+        let sliced = |c: &Cue| sent(c).is_some_and(|s| !s.slices.is_empty());
+        chosen.iter().filter(|c| !sliced(c)).collect()
+    };
     if whole.len() < chosen.iter().count() && !chosen.many() {
         hold(ui, view, chosen, now);
         note(ui, view, strings::SLICES_NOTE, NOTE_WIDTH);
@@ -554,9 +558,8 @@ fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// The field a slice's count is typed in, over the count in the picture (`at`), as the macOS
 /// app's: it goes when it loses the keys.
 fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Option<f64>, at: Rect) {
-    let read = move |c: &Cue| {
-        let s = seen(c)?;
-        Some(match which {
+    let shown = seen(&view.win.sent.cue(view.out, chosen.first())).and_then(|s| {
+        Some(waveform::count_text(match which {
             Some(t) => {
                 s.slices
                     .iter()
@@ -564,8 +567,9 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
                     .play_count
             }
             None => s.last,
-        })
-    };
+        }))
+    });
+    let shown = shown.unwrap_or_default();
     let field = Entry::new(waveform::COUNT_WIDTH).small().centred();
     let place = Rect::from_center_size(
         at.center(),
@@ -577,7 +581,7 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
         view,
         chosen,
         strings::SLICE_COUNT,
-        move |c| read(c).map(waveform::count_text).unwrap_or_default(),
+        |_| shown.clone(),
         move |store, cue, text| {
             let n = slices::play_count(&text.replace('\u{221e}', "inf"))?;
             let change = match which {

@@ -7321,6 +7321,37 @@ fn levels_typed_then_a_fader_dragged_before_a_slow_engine_answers_are_both_kept(
     assert_eq!(cross.db, -9.0);
 }
 
+/// The slices go whole too: a marker dragged before the engine has answered is drawn where it was
+/// let go, and is dragged on from there.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_slice_marker_dragged_twice_before_a_slow_engine_answers_ends_where_it_was_let_go() {
+    let mut s = with_effects(&["a"], 4.0);
+    tab(&mut s, "Timing & Loops");
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    let at = |t: f32| pos2(wave.left() + t / 4.0 * wave.width(), wave.center().y + 20.0);
+    s.click_at(at(1.0), NONE);
+    s.settle();
+    s.click("New Slice");
+    s.settle();
+    let paused = s.pause_engine();
+    for (from, to) in [(1.0, 1.5), (1.5, 2.5)] {
+        move_to(&mut s, at(from));
+        main_button(&mut s, at(from), true);
+        for part in [0.3, 0.6, 1.0] {
+            move_to(&mut s, at(from + (to - from) * part));
+        }
+        main_button(&mut s, at(to), false);
+    }
+    drop(paused);
+    s.settle();
+    let cue = s.store().cue(cue_at(&s, 0)).unwrap();
+    let slices = openlab_app::slices::seen(&cue.kind).unwrap().slices;
+    let times: Vec<f64> = slices.iter().map(|m| m.time).collect();
+    assert_eq!(times.len(), 1, "{times:?}");
+    assert!((times[0] - 2.5).abs() < 0.02, "{times:?}");
+}
+
 #[test]
 fn a_time_typed_is_taken_as_a_waveform_handle_is_dragged() {
     let mut s = with_effects(&["a"], 4.0);
