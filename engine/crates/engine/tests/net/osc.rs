@@ -190,7 +190,14 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         cue_states: vec![],
         problems: vec![],
         group_warnings: vec![],
-        playheads: vec![],
+        // Every list has an entry, as in the engine's.
+        playheads: (ws.cue_lists.iter())
+            .map(|l| openlab_core::protocol::PlayheadEntry {
+                list: l.id,
+                cue: None,
+            })
+            .collect(),
+        active_list: None,
         previewing: vec![],
         played: vec![],
         playlist_next: vec![],
@@ -1111,6 +1118,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1130,6 +1138,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1140,6 +1149,7 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: None,
+                active: true,
             }],
         })
         .await
@@ -1241,6 +1251,7 @@ async fn updates_go_to_the_ip_on_the_reply_port_whatever_port_the_subscriber_sen
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -1262,6 +1273,7 @@ async fn updates_over_tcp_arrive_on_that_connection_only() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -3626,6 +3638,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         cues: vec![c],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     let f = fixture(ws).await;
     let go_list = |f: &Fix| -> Option<openlab_core::CueListId> {
@@ -3644,6 +3657,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             changes: vec![RuntimeChange::Playhead {
                 list: second,
                 cue: Some(id(20)),
+                active: true,
             }],
         })
         .await
@@ -3750,6 +3764,7 @@ async fn updates_follow_the_reply_port() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                active: true,
             }],
         })
         .await
@@ -5376,6 +5391,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
             rows: 4,
             columns: 6,
         }),
+        settings: Default::default(),
     });
     let text = openlab_core::save_show(&ws).unwrap();
     let ws = openlab_core::load_show(&text).unwrap().workspace;
@@ -5400,7 +5416,8 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     assert_eq!(real.read("C", "cartRows").await["data"], json!(4));
     assert_eq!(real.read("C", "cartColumns").await["data"], json!(6));
     assert_eq!(real.read("C", "number").await["data"], json!("C"));
-    assert_eq!(real.read("C", "armed").await["status"], json!("error"));
+    assert_eq!(real.read("C", "armed").await["data"], json!(true));
+    assert_eq!(real.read("C", "preWait").await["status"], json!("error"));
     // A pattern reaches it by its number and names it so.
     let found = real.read("C*", "cartRows").await;
     assert_eq!(found["data"], json!(4));
@@ -5416,7 +5433,7 @@ async fn osc_and_show_file_round_trip_reads_a_carts_grid_and_its_cues_tiles() {
     for addr in [
         by_id(list_id().0, "cartRows"),
         by_id(id(2).0, "cartColumns"),
-        by_id(cart.0, "armed"),
+        by_id(cart.0, "duration"),
     ] {
         assert_eq!(ask(addr.clone()).await["status"], json!("error"), "{addr}");
     }
@@ -5479,6 +5496,7 @@ async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_lis
             cues: vec![tile],
             timecode: Default::default(),
             cart: Some(openlab_core::CartGrid::default()),
+            settings: Default::default(),
         },
     );
     let real = RealLoop::start(ws).await;
@@ -5509,4 +5527,61 @@ async fn osc_go_with_a_cart_first_or_after_naming_a_carts_cue_fires_the_main_lis
     )
     .await;
     real.stop();
+}
+
+/// A list named by its number starts as its triggers start it (QLab 5 manual p. 134), its armed
+/// state is written and read as a cue's, and `/go` after it still acts on the list it acted on
+/// before. A pattern starts no list.
+#[tokio::test]
+async fn osc_start_naming_a_list_is_a_go_on_it_and_leaves_go_on_the_active_list() {
+    let mut ws = workspace(vec![
+        cue(1, CueKind::Wait { duration: 60.0 }),
+        cue(2, CueKind::Wait { duration: 60.0 }),
+    ]);
+    ws.cue_lists.push(openlab_core::CueList {
+        id: openlab_core::CueListId(uuid::Uuid::from_u128(950)),
+        name: "Effects".into(),
+        number: Some("FX".into()),
+        cues: vec![
+            cue(3, CueKind::Wait { duration: 60.0 }),
+            cue(4, CueKind::Wait { duration: 60.0 }),
+        ],
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    });
+    let real = RealLoop::start(ws).await;
+    let running = |n: &'static str| {
+        let real = &real;
+        async move { real.read(n, "isRunning").await["data"].clone() }
+    };
+    real.send(msg("/cue/F*/start", vec![])).await;
+    real.send(msg("/cue/FX/armed", vec![OscType::Int(0)])).await;
+    until(async || real.read("FX", "armed").await["data"] == json!(false)).await;
+    real.send(msg("/cue/FX/start", vec![])).await;
+    real.send(msg("/cue/FX/armed", vec![OscType::Int(1)])).await;
+    until(async || real.read("FX", "armed").await["data"] == json!(true)).await;
+    // Neither the pattern nor the start while it was disarmed started anything.
+    assert_eq!(running("3").await, json!(false));
+    real.send(msg("/cue/FX/start", vec![])).await;
+    until(async || running("3").await == json!(true)).await;
+    real.send(msg("/go", vec![])).await;
+    until(async || running("1").await == json!(true)).await;
+    assert_eq!(
+        running("4").await,
+        json!(false),
+        "GO went to the triggered list"
+    );
+    real.stop();
+}
+
+/// Waits, within the guard, until `met` holds.
+async fn until(met: impl AsyncFn() -> bool) {
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        while !met().await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(found.is_ok(), "not met in time");
 }

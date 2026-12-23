@@ -434,6 +434,22 @@ fn field_words(field: &str) -> (String, bool) {
     (words.to_owned(), plural)
 }
 
+/// The path of a cue list's own field, from the cue's field it is judged as.
+fn list_field(field: &str) -> &'static str {
+    match field {
+        "notes" => "cue_lists.notes",
+        "notes_runs" => "cue_lists.notes_runs",
+        "triggers.hotkey" => "cue_lists.triggers.hotkey",
+        "triggers.wall_clock" => "cue_lists.triggers.wall_clock",
+        "triggers.midi" => "cue_lists.triggers.midi",
+        "triggers.timecode" => "cue_lists.triggers.timecode",
+        "fade_and_stop_others.duration" => "cue_lists.fade_and_stop_others.duration",
+        "duck_others.duration" => "cue_lists.duck_others.duration",
+        "duck_others.db" => "cue_lists.duck_others.db",
+        _ => "cue_lists.settings",
+    }
+}
+
 /// A workspace key's action as its key map row names it.
 fn action_words(action: &str) -> String {
     match action {
@@ -461,6 +477,10 @@ fn subject(field: &str, of_cue: bool) -> (String, bool) {
         "input_patches.device" => owned("an input patch's device name"),
         "stages.name" => owned("a stage's name"),
         "routes.name" => owned("an output route's name"),
+        _ if field.starts_with("cue_lists.") => {
+            let (words, plural) = field_words(field.trim_start_matches("cue_lists."));
+            (format!("a cue list's {words}"), plural)
+        }
         _ => {
             let (words, plural) = field_words(field);
             let owner = if of_cue { "its" } else { "the workspace's" };
@@ -856,6 +876,11 @@ impl ValidationIssue {
                 "patch {}: it must have 1 to {MAX_CUE_OUTPUTS} outputs, so the count was corrected",
                 patch.0
             ),
+            IssueKind::HotkeyUsedByWorkspace { action } if !of_cue => write!(
+                f,
+                "a cue list's hotkey is also the workspace's {} key, which wins, so the hotkey does not start the list",
+                action_words(action)
+            ),
             IssueKind::HotkeyUsedByWorkspace { action } => write!(
                 f,
                 "its hotkey is also the workspace's {} key, which wins, so the hotkey does not start this cue",
@@ -956,6 +981,11 @@ impl ValidationIssue {
                     )
                 }
             }
+            IssueKind::SecondTriggerNeedsPlaylist if !of_cue => write!(
+                f,
+                "a cue list's second trigger plays the next or previous child, which only a \
+                 Playlist group has, so it does nothing there"
+            ),
             IssueKind::SecondTriggerNeedsPlaylist => write!(
                 f,
                 "its second trigger plays the next or previous child, which only a Playlist group \
@@ -1041,6 +1071,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
         }
         checker.cues(&mut list.cues, 1);
         checker.cart(list);
+        checker.list_settings(list);
     }
     checker.fades_within_limits(&mut workspace.cue_lists);
     checker.references(workspace);
@@ -1778,6 +1809,44 @@ impl Checker {
                 seen.insert(number.clone(), list.id);
                 list.number = Some(number);
             }
+        }
+    }
+
+    /// A list's own settings, judged and repaired as a cue's are, on a cue that stands in for
+    /// it; what is found is said of the list.
+    fn list_settings(&mut self, list: &mut CueList) {
+        if list.settings.is_default() {
+            return;
+        }
+        let mut own = Checker {
+            limits: self.limits,
+            ..Checker::default()
+        };
+        let mut cue = [list.settings.as_cue(list.id)];
+        own.cues(&mut cue, 1);
+        let [cue] = cue;
+        *list.settings = crate::ListSettings::from_cue(cue);
+        for issue in own.issues {
+            let kind = match issue.kind {
+                IssueKind::InvalidHotkey { field } => IssueKind::InvalidHotkey {
+                    field: list_field(field),
+                },
+                IssueKind::InvalidValue { field } => IssueKind::InvalidValue {
+                    field: list_field(field),
+                },
+                IssueKind::InvalidTime { field } => IssueKind::InvalidTime {
+                    field: list_field(field),
+                },
+                IssueKind::InvalidLevel { field } => IssueKind::InvalidLevel {
+                    field: list_field(field),
+                },
+                IssueKind::TooLarge { field, limit } => IssueKind::TooLarge {
+                    field: list_field(field),
+                    limit,
+                },
+                other => other,
+            };
+            self.warn(None, kind);
         }
     }
 
@@ -2642,6 +2711,14 @@ impl Checker {
         let stages: HashSet<StageId> = workspace.stages.iter().map(|s| s.id).collect();
 
         for list in &workspace.cue_lists {
+            if list.settings.second_trigger.playlist_only() {
+                self.warn(None, IssueKind::SecondTriggerNeedsPlaylist);
+            }
+            if let Some(action) = (list.settings.triggers.hotkey.as_ref())
+                .and_then(|key| workspace.settings.hotkeys.action_of(key))
+            {
+                self.warn(None, IssueKind::HotkeyUsedByWorkspace { action });
+            }
             visit(&list.cues, &mut |cue| {
                 let id = Some(cue.id);
                 if let Some(patch) = cue.kind.target_patch()

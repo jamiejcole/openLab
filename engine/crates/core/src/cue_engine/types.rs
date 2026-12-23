@@ -116,6 +116,21 @@ pub enum Input {
     TriggerReleased {
         cue: CueId,
     },
+    /// Start a cue list or cart itself, by its trigger or name (`list_start.rs`): a GO on a list,
+    /// a load of a cart's cues, with the options the list keeps beside its triggers.
+    /// `room`: the most cues a cart may load now (`MAX_CART_LOADS` for all open shows
+    /// together, which only the binary can count).
+    StartList {
+        list: CueListId,
+        room: usize,
+    },
+    /// The starts from here to `EventEnds` come of one incoming event (`event.rs`).
+    EventBegins,
+    EventEnds,
+    /// The hotkey or MIDI key that triggers the list was released.
+    ListTriggerReleased {
+        list: CueListId,
+    },
     /// Stop a cue. With a fade of non-zero length a playing audio cue fades out first; without,
     /// it stops at once and its effects ring until they have died away (a cue that is fading out
     /// already is cut).

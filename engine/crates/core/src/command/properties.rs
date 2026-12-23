@@ -301,7 +301,7 @@ fn effects_oversize([cue]: &[Cue; 1]) -> usize {
 }
 
 /// A cue with every field valid, to check one new value on its own.
-fn blank_cue(id: CueId) -> Cue {
+pub(crate) fn blank_cue(id: CueId) -> Cue {
     Cue {
         id,
         number: None,

@@ -2706,6 +2706,47 @@
         "cart": {
           "rows": 3,
           "columns": 5
+        },
+        "settings": {
+          "notes": "Spot effects",
+          "color": "green",
+          "flagged": true,
+          "armed": false,
+          "auto_load": true,
+          "triggers": {
+            "hotkey": {
+              "key": "f9",
+              "modifiers": {
+                "shift": false,
+                "control": false,
+                "alt": false,
+                "command": false
+              }
+            },
+            "hotkey_enabled": true,
+            "wall_clock": {
+              "enabled": true,
+              "hours": 19,
+              "minutes": 25,
+              "seconds": 0,
+              "days": [
+                "friday",
+                "saturday"
+              ]
+            }
+          },
+          "second_trigger": "panic",
+          "second_trigger_on_release": true,
+          "fade_and_stop_others": {
+            "enabled": false,
+            "scope": "all",
+            "duration": 2.0
+          },
+          "duck_others": {
+            "enabled": false,
+            "db": -12.0,
+            "duration": 1.0
+          }
         }
       }
     ]

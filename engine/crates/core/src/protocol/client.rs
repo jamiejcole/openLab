@@ -224,6 +224,16 @@ pub enum TransportAction {
     TriggerReleased {
         cue: CueId,
     },
+    /// Starts a cue list or cart itself, as its triggers do (QLab 5 manual p. 134): a list gets
+    /// a GO, a cart has its cues loaded; its armed state and second-trigger option apply. The
+    /// active list stays the active one.
+    StartList {
+        list: CueListId,
+    },
+    /// The hotkey or MIDI key that started the list went up (second trigger on release).
+    ListTriggerReleased {
+        list: CueListId,
+    },
     /// Audition an audio cue outside the show.
     Preview {
         cue: CueId,
@@ -277,6 +287,8 @@ impl TransportAction {
             | Self::PlayheadNextSequence { .. }
             | Self::PlayheadPreviousSequence { .. }
             | Self::TriggerReleased { .. }
+            | Self::StartList { .. }
+            | Self::ListTriggerReleased { .. }
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,

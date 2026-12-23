@@ -22,6 +22,7 @@ use openlab_core::{
     MidiPatchId, MscCommand, MscMessage, OscControlAction, SampleTime, VoiceMessage, parse_midi,
 };
 
+use super::fire::Fired;
 use super::inbox::Inbox;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
@@ -280,7 +281,7 @@ fn hex(bytes: &[u8]) -> String {
 impl DocCx<'_> {
     /// The list GO and the playhead controls act on: the one whose playhead moved last, else
     /// the main list (the first that is not a cart; a cart has no playhead).
-    fn active_list(&self) -> Option<CueListId> {
+    pub(super) fn active_list(&self) -> Option<CueListId> {
         let ws = self.doc.model.ws();
         self.doc
             .active_list
@@ -345,7 +346,7 @@ impl DocCx<'_> {
     }
 
     /// A voice message: a capture wait takes it; otherwise the workspace's MIDI controls and
-    /// every cue whose MIDI trigger it matches act on it.
+    /// every cue and list whose MIDI trigger it matches act on it.
     fn midi_voice(
         &mut self,
         message: &VoiceMessage,
@@ -367,7 +368,15 @@ impl DocCx<'_> {
         let actions = controls.actions_for(message);
         let mut starts = Vec::new();
         let mut releases = Vec::new();
+        let mut list_starts = Vec::new();
+        let mut list_releases = Vec::new();
         for list in &self.doc.model.ws().cue_lists {
+            let trigger = &list.settings.triggers.midi;
+            if trigger.fires(message, channel) {
+                list_starts.push(list.id);
+            } else if trigger.released_by(message, channel) && !controls.takes_key_of(message) {
+                list_releases.push(list.id);
+            }
             each_cue(&list.cues, &mut |cue| {
                 let trigger = &cue.triggers.midi;
                 if trigger.fires(message, channel) {
@@ -377,25 +386,29 @@ impl DocCx<'_> {
                 }
             });
         }
-        if actions.is_empty() && starts.is_empty() && releases.is_empty() {
+        if actions.is_empty()
+            && starts.is_empty()
+            && releases.is_empty()
+            && list_starts.is_empty()
+            && list_releases.is_empty()
+        {
             return;
         }
         self.eng.observe_trigger(source, message.to_string());
         let now = self.now();
-        for action in actions {
-            self.midi_control(action, now);
-        }
-        for cue in starts {
-            self.transport(TransportAction::Start { cue }, now);
-        }
-        for cue in releases {
-            self.transport(TransportAction::TriggerReleased { cue }, now);
-        }
+        let event = Fired {
+            controls: actions,
+            lists: list_starts,
+            cues: starts,
+            released_lists: list_releases,
+            released: releases,
+        };
+        self.fire(event, now);
     }
 
     /// A workspace control action, as its OSC message or key does it: "selected" is the active
     /// list's playhead cue.
-    fn midi_control(&mut self, action: OscControlAction, now: SampleTime) {
+    pub(super) fn midi_control(&mut self, action: OscControlAction, now: SampleTime) {
         let list = self.active_list();
         let engine = self.doc.model.engine();
         let playhead = list.and_then(|l| engine.playhead(l));

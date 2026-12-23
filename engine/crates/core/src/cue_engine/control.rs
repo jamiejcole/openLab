@@ -13,7 +13,7 @@ use super::playhead;
 use super::run::{DevampWait, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, GoIgnoredReason, RunId};
-use super::{Ctx, CueEngine};
+use super::{Ctx, CueEngine, PlayheadMove};
 
 /// What a devamp is asked to do: a Devamp cue's settings, or the second trigger `devamp`
 /// (no next cue, no stop, the current slice).
@@ -83,7 +83,7 @@ impl CueEngine {
                 at,
                 cx,
             ),
-            CueKind::GoTo { .. } => self.go_to(target, cx),
+            CueKind::GoTo { .. } => self.go_to(cue, target, cx),
             CueKind::Arm { .. } => self.set_armed(target, true, cx),
             CueKind::Disarm { .. } => self.set_armed(target, false, cx),
             CueKind::Target { new_target, .. } => self.retarget(cue, target, *new_target, cx),
@@ -225,7 +225,7 @@ impl CueEngine {
     }
 
     /// GoTo: the playhead of the target's list moves to the target; nothing starts.
-    fn go_to(&mut self, target: CueId, cx: &mut Ctx) {
+    fn go_to(&mut self, by: CueId, target: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(list) = tree::find_path(ws, target)
             .and_then(|path| ws.cue_lists.get(path.list))
@@ -233,6 +233,10 @@ impl CueEngine {
         else {
             return;
         };
+        let from = tree::find_path(ws, by).and_then(|path| ws.cue_lists.get(path.list));
+        self.moved_by
+            .entry(list)
+            .or_insert(PlayheadMove::GoTo(from.map(|l| l.id)));
         self.move_playhead(list, Some(target), cx);
     }
 

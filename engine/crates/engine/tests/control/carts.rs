@@ -13,7 +13,8 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, ServerMessage, TransportAction, Upsert, WireWarning,
+    ClientMessage, ErrorCode, Outcome, RuntimeChange, ServerMessage, TransportAction, Upsert,
+    WireWarning,
 };
 use openlab_core::{
     CartGrid, CartPosition, Command, ContinueMode, Cue, CueId, CueKind, CueList, CueListId,
@@ -46,6 +47,7 @@ fn with_cart(list_cues: Vec<Cue>, cart_cues: Vec<Cue>) -> Workspace {
         cues: cart_cues,
         timecode: Default::default(),
         cart: Some(CartGrid::default()),
+        settings: Default::default(),
     });
     ws
 }
@@ -674,4 +676,231 @@ fn a_carts_cues_are_kept_primed_so_a_tile_plays_from_the_prime() {
         hits + 1,
         "the tile played from its prime"
     );
+}
+
+fn second() -> CueListId {
+    CueListId(Uuid::from_u128(951))
+}
+
+/// A main list of Wait cues 1 and 2 and a second list of 11 and 12, its own hotkey F5.
+fn with_keyed_list() -> Workspace {
+    let long = |n| cue(n, CueKind::Wait { duration: 60.0 });
+    let mut ws = workspace(vec![long(1), long(2)]);
+    let mut list = CueList {
+        id: second(),
+        name: "Effects".into(),
+        number: None,
+        cues: vec![long(11), long(12)],
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    };
+    list.settings.triggers.hotkey = Some(key("f5"));
+    list.settings.triggers.hotkey_enabled = true;
+    ws.cue_lists.push(list);
+    ws
+}
+
+/// A list's hotkey is a GO on it, in Edit Mode and in Show Mode; clients are told the playhead
+/// moved by a trigger; the MIDI and OSC GO stay on the list they acted on.
+#[test]
+fn a_lists_hotkey_is_a_go_on_it_and_the_active_list_stays() {
+    let mut s = show(with_keyed_list());
+    s.take_outbound();
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 1), CueState::Idle);
+    let moved = s.take_outbound().iter().any(|m| match m {
+        ServerMessage::Runtime { changes, .. } => changes.iter().any(|c| {
+            matches!(c, RuntimeChange::Playhead { list, cue, active: false }
+                if *list == second() && *cue == Some(id(12)))
+        }),
+        _ => false,
+    });
+    assert!(moved, "the move is told as a trigger's");
+    let rid = s.request_id();
+    s.send(ClientMessage::Request {
+        id: rid,
+        request: openlab_core::protocol::Request::SetShowMode { on: true },
+    });
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 12), CueState::Running);
+}
+
+/// One key on a list and on a cue of it is one thing to that cue: the press that stops the list does
+/// not start the cue again.
+#[test]
+fn one_key_on_a_list_and_on_its_cue_starts_each_once() {
+    let mut ws = with_keyed_list();
+    ws.cue_lists[1].settings.second_trigger = SecondTrigger::Stop;
+    let cue = &mut ws.cue_lists[1].cues[0];
+    cue.triggers.hotkey = Some(key("f5"));
+    cue.triggers.hotkey_enabled = true;
+    let mut s = show(ws);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 12), CueState::Idle);
+    s.run(BLOCK);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Idle, "stopped and left so");
+}
+
+/// A deleted list's key starts nothing; undone, it starts the list again.
+#[test]
+fn a_deleted_lists_hotkey_starts_nothing_until_an_undo_brings_it_back() {
+    let mut s = show(with_keyed_list());
+    ok(&mut s, Command::RemoveCueList { id: second() });
+    s.hotkey(&key("f5"));
+    assert!(s.control().is_idle());
+    undo(&mut s);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+}
+
+/// A cart's hotkey loads its cues (QLab 5 manual p. 137); a disarmed cart's does nothing and the
+/// show log says why.
+#[test]
+fn a_carts_hotkey_loads_its_cues_and_a_disarmed_ones_is_logged() {
+    let long = |n| cue(n, CueKind::Wait { duration: 60.0 });
+    let mut ws = with_cart(vec![long(1)], vec![on(long(11), 1, 1), on(long(12), 1, 2)]);
+    let mut set = ws.cue_lists[1].settings.triggers.clone();
+    set.hotkey = Some(key("f5"));
+    set.hotkey_enabled = true;
+    ws.cue_lists[1].settings.armed = false;
+    let mut s = show(ws);
+    let property = CueProperty::Triggers { value: set };
+    ok(
+        &mut s,
+        Command::SetCueListProperty {
+            id: cart(),
+            property,
+        },
+    );
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Idle);
+    let log = s.control().show_log().tail(5);
+    assert!(
+        log.iter().any(|e| e.message.contains("is disarmed")),
+        "{log:?}"
+    );
+    let property = CueProperty::Armed { value: true };
+    ok(
+        &mut s,
+        Command::SetCueListProperty {
+            id: cart(),
+            property,
+        },
+    );
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Loaded);
+    assert_eq!(state(&s, 12), CueState::Loaded);
+}
+
+/// A list's hotkey starts the cue standing by through its effects from its first sample, as a GO
+/// does, and with Hard Stop as its second trigger leaves nothing of them ringing.
+#[test]
+fn a_lists_hotkey_plays_a_cue_through_its_effects_and_hard_stops_them() {
+    let mut ws = with_keyed_list();
+    let echoing = |n| {
+        let long = wav(&vec![0.25f32; 40_000]);
+        with_effects(audio(n, &long, 0), &[echo(1, 1600, 0.0), trim(2, -6.0)])
+    };
+    ws.cue_lists[1].cues = vec![echoing(11), echoing(12)];
+    ws.cue_lists[1].settings.second_trigger = SecondTrigger::HardStop;
+    let mut s = show(ws);
+    // Its chain is built ahead, though the list is not the active one.
+    s.run(BLOCK * 40);
+    let from = s.now() as usize;
+    s.hotkey(&key("f5"));
+    s.run(4000);
+    let one = s.channel(0);
+    // The dry sound, then its echo with it, both 6 dB down.
+    let half = openlab_core::db_to_gain(-6.0);
+    assert_level(&one[from + 400..from + 1400], 0.25 * half, 0.01, "dry part");
+    assert_level(&one[from + 2400..from + 3800], 0.5 * half, 0.01, "echo");
+    s.hotkey(&key("f5"));
+    s.run(BLOCK * 6);
+    let quiet = s.now() as usize;
+    s.run(3000);
+    assert_eq!(state(&s, 11), CueState::Idle);
+    assert!(s.channel(0)[quiet..].iter().all(|x| *x == 0.0), "cut");
+    assert!(notices(&s.take_outbound(), id(11)).is_empty());
+}
+
+/// A cart's hotkey loads cues with effects and their chains: a tile started then is heard through
+/// them at once.
+#[test]
+fn a_cart_loaded_by_its_hotkey_plays_its_tiles_through_their_effects() {
+    let long = wav(&vec![0.25f32; 40_000]);
+    let tile = |n| with_effects(audio(n, &long, 0), &[trim(2, -12.0)]);
+    let mut ws = with_cart(vec![], vec![on(tile(11), 1, 1), on(tile(12), 1, 2)]);
+    let triggers = &mut ws.cue_lists[1].settings.triggers;
+    triggers.hotkey = Some(key("f5"));
+    triggers.hotkey_enabled = true;
+    let mut s = show(ws);
+    s.hotkey(&key("f5"));
+    s.run(BLOCK * 10);
+    assert_eq!(state(&s, 12), CueState::Loaded);
+    let from = start(&mut s, 12) as usize;
+    s.run(800);
+    let quieter = 0.25 * openlab_core::db_to_gain(-12.0);
+    assert_level(&s.channel(0)[from + 100..], quieter, 0.005, "its effect");
+}
+
+/// A key shared by a list and the cue standing by in it, whose second trigger is Stop, starts the
+/// cue once and does not stop it; two such lists that fade out the others both play.
+#[test]
+fn one_press_never_starts_and_stops_the_same_cue() {
+    let mut ws = with_keyed_list();
+    let mut third = ws.cue_lists[1].clone();
+    third.id = CueListId(Uuid::from_u128(952));
+    third.cues = vec![cue(21, CueKind::Wait { duration: 60.0 })];
+    ws.cue_lists.push(third);
+    for list in &mut ws.cue_lists[1..] {
+        list.settings.fade_and_stop_others.enabled = true;
+        list.settings.fade_and_stop_others.duration = 0.0;
+        let standing = &mut list.cues[0];
+        standing.triggers.hotkey = Some(key("f5"));
+        standing.triggers.hotkey_enabled = true;
+        standing.second_trigger = SecondTrigger::Stop;
+    }
+    let mut s = show(ws);
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 11), CueState::Running);
+    assert_eq!(state(&s, 21), CueState::Running);
+}
+
+/// A Stop cue and its idle target on one key: the target starts, as nothing in the press started it.
+#[test]
+fn a_stop_cue_and_its_idle_target_on_one_key_start_the_target() {
+    let target = Some(id(2));
+    let mut stop = cue(1, CueKind::Wait { duration: 1.0 });
+    stop.kind =
+        serde_json::from_value(serde_json::json!({ "type": "stop", "target": target })).unwrap();
+    let mut cues = vec![stop, cue(2, CueKind::Wait { duration: 60.0 })];
+    for c in &mut cues {
+        c.triggers.hotkey = Some(key("f5"));
+        c.triggers.hotkey_enabled = true;
+    }
+    let mut s = show(workspace(cues));
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 2), CueState::Running);
+}
+
+/// A loaded cue on the key of one that fades and stops the others is unloaded by it and starts.
+#[test]
+fn a_loaded_cue_sharing_a_key_with_a_fade_and_stop_others_cue_starts() {
+    let mut cues = [1, 2].map(|n| cue(n, CueKind::Wait { duration: 60.0 }));
+    for c in &mut cues {
+        c.triggers.hotkey = Some(key("f5"));
+        c.triggers.hotkey_enabled = true;
+    }
+    cues[0].fade_and_stop_others.enabled = true;
+    let mut s = show(workspace(cues.to_vec()));
+    s.transport(TransportAction::Load {
+        cue: id(2),
+        at: 0.0,
+    });
+    s.hotkey(&key("f5"));
+    assert_eq!(state(&s, 2), CueState::Running);
 }

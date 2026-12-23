@@ -726,12 +726,63 @@ impl DocCx<'_> {
                 None => "GO: nothing at the playhead".to_owned(),
             };
             self.record(LogKind::Go, LogLevel::Info, message, at, None);
+        } else if let TransportAction::StartList { list } = action {
+            self.observe_list_start(*list);
         } else {
             let message = match named {
                 Some(cue) => format!("{name}: {}", self.cue_label(cue)),
                 None => name,
             };
             self.record(LogKind::Transport, LogLevel::Info, message, named, None);
+        }
+    }
+
+    /// A cue list or cart is about to be started itself: what will come of it.
+    fn observe_list_start(&mut self, list: CueListId) {
+        let label = self.list_label(list);
+        let found = (self.doc.model.ws().cue_lists.iter()).find(|l| l.id == list);
+        let (armed, cart) = found.map_or((true, false), |l| (l.settings.armed, l.is_cart()));
+        let at = self.doc.model.engine().playhead(list);
+        let (level, message) = match at {
+            _ if !armed => (
+                LogLevel::Warn,
+                format!("{label} is disarmed; it does not start"),
+            ),
+            _ if cart => (LogLevel::Info, format!("{label} is started: its cues load")),
+            Some(cue) => (
+                LogLevel::Info,
+                format!("GO on {label}: {}", self.cue_label(cue)),
+            ),
+            None => (
+                LogLevel::Warn,
+                format!("GO on {label}: nothing at the playhead"),
+            ),
+        };
+        self.record(LogKind::Go, level, message, at.filter(|_| armed), None);
+    }
+
+    /// Says so when a start of a cart left cues of it unloaded.
+    pub(super) fn observe_cart_load(&mut self, list: CueListId) {
+        let left = self.doc.model.engine().cart_cues_not_loaded();
+        if left > 0 {
+            let message = format!(
+                "{}: {left} of its cues were not loaded, to leave the open shows room for what \
+                 they start; they start all the same",
+                self.list_label(list)
+            );
+            self.record(LogKind::Transport, LogLevel::Warn, message, None, None);
+        }
+    }
+
+    /// The list or cart as the log names it.
+    pub(super) fn list_label(&self, id: CueListId) -> String {
+        match (self.doc.model.ws().cue_lists.iter()).find(|l| l.id == id) {
+            Some(l) => format!(
+                "{} \"{}\"",
+                if l.is_cart() { "cart" } else { "cue list" },
+                l.name
+            ),
+            None => format!("cue list {id}"),
         }
     }
 

@@ -54,6 +54,7 @@ impl CueEngine {
         let Some(model) = cx.ws.find_cue(cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        self.touch(cue);
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
@@ -187,12 +188,14 @@ impl CueEngine {
     /// loaded, running or broken is left as it is, and a disarmed or broken cue would play
     /// nothing, so loading it would only show a loaded mark that means nothing. It loads the cue
     /// alone (a group: the children its action starts first), not the rest of its sequence.
+    /// A list set to auto-load does so for whichever cue it is.
     pub(super) fn auto_load_at_playhead(&mut self, list: CueListId, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(next) = self.playhead(list).and_then(|id| ws.find_cue(id)) else {
             return;
         };
-        if !next.auto_load
+        let whole_list = (ws.cue_lists.iter()).any(|l| l.id == list && l.settings.auto_load);
+        if !(next.auto_load || whole_list)
             || !self.is_armed(next)
             || self.slots.contains_key(&next.id)
             || self.has_problems(next.id)

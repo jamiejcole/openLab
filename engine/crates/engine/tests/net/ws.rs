@@ -124,6 +124,7 @@ fn snapshot(revision: u64) -> Snapshot {
         problems: vec![],
         group_warnings: vec![],
         playheads: vec![],
+        active_list: None,
         previewing: vec![],
         played: vec![],
         playlist_next: vec![],

@@ -130,6 +130,7 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             cues: vec![],
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         }],
     }
 }

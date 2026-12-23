@@ -1037,7 +1037,7 @@ pub enum Upsert {
         index: u64,
         cue: Box<Cue>,
     },
-    /// A list's name, number, timecode settings, cart grid and place among the lists; its cues arrive as
+    /// A list's name, number, timecode and own settings, cart grid and place among the lists; its cues arrive as
     /// `cue` upserts.
     CueList {
         id: CueListId,
@@ -1052,6 +1052,10 @@ pub enum Upsert {
         /// A cart's grid; absent: a cue list (CL-04).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cart: Option<crate::CartGrid>,
+        /// Its colour, notes, armed state, triggers and the rest of its own settings; absent: a
+        /// new list's.
+        #[serde(default, skip_serializing_if = "crate::ListSettings::is_default")]
+        settings: Box<crate::ListSettings>,
     },
     Patch {
         index: u64,
@@ -1118,6 +1122,10 @@ pub struct Snapshot {
     /// Groups with a broken descendant.
     pub group_warnings: Vec<CueId>,
     pub playheads: Vec<PlayheadEntry>,
+    /// The list a console's GO acts on; later changes come as `playhead` runtime changes with
+    /// `active`. Absent: the first that is not a cart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_list: Option<CueListId>,
     pub previewing: Vec<CueId>,
     /// Cues started since they were last reset (their rows show a second colour if they have
     /// one); later changes come as `played` runtime changes. Absent: none.

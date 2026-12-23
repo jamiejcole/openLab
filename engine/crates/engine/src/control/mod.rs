@@ -30,6 +30,7 @@ mod docs;
 mod edits;
 mod execute;
 mod faults;
+mod fire;
 mod fonts;
 mod inbox;
 pub mod inputs;
@@ -564,6 +565,8 @@ struct Engine {
     open_docs: usize,
     /// Each doc's use of the prime pool as of its last priming pass.
     primes: std::collections::BTreeMap<DocId, PrimeUse>,
+    /// Cues standing loaded in each doc: carts share one limit (`cart_room`).
+    loaded: std::collections::BTreeMap<DocId, usize>,
     /// `primes` changed since the docs' allowances were last looked at.
     primes_changed: bool,
     /// Docs installed by [`Control::open_doc`] and the request each answered (until taken).
@@ -700,8 +703,12 @@ struct Doc {
     /// The MIDI capture wait under way (`set_midi_capture`), by its number; never saved.
     midi_capture: Option<u64>,
     midi_capture_serial: u64,
-    /// The list whose playhead moved last: what a MIDI GO or playhead control acts on.
+    /// The list the operator is on: what a MIDI GO or playhead control acts on, and OSC's by the
+    /// same word (`follow_active`). The main list as the show was opened, until the operator goes
+    /// to another.
     active_list: Option<openlab_core::CueListId>,
+    /// Lists whose trigger was told to clash with a workspace control, once each.
+    clashes_told: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
     midi_reports: midi::MidiReports,
     /// The cue lists following incoming timecode (TRG-04): runtime only.
@@ -940,6 +947,7 @@ impl Control {
             next_doc: 0,
             open_docs: 0,
             primes: std::collections::BTreeMap::new(),
+            loaded: std::collections::BTreeMap::new(),
             primes_changed: false,
             opened: Vec::new(),
             listed: Vec::new(),
@@ -1406,6 +1414,7 @@ impl Doc {
             Arc::clone(&eng.net_disabled),
             eng.lookups.clone(),
         );
+        let main_list = model.ws().main_list();
         Self {
             id,
             model,
@@ -1451,7 +1460,8 @@ impl Doc {
             osc_capture_serial: 0,
             midi_capture: None,
             midi_capture_serial: 0,
-            active_list: None,
+            active_list: main_list,
+            clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
         }
@@ -1542,6 +1552,7 @@ impl Doc {
                     cue: self.model.engine().playhead(l.id),
                 })
                 .collect(),
+            active_list: self.active_list,
             previewing: self.model.engine().previewing().collect(),
             played: self.model.engine().played().collect(),
             playlist_next: self
@@ -2004,6 +2015,7 @@ mod tests {
                 }],
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             }],
         }
     }

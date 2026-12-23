@@ -685,6 +685,11 @@ pub enum RuntimeChange {
     Playhead {
         list: CueListId,
         cue: Option<CueId>,
+        /// The operator moved it (or a GoTo cue of the list the operator is on), so this is now
+        /// the active list, the one a console's GO acts on. Absent: `false`, the active list
+        /// stays the one it was.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        active: bool,
     },
     /// The cue started or stopped being previewed.
     Preview {
@@ -859,6 +864,7 @@ impl RuntimeChange {
             Action::PlayheadChanged { list, cue } => Self::Playhead {
                 list: *list,
                 cue: *cue,
+                active: false,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {

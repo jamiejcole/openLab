@@ -7,6 +7,7 @@ use openlab_audio::CommandKind;
 use openlab_core::protocol::TransportAction;
 use openlab_core::{CueId, CueState, Input, SampleTime, descendants};
 
+use super::fire::Fired;
 use super::voices::Effects;
 use super::{Control, DocCx, voices};
 
@@ -49,12 +50,23 @@ impl DocCx<'_> {
         let scope = orphan_scope(&action);
         let panic = matches!(action, TransportAction::Panic);
         self.observe_transport(&action);
+        let started = match &action {
+            TransportAction::StartList { list } => Some(*list),
+            _ => None,
+        };
         if let Some(input) = transport_input(action) {
             let input = match input {
                 Input::PanicCue { cue } if later_panic => Input::PanicCueInBatch { cue },
+                Input::StartList { list, .. } => Input::StartList {
+                    list,
+                    room: self.eng.cart_room(),
+                },
                 input => input,
             };
             self.feed(input, now);
+        }
+        if let Some(list) = started {
+            self.observe_cart_load(list);
         }
         // While no device plays a panic fade could only play once one is back, so it stops
         // everything at once: a second Panic within the fade is a hard stop (unless this one
@@ -147,27 +159,41 @@ impl Control {
     }
 
     /// App-scope hotkey (QLab 5 fires a hotkey in every open workspace, in
-    /// front or not): every cue of every doc with this hotkey starts, as the app's `start`
+    /// front or not): every cue, cue list and cart of every doc with this hotkey starts, as the app's `start`
     /// for each would. A doc whose transport keys use it starts nothing (the workspace action
     /// wins); that action is the front window's, not the engine's.
     pub fn hotkey(&mut self, hotkey: &openlab_core::Hotkey) {
         self.each_doc(|cx| {
             let now = cx.now();
-            for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
-                cx.transport(TransportAction::Start { cue }, now);
-            }
+            let ws = cx.doc.model.ws();
+            let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            cx.fire(
+                Fired {
+                    lists,
+                    cues,
+                    ..Fired::default()
+                },
+                now,
+            );
         });
         self.eng.outputs.pump();
     }
 
-    /// App-scope hotkey release: the release (`trigger_released`) of every cue of every doc
+    /// App-scope hotkey release: the release (`trigger_released`) of every cue and list of every doc
     /// with this hotkey (a cue whose second trigger is not on release ignores it).
     pub fn hotkey_released(&mut self, hotkey: &openlab_core::Hotkey) {
         self.each_doc(|cx| {
             let now = cx.now();
-            for cue in cx.doc.model.ws().cues_with_hotkey(hotkey) {
-                cx.transport(TransportAction::TriggerReleased { cue }, now);
-            }
+            let ws = cx.doc.model.ws();
+            let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            cx.fire(
+                Fired {
+                    released_lists: lists,
+                    released: cues,
+                    ..Fired::default()
+                },
+                now,
+            );
         });
         self.eng.outputs.pump();
     }
@@ -209,6 +235,9 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::Reset { cue } => Input::Reset { cue },
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
         TransportAction::TriggerReleased { cue } => Input::TriggerReleased { cue },
+        // `transport_one` gives the room there is.
+        TransportAction::StartList { list } => Input::StartList { list, room: 0 },
+        TransportAction::ListTriggerReleased { list } => Input::ListTriggerReleased { list },
         TransportAction::Preview { cue } => Input::Preview { cue },
         TransportAction::StopPreview { cue } => Input::StopPreview { cue },
     })

@@ -49,6 +49,10 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
     case revertFade(cue: ModelID)
     case triggerReleased(cue: ModelID)
+    /// Starts a cue list (a GO on it, the active list unchanged) or cart (its cues load) itself, as its
+    /// own triggers do.
+    case startList(list: ModelID)
+    case listTriggerReleased(list: ModelID)
     case preview(cue: ModelID)
     case stopPreview(cue: ModelID?)
     case goFrom(list: ModelID, cue: ModelID)
@@ -85,6 +89,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .reset(let c): return ("reset", [("cue", c)])
         case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
+        case .startList(let l): return ("start_list", [("list", l)])
+        case .listTriggerReleased(let l): return ("list_trigger_released", [("list", l)])
         case .preview(let c): return ("preview", [("cue", c)])
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
         case .goFrom(let l, let c): return ("go_from", [("list", l), ("cue", c)])
@@ -125,6 +131,8 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "reset": self = .reset(cue: try cue())
         case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())
+        case "start_list": self = .startList(list: try list())
+        case "list_trigger_released": self = .listTriggerReleased(list: try list())
         case "preview": self = .preview(cue: try cue())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
         case "go_from": self = .goFrom(list: try list(), cue: try cue())

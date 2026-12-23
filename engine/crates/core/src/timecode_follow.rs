@@ -39,7 +39,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{
-    CueId, CueList, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop, TimecodeSync,
+    CueId, CueList, CueListId, SampleTime, TimecodeFormat, TimecodeStart, TimecodeStop,
+    TimecodeSync,
 };
 
 /// Consecutive LTC frames that lock the clock.
@@ -57,6 +58,13 @@ pub const STALL_SECONDS: f64 = 0.25;
 pub const RESUME_FRAMES: f64 = 2.0;
 /// How far a reading may be from the clock and still agree, frames.
 const AGREE_FRAMES: f64 = 1.5;
+/// Code that comes back this close to where it last was has stalled there (a stutter, a dropout), and
+/// a trigger that fired less than [`REPEAT_SECONDS`] ago does not fire again as it runs on: a GO or
+/// a message already sent is not sent twice. Code that lands this little further on has run over the
+/// frames between, so what is due on them fires, cue or list. Code that comes back anywhere else was moved there (a
+/// rewind, a loop) and fires everything it reaches.
+const STALL_FRAMES: f64 = 10.0;
+const REPEAT_SECONDS: f64 = 2.0;
 /// How much of its difference from the clock each agreeing reading pulls the clock by.
 const PULL: f64 = 0.1;
 
@@ -98,6 +106,10 @@ pub enum FollowAction {
     Start {
         cue: CueId,
         offset: f64,
+    },
+    /// Start the list itself: its own trigger's frame has come.
+    StartList {
+        list: CueListId,
     },
     Pause {
         cue: CueId,
@@ -156,6 +168,11 @@ struct Pass {
     freewheel: Option<SampleTime>,
     /// Frames a day.
     day: f64,
+    /// The list's own trigger, while it is on: its frame and the list. It fires as the code runs
+    /// over the frame, and only then: the on-start choice says from where a cue whose time has
+    /// gone would be playing, which a GO has no such thing as.
+    list: Option<(f64, CueListId)>,
+    list_fired: bool,
 }
 
 impl Pass {
@@ -173,6 +190,7 @@ impl Pass {
         reach(self, u, fps, members, cues, out);
         if u >= self.day {
             self.fired.clear();
+            self.list_fired = false;
             self.reached = 0.0;
             let p = (u - self.day).min(self.day - 1.0);
             reach(self, p, fps, members, cues, out);
@@ -198,6 +216,13 @@ pub struct TimecodeFollower {
     paused: BTreeMap<CueId, (f64, f64)>,
     /// The labels the stream last said it has.
     stream: Option<(u32, bool)>,
+    /// Where the code last was.
+    last_code: Option<f64>,
+    /// The furthest frame the last pass reached.
+    left: Option<f64>,
+    /// When each trigger last fired, the list's own as `None`, while that was less than
+    /// [`REPEAT_SECONDS`] ago and the code has not been moved since.
+    due: BTreeMap<Option<CueId>, SampleTime>,
 }
 
 impl TimecodeFollower {
@@ -210,6 +235,9 @@ impl TimecodeFollower {
             pass: None,
             paused: BTreeMap::new(),
             stream: None,
+            last_code: None,
+            left: None,
+            due: BTreeMap::new(),
         }
     }
 
@@ -270,6 +298,32 @@ impl TimecodeFollower {
         sample_rate: u32,
         cues: &impl FollowCues,
     ) -> Vec<FollowAction> {
+        let mut out = self.decide(list, readings, now, heard, sample_rate, cues);
+        let wait = REPEAT_SECONDS * f64::from(sample_rate.max(1));
+        self.due
+            .retain(|_, at| *at <= now && ((now - *at) as f64) < wait);
+        out.retain(|a| match a {
+            FollowAction::Start { cue, .. } => *self.due.entry(Some(*cue)).or_insert(now) == now,
+            FollowAction::StartList { .. } => *self.due.entry(None).or_insert(now) == now,
+            // Stopped by the code, it is the code's to start again.
+            FollowAction::Stop { cue } => {
+                self.due.remove(&Some(*cue));
+                true
+            }
+            _ => true,
+        });
+        out
+    }
+
+    fn decide(
+        &mut self,
+        list: &CueList,
+        readings: &[TimecodeReading],
+        now: SampleTime,
+        heard: SampleTime,
+        sample_rate: u32,
+        cues: &impl FollowCues,
+    ) -> Vec<FollowAction> {
         let sync = &list.timecode;
         self.day = sync.format.labels().frames_per_day().max(1);
         let mut members = Members::of(list);
@@ -280,7 +334,18 @@ impl TimecodeFollower {
             if r.stream.is_some() {
                 self.stream = r.stream;
             }
-            began = self.read(*r).or(began);
+            let landed = self.read(*r);
+            if let (Some(to), Some(last)) = (landed, self.last_code)
+                && nearest(f64::from(to) - last, f64::from(self.day)).abs() > STALL_FRAMES
+            {
+                self.due.clear();
+            }
+            if let Clock::Running { frame, agreed, .. } = &self.clock
+                && *agreed == r.at
+            {
+                self.last_code = Some(*frame);
+            }
+            began = landed.or(began);
         }
         let Some(raw) = self.clock_at(now) else {
             return out;
@@ -304,10 +369,12 @@ impl TimecodeFollower {
                 // Back: the cues from the new time on may start again; none is stopped.
                 pass.fired
                     .retain(|cue| (pass.triggers.iter()).any(|&(f, c)| c == *cue && f < landing));
-            } else {
+                pass.list_fired &= pass.list.is_some_and(|(f, _)| f < landing);
+                pass.reached = landing;
+            } else if landing - pass.reached > STALL_FRAMES {
                 on_start(pass, sync, landing, p, fps, &mut members, cues, &mut out);
+                pass.reached = landing;
             }
-            pass.reached = landing;
             reach(pass, p, fps, &mut members, cues, &mut out);
         } else if p < pass.reached - pass.day / 2.0 {
             // On through midnight: the day's frames are counted on from its end.
@@ -469,6 +536,9 @@ impl TimecodeFollower {
             triggers: (frames.iter())
                 .map(|&(f, cue)| (f64::from(f), cue))
                 .collect(),
+            list: Some(&list.settings.triggers.timecode)
+                .filter(|t| t.enabled)
+                .map(|t| (f64::from(t.frame(format)), list.id)),
             ..Pass::default()
         };
         let mut stopped = BTreeSet::new();
@@ -492,7 +562,13 @@ impl TimecodeFollower {
             cues,
             stopped: &stopped,
         };
-        let (first, p) = (first.rem_euclid(pass.day), raw.rem_euclid(pass.day));
+        let (mut first, p) = (first.rem_euclid(pass.day), raw.rem_euclid(pass.day));
+        // Locked again a little past where the last pass ended: on from just after there.
+        if let Some(left) = self.left.take()
+            && (0.0..=STALL_FRAMES).contains(&(first - left))
+        {
+            first = (left + 1e-6).min(first);
+        }
         // Where the clock is, counted on from the first frame (past the day's end when the run
         // went through midnight); a clock pulled a little back from it starts from there.
         let ahead = nearest(p - first, pass.day);
@@ -531,6 +607,7 @@ impl TimecodeFollower {
             _ => p,
         };
         if let Some(pass) = self.pass.take() {
+            self.left = Some(pass.reached);
             for cue in pass.started {
                 if !cues.active(cue) {
                     continue;
@@ -557,6 +634,9 @@ impl TimecodeFollower {
         self.pass = None;
         self.paused.clear();
         self.stream = None;
+        self.left = None;
+        self.last_code = None;
+        self.due.clear();
     }
 }
 
@@ -629,6 +709,14 @@ fn reach(
     cues: &impl FollowCues,
     out: &mut Vec<FollowAction>,
 ) {
+    if let Some((f, list)) = pass.list
+        && !pass.list_fired
+        && f <= p
+        && f > pass.reached - 1e-9
+    {
+        pass.list_fired = true;
+        out.push(FollowAction::StartList { list });
+    }
     let due: Vec<(f64, CueId)> = (pass.triggers.iter().copied())
         .take_while(|&(f, _)| f <= p)
         .filter(|&(f, cue)| f > pass.reached - 1e-9 && !pass.fired.contains(&cue))

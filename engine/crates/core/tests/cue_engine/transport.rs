@@ -68,6 +68,7 @@ impl Rig {
                 cues,
                 timecode: Default::default(),
                 cart: None,
+                settings: Default::default(),
             })
             .collect();
         Self::on(ws, EngineConfig::new(RATE, lookahead, 1).unwrap())

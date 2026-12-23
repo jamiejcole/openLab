@@ -71,8 +71,9 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - A lost `model_changed` is noticed only at the next broadcast; the copy can be stale until then. For this the engine refuses `go_from` for a cue no longer on that list (`not_in_list` warning) instead of firing the old playhead cue.
 
 ## Active cue list
-- `/go` and `/playhead/next|previous` act on each doc's **active** list: the one whose playhead moved last (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
-- Every playhead move the copy hears of updates it (a cross-list GoTo makes the target list active: assumed). The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps it while the list still exists in the same workspace.
+- `/go` and `/playhead/next|previous` act on each doc's **active** list: the one the operator is on (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
+- The copy takes the active list from the engine (`snapshot.active_list`, `playhead` with `active`; rule: skill `engine-control`) and guesses nothing.
+  The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps what was set ahead unless the engine's word has changed since (`Mirror::told`).
 - Cue numbers are looked up in **all** lists at any depth (unique across the workspace).
 - No separate selection exists: selected is the playhead (QLab's default lock). `/select/...` equals `/playhead/...`; `/cue/selected/...` equals `/cue/playhead/...`.
 
@@ -109,6 +110,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/preservePitch` | flag 0/1 or boolean | Audio and Video cues only: `kind_fields` `preserve_pitch` |
 | `/cue/{number}/cartPosition` | read only | `[row, column]` of `cue.cart_position`, `[0, 0]` when none (QLab 5 manual pp. 458-461). The `/row` and `/column` selectors are 4-part addresses `OSC_DICTIONARY_SHAPES` does not hold, so they are not built |
 | `/cue_id/{list}/cartRows`, `/cartColumns` | read only | `OscShow::cart_grid`; a cue, or a list that is not a cart, has none: `error` when named by id, skipped by a pattern (`list_verb`). `/cue_id/{id}` and `/cue/{number}` name a list when no cue has that id or number (`cue_message`, `OscShow::list_by_number`); a list named so that answers nothing is `error` (pp. 478-481) |
+| `/cue/{list}/start`, `/cue_id/{list}/start` | none | `start_list`: the list or cart itself (`named_list_verb`; Q1716). `notes`, `armed` and `flagged` of a list named so are read and written (`set_cue_list_property`). A pattern does none of these |
 | `/cue/{number}/pathSmooth` | flag 0/1 or boolean | Fade and Network cues only (`error` for others): `kind_fields` `path { smooth }` (#870) |
 | `/cue/{number}/targetMode` | int 0 or 1 | Fade and Reset cues only: `kind_fields` `target_type` (`0` cue, `1` patch; QLab 5 manual p. 570); reads `0` or `1` |
 | `/cue/{number}/patchTargetID` | string (a unique id) | Fade and Reset cues only: `kind_fields` `target_patch`; reads the patch's id upper case, empty for none |

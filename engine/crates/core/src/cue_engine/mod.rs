@@ -11,11 +11,13 @@ mod control;
 mod cross_check;
 mod edits;
 mod effects;
+mod event;
 mod fade;
 mod feedback;
 mod go;
 mod group;
 mod level;
+mod list_start;
 mod live_levels;
 mod operations;
 mod others;
@@ -42,9 +44,11 @@ mod tests;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+pub use event::PlayheadMove;
 pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
+pub use list_start::MAX_CART_LOADS;
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use tails::TAIL_LIMIT_SECONDS;
@@ -101,6 +105,15 @@ pub struct CueEngine {
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
+    /// The playheads somebody moved in the last call, and who (`event.rs`).
+    moved_by: BTreeMap<CueListId, PlayheadMove>,
+    /// The cues the incoming event under way has started, or stopped by a list's second trigger
+    /// (`event.rs`).
+    event: Option<BTreeSet<CueId>>,
+    /// Cues the last start of a cart left unloaded for want of room.
+    cart_left: usize,
+    /// Those of cue lists started by a trigger, over the other lists (`list_start.rs`).
+    list_ducks: BTreeMap<CueListId, others::Duck>,
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
     /// set or a duck is in force, and costs nothing otherwise.
     duck_live: bool,
@@ -223,6 +236,10 @@ impl CueEngine {
             playlist_marks: BTreeMap::new(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
+            moved_by: BTreeMap::new(),
+            event: None,
+            cart_left: 0,
+            list_ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
             duck_owed: Vec::new(),
@@ -340,6 +357,7 @@ impl CueEngine {
             self.clock_went_back(now);
         }
         self.last_now = now;
+        self.moved_by.clear();
         // Whole-tree passes (the chain limit, following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
         // compared and, if it changed, the change is counted and followed as if signalled. The
@@ -698,7 +716,10 @@ impl CueEngine {
     fn apply(&mut self, input: Input, cx: &mut Ctx) {
         match input {
             Input::Tick => {}
-            Input::Go { list } => self.go(list, cx),
+            Input::Go { list } => {
+                self.moved_by.insert(list, PlayheadMove::Operator);
+                self.go(list, cx);
+            }
             Input::GoFrom { list, cue } => self.go_from(list, cue, cx),
             Input::Start { cue } => {
                 if self.known(cue, cx) {
@@ -710,6 +731,10 @@ impl CueEngine {
                     self.trigger_released(cue, cx);
                 }
             }
+            Input::EventBegins => self.event = Some(BTreeSet::new()),
+            Input::EventEnds => self.event = None,
+            Input::StartList { list, room } => self.start_list(list, room, cx),
+            Input::ListTriggerReleased { list } => self.list_trigger_released(list, cx),
             Input::Stop { cue, fade_out } => {
                 if self.known(cue, cx) {
                     let how = fade_out.map_or(StopHow::Ring, StopHow::Fade);

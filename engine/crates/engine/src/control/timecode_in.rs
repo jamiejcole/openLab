@@ -27,8 +27,8 @@ use openlab_core::protocol::{
     TimecodeInputStatus, TransportAction,
 };
 use openlab_core::{
-    CueEngine, CueId, CueListId, CueState, FollowAction, FollowCues, FollowState, InputPatchId,
-    MtcFrame, MtcReader, SampleTime, TimecodeFollower, TimecodeFormat, TimecodeKind,
+    CueEngine, CueId, CueListId, CueState, FollowAction, FollowCues, FollowState, Input,
+    InputPatchId, MtcFrame, MtcReader, SampleTime, TimecodeFollower, TimecodeFormat, TimecodeKind,
     TimecodeReading, Workspace, label_frame,
 };
 
@@ -472,8 +472,13 @@ impl DocCx<'_> {
         if send {
             follow.sent = Some((status.clone(), now));
         }
-        for action in actions {
-            self.timecode_action(action, format, frame, now);
+        if !actions.is_empty() {
+            // One frame of code is one event.
+            self.feed(Input::EventBegins, now);
+            for action in actions {
+                self.timecode_action(action, format, frame, now);
+            }
+            self.feed(Input::EventEnds, now);
         }
         if send {
             self.runtime(vec![RuntimeChange::TimecodeInput(status)]);
@@ -492,7 +497,8 @@ impl DocCx<'_> {
             FollowAction::Start { cue, offset } => {
                 // An earlier start of this wake may have started it (a chain, a group): a start
                 // now would be its second trigger.
-                if self.doc.model.engine().state(cue).is_active() {
+                let engine = self.doc.model.engine();
+                if engine.state(cue).is_active() || engine.event_touched(cue) {
                     return;
                 }
                 let label = self.cue_label(cue);
@@ -507,6 +513,17 @@ impl DocCx<'_> {
                     self.transport(TransportAction::Load { cue, at: offset }, now);
                 }
                 self.transport(TransportAction::Start { cue }, now);
+            }
+            FollowAction::StartList { list } => {
+                let message = format!("timecode {at}: {}", self.list_label(list));
+                self.record(
+                    LogKind::Trigger,
+                    LogLevel::Info,
+                    message,
+                    None,
+                    Some(SOURCE.to_owned()),
+                );
+                self.transport(TransportAction::StartList { list }, now);
             }
             FollowAction::Pause { cue } => self.transport(TransportAction::Pause { cue }, now),
             FollowAction::Resume { cue } => self.transport(TransportAction::Resume { cue }, now),

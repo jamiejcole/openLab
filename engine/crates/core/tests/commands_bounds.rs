@@ -720,3 +720,35 @@ fn over_the_weight_a_delete_is_taken_and_an_undo_back_over_is_refused() {
     assert_eq!(ws, after_delete);
     assert!(history.can_undo() && !history.can_redo());
 }
+
+/// The kept weight never falls below the workspace's: the first setting of a list and the first
+/// timecode setting bring their whole object into the file, and an input patch counts too.
+#[test]
+fn the_first_setting_of_a_list_weighs_what_it_adds_to_the_file() {
+    let mut ws = workspace(vec![]);
+    let mut weight = Weight::of(&ws);
+    let mut history = History::new();
+    let timecode = TimecodeSync {
+        sync: true,
+        ..TimecodeSync::default()
+    };
+    let mut patch = common::input_patch();
+    patch.name = "x".repeat(1000);
+    for command in [
+        Command::SetCueListProperty {
+            id: list_id(1),
+            property: CueProperty::Flagged { value: true },
+        },
+        Command::SetCueListTimecode {
+            id: list_id(1),
+            timecode,
+        },
+        Command::AddInputPatch { index: 0, patch },
+    ] {
+        history
+            .execute_within(&mut ws, command, None, &mut weight)
+            .unwrap();
+        let real = workspace_weight(&ws, usize::MAX).unwrap();
+        assert!(weight.bound() >= real, "{} < {real}", weight.bound());
+    }
+}

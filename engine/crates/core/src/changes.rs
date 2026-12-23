@@ -238,7 +238,8 @@ impl Command {
             | Self::SetCartGrid { id, .. }
             | Self::RenameCueList { id, .. }
             | Self::SetCueListNumber { id, .. }
-            | Self::SetCueListTimecode { id, .. } => {
+            | Self::SetCueListTimecode { id, .. }
+            | Self::SetCueListProperty { id, .. } => {
                 fp.lists.changed.insert(*id);
             }
             Self::RemoveCueList { id } => {
@@ -334,6 +335,7 @@ fn model_parts(
             index,
             timecode: l.timecode.clone(),
             cart: l.cart,
+            settings: l.settings.clone(),
         },
         upserts,
         deletes,
@@ -581,6 +583,7 @@ impl Workspace {
                     index,
                     timecode,
                     cart,
+                    settings,
                 } => {
                     let cues = match self.cue_lists.iter().position(|l| l.id == *id) {
                         Some(at) => self.cue_lists.remove(at).cues,
@@ -593,6 +596,7 @@ impl Workspace {
                         cues,
                         timecode: timecode.clone(),
                         cart: *cart,
+                        settings: settings.clone(),
                     };
                     insert_at(&mut self.cue_lists, *index, list)?;
                 }
