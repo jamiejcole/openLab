@@ -1,6 +1,6 @@
 ---
 name: video
-description: "Load when changing or reviewing video: stages, regions, output routes and their per-machine display (core video.rs, settings.rs), the stage host link (core stage_link.rs), the stage host openlab-stage (engine/crates/video), its supervisor (engine stage.rs, control/stages.rs), or video tests."
+description: "Load when changing or reviewing video: stages, regions, routes and displays (core video.rs, settings.rs), the stage link (core stage_link.rs), openlab-stage (engine/crates/video), its supervisor (engine stage.rs, control/stages.rs), video tests, effects and blends (references/effects.md)."
 ---
 
 # Video (stages and the stage host)
