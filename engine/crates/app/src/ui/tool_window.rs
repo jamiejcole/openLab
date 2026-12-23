@@ -315,6 +315,10 @@ impl<R> Default for Shown<R> {
 /// in the input so a pop-up it closes or a field it ends sees it too, and, where `undoes`, Undo or
 /// Redo by its key, taken out, unless a field being typed in keeps it for its own text.
 fn own_keys(ctx: &Context, undoes: bool) -> (usize, Option<Action>) {
+    // An open menu has the keys, Esc included.
+    if super::controls::menu_open(ctx) {
+        return (0, None);
+    }
     let typing = ctx.text_edit_focused();
     ctx.input_mut(|i| {
         let escapes = i
@@ -361,7 +365,7 @@ fn own_keys(ctx: &Context, undoes: bool) -> (usize, Option<Action>) {
 /// The panic, made after it, would come too late: egui has taken the keys from the field already,
 /// and a field that loses them sends what was typed.
 pub fn drop_typed_on_esc(ctx: &Context, win: &mut super::window::Window) {
-    if ctx.input(|i| i.key_pressed(Key::Escape)) {
+    if ctx.input(|i| i.key_pressed(Key::Escape)) && !super::controls::menu_open(ctx) {
         win.drop_typed();
     }
 }

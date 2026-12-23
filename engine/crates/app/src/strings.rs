@@ -333,6 +333,9 @@ pub fn action(action: Action) -> &'static str {
         Action::Overrides => "Output Overrides",
         Action::TimecodeStatus => menu::TIMECODE_STATUS,
         Action::About => "About openLab",
+        Action::Help => HELP_ITEM,
+        Action::CrashReports => menu::CRASH_REPORTS,
+        Action::Licences => menu::LICENCES,
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",
         Action::Save => "Save",
@@ -2043,3 +2046,10 @@ pub fn missing_found(found: usize, missing: usize) -> String {
         format!("Found {found} of {missing} missing files.")
     }
 }
+
+pub const NO_CRASH_REPORTS: &str = "There are no crash reports on this computer.";
+pub const NO_LICENCES: &str = "This copy of openLab does not contain its licence texts. They are \
+    in the source repository, in LICENSE and THIRD-PARTY-NOTICES.txt.";
+/// The help item and what it says: openLab has no help pages yet.
+pub const HELP_ITEM: &str = "openLab Help";
+pub const NO_HELP: &str = "There is no help for openLab yet.";
