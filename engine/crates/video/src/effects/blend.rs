@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The blend modes. The first sixteen formulas and the compositing rule are those of W3C
-//! "Compositing and Blending Level 1" (also in ISO 32000); Add, Subtract, Divide, Linear Burn,
-//! Linear Light, Vivid Light, Pin Light and Hard Mix are the usual image-editing definitions.
+//! The blend modes. The compositing rule and the formulas of Normal, Darken, Multiply, Color
+//! Burn, Lighten, Screen, Color Dodge, Overlay, Soft Light, Hard Light, Difference,
+//! Exclusion, Hue, Saturation, Color and Luminosity are those of W3C "Compositing and
+//! Blending Level 1" (also in ISO 32000); Add, Subtract, Divide, Linear Burn, Linear Light,
+//! Vivid Light, Pin Light and Hard Mix are the usual image-editing definitions.
 
 /// How a picture combines with what is below it. The numbers are the shader's `MODE_*`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -287,6 +289,15 @@ mod tests {
         let below = [0.9, 0.5, 0.2];
         let grey = BlendMode::Hue.blend(below, [0.1; 3]);
         assert_eq!(BlendMode::Hue.blend(below, [0.1, 0.1, 0.100_000_01]), grey);
+    }
+
+    #[test]
+    fn dodge_and_burn_at_their_ends() {
+        let grey = |mode: BlendMode, b: f32, s: f32| mode.blend([b; 3], [s; 3])[0];
+        assert_eq!(grey(BlendMode::ColorDodge, 0.5, 1.0), 1.0);
+        assert_eq!(grey(BlendMode::ColorDodge, 0.0, 1.0), 0.0);
+        assert_eq!(grey(BlendMode::ColorBurn, 1.0, 0.0), 1.0);
+        assert_eq!(grey(BlendMode::ColorBurn, 0.5, 0.0), 0.0);
     }
 
     #[test]

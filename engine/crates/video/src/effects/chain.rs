@@ -137,29 +137,29 @@ pub enum Effect {
     },
 }
 
-const AFFINE: f32 = 1.0;
-const POWER: f32 = 2.0;
-const KEY: f32 = 3.0;
-const SHUTTER: f32 = 4.0;
+pub(super) const AFFINE: f32 = 1.0;
+pub(super) const POWER: f32 = 2.0;
+pub(super) const KEY: f32 = 3.0;
+pub(super) const SHUTTER: f32 = 4.0;
 
 /// The bytes of the shader's `Op`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct OpBytes {
-    head: [f32; 4],
-    a: [f32; 4],
-    b: [f32; 4],
-    c: [f32; 4],
+    pub(super) head: [f32; 4],
+    pub(super) a: [f32; 4],
+    pub(super) b: [f32; 4],
+    pub(super) c: [f32; 4],
 }
 
 /// The bytes of the shader's `Effects`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ChainBytes {
-    count: f32,
-    mode: f32,
-    origin: [f32; 2],
-    ops: [OpBytes; MAX_EFFECTS],
+    pub(super) count: f32,
+    pub(super) mode: f32,
+    pub(super) origin: [f32; 2],
+    pub(super) ops: [OpBytes; MAX_EFFECTS],
 }
 
 type Matrix = [[f64; 3]; 3];
@@ -221,15 +221,20 @@ fn hue_matrix(degrees: f64) -> Matrix {
     ]
 }
 
-/// The stored (sRGB, IEC 61966-2-1) values of a white of `kelvin` at luminance 1: the CIE
-/// daylight locus (CIE 15) turned to linear sRGB and encoded.
-fn white(kelvin: f64) -> [f64; 3] {
+/// The x chromaticity of CIE daylight at `kelvin`: one polynomial to 7000 K, another above.
+fn daylight_x(kelvin: f64) -> f64 {
     let t = 1000.0 / kelvin;
-    let x = if kelvin <= 7000.0 {
+    if kelvin <= 7000.0 {
         0.244_063 + t * (0.099_11 + t * (2.967_8 - t * 4.607_0))
     } else {
         0.237_040 + t * (0.247_48 + t * (1.901_8 - t * 2.006_4))
-    };
+    }
+}
+
+/// The stored (sRGB, IEC 61966-2-1) values of a white of `kelvin` at luminance 1: the CIE
+/// daylight locus (CIE 15) turned to linear sRGB and encoded.
+fn white(kelvin: f64) -> [f64; 3] {
+    let x = daylight_x(kelvin);
     let y = -3.0 * x * x + 2.87 * x - 0.275;
     let (big_x, big_z) = (x / y, (1.0 - x - y) / y);
     let encode = |v: f64| {
@@ -754,6 +759,70 @@ mod tests {
         let chain = Chain::new(&[gamma(10.0), gamma(0.1)], BlendMode::Normal);
         let got = chain.apply([0.0625, 0.25, 1.0, 1.0], MID);
         assert!(close(got, [0.0625, 0.25, 1.0, 1.0]), "{got:?}");
+    }
+
+    #[test]
+    fn a_quarter_turn_of_hue_goes_one_way() {
+        let turn = one(Effect::Colour {
+            brightness: 0.0,
+            contrast: 1.0,
+            hue: 90.0,
+            saturation: 1.0,
+        });
+        let got = turn.apply([0.75, 0.5, 0.25, 1.0], MID);
+        assert!(close(got, [0.25, 0.641_75, 0.3205, 1.0]), "{got:?}");
+    }
+
+    #[test]
+    fn a_key_of_spill_alone_takes_colour_and_no_picture() {
+        let key = one(Effect::Key {
+            screen: Screen::Green,
+            threshold: 1.0,
+            softness: 0.0,
+            spill: 0.5,
+        });
+        let got = key.apply([0.2, 0.8, 0.4, 1.0], MID);
+        assert!(close(got, [0.2, 0.6, 0.4, 1.0]), "{got:?}");
+    }
+
+    /// 0.05 of the height in from the top of an ellipse's middle is a tenth of its half
+    /// height inside: a quarter of the way across a 0.2 soft edge.
+    #[test]
+    fn an_ellipse_has_a_soft_edge() {
+        let oval = one(Effect::Shutter {
+            shape: Shape::Ellipse,
+            left: 0.0,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+            softness: 0.2,
+        });
+        let alpha = oval.apply([1.0; 4], [0.5, 0.05])[3];
+        assert!((alpha - 0.25).abs() < 1e-5, "{alpha}");
+    }
+
+    /// Worked from the two published polynomials, each on its side of 7000 K (at 25 000 K
+    /// the CIE table has 0.2499).
+    #[test]
+    fn daylight_follows_each_polynomial_on_its_side_of_7000_k() {
+        for (kelvin, x) in [
+            (4000.0, 0.382_344),
+            (5000.0, 0.345_741),
+            (10_000.0, 0.278_800),
+            (25_000.0, 0.249_854),
+        ] {
+            let got = daylight_x(kelvin);
+            assert!((got - x).abs() < 2e-5, "{kelvin}: {got}");
+        }
+    }
+
+    #[test]
+    fn the_bytes_carry_where_the_copy_of_what_is_below_begins() {
+        let chain = Chain::new(&[], BlendMode::Multiply);
+        let bytes = chain.bytes([3.0, 4.0]);
+        assert_eq!(bytes.origin, [3.0, 4.0]);
+        assert_eq!(chain.bytes([0.0; 2]).origin, [0.0; 2]);
+        assert_eq!((bytes.mode, bytes.count), (2.0, 0.0));
     }
 
     #[test]

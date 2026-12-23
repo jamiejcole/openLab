@@ -7,7 +7,10 @@ use naga::back::{hlsl, msl};
 use naga::valid::{Capabilities, ValidationFlags, Validator};
 use naga::{Module, ResourceBinding};
 
+use std::mem::offset_of;
+
 use super::blend::GREY;
+use super::chain::{AFFINE, KEY, POWER, SHUTTER};
 use super::{BlendMode, ChainBytes, HLSL, MAX_EFFECTS, METAL, OpBytes};
 
 const SOURCE: &str = include_str!("../../shaders/effects.wgsl");
@@ -136,17 +139,68 @@ fn the_shader_numbers_its_modes_and_lays_its_bytes_out_as_rust_does() {
         grey,
         Some(naga::Expression::Literal(naga::Literal::F32(v))) if *v == GREY
     ));
-    let size = |name: &str| {
+    for (name, code) in [
+        ("OP_AFFINE", AFFINE),
+        ("OP_POWER", POWER),
+        ("OP_KEY", KEY),
+        ("OP_SHUTTER", SHUTTER),
+    ] {
+        assert_eq!(constant(&module, name) as f32, code, "{name}");
+    }
+    // A struct's size and its members' offsets: two members of one type swapped keep the size.
+    let layout = |name: &str| {
         let (_, ty) = (module.types.iter())
             .find(|(_, t)| t.name.as_deref() == Some(name))
             .unwrap_or_else(|| panic!("no struct {name}"));
-        match ty.inner {
-            naga::TypeInner::Struct { span, .. } => span as usize,
+        match &ty.inner {
+            naga::TypeInner::Struct { span, members } => {
+                let members: Vec<(&str, usize)> = (members.iter())
+                    .map(|m| (m.name.as_deref().unwrap_or(""), m.offset as usize))
+                    .collect();
+                (*span as usize, members)
+            }
             _ => panic!("{name} is no struct"),
         }
     };
-    assert_eq!(size("Op"), size_of::<OpBytes>());
-    assert_eq!(size("Effects"), size_of::<ChainBytes>());
+    assert_eq!(
+        layout("Op"),
+        (
+            size_of::<OpBytes>(),
+            vec![
+                ("head", offset_of!(OpBytes, head)),
+                ("a", offset_of!(OpBytes, a)),
+                ("b", offset_of!(OpBytes, b)),
+                ("c", offset_of!(OpBytes, c)),
+            ]
+        )
+    );
+    assert_eq!(
+        layout("Effects"),
+        (
+            size_of::<ChainBytes>(),
+            vec![
+                ("count", offset_of!(ChainBytes, count)),
+                ("mode", offset_of!(ChainBytes, mode)),
+                ("origin", offset_of!(ChainBytes, origin)),
+                ("ops", offset_of!(ChainBytes, ops)),
+            ]
+        )
+    );
     // The plain draw's quad (112 bytes), then `covers` and `edge`.
-    assert_eq!(size("Quad"), 128);
+    assert_eq!(
+        layout("Quad"),
+        (
+            128,
+            vec![
+                ("pos", 0),
+                ("uv", 64),
+                ("opacity", 96),
+                ("smoothed", 100),
+                ("colour", 104),
+                ("pad", 108),
+                ("covers", 112),
+                ("edge", 120),
+            ]
+        )
+    );
 }
