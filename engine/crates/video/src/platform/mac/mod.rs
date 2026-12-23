@@ -60,15 +60,15 @@ use openlab_core::stage_link::{Display, FromStage, LinkLevel, ToStage};
 use self::displays::Found;
 pub use self::gpu::Gpu;
 use crate::host::{
-    Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
-    Presented, Refresh, write_all,
+    EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
+    Platform, Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
 use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::pictures::{self, Drawable};
+use crate::platform::pictures::{self, Asked};
 use openlab_core::stage_link::{Line, read_line};
 
 pub fn run(args: Vec<String>) -> ExitCode {
@@ -278,17 +278,30 @@ impl Platform for Mac {
         let device = gpu.device().clone();
         let (media, failed) = (&mut self.media, &mut self.failed);
         let mut drawn = Vec::new();
-        let cb = gpu.draw(&drawable.texture(), layers, guides, overlay, &mut |c| {
-            drawn.push(c.picture);
-            // Shown at the next refresh: the frame due then.
-            let ahead = pictures::FRAME_AHEAD;
-            frame_of(&device, media, failed, c, ahead, false)
-        })?;
+        gpu.painter.draw_on(&display.id);
+        let made = gpu.draw(
+            &drawable.texture(),
+            layers,
+            guides,
+            overlay,
+            &mut |c, last| {
+                drawn.push(c.picture);
+                // Shown at the next refresh: the frame due then.
+                let ahead = pictures::FRAME_AHEAD;
+                frame_of(&device, media, failed, c, ahead, false, last)
+            },
+        );
+        let cb = match made {
+            // Frames still being drawn hold what it needs.
+            Err(_) if gpu.painter.may_fit_next() => return Ok(Presented::Skipped),
+            made => made?,
+        };
         for picture in drawn {
             if let Some(p) = self.media.get_mut(&picture) {
                 p.drawn_with(cb.clone());
             }
         }
+        gpu.painter.sent(cb.clone());
         let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         cb.presentDrawable(d);
         cb.commit();
@@ -302,6 +315,9 @@ impl Platform for Mac {
     fn close(&mut self, display: &str) {
         if let Some(w) = self.windows.as_mut().and_then(|w| w.open.remove(display)) {
             w.window.close();
+        }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(display);
         }
     }
 
@@ -360,8 +376,9 @@ impl Platform for Mac {
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
         let began = std::time::Instant::now();
-        let drawn = gpu.probe(size, layers, guides, points, &mut |c| {
-            frame_of(&device, media, failed, c, 0.0, true)
+        gpu.painter.draw_on("probe");
+        let drawn = gpu.probe(size, layers, guides, points, &mut |c, last| {
+            frame_of(&device, media, failed, c, 0.0, true, last)
         });
         // The main thread answers no ping while a probe draws, so a long one can get this
         // process stopped as hung before its answer is sent: said on the error output at once,
@@ -408,18 +425,41 @@ impl Platform for Mac {
     }
 
     fn close_picture(&mut self, picture: u64) {
-        self.media.remove(&picture);
+        if self.media.remove(&picture).is_some()
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
+    }
+
+    fn draws_effects(&self) -> bool {
+        self.gpu.is_ok()
+    }
+
+    fn build_effects(&mut self) -> Result<(), String> {
+        self.gpu.as_mut().map_err(|e| e.clone())?.build_effects();
+        Ok(())
+    }
+
+    fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
     }
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         let mut events = std::mem::take(&mut self.failed);
         // One that is over is let go: its decode thread ends (or, stuck, is left to end by
         // itself).
+        let before = self.media.len();
         self.media.retain(|id, picture| {
             let (became, over) = picture.events(*id);
             events.extend(became);
             !over
         });
+        if self.media.len() < before
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
         events
     }
 
@@ -465,22 +505,29 @@ impl Platform for Mac {
         let device = gpu.device().clone();
         let (media, failed) = (&mut self.media, &mut self.failed);
         let mut drawn = Vec::new();
-        let cb = gpu.draw(
+        gpu.painter.draw_on(key);
+        let made = gpu.draw(
             &drawable.texture(),
             std::slice::from_ref(layer),
             &[],
             false,
-            &mut |c| {
+            &mut |c, last| {
                 drawn.push(c.picture);
                 // The frame the displays show at the next refresh.
-                frame_of(&device, media, failed, c, pictures::FRAME_AHEAD, false)
+                let ahead = pictures::FRAME_AHEAD;
+                frame_of(&device, media, failed, c, ahead, false, last)
             },
-        )?;
+        );
+        let cb = match made {
+            Err(_) if gpu.painter.may_fit_next() => return Ok(()),
+            made => made?,
+        };
         for picture in drawn {
             if let Some(p) = self.media.get_mut(&picture) {
                 p.drawn_with(cb.clone());
             }
         }
+        gpu.painter.sent(cb.clone());
         m.drawn_with(&cb);
         let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
         cb.presentDrawable(d);
@@ -500,6 +547,9 @@ impl Platform for Mac {
     fn close_monitor(&mut self, key: MonitorKey) {
         if let Some(m) = self.windows.as_mut().and_then(|w| w.monitors.remove(&key)) {
             m.window.close();
+        }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(key);
         }
     }
 
@@ -635,7 +685,8 @@ impl Mac {
 /// A cue picture's texture at its position (plus `ahead` seconds, unless its position is
 /// already the one at the refresh it is shown at), from `media`, if a frame is
 /// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
-/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes).
+/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: no
+/// room for its texture now, unless this is the `last` time it is asked.
 fn frame_of(
     device: &gpu::Device,
     media: &mut HashMap<u64, Picture>,
@@ -643,14 +694,17 @@ fn frame_of(
     cue: &crate::host::CuePicture,
     ahead: f64,
     wait: bool,
-) -> Option<Drawable<gpu::Texture>> {
-    let source = media.get_mut(&cue.picture)?;
-    match source.drawn_for(device, cue, ahead, wait) {
+    last: bool,
+) -> Asked<gpu::Texture> {
+    let Some(source) = media.get_mut(&cue.picture) else {
+        return Ok(None);
+    };
+    match source.drawn_for(device, cue, ahead, wait, last) {
         Ok(frame) => frame,
         Err(events) => {
             media.remove(&cue.picture);
             failed.extend(events);
-            None
+            Ok(None)
         }
     }
 }
@@ -1321,6 +1375,9 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
     });
     if let Some(limit) = options.engine_silence {
         host.set_engine_silence(limit);
+    }
+    if let Some(build) = options.effects {
+        super::building::fault::set(build);
     }
     crate::host::serve(
         std::io::BufReader::new(std::io::stdin()),

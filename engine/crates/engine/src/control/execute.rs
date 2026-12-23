@@ -107,7 +107,10 @@ impl DocCx<'_> {
             self.follow(fx, now);
             let fx = self.with_auditions(now, |v, _, env, fx| v.media_ready(&key, env, fx));
             self.follow_auditions(fx, now);
-            self.release_pictures(&key, now);
+            let mut fx = Effects::default();
+            self.release_pictures(&key, now, &mut fx);
+            self.follow(fx, now);
+            self.each_audition_place(now, |cx, fx| cx.release_pictures(&key, now, fx));
         }
     }
 
@@ -271,6 +274,7 @@ impl DocCx<'_> {
                 window: self.eng.block,
                 floor,
             };
+            self.doc.voices.hold_together(actions.iter());
             for ((action, picture), held) in actions.iter().zip(&pictures).zip(&hold) {
                 if let Some(mut change) =
                     RuntimeChange::from_action(action, self.doc.model.engine())
@@ -441,11 +445,11 @@ impl DocCx<'_> {
             }
         }
         for (run, at, frames) in late {
-            self.picture_late(run, at, frames, &mut feedback);
+            self.at_run(run, |cx| cx.picture_late(run, at, frames, &mut feedback));
         }
         // After the late ones: a picture takes its hand-over from where those leave it.
         for (run, news) in hand_overs {
-            self.picture_hand_over(run, news, &mut feedback);
+            self.at_run(run, |cx| cx.picture_hand_over(run, news, &mut feedback));
         }
         for message in warnings {
             self.log(LogLevel::Warn, message);

@@ -6,11 +6,9 @@
 
 use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::{EffectsState, ToStage, effect_range};
-use openlab_core::{
-    CueId, EffectId, EffectKind, LevelParam, Medium, ParamValue, PictureLook, PictureRamp,
-};
+use openlab_core::{CueId, LevelParam, Medium, ParamValue, PictureLook, PictureRamp};
 
-use super::{DocCx, DocId, Effects, Engine, Live};
+use super::{DocCx, DocId, Effects, Engine, Live, Place};
 
 /// Whether `param` is a value of the picture: of its geometry, or of one of its effects.
 pub(super) fn is_drawn(param: LevelParam) -> bool {
@@ -105,15 +103,6 @@ pub(super) fn ramp_message(picture: u64, param: LevelParam, ramp: PictureRamp) -
     }
 }
 
-/// Whether two looks have the same effects in the same order, whatever their values and
-/// switches: the ramps sent for the one then go on in the other (`ToStage::Geometry`).
-pub(super) fn same_chain(a: &PictureLook, b: &PictureLook) -> bool {
-    fn chain(look: &PictureLook) -> impl Iterator<Item = (EffectId, Option<EffectKind>)> {
-        look.picture_effects.iter().map(|e| (e.id, e.kind()))
-    }
-    chain(a).eq(chain(b))
-}
-
 /// Why a picture is drawn without its blend mode and effects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum NotDrawn {
@@ -123,7 +112,7 @@ pub(super) enum NotDrawn {
     Crashed,
     /// Left out while a display skips frames.
     Overloaded,
-    /// This picture's alone could not be drawn.
+    /// This picture's alone are not all drawn: its effects may be, without its blend mode.
     Picture,
 }
 
@@ -146,6 +135,11 @@ impl StageEffects {
         self.can = can;
         self.out = None;
         self.overload_told.clear();
+    }
+
+    /// Whether the stage host that is up, or was last, was given any.
+    pub(in crate::control) fn drawn(&self) -> bool {
+        self.can && !self.crashed
     }
 
     /// Why `l`'s are not drawn, if they are not, with the stage host's own words.
@@ -190,7 +184,8 @@ fn notice(why: NotDrawn, reason: Option<&str>) -> (&'static str, String) {
         ),
         NotDrawn::Picture => (
             "video_effects_failed",
-            "the cue's blend mode and video effects could not be drawn, so it plays without them",
+            "the cue's blend mode and video effects are not all drawn, so it plays without what is \
+             missing",
         ),
     };
     match reason {
@@ -217,13 +212,13 @@ impl Engine {
             return;
         }
         // One it was given none to draw has nothing to say of them.
-        if !self.stages.effects.can {
+        if !self.stages.link.effects.can {
             return;
         }
         if out.is_none() {
-            self.stages.effects.overload_told.clear();
+            self.stages.link.effects.overload_told.clear();
         }
-        let was = std::mem::replace(&mut self.stages.effects.out, out);
+        let was = std::mem::replace(&mut self.stages.link.effects.out, out);
         if was.as_ref().map(|(state, _)| *state) == (state != EffectsState::Drawn).then_some(state)
         {
             return;
@@ -234,7 +229,7 @@ impl Engine {
                 "blend modes and video effects are drawn again".to_owned(),
             ),
             EffectsState::Unavailable => {
-                let why = (self.stages.effects.out.as_ref())
+                let why = (self.stages.link.effects.out.as_ref())
                     .and_then(|(_, reason)| reason.as_deref())
                     .unwrap_or("no reason given");
                 (
@@ -247,7 +242,10 @@ impl Engine {
                 "a display skips frames, so blend modes and video effects are left out".to_owned(),
             ),
         };
-        self.report_line(level, text);
+        match self.place() {
+            Place::Windows => self.audition_line(level, &text),
+            _ => self.report_line(level, text),
+        }
     }
 }
 
@@ -270,7 +268,7 @@ impl DocCx<'_> {
         let doc = self.doc.id;
         let stages = &mut self.eng.stages;
         // One not up, or with no video at all, says so for itself.
-        if !stages.up || stages.video != Some(true) {
+        if !stages.link.up || stages.link.video != Some(true) {
             return;
         }
         for l in self.eng.pictures.live.values_mut() {
@@ -278,7 +276,7 @@ impl DocCx<'_> {
             if !plays || !matches!(&l.load, ToStage::Load { look, .. } if look.is_seen()) {
                 continue;
             }
-            let Some((why, reason)) = stages.effects.not_drawn(l) else {
+            let Some((why, reason)) = stages.link.effects.not_drawn(l) else {
                 continue;
             };
             if l.told.contains(&why) {
@@ -288,8 +286,8 @@ impl DocCx<'_> {
             l.told.push(why);
             if why != NotDrawn::Overloaded {
                 fx.notices.push((code, text, Some(l.cue)));
-            } else if !stages.effects.overload_told.contains(&doc) {
-                stages.effects.overload_told.push(doc);
+            } else if !stages.link.effects.overload_told.contains(&doc) {
+                stages.link.effects.overload_told.push(doc);
                 fx.notices.push((code, text, None));
             }
         }

@@ -1050,7 +1050,7 @@ fn an_audition_the_binary_refuses_says_why_and_leaves_the_show_alone() {
     let mut rig = stage_and_phones(vec![follow(1), follow(2), sound(4), sound(3)]);
     rig.start(0, 3);
     rig.audition(0, 1);
-    for (n, why) in [(1, AuditionLimit::Picture), (2, AuditionLimit::Room)] {
+    for (n, why) in [(1, AuditionLimit::Window), (2, AuditionLimit::Room)] {
         let (cue, run) = (id(n), rig.audition_run(n));
         let out = rig.at(100, Input::AuditionRefused { cue, run, why });
         house_untouched(&out);

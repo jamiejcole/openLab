@@ -64,15 +64,15 @@ pub use self::gpu::Gpu;
 use self::monitor::{Monitor, Monitors, frame_of};
 use self::output::Output;
 use crate::host::{
-    Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
-    Presented, Refresh, write_all,
+    EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
+    Platform, Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
 use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::pictures::{self, Drawable};
+use crate::platform::pictures::{self, Asked};
 
 #[cfg(test)]
 pub use gpu::{Device, Texture};
@@ -173,6 +173,8 @@ const REVIVE_EVERY: Duration = Duration::from_secs(1);
 /// The Windows platform: the graphics card, and the output windows (none when offscreen).
 pub struct Win {
     gpu: Result<Gpu, String>,
+    /// What draws effects and blend modes is wanted (`Platform::build_effects`).
+    effects: bool,
     /// When the graphics card was last replaced, or looked for.
     revived_at: Option<Instant>,
     windows: Option<Windows>,
@@ -245,6 +247,7 @@ impl Win {
     fn new(windows: Option<Windows>) -> Self {
         Self {
             gpu: Gpu::new(),
+            effects: false,
             revived_at: None,
             windows,
             media: HashMap::new(),
@@ -319,8 +322,11 @@ impl Win {
         // The old one goes first: the driver may hold one more back while it lives.
         self.gpu = Err("the graphics card is gone".into());
         self.gpu = Gpu::new();
-        if self.gpu.is_err() {
+        let Ok(gpu) = &mut self.gpu else {
             return;
+        };
+        if self.effects {
+            gpu.build_effects();
         }
         let ids: Vec<u64> = self.media.keys().copied().collect();
         for id in ids {
@@ -388,10 +394,17 @@ impl Win {
         }
         let target = w.chain(&device)?.target()?;
         let (media, failed) = (&mut self.media, &mut self.failed);
-        gpu.draw(&target, size, layers, guides, overlay, &mut |c| {
+        gpu.painter.draw_on(&display.id);
+        let made = gpu.draw(&target, size, layers, guides, overlay, &mut |c, last| {
             // Shown at the next refresh: the frame due then.
-            frame_of_cue(&device, media, failed, c, pictures::FRAME_AHEAD, false)
-        })?;
+            let ahead = pictures::FRAME_AHEAD;
+            frame_of_cue(&device, media, failed, c, ahead, false, last)
+        });
+        match made {
+            // Frames still being drawn hold what it needs.
+            Err(_) if gpu.painter.may_fit_next() => return Ok(Presented::Skipped),
+            made => made?,
+        }
         w.chain(&device)?.present(false)?;
         let back = self.standing_back.as_deref() == Some(display.id.as_str()) && !overlay;
         w.show(back);
@@ -424,15 +437,23 @@ impl Win {
         };
         let (target, size) = (chain.target()?, chain.size());
         let (media, failed) = (&mut self.media, &mut self.failed);
-        gpu.draw(
+        gpu.painter.draw_on(key);
+        let made = gpu.draw(
             &target,
             size,
             std::slice::from_ref(layer),
             &[],
             false,
             // The frame the displays show at the next refresh.
-            &mut |c| frame_of_cue(&device, media, failed, c, pictures::FRAME_AHEAD, false),
-        )?;
+            &mut |c, last| {
+                let ahead = pictures::FRAME_AHEAD;
+                frame_of_cue(&device, media, failed, c, ahead, false, last)
+            },
+        );
+        match made {
+            Err(_) if gpu.painter.may_fit_next() => return Ok(()),
+            made => made?,
+        }
         chain.present(true)
     }
 
@@ -447,7 +468,8 @@ impl Win {
 /// A cue picture's texture at its position (plus `ahead` seconds, unless its position is
 /// already the one at the refresh it is shown at), from `media`, if a frame is
 /// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
-/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes).
+/// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes). An error: no
+/// room for its texture now, unless this is the `last` time it is asked.
 fn frame_of_cue(
     device: &gpu::Device,
     media: &mut HashMap<u64, Held>,
@@ -455,14 +477,17 @@ fn frame_of_cue(
     cue: &crate::host::CuePicture,
     ahead: f64,
     wait: bool,
-) -> Option<Drawable<gpu::Texture>> {
-    let source = &mut media.get_mut(&cue.picture)?.picture;
-    match source.drawn_for(device, cue, ahead, wait) {
+    last: bool,
+) -> Asked<gpu::Texture> {
+    let Some(source) = media.get_mut(&cue.picture) else {
+        return Ok(None);
+    };
+    match source.picture.drawn_for(device, cue, ahead, wait, last) {
         Ok(frame) => frame,
         Err(events) => {
             media.remove(&cue.picture);
             failed.extend(events);
-            None
+            Ok(None)
         }
     }
 }
@@ -507,6 +532,9 @@ impl Platform for Win {
             w.open.remove(display);
             w.keep_awake();
         }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(display);
+        }
     }
 
     fn mask_decoder(&self) -> Option<crate::mask::Decoder> {
@@ -527,8 +555,9 @@ impl Platform for Win {
         let (media, failed) = (&mut self.media, &mut self.failed);
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
-        gpu.probe(size, layers, guides, points, &mut |c| {
-            frame_of_cue(&device, media, failed, c, 0.0, true)
+        gpu.painter.draw_on("probe");
+        gpu.probe(size, layers, guides, points, &mut |c, last| {
+            frame_of_cue(&device, media, failed, c, 0.0, true, last)
         })
     }
 
@@ -614,18 +643,43 @@ impl Platform for Win {
     }
 
     fn close_picture(&mut self, picture: u64) {
-        self.media.remove(&picture);
+        if self.media.remove(&picture).is_some()
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
+    }
+
+    fn draws_effects(&self) -> bool {
+        self.gpu.as_ref().is_ok_and(Gpu::draws_effects)
+    }
+
+    fn build_effects(&mut self) -> Result<(), String> {
+        // Built again for each graphics card in another's place (`revive`).
+        self.effects = true;
+        self.gpu.as_mut().map_err(|e| e.clone())?.build_effects();
+        Ok(())
+    }
+
+    fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
+        (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
     }
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         let mut events = std::mem::take(&mut self.failed);
         // One that is over is let go: its decode thread ends (or, stuck, is left to end by
         // itself).
+        let before = self.media.len();
         self.media.retain(|id, held| {
             let (became, over) = held.picture.events(*id);
             events.extend(became);
             !over
         });
+        if self.media.len() < before
+            && let Ok(gpu) = &mut self.gpu
+        {
+            gpu.painter.picture_gone();
+        }
         events
     }
 
@@ -672,6 +726,9 @@ impl Platform for Win {
             && let (Some(monitors), Some(m)) = (&w.monitors, w.shown.remove(&key))
         {
             monitors.close(m);
+        }
+        if let Ok(gpu) = &mut self.gpu {
+            gpu.painter.target_gone(key);
         }
     }
 
@@ -926,6 +983,8 @@ fn windowed() -> ExitCode {
                 }
             }
             host.draw_due(&mut out);
+            // Before the frame: the engine has `hello` before anything is built after it.
+            send(std::mem::take(&mut out));
         }
         let by_refresh = REFRESHED.swap(false, Ordering::AcqRel);
         if TIMER.swap(false, Ordering::AcqRel) || by_refresh {
@@ -963,6 +1022,9 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
     let mut host = Host::new(win);
     if let Some(limit) = options.engine_silence {
         host.set_engine_silence(limit);
+    }
+    if let Some(build) = options.effects {
+        super::building::fault::set(build);
     }
     crate::host::serve(
         std::io::BufReader::new(std::io::stdin()),
@@ -1077,7 +1139,9 @@ mod tests {
             pass: 0,
             opacity: 1.0,
             at_refresh: false,
+            look: Default::default(),
             geometry: VideoGeometry::default(),
+            guest: false,
         };
         let size = (card::WIDTH as u32, card::HEIGHT as u32);
         let display = Display {

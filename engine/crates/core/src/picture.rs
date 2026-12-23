@@ -6,7 +6,8 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
-use crate::effects::Effects;
+use crate::effects::{EffectKind, Effects};
+use crate::model::EffectId;
 
 /// The blend mode and effects of a picture, stored as fields of the cue's kind; a field missing
 /// from a file is its default (normal, no effects).
@@ -33,6 +34,15 @@ impl PictureLook {
     pub fn is_seen(&self) -> bool {
         !self.blend_mode.is_normal()
             || (self.picture_effects.iter()).any(|e| e.on && e.kind().is_some())
+    }
+
+    /// Whether both have the same effects in the same order, whatever their values and
+    /// switches: the ramps of the one then go on in the other (`stage_link`'s `geometry`).
+    pub fn same_effects(&self, other: &Self) -> bool {
+        fn chain(look: &PictureLook) -> impl Iterator<Item = (EffectId, Option<EffectKind>)> {
+            look.picture_effects.iter().map(|e| (e.id, e.kind()))
+        }
+        chain(self).eq(chain(other))
     }
 }
 

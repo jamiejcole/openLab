@@ -16,8 +16,9 @@ use openlab_core::protocol::{
     ServerMessage, TransportAction,
 };
 use openlab_core::{
-    CollabKey, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState, GroupMode,
-    MediaRef, Position, SecondTrigger, Workspace, WorkspaceSetting,
+    CollabKey, CollabRight, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState,
+    GroupMode, MediaRef, Position, SecondTrigger, Workspace, WorkspaceSetting, message_class,
+    rights_in_force,
 };
 use openlab_engine::control::guests::HostLink;
 use openlab_engine::control::guests::{
@@ -1053,8 +1054,8 @@ fn each_person_undoes_their_own_edits() {
     assert_eq!(panic_duration(&r), 0.1);
 }
 
-/// A guest is never told where the show is on the disk, nor what other shows are doing: not by a
-/// broadcast, an answer, or a failure's text.
+/// A guest is never told where the show is on the disk, what other shows are doing, nor an OSC
+/// passcode: not by a broadcast, an answer, or a failure's text.
 #[test]
 fn everything_a_guest_is_sent_is_filtered() {
     let mut r = rig(vec![audio(1, Path::new("/private/a.wav"), 0)]);
@@ -1062,6 +1063,11 @@ fn everything_a_guest_is_sent_is_filtered() {
     let second = r.s.open_doc(DocSource::New).unwrap();
     r.s.take_outbound();
     r.host_edit(rename(1, "x"));
+    r.host_edit(Command::AddOscPasscode {
+        index: 0,
+        passcode: "8317".into(),
+        rights: crate::common::rights(true, true, true),
+    });
     let id = r.s.request_id();
     r.s.send_doc(
         second,
@@ -1097,7 +1103,7 @@ fn everything_a_guest_is_sent_is_filtered() {
     let folder = r.env.root.path().to_str().unwrap().to_owned();
     for message in &sent {
         let text = serde_json::to_string(message).unwrap();
-        for secret in [folder.as_str(), "/private"] {
+        for secret in [folder.as_str(), "/private", "8317"] {
             assert!(!text.contains(secret), "{text}");
         }
         assert!(!matches!(
@@ -1448,7 +1454,10 @@ fn a_panic_shares_no_queue_with_anything() {
     assert!(matches!(g.answer_to(panic), Some(Outcome::Ok(_))));
     assert!(g.send(transport(TransportAction::HardStopAll), now));
     assert!(g.send(transport(start_cue(2)), now));
-    r.s.tick();
+    // After every stop sent before it: a wake carries out a thousand.
+    for _ in 0..17 {
+        r.s.tick();
+    }
     assert!(r.active(2));
 }
 
@@ -1540,6 +1549,276 @@ fn what_a_guests_message_costs_is_bounded_on_every_path() {
         .filter(|c| c.flagged)
         .count();
     assert!((700..1000).contains(&flagged), "{flagged}");
+}
+
+/// Letting go of a trigger that starts its cue again is a start, and waits as one: however many
+/// come, from a guest that may only watch too, few wait, and what it sends next has its turn.
+#[test]
+fn releases_that_start_a_cue_again_pile_up_nowhere() {
+    let mut again = long(1);
+    again.second_trigger = SecondTrigger::HardStopAndRestart;
+    again.second_trigger_on_release = true;
+    let mut r = rig(vec![again, long(2)]);
+    let mut g = r.join(1, openlab_core::NEW_GUEST_RIGHTS);
+    g.outputs();
+    let release = |id| ClientMessage::Transport {
+        id,
+        action: released(1),
+    };
+    let now = Some(r.door.clock().now_ms());
+    for _ in 0..3 {
+        for _ in 0..5000 {
+            g.send(release, now);
+        }
+        for _ in 0..10 {
+            r.s.tick();
+            r.wait(5);
+        }
+    }
+    let flag = set(2, CueProperty::Flagged { value: true });
+    assert!(g.send(|id| edit(id, flag), None));
+    for _ in 0..50 {
+        r.s.tick();
+        r.wait(5);
+    }
+    assert!(r.cue(2).flagged, "it waits behind thousands of releases");
+    assert!(!r.active(1));
+}
+
+/// A wake does one dear thing for guests, however what they sent hangs together: not the starts a
+/// stop waits for one after another, nor a read on top of them.
+#[test]
+fn a_wake_does_one_dear_piece_of_guests_work() {
+    let mut r = rig((1..=6).map(long).collect());
+    let mut g = r.join(1, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    start(&mut r.s, 6);
+    g.outputs();
+    let list = list_id();
+    let now = Some(r.door.clock().now_ms());
+    let ask = |id| ClientMessage::Request {
+        id,
+        request: Request::Snapshot,
+    };
+    assert!(g.send(ask, None));
+    assert!(g.send(transport(start_cue(3)), now) && g.send(transport(start_cue(4)), now));
+    let go = TransportAction::Go {
+        list,
+        audition: false,
+    };
+    assert!(g.send(transport(go), now));
+    assert!(g.send(transport(TransportAction::HardStop { cue: id(6) }), now));
+    // Whatever is done takes 3 ms.
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    r.s.tick();
+    assert_eq!(g.results().len(), 1);
+    r.s.tick();
+    assert_eq!(g.results().len(), 1);
+    step.store(0, Ordering::Release);
+    for _ in 0..5 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert_eq!(g.results(), [Ok(()); 3]);
+    assert!(r.active(3) && r.active(4) && !r.active(6));
+}
+
+/// Every message, request, action and command the protocol has a sample of (and it has one of each
+/// kind there is), from a guest without the right for it: refused by its reason, and nothing of
+/// the show, this computer's settings or its files changes. With every right, what is the show
+/// computer's alone is refused all the same, and each of the others is answered once.
+#[test]
+fn every_message_without_its_right_changes_nothing() {
+    let folder = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/protocol/client"
+    );
+    let mut samples: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    samples.sort();
+    let samples: Vec<_> = (samples.iter())
+        .map(|path| {
+            let name = path.file_stem().unwrap().to_str().unwrap().to_owned();
+            let text = std::fs::read_to_string(path).unwrap();
+            let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+            (name, json)
+        })
+        .collect();
+    let with_id = |sample: &serde_json::Value, id: RequestId| -> ClientMessage {
+        let mut sample = sample.clone();
+        if sample.get("id").is_some() {
+            sample["id"] = id.0.into();
+        }
+        serde_json::from_value(sample).unwrap()
+    };
+
+    let mut r = rig(vec![hold(1), long(2), cue(10, CueKind::Memo), long(11)]);
+    r.host(Request::Save);
+    r.s.settle_media();
+    let state = |r: &Rig| {
+        let control = r.s.control();
+        let files = crate::common::names(&r.env.show_dir());
+        let playhead = control.engine().playhead(list_id());
+        (
+            (control.workspace().clone(), control.machine().clone()),
+            (files, playhead, control.engine().has_active_cues()),
+        )
+    };
+    let mut refusals = 0;
+    for (show_mode, given) in [
+        (false, openlab_core::NEW_GUEST_RIGHTS),
+        (false, EDIT),
+        (false, CONTROL),
+        (true, CollabRights::ALL),
+        (false, CollabRights::ALL),
+    ] {
+        r.host(Request::SetShowMode { on: show_mode });
+        let mut g = r.join(1, given);
+        let before = state(&r);
+        for (name, sample) in &samples {
+            let id = g.id();
+            let message = with_id(sample, id);
+            let class = message_class(&message, r.s.control().workspace());
+            let right = class.right();
+            let allowed = rights_in_force(given, show_mode);
+            if message.request_id().is_none() || right.is_some_and(|right| allowed.allows(right)) {
+                continue;
+            }
+            let expected = match right {
+                None => ErrorCode::HostOnly,
+                _ if show_mode => ErrorCode::ShowModeViewOnly,
+                Some(CollabRight::Edit) => ErrorCode::NeedsEdit,
+                Some(_) => ErrorCode::NeedsControl,
+            };
+            assert_eq!(r.answer(&mut g, message), Err(expected), "{name}");
+            assert!(state(&r) == before, "{name} changed something");
+            refusals += 1;
+        }
+    }
+    assert!(refusals > 3 * samples.len(), "{refusals}");
+
+    let mut g = r.join(1, CollabRights::ALL);
+    for (name, sample) in &samples {
+        let id = g.id();
+        let message = with_id(sample, id);
+        if message.request_id().is_none() {
+            continue;
+        }
+        let now = r.door.clock().now_ms();
+        if let Err(refused) = g.line.send(message, Some(now)) {
+            assert!(code(outcome(Some(&refused))).is_err(), "{name}");
+            continue;
+        }
+        let mut answers = 0;
+        for _ in 0..2000 {
+            r.s.wait_step();
+            r.s.tick();
+            // A snapshot is had once in five seconds.
+            r.wait(1000);
+            answers += g.results().len();
+            if answers > 0 {
+                break;
+            }
+        }
+        r.s.tick();
+        answers += g.results().len();
+        assert_eq!(answers, 1, "{name}");
+    }
+    r.s.shutdown();
+}
+
+/// One guest's stops without end, each dear, keep neither another's edits and GOs waiting nor a
+/// start of its own from coming after the stop it was sent after.
+#[test]
+fn stops_without_end_keep_nobody_elses_work_waiting() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    let many = |n| {
+        let actions = (0..n).map(|n| TransportAction::HardStop { cue: id(100 + n) });
+        let actions = actions.collect();
+        transport(TransportAction::Batch { actions })
+    };
+    start(&mut r.s, 1);
+    // All the stops of a wake are used up when the turn comes to the other's.
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(many(1000), now));
+    assert!(b.send(stop(1), now) && b.send(transport(start_cue(1)), now));
+    r.s.tick();
+    r.s.tick();
+    assert!(r.sounds_on(1), "started again after the stop");
+
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    let now = Some(r.door.clock().now_ms());
+    assert!(b.send(|id| edit(id, rename(2, "b")), now) && b.send(transport(start_cue(3)), now));
+    for _ in 0..40 {
+        for _ in 0..3 {
+            a.send(stop(4), None);
+        }
+        r.s.tick();
+    }
+    assert_eq!(r.cue(2).name, "b");
+    assert!(r.active(3));
+}
+
+/// Stops that took up a wake let the other work go first in the next, but no start its own later
+/// stop is meant for: that is called off and never sounds.
+#[test]
+fn a_start_its_own_stop_is_meant_for_never_plays_behind_anothers_stops() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let stop = |n| transport(TransportAction::HardStop { cue: id(n) });
+    let step = Arc::clone(&r.time.step_ms);
+    b.outputs();
+    let now = Some(r.door.clock().now_ms());
+    step.store(3, Ordering::Release);
+    assert!(a.send(stop(3), now) && a.send(stop(4), now));
+    assert!(b.send(transport(start_cue(1)), now) && b.send(stop(1), now));
+    for _ in 0..6 {
+        r.s.tick();
+        assert!(!r.active(1));
+    }
+    assert_eq!(b.results(), [Err(ErrorCode::CommandRefused), Ok(())]);
+}
+
+/// A stop of the whole show that took its time is a wake's dear piece: no start, edit or read
+/// follows it there. A stop of a cue does, however long that one took.
+#[test]
+fn nothing_but_a_stop_follows_a_dear_stop_of_the_whole_show() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let mut b = r.join(2, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    start(&mut r.s, 1);
+    start(&mut r.s, 2);
+    a.outputs();
+    b.outputs();
+    let now = Some(r.door.clock().now_ms());
+    let step = Arc::clone(&r.time.step_ms);
+    step.store(3, Ordering::Release);
+    assert!(a.send(transport(TransportAction::PauseAll), now));
+    assert!(a.send(transport(TransportAction::ResumeAll), now));
+    r.s.tick();
+    assert_eq!(a.results(), [Ok(())]);
+    assert_eq!(r.s.control().engine().state(id(1)), CueState::Paused);
+    r.s.tick();
+    assert_eq!(a.results(), [Ok(())]);
+    assert_ne!(r.s.control().engine().state(id(1)), CueState::Paused);
+
+    let now = Some(r.door.clock().now_ms());
+    assert!(a.send(transport(TransportAction::PauseAll), now));
+    assert!(b.send(transport(TransportAction::HardStop { cue: id(2) }), now));
+    r.s.tick();
+    assert!(!r.active(2));
+    assert_eq!((a.results(), b.results()), (vec![Ok(())], vec![Ok(())]));
 }
 
 /// Even a guest that may only watch writes notes, in Show Mode too: long ones to many cues at
@@ -2210,12 +2489,28 @@ fn a_hostile_or_deaf_guest_costs_its_own_link_only() {
         proof: None,
     });
     let frame = [b' '; 16 * 1024];
+    let deep = |inner: &str, by: &str| {
+        let (open, close) = by.split_once('|').unwrap();
+        format!("{}{inner}{}", open.repeat(200), close.repeat(200))
+    };
+    let deep = format!(
+        r#"{{"type":"command","id":1,"command":{}}}"#,
+        deep("", r#"{"type":"transaction","commands":[|]}"#)
+    );
+    let deep = deep.into_bytes();
     for bad in [
         vec![hello],
         vec![FromGuest::Join { workspace: None }],
         vec![FromGuest::Pong { seq: 99 }],
         vec![part(End::Whole, b"{\"type\":\"nothing\"}")],
         vec![part(End::Whole, &[0xff])],
+        // Deeper than any message, and one that ends in the middle of itself.
+        vec![
+            part(End::More, &[b'['; 16 * 1024]),
+            part(End::Whole, &[b'['; 16 * 1024]),
+        ],
+        vec![part(End::Whole, &deep)],
+        vec![part(End::Whole, &save[..20])],
         // Longer than any message, in parts.
         vec![part(End::More, &frame); 65],
         // More requests than are ever let wait, and no answer read.
@@ -2250,5 +2545,107 @@ fn a_hostile_or_deaf_guest_costs_its_own_link_only() {
     let again = l.seat(known);
     assert!(l.seated());
     drop(again);
+    l.r.s.shutdown();
+}
+
+/// What is allowed is judged once a message is whole and its turn has come: Show Mode, or a right
+/// taken away, between its first part and its last counts, and what names no cue or list of this
+/// show is refused. Ids used twice are answered twice, and a message that is taken back is
+/// none.
+#[test]
+fn rights_taken_away_in_the_middle_of_a_message_count() {
+    let mut l = linked(vec![long(1), long(2)]);
+    let joining = l.listener.state().code.unwrap();
+    let mut joined = l.seat(Credential::Code(joining));
+    let guests = &l.r.s.control().machine().collaboration.guests;
+    let key = guests.keys().next().unwrap().clone();
+    let give = |l: &mut Linked, rights| {
+        let key = key.clone();
+        l.r.host(Request::SetGuestRights { key, rights });
+    };
+    give(&mut l, CollabRights::ALL);
+    let part = |end, text: &str| FromGuest::Part {
+        stream: Stream::Ordered,
+        end,
+        sent: None,
+        bytes: text.as_bytes().to_vec(),
+    };
+    let halves = |command| {
+        let text = serde_json::to_string(&edit(RequestId(7), command)).unwrap();
+        let (a, b) = text.split_at(text.len() / 2);
+        (part(End::More, a), part(End::Whole, b))
+    };
+    // Says `what`, and gives back the answers it gets to `count` messages.
+    let say = |l: &mut Linked, mut joined: Joined, what: Vec<FromGuest>, count: usize| {
+        l.beside("answers", async move {
+            for frame in &what {
+                joined.say(frame).await.unwrap();
+            }
+            let mut answers = Vec::new();
+            while answers.len() < count {
+                if let FromHost::Part { bytes, .. } = joined.hear().await.unwrap()
+                    && let Ok(ServerMessage::Result { id, outcome }) =
+                        serde_json::from_slice(&bytes)
+                {
+                    assert_eq!(id, RequestId(7));
+                    answers.push(code(outcome));
+                }
+            }
+            (joined, answers)
+        })
+    };
+    // A person's next edit is due some time after the last.
+    l.r.time.step_ms.store(1, Ordering::Release);
+    let mut answers;
+    let (first, last) = halves(rename(1, "a"));
+    (joined, _) = say(&mut l, joined, vec![first], 0);
+    l.r.host(Request::SetShowMode { on: true });
+    (joined, answers) = say(&mut l, joined, vec![last], 1);
+    assert_eq!(answers, [Err(ErrorCode::ShowModeViewOnly)]);
+    l.r.host(Request::SetShowMode { on: false });
+
+    let (first, last) = halves(rename(1, "b"));
+    (joined, _) = say(&mut l, joined, vec![first], 0);
+    give(&mut l, CONTROL);
+    (joined, answers) = say(&mut l, joined, vec![last], 1);
+    assert_eq!(answers, [Err(ErrorCode::NeedsEdit)]);
+    give(&mut l, CollabRights::ALL);
+
+    let (first, _) = halves(rename(1, "c"));
+    let taken_back = part(End::TakenBack, "");
+    let whole =
+        |message: &ClientMessage| part(End::Whole, &serde_json::to_string(message).unwrap());
+    let strange = [
+        whole(&edit(RequestId(7), rename(77, "d"))),
+        whole(&edit(
+            RequestId(7),
+            Command::RemoveCueList {
+                id: CueListId(uuid::Uuid::from_u128(77)),
+            },
+        )),
+        whole(&ClientMessage::Close {
+            id: RequestId(7),
+            doc: Some(DocId(0)),
+            discard_changes: true,
+        }),
+    ];
+    let all: Vec<_> = [first, taken_back].into_iter().chain(strange).collect();
+    (joined, answers) = say(&mut l, joined, all, 3);
+    assert!(answers.iter().all(Result::is_err), "{answers:?}");
+    assert_eq!(l.r.cue(1).name, "cue 1");
+
+    let (first, _) = halves(rename(1, "e"));
+    (joined, _) = say(&mut l, joined, vec![first], 0);
+    give(&mut l, CollabRights::NONE);
+    let ended = l.beside("the end", async move {
+        loop {
+            match joined.hear().await {
+                Ok(FromHost::Bye(why)) => return why,
+                Ok(_) => {}
+                Err(e) => panic!("{e}"),
+            }
+        }
+    });
+    assert_eq!(ended, Bye::AccessEnded);
     l.r.s.shutdown();
 }

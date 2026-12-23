@@ -192,20 +192,28 @@ impl Mixer {
         let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
             return;
         };
-        let silent = v.silent();
-        if v.paused.is_some() && !silent && v.fx.active() {
-            // Its echoes still sound: they fade out, with the declick at least.
-            v.stop_paused(t, block, &mut scratch.vgain, outbox);
-            v.hush(t, Fade::new(fade.frames.max(dezip), fade.curve));
-        } else if let Some(p) = v.paused.as_mut().filter(|_| !silent) {
-            // Still fading out: any stop, faded or not, ends the voice with its
-            // tail, the fade it is already making.
-            p.stopped = true;
-        } else if fade.frames == 0 || v.paused.is_some() {
-            // A paused voice past its tail is silent already.
-            v.finish(t, FinishReason::Stopped, outbox);
-        } else {
-            v.hush(t, fade);
+        v.stop(t, fade, dezip, block, &mut scratch.vgain, outbox);
+    }
+
+    /// Cuts what is left of a show as [`CommandKind::StopShow`] says.
+    fn stop_show(&mut self, show: u64, guest: bool, t: SampleTime) {
+        let (dezip, block, before) = (self.dezip, self.block, self.applying);
+        let Mixer {
+            voices,
+            outbox,
+            scratch,
+            show_voices,
+            ..
+        } = self;
+        for (k, v) in voices.iter_mut().enumerate() {
+            if v.is_active()
+                && v.show == show
+                && v.sent < before
+                && (k >= *show_voices) == guest
+                && v.sweep(t, dezip, block, &mut scratch.vgain, outbox)
+            {
+                outbox.shared.stray_voices.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -213,6 +221,7 @@ impl Mixer {
         let (dezip, block) = (self.dezip, self.block);
         match cmd {
             EffectCommand::Release { voice, fade } => {
+                let cut = fade.frames == 0;
                 let fade = Fade::new(
                     if fade.frames == 0 { dezip } else { fade.frames },
                     fade.curve,
@@ -229,7 +238,10 @@ impl Mixer {
                 if v.ringing.is_some() {
                     return;
                 }
-                if !v.fx.active() || v.silent() {
+                if cut && v.paused.is_none() && (v.fresh || v.hushed) {
+                    // Nothing of it is heard yet (or since its pause): nothing is to ring on.
+                    v.finish(t, FinishReason::Stopped, outbox);
+                } else if !v.fx.active() || v.silent() {
                     self.stop_voice(voice, fade, t);
                 } else if v.paused.is_some() {
                     v.stop_paused(t, block, &mut scratch.vgain, outbox);
@@ -321,6 +333,7 @@ impl Mixer {
         match cmd {
             CommandKind::StartVoice(s) => self.start_voice(s, t),
             CommandKind::StopVoice { voice, fade } => self.stop_voice(voice, fade, t),
+            CommandKind::StopShow { show, guest } => self.stop_show(show, guest, t),
             CommandKind::Ramp {
                 voice,
                 target,
@@ -623,6 +636,7 @@ impl Mixer {
                 let mut s = s;
                 let effects = s.effects.take();
                 v.begin(s, t, &outbox.shared.meters);
+                v.sent = self.applying;
                 if effects.is_some() {
                     v.take_effects(effects, t, self.dezip, outbox);
                 }

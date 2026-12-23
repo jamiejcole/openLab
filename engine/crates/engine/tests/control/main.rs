@@ -9,6 +9,7 @@ mod qlab_archive;
 #[path = "../show/mod.rs"]
 mod show;
 
+mod audition_pictures;
 mod auditions;
 mod carts;
 mod default_mapping;
@@ -35,6 +36,7 @@ mod protocol;
 mod real_audio;
 mod seek;
 mod shutdown;
+mod stops;
 mod templates;
 mod timecode;
 mod timecode_in;

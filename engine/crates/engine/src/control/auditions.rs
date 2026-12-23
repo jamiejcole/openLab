@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The sound of auditions (PB-09): cues tried on outputs of their own while the show runs.
+//! Auditions (PB-09): cues tried on outputs of their own while the show runs. What is common to them
+//! and their sound; their pictures are in `audition_pictures.rs`.
 //!
 //! Their voices are in a table of their own (`Doc::auditions`), so whatever goes through the
 //! show's voices, primes and seeks finds none of them, and the show's mixer commands are what they
@@ -12,13 +13,14 @@
 use std::collections::{BTreeSet, HashSet};
 
 use openlab_audio::{CommandKind, Event, Fade, VoiceId};
-use openlab_core::protocol::{LogLevel, TransportAction};
+use openlab_core::protocol::LogLevel;
 use openlab_core::{
     Action, AuditionLimit, BrokenReason, CueId, CueKind, CueState, Input, PatchId, RunId,
     SampleTime,
 };
 
 use super::DocCx;
+use super::audition_pictures::Place;
 use super::devices::OutputKey;
 use super::transport::Scope;
 use super::voices::{self, Effects, Env, Held, Voices};
@@ -33,10 +35,6 @@ const _: () = assert!(
         && 2 * MAX_AUDITIONS <= openlab_audio::GUEST_STREAMS
         && 2 * MAX_AUDITIONS <= openlab_audio::GUEST_TAPS
 );
-
-/// Why a cue whose picture would be auditioned is refused.
-const NO_PICTURES: &str =
-    "this openLab cannot audition Video and Text cues yet; nothing was started";
 
 impl DocCx<'_> {
     /// Has `act` do something to the auditions' voices; returns the effects, for
@@ -70,52 +68,121 @@ impl DocCx<'_> {
     }
 
     /// Carries out the auditions' part of one `handle` call. Returns feedback to hand back.
+    ///
+    /// As for the show's (`execute`): the sounds first, then the pictures, each turned to where its
+    /// audition is shown, then what of both is over; sounds started in the call with a picture wait
+    /// with it for its open.
     pub(super) fn execute_auditions(&mut self, actions: &[Action], now: SampleTime) -> Vec<Input> {
-        let mut theirs = Vec::new();
         let mut refused = Vec::new();
+        let mut sounds = Vec::new();
+        let mut pictures = Vec::new();
+        let mut states = Vec::new();
         for action in actions {
-            let Action::Audition { outputs, action } = action else {
-                continue;
-            };
-            let Some(cue) = voice_cue(action) else {
-                continue;
-            };
-            let kind = self.doc.model.ws().find_cue(cue).map(|c| &c.kind);
-            if matches!(kind, Some(CueKind::Video { .. } | CueKind::Text { .. })) {
-                // Its picture has no output of its own yet, and the show's is not for it.
-                if let Some(run) = made_run(action) {
-                    let why = AuditionLimit::Picture;
-                    refused.push(Input::AuditionRefused { cue, run, why });
+            let (outputs, action) = match action {
+                Action::Audition { outputs, action } => (outputs, action),
+                Action::AuditionStateChanged { cue, state, at } => {
+                    let (cue, state, at) = (*cue, *state, *at);
+                    states.push(Action::StateChanged { cue, state, at });
+                    continue;
                 }
+                _ => continue,
+            };
+            let Some((cue, run)) = voice_run(action) else {
                 continue;
+            };
+            let place = self.picture_place(action, cue, run, outputs);
+            match place {
+                Some(place) => pictures.push((place, cue, &**action)),
+                None => sounds.push((outputs, cue, &**action)),
             }
-            theirs.push((outputs, cue, action));
         }
-        if theirs.is_empty() {
+        if sounds.is_empty() && pictures.is_empty() && states.is_empty() {
             return refused;
         }
         // What auditions may hold is set aside for them, all docs' together, so there is a most.
         let doc = self.doc.id;
         let others = self.eng.auditions.iter().filter(|(d, _)| **d != doc);
-        let elsewhere: usize = others.map(|(_, n)| n).sum();
-        let full = &mut refused;
-        let fx = self.with_auditions(now, |voices, _, env, fx| {
-            for (outputs, cue, action) in theirs {
-                if let Some(run) = made_run(action).filter(|_| !moves(action))
-                    && !voices.holds(run)
-                    && elsewhere.saturating_add(voices.live()) >= MAX_AUDITIONS
-                {
-                    let why = AuditionLimit::Room;
-                    full.push(Input::AuditionRefused { cue, run, why });
-                    continue;
+        let mut used: usize = others.map(|(_, n)| n).sum();
+        used = used.saturating_add(self.audition_count());
+        let mut full = |cx: &Self, cue, action: &Action| {
+            let Some(run) = made_run(action).filter(|_| !moves(action)) else {
+                return false;
+            };
+            if cx.has_audition_run(run) {
+                return false;
+            }
+            if used < MAX_AUDITIONS {
+                used += 1;
+                return false;
+            }
+            let why = AuditionLimit::Room;
+            refused.push(Input::AuditionRefused { cue, run, why });
+            true
+        };
+        sounds.retain(|(_, cue, action)| !full(self, *cue, action));
+        pictures.retain(|(_, cue, action)| !full(self, *cue, action));
+        pictures.retain(|(place, cue, action)| {
+            let Some(run) = made_run(action).filter(|_| !moves(action)) else {
+                return true;
+            };
+            let plays = !matches!(action, Action::LoadVoice { .. });
+            if *place != Place::Windows || self.ready_window(*cue, plays) {
+                return true;
+            }
+            let (cue, why) = (*cue, AuditionLimit::Window);
+            refused.push(Input::AuditionRefused { cue, run, why });
+            false
+        });
+
+        let starts = |a: &Action| matches!(a, Action::StartVoice { .. });
+        let first = pictures.iter().find(|(_, _, a)| starts(a)).map(|p| p.0);
+        for place in Place::AUDITIONS {
+            if pictures.iter().any(|p| p.0 == place) {
+                let of: Vec<Action> = (pictures.iter().filter(|p| p.0 == place))
+                    .map(|(_, _, a)| (*a).clone())
+                    .collect();
+                let every = vec![true; of.len()];
+                self.turned(place).begin_sequence(&of, &every);
+            }
+        }
+        let group = first.and_then(|place| self.turned(place).sequence_begun());
+        let mut fx = self.with_auditions(now, |voices, _, env, fx| {
+            // The sounds of movies too, which their pictures pause below.
+            let movies = pictures.iter().map(|(_, _, action)| *action);
+            voices.hold_together(sounds.iter().map(|(_, _, action)| *action).chain(movies));
+            for (outputs, cue, action) in &sounds {
+                match group {
+                    Some(group) if starts(action) => {
+                        voices.apply_audition_gated(outputs, *cue, action, group, env, fx);
+                    }
+                    _ => voices.apply_audition(outputs, *cue, action, env, fx),
                 }
-                voices.apply_audition(outputs, cue, action, env, fx);
             }
         });
-        self.eng.auditions.insert(doc, self.doc.auditions.live());
+        for (_, _, action) in &sounds {
+            if let Action::RelocateVoice { run, from, .. } = **action {
+                self.at_run(from, |cx| cx.relocate_picture(run, from, &mut fx));
+            }
+        }
+        for (place, _, action) in pictures {
+            self.turned(place).picture_action(action, &mut fx);
+        }
+        for place in Place::AUDITIONS {
+            self.turned(place).end_pictures(&states);
+        }
+        self.turned(Place::Nowhere).end_sounds(&states, &mut fx);
+        for place in Place::AUDITIONS {
+            self.turned(place).end_sequence(&mut fx);
+        }
+        self.eng.auditions.insert(doc, self.audition_count());
         let mut feedback = self.after_auditions(fx, now);
         feedback.append(&mut refused);
         feedback
+    }
+
+    /// Whether run `run` of an audition has a sound or a picture already.
+    fn has_audition_run(&self, run: RunId) -> bool {
+        self.doc.auditions.holds(run) || self.picture_of_audition(run)
     }
 
     /// [`Self::after`] for what the auditions' voices did, checked first: a voice bound for a slot
@@ -188,16 +255,20 @@ impl DocCx<'_> {
         let muted = self.eng.timecode_disabled();
         let mut fx = Effects::default();
         let model = &self.doc.model;
-        let held = |cue, run| model.holds_run(cue, run);
         let voices = &mut self.doc.auditions;
         // With none too: the first to start finds the override as it is.
         voices.set_timecode_muted(model.ws(), muted, now, &mut fx);
         // Nothing primes a cue for having been auditioned.
         voices.take_freed();
-        if voices.is_idle() {
+        if voices.is_idle() && !self.auditions_pictures() {
             self.eng.auditions.remove(&self.doc.id);
             return;
         }
+        // Before their voices' events, as for the show's.
+        self.each_audition_place(now, |cx, fx| cx.part_mixed_pairs(fx));
+        let model = &self.doc.model;
+        let held = |cue, run| model.holds_run(cue, run);
+        let voices = &mut self.doc.auditions;
         for e in events {
             voices.event(e, &held, &mut fx);
         }
@@ -205,6 +276,12 @@ impl DocCx<'_> {
         voices.poll_streams(now, start_limit, &mut fx);
         voices.expire_held(now, hold, &mut fx);
         self.follow_auditions(fx, now);
+        self.each_audition_place(now, |cx, fx| {
+            cx.expire_held_pictures(now, hold, fx);
+            cx.start_waiting_pictures(now, fx);
+            cx.follow_late_hand_overs(now, fx);
+            cx.follow_held_glides(now, fx);
+        });
         let fx = self.with_auditions(now, |voices, runs, env, fx| {
             voices.start_seeks(env, fx);
             voices.follow_rates(runs, env, fx);
@@ -214,6 +291,11 @@ impl DocCx<'_> {
         let outputs = &self.eng.outputs;
         self.doc.auditions.note_drifts(|v| outputs.drift(v));
         self.follow_auditions(fx, now);
+        self.each_audition_place(now, |cx, fx| {
+            cx.follow_paces(now, fx);
+            cx.follow_sound_clocks(now, fx);
+            cx.tell_effects_not_drawn(fx);
+        });
         if self.doc.auditions.take_due_moves(now) {
             for input in self.follow_devices(now) {
                 self.feed(input, now);
@@ -223,22 +305,31 @@ impl DocCx<'_> {
                 .collect();
             self.follow_audition_plans(now, &cues);
         }
-        self.eng
-            .auditions
-            .insert(self.doc.id, self.doc.auditions.live());
+        let count = self.audition_count();
+        self.eng.auditions.insert(self.doc.id, count);
     }
 
     /// End times edited while their cues audition, as `DocCx::follow_end_times`.
     pub(super) fn follow_audition_ends(&mut self, now: SampleTime, cues: &BTreeSet<CueId>) {
-        if self.doc.auditions.is_idle() {
+        if self.doc.auditions.is_idle() && !self.auditions_pictures() {
             return;
         }
+        self.each_audition_place(now, |cx, fx| {
+            for &cue in cues {
+                cx.hand_back_for_end(cue, fx);
+            }
+        });
         let fx = self.with_auditions(now, |voices, runs, env, fx| {
             for &cue in cues {
                 voices.follow_end_time(cue, runs, env, fx);
             }
         });
         self.follow_auditions(fx, now);
+        self.each_audition_place(now, |cx, fx| {
+            for &cue in cues {
+                cx.follow_picture_end(cue, now, fx);
+            }
+        });
         self.follow_audition_plans(now, cues);
     }
 
@@ -250,6 +341,11 @@ impl DocCx<'_> {
             }
         });
         self.follow_auditions(fx, now);
+        self.each_audition_place(now, |cx, fx| {
+            for &cue in cues {
+                cx.follow_picture_plan(cue, now, fx);
+            }
+        });
     }
 
     /// After a patch sync: the auditions' voices whose patch is another now, or on another slot
@@ -278,13 +374,15 @@ impl DocCx<'_> {
     fn audition_runs_on(&self, on: impl Fn(PatchId) -> bool) -> Vec<(CueId, RunId)> {
         let ws = self.doc.model.ws();
         (self.doc.model.engine().audition_runs())
-            .filter(|(cue, _, outputs)| {
+            .filter(|(cue, run, outputs)| {
                 let Some(kind) = ws.find_cue(*cue).map(|c| &c.kind) else {
                     return false;
                 };
                 let outlet = match kind {
                     CueKind::Audio { .. } | CueKind::Mic { .. } => outputs.audio,
                     CueKind::Timecode { .. } => outputs.timecode,
+                    // One known to have nothing to hear needs no device.
+                    CueKind::Video { .. } if self.audition_sounds(*cue, *run) => outputs.audio,
                     _ => return false,
                 };
                 voices::outlet_patch(kind, outlet).is_some_and(&on)
@@ -430,23 +528,25 @@ impl DocCx<'_> {
             .collect()
     }
 
-    /// Why `action`, or an item of the batch it is, cannot be auditioned. A group is, with its
-    /// Video and Text cues skipped.
-    pub(super) fn audition_refusal(&self, action: &TransportAction) -> Option<&'static str> {
-        let cue = match action {
-            TransportAction::Batch { actions } => {
-                return actions.iter().find_map(|a| self.audition_refusal(a));
-            }
-            action if !action.auditions() => return None,
-            TransportAction::Go { list, .. } => self.doc.model.engine().playhead(*list)?,
-            TransportAction::GoFrom { cue, .. }
-            | TransportAction::Start { cue, .. }
-            | TransportAction::Preview { cue, .. } => *cue,
-            // No other action auditions.
-            _ => return None,
+    /// Where in its action a Video cue's plan first stands at `position` seconds into its file: for
+    /// its audition, if a click in its timeline moves that.
+    pub(super) fn seek_point(&mut self, cue: CueId, position: f64) -> Option<f64> {
+        let engine = self.doc.model.engine();
+        let place = if engine.state(cue).is_active() {
+            Place::Show
+        } else {
+            self.place_of_cue(cue).unwrap_or(Place::Show)
         };
-        let kind = &self.doc.model.ws().find_cue(cue)?.kind;
-        matches!(kind, CueKind::Video { .. } | CueKind::Text { .. }).then_some(NO_PICTURES)
+        self.turned(place).video_seek_point(cue, position)
+    }
+
+    /// [`Self::release_held_stops`] for the auditions.
+    pub(super) fn release_held_audition_stops(
+        &mut self,
+        panic_end: Option<SampleTime>,
+        now: SampleTime,
+    ) {
+        self.each_audition_place(now, |cx, fx| cx.release_held_stops(panic_end, fx));
     }
 }
 
@@ -458,26 +558,27 @@ fn moves(action: &Action) -> bool {
     )
 }
 
-/// The cue whose voice an action is about.
-fn voice_cue(action: &Action) -> Option<CueId> {
+/// The cue and the run whose voice an action is about: the one it goes on from, if it moves one.
+fn voice_run(action: &Action) -> Option<(CueId, RunId)> {
     match action {
-        Action::LoadVoice { cue, .. }
-        | Action::LoadVoiceAt { cue, .. }
-        | Action::SeekVoice { cue, .. }
-        | Action::RelocateVoice { cue, .. }
-        | Action::UnloadVoice { cue, .. }
-        | Action::StartVoice { cue, .. }
-        | Action::StopVoice { cue, .. }
-        | Action::PauseVoice { cue, .. }
-        | Action::ResumeVoice { cue, .. }
-        | Action::Ramp { cue, .. }
-        | Action::Picture { cue, .. }
-        | Action::DuckVoice { cue, .. }
-        | Action::SetEffects { cue, .. }
-        | Action::SwitchEffect { cue, .. }
-        | Action::DevampVoice { cue, .. }
-        | Action::PreviewStart { cue, .. }
-        | Action::PreviewStop { cue, .. } => Some(*cue),
+        Action::LoadVoice { cue, run, .. }
+        | Action::LoadVoiceAt { cue, run, .. }
+        | Action::UnloadVoice { cue, run, .. }
+        | Action::StartVoice { cue, run, .. }
+        | Action::StopVoice { cue, run, .. }
+        | Action::PauseVoice { cue, run, .. }
+        | Action::Ramp { cue, run, .. }
+        | Action::Picture { cue, run, .. }
+        | Action::DuckVoice { cue, run, .. }
+        | Action::SetEffects { cue, run, .. }
+        | Action::SwitchEffect { cue, run, .. }
+        | Action::DevampVoice { cue, run, .. }
+        | Action::PreviewStart { cue, run, .. }
+        | Action::PreviewStop { cue, run, .. } => Some((*cue, *run)),
+        Action::SeekVoice { cue, from, .. } | Action::RelocateVoice { cue, from, .. } => {
+            Some((*cue, *from))
+        }
+        Action::ResumeVoice { cue, paused, .. } => Some((*cue, *paused)),
         _ => None,
     }
 }
@@ -502,7 +603,7 @@ mod tests {
     use crate::control::tests::memo_workspace;
     use crate::control::{ControlConfig, DocId};
     use openlab_core::AuditionOutput;
-    use openlab_core::protocol::ServerMessage;
+    use openlab_core::protocol::{ServerMessage, TransportAction};
 
     /// The last check before the mixer: a voice of an audition bound for the house's slot, by a
     /// start or a move, is not put there; the log has an error, the voice is cut and its audition

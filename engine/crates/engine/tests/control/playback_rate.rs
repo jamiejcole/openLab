@@ -318,7 +318,7 @@ fn progress_counts_time_and_shows_the_files_place() {
 }
 
 /// Cue `n`, a Fade of cue 1's rate to `to` over `seconds`.
-fn rate_fade(n: u128, to: f64, seconds: f64, stop: bool) -> Cue {
+pub(super) fn rate_fade(n: u128, to: f64, seconds: f64, stop: bool) -> Cue {
     let kind = CueKind::Fade {
         picture_effects: Default::default(),
         target: Some(id(1)),
