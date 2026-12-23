@@ -1210,7 +1210,8 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
 fn self_check(s: &mut Screen, folder: &std::path::Path) -> Result<String, String> {
     use openlab_app::ui::self_check::{Outcome, SelfCheck};
     let outcome: Outcome = std::sync::Arc::default();
-    let mut check = SelfCheck::new(folder.to_owned(), outcome);
+    // The harness draws without the system: there is no window whose icon could be looked at.
+    let mut check = SelfCheck::new(folder.to_owned(), outcome, || None);
     s.until("the self-check ends", |s| {
         let ctx = s.h.ctx.clone();
         check.step(s.h.state_mut(), &ctx);

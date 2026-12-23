@@ -100,7 +100,7 @@ fn main() -> ExitCode {
             Ok(match folder {
                 Some(folder) => Box::new(Checked {
                     app,
-                    check: SelfCheck::new(folder, shared),
+                    check: SelfCheck::new(folder, shared, ui::window_icon::fault),
                 }),
                 None => Box::new(app),
             })
