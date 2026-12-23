@@ -211,6 +211,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
         4 => {
             let target = choose(&ids, p.b);
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target,
                 duration: time(p.c),
                 curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -243,6 +244,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
         // Files shared with the Audio cues, stages that exist and that do not, and valid and
         // hostile still durations.
         7 => CueKind::Video {
+            picture: Default::default(),
             media: (!p.c.is_multiple_of(11)).then(|| MediaRef::new(MEDIA[(p.b / 3) as usize % 4])),
             stage: (!p.d.is_multiple_of(5)).then(|| stage_id(1 + u128::from(p.d % 4))),
             duration: (!p.b.is_multiple_of(3)).then(|| time(p.c)),

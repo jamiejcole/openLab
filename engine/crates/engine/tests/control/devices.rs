@@ -838,6 +838,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
         let fade = cue(
             4,
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: Some(id(3)),
                 duration: secs(40_000),
                 curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -949,6 +950,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
     let mut fade = cue(
         8,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(2)),
             duration: secs(20_000),
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -4770,6 +4772,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
     let fade = cue(
         3,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(16_000),
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -7307,6 +7310,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: secs(20_000),
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),

@@ -160,6 +160,7 @@ pub fn stage_id(n: u128) -> StageId {
 /// Video cue on stage 1 (which a test adds to the workspace: [`workspace`] has no stage).
 pub fn video() -> CueKind {
     CueKind::Video {
+        picture: Default::default(),
         media: Some(MediaRef::new("media/v.mov")),
         stage: Some(stage_id(1)),
         duration: None,
@@ -172,6 +173,7 @@ pub fn video() -> CueKind {
 /// A Text cue on stage 1 with the default text and style.
 pub fn text() -> CueKind {
     CueKind::Text {
+        picture: Default::default(),
         stage: Some(stage_id(1)),
         geometry: Default::default(),
         style: Default::default(),
@@ -191,6 +193,7 @@ pub fn timecode(channel: u16) -> CueKind {
 
 pub fn fade(target: u128) -> CueKind {
     CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(cue_id(target)),
         duration: 5.0,
         curve: Default::default(),

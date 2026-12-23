@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Audio effects (AUD-16) as the show holds them: the chain of an Audio, Mic or Video cue, the
-//! effects a Fade cue moves, and the chain of a patch's output.
+//! Effects as the show holds them: the chain of sound (AUD-16) of an Audio, Mic or Video cue, the
+//! chain of a picture (VID-10) of a Video or Text cue, the effects a Fade cue moves, and the
+//! chain of a patch's output. A list holds effects of one [`Medium`].
 //!
 //! An effect's id is its own within its chain, not in the workspace. So copying a cue keeps its
 //! effects' ids: a Fade cue names its target's effects by them, and finds them whether it still
@@ -54,6 +55,9 @@ pub struct Effect {
     pub id: EffectId,
     /// Off: passed over, its settings kept.
     pub on: bool,
+    /// The numbers a Fade cue moves in a picture's effect, a bit per parameter in catalogue
+    /// order. 0 everywhere else.
+    ticks: u64,
     body: Body,
 }
 
@@ -79,6 +83,7 @@ impl Effect {
         Self {
             id,
             on: true,
+            ticks: 0,
             body: Body::Own(kind, params),
         }
     }
@@ -147,7 +152,12 @@ impl Effect {
         let id = EffectId(id);
         let Some(own) = EffectKind::from_name(&kind) else {
             let body = Body::Kept(Arc::new(Kept { kind, fields }));
-            return Some(Self { id, on, body });
+            return Some(Self {
+                id,
+                on,
+                ticks: 0,
+                body,
+            });
         };
         let mut effect = Self::new(id, own);
         effect.on = on;
@@ -162,7 +172,45 @@ impl Effect {
             }
             Some(_) => *damaged = true,
         }
+        match fields.remove("fade") {
+            None => {}
+            Some(Value::Array(keys)) => {
+                for key in &keys {
+                    if !key.as_str().is_some_and(|key| effect.set_tick(key, true)) {
+                        *damaged = true;
+                    }
+                }
+            }
+            Some(_) => *damaged = true,
+        }
         Some(effect)
+    }
+
+    /// The numbers a Fade cue moves in this effect of a picture: their keys, in catalogue order.
+    pub fn ticked(&self) -> impl Iterator<Item = &'static str> {
+        let ticks = self.ticks;
+        (self.params().enumerate())
+            .filter(move |(i, _)| 1u64.checked_shl(*i as u32).is_some_and(|b| ticks & b != 0))
+            .map(|(_, (spec, _))| spec.key.as_ref())
+    }
+
+    /// Ticks or clears parameter `key` for a Fade. `false`: the effect has no such number.
+    pub(crate) fn set_tick(&mut self, key: &str, on: bool) -> bool {
+        let Body::Own(kind, _) = &self.body else {
+            return false;
+        };
+        let bit = (kind.params().iter())
+            .position(|s| s.key == key && matches!(s.range, ParamRange::Number { .. }))
+            .and_then(|i| 1u64.checked_shl(i as u32));
+        let Some(bit) = bit else {
+            return false;
+        };
+        if on {
+            self.ticks |= bit;
+        } else {
+            self.ticks &= !bit;
+        }
+        true
     }
 
     /// The name of an effect openLab does not have, for a warning: a plug-in's own, else its kind.
@@ -227,6 +275,9 @@ impl Serialize for Effect {
             Body::Own(kind, values) => {
                 map.serialize_entry("kind", kind.name())?;
                 map.serialize_entry("params", &Params(kind.params(), values))?;
+                if self.ticks != 0 {
+                    map.serialize_entry("fade", &self.ticked().collect::<Vec<_>>())?;
+                }
             }
             Body::Kept(kept) => {
                 map.serialize_entry("kind", &kept.kind)?;
@@ -371,8 +422,10 @@ pub enum EffectIssue {
     /// An effect openLab does not have is past [`MAX_KEPT_EFFECT_BYTES`] or
     /// [`MAX_PLUGIN_STATE_BYTES`]: kept as it is; an edit cannot put such a one in.
     TooLarge { name: String },
-    /// openLab does not have this effect: kept as it is, and not heard.
-    Missing { name: String },
+    /// openLab does not have this effect: kept as it is, and not heard or seen.
+    Missing { name: String, medium: Medium },
+    /// An effect of the other medium (a picture's among the sound's, say): removed.
+    WrongMedium { kind: EffectKind },
 }
 
 impl EffectIssue {
@@ -426,10 +479,27 @@ impl EffectIssue {
                     write!(f, "; they were kept")
                 }
             }
-            Self::Missing { name } => write!(
-                f,
-                "its effect “{name}” is not one this openLab has, so it is not heard; its settings are kept"
-            ),
+            Self::Missing { name, medium } => {
+                let done = match medium {
+                    Medium::Sound => "heard",
+                    Medium::Picture => "seen",
+                };
+                write!(
+                    f,
+                    "its effect “{name}” is not one this openLab has, so it is not {done}; its settings are kept"
+                )
+            }
+            Self::WrongMedium { kind } => {
+                let kind = kind.name();
+                if refused {
+                    write!(f, "its {kind} effect does not work there")
+                } else {
+                    write!(
+                        f,
+                        "its {kind} effect did not work where it was, so it was removed"
+                    )
+                }
+            }
         }
     }
 }
@@ -443,11 +513,38 @@ impl Effects {
         &mut self.list
     }
 
-    /// Puts right what can be, and says what was wrong, with what is only reported.
-    pub(crate) fn repair(&mut self, of: EffectsOf) -> Vec<EffectIssue> {
+    /// The effects of a picture the stage host can draw: openLab's own, in order, those
+    /// switched off among them (`stage_link`).
+    pub fn drawable(&self) -> Vec<Effect> {
+        (self.list.iter())
+            .filter(|e| e.kind().is_some_and(|k| k.medium() == Medium::Picture))
+            .cloned()
+            .collect()
+    }
+
+    /// Puts right what can be, and says what was wrong, with what is only reported. `medium` is
+    /// what the list works on.
+    pub(crate) fn repair(&mut self, of: EffectsOf, medium: Medium) -> Vec<EffectIssue> {
         let mut issues = Vec::new();
         if std::mem::take(&mut self.damaged) {
             issues.push(EffectIssue::Damaged);
+        }
+        self.list.retain(|effect| match effect.kind() {
+            Some(kind) if kind.medium() != medium => {
+                issues.push(EffectIssue::WrongMedium { kind });
+                false
+            }
+            _ => true,
+        });
+        // Only a Fade's effects of a picture have a tick for each number.
+        if of != EffectsOf::Fade || medium != Medium::Picture {
+            let mut ticked = false;
+            for effect in &mut self.list {
+                ticked |= std::mem::take(&mut effect.ticks) != 0;
+            }
+            if ticked {
+                issues.push(EffectIssue::Damaged);
+            }
         }
         let limit = of.limit();
         if self.list.len() > limit {
@@ -503,7 +600,7 @@ impl Effects {
             if effect.oversize() > 0 {
                 issues.push(EffectIssue::TooLarge { name: name.clone() });
             }
-            issues.push(EffectIssue::Missing { name });
+            issues.push(EffectIssue::Missing { name, medium });
         }
         issues
     }

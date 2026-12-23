@@ -120,8 +120,8 @@ fn the_catalogue_lists_every_kind_with_its_ranges_and_defaults() {
         (&json!(8), &json!(4))
     );
     let mut lines = Vec::new();
-    for kind in sent["kinds"].as_array().unwrap() {
-        assert_eq!(kind["medium"], "sound");
+    for (n, kind) in sent["kinds"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(kind["medium"], if n < 4 { "sound" } else { "picture" });
     }
     for kind in sent["kinds"].as_array().unwrap() {
         for p in kind["params"].as_array().unwrap() {
@@ -177,6 +177,30 @@ fn the_catalogue_lists_every_kind_with_its_ranges_and_defaults() {
             "reverb low_cut 20.0..1000.0 hz 100.0",
             "reverb width 0.0..100.0 percent 100.0",
             "reverb mix 0.0..100.0 percent 20.0",
+            "colour brightness -1.0..1.0 none 0.0",
+            "colour contrast 0.0..4.0 none 1.0",
+            "colour hue -180.0..180.0 degrees 0.0",
+            "colour saturation 0.0..4.0 none 1.0",
+            "exposure stops -8.0..8.0 stops 0.0",
+            "gamma power 0.1..10.0 none 1.0",
+            "tint mode [0.0,1.0] none 0.0",
+            "tint red 0.0..1.0 none 1.0",
+            "tint green 0.0..1.0 none 1.0",
+            "tint blue 0.0..1.0 none 1.0",
+            "tint amount 0.0..1.0 none 1.0",
+            "invert min 0.0..1.0 none 1.0",
+            "invert max 0.0..1.0 none 0.0",
+            "temperature kelvin 4000.0..25000.0 kelvin 6504.0",
+            "key screen [0.0,1.0] none 0.0",
+            "key threshold 0.0..1.0 none 0.2",
+            "key softness 0.0..1.0 none 0.1",
+            "key spill 0.0..1.0 none 0.5",
+            "shutter shape [0.0,1.0] none 0.0",
+            "shutter left 0.0..1.0 none 0.0",
+            "shutter right 0.0..1.0 none 0.0",
+            "shutter top 0.0..1.0 none 0.0",
+            "shutter bottom 0.0..1.0 none 0.0",
+            "shutter softness 0.0..1.0 none 0.0",
         ]
         .map(str::to_owned),
     );
@@ -693,7 +717,10 @@ fn an_effect_openlab_does_not_have_is_kept_whole_and_reported() {
     let list = json!([plugin(2, 1000), eq(1), unknown]);
     let file = show_text(&workspace(cues_with(&read(list.clone()))));
     let loaded = load_show(&file).unwrap();
-    let missing = |name: &str| EffectIssue::Missing { name: name.into() };
+    let missing = |name: &str| EffectIssue::Missing {
+        name: name.into(),
+        medium: Medium::Sound,
+    };
     let found = issues(&loaded.warnings);
     assert_eq!(
         found[..2],
@@ -824,6 +851,7 @@ fn the_deepest_kept_effect_in_the_deepest_group_saves_and_loads() {
     assert_eq!(
         issues(&loaded.warnings),
         [EffectIssue::Missing {
+            medium: Medium::Sound,
             name: "granulator".into()
         }]
     );
@@ -1130,4 +1158,250 @@ fn effects_are_set_on_several_cues_at_once_and_by_the_kind_s_field() {
             .unwrap();
         assert_eq!(effects_of(&ws, n), value);
     }
+}
+
+// ---- Pictures (VID-10): effects and blend modes of Video and Text cues ----
+
+fn colour(n: u128) -> Effect {
+    Effect::new(fx(n), EffectKind::Colour)
+}
+
+/// A Video cue (20), a Text cue (21), a Fade of the first (22) and an Audio cue (23).
+fn picture_cues() -> Workspace {
+    let mut ws = workspace(vec![
+        cue(20, video()),
+        cue(21, text()),
+        cue(22, fade(20)),
+        cue(23, audio()),
+    ]);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    ws
+}
+
+fn pictures_of(ws: &Workspace, n: u128) -> Effects {
+    let kind = &ws.find_cue(cue_id(n)).unwrap().kind;
+    kind.picture_effects().unwrap().clone()
+}
+
+fn pictures(value: Value) -> CueProperty {
+    CueProperty::Effects {
+        list: Medium::Picture,
+        value: read(value),
+    }
+}
+
+fn picture_edit(n: u128, edit: EffectEdit) -> Command {
+    set(
+        n,
+        CueProperty::EditEffects {
+            list: Medium::Picture,
+            edit,
+        },
+    )
+}
+
+fn blend(n: u128, value: BlendMode) -> Command {
+    set(n, CueProperty::BlendMode { value })
+}
+
+fn tick(param: &str, value: bool) -> EffectEdit {
+    EffectEdit::SetFade {
+        id: fx(1),
+        param: param.into(),
+        value,
+    }
+}
+
+/// Each new command on each cue that takes it, all of it saved and loaded, then undone and
+/// redone.
+#[test]
+fn a_picture_s_effects_and_blend_mode_are_edited_saved_and_undone() {
+    let mut ws = picture_cues();
+    let before = ws.clone();
+    let mut history = History::new();
+    let add = |n, effect| picture_edit(n, EffectEdit::Add { index: 0, effect });
+    let mut commands = vec![
+        blend(20, BlendMode::Multiply),
+        blend(21, BlendMode::Luminosity),
+        set(21, pictures(json!([eq_of("tint", 2)]))),
+    ];
+    for n in [20, 21, 22] {
+        commands.push(add(n, colour(1)));
+        commands.push(picture_edit(
+            n,
+            param(1, "saturation", ParamValue::Number(0.0)),
+        ));
+    }
+    commands.push(picture_edit(22, tick("saturation", true)));
+    commands.push(picture_edit(22, tick("brightness", true)));
+    commands.push(picture_edit(22, tick("brightness", false)));
+    for command in commands {
+        assert!(history.execute(&mut ws, command).unwrap());
+    }
+    assert_eq!(
+        pictures_of(&ws, 22)[0].ticked().collect::<Vec<_>>(),
+        ["saturation"]
+    );
+    assert_eq!(pictures_of(&ws, 20)[0].ticked().count(), 0);
+    // The sound's list of the Video cue is another one.
+    assert!(
+        ws.find_cue(cue_id(20))
+            .unwrap()
+            .kind
+            .effects()
+            .unwrap()
+            .is_empty()
+    );
+
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.warnings, []);
+    assert_eq!(loaded.workspace, ws);
+    let after = ws.clone();
+    while history.undo(&mut ws).unwrap() {}
+    assert_eq!(ws, before);
+    while history.redo(&mut ws).unwrap() {}
+    assert_eq!(ws, after);
+}
+
+fn eq_of(kind: &str, n: u128) -> Value {
+    json!({"id": fx(n), "kind": kind})
+}
+
+/// Every path that carries a picture's effects or blend mode refuses a bad one, and a kind that
+/// has no picture takes none.
+#[test]
+fn bad_pictures_are_refused_on_every_path() {
+    let mut ws = picture_cues();
+    let before = ws.clone();
+    let at = Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    let bad_effects = [
+        json!([{"id": fx(1), "kind": "colour", "params": {"saturation": 4.1}}]),
+        json!([{"id": fx(1), "kind": "tint", "params": {"mode": 0.5}}]),
+        json!([eq_of("eq", 1)]),
+        json!([colour(1), colour(1)]),
+        json!((1..=9).map(colour).collect::<Vec<_>>()),
+        // Only a Fade ticks numbers, and only numbers.
+        json!([{"id": fx(1), "kind": "colour", "fade": ["hue"]}]),
+        json!([{"id": fx(1), "kind": "tint", "fade": ["mode"]}]),
+    ];
+    for value in bad_effects {
+        let mut fields = serde_json::Map::new();
+        fields.insert("picture_effects".into(), value.clone());
+        let mut kind = video();
+        if let CueKind::Video { picture, .. } = &mut kind {
+            picture.picture_effects = read(value.clone());
+        }
+        for command in [
+            set(20, pictures(value.clone())),
+            set(20, CueProperty::KindFields { value: fields }),
+            set(
+                20,
+                CueProperty::Kind {
+                    value: kind.clone(),
+                },
+            ),
+            Command::AddCue {
+                at: at.clone(),
+                cue: cue(30, kind.clone()),
+                auto_number: false,
+            },
+            Command::Paste {
+                at: at.clone(),
+                cues: vec![cue(30, kind.clone())],
+            },
+        ] {
+            let error = ws.apply(command).unwrap_err();
+            assert!(refused(&error), "{value}: {error}");
+        }
+    }
+    // A picture's effect is no sound's.
+    let sound = CueProperty::Effects {
+        list: Medium::Sound,
+        value: vec![colour(1)].into(),
+    };
+    assert!(refused(&ws.apply(set(23, sound)).unwrap_err()));
+
+    let mut fields = serde_json::Map::new();
+    fields.insert("blend_mode".into(), json!("glow"));
+    let kind_field = set(21, CueProperty::KindFields { value: fields });
+    for command in [blend(20, BlendMode::Invalid), kind_field] {
+        assert!(refused(&ws.apply(command).unwrap_err()));
+    }
+    for command in [
+        blend(23, BlendMode::Add),
+        set(23, pictures(json!([]))),
+        edit(21, EffectEdit::Remove { id: fx(1) }),
+    ] {
+        assert!(matches!(
+            ws.apply(command).unwrap_err(),
+            CommandError::PropertyNotApplicable(_)
+        ));
+    }
+    ws.apply(picture_edit(
+        20,
+        EffectEdit::Add {
+            index: 0,
+            effect: colour(1),
+        },
+    ))
+    .unwrap();
+    let held = ws.clone();
+    for change in [tick("hue", true), tick("gain", true)] {
+        assert!(ws.apply(picture_edit(20, change)).is_err());
+        assert_eq!(ws, held);
+    }
+    assert_ne!(held, before);
+}
+
+/// A file's bad picture opens with a warning and saves clean; a show from before pictures had
+/// effects opens with none.
+#[test]
+fn a_bad_picture_in_a_file_loads_repaired_and_an_old_show_has_none() {
+    let saved = save_show(&picture_cues()).unwrap();
+    assert!(!saved.contains("effects") && !saved.contains("blend_mode"));
+    let loaded = load_show(&saved).unwrap();
+    assert_eq!(loaded.warnings, []);
+    assert!(pictures_of(&loaded.workspace, 20).is_empty());
+
+    let mut file: Value = serde_json::from_str(&saved).unwrap();
+    let cues = &mut file["workspace"]["cue_lists"][0]["cues"];
+    cues[0]["kind"]["blend_mode"] = json!(7);
+    cues[0]["kind"]["picture_effects"] = json!([
+        {"id": fx(1), "kind": "gamma", "params": {"power": 99}},
+        eq_of("reverb", 2),
+        {"id": fx(3), "kind": "kaleidoscope", "sides": 6},
+    ]);
+    cues[1]["kind"]["blend_mode"] = json!("from_a_later_openlab");
+    let loaded = load_show(&file.to_string()).unwrap();
+    let found = issues(&loaded.warnings);
+    assert!(found.contains(&EffectIssue::WrongMedium {
+        kind: EffectKind::Reverb
+    }));
+    assert!(found.contains(&EffectIssue::Missing {
+        name: "kaleidoscope".into(),
+        medium: Medium::Picture
+    }));
+    let modes = (loaded.warnings.iter())
+        .filter(|w| {
+            matches!(
+                w.kind,
+                IssueKind::InvalidValue {
+                    field: "blend_mode"
+                }
+            )
+        })
+        .count();
+    assert_eq!(modes, 2);
+    let effects = pictures_of(&loaded.workspace, 20);
+    assert_eq!(effects.len(), 2);
+    assert_eq!(effects[0].param("power"), Some(ParamValue::Number(10.0)));
+    // The stage host is given openLab's own alone.
+    assert_eq!(effects.drawable(), effects[..1]);
+    let clean = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
+    assert_eq!(clean.workspace, loaded.workspace);
+    assert_eq!(issues(&clean.warnings).len(), 1, "the unknown one, kept");
 }

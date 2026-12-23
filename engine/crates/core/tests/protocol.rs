@@ -873,6 +873,7 @@ fn fixtures() -> Vec<(String, Sample)> {
     let mut video = cue(
         15,
         CueKind::Video {
+            picture: Default::default(),
             media: Some(MediaRef::new("/Volumes/Show/Backdrop.mov")),
             stage: Some(openlab_core::StageId(uuid::Uuid::from_u128(1))),
             duration: None,
@@ -1330,7 +1331,34 @@ fn fixtures() -> Vec<(String, Sample)> {
             )
         }),
     );
-    for (name, property) in effect_properties {
+    // A picture's effects and blend mode (VID-10), and a Fade's tick of one of its numbers.
+    let picture_properties = [
+        (
+            "blend_mode".to_owned(),
+            CueProperty::BlendMode {
+                value: BlendMode::Multiply,
+            },
+        ),
+        (
+            "effects_picture".to_owned(),
+            CueProperty::Effects {
+                list: Medium::Picture,
+                value: vec![Effect::new(effect_id(1), EffectKind::Tint)].into(),
+            },
+        ),
+        (
+            "edit_effects_set_fade".to_owned(),
+            CueProperty::EditEffects {
+                list: Medium::Picture,
+                edit: EffectEdit::SetFade {
+                    id: effect_id(1),
+                    param: "brightness".into(),
+                    value: true,
+                },
+            },
+        ),
+    ];
+    for (name, property) in effect_properties.chain(picture_properties) {
         add(
             &format!("command_set_cue_{name}"),
             client(ClientMessage::Command {
@@ -1581,6 +1609,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                         ..cue(
                             12,
                             CueKind::Text {
+                                picture: Default::default(),
                                 stage: None,
                                 geometry: Default::default(),
                                 style: Box::new(TextStyle {

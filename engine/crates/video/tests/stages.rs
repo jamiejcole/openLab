@@ -2166,6 +2166,7 @@ fn the_app_force_quit_while_a_cue_plays_takes_its_stage_down_until_the_app_is_ba
     // A still of the test card for 2 s on stage 1, which keeps black and is shown on V1.
     let still = openlab_core::Cue {
         kind: openlab_core::CueKind::Video {
+            picture: Default::default(),
             media: Some(openlab_core::MediaRef::new(png.to_str().unwrap())),
             stage: Some(stage_id(1)),
             duration: Some(2.0),

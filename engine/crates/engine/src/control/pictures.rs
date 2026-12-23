@@ -1264,6 +1264,7 @@ impl DocCx<'_> {
             stage: Some(stage),
             geometry,
             style,
+            ..
         }) = self.cue(cue).map(|c| &c.kind)
         {
             let text = TextPicture::of(style).ok_or(Refused::Failed("invalid size"))?;

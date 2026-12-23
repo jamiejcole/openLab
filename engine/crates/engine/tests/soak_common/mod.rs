@@ -284,6 +284,7 @@ pub fn build() -> Built {
         cue(
             16,
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: Some(id(6)),
                 duration: 1.0,
                 curve: openlab_core::FadeCueCurve::like(FadeCurve::EqualPower),
