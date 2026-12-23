@@ -14,13 +14,11 @@ extension CueEditor {
 
     // MARK: Pure rules
 
-    /// The kind of cue a file makes: Audio for a sound file, Video for a movie or still; nil for a
-    /// folder (even `Stems.wav`), a non-file URL or any other file.
+    /// The kind of cue a file makes, by its name alone: Audio for a sound file, Video for a movie or still;
+    /// nil for a URL that says it is a folder, a non-file URL or any other file. The disk is not asked: this
+    /// runs at each move of a drag, and a share that has stopped answering would hold the main thread, and GO.
     static func cueKind(forFile url: URL) -> NewCueKind? {
-        var isDir: ObjCBool = false
-        guard url.isFileURL,
-            !(FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue)
-        else { return nil }
+        guard url.isFileURL, !url.hasDirectoryPath else { return nil }
         let ext = url.pathExtension.lowercased()
         if audioExtensions.contains(ext) { return .audio }
         if videoExtensions.contains(ext) { return .video }
@@ -31,6 +29,20 @@ extension CueEditor {
     static func mediaFiles(_ urls: [URL]) -> [URL]? {
         guard !urls.isEmpty, urls.allSatisfy({ cueKind(forFile: $0) != nil }) else { return nil }
         return urls
+    }
+
+    /// `urls` less the folders among them (one can be called `Stems.wav`), looked for off the main thread. When
+    /// the disk does not answer in time the names decide: the engine says of a cue what it cannot read.
+    private func withoutFolders(_ urls: [URL]) async -> [URL] {
+        var files = urls
+        while true {
+            let looked = files
+            let outcome = await withCheckedContinuation { done in
+                folderFinder.look(for: looked) { done.resume(returning: $0) }
+            }
+            guard case .found(let folder) = outcome else { return files }
+            files.removeAll { $0 == folder }
+        }
     }
 
     /// A media path as core stores it: absolute, forward slashes, NFC (docs/file-format.md §4.3).
@@ -88,11 +100,12 @@ extension CueEditor {
         // The inspector commit below can take a while and the list can change meanwhile: remember the cue
         // the drop landed before and find its place again afterwards.
         let anchor = children(of: parent).dropFirst(max(0, index)).first?.id
+        let files = Self.mediaFiles(urls) == nil ? [] : await withoutFolders(urls)
         guard let list = await beginInList() else { return [] }
         let siblings = children(of: parent)
         if let parent, cueList?.node(parent) == nil { return [] }
         let index = anchor.flatMap { a in siblings.firstIndex { $0.id == a } } ?? siblings.count
-        guard let files = Self.mediaFiles(urls) else {
+        guard !files.isEmpty else {
             notify(loc("edit.error.dropNotMedia"))
             return []
         }
@@ -122,6 +135,7 @@ extension CueEditor {
         }
         selectAnswered(in: list) { ids }
         // Say what a mixed drop left out, so the operator does not think a file was lost.
+        let skipped = skipped + urls.count - files.count
         if skipped > 0 {
             notify(String(format: loc(skipped == 1 ? "edit.drop.skipped.one" : "edit.drop.skipped"), skipped))
         }
@@ -135,8 +149,9 @@ extension CueEditor {
     /// A file dropped on (or chosen for) an Audio or Video cue replaces its file; a running cue is
     /// left alone, and a file of the other kind is refused (a sound cannot be a Video cue's picture).
     func replaceFile(of id: ModelID, with url: URL) async {
+        let isFile = await withoutFolders([url]) == [url]
         guard await begin() else { return }
-        guard let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
+        guard isFile, let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
         guard let node = cueList?.node(id), node.cue.takesFile else { return }
         guard made.wireType == node.cue.kindType else {
             return notify(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))

@@ -19,7 +19,7 @@ import AppKit
 /// undo can remove an active cue (#238).
 ///
 /// Part 2 (CueEditor+Clipboard.swift; QLab's pages are silent on drops): a Finder drop makes one audio
-/// cue per file in drop order (one undo step) and is refused whole if any item is a folder or not audio;
+/// cue per file in drop order (one undo step), leaves out and counts folders and files of other kinds;
 /// one file dropped on an idle audio cue replaces its file. A cue dropped on another's Target cell sets
 /// a target (`targetDrop`, QLab's p. 94); dropped anywhere else it only reorders. Copy, cut and paste carry cue subtrees as JSON on a private pasteboard
 /// type (versioned); paste goes where a new cue would, as core's `paste` with the cues prepared like `prepare_paste`. Cmd-D clears
@@ -43,7 +43,14 @@ final class CueEditor {
     /// is called when the engine has answered.
     var trackPending: (Command, ModelID) -> () -> Void = { _, _ in {} }
 
+    /// Finds the folders among dropped files, off the main thread.
+    let folderFinder = FileReachChecker()
+
     init(store: WorkspaceStore, cueList: CueListViewController) {
+        folderFinder.exists = {
+            var isFolder: ObjCBool = false
+            return FileManager.default.fileExists(atPath: $0.path, isDirectory: &isFolder) && isFolder.boolValue
+        }
         self.store = store
         self.cueList = cueList
         wireCart(cueList)
