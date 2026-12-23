@@ -107,6 +107,8 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         var others: [String]
     }
     private var drawn: Drawn?
+    private var isRendering = false
+    private var rendersAgain = false
     /// Shown (or read for a window drawn elsewhere) and not closed since: it follows the devices.
     private var isOpen = false
 
@@ -444,6 +446,20 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         guard let patch = playing else {
             window?.close()  // the patch is gone
             return
+        }
+        // Taking out a field with the caret can end its editing at once, which renders: that one waits.
+        guard !isRendering else {
+            rendersAgain = true
+            return
+        }
+        isRendering = true
+        defer {
+            isRendering = false
+            if rendersAgain {
+                rendersAgain = false
+                drawn = nil
+                render()
+            }
         }
         let outputs = patch["outputs"]?.arrayValue ?? []
         let row = self.row
@@ -979,6 +995,10 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             edit { [self] in await model.setOutputCount(patchID, count) }
         } else if let i = outputNameFields.firstIndex(where: { $0 === field }) {
             edit { [self] in await model.renameOutput(patchID, output: i, to: text) }
+        } else if field !== mainField, !outputFields.contains(where: { $0 === field }) {
+            // The name or level of an output that has gone.
+            drawn = nil
+            render()
         } else if LevelText.isStraySpace(text) {
             // Emptied is -inf (QLab 5 manual p. 204). Only white space is no change: a stray Space,
             // the GO key, leaves that (ours).

@@ -3839,6 +3839,39 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertEqual(chain(.cue(0)), before)
     }
 
+    /// The caret in the name of the last output while an undo takes that output back: one row goes, and what was
+    /// typed is no other output's name or level.
+    func testAnOutputUndoneWhileItsNameIsTypedTakesItsRowAlone() async throws {
+        let editor = try await patchEditor("cueOutputs")
+        try type(editor.countField, "4", then: Self.enter)
+        await assertEventually { editor.cueRows.rows.count == 4 }
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        let before = store.model?.patches.first?.raw["outputs"]?.arrayValue ?? []
+        try type(editor.outputNameFields[3], "-20", then: nil)
+        _ = await store.undo()
+        await assertEventually("two again") { editor.cueRows.rows.count == 2 }
+        await editor.editing?.value
+        await settle()
+        XCTAssertEqual(editor.cueRows.rows.map(\.place), [.cue(0), .cue(1)])
+        XCTAssertEqual(editor.cueRows.subviews.count, 2)
+        XCTAssertEqual(editor.outputFields.count, 2)
+        XCTAssertEqual(store.model?.patches.first?.raw["outputs"]?.arrayValue, Array(before.prefix(2)))
+    }
+
+    /// The editor made taller: the rows that come into view have their menus without a scroll.
+    func testATallerEditorMakesTheMenusOfTheRowsItShows() async throws {
+        let editor = try await patchEditor("cueOutputs")
+        let window = try XCTUnwrap(editor.window)
+        window.setContentSize(PatchEditorWindowController.minSize)
+        try type(editor.countField, "12", then: Self.enter)
+        await assertEventually { editor.cueRows.rows.count == 12 }
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertNil(editor.cueRows.rows[8].controls)
+        window.setContentSize(NSSize(width: 640, height: 1100))
+        window.contentView?.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(editor.cueRows.rows[8].controls)
+    }
+
     /// 128 outputs: the menus and effects of the rows in view are made, and the others' as they are scrolled to.
     func testOnlyTheOutputsInViewHaveTheirMenusMade() async throws {
         let editor = try await patchEditor("cueOutputs")

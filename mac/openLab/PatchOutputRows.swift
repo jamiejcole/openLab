@@ -16,12 +16,15 @@ final class PatchOutputRowsView: NSView {
     /// Has `count` rows, those there stay as they are; `make` makes the row of an output.
     func setCount(_ count: Int, make: (Int) -> PatchOutputRowView) {
         guard count != rows.count else { return }
-        while rows.count > count {
-            // Taken out of the window while still listed: a name typed in it ends as that output's.
-            rows.last?.removeFromSuperview()
-            rows.removeLast()
+        if rows.count > count {
+            // Off the list first: taking out a row with the caret can end the typing there and then, which may
+            // come back here.
+            let gone = Array(rows[count...])
+            rows.removeSubrange(count...)
+            for row in gone { row.removeFromSuperview() }
         }
-        for n in rows.count..<count {
+        while rows.count < count {
+            let n = rows.count
             let row = make(n)
             addSubview(row)
             rows.append(row)
@@ -46,18 +49,24 @@ final class PatchOutputRowsView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        let moved = NSView.boundsDidChangeNotification
-        if let clip { NotificationCenter.default.removeObserver(self, name: moved, object: clip) }
+        // Scrolled, or made larger with the window.
+        let changes = [NSView.boundsDidChangeNotification, NSView.frameDidChangeNotification]
+        if let clip {
+            for change in changes { NotificationCenter.default.removeObserver(self, name: change, object: clip) }
+        }
         clip = window == nil ? nil : enclosingScrollView?.contentView
         if let clip {
             clip.postsBoundsChangedNotifications = true
-            NotificationCenter.default.addObserver(
-                self, selector: #selector(scrolled), name: moved, object: clip)
+            clip.postsFrameChangedNotifications = true
+            for change in changes {
+                NotificationCenter.default.addObserver(
+                    self, selector: #selector(viewChanged), name: change, object: clip)
+            }
         }
         needsLayout = true
     }
 
-    @objc private func scrolled() { fillVisible() }
+    @objc private func viewChanged() { fillVisible() }
 
     /// Makes the menus and effects of the rows in view and of one past each edge, for Tab to go on to.
     private func fillVisible() {
