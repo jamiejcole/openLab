@@ -32,6 +32,12 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
     ctx.send_viewport_cmd_to(id, command);
 }
 
+/// How long the clipboard's text may take after it was asked for: a frame, or for a list window,
+/// whose own drawing passes the request on, two, however long another program holds the clipboard;
+/// and this many seconds, however many frames are drawn.
+const PASTE_FRAMES: u64 = 2;
+const PASTE_WAIT: f64 = 3.0;
+
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
         let mut refused = false;
@@ -130,6 +136,9 @@ impl App {
                     self.client.tell(key, Request::SetMidiCapture { on });
                 }
                 Do::Files(files) => self.files(key, &files),
+                Do::FilesIn(id, files) => self.in_list_window(ctx, key, id, |app, _, key| {
+                    app.files(key, &files);
+                }),
                 Do::AddAtIn(id, kind, at, tile) => {
                     self.in_list_window(ctx, key, id, |app, _, key| {
                         if !app.locked(key) {
@@ -281,10 +290,13 @@ impl App {
                 self.playhead(key, to);
             }
             Press::Paste(text) => {
-                let properties = self
-                    .window_mut(key)
-                    .is_some_and(|w| std::mem::take(&mut w.paste_properties));
-                if properties {
+                // An empty clipboard sends no text: what was asked of it is not of the next paste.
+                let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                let now = self.now();
+                let asked = self.window_mut(key).and_then(|w| w.paste_properties.take());
+                if asked.is_some_and(|(at, since)| {
+                    frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT
+                }) {
                     self.paste_properties(key, &text);
                 } else {
                     self.paste(key, &text);
@@ -292,7 +304,7 @@ impl App {
             }
             Press::PasteProperties(text) => {
                 if let Some(window) = self.window_mut(key) {
-                    window.paste_properties = false;
+                    window.paste_properties = None;
                 }
                 self.paste_properties(key, &text);
             }
@@ -640,6 +652,10 @@ impl App {
         if let Some(text) = text {
             ctx.copy_text(text);
             self.copied = true;
+            // A paste from now on is of these cues, not the one asked for before.
+            if let Some(window) = self.window_mut(key) {
+                window.paste_properties = None;
+            }
         }
         copied
     }
@@ -966,8 +982,10 @@ impl App {
                 );
             }
             Action::PasteProperties => {
+                let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                let now = self.now();
                 if let Some(window) = self.window_mut(key) {
-                    window.paste_properties = true;
+                    window.paste_properties = Some((frame, now));
                 }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),

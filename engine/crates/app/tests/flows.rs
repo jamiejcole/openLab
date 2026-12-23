@@ -2179,8 +2179,8 @@ fn a_list_opened_in_a_new_window_keeps_its_own_selection_and_follows_the_playhea
             .to_owned();
     assert!(s.shows(&strings::list_window_title(&name, &list, false)));
     assert!(
-        s.window().list_windows[0].selection().is_empty(),
-        "it opens with nothing chosen"
+        s.window().list_windows[0].selection().contains(ids[0]),
+        "it opens on the cue standing by"
     );
     let in_window = |s: &Screen, i: usize| {
         let rows = all_at(s, &names[i]);
@@ -7790,4 +7790,220 @@ fn notes_typed_while_the_engine_is_gone_are_kept_and_said() {
     s.key(NONE, Key::Tab);
     s.until("it is said", |s| s.shows(strings::NOTES_NOT_SAVED));
     assert!(kept_notes(&s).contains("blackout late"));
+}
+
+/// The rows of a cue in every list drawn, the list windows' last.
+fn rows_at(s: &Screen, title: &str) -> Vec<Rect> {
+    s.h.query_all_by_label_contains(title)
+        .filter(|n| n.accesskit_node().role() == eframe::egui::accesskit::Role::ListItem)
+        .map(|n| n.rect())
+        .collect()
+}
+
+/// Which row stands by.
+fn stands_by(s: &Screen) -> Option<usize> {
+    let head = s.store().playhead(s.window().list)?;
+    s.window().rows.all().iter().position(|r| r.cue == head)
+}
+
+fn open_list_window(s: &mut Screen) {
+    s.click(strings::action(
+        openlab_app::ui::actions::Action::ToggleSidebar,
+    ));
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+}
+
+/// A list window opens on the cue standing by, as the Mac's: its first Down goes on from there.
+#[test]
+fn down_in_a_new_list_window_goes_on_from_the_cue_stands_by() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0, 5.0, 5.0, 5.0]);
+    let third = s.row(&title_at(&s, 2)).center();
+    s.click_at(third, NONE);
+    s.settle();
+    assert_eq!(stands_by(&s), Some(2));
+    open_list_window(&mut s);
+    // The keys go to it as its foot, which chooses nothing, is pressed.
+    let last = rows_at(&s, &title_at(&s, 3))[1];
+    let foot =
+        s.h.query_all_by_label_contains(&s.store().workspace().cue_lists[0].name)
+            .map(|n| n.rect())
+            .filter(|r| r.top() > last.bottom())
+            .last();
+    let foot = foot.expect("the list window's foot");
+    s.click_at(pos2(foot.right() + 120.0, foot.center().y), NONE);
+    s.settle();
+    assert!(s.window().keys_in.is_some(), "the list window has the keys");
+    assert_eq!(stands_by(&s), Some(2));
+    s.key(NONE, Key::ArrowDown);
+    s.settle();
+    assert_eq!(stands_by(&s), Some(3), "the cue after the one standing by");
+}
+
+/// Open in New Window on a list that has one brings that to the front.
+#[test]
+fn a_list_open_in_a_window_is_not_opened_in_a_second() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    open_list_window(&mut s);
+    s.click(strings::OPEN_IN_WINDOW);
+    s.settle();
+    assert_eq!(s.window().list_windows.len(), 1);
+}
+
+/// Return is the question's, not the list's under it.
+#[test]
+fn return_answers_the_question_over_the_launcher() {
+    let mut s = Screen::new();
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    let file = s.dir.path().join("alpha.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    std::fs::write(&file, b"this is no show").unwrap();
+    s.open_recent("alpha");
+    s.until("it is refused", |s| s.h.state().question().is_some());
+    assert!(s.shows(strings::NOT_OPENED));
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.settle();
+    assert!(s.h.state().question().is_none(), "Return is its OK");
+}
+
+/// Show Mode leaves no sheet up that could change the show.
+#[test]
+fn show_mode_puts_the_paste_sheet_away_and_space_is_go() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    let first = s.row(&title_at(&s, 0)).center();
+    s.click_at(first, NONE);
+    s.copy();
+    s.key(CTRL | Modifiers::SHIFT, Key::V);
+    s.paste();
+    assert!(s.shows(strings::PASTE_APPLY), "the sheet is up");
+    let key = s.window().key;
+    let on = Request::SetShowMode { on: true };
+    s.h.state_mut().client.request(key, on);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.settle();
+    assert!(s.store().is_playing(), "Space is GO in Show Mode");
+    assert!(!s.shows(strings::PASTE_APPLY), "the sheet is gone");
+}
+
+/// Ctrl+Shift+V with nothing on the clipboard is over with: the next Ctrl+V pastes cues.
+#[test]
+fn a_paste_properties_with_an_empty_clipboard_is_not_kept_for_the_next_paste() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    let first = s.row(&title_at(&s, 0)).center();
+    s.click_at(first, NONE);
+    // The system sends no paste for an empty clipboard.
+    s.key(CTRL | Modifiers::SHIFT, Key::V);
+    s.settle();
+    s.copy();
+    s.paste();
+    assert!(!s.shows(strings::PASTE_APPLY), "no sheet was asked for");
+    assert_eq!(s.row_names().len(), 2, "the cue is pasted");
+}
+
+#[test]
+fn files_dropped_on_a_list_window_go_into_its_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    let row = title_at(&s, 0);
+    let first = s.window().list;
+    open_list_window(&mut s);
+    // The workspace window goes on to another list; the list window keeps the first.
+    let key = s.window().key;
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    let add = openlab_core::Command::AddCueList {
+        index: 1,
+        id: other,
+        name: "Other".into(),
+    };
+    s.h.state_mut().client.edit(key, add, None);
+    s.settle();
+    s.h.state_mut().window_mut(key).unwrap().show_list(other);
+    s.settle();
+    let over = rows_at(&s, &row);
+    let over = over.last().expect("the row in the list window").center();
+    let file = s.dir.path().join("a.wav");
+    common::wav(&file, 1.0);
+    s.drop_files_at(over, &[file]);
+    let count = |s: &Screen, id| s.store().list(id).unwrap().cues.len();
+    assert_eq!((count(&s, first), count(&s, other)), (2, 0));
+}
+
+/// An open pop-up's menu has Return; the sheet's default button does not.
+#[test]
+fn return_in_a_pop_up_of_the_qlab_sheet_only_chooses_its_item() {
+    use openlab_app::strings::settings as words;
+    let mut s = Screen::new();
+    let file = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/qlab-synthetic/outputs-and-notes.qlab5");
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::LAUNCH_QLAB);
+    s.until("the sheet", |s| s.shows(words::QLAB_OUTPUTS_HEADING));
+    let pop_up =
+        s.h.query_all_by_role(eframe::egui::Role::ComboBox)
+            .next()
+            .unwrap()
+            .rect()
+            .center();
+    s.click_at(pop_up, NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    s.settle();
+    let value =
+        s.h.query_all_by_role(eframe::egui::Role::ComboBox)
+            .next()
+            .and_then(|n| n.accesskit_node().value());
+    assert!(
+        s.shows(words::QLAB_OUTPUTS_HEADING),
+        "the sheet stays: {value:?}"
+    );
+    assert_ne!(value.as_deref(), Some(words::QLAB_NOT_MAPPED), "chosen");
+}
+
+/// An engine that has stopped answering keeps no quit, as the Mac's.
+#[test]
+#[cfg(unix)]
+fn the_app_quits_with_an_engine_that_does_not_answer() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[5.0]);
+    assert!(s.store().document.dirty);
+    let paused = s.pause_engine();
+    for _ in 0..2 {
+        s.key_unanswered(CTRL, Key::Q);
+        s.until("asked about the changes", |s| {
+            s.h.state().has_ended() || s.shows(strings::UNSAVED_TEXT)
+        });
+        if s.h.state().has_ended() {
+            break;
+        }
+        s.click(strings::DONT_SAVE);
+        s.until("the app ends or gives up", |s| {
+            s.h.state().has_ended() || s.shows(strings::NOT_CLOSED)
+        });
+        if s.h.state().has_ended() {
+            break;
+        }
+        s.click(strings::OK);
+    }
+    let ended = s.h.state().has_ended();
+    drop(paused);
+    assert!(
+        ended,
+        "the app stayed: its close failed and the quit was dropped"
+    );
 }

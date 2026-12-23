@@ -375,6 +375,11 @@ impl App {
         self.windows.retain(|w| client.doc(w.key).is_some());
         self.questions
             .retain(|(doc, _)| doc.is_none_or(|key| client.doc(key).is_some()));
+        // Show Mode leaves no sheet up that could change the show, and whose Space is not GO.
+        self.questions.retain(|(doc, question)| {
+            let doc = doc.and_then(|key| client.doc(key));
+            !(question.takes_keys() && doc.is_some_and(Doc::show_mode))
+        });
         if let Some(key) = self.bring_forward.take() {
             self.focus(ctx, key);
         }
@@ -560,11 +565,13 @@ impl App {
         let notice = said
             .as_ref()
             .map(|(text, at)| launcher::Notice { text, forget: *at });
+        // A question over the list has its Return and arrows.
+        let keys = beside || self.questions.is_empty();
         let mut row = self.launcher_row;
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
             .show(ui, |ui| {
-                launcher::show(ui, &recent, notice, ready, busy, &mut row)
+                launcher::show(ui, &recent, notice, (ready, busy, keys), &mut row)
             })
             .inner;
         self.launcher_row = row;
@@ -770,7 +777,12 @@ impl App {
                 });
                 timecode_status::window(&ctx, &mut view, &mut self.timecode_status, rows, keys_for);
             }
-            take_dropped(&ctx, &mut view);
+            if let Some(files) = take_dropped(&ctx, &mut view.win.dropped, view.look) {
+                view.out.push(match view.win.files_over {
+                    Some(id) => Do::FilesIn(id, files),
+                    None => Do::Files(files),
+                });
+            }
             let title = window::title(doc, view.win);
             if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
                 ctx.send_viewport_cmd(ViewportCommand::Title(title));
@@ -893,18 +905,17 @@ impl App {
     }
 }
 
-/// Files the system dropped on the window: they come one by one, and are taken once no more do.
-fn take_dropped(ctx: &Context, view: &mut View<'_>) {
+/// Files the system dropped on the window: they come one by one, and are given once no more do.
+fn take_dropped(ctx: &Context, dropped: &mut Vec<PathBuf>, look: Look) -> Option<Vec<PathBuf>> {
     let new: Vec<PathBuf> = ctx.input(|i| {
         let files = i.raw.dropped_files.iter();
         files.map(|f| f.path().to_owned()).collect()
     });
     if !new.is_empty() {
-        view.win.dropped.extend(new);
+        dropped.extend(new);
         ctx.request_repaint();
-    } else if !view.win.dropped.is_empty() {
-        let files = std::mem::take(&mut view.win.dropped);
-        view.out.push(Do::Files(files));
+    } else if !dropped.is_empty() {
+        return Some(std::mem::take(dropped));
     } else if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
@@ -913,10 +924,11 @@ fn take_dropped(ctx: &Context, view: &mut View<'_>) {
         painter.rect_stroke(
             ctx.content_rect().shrink(2.0),
             4.0,
-            egui::Stroke::new(3.0, view.look.blue),
+            egui::Stroke::new(3.0, look.blue),
             egui::StrokeKind::Inside,
         );
     }
+    None
 }
 
 impl eframe::App for App {
