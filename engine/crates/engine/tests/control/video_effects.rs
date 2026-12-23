@@ -1107,3 +1107,99 @@ fn a_build_that_keeps_crashing_is_given_up_in_a_show_without_effects() {
     assert_eq!(rig.state(1), CueState::Running);
     assert_eq!(rig.told(), vec![], "it misses nothing");
 }
+
+impl Rig {
+    /// The pictures played on the stage host that is up, bottom first as it lays those of one
+    /// layer: by the sample each first plays on, then as its plays come. Each named by its text's
+    /// first line or its file's name.
+    fn stacked(&mut self) -> Vec<String> {
+        let sent = self.sent();
+        let mut first: Vec<(u64, u64)> = Vec::new();
+        for m in &sent {
+            if let ToStage::Play { picture, at, .. } = m
+                && !first.iter().any(|(_, p)| p == picture)
+            {
+                first.push((*at, *picture));
+            }
+        }
+        first.sort_by_key(|(at, _)| *at);
+        let name = |id: u64| {
+            (sent.iter()).find_map(|m| match m {
+                ToStage::Load {
+                    picture,
+                    text: Some(text),
+                    ..
+                } if *picture == id => Some(text.text.clone()),
+                ToStage::Load { picture, file, .. } if *picture == id => {
+                    let name = Path::new(file).file_name()?;
+                    Some(name.to_str()?.to_owned())
+                }
+                _ => None,
+            })
+        };
+        first.into_iter().map(|(_, p)| name(p).unwrap()).collect()
+    }
+}
+
+/// Pictures started on one sample lie in the order their starts were given, a group's in list
+/// order, the last on top: also when the first was opened later than the others (edited while it
+/// stood by, its file read last), and on a stage host started after.
+#[test]
+fn pictures_started_on_one_sample_lie_in_list_order() {
+    let plain = PictureLook::default;
+    let group = |children| {
+        let mode = openlab_core::GroupMode::Timeline;
+        cue(10, CueKind::Group { mode, children })
+    };
+    for how in ["standing by", "edited standing by", "read last"] {
+        let late = file("png", b"a still");
+        let late_name = late.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut rig = if how == "read last" {
+            gate(&late);
+            let mut rig = Rig::new(vec![group(Vec::new())], true);
+            let cues = [video_cue(11, &late, json!([])), text_cue(12, plain())];
+            for (index, cue) in cues.into_iter().enumerate() {
+                let at = openlab_core::Position {
+                    list: list_id(),
+                    parent: Some(id(10)),
+                    index,
+                };
+                rig.command(Command::AddCue {
+                    at,
+                    cue,
+                    auto_number: false,
+                });
+            }
+            rig
+        } else {
+            let mut rig = Rig::new(
+                vec![group(vec![text_cue(11, plain()), text_cue(12, plain())])],
+                true,
+            );
+            assert!(rig.s.wait_for(|c| c.pictures_primed() == (2, 2)), "{how}");
+            rig
+        };
+        if how == "edited standing by" {
+            let mut kind = text_cue(11, plain()).kind;
+            if let CueKind::Text { style, .. } = &mut kind {
+                style.text = "cue 11 edited".into();
+            }
+            rig.edit(11, CueProperty::Kind { value: kind });
+            assert!(rig.s.wait_for(|c| c.pictures_primed() == (2, 2)), "{how}");
+        }
+        start(&mut rig.s, 10);
+        if how == "read last" {
+            release(&late);
+            rig.s.settle_media();
+        }
+        rig.s.run(BLOCK);
+        let first = match how {
+            "standing by" => "cue 11",
+            "edited standing by" => "cue 11 edited",
+            _ => &late_name,
+        };
+        assert_eq!(rig.stacked(), [first, "cue 12"], "{how}");
+        rig.crash();
+        assert_eq!(rig.stacked(), [first, "cue 12"], "{how}, started again");
+    }
+}
