@@ -737,6 +737,13 @@ impl TimecodeFollower {
         } else {
             (first, first + ahead)
         };
+        // The code had stopped: a cue that would still be playing here was stopped since it fired, and
+        // starts again; only what was over by then is not to be repeated.
+        self.due.retain(|key, _| {
+            let Some(cue) = key else { return true };
+            let still = |f: f64| cues.span(*cue).is_none_or(|s| f + s * fps > first);
+            !(pass.triggers.iter()).any(|&(f, c)| c == *cue && still(f))
+        });
         on_start(
             &mut pass,
             &list.timecode,

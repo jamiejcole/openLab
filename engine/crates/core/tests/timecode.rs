@@ -1925,6 +1925,51 @@ fn code_that_stalls_back_while_held_fires_nothing_twice() {
     }
 }
 
+/// Code that stopped and returns where it was within 2 s: a cue the operator stopped meanwhile is
+/// started again from where it would be, by the on-start choice; one that was over is not
+/// repeated, nor is the list's GO.
+#[test]
+fn code_back_after_a_short_stop_restarts_only_what_would_still_play() {
+    let mut list = three();
+    list.timecode.on_start = TimecodeStart::AllEarlier;
+    list.timecode.on_stop = TimecodeStop::Pause;
+    list.timecode.freewheel = 0.0;
+    // Cue 1 is over at once, cue 2 plays for a minute; the list's GO is due with them.
+    for cue in &mut list.cues[..2] {
+        cue.triggers.timecode = tc_trigger(1, 0, 0, 0);
+    }
+    list.cues.truncate(2);
+    list.settings.triggers.timecode = tc_trigger(1, 0, 0, 0);
+    let mut cues = Cues::default();
+    cues.spans.insert(cue_id(1), 0.05);
+    cues.spans.insert(cue_id(2), 60.0);
+    let mut fol = TimecodeFollower::new(false);
+    let frame = f30("1:00:00:00");
+    let labels = (frame - 30..frame + 15).map(Some);
+    let labels = labels.chain((0..20).map(|_| None));
+    let labels = labels.chain((frame + 16..frame + 40).map(Some));
+    let mut got = Vec::new();
+    for (k, label) in labels.enumerate() {
+        let at = (k as f64 * SPF) as SampleTime;
+        let reading = label.map(|frame| TimecodeReading {
+            frame,
+            at,
+            frame_samples: SPF,
+            stream: Some((30, false)),
+            jump: false,
+            ahead: 0,
+        });
+        got.extend(fol.step(&list, reading.as_slice(), at, at, SR, &cues));
+    }
+    let starts = |cue| {
+        let one = |a: &&FollowAction| matches!(a, FollowAction::Start { cue: c, .. } if *c == cue);
+        got.iter().filter(one).count()
+    };
+    assert_eq!((starts(cue_id(1)), starts(cue_id(2))), (1, 2), "{got:?}");
+    let gos = |a: &&FollowAction| matches!(a, FollowAction::StartList { .. });
+    assert_eq!(got.iter().filter(gos).count(), 1);
+}
+
 fn op() -> impl proptest::strategy::Strategy<Value = Op> {
     use proptest::prelude::*;
     prop_oneof![
