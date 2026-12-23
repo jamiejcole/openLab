@@ -657,8 +657,8 @@ pub enum RuntimeChange {
         state: WireCueState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<WireBrokenReason>,
-        /// The cue's effects still sound after it ended (a reverb dying away). Always false for
-        /// now: effects do not play yet. Absent: false.
+        /// The cue's effects still sound after it ended (a reverb dying away), whatever its state
+        /// is now. Absent: false.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         tailing: bool,
     },

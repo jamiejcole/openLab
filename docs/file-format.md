@@ -384,7 +384,7 @@ Option on macOS).
 - **Crosspoint** `{"input": file channel, "output": cue output, "db": level, "mute": bool}`. In a
   Fade cue's levels a crosspoint has no `mute`.
 - A **target** is a cue id or `null` (not yet chosen; the cue shows as broken until set).
-- **Effects** (AUD-16): an array of effects, in the order the sound goes through them, on an Audio, Mic, Video or Fade cue and on an output of a patch (§4.4). Stored, checked and edited; nothing plays them yet, so a cue with effects sounds as one without. An **effect** is `{"id": UUID, "on": bool, "kind": string, "params": object}`:
+- **Effects** (AUD-16): an array of effects, in the order the sound goes through them, on an Audio, Mic, Video or Fade cue and on an output of a patch (§4.4). A cue plays through its own; those of a patch are stored, checked and edited but not heard yet. An **effect** is `{"id": UUID, "on": bool, "kind": string, "params": object}`:
   - `id` is unique within its array only. A copy of a cue keeps its effects' ids, so a Fade cue, which names its target's effects by them, finds them in the original and in the copy.
   - `on` false passes it over with its settings kept (absent: true).
   - `kind` `"eq"`, `"compressor"`, `"delay"` or `"reverb"`: one of openLab's own. Its parameters, ranges, units and defaults are the catalogue in `engine/crates/core/src/effects/catalogue.rs`, which the engine also sends to clients (`docs/protocol.md` §2). A dot in a catalogue key is a nested object: `band_1.freq` is `params.band_1.freq`. All are written; one absent is read as its default, and one the kind does not have is ignored.

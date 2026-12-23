@@ -1,6 +1,6 @@
 # Effects: tails, stops, Fades and live edits
 
-What the state machine does about the effects of a cue's sound (AUD-16). Sources: `tails.rs`, `effects.rs`. The model, its limits and its edits: skill `edit-commands`. Nothing in the binary sends the tail events or carries out the effect actions yet: until it does, no cue tails and no Fade is heard on an effect.
+What the state machine does about the effects of a cue's sound (AUD-16). Sources: `tails.rs`, `effects.rs`. The model, its limits and its edits: skill `edit-commands`. The binary's half: skill `engine-control`, `references/effects.md`.
 
 ## Tails
 - A cue whose effects only sound on (a reverb dying away) is not running: its run ended on its file's end or its stop, and with it its time, post-wait, continue and part in its group. So follow-ons, playlists and groups go by the file's end, a start plays it afresh (no second trigger) while the old tail goes on, and nothing of it is in `slots`.
