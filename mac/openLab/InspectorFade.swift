@@ -29,6 +29,11 @@ final class FadeCurveView: NSView {
         }
     }
     var duration = 0.0 { didSet { if duration != oldValue { needsDisplay = true } } }
+    /// Words for the curve's own height `v` at `t`. Set, they stand at the graph's foot while a point
+    /// is chosen, with a dot on the curve above the point's time, in place of a drag's own readout.
+    var readout: ((_ t: Double, _ v: Double) -> String)? { didSet { needsDisplay = true } }
+    /// What a screen reader calls the graph, nil for a Fade cue's.
+    var label: String?
     /// Points can be added, moved and removed (a custom or straight-line shape, not locked).
     var isEditable = false {
         didSet {
@@ -185,8 +190,10 @@ final class FadeCurveView: NSView {
         line.stroke()
         guard shape.kind.hasPoints else { return }
         Self.drawPoints(shape.points.map(location), chosen: chosen)
-        // While a point is dragged: where it is, as a share of the change and a time into the fade.
-        if let i = dragging, shape.points.indices.contains(i) {
+        if readout != nil {
+            drawReadout()
+        } else if let i = dragging, shape.points.indices.contains(i) {
+            // While a point is dragged: where it is, as a share of the change and a time into the fade.
             let p = shape.points[i]
             let text = String(
                 format: loc("fade.curve.readout"), String(format: "%.1f", p.v * 100), CueTime.running(p.t * duration))
@@ -202,9 +209,36 @@ final class FadeCurveView: NSView {
         }
     }
 
+    /// The words the graph's foot shows, nil with no point chosen.
+    var readoutText: String? {
+        guard let readout, let i = chosen, shape.points.indices.contains(i) else { return nil }
+        let t = shape.points[i].t
+        return readout(t, value(at: t))
+    }
+
+    private func drawReadout() {
+        guard let text = readoutText, let i = chosen else { return }
+        let t = shape.points[i].t
+        let on = location(FadeCurveSpec.Point(t: t, v: value(at: t)))
+        NSColor.systemYellow.setFill()
+        NSBezierPath(ovalIn: NSRect(x: on.x - 3.5, y: on.y - 3.5, width: 7, height: 7)).fill()
+        let words: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor.systemYellow,
+        ]
+        let size = text.size(withAttributes: words)
+        let at = NSPoint(x: max(bounds.midX - size.width / 2, 2), y: 2)
+        NSColor(white: 0, alpha: 0.75).setFill()
+        NSRect(x: at.x - 2, y: at.y, width: size.width + 4, height: size.height).fill()
+        text.draw(at: at, withAttributes: words)
+    }
+
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
-    override func accessibilityLabel() -> String? { loc(rising ? "fade.curve.rising" : "fade.curve.falling") }
+    override func accessibilityLabel() -> String? {
+        label ?? loc(rising ? "fade.curve.rising" : "fade.curve.falling")
+    }
+    override func accessibilityValue() -> Any? { readoutText }
 
     /// A custom curve passes near its points, not through them: a dashed line joins the fixed ends
     /// and the points in order (each placed by `at`), so each point's pull on the curve shows. Also
@@ -286,6 +320,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     var onInvalid: ((String) -> Void)?
     /// A drag of a point ended: the model may be shown again.
     var onGestureEnd: (() -> Void)?
+    /// A drag of a point begins or ends: its edits are the cue's it began on, whatever is selected meanwhile.
+    var onHold: ((Bool) -> Void)?
     private var kind: JSONValue = .null
     /// The curve shown: the model's, or the one a drag in progress has made.
     private(set) var curve = FadeCurveSpec()
@@ -480,6 +516,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         if phase == .began {
             Self.gestureSeq += 1
             gesture = Self.gestureSeq
+            onHold?(true)
         }
         let step = phase == .once ? nil : gesture
         edit(gesture: step) { c in
@@ -495,7 +532,14 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         if phase == .ended {
             gesture = nil
             onGestureEnd?()
+            onHold?(false)
         }
+    }
+
+    /// Ends a drag whose release will not come here (another tab, Show Mode, the window closing).
+    func endDrag() {
+        risingView.release()
+        fallingView.release()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {

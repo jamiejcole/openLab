@@ -60,9 +60,10 @@ struct FadeCurveSpec: Equatable {
         falling = Self.shape(json?["falling"])
     }
 
-    private static func shape(_ json: JSONValue?) -> Shape {
+    /// The one shape `json` holds, of kind `unset` when it does not say.
+    static func shape(_ json: JSONValue?, unset: Kind = .sCurve) -> Shape {
         Shape(
-            kind: json?["type"]?.stringValue.flatMap(Kind.init(rawValue:)) ?? .sCurve,
+            kind: json?["type"]?.stringValue.flatMap(Kind.init(rawValue:)) ?? unset,
             parameter: json?["parameter"]?.doubleValue ?? 1,
             points: (json?["points"]?.arrayValue ?? []).compactMap { p in
                 guard let t = p["t"]?.doubleValue, let v = p["v"]?.doubleValue else { return nil }

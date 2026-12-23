@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A Network cue's message over time (CT-30; QLab 5 manual pp. 366-368): with a duration it
+//! A Network cue's message over time (CT-30; QLab 5 manual pp. 366-369): with a duration it
 //! sends its message again and again at a rate, as it is (resend) or with one value (1D fade) or
 //! two (2D fade) moving from a start to an end over the duration, put in place of a token in the
 //! message. Pure: the cue engine dates each message on the sample clock.
@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cue::{MAX_TIME, OscArg};
 use crate::fade_curve::{CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, ShapeEval};
+use crate::fade_path::{NetworkPath, PathTrack};
 use crate::network::{MessageIssue, check_message};
 
 /// The fewest messages a second a timed Network cue sends.
@@ -17,7 +18,7 @@ pub const MIN_SEND_RATE: u32 = 1;
 pub const MAX_SEND_RATE: u32 = 120;
 /// The rate a Network cue has until one is chosen.
 pub const DEFAULT_SEND_RATE: u32 = 30;
-/// The largest start or end value of a fade, either way from 0. Whole numbers this size still fit
+/// The largest start or end value of a 1D fade, either way from 0. Whole numbers this size still fit
 /// an OSC integer.
 pub const MAX_FADE_VALUE: f64 = 1.0e9;
 /// The token a 1D fade's value replaces.
@@ -41,8 +42,8 @@ pub enum NetworkFadeType {
     /// One value moves from `fade_from` to `fade_to`, in place of [`VALUE_TOKEN`].
     #[serde(rename = "fade_1d")]
     Fade1d,
-    /// Two values move together, `fade_from`/`fade_to` in place of [`X_TOKEN`] and
-    /// `fade_from_y`/`fade_to_y` in place of [`Y_TOKEN`].
+    /// Two values move along `path`, evenly by its length: x in place of [`X_TOKEN`] and y in
+    /// place of [`Y_TOKEN`].
     #[serde(rename = "fade_2d")]
     Fade2d,
 }
@@ -69,15 +70,14 @@ pub struct NetworkSend {
     /// Messages a second, [`MIN_SEND_RATE`] to [`MAX_SEND_RATE`].
     pub fps: u32,
     pub number_type: NetworkNumberType,
-    /// Where a 1D fade's value (a 2D fade's X) starts and ends, within [`MAX_FADE_VALUE`].
+    /// Where a 1D fade's value starts and ends, within [`MAX_FADE_VALUE`].
     pub fade_from: f64,
     pub fade_to: f64,
-    /// Where a 2D fade's Y starts and ends.
-    pub fade_from_y: f64,
-    pub fade_to_y: f64,
-    /// The shape the values follow from start (bottom left) to end (top right): straight lines
-    /// through its points or a smooth curve near them.
+    /// The shape a 1D fade's value follows from start (bottom left) to end (top right):
+    /// straight lines through its points or a smooth curve near them.
     pub fade_curve: CurveShape,
+    /// What a 2D fade follows.
+    pub path: NetworkPath,
 }
 
 impl Default for NetworkSend {
@@ -89,11 +89,19 @@ impl Default for NetworkSend {
             number_type: NetworkNumberType::Floats,
             fade_from: 0.0,
             fade_to: 1.0,
-            fade_from_y: 0.0,
-            fade_to_y: 1.0,
             fade_curve: straight_curve(),
+            path: NetworkPath::default(),
         }
     }
+}
+
+/// What a cue's values follow, ready to read.
+#[derive(Clone, Debug)]
+pub enum SendTrack {
+    /// A 1D fade's curve (also for a cue that does not fade, which has no value).
+    Curve(ShapeEval),
+    /// A 2D fade's path.
+    Path(PathTrack),
 }
 
 /// A straight line from start to end: the shape a fade has until one is drawn, and after the
@@ -112,10 +120,23 @@ impl NetworkSend {
         self.duration > 0.0
     }
 
+    /// Whether it sends until it is stopped: a 2D fade with a duration round a looping path.
+    pub fn loops(&self) -> bool {
+        self.is_timed()
+            && self.fade_type == NetworkFadeType::Fade2d
+            && self.path.looped
+            && self.path.followable()
+    }
+
+    /// Whether it is a 2D fade with no path to follow yet.
+    pub fn path_too_short(&self) -> bool {
+        self.fade_type == NetworkFadeType::Fade2d && !self.path.followable()
+    }
+
     /// A value it may not hold is put right; each field put right is returned for a warning.
     /// A time out of range goes to its nearest end (not finite: 0), a rate to its nearest end,
     /// a value to its nearest end (not finite: 0), a curve that is not a valid straight or
-    /// custom shape to a straight line.
+    /// custom shape to a straight line, a path as [`NetworkPath::repair`] says.
     pub fn repair(&mut self) -> Vec<&'static str> {
         let mut fixed = Vec::new();
         if !(0.0..=MAX_TIME).contains(&self.duration) {
@@ -133,8 +154,6 @@ impl NetworkSend {
         for (field, value) in [
             ("fade_from", &mut self.fade_from),
             ("fade_to", &mut self.fade_to),
-            ("fade_from_y", &mut self.fade_from_y),
-            ("fade_to_y", &mut self.fade_to_y),
         ] {
             if !(-MAX_FADE_VALUE..=MAX_FADE_VALUE).contains(value) {
                 *value = if value.is_finite() {
@@ -151,6 +170,7 @@ impl NetworkSend {
             self.fade_curve = straight_curve();
             fixed.push("fade_curve");
         }
+        fixed.extend(self.path.repair());
         fixed
     }
 
@@ -202,14 +222,26 @@ impl NetworkSend {
         check_message(&grow(address), &args)
     }
 
-    /// The values at `share` of the way from start (0) to end (1) along `curve`.
-    pub fn values_at(&self, curve: &ShapeEval, share: f64) -> [f64; 2] {
-        let p = curve.progress(true, share);
-        let along = |from: f64, to: f64| from + (to - from) * p;
-        [
-            along(self.fade_from, self.fade_to),
-            along(self.fade_from_y, self.fade_to_y),
-        ]
+    /// What its values follow, for [`Self::values_at`].
+    pub fn track(&self) -> SendTrack {
+        match self.fade_type {
+            NetworkFadeType::Fade2d => SendTrack::Path(self.path.track()),
+            NetworkFadeType::None | NetworkFadeType::Fade1d => {
+                SendTrack::Curve(send_curve(&self.fade_curve))
+            }
+        }
+    }
+
+    /// The values at `share` of the way from start (0) to end (1) along `track`: a 1D fade's
+    /// one (first), or a 2D fade's x and y.
+    pub fn values_at(&self, track: &SendTrack, share: f64) -> [f64; 2] {
+        match track {
+            SendTrack::Curve(curve) => {
+                let p = curve.progress(true, share);
+                [self.fade_from + (self.fade_to - self.fade_from) * p, 0.0]
+            }
+            SendTrack::Path(path) => path.at(share),
+        }
     }
 
     /// The message with `values` put in place of the fade's tokens: an argument that is a token
@@ -249,10 +281,10 @@ impl NetworkSend {
         &self,
         address: &str,
         args: &[OscArg],
-        curve: &ShapeEval,
+        track: &SendTrack,
         share: f64,
     ) -> (String, Vec<OscArg>) {
-        self.fill(address, args, self.values_at(curve, share))
+        self.fill(address, args, self.values_at(track, share))
     }
 
     /// The one message a cue without a duration sends, also what Send sends now: a fade's at its
@@ -260,7 +292,7 @@ impl NetworkSend {
     /// over at once).
     pub fn single_message(&self, address: &str, args: &[OscArg]) -> (String, Vec<OscArg>) {
         let share = if self.is_timed() { 0.0 } else { 1.0 };
-        self.message_at(address, args, &send_curve(&self.fade_curve), share)
+        self.message_at(address, args, &self.track(), share)
     }
 
     fn whole(value: f64) -> i32 {
@@ -387,18 +419,30 @@ mod tests {
             fade_from: f64::INFINITY,
             fade_to: -1.0e12,
             fade_curve: CurveShape::default(),
+            path: NetworkPath {
+                width: 0.0,
+                ..NetworkPath::default()
+            },
             ..NetworkSend::default()
         };
         let fixed = send.repair();
         assert_eq!(
             fixed,
-            ["duration", "fps", "fade_from", "fade_to", "fade_curve"]
+            [
+                "duration",
+                "fps",
+                "fade_from",
+                "fade_to",
+                "fade_curve",
+                "path.width"
+            ]
         );
         assert_eq!(send.duration, 0.0);
         assert_eq!(send.fps, MAX_SEND_RATE);
         assert_eq!(send.fade_from, 0.0);
         assert_eq!(send.fade_to, -MAX_FADE_VALUE);
         assert_eq!(send.fade_curve, straight_curve());
+        assert_eq!(send.path.width, 1.0);
         assert!(send.repair().is_empty());
         send.fps = 0;
         assert_eq!(send.repair(), ["fps"]);
