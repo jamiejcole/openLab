@@ -22,9 +22,12 @@ use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinSet, spawn_blocking};
-use tokio::time::{Instant, MissedTickBehavior, interval, interval_at, sleep, timeout};
+use tokio::time::{
+    Instant, MissedTickBehavior, interval, interval_at, sleep, sleep_until, timeout,
+};
 use tokio_rustls::TlsAcceptor;
 
+use super::door::{Door, Entry, HandshakeRates, NetGuesses};
 use super::keys::{CodeKey, Identity, KeyFile, PeerKey, Proof, Session, Side, new_code, stretch};
 use super::link::{Link, LinkError, host_tls};
 use super::wire::{Bye, FromGuest, FromHost, Hello, Refusal};
@@ -37,10 +40,9 @@ use crate::persist::BoundedThreads;
 
 /// How long a code is good for.
 const CODE_LIFE: Duration = Duration::from_secs(10 * 60);
-/// Connections that have not said who they are yet: in all, and from one address, so one
-/// computer cannot take every place.
-const MAX_AT_DOOR: usize = 32;
-const MAX_AT_DOOR_PER_ADDRESS: usize = 8;
+/// The least time between two connections taken from the system: closing one costs little, not
+/// nothing. The rest wait in the system's queue, a known computer among them for under a second.
+const ACCEPT_PACE: Duration = Duration::from_millis(5);
 /// Accepted links.
 const MAX_LINKS: usize = 16;
 /// How long ending every link may take when sharing is switched off.
@@ -99,6 +101,8 @@ pub struct ListenerConfig {
     /// A computer may not join again sooner than this after it last did.
     pub rejoin_after: Duration,
     pub retry: Duration,
+    /// How many handshakes others may make this computer begin.
+    pub handshakes: HandshakeRates,
 }
 
 impl ListenerConfig {
@@ -124,6 +128,7 @@ impl ListenerConfig {
             write_timeout: Duration::from_secs(10),
             rejoin_after: Duration::from_secs(1),
             retry: RETRY,
+            handshakes: HandshakeRates::default(),
         }
     }
 }
@@ -178,10 +183,10 @@ impl Listener {
         Self {
             shared: Arc::new(Shared {
                 refusals: Mutex::new(Refusals::new("collaboration", Duration::from_secs(10))),
+                door: Mutex::new(Door::new(config.handshakes)),
                 config,
                 state: Mutex::default(),
                 desk: Mutex::default(),
-                door: Mutex::default(),
                 links: Mutex::default(),
                 next_link: AtomicU64::new(0),
                 code_gone: Notify::new(),
@@ -264,6 +269,7 @@ impl Drop for Listener {
 struct Desk {
     code: Option<OpenCode>,
     lockouts: Lockouts,
+    nets: NetGuesses,
 }
 
 struct OpenCode {
@@ -282,7 +288,10 @@ impl Desk {
         proof: &Proof,
     ) -> Result<CodeKey, Refusal> {
         // Refused unread, so a guess during a lockout learns nothing, right or wrong.
-        if self.lockouts.own_locked(from, now) || self.lockouts.global_locked(now) {
+        if self.lockouts.own_locked(from, now)
+            || self.nets.locked(from, now)
+            || self.lockouts.global_locked(now)
+        {
             return Err(Refusal::Locked);
         }
         let right = self
@@ -293,6 +302,7 @@ impl Desk {
             Some(open) => Ok(open.key),
             None => {
                 self.lockouts.record_failure(from, now);
+                self.nets.wrong(from, now);
                 Err(Refusal::WrongCode)
             }
         }
@@ -318,8 +328,8 @@ struct Shared {
     config: ListenerConfig,
     state: Mutex<HostState>,
     desk: Mutex<Desk>,
-    /// Connections that have not said who they are, by address.
-    door: Mutex<HashMap<IpAddr, usize>>,
+    /// Connections that have not said who they are.
+    door: Mutex<Door>,
     links: Mutex<Links>,
     next_link: AtomicU64,
     /// The code was used or withdrawn: make the next.
@@ -386,33 +396,22 @@ impl Shared {
 /// A place at the door, given back when dropped.
 struct AtDoor {
     shared: Arc<Shared>,
-    from: IpAddr,
+    entry: Entry,
 }
 
 impl AtDoor {
-    fn take(shared: &Arc<Shared>, from: IpAddr) -> Option<Self> {
-        let mut door = lock(&shared.door);
-        let here = door.get(&from).copied().unwrap_or(0);
-        if here >= MAX_AT_DOOR_PER_ADDRESS || door.values().sum::<usize>() >= MAX_AT_DOOR {
-            return None;
-        }
-        door.insert(from, here + 1);
-        Some(Self {
+    fn take(shared: &Arc<Shared>, from: IpAddr) -> Result<Self, &'static str> {
+        let entry = lock(&shared.door).enter(from, shared.now())?;
+        Ok(Self {
             shared: shared.clone(),
-            from,
+            entry,
         })
     }
 }
 
 impl Drop for AtDoor {
     fn drop(&mut self) {
-        let mut door = lock(&self.shared.door);
-        if let Some(n) = door.get_mut(&self.from) {
-            *n = n.saturating_sub(1);
-            if *n == 0 {
-                door.remove(&self.from);
-            }
-        }
+        lock(&self.shared.door).left(self.entry.id);
     }
 }
 
@@ -578,6 +577,7 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
     );
 
     let mut tasks = JoinSet::new();
+    let mut next_accept = Instant::now();
     let mut tick = interval(Duration::from_secs(1));
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     {
@@ -601,16 +601,22 @@ async fn open(shared: &Arc<Shared>, port: u16, wanted: &mut watch::Receiver<Want
                         refusals.flush(&shared.config.inbox);
                     }
                 }
-                accepted = listener.accept() => match accepted {
-                    Ok((tcp, from)) => match AtDoor::take(shared, counted(from.ip())) {
-                        Some(door) => {
-                            tasks.spawn(serve(shared.clone(), host.clone(), tcp, from, door));
+                accepted = async {
+                    sleep_until(next_accept).await;
+                    listener.accept().await
+                } => match accepted {
+                    Ok((tcp, from)) => {
+                        next_accept = Instant::now() + ACCEPT_PACE;
+                        match AtDoor::take(shared, from.ip().to_canonical()) {
+                            Ok(door) => {
+                                tasks.spawn(serve(shared.clone(), host.clone(), tcp, from, door));
+                            }
+                            // Dropped, so closed, before anything is spent on it.
+                            Err(why) => shared.refused(from, why),
                         }
-                        // Dropped, so closed, before anything is spent on it.
-                        None => shared.refused(from, "too many connections that say nothing"),
-                    },
+                    }
                     // Out of descriptors, say: do not spin.
-                    Err(_) => sleep(Duration::from_millis(50)).await,
+                    Err(_) => next_accept = Instant::now() + Duration::from_millis(50),
                 }
             }
         }
@@ -697,15 +703,6 @@ fn no_ipv6(error: &io::Error) -> bool {
     )
 }
 
-/// Whom a connection's guesses and places are counted for. One computer has a whole /64 of IPv6
-/// addresses to call from, so those count as one.
-fn counted(from: IpAddr) -> IpAddr {
-    match from.to_canonical() {
-        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from_bits(v6.to_bits() & !u128::from(u64::MAX))),
-        v4 => v4,
-    }
-}
-
 /// Has a code open at all times: a new one after each is used, withdrawn or [`CODE_LIFE`] old.
 /// Never returns.
 async fn keep_code(shared: &Shared) {
@@ -736,11 +733,15 @@ async fn keep_code(shared: &Shared) {
 
 async fn serve(shared: Arc<Shared>, host: Host, tcp: TcpStream, from: SocketAddr, door: AtDoor) {
     // One deadline over all of it, so a peer that sends a byte a second gains nothing.
-    let admitted = timeout(
-        shared.config.hello_timeout,
-        admit(&shared, &host, tcp, from),
-    )
-    .await;
+    let admitted = tokio::select! {
+        admitted = timeout(
+            shared.config.hello_timeout,
+            admit(&shared, &host, tcp, from),
+        ) => admitted,
+        () = door.entry.leave.notified() => {
+            return shared.refused(from, "gave up its place at the door to a newer one");
+        }
+    };
     drop(door);
     let (mut link, mut place, name) = match admitted {
         Ok(Ok(admitted)) => admitted,
@@ -791,6 +792,7 @@ async fn admit(
     match judge(shared, host.key, &link, peer, &hello, from).await {
         Ok((place, proof)) => {
             link.trust();
+            lock(&shared.door).joined(from.ip().to_canonical());
             let welcome = FromHost::Welcome(Hello {
                 proof,
                 ..me(shared)
@@ -864,7 +866,7 @@ async fn judge(
         Some(proof) => {
             let session = link.session(peer, own).map_err(|_| Refusal::WrongCode)?;
             let redeemed =
-                lock(&shared.desk).redeem(counted(from.ip()), shared.now(), &session, proof);
+                lock(&shared.desk).redeem(from.ip().to_canonical(), shared.now(), &session, proof);
             let code = redeemed?;
             shared.withdraw_code();
             let (people, key, name) = (people.clone(), key.clone(), hello.name.clone());
@@ -939,6 +941,7 @@ mod tests {
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    use super::super::door::UNPACED;
     use super::super::link::{Credential, Ended, JoinError, Joined, connect};
     use super::super::wire::MAX_FRAME_BYTES;
     use super::*;
@@ -1019,6 +1022,8 @@ mod tests {
             config.bind = IpAddr::V4(Ipv4Addr::LOCALHOST);
             config.clock = Arc::new(move || *lock(&hands));
             config.rejoin_after = Duration::ZERO;
+            // The clock stands still, so an allowance never comes back.
+            config.handshakes = UNPACED;
             config.retry = Duration::from_millis(10);
             tune(&mut config);
             Self {
@@ -1268,6 +1273,28 @@ mod tests {
         assert_eq!(second.err(), Some(Refusal::WrongCode));
     }
 
+    /// A neighbour on the same IPv6 network, which is every computer of a LAN, locks out itself.
+    #[test]
+    fn a_neighbour_s_wrong_codes_lock_nobody_else_out() {
+        let code = stretch(&new_code().unwrap());
+        let session = a_session();
+        let right = code.prove(Side::Joining, &session);
+        let mut desk = Desk {
+            code: Some(OpenCode {
+                key: code,
+                until: CODE_LIFE,
+            }),
+            ..Desk::default()
+        };
+        let (neighbour, anna) = ("fe80::1".parse().unwrap(), "fe80::2".parse().unwrap());
+        for _ in 0..6 {
+            let _ = desk.redeem(neighbour, Duration::ZERO, &session, &Proof([0; 32]));
+        }
+        let locked = desk.redeem(neighbour, Duration::ZERO, &session, &right);
+        assert_eq!(locked.err(), Some(Refusal::Locked));
+        assert!(desk.redeem(anna, Duration::ZERO, &session, &right).is_ok());
+    }
+
     /// Somebody in the middle with a key of their own: what they hear opens nothing at the real
     /// show computer, and what they say is not believed.
     #[tokio::test]
@@ -1473,47 +1500,89 @@ mod tests {
         assert_eq!(host.listener.state().connected.len(), 1);
     }
 
+    /// Somebody at `from` who connects and says nothing.
+    #[cfg(target_os = "linux")]
+    async fn silent_from(from: Ipv4Addr, port: u16) -> TcpStream {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind((from, 0).into()).unwrap();
+        socket
+            .connect((Ipv4Addr::LOCALHOST, port).into())
+            .await
+            .unwrap()
+    }
+
+    /// Hundreds of silent connections, from the known computer's own address and (on Linux, where
+    /// the loopback has more than one) from a crowd of others: a known computer still gets in,
+    /// and one that is connected notices nothing.
     #[tokio::test]
-    async fn hundreds_of_connections_take_only_their_address_s_places() {
+    async fn silent_connections_never_keep_a_known_computer_out() {
         let host = Host::on(|c| c.hello_timeout = LONG).await;
-        let mut anna = host.first_join(&someone()).await;
-        let mut crowd = Vec::new();
-        for n in 0..300 {
-            let mut tcp = TcpStream::connect(("127.0.0.1", host.port()))
-                .await
-                .unwrap();
-            if n < MAX_AT_DOOR_PER_ADDRESS {
-                crowd.push(tcp);
-            } else {
-                // Closed at once. Not kept, as a Mac's process may have only 256 files open.
-                closed(&mut tcp).await;
+        let anna = someone();
+        let key = host.first_join(&anna).await.host.key;
+        let mut ben = host.first_join(&someone()).await;
+        let mut crowd = std::collections::VecDeque::new();
+        for _ in 0..300 {
+            crowd.push_back(
+                TcpStream::connect(("127.0.0.1", host.port()))
+                    .await
+                    .unwrap(),
+            );
+            // A Mac's process may have only 256 files open.
+            if crowd.len() > 100 {
+                crowd.pop_front();
             }
         }
-        assert_eq!(
-            lock(&host.listener.shared.door).values().sum::<usize>(),
-            MAX_AT_DOOR_PER_ADDRESS
-        );
+        host.join(&anna, Credential::Known(key.clone()))
+            .await
+            .unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            for n in 0..60 {
+                crowd.push_back(silent_from(Ipv4Addr::new(127, 0, 1, n), host.port()).await);
+            }
+            host.join(&anna, Credential::Known(key)).await.unwrap();
+        }
         assert!(
-            timeout(Duration::ZERO, anna.follow(LONG)).await.is_err(),
+            timeout(Duration::ZERO, ben.follow(LONG)).await.is_err(),
             "the connected computer lost its link"
         );
         // One line for the first; the rest are counted until ten seconds have passed.
         assert_eq!(host.log_text().matches("refused").count(), 1);
-        drop(crowd);
-        guard("the places to come free", async {
-            while !lock(&host.listener.shared.door).is_empty() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        host.first_join(&someone()).await;
+    }
+
+    /// Eight strangers connecting as fast as they can: only so many handshakes are begun for them,
+    /// and a known computer gets in meanwhile. (Linux: the loopback has more than one address.)
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn looping_strangers_are_held_to_a_few_handshakes() {
+        let host = Host::on(|c| c.handshakes = HandshakeRates::default()).await;
+        let anna = someone();
+        let key = host.first_join(&anna).await.host.key;
+        let port = host.port();
+        let before = lock(&host.listener.shared.door).entered();
+        let mut loops = JoinSet::new();
+        for _ in 0..8 {
+            loops.spawn(async move {
+                for _ in 0..25 {
+                    let mut tcp = silent_from(Ipv4Addr::new(127, 0, 0, 2), port).await;
+                    let _ = tcp.write_all(b"not a handshake").await;
+                    closed(&mut tcp).await;
+                }
+            });
+        }
+        host.join(&anna, Credential::Known(key)).await.unwrap();
+        while let Some(done) = guard("the loops", loops.join_next()).await {
+            done.unwrap();
+        }
+        let begun = lock(&host.listener.shared.door).entered() - before;
+        assert_eq!(begun, 8 + 1, "the strangers' burst, and Anna");
     }
 
     /// Everybody can reach it: over IPv4, and over IPv6 where the machine has it. On Linux only: a
     /// Mac's or a PC's firewall may ask the user about a test that listens to the network.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn it_listens_on_every_interface_and_counts_one_computer_once() {
+    async fn it_listens_on_every_interface() {
         let host = Host::on(|c| c.bind = IpAddr::V6(Ipv6Addr::UNSPECIFIED)).await;
         let _held = host.first_join(&someone()).await;
         let from = host.listener.state().connected[0].address.ip();
@@ -1524,27 +1593,12 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let ip = |text: &str| counted(text.parse().unwrap());
-        assert_eq!(ip("2001:db8::1"), ip("2001:db8::2:3:4:5"));
-        assert_ne!(ip("2001:db8::1"), ip("2001:db8:0:1::1"));
-        assert_eq!(ip("::ffff:10.0.0.1"), ip("10.0.0.1"));
-        assert_ne!(ip("10.0.0.1"), ip("10.0.0.2"));
     }
 
     #[test]
-    fn the_door_and_the_links_have_limits_of_their_own() {
+    fn links_are_limited_and_a_computer_has_one() {
         let host = Host::new(|c| c.rejoin_after = Duration::from_secs(1));
         let shared = &host.listener.shared;
-        let ip = |n: u8| IpAddr::V4(Ipv4Addr::new(10, 0, 0, n));
-        let mut door: Vec<_> = (0..4)
-            .flat_map(|n| std::iter::repeat_n(ip(n), MAX_AT_DOOR_PER_ADDRESS))
-            .map(|from| AtDoor::take(shared, from).unwrap())
-            .collect();
-        assert!(AtDoor::take(shared, ip(9)).is_none(), "full in all");
-        door.pop();
-        assert!(AtDoor::take(shared, ip(0)).is_none(), "full for one");
-        assert!(AtDoor::take(shared, ip(9)).is_some());
-
         let who = |key| Connected {
             key,
             name: String::new(),

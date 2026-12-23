@@ -7,7 +7,7 @@
 //! A frame is its body's length (4 bytes, big-endian) and the body: a tag byte, then the
 //! message's fields. Numbers are big-endian; text is its length in one byte, then UTF-8.
 
-use openlab_core::{MAX_COMPUTER_NAME_BYTES, computer_name_problem};
+use openlab_core::{MAX_COMPUTER_NAME_BYTES, computer_name_problem, is_invisible};
 
 use super::keys::Proof;
 
@@ -111,10 +111,13 @@ const REFUSALS: [Refusal; 8] = [
 ];
 const BYES: [Bye; 4] = [Bye::Off, Bye::AccessEnded, Bye::Forgotten, Bye::Replaced];
 
-/// `text` as a name or version may be sent: no control or direction characters (they could
-/// disguise what a log line or a list says), cut to `max` bytes.
+/// `text` as a name or version may be sent: no control, invisible or direction characters
+/// (they could disguise what a log line or a list says), cut to `max` bytes.
 pub(super) fn fit(text: &str, max: usize) -> String {
-    let clean: String = text.chars().filter(|c| plain(*c)).collect();
+    let clean: String = text
+        .chars()
+        .filter(|c| !c.is_control() && !is_invisible(*c))
+        .collect();
     let mut end = 0;
     let clean = clean.trim();
     for (at, c) in clean.char_indices() {
@@ -125,11 +128,6 @@ pub(super) fn fit(text: &str, max: usize) -> String {
     }
     // Trimmed again, so what is sent reads back as it is.
     clean.get(..end).unwrap_or("").trim_end().to_owned()
-}
-
-fn plain(c: char) -> bool {
-    !c.is_control()
-        && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 struct Writer(Vec<u8>);
@@ -422,6 +420,16 @@ mod tests {
         // Cut at a space, or a space behind a character that goes: still sent as it reads back.
         assert_eq!(fit("ab cd", 3), "ab");
         assert_eq!(fit("\u{200b} a", 9), "a");
+        for hidden in [
+            '\u{61c}',
+            '\u{ad}',
+            '\u{3164}',
+            '\u{e0041}',
+            '\u{202e}',
+            '\u{fe0f}',
+        ] {
+            assert_eq!(fit(&format!("a{hidden}b"), 9), "ab", "{hidden:?}");
+        }
         let mut raw = vec![2];
         raw.extend(5u64.to_be_bytes());
         assert!(FromGuest::decode(&raw).is_ok());
