@@ -470,7 +470,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
 
     /// The engine the stores were bound in is gone (its pid ended): every cue it played stopped.
     func engineRunEnded() {
-        for s in stores.values { s.clearRuntime() }
+        for s in stores.values {
+            s.clearRuntime()
+            s.loseLink()
+        }
     }
 
     /// Every store leaves its doc id (it means nothing in the new run) and waits to be rebound.
