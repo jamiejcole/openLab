@@ -399,6 +399,9 @@ pub enum CommandKind {
     /// What the effects on the outputs of `patch` (none: of every patch) sound is silent at the end
     /// of `fade`, or at once when that is 0, and nothing is left in them. A voice that starts
     /// before then has them for itself after a moment, as does what still plays at the end.
+    /// A voice stopped by then that only sounds for the rest of a pause's declick is not let into
+    /// them again: at once, it is silent on the cue outputs that reach them; a fade lasts as long
+    /// as it does.
     SilenceOutputs {
         patch: Option<u16>,
         fade: Fade,
@@ -710,6 +713,8 @@ struct Patch {
     post_dirty: bool,
     /// The places of its effects on outputs in [`Mixer::output_fx`]; never more than its capacity.
     chains: Vec<u16>,
+    /// When its chains were last cut, and the cue outputs that reached them (bit `o`).
+    cut: Option<(SampleTime, u128)>,
 }
 
 /// Fade cue curves one patch matrix keeps at once.
@@ -933,6 +938,7 @@ impl Mixer {
                     post: vec![Param::new(1.0); outs],
                     post_dirty: false,
                     chains: Vec::with_capacity(OUTPUT_POOL),
+                    cut: None,
                 })
                 .collect(),
             out_health: vec![Health::OK; outs],

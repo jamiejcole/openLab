@@ -332,7 +332,10 @@ impl Mixer {
         }
         match cmd {
             CommandKind::StartVoice(s) => self.start_voice(s, t),
-            CommandKind::StopVoice { voice, fade } => self.stop_voice(voice, fade, t),
+            CommandKind::StopVoice { voice, fade } => {
+                self.stop_voice(voice, fade, t);
+                self.keep_out(voice, t);
+            }
             CommandKind::Ramp {
                 voice,
                 target,

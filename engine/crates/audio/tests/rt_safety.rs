@@ -1242,8 +1242,16 @@ fn no_allocation_on_any_path_of_the_effects_of_outputs() {
         ctl.send(at + 30, own);
         if round % 7 == 3 {
             let fade = Fade::new(if round % 2 == 0 { 0 } else { 200 }, Curve::Linear);
+            // Just after a pause, and stopped on the sample of the cut: before it, then after it.
+            let voice = VoiceId(round);
+            let stop = || CommandKind::StopVoice { voice, fade };
+            ctl.send(at + 290, CommandKind::PauseVoice { voice });
+            if round % 4 < 2 {
+                ctl.send(at + 300, stop());
+            }
             let patch = (round % 3 == 0).then_some(patch);
             ctl.send(at + 300, CommandKind::SilenceOutputs { patch, fade });
+            ctl.send(at + 300, stop());
         }
         if round % 11 == 10 {
             ctl.send(at + 400, CommandKind::ClearOutputs { patch });

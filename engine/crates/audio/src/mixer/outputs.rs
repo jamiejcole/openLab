@@ -17,7 +17,7 @@ use crate::gain::{Curve, Fade, Param, Shapes, sanitize_gain};
 
 use super::commands::Outbox;
 use super::inserts::{AdmittedEffects, EffectParam, Inserts, Sound};
-use super::{MAX_CUE_OUTPUTS, Mixer, Patch, SampleTime};
+use super::{MAX_CUE_OUTPUTS, Mixer, Patch, SampleTime, VoiceId};
 
 /// Most outputs with effects a mixer is given at once.
 pub const MAX_OUTPUT_CHAINS: usize = 128;
@@ -137,11 +137,7 @@ impl OutputFx {
         self.ends = None;
     }
 
-    fn silence(&mut self, t: SampleTime, fade: Fade, outbox: &mut Outbox) {
-        if fade.frames == 0 {
-            self.cut(outbox);
-            return;
-        }
+    fn silence(&mut self, t: SampleTime, fade: Fade) {
         let end = t.saturating_add(fade.frames);
         if self.ends.is_none_or(|e| end < e) {
             self.gain.ramp_to(0.0, fade.frames, fade.curve);
@@ -217,6 +213,20 @@ impl OutputFx {
     }
 }
 
+/// Cue output `o` in a set of them.
+fn row(o: usize) -> u128 {
+    // Never more than `MAX_CUE_OUTPUTS`.
+    u32::try_from(o)
+        .ok()
+        .and_then(|o| 1u128.checked_shl(o))
+        .unwrap_or(0)
+}
+
+/// Whether cue output `o` is in `rows`.
+pub(super) fn has_row(rows: u128, o: usize) -> bool {
+    rows & row(o) != 0
+}
+
 impl Patch {
     /// Whether it has effects on outputs, or split ones.
     pub(super) fn is_dressed(&self) -> bool {
@@ -276,8 +286,47 @@ impl Patch {
         }
     }
 
+    /// Frees the places in the pool of the outputs that play dry again. Whatever may have taken a
+    /// chain out for good ends here, or its place would stay taken.
+    fn free_spent(&mut self, pool: &mut [OutputFx]) {
+        self.chains.retain(|&at| {
+            let Some(f) = pool.get_mut(usize::from(at)) else {
+                return false;
+            };
+            let spent = !f.fx.active() && f.rests();
+            if spent {
+                f.place = None;
+            }
+            !spent
+        });
+    }
+
+    /// The cue outputs (bit `o`) that reach a chain, on them or on a device output.
+    fn rows_into_chains(&self, pool: &[OutputFx]) -> u128 {
+        let outs = self.post.len();
+        let mut rows = 0u128;
+        let places = (self.chains.iter())
+            .filter_map(|&at| pool.get(usize::from(at)))
+            .filter_map(|f| f.place);
+        for place in places {
+            let (first, end) = place.range();
+            match place.side {
+                OutputSide::Cue(_) => (first..end).for_each(|o| rows |= row(o)),
+                OutputSide::Device(_) => {
+                    for (o, gains) in self.gains.chunks_exact(outs.max(1)).enumerate() {
+                        let to = gains.get(first..end).unwrap_or_default();
+                        if to.iter().any(|g| !g.is_silent()) {
+                            rows |= row(o);
+                        }
+                    }
+                }
+            }
+        }
+        rows
+    }
+
     /// Runs the chains of one side (`device` or cue outputs) over `planar`; a cue output's is the
-    /// bus, made live where a chain still sounds. Those that went out for good leave the pool.
+    /// bus, made live where a chain still sounds.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_chains(
         &mut self,
@@ -316,12 +365,8 @@ impl Patch {
             };
             let Some(planar) = planar else { continue };
             fx.run(planar, block, len, t0, dezip, &mut room, outbox);
-            if !fx.fx.active() && fx.rests() {
-                fx.place = None;
-                k -= 1;
-                self.chains.remove(k);
-            }
         }
+        self.free_spent(pool);
     }
 
     /// The split outputs' `split` (planar, `block` frames each) at their own gains into `dev`.
@@ -422,6 +467,8 @@ impl Mixer {
             let on = v.patch == k || v.moving.is_some_and(|m| m.from == k);
             on && v.is_active() && !v.fresh && !v.silent()
         });
+        // A disabled patch is not mixed: a crossfade on it would never end.
+        let quiet = quiet || self.patches.get(k).is_some_and(|p| p.health.disabled);
         let (first, end) = output.range();
         let width = match output.side {
             OutputSide::Cue(_) => self.cue_outputs.min(MAX_CUE_OUTPUTS),
@@ -475,18 +522,67 @@ impl Mixer {
         if !f.fx.replace(effects, channels, silent, dezip, outbox) {
             outbox.output_faulted(output, t);
         }
+        patch.free_spent(pool);
     }
 
     /// The chains of patch `patch`, or of all, are silent at the end of `fade`, or at once.
+    ///
+    /// Voices stopped just after a pause still sound for the rest of its declick, which would ring on
+    /// in chains just emptied: a cut keeps them out of what reaches the chains, those stopped later
+    /// on the same sample too ([`Mixer::keep_out`]), and a fade lasts as long as they do.
     pub(super) fn silence_outputs(&mut self, patch: Option<u16>, fade: Fade, t: SampleTime) {
+        let all = 0..self.patches.len();
+        for k in all.filter(|&k| patch.is_none_or(|p| usize::from(p) == k)) {
+            let Mixer {
+                patches,
+                output_fx,
+                voices,
+                ..
+            } = self;
+            let Some(p) = patches.get_mut(k).filter(|p| !p.chains.is_empty()) else {
+                continue;
+            };
+            // A disabled patch is not mixed: a fade on it would never end.
+            if fade.frames == 0 || p.health.disabled {
+                let rows = p.rows_into_chains(output_fx);
+                p.cut = Some((t, rows));
+                for v in voices.iter_mut().filter(|v| v.is_active() && v.is_on(k)) {
+                    v.keep_ending_out(rows);
+                }
+                self.reset_outputs(k);
+                continue;
+            }
+            let ending = (voices.iter())
+                .filter(|v| v.is_active() && v.is_on(k))
+                .map(|v| v.ending_frames(t))
+                .max();
+            let least = ending.unwrap_or(0).min(self.dezip);
+            let fade = Fade::new(fade.frames.max(least), fade.curve);
+            for at in &p.chains {
+                if let Some(f) = output_fx.get_mut(usize::from(*at)) {
+                    f.silence(t, fade);
+                }
+            }
+        }
+    }
+
+    /// Voice `voice` was stopped on sample `t`: if the chains it reaches were cut on that sample, what
+    /// is left of its declick stays out of them.
+    pub(super) fn keep_out(&mut self, voice: VoiceId, t: SampleTime) {
         let Mixer {
-            output_fx, outbox, ..
+            voices, patches, ..
         } = self;
-        let of = |f: &&mut OutputFx| match f.place {
-            Some(p) => patch.is_none_or(|k| k == p.patch),
-            None => false,
+        let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
+            return;
         };
-        (output_fx.iter_mut().filter(of)).for_each(|f| f.silence(t, fade, outbox));
+        for (k, p) in patches.iter().enumerate() {
+            if let Some((at, rows)) = p.cut
+                && at == t
+                && v.is_on(k)
+            {
+                v.keep_ending_out(rows);
+            }
+        }
     }
 
     /// Patch `k` begins afresh: no chains, no split outputs.
@@ -500,14 +596,15 @@ impl Mixer {
         let Some(patch) = patches.get_mut(k) else {
             return;
         };
-        for at in patch.chains.drain(..) {
-            if let Some(f) = output_fx.get_mut(usize::from(at)) {
+        for at in &patch.chains {
+            if let Some(f) = output_fx.get_mut(usize::from(*at)) {
                 f.fx.clear(outbox);
-                f.place = None;
                 f.gain.set(1.0);
                 f.ends = None;
             }
         }
+        patch.free_spent(output_fx);
+        patch.cut = None;
         patch.split = 0;
         patch.post.iter_mut().for_each(|g| g.set(1.0));
     }
@@ -524,7 +621,7 @@ impl Mixer {
         }
     }
 
-    /// Patch `k` was reset after a fault: its chains start empty.
+    /// The chains of patch `k` are empty at once.
     pub(super) fn reset_outputs(&mut self, k: usize) {
         let Mixer {
             patches,
@@ -532,11 +629,15 @@ impl Mixer {
             outbox,
             ..
         } = self;
-        for at in patches.get(k).into_iter().flat_map(|p| &p.chains) {
+        let Some(patch) = patches.get_mut(k) else {
+            return;
+        };
+        for at in &patch.chains {
             if let Some(f) = output_fx.get_mut(usize::from(*at)) {
                 f.cut(outbox);
             }
         }
+        patch.free_spent(output_fx);
     }
 
     /// What the chains on outputs take of the budget.
@@ -559,6 +660,119 @@ impl Mixer {
         if sounding != self.sounding {
             self.sounding = sounding;
             self.outbox.shared.effects.note_outputs(sounding);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effects::{EffectKind, EffectSpec};
+    use crate::mixer::{CommandKind, MixerConfig, MixerController, VoiceEffects, VoiceId};
+    use crate::{OfflineRenderer, VoiceStart};
+    use rtrb::RingBuffer;
+
+    fn dress(ctl: &mut MixerController, at: u64, output: OutputPlace, on: bool) {
+        let mut delay = EffectSpec::new(EffectKind::Delay);
+        assert!(delay.set(EffectKind::Delay.param("feedback").unwrap(), 95.0));
+        let effects = on.then(|| {
+            let fx = VoiceEffects::new(48_000, output.channels(), &[delay]).unwrap();
+            // Whatever it costs: the places are what is counted here.
+            ctl.admit_effects(fx, u64::MAX).unwrap()
+        });
+        ctl.send_outputs(at, OutputCommand::Replace { output, effects });
+    }
+
+    /// Chains put on, taken out, swapped and paired, patches cleared, silenced and disabled, a device
+    /// that is away meanwhile, with and without sound: every place in the pool is free again once
+    /// none is left on an output, at rest or not, and none is refused meanwhile.
+    #[test]
+    fn every_place_in_the_pool_is_free_again_whatever_took_the_chains_out() {
+        for seed in 1..=5u64 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut rnd = move |m: u64| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x % m
+            };
+            let (mut ctl, mixer) = Mixer::new(MixerConfig {
+                output_channels: 4,
+                cue_outputs: 4,
+                max_block_frames: 256,
+                max_voices: 16,
+                patches: 2,
+                ..MixerConfig::default()
+            })
+            .unwrap();
+            let mut r = OfflineRenderer::new(mixer);
+            let places = |patch: u16| {
+                (0..4u16).flat_map(move |o| {
+                    [OutputSide::Cue(o), OutputSide::Device(o)]
+                        .into_iter()
+                        .flat_map(move |side| {
+                            [false, true].map(|pair| OutputPlace { patch, side, pair })
+                        })
+                        .filter(move |p| o < 3 || !p.pair)
+                })
+            };
+            let mut at = 0;
+            for id in 0..400 {
+                let patch = rnd(2) as u16;
+                let Some(output) = places(patch).nth(rnd(14) as usize) else {
+                    panic!("14 places");
+                };
+                match rnd(16) {
+                    0..=5 => dress(&mut ctl, at, output, true),
+                    6 | 7 => dress(&mut ctl, at, output, false),
+                    // The patch goes and is back, all in one.
+                    8 | 9 => {
+                        for on in [true, false] {
+                            places(patch).for_each(|p| dress(&mut ctl, at, p, on));
+                        }
+                    }
+                    10 => ctl.send(at, CommandKind::ClearOutputs { patch }),
+                    11 | 12 => {
+                        let patch = (rnd(2) == 0).then_some(patch);
+                        let fade = Fade::new(rnd(2) * rnd(600), Curve::Linear);
+                        ctl.send(at, CommandKind::SilenceOutputs { patch, fade });
+                    }
+                    13 => {
+                        // As after repeated faults, until the mixer is set up again.
+                        let off = rnd(3) == 0;
+                        r.mixer_mut().patches[usize::from(patch)].health.disabled = off;
+                        r.mixer_mut().reset_outputs(usize::from(patch));
+                    }
+                    _ => {
+                        let (mut tx, rx) = RingBuffer::new(2000);
+                        tx.push_entire_slice(&[0.2; 2000]).unwrap();
+                        let mut v = VoiceStart::new(VoiceId(id), rx, 1, 4);
+                        v.patch = patch;
+                        v.set_crosspoint(0, rnd(4) as usize, 1.0);
+                        ctl.send(at, CommandKind::StartVoice(Box::new(v)));
+                    }
+                }
+                // None of these: the device is away and all of it comes at once.
+                let frames = rnd(3) * rnd(700);
+                r.render(frames as usize, &[256, 31]);
+                at += frames;
+                ctl.pump();
+                ctl.collect_returns();
+                let spent = |f: &&OutputFx| f.place.is_some() && !f.fx.active() && f.rests();
+                assert_eq!(r.mixer_mut().output_fx.iter().filter(spent).count(), 0);
+            }
+            for output in [0, 1].into_iter().flat_map(places) {
+                dress(&mut ctl, at, output, false);
+            }
+            // The last crossfades, one of which may have waited for another.
+            r.render(1000, &[256]);
+            let refused = std::iter::from_fn(|| ctl.poll_effect_event()).count();
+            let m = r.mixer_mut();
+            let taken = m.output_fx.iter().filter(|f| f.place.is_some()).count();
+            let listed: usize = m.patches.iter().map(|p| p.chains.len()).sum();
+            assert_eq!((taken, listed, refused), (0, 0, 0), "seed {seed}");
+            ctl.collect_returns();
+            assert_eq!((ctl.effects_cost(), ctl.faults()), (0, 0), "seed {seed}");
         }
     }
 }

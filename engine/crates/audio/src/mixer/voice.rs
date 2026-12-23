@@ -9,6 +9,7 @@ use crate::meter::{Meters, next_epoch};
 use crate::plan::{Plays, Slice, StreamLink, slice_loops};
 
 use super::inserts::Inserts;
+use super::outputs::has_row;
 use super::render::deinterleave;
 use super::{
     AdmittedEffects, EffectEvent, Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox,
@@ -1394,6 +1395,37 @@ impl Voice {
             .replace(effects, self.channels, silent, dezip, outbox);
         if !fits {
             outbox.effects_faulted(self.id, t);
+        }
+    }
+
+    /// Whether it plays into patch `k`, also as the one it moves away from.
+    pub(super) fn is_on(&self, k: usize) -> bool {
+        self.patch == k || self.moving.is_some_and(|m| m.from == k)
+    }
+
+    /// Frames from sample `t` on for which a voice stopped after a pause still sounds: what is left
+    /// of its declick tails, or the fade of its echoes. 0 for any other.
+    pub(super) fn ending_frames(&self, t: SampleTime) -> u64 {
+        match (self.paused, self.ringing.and(self.stop_end)) {
+            (Some(p), _) if p.stopped => {
+                let kept = self.xlen.saturating_sub(self.xdone) as u64;
+                p.len.saturating_sub(p.done).max(kept)
+            }
+            (None, Some(end)) => end.saturating_sub(t),
+            _ => 0,
+        }
+    }
+
+    /// A voice that is ending ([`Self::ending_frames`]) is heard no more on the cue outputs `rows`.
+    pub(super) fn keep_ending_out(&mut self, rows: u128) {
+        let ending = self.paused.is_some_and(|p| p.stopped)
+            || (self.ringing.is_some() && self.stop_end.is_some());
+        if !ending || rows == 0 {
+            return;
+        }
+        let outputs = self.cue_out.iter_mut().enumerate().take(self.width);
+        for (_, gain) in outputs.filter(|(o, _)| has_row(rows, *o)) {
+            gain.set(0.0);
         }
     }
 

@@ -3102,6 +3102,84 @@ fn effects_of_an_output_are_silenced_with_a_fade_or_at_once() {
     }
 }
 
+/// A cut leaves nothing ringing though the declick of a pause just before it still sounds: not in the
+/// effects, whichever of the stop and the cut comes first, of a cue output or a device output, for a
+/// voice with an echo of its own too. A cue started right after it is heard as if nothing had been.
+#[test]
+fn a_cut_leaves_no_echo_of_the_declicks_still_sounding() {
+    let mut endless = echo();
+    let feedback = EffectKind::Delay.param("feedback").unwrap();
+    assert!(endless.set(feedback, 95.0));
+    for output in [cue_out(0, false), cue_out(0, true), device_out(0, false)] {
+        for (own, stop_first, apart, fade) in [
+            (false, true, 0, 0),
+            (false, false, 0, 0),
+            (false, true, 64, 0),
+            (true, true, 0, 0),
+            (true, false, 64, 0),
+            // A panic shorter than the declick.
+            (false, true, 0, 20),
+        ] {
+            let what = format!("{output:?} {own} {stop_first} {apart} {fade}");
+            let render = |before: bool, after: bool, blocks: &[usize]| {
+                let (mut ctl, mut r) = setup(config(3));
+                if matches!(output.side, OutputSide::Device(_)) {
+                    let (patch, device_output, gain) = (0, 0, 1.0);
+                    ctl.send(
+                        0,
+                        CommandKind::SplitOutput {
+                            patch,
+                            device_output,
+                            gain,
+                        },
+                    );
+                }
+                dress(&mut ctl, 0, output, &[endless]);
+                if before {
+                    let mut v = voice(&ctl, 1, source(&[0.5; 9000]), 1);
+                    v.effects = own.then(|| admit(&mut ctl, 1, &[echo()]).unwrap());
+                    v.set_crosspoint(0, 2, 1.0);
+                    send_start(&mut ctl, 0, v);
+                    let voice = VoiceId(1);
+                    ctl.send(3000, CommandKind::PauseVoice { voice });
+                    let at = 3000 + apart;
+                    let fade = Fade::new(fade, Curve::Linear);
+                    if stop_first {
+                        ctl.send(at, stop(1, fade));
+                    }
+                    ctl.send(at, hush(fade.frames));
+                    if !stop_first {
+                        ctl.send(at, stop(1, fade));
+                    }
+                }
+                if after {
+                    start(&mut ctl, 3000 + apart, 2, mono_dc(1000), 1);
+                }
+                let out = r.render(9000, blocks);
+                assert_eq!(ctl.sounding_patches(), u64::from(after), "{what}");
+                out
+            };
+            for blocks in [&[64][..], &[7, 256]] {
+                let out = render(true, false, blocks);
+                // A fade lasts at least as long as the declick it covers.
+                let cut = 3000 + apart as usize + if fade > 0 { D as usize } else { 0 };
+                let l = channel(&out, 3, 0);
+                assert!(l[2900] > 0.4);
+                assert!(l[cut..].iter().all(|x| *x == 0.0), "{what}");
+                // The output without effects still ends softly.
+                let beside = channel(&out, 3, 2);
+                assert!(own || max_step(&beside[2900..]) < 0.01, "{what}");
+                if fade == 0 {
+                    let (beside, alone) = (render(true, true, blocks), render(false, true, blocks));
+                    let (beside, alone) = (channel(&beside, 3, 0), channel(&alone, 3, 0));
+                    assert_eq!(alone[cut], 1.0, "its first sample");
+                    assert!(beside[cut..] == alone[cut..], "{what}");
+                }
+            }
+        }
+    }
+}
+
 /// The effects of outputs are counted with those of voices: they never go for a voice, whose tails
 /// make way as if the budget were that much smaller.
 #[test]

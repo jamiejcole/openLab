@@ -350,6 +350,107 @@ fn a_panic_leaves_nothing_ringing_in_an_output() {
     }
 }
 
+/// Pause All and then Hard Stop All, Reset All or a double Panic, in the same wake or a block later while
+/// the pause's declick still sounds: silent from the cut on. A cue started right after it is heard,
+/// echo and all, as if nothing had played before.
+#[test]
+fn a_cut_right_after_a_pause_leaves_no_echo() {
+    // Blocks shorter than the declick.
+    const SHORT: u64 = 16;
+    let sound = wav(&dc(800, 0.25));
+    let long = wav(&dc(40_000, 0.25));
+    for at in [cue_output(0), device_output(0)] {
+        for cut in [
+            vec![TransportAction::HardStopAll],
+            vec![TransportAction::ResetAll],
+            vec![TransportAction::Panic, TransportAction::Panic],
+        ] {
+            for apart in [0, SHORT] {
+                let what = format!("{at} {cut:?} {apart}");
+                let render = |before: bool, after: bool| {
+                    let ws = workspace(vec![audio(1, &sound, 0), audio(2, &long, 0)]);
+                    let mut s = show_at(ws, RATE, SHORT);
+                    set(&mut s, effects(&at, &[endless()]));
+                    s.run(160);
+                    if before {
+                        start(&mut s, 2);
+                    }
+                    s.run(1600);
+                    if before {
+                        s.transport(TransportAction::PauseAll);
+                    }
+                    s.run(apart);
+                    let from = s.now() as usize;
+                    if before {
+                        cut.iter().for_each(|a| {
+                            s.transport(a.clone());
+                        });
+                    }
+                    if after {
+                        start(&mut s, 1);
+                    }
+                    s.run(4000);
+                    (s.channel(0).to_vec(), from)
+                };
+                let (x, from) = render(true, false);
+                assert!(x[from - 100] > 0.4, "{what}: it played");
+                let peak = x[from..].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                assert_eq!(peak, 0.0, "{what}");
+                let ((x, from), (alone, _)) = (render(true, true), render(false, true));
+                assert_level(&x[from..from + 390], 0.25, 1e-3, "from its first sample");
+                assert!(x[from + 1000] > 0.4, "{what}: its echo");
+                assert!(x[from..] == alone[from..], "{what}");
+            }
+        }
+    }
+}
+
+/// A patch with effects on many outputs removed and brought back over and over, silent all the while:
+/// they are there every time, and heard.
+#[test]
+fn removing_a_patch_and_undoing_it_any_number_of_times_keeps_its_effects() {
+    let ws = workspace(vec![audio(1, &wav(&dc(800, 0.25)), 0)]);
+    // As many slots as on a device: a slot is used again only after all the others.
+    let mut c = config(&ws);
+    c.mixer_patches = openlab_audio::MAX_PATCHES;
+    let mixer = openlab_audio::MixerConfig {
+        patches: c.mixer_patches,
+        ..mixer_config()
+    };
+    let mut s = OfflineShow::new(ws, mixer, c).unwrap();
+    s.settle_media();
+    set(&mut s, json!({ "type": "channel_count", "value": 8 }));
+    set(&mut s, effects(&cue_output(0), &[endless()]));
+    for n in 1..8 {
+        set(&mut s, effects(&cue_output(n), &[trim(1, -6.0)]));
+    }
+    s.run(BLOCK * 4);
+    let cost = s.control().mixer().effects_cost();
+    for round in 1..=40 {
+        let id = s.request_id();
+        assert!(accepted(&s.send(ClientMessage::Command {
+            id,
+            command: Box::new(Command::RemovePatch {
+                id: patch_id(),
+                even_if_used: true,
+            }),
+            coalesce: None,
+        })));
+        s.run(BLOCK * 4);
+        assert_eq!(s.control().mixer().effects_cost(), 0, "{round}");
+        let id = s.request_id();
+        assert!(accepted(&s.send(ClientMessage::Undo { id })));
+        s.run(BLOCK * 4);
+        let warnings = s.control().snapshot().warnings;
+        assert_eq!(in_force(&warnings), [], "{round}");
+        assert_eq!(s.control().mixer().effects_cost(), cost, "{round}");
+    }
+    let from = start(&mut s, 1) as usize;
+    s.run(2000);
+    let x = s.channel(0)[from + 1000];
+    assert!(x > 0.4, "its echo: {x}");
+}
+
 fn phones() -> PatchId {
     PatchId(Uuid::from_u128(77))
 }
