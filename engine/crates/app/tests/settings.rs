@@ -866,6 +866,30 @@ fn a_cue_template_gives_new_cues_its_values() {
     );
 }
 
+/// A value typed for one type's template is that one's, also when a screen reader, which moves no
+/// caret and presses no button, picks another type while it is typed.
+#[test]
+fn a_value_typed_in_a_cue_template_is_not_the_next_types() {
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let field = words::template_field(strings::PRE_WAIT);
+    let at = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("1.5");
+    let rows =
+        s.h.query_all_by_role_and_label(Role::ListItem, strings::kind("text"));
+    let row = rows.max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    row.unwrap().click_accesskit();
+    s.frame();
+    s.frame();
+    s.click(words::DONE);
+    s.settle();
+    let templates = &s.store().workspace().settings.cue_templates;
+    assert_eq!(templates.get("fade").map(|t| t.pre_wait), Some(1.5));
+    assert!(!templates.contains_key("text"));
+}
+
 #[test]
 fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     let mut s = settings(words::PAGE_VIDEO);
