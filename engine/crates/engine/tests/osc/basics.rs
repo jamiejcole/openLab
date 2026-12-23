@@ -4616,6 +4616,11 @@ fn every_address_osc_answers_is_in_the_user_reference() {
             "/cue/selected/name",
         ),
         (
+            ("overrides", 2),
+            &["/overrides/timecodeInputEnabled"],
+            "/overrides/timecodeInputEnabled",
+        ),
+        (
             ("cue_id", 3),
             &["/cue_id/{id}/..."],
             "/cue_id/00000000-0000-0000-0000-000000000001/name",
@@ -5035,4 +5040,33 @@ fn the_custom_address_rules_know_every_dictionary_address() {
     for word in WORDS.iter().map(|(word, _)| format!("/{word}")) {
         assert!(openlab_core::osc_address_problem(&word).is_some(), "{word}");
     }
+}
+
+/// `/overrides/timecodeInputEnabled` is the Timecode input switch of Override Controls: a flag
+/// sets it, anything else sends nothing, and it needs Control.
+#[test]
+fn the_timecode_input_override_address_sends_the_switch() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    for (arg, disabled) in [(0, true), (1, false)] {
+        let input = one_input(
+            &mut osc,
+            &show,
+            "/overrides/timecodeInputEnabled",
+            vec![OscType::Int(arg)],
+        );
+        assert_eq!(
+            input,
+            OscInput::Request(Request::SetTimecodeInputOverride { disabled })
+        );
+    }
+    // Anything but one flag is an error and sends nothing.
+    for args in [vec![], vec![OscType::String("off".into())]] {
+        let m = msg("/overrides/timecodeInputEnabled", args.clone());
+        let out = send(&mut osc, &show, udp(), T0 + Duration::from_secs(1), &m);
+        assert!(out.inputs.is_empty(), "{args:?}: {out:?}");
+    }
+    let parsed = parse_address("/overrides/timecodeInputEnabled").unwrap();
+    let right = openlab_engine::osc::required_right(&parsed.address, &[]);
+    assert_eq!(right, Some(OscRight::Control));
 }

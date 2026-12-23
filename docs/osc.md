@@ -198,6 +198,7 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/select/{number}` | none | Edit | the same as `/playhead/{number}` |
 | `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
 | `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
+| `/overrides/timecodeInputEnabled` | 0 or false to switch incoming timecode off, 1 or true to switch it on | Control | the Timecode input switch of Override Controls, for the whole engine and every open workspace: while off, incoming LTC and MTC start, pause and stop nothing. Needs the right in the workspace the message reaches. Not saved, on again after an engine restart. No reply, no read |
 
 ### Questions about the workspace
 
