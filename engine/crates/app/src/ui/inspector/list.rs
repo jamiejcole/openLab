@@ -232,7 +232,7 @@ const RIGHT: f32 = 103.0;
 const GAP: f32 = 8.0;
 
 fn basics(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let height = ui.available_height().max(148.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = vec2(GAP, GAP);
@@ -377,7 +377,7 @@ fn grid_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     let Some(grid) = list.cart else {
         return;
     };
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let look = view.look;
     ui.spacing_mut().item_spacing.y = 10.0;
     // Its words start at the fields' edge, with no label inset.
@@ -585,7 +585,7 @@ fn timecode_tab(ui: &mut Ui, view: &mut View<'_>, list: &CueList) {
     inputs::ask_devices(view);
     crate::ui::midi::ask_devices(view);
     let look = view.look;
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     // Built on an edit sent and not answered yet, so a second before the answer keeps the first.
     let settings = view
         .win

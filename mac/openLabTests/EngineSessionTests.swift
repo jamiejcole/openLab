@@ -424,6 +424,34 @@ final class EngineSessionTests: XCTestCase {
         XCTAssertEqual(s.orderedStores.map(\.doc), s.workspaces.map(\.doc))
     }
 
+    /// After a crash a show on a computer that does not answer is still being joined, many seconds long, when
+    /// a never-saved show behind it in the open order has its window back.
+    func testAnUnreachableRemoteShowHoldsUpNoShowOfThisMacAfterACrash() async throws {
+        let silent = try SilentPort()
+        defer { silent.stop() }
+        let (s, runs) = try await started([("Far", "Demo")])
+        let far = try XCTUnwrap(s.orderedStores.first?.store)
+        let state = try JSONDecoder().decode(
+            RemoteShowState.self,
+            from: Data(
+                """
+                {"host": "Far", "address": "127.0.0.1:\(silent.port)", "link": {"type": "connected"},
+                 "rights": {"view": true, "edit": false, "control": false}}
+                """.utf8))
+        _ = far.receive(.remoteShow(state))
+        XCTAssertTrue(far.isRemote)
+        guard case .success(let doc) = await s.newWorkspace() else { return XCTFail("new") }
+        let own = try XCTUnwrap(s.stores[doc])
+        await assertEventually { own.model != nil && own.connectionState == .connected }
+
+        try await runs.crash()
+        try await runs.start(collaboration: "Laptop")
+        let back = await pump { s.doc(of: own) != nil && own.connectionState == .connected && !s.isReattaching }
+        XCTAssertTrue(back, "the show of this Mac is back")
+        XCTAssertEqual(s.detached.count, 1)
+        XCTAssertTrue(s.detached.first?.store === far, "the other is still being joined")
+    }
+
     /// File > Open of a show a waiting window will reopen, while the reattach is under way: the
     /// waiting window takes the doc, no second window or store is made, and none fails.
     func testOpeningAWaitingWindowsShowDuringAReattachLeavesItsWindowTheDoc() async throws {
@@ -679,4 +707,33 @@ final class EngineSessionTests: XCTestCase {
         _ = await pump { self.reattached(events) }
         XCTAssertEqual(events.last, .reattached(failures: [], restored: ["Hamlet"], editsLost: []))
     }
+}
+
+/// A computer that takes a connection and never says anything: a listening socket nobody reads.
+private final class SilentPort {
+    let port: UInt16
+    private let fd: Int32
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_port = 0
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p -> Int32 in
+                guard bind(fd, p, len) == 0, listen(fd, 4) == 0 else { return -1 }
+                return getsockname(fd, p, &len)
+            }
+        }
+        guard bound == 0 else {
+            close(fd)
+            throw TestEngineError.refused("no free port")
+        }
+        self.fd = fd
+        port = UInt16(bigEndian: addr.sin_port)
+    }
+
+    func stop() { close(fd) }
 }

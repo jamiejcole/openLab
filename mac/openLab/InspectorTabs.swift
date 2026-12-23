@@ -258,7 +258,8 @@ extension InspectorViewController {
         targetFieldWidth.isActive = !isFile
         if isFile {
             // The whole path (manual p. 126); the show file holds one relative to its folder.
-            targetField.stringValue = CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? media
+            targetField.stringValue =
+                CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? RemoteText.fileName(media)
         } else if !isCueTarget {
             targetField.stringValue = ""
         }
@@ -273,9 +274,14 @@ extension InspectorViewController {
         revealTargetButton.isHidden = !isFile
         revealTargetButton.isEnabled = fileURL != nil
         chooseButton.isHidden = !isFile
-        chooseButton.isEnabled = isFile && !isLocked
+        // Another computer's files are chosen there: the button is off and says so.
+        chooseButton.isEnabled = isFile && !isLocked && !store.isRemote
+        chooseButton.toolTip = store.isRemote ? loc("collab.files") : nil
         clearTargetButton.isHidden = !isFile && !isCueTarget
-        clearTargetButton.isEnabled = (isFile ? !media.isEmpty : targetID != nil) && !isLocked
+        // Nor is one let go of here: it could not be chosen again.
+        clearTargetButton.isEnabled =
+            (isFile ? !media.isEmpty && !store.isRemote : targetID != nil) && !isLocked
+        clearTargetButton.toolTip = loc(isFile && store.isRemote ? "collab.files" : "inspector.target.clear")
         jumpTargetButton.isHidden = !isCueTarget
         jumpTargetButton.isEnabled = target != nil
         // A file cue whose file cannot be used says why, beside the file (the full words are its tip).
@@ -290,10 +296,8 @@ extension InspectorViewController {
         targetNote.setContentCompressionResistancePriority(
             isFile ? .defaultHigh : .defaultLow, for: .horizontal)
         if let fileProblem {
-            targetNote.stringValue = loc(
-                fileProblem.type == "media_missing"
-                    ? "inspector.target.fileMissing" : "inspector.target.fileUnsupported")
-            targetNote.toolTip = ProblemText.problem(fileProblem, label: WarningRows.labeler(model))
+            targetNote.stringValue = fileNote(fileProblem)
+            targetNote.toolTip = fileTip(fileProblem, model: model)
         } else if onPatch {
             // A patch the workspace no longer has is named by the pop-up; the note says what to do.
             let gone = PatchTarget.patchID(of: cue) != nil && PatchTarget.patch(of: cue, model: model) == nil
@@ -308,6 +312,18 @@ extension InspectorViewController {
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")
         }
+    }
+
+    /// What stands beside a file that cannot be used: another computer's is chosen again there only.
+    func fileNote(_ problem: WireProblem) -> String {
+        let missing = problem.type == "media_missing"
+        if store.isRemote { return loc(missing ? "collab.file.missing" : "collab.file.unsupported") }
+        return loc(missing ? "inspector.target.fileMissing" : "inspector.target.fileUnsupported")
+    }
+
+    /// Its tooltip: the engine's problem in full.
+    func fileTip(_ problem: WireProblem, model: WorkspaceModel) -> String {
+        store.isRemote ? fileNote(problem) : ProblemText.problem(problem, label: WarningRows.labeler(model))
     }
 
     /// The target-type pop-up (Fade and Reset cues only: QLab 5 has it on no other cue) and, while
@@ -346,6 +362,7 @@ extension InspectorViewController {
     @objc func clearTargetClicked() {
         guard !isLocked, let cue = cueForEdit else { return }
         if cue.takesFile {
+            if store.refusesFiles() { return }
             // `media` has its own property: `kind_fields` cannot name it.
             messageLabel.stringValue = ""
             send(.setProperty(cue.id, .media(nil)), cue: cue.id, key: "media", revert: [])

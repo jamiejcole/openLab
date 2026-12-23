@@ -30,6 +30,11 @@ final class CueEditor {
     weak var cueList: CueListViewController?
     var pasteboard: NSPasteboard = .general
     var isLocked: () -> Bool = { false }
+    /// Whether notes and flags are locked too: another computer's show leaves them open to a computer that
+    /// may only watch.
+    var isNotesLocked: () -> Bool = { false }
+    /// Asked before cues are deleted while another person can edit the show, when nothing brings them back.
+    var confirmFinalDelete: (Int) async -> Bool = { _ in true }
     var commitPending: () async -> Bool = { true }
     /// Tells the operator why an edit was refused (a sheet in the app; recorded by tests).
     var notify: (String) -> Void = { _ in NSSound.beep() }
@@ -150,13 +155,21 @@ final class CueEditor {
 
     // MARK: Actions
 
-    func begin() async -> Bool {
-        guard !isLocked() else { return false }
+    /// Whether an edit may be made, once what is typed has been taken. `notes`: it changes only notes or a
+    /// flag. Another computer's show says why not; Show Mode here says nothing, as its window does.
+    func begin(notes: Bool = false) async -> Bool {
+        guard mayEdit(notes: notes) else { return false }
         guard await commitPending() else {
             NSSound.beep()
             return false
         }
-        return !isLocked()
+        return mayEdit(notes: notes)
+    }
+
+    private func mayEdit(notes: Bool) -> Bool {
+        guard notes ? isNotesLocked() : isLocked() else { return true }
+        _ = store.refuses(notes ? store.noteRefusal : store.editRefusal)
+        return false
     }
 
     /// `begin` for an edit of the list shown, whose places and selected cues are that list's: the list, or nil
@@ -257,11 +270,23 @@ final class CueEditor {
         return id
     }
 
+    /// The cue and all the cues in it.
+    private static func count(_ node: CueNode) -> Int { 1 + node.children.reduce(0) { $0 + count($1) } }
+
     /// Deletes `cues` (nil: the selection). The selection moves on only if it was on them.
     func deleteSelection(of cues: [ModelID]? = nil) async {
         guard let list = await beginInList() else { return }
-        let nodes = Self.topLevel(selectedNodes(of: cues))
+        var nodes = Self.topLevel(selectedNodes(of: cues))
         guard !nodes.isEmpty else { return }
+        if store.sharesEditing {
+            guard await confirmFinalDelete(nodes.reduce(0) { $0 + Self.count($1) }), mayEdit(notes: false) else {
+                return
+            }
+            // Another person may have edited, or the operator gone to another list, while it was asked.
+            guard cueList?.listID == list else { return }
+            nodes = nodes.compactMap { cueList?.node($0.id) }
+            guard !nodes.isEmpty else { return }
+        }
         // The cue that takes the selection: the one after the last deleted, else the one before the first.
         let gone = Set(nodes.map(\.id))
         let siblings = nodes[0].parent?.children ?? (cueList?.roots ?? [])
@@ -447,7 +472,9 @@ final class CueEditor {
     /// One property set on every cue of `cues` still in the show, as one undo step (the row menu's
     /// Edit items: continue mode, flagged, armed, colour for the whole selection).
     func setProperty(_ property: CueProperty, of cues: [ModelID]) async {
-        guard await begin(), let model = store.model else { return }
+        var flag = false
+        if case .flagged = property { flag = true }
+        guard await begin(notes: flag), let model = store.model else { return }
         let commands = cues.filter { model.cue($0) != nil }.map { Command.setProperty($0, property) }
         guard let command = Command.transaction(commands) else { return }
         _ = report(await store.send(command: command))
@@ -469,8 +496,8 @@ final class CueEditor {
 
     @discardableResult
     func setNotes(of id: ModelID, text: String, runs: [JSONValue]? = nil) async -> NotesOutcome {
-        guard await begin() else {
-            if !isLocked() {
+        guard await begin(notes: true) else {
+            if !isNotesLocked() {
                 notesNotSaved(NotesNotice(message: loc("notes.notSaved.blocked"), text: text))
             }
             return .blocked

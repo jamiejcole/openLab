@@ -47,9 +47,9 @@ final class EffectEdits {
     }
 
     /// Sends `edits` to the effects of `cue`. Every edit with the same `gesture` is one undo step. Nothing is
-    /// sent in Show Mode, or for a cue that has gone.
+    /// sent in Show Mode, in another computer's show that this one may not edit, or for a cue that has gone.
     func send(_ edits: [EffectEdit], to cue: ModelID, in medium: EffectMedium = .sound, gesture: String? = nil) {
-        guard !store.showMode, self.cue(cue) != nil else { return }
+        guard !store.showMode, store.editRefusal == nil, self.cue(cue) != nil else { return }
         for edit in edits { send(edit, to: cue, medium, gesture: gesture) }
         if !edits.isEmpty { changed.send(cue) }
     }

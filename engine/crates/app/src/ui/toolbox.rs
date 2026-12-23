@@ -114,13 +114,13 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, kinds: &[&'static str], state: &mut St
         if response.clicked() || response.drag_started() {
             state.picked = Some(row);
         }
-        if response.double_clicked() && !view.doc.show_mode() {
+        if response.double_clicked() && !view.doc.edit_locked() {
             view.act(Action::Add(kind));
         }
         if response.drag_started() {
             state.dragging = Some(row);
             // Carried out of the Toolbox it makes a cue where it is let go.
-            if !view.doc.show_mode() {
+            if !view.doc.edit_locked() {
                 view.win.new_drag = Some(kind);
             }
         }

@@ -80,7 +80,8 @@ final class ScenarioRunner {
         /// the question answered so.
         case deleteList(name: String, answer: String)
         /// `{"confirm": "close_show_mode"}`: the confirmation asked before a workspace in Show Mode with
-        /// nothing else to ask is closed (`quit_show_mode`: before the app quits), drawn over the window
+        /// nothing else to ask is closed (`quit_show_mode`: before the app quits, `final_delete`: before
+        /// two cues are deleted while another computer can edit the show), drawn over the window
         /// in the next shots; nothing is closed.
         case confirm(String)
         /// `{"remove_stage": "Stage 1", "answer": "show"}`: the Video Outputs page's remove button of that
@@ -150,6 +151,10 @@ final class ScenarioRunner {
         /// Missing Files. The next steps and shots act on the tool's window (`focus` `sheet`: its
         /// question, shown over it); `focus` `workspace` goes back.
         case findMissingFiles([String], folder: String)
+        /// `{"receive": {"type": "remote_show", "state": {...}}}`: a message as the engine would send it, given
+        /// to the window's store: what another computer's link brings (`remote_show`, `collaboration`), which a
+        /// run on one engine cannot.
+        case receive(String)
     }
 
     enum DeviceChange: String {
@@ -213,7 +218,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu",
+        "remove_stage", "midi", "input", "mtc", "confirm", "tile_menu", "receive",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -440,8 +445,9 @@ final class ScenarioRunner {
             return .contextMenu(row: true, name: "tile " + (try string(kind)), path: o["path"] as? [String] ?? [])
         case "confirm":
             let name = try string("confirm")
-            guard ["close_show_mode", "quit_show_mode"].contains(name) else {
-                throw Failure("unknown confirmation \"\(name)\"; known: close_show_mode, quit_show_mode")
+            guard ["close_show_mode", "quit_show_mode", "final_delete"].contains(name) else {
+                throw Failure(
+                    "unknown confirmation \"\(name)\"; known: close_show_mode, quit_show_mode, final_delete")
             }
             return .confirm(name)
         case "delete_list":
@@ -532,6 +538,12 @@ final class ScenarioRunner {
             return .resize(try size(a[0], a[1], "resize"))
         case "tab": return .tab(try string("tab"))
         case "inside": return .inside(id: try string("inside"), of: try string("of"))
+        case "receive":
+            guard let message = o["receive"] as? [String: Any], message["type"] is String else {
+                throw Failure("\"receive\" must be a message of the engine's, an object with its \"type\"")
+            }
+            let data = try JSONSerialization.data(withJSONObject: message, options: .sortedKeys)
+            return .receive(String(decoding: data, as: UTF8.self))
         case "set_media": return .setMedia(try string("set_media"), file: try string("file"))
         case "choose": return .choose(id: try string("choose"), item: try string("item"))
         case "find_missing_files":
@@ -548,11 +560,11 @@ final class ScenarioRunner {
             let known = [
                 "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
                 "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
-                "inspector-window", "effect-window", "timecode-status",
+                "inspector-window", "effect-window", "timecode-status", "connect", "remote-ended",
             ]
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\", \"effect-window\", \"timecode-status\", \"connect\", \"remote-ended\" or \"sheet\""
                 )
             }
             guard which == "launcher" else {
@@ -739,6 +751,8 @@ final class ScenarioRunner {
 
     private func finish() {
         prefs?.window?.close()
+        connectWindow?.window?.close()
+        app?.endedAlert = nil
         MeterView.countsWindowsOffScreen = false
         if let shippedCovered { MeterView.defaultWindowIsCovered = shippedCovered }
         if let shippedClickWait { LevelMatrixView.clickWait = shippedClickWait }
@@ -764,6 +778,7 @@ final class ScenarioRunner {
             return .cancel
         }
         wc.sidebar.presentAlert = cancel
+        wc.presentAlert = cancel
         wc.existingSettingsWindow?.videoPane.presentAlert = cancel
     }
 
@@ -774,6 +789,24 @@ final class ScenarioRunner {
     /// The QLab import steps and their report, once a step focused them.
     private var qlabImport: (QlabImportController, QlabReport)?
     private var qlabNotes: QlabNotesController?
+    /// The Connect to Show window, once a step focused it, and what its computers answer.
+    private var connectWindow: ConnectWindowController?
+    private static let hosts = [
+        CollabHost(key: String(repeating: "a", count: 64), name: "Booth", address: "192.168.1.20:53100"),
+        CollabHost(
+            key: String(repeating: "b", count: 64), name: "The rehearsal room's old computer beside the piano",
+            address: "rehearsal-room.local:53100"),
+    ]
+
+    private static func joinAnswer(address: String, code: String?) -> Result<JoinAnswer, EngineError> {
+        switch address {
+        case "several": return .success(.choose([SharedShow(workspaceId: "1", name: "Hamlet")]))
+        case "other-version": return .failure(.otherVersion("0.2.0"))
+        case "nobody": return .failure(.engine(code: .hostUnreachable, message: ""))
+        default: return .failure(.engine(code: code == nil ? .codeNeeded : .wrongCode, message: ""))
+        }
+    }
+
     /// The application preferences, once a step focused them.
     private var prefs: PreferencesWindowController?
     /// What new meter views asked before the run (restored when it ends).
@@ -1181,7 +1214,10 @@ final class ScenarioRunner {
             (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
         case .confirm(let name):
             contextLevels = []
-            let spec = name == "close_show_mode" ? AlertSpec.closeShowMode(workspace: wc.workspaceName) : .quitShowMode
+            let spec: AlertSpec =
+                name == "close_show_mode"
+                ? .closeShowMode(workspace: wc.workspaceName)
+                : name == "final_delete" ? .finalDelete(cues: 2) : .quitShowMode
             let alert = AppKitAlerts.alert(spec)
             alert.layout()
             alertWindow = alert.window
@@ -1206,7 +1242,8 @@ final class ScenarioRunner {
                 alertWindow = nil
                 let kept = sidebar.presentAlert
                 sidebar.presentAlert = { alert in
-                    answer == "delete" ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                    let title = loc(answer == "delete" ? "sidebar.list.delete.ok" : "edit.cancel")
+                    return alert.buttons.first?.title == title ? .alertFirstButtonReturn : .alertSecondButtonReturn
                 }
                 await sidebar.confirmAndDelete(list: list.id)
                 sidebar.presentAlert = kept
@@ -1539,6 +1576,26 @@ final class ScenarioRunner {
                 notes.window.appearance = appearance
                 qlabNotes = notes
                 focused = notes.window
+            } else if which == "connect" {
+                // Connect to Show, drawn off screen, with answers of its own: by the address typed, a computer that
+                // asks for a code, shares several shows, has another version or does not answer.
+                let connect =
+                    connectWindow
+                    ?? ConnectWindowController(
+                        join: { address, code, _ in Self.joinAnswer(address: address, code: code) },
+                        listHosts: { [hosts = Self.hosts] in .success(hosts) }, forgetHost: { _ in .success(()) })
+                connectWindow = connect
+                let w = try XCTUnwrap(connect.window)
+                w.appearance = wc.window?.appearance
+                await connect.readHosts()
+                focused = w
+            } else if which == "remote-ended" {
+                // The alert saying why another computer's show closed here, drawn off screen.
+                app.presentEnded = { _ in }
+                app.remoteShowEnded("0", show: wc.workspaceName, host: "Booth", reason: .showClosed)
+                guard let w = app.endedAlert?.window else { throw Failure("no alert was raised") }
+                w.appearance = wc.window?.appearance
+                focused = w
             } else if which == "timecode-status" {
                 // The app's Timecode Status window, drawn off screen and kept up to date as if shown.
                 let w = app.timecodeStatus.drawOffscreen()
@@ -1620,6 +1677,11 @@ final class ScenarioRunner {
                 throw Failure("\"\(id)\" at \(frame) is not inside \"\(container)\" \(room)")
             }
             note("inside \(id) of \(container)")
+        case .receive(let text):
+            let message: ServerMessage
+            do { message = try ServerMessage.decode(text) } catch { throw Failure("not a message: \(error)") }
+            guard rig.store.receive(message) == .applied else { throw Failure("the store did not take the message") }
+            note("receive \(text)")
         case .setMedia(let what, let file):
             let node = try cue(what)
             guard case .success = await rig.store.send(command: .setProperty(node.id, .media(file))) else {
@@ -2474,6 +2536,7 @@ final class ScenarioRunner {
         case .setMedia(let cue, let file): return "set_media \(cue) \(file)"
         case .choose(let id, let item): return "choose \(id) \(item)"
         case .findMissingFiles(let files, _): return "find_missing_files \(files.count) file(s)"
+        case .receive(let text): return "receive \(text.prefix(60))"
         }
     }
 

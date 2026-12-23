@@ -113,12 +113,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         return;
     }
     let standby_rect = egui::Rect::from_min_size(right.min, vec2(right.width(), m.standby_box));
-    standing_by(ui, view, standby, standby_rect, m.standby_font);
     let notes_rect = egui::Rect::from_min_max(
         egui::pos2(right.left(), standby_rect.bottom() + BOX_GAP),
         right.max,
     );
-    notes(ui, view, noted, notes_rect, m.notes_font, show_mode);
+    super::remote_strip::as_last_seen(ui, view, |ui, view| {
+        standing_by(ui, view, standby, standby_rect, m.standby_font);
+        notes(ui, view, noted, notes_rect, m.notes_font);
+    });
 }
 
 /// The notes field here: apart from the inspector's, which may be open on the same cue.
@@ -127,7 +129,7 @@ pub(super) const NOTES_FIELD: &str = "Notes of the cue standing by";
 fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool) {
     let look = view.look;
     let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
-    let on = view.bound;
+    let on = view.bound && view.doc.control_refusal().is_none();
     let title = if cart {
         strings::PREVIEW
     } else {
@@ -229,14 +231,7 @@ fn box_fill(look: &super::theme::Look) -> Color32 {
     }
 }
 
-fn notes(
-    ui: &mut Ui,
-    view: &mut View<'_>,
-    cue: Option<&Cue>,
-    rect: egui::Rect,
-    font: f32,
-    show_mode: bool,
-) {
+fn notes(ui: &mut Ui, view: &mut View<'_>, cue: Option<&Cue>, rect: egui::Rect, font: f32) {
     let look = view.look;
     ui.painter().rect(
         rect.shrink(0.5),
@@ -264,7 +259,7 @@ fn notes(
     // box's inset and right under its top.
     child.spacing_mut().button_padding = vec2(3.5, 0.0);
     match cue {
-        Some(cue) if !show_mode => {
+        Some(cue) if !view.doc.notes_locked() => {
             let cue = Chosen::one(&cue);
             basics::notes(
                 &mut child,

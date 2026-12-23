@@ -110,7 +110,7 @@ extension AppController {
     {
         guard !isRepeat else { return }
         if command == .panic {
-            _ = await panicAll()
+            _ = await panicAll(and: target?.store ?? remoteInFront)
             return
         }
         guard let wc = target ?? frontController else { return }
@@ -219,11 +219,13 @@ extension AppController {
             if let only = messages.first { await run(only, on: store) }
             return
         }
+        if store.refuses(store.controlRefusal) { return beep() }
         let failures = await store.transport(messages).compactMap { r -> EngineError? in
             if case .failure(let e) = r { return e } else { return nil }
         }
         guard !failures.isEmpty else { return }
         beep()
+        if store.isRemote, let first = failures.first { return store.tellRefusal(first) }
         for e in failures { log(e, on: store) }
     }
 
@@ -241,8 +243,12 @@ extension AppController {
 
     /// Esc: every workspace, by the engine's app-scope panic. The app's own black over the stages'
     /// displays goes at once, whether or not an engine answers: the operator is never locked out.
-    func panicAll() async -> Result<OkBody, EngineError> {
+    ///
+    /// `far`: another computer's show whose window the key or button was used in. The engine's own panic never
+    /// reaches it, so it gets one of its own; the shows here do not wait for its answer.
+    func panicAll(and far: WorkspaceStore? = nil) async -> Result<OkBody, EngineError> {
         backstop.dismiss()
+        if let far, far.isRemote { Task { await run(.panic, on: far) } }
         // Alignment guides cover their display like a stage does: Esc takes them off too (each
         // workspace's ticked routes, sent while the panic is), so they never lock the operator out.
         let hides = session.orderedStores.compactMap { Self.hideGuides(on: $0.store) }
@@ -250,7 +256,7 @@ extension AppController {
         for hide in hides { await hide.value }
         if case .failure(let e) = result {
             beep()
-            for (_, store) in session.orderedStores { log(e, on: store) }
+            for (_, store) in session.orderedStores where !store.isRemote { log(e, on: store) }
         }
         return result
     }
@@ -259,6 +265,11 @@ extension AppController {
     /// beeps and goes to the show log: an operator pressing GO must never be left guessing.
     @discardableResult
     func run(_ action: TransportAction, on store: WorkspaceStore) async -> Result<OkBody, EngineError> {
+        // What another computer's show does not allow now is not sent, so it cannot happen later.
+        if let code = store.controlRefusal {
+            report(.engine(code: code, message: ""), on: store)
+            return .failure(.engine(code: code, message: ""))
+        }
         let result = await store.transport(action)
         if case .failure(let e) = result { report(e, on: store) }
         return result
@@ -266,6 +277,7 @@ extension AppController {
 
     private func report(_ error: EngineError, on store: WorkspaceStore) {
         beep()
+        if store.isRemote { return store.tellRefusal(error) }
         log(error, on: store)
     }
 

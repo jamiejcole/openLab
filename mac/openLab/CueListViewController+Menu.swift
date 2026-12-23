@@ -117,7 +117,7 @@ extension CueListViewController: NSMenuDelegate {
             clickedMediaMissing: (store.problems[node.id] ?? []).contains { $0.type == "media_missing" },
             anyActive: store.anyActive(),
             canPaste: pasteboard.data(forType: CueEditor.pasteType) != nil,
-            canPasteProperties: editor?.clipboardCue != nil, showMode: store.showMode)
+            canPasteProperties: editor?.clipboardCue != nil, showMode: isEditLocked)
         func entry(_ item: CueRowMenu.Item, _ action: Selector, command: String? = nil) -> NSMenuItem {
             let e = NSMenuItem(title: loc(item.titleKey), action: action, keyEquivalent: "")
             e.target = self
@@ -134,7 +134,7 @@ extension CueListViewController: NSMenuDelegate {
             keyEquivalent: "")
         title.isEnabled = false
         title.tag = -1
-        let edit = editSubmenu(for: selected, locked: store.showMode)
+        let edit = editSubmenu(for: selected, locked: isEditLocked, flagLocked: areNotesLocked)
         // Not one of the rule-driven items: tag 0 would be Preview's and take its enabled state.
         edit.tag = -1
         menu.addItem(edit)
@@ -170,7 +170,9 @@ extension CueListViewController: NSMenuDelegate {
     /// The row menu's Edit submenu (QLab 5's has the same four): continue mode, flagged, armed and
     /// colour, set on every selected cue in one undo step. A mark shows what the whole selection
     /// has; a dash where the cues differ. Greyed in Show Mode.
-    func editSubmenu(for selected: [CueNode], locked: Bool) -> NSMenuItem {
+    /// `flagLocked`: the flag is, which another computer's show leaves open to one that only watches (nil: as
+    /// `locked`).
+    func editSubmenu(for selected: [CueNode], locked: Bool, flagLocked: Bool? = nil) -> NSMenuItem {
         let parent = NSMenuItem(title: loc("cuelist.menu.edit"), action: nil, keyEquivalent: "")
         let sub = NSMenu()
         sub.autoenablesItems = false
@@ -196,6 +198,7 @@ extension CueListViewController: NSMenuDelegate {
         }
         let flagged = state { $0.raw["flagged"] == .bool(true) }
         add(loc("inspector.flagged"), .flagged(flagged != .on), flagged, to: sub)
+        sub.items.last?.isEnabled = !(flagLocked ?? locked)
         let armed = state { $0.raw["armed"] != .bool(false) }
         add(loc("inspector.armed"), .armed(armed != .on), armed, to: sub)
         sub.addItem(.separator())
@@ -333,8 +336,12 @@ extension CueListViewController: NSMenuDelegate {
     /// The engine's `set_playhead` for the current list: the one place the menus, the row menu and
     /// the cue-number dialog send it from.
     func setPlayhead(_ id: ModelID) {
-        guard let list = listID else { return }
-        Task { await store.transport(.setPlayhead(list: list, cue: id)) }
+        guard let list = listID, !store.refuses(store.controlRefusal) else { return }
+        Task { [store] in
+            if case .failure(let e) = await store.transport(.setPlayhead(list: list, cue: id)), store.isRemote {
+                store.tellRefusal(e)
+            }
+        }
     }
 
     /// Move Playhead to Next / Previous Cue: the visible row `delta` from the playhead's. A

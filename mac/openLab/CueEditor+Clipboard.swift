@@ -77,6 +77,22 @@ extension CueEditor {
         JSONValue.parse(text)?["source_dir"]?.stringValue
     }
 
+    /// The show on another computer the store holds, for what is copied from it; nil for one of ours.
+    static func farShow(_ store: WorkspaceStore) -> String? { store.isRemote ? store.model?.id.raw : nil }
+
+    /// Cues with files copied from a show on another computer, to be pasted into another one than that: the
+    /// same path may be another file here, or none.
+    static func isForeignFiles(_ text: String, in store: WorkspaceStore) -> Bool {
+        guard let payload = JSONValue.parse(text), let far = payload["remote_show"]?.stringValue,
+            far != store.model?.id.raw
+        else { return false }
+        func hasFile(_ cue: JSONValue) -> Bool {
+            cue["kind"]?["media"]?.stringValue?.isEmpty == false
+                || (cue["kind"]?["children"]?.arrayValue ?? []).contains(where: hasFile)
+        }
+        return (payload["cues"]?.arrayValue ?? []).contains(where: hasFile)
+    }
+
     // MARK: Finder drops
 
     /// One cue per file, in drop order, at child `index` of `parent`; one undo step. A sound file
@@ -85,6 +101,7 @@ extension CueEditor {
     func addFiles(_ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil) async
         -> [ModelID]
     {
+        if store.refusesFiles() { return [] }
         // The inspector commit below can take a while and the list can change meanwhile: remember the cue
         // the drop landed before and find its place again afterwards.
         let anchor = children(of: parent).dropFirst(max(0, index)).first?.id
@@ -135,6 +152,7 @@ extension CueEditor {
     /// A file dropped on (or chosen for) an Audio or Video cue replaces its file; a running cue is
     /// left alone, and a file of the other kind is refused (a sound cannot be a Video cue's picture).
     func replaceFile(of id: ModelID, with url: URL) async {
+        if store.refusesFiles() { return }
         guard await begin() else { return }
         guard let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
         guard let node = cueList?.node(id), node.cue.takesFile else { return }
@@ -156,11 +174,14 @@ extension CueEditor {
     }
 
     private func writePasteboard(_ nodes: [CueNode]) -> Bool {
-        Self.write(nodes.map(Self.fullJSON), showPath: store.document?.path, to: pasteboard)
+        Self.write(
+            nodes.map(Self.fullJSON), showPath: store.document?.path, to: pasteboard, from: Self.farShow(store))
     }
 
     /// `cues` (and their children) on `pasteboard` as a copy of them would put them there.
-    static func copyCues(_ cues: [Cue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
+    static func copyCues(
+        _ cues: [Cue], showPath: String?, to pasteboard: NSPasteboard, from far: String? = nil
+    ) -> Bool {
         func full(_ cue: Cue) -> JSONValue {
             var raw = cue.raw
             if cue.kindType == "group", var kind = raw["kind"] {
@@ -169,15 +190,18 @@ extension CueEditor {
             }
             return raw
         }
-        return write(cues.map(full), showPath: showPath, to: pasteboard)
+        return write(cues.map(full), showPath: showPath, to: pasteboard, from: far)
     }
 
-    private static func write(_ cues: [JSONValue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
+    private static func write(
+        _ cues: [JSONValue], showPath: String?, to pasteboard: NSPasteboard, from far: String?
+    ) -> Bool {
         var payload: JSONValue = .object([
             "version": .int(Int64(clipboardVersion)), "cues": .array(cues),
         ])
         // Relative media paths mean the folder of the show they were copied from.
         if let dir = sourceDir(showPath: showPath) { payload.set("source_dir", .string(dir)) }
+        if let far { payload.set("remote_show", .string(far)) }
         guard !cues.isEmpty, let text = try? payload.text() else { return false }
         pasteboard.clearContents()
         return pasteboard.setString(text, forType: pasteType)
@@ -198,6 +222,7 @@ extension CueEditor {
         guard let text = pasteboard.string(forType: Self.pasteType), var clipboard = Self.decodeClipboard(text) else {
             return NSSound.beep()
         }
+        if Self.isForeignFiles(text, in: store) { return notify(loc("collab.paste.files")) }
         let place: (parent: ModelID?, index: Int)
         if cueList?.showsCart == true {
             // A cart pastes at its end, the first cue on the empty tile chosen (else its own tile if free,

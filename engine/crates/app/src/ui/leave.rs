@@ -27,6 +27,10 @@ const CLOSE_CUE_WAIT: f64 = 5.0;
 /// How long a quit waits for the engine to close the workspaces whose changes are dropped.
 const QUIT_WAIT: f64 = 5.0;
 
+/// How long another computer may take to answer the last edit sent to it before its window closes
+/// anyway.
+const REMOTE_ANSWER_WAIT: f64 = 3.0;
+
 /// A workspace's close cue that can be offered, and the number the question names.
 #[derive(Clone)]
 struct CloseCue {
@@ -112,12 +116,17 @@ impl App {
     /// way another is not started, but what it waits for is looked at again first.
     pub(super) fn leave(&mut self, only: Option<DocKey>) {
         self.forget_gone();
+        if let Some(key) = only.filter(|k| self.is_remote(*k)) {
+            self.leave_remote(key);
+            return;
+        }
         if self.leaving.is_some() {
             return;
         }
         let mut left: Vec<DocKey> = match only {
             Some(key) => vec![key],
-            None => self.client.docs().iter().map(|d| d.key).collect(),
+            // Another computer's show goes on there: nothing is asked about it.
+            None => self.local_docs(),
         };
         let mut offers: Vec<CloseCue> = left.iter().filter_map(|k| self.close_cue(*k)).collect();
         left.reverse();
@@ -172,7 +181,12 @@ impl App {
     /// File > Close All: each workspace is closed as Close closes it, one after another
     /// (AppController+Lifecycle.swift:129-135); Cancel on one keeps it and those after it.
     pub(super) fn close_all(&mut self) {
-        let mut keys: Vec<DocKey> = self.client.docs().iter().map(|d| d.key).collect();
+        let docs = self.client.docs().iter();
+        let remotes: Vec<DocKey> = docs.filter(|d| d.is_remote()).map(|d| d.key).collect();
+        for key in remotes {
+            self.leave_remote(key);
+        }
+        let mut keys = self.local_docs();
         keys.reverse();
         // Asked for while a close is under way, it closes every workspace after that one (a
         // quit closes them all already); the one being closed is gone by then and is skipped.
@@ -184,6 +198,62 @@ impl App {
             return;
         }
         self.close_each(keys);
+    }
+
+    fn is_remote(&self, key: DocKey) -> bool {
+        self.client.doc(key).is_some_and(Doc::is_remote)
+    }
+
+    fn local_docs(&self) -> Vec<DocKey> {
+        let docs = self.client.docs().iter();
+        docs.filter(|d| !d.is_remote()).map(|d| d.key).collect()
+    }
+
+    /// Closes the window on another computer's show, which goes on there: nothing is asked, and
+    /// nothing is lost but what is typed and not sent, which goes first if it may.
+    fn leave_remote(&mut self, key: DocKey) {
+        if !self.leaving_remotes.iter().any(|(k, _)| *k == key) {
+            let now = self.now();
+            self.leaving_remotes.push((key, now));
+        }
+    }
+
+    /// Closes the remote windows asked for whose show computer has answered what was sent to it,
+    /// or has had its time.
+    pub(super) fn leave_remotes(&mut self, ctx: &Context) {
+        let now = self.now();
+        for (key, since) in std::mem::take(&mut self.leaving_remotes) {
+            let waits = self.client.answering(key)
+                && !self.client.doc(key).is_some_and(Doc::link_down)
+                && now - since < REMOTE_ANSWER_WAIT;
+            if waits {
+                self.leaving_remotes.push((key, since));
+                ctx.request_repaint_after(Duration::from_millis(50));
+                continue;
+            }
+            let call = self.client.close(key, true);
+            self.then(call, move |app, answer| {
+                if let Err(failure) = answer {
+                    app.refuse_remote(key, strings::failure(&failure), failure.code());
+                }
+            });
+        }
+    }
+
+    /// Whether a quit waits for other computers to answer what was just sent to them.
+    fn remotes_answer(&mut self, ctx: &Context) -> bool {
+        let docs = self.client.docs().iter();
+        let waits = docs
+            .filter(|d| d.is_remote() && !d.link_down())
+            .any(|d| self.client.answering(d.key));
+        let now = self.now();
+        let since = *self.quit_since.get_or_insert(now);
+        if waits && now - since < REMOTE_ANSWER_WAIT {
+            ctx.request_repaint_after(Duration::from_millis(50));
+            return true;
+        }
+        self.quit_since = None;
+        false
     }
 
     /// Closes the last of `keys`, then the others.
@@ -456,6 +526,12 @@ impl App {
             return;
         };
         let quit = leave.quit;
+        if quit && self.remotes_answer(ctx) {
+            return;
+        }
+        let Some(leave) = &mut self.leaving else {
+            return;
+        };
         // The engine's end closes what is saved; changes to be dropped it is told of one by one.
         let close: Vec<(DocKey, bool)> = std::mem::take(&mut leave.settled)
             .into_iter()

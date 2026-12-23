@@ -1,6 +1,6 @@
 ---
 name: windows-app
-description: "Load when changing or reviewing the Windows app (engine/crates/app): session, client, store, supervisor, windows, cue list, inspector, settings, keys, alarm, tests, self-check, or the Windows packages (windows/). The macOS app is skill mac-app; the messages are skill wire-protocol."
+description: "Load when changing or reviewing the Windows app (engine/crates/app): session, client, store, supervisor, windows, cue list, inspector, settings, keys, alarm, collaboration, tests, self-check, or Windows packages (windows/). The macOS app is skill mac-app; the messages are skill wire-protocol."
 ---
 # Windows app structure
 
@@ -279,6 +279,9 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - While text is edited, a hotkey is recorded, a menu is open or the button is down, the selection stays; so it does for the inspector's own window while that is in front (`inspector::State::busy`).
 - A cell typed in keeps its field, and so the keys, when its row is scrolled out of view (`cue_list::edit_out_of_view`): with no field drawn the next Space would be GO.
 
+## Shows on other computers
+- Joining one, its window, its rights and refusals, and the Collaboration page: `references/collaboration.md`, read before any change to them. A lock on editing asks `Doc::edit_locked`, not `show_mode` (which is the window's look), and `Doc::is_remote` where something is the show computer's alone.
+
 ## Alarm, start and end
 - The alarm is a card over each window's middle, drawn as the Mac's alert (`ui/alarm.rs`): the icon, a bold headline, the words and a Dismiss button. It is not a dialog: it takes no keys.
 - A window asks for the Mac's 1200 x 800 plus the in-window menu bar (`window::DEFAULT_SIZE`, `MENU_BAR`); the least is the Mac's 800 x 521 plus the bar (`MIN_SIZE`). The sidebar starts hidden; shown it is 280 wide (least 250); the inspector is 320 high (least 180) and spans the window under the list and sidebar; both keep their size as the window grows and leave the list its least (`LIST_LEAST_*`).
@@ -293,6 +296,8 @@ Must not break: Esc (panic) works in every window and never depends on what has 
 - A second instance hands its files to the first through a lock file and a local port with a token (`instance.rs`), then exits.
 - The launcher (`ui/launcher.rs`) is laid out as the Mac's: a 260-wide column with the app's picture, name and version, then New, Open and New from QLab (the Mac reaches that from its menu bar, which the launcher here has none of), and the engine's state at its foot; the recent workspaces at the right by name over their folder.
 - The launcher is a window of its own at the Mac's 640 x 400 (least 560 x 380), the app's first window with no workspace open;
+- A show keeps its own window (place, size, state, keys) whatever other show goes. The app's first window draws all the others and lives as long as the app: it has the launcher, then the first show opened over it (`First`), and hides when that show goes while others are open, never taking another's. It is back as the launcher when none is left.
+  eframe holds its frames back while it is hidden or minimised, and draws nothing while every window is minimised, so news is asked for through `ui::wake` and `draw_while_minimised` keeps the drawing going.
 - Window > Launcher Window opens it beside the workspaces (it goes when one opens). The first recent is chosen; a click chooses, a double click or Return opens, the row's menu has Clear Recent Show.
 - File > Close of the last workspace shows the launcher; closing the last window ends the app. Both ask first while cues play, else while in Show Mode (playing outranks it), then about each workspace's close cue, then about unsaved changes (`ui/leave.rs`), as the Mac. Quit asks one playing or Show Mode question for the workspaces with no close cue to offer.
   A workspace is looked at for unsaved changes only once the engine has answered every bounded message sent on its connection (`Client::answering`): the typing the close ended goes as an edit whose change is not in `dirty` until then.

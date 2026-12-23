@@ -8,7 +8,7 @@ extension WorkspaceWindowController {
     /// The item can be chosen: Edit Mode, a cue on the pasteboard, cues selected in the list the keys are in,
     /// no sheet up on its window.
     var canPasteProperties: Bool {
-        !isShowMode && pasteSheet == nil && keyList.view.window?.attachedSheet == nil
+        !isEditLocked && pasteSheet == nil && keyList.view.window?.attachedSheet == nil
             && !keyList.selectedIDs().isEmpty && editor.clipboardCue != nil
     }
 
@@ -23,7 +23,7 @@ extension WorkspaceWindowController {
     /// the sheet is up, and the paste is for what the operator chose) on `host`, the window of the list the
     /// command came from (this workspace's window when nil).
     func promptPasteProperties(onto cues: [ModelID], in host: NSWindow? = nil) {
-        guard !isShowMode, pasteSheet == nil, let window = host ?? window, window.attachedSheet == nil,
+        guard !isEditLocked, pasteSheet == nil, let window = host ?? window, window.attachedSheet == nil,
             let source = editor.clipboardCue, let model = store.model
         else { return NSSound.beep() }
         let targets = cues.compactMap { model.cue($0) }
@@ -54,7 +54,7 @@ extension WorkspaceWindowController {
 
     /// Tools > Paste Levels: the copied cue's levels onto the selected cues at once, without the sheet.
     var canPasteLevels: Bool {
-        guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
+        guard !isEditLocked, let source = editor.clipboardCue, let model = store.model else { return false }
         let targets = cueList.selectedIDs().compactMap { model.cue($0) }
         // The sheet offers a category only when every selected cue takes it; this one goes onto those that do.
         return targets.contains {
@@ -63,8 +63,8 @@ extension WorkspaceWindowController {
     }
 
     /// Tools > Take Levels from Target and Take Geometry from Target: what the Fade's inspector buttons do.
-    var canTakeLevelsFromTarget: Bool { !isShowMode && inspector.canSetFadeLevelsFromTarget }
-    var canTakeGeometryFromTarget: Bool { !isShowMode && inspector.canSetFadeGeometryFromTarget }
+    var canTakeLevelsFromTarget: Bool { !isEditLocked && inspector.canSetFadeLevelsFromTarget }
+    var canTakeGeometryFromTarget: Bool { !isEditLocked && inspector.canSetFadeGeometryFromTarget }
 
     func takeLevelsFromTarget() {
         guard canTakeLevelsFromTarget else { return NSSound.beep() }
@@ -89,6 +89,7 @@ extension WorkspaceWindowController {
     func revertFade() {
         let fades = selectedFades
         guard !fades.isEmpty else { return NSSound.beep() }
+        if store.refuses(store.controlRefusal) { return NSSound.beep() }
         Task {
             for fade in fades {
                 // Refused or undelivered: a beep and a show-log line, as for any transport action.
@@ -103,7 +104,7 @@ extension WorkspaceWindowController {
 
     /// Tools > Paste Fade Shape: the copied cue's fade shape onto the selected cues at once, without the sheet.
     var canPasteFadeShape: Bool {
-        guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
+        guard !isEditLocked, let source = editor.clipboardCue, let model = store.model else { return false }
         return cueList.selectedIDs().compactMap { model.cue($0) }.contains {
             PasteProperty.integratedFade.applies(from: source, to: $0, media: store.mediaDurations, model: model)
         }

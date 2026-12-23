@@ -2958,7 +2958,7 @@ const WSAEACCES: i32 = 10013;
 
 /// Why a bind failed, in words an operator who picked the port can act on. A taken port reads the
 /// same on every platform; `windows` says how to read the raw OS error.
-fn bind_failure(e: &io::Error, windows: bool) -> String {
+pub(crate) fn bind_failure(e: &io::Error, windows: bool) -> String {
     if e.kind() == io::ErrorKind::AddrInUse {
         "it is already in use".to_owned()
     } else if windows && e.raw_os_error() == Some(WSAEACCES) {

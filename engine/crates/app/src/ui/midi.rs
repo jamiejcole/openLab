@@ -89,7 +89,7 @@ pub fn frame(view: &mut View<'_>) {
     let Some(waiting) = view.win.midi_wait.clone() else {
         return;
     };
-    if view.doc.show_mode() || gone(view, &waiting.wait) {
+    if view.doc.edit_locked() || gone(view, &waiting.wait) {
         end(view);
         return;
     }

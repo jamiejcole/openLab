@@ -100,7 +100,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let held = view.win.inspector.scrubbed(ui, chosen.first().id);
     let held = held.as_ref();
     let chosen = held.as_ref().map_or(chosen, Chosen::one);

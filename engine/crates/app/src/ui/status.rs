@@ -94,7 +94,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         super::log::read_tail(view);
     }
     let mut open = true;
-    let title = strings::status_title(view.doc.name());
+    let title = strings::status_title(&view.doc.titled());
     tool_window::show(
         ctx,
         view,

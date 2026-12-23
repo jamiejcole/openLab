@@ -320,7 +320,12 @@ impl App {
                     _ => Vec::new(),
                 };
                 // Show Mode came on while the engine answered: the sheet would hold GO.
-                if app.client.docs().iter().any(|d| d.show_mode()) {
+                if app
+                    .client
+                    .docs()
+                    .iter()
+                    .any(|d| d.show_mode() && !d.is_remote())
+                {
                     return;
                 }
                 let choices = Choices::new(path, report, devices, displays);

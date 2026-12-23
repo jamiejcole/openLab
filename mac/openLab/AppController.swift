@@ -38,6 +38,13 @@ final class AppController {
     /// When each Timecode cue now sending was first seen running (`TimecodeInputOrder`), by row id.
     var outgoingSince: [String: UInt64] = [:]
 
+    /// The Connect to Show window, and the alert saying why another computer's show closed, with how it
+    /// is put on screen (a seam) (`AppController+Collaboration`).
+    var existingConnectWindow: ConnectWindowController?
+    var endedAlert: FloatingAlert?
+    var presentEnded: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
+    var sharingSubs: [ObjectIdentifier: AnyCancellable] = [:]
+
     // Seams for tests (no modal loops, no panels, no real recents list or key window).
     /// The questions the app asks; each stands the stage on the display with the menu bar back
     /// while it is up (`StandingBackAlerts`).
@@ -289,7 +296,13 @@ final class AppController {
             Task { await self.openWorkspace(url: url) }
         }
         launcher.onForgetRecent = { [weak self] url in self?.forgetRecent(url) }
+        launcher.onConnect = { [weak self] in self?.showConnect() }
         subs.append(session.storesChanged.sink { [weak self] in self?.sync() })
+        subs.append(
+            session.events.sink { [weak self] event in
+                guard case .remoteShowEnded(let doc, let show, let host, let reason) = event else { return }
+                self?.remoteShowEnded(doc, show: show, host: host, reason: reason)
+            })
         // $workspaces publishes before the property changes: use the delivered value.
         subs.append(session.$workspaces.sink { [weak self] in self?.updateTitles($0) })
     }
@@ -349,7 +362,11 @@ final class AppController {
         {
             return event
         }
-        if swallowsDisabledMenuChord(chord) { return nil }
+        if swallowsDisabledMenuChord(chord) {
+            // In another computer's show the key says why it does nothing, when that is the reason.
+            if let store = frontController?.store { _ = store.refuses(store.editRefusal) }
+            return nil
+        }
         if fireCueHotkeys(chord, event: event) { return nil }
         if listWindowKey, moveBySequenceKey(chord, event: event) || expandCollapseKey(chord, event: event) {
             return nil
@@ -418,8 +435,15 @@ final class AppController {
     private func fireCueHotkeys(_ chord: KeyChord, event: NSEvent) -> Bool {
         if chord.typesCharacters, isTextEditing() { return false }
         if menuChords().contains(chord) || cueHotkeysBlocked() { return false }
+        // The engine fires the cues of the shows open here; another computer's hotkeys are pressed there.
         let matched = session.orderedStores.contains { entry in
-            cueHotkeys(for: entry.store).contains { $0.chord == chord }
+            !entry.store.isRemote && cueHotkeys(for: entry.store).contains { $0.chord == chord }
+        }
+        if !matched, let far = frontController?.store, far.isRemote,
+            cueHotkeys(for: far).contains(where: { $0.chord == chord })
+        {
+            if !event.isARepeat { far.refused.send(RemoteRefusal(text: loc("collab.hotkey"))) }
+            return true
         }
         guard matched, let hotkey = chord.hotkeyJSON, let key = hotkey["key"]?.stringValue else { return false }
         // A repeat is the held key; a fresh press always fires (a lost key-up must not mute the key).
@@ -440,7 +464,7 @@ final class AppController {
     private func sendHotkey(key: String, modifiers: HotkeyModifiers, up: Bool) async {
         if case .failure(let e) = await session.hotkey(key: key, modifiers: modifiers, up: up) {
             beep()
-            for (_, store) in session.orderedStores { log(e, on: store) }
+            for (_, store) in session.orderedStores where !store.isRemote { log(e, on: store) }
         }
     }
 
@@ -470,7 +494,11 @@ final class AppController {
         Task { await sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: true) }
     }
 
-    private func firePanic() { Task { _ = await panicAll() } }
+    private func firePanic() {
+        // The show the keys are in as the key goes down.
+        let far = remoteInFront
+        Task { _ = await panicAll(and: far) }
+    }
 
     private nonisolated static func isPanicKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .function])

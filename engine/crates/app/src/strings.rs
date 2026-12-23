@@ -16,6 +16,7 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod collab;
 pub mod effects;
 pub mod menu;
 pub mod problems;
@@ -101,6 +102,11 @@ pub fn name_after_target(kind: &str, stops: bool, target: &str) -> String {
 
 /// Why something did not work, as a sentence.
 pub fn failure(failure: &Failure) -> String {
+    if let Failure::Engine(body) = failure
+        && let Some(text) = collab::refused(body)
+    {
+        return text;
+    }
     let words = match failure {
         Failure::NotConnected | Failure::Disconnected => {
             "openLab cannot reach its engine right now. Wait for it to restart, then try again."
@@ -354,6 +360,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Paste => "Paste",
         Action::PasteProperties => "Paste Properties\u{2026}",
         Action::Delete => "Delete",
+        Action::Connect => collab::CONNECT_TITLE,
         Action::SelectAll => "Select All",
         Action::Add(kind) => self::kind(kind),
         Action::Go => "GO",

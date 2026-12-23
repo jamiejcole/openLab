@@ -19,6 +19,13 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
     var workspaceName = "" { didSet { refresh() } }
     private var shownLists: [(id: ModelID, name: String)] = []
     private(set) var isShowMode = false
+    /// No edits now: Show Mode, or what another computer's show leaves out (`WorkspaceWindowController.applyLocks`).
+    private(set) var isEditLocked = false
+    private(set) var isNotesLocked = false
+    /// Why something was refused in another computer's show, cleared by the next press or key that is not.
+    let refusalLabel = NSTextField(labelWithString: "")
+    /// What that refusal rests on (`WorkspaceStore.stillHolds`).
+    private(set) var refusalCode: ErrorCode?
 
     static let footerHeight: CGFloat = 28
     static let minSize = NSSize(width: 480, height: 200)
@@ -43,7 +50,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         window.initialFirstResponder = cueList.outlineView
         cueList.showList(list)
         cueList.onModelApplied = { [weak self] in self?.refresh() }
-        editor.isLocked = { [weak self] in self?.isShowMode ?? true }
+        editor.isLocked = { [weak self] in self?.isEditLocked ?? true }
+        editor.isNotesLocked = { [weak self] in self?.isNotesLocked ?? true }
         // Typed edits are committed where they are made; this window holds no other.
         editor.commitPending = { [weak self] in
             guard let edit = self?.cueList.takeCellEdit() else { return true }
@@ -77,7 +85,12 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         showModeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
         showModeLabel.setAX(AX.listWindowShowMode)
         showModeLabel.isHidden = true
-        let footer = NSStackView(views: [picker, NSView(), showModeLabel])
+        refusalLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        refusalLabel.textColor = .systemRed
+        refusalLabel.lineBreakMode = .byTruncatingTail
+        refusalLabel.setAX("list-window-refusal")
+        refusalLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let footer = NSStackView(views: [picker, NSView(), refusalLabel, showModeLabel])
         footer.orientation = .horizontal
         footer.spacing = 8
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
@@ -120,12 +133,24 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         refresh()
     }
 
-    /// Show Mode is entered or left by the workspace: the list takes no edits and the footer says so.
-    func setShowMode(_ on: Bool) {
-        isShowMode = on
-        cueList.isEditLocked = on
-        showModeLabel.isHidden = !on
+    /// Show Mode is entered or left by the workspace, or another computer's show allows other things than
+    /// before: the list takes the edits left to it, and the footer names Show Mode.
+    func setLocks(showMode: Bool, edits: Bool, notes: Bool, stale: Bool) {
+        isShowMode = showMode
+        isEditLocked = edits
+        isNotesLocked = notes
+        cueList.areNotesLocked = notes
+        cueList.isEditLocked = edits
+        cueList.isStale = stale
+        showModeLabel.isHidden = !showMode
         refresh()
+    }
+
+    /// Why something was not done in another computer's show; empty: nothing to say.
+    func showRefusal(_ text: String, code: ErrorCode? = nil) {
+        refusalLabel.stringValue = text
+        refusalCode = code
+        refusalLabel.toolTip = text.isEmpty ? nil : text
     }
 
     func windowWillClose(_ notification: Notification) {

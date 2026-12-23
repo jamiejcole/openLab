@@ -103,7 +103,7 @@ pub fn current(view: &View<'_>, cue: &Cue, medium: Medium) -> Vec<Effect> {
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let cue = chosen.first();
     let list = current(view, cue, Medium::Sound);
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let height = ui.available_height();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -179,7 +179,7 @@ pub fn add_menu(
             (effects::offered(c, medium), c.max_per_cue)
         });
     let full = !kinds.is_empty() && count >= most;
-    let enabled = !view.doc.show_mode() && !full && !kinds.is_empty();
+    let enabled = !view.doc.edit_locked() && !full && !kinds.is_empty();
     let mut picked: Option<EffectKind> = None;
     let button = ui
         .add_enabled_ui(enabled, |ui| {

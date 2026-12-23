@@ -220,7 +220,7 @@ fn change(
         .iter()
         .filter(|(key, value)| now.effect.param(key) != Some(*value))
         .collect();
-    if changed.is_empty() || view.doc.show_mode() {
+    if changed.is_empty() || view.doc.edit_locked() {
         return;
     }
     let Some(cue) = view.doc.store.cue(cue) else {
@@ -298,7 +298,7 @@ fn commit(view: &mut View<'_>, open: &mut Open) {
         return;
     };
     let was = effects::number(&now.effect, &key);
-    if text == effects::text(was, unit) || view.doc.show_mode() {
+    if text == effects::text(was, unit) || view.doc.edit_locked() {
         return;
     }
     let Some(value) = effects::typed(&text, unit) else {
@@ -356,7 +356,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
     if std::mem::take(&mut view.win.effect_windows.unfocus) {
         ctx.memory_mut(egui::Memory::stop_text_input);
     }
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     windows.retain_mut(|open| {
         let which = which(open.cue, open.effect);
         let now = shown(view, open.cue, open.effect, open.medium);
@@ -442,7 +442,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind)
     let Some(now) = shown(view, open.cue, open.effect, open.medium) else {
         return;
     };
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let specs = specs_of(view, open.cue, kind, open.medium);
     let look = view.look;
     let whole = super::status::whole(ui).intersect(ui.clip_rect());

@@ -1260,6 +1260,12 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         let edges = matches!(tab, Tab::Geometry | Tab::Network | Tab::FadeGeometry);
         let margin = if edges { Margin::ZERO } else { TAB_MARGIN };
         Frame::new().inner_margin(margin).show(ui, |ui| {
+            // What the tab shows may be read all the same. Another effect can be opened or chosen,
+            // to be read, so those tabs lock their own parts.
+            let reads = matches!(tab, Tab::AudioFx | Tab::VideoFx);
+            if !reads && view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
             ui.set_min_size(ui.available_size());
             match tab {
                 Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
@@ -1304,27 +1310,33 @@ fn tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         .id_salt(("inspector", tab))
         .auto_shrink(false)
         .content_margin(margin)
-        .show(ui, |ui| match tab {
-            Tab::Basics => basics::show(ui, view, chosen),
-            Tab::Triggers => triggers::show(ui, view, chosen),
-            Tab::Io => io::show(ui, view, chosen),
-            Tab::Mode => controls::mode(ui, view, chosen),
-            Tab::LoadTime => controls::load_time(ui, view, chosen),
-            Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
-            Tab::Devamp => controls::devamp(ui, view, chosen),
-            Tab::Midi => midi::show(ui, view, chosen),
-            Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::Levels
-            | Tab::Trim
-            | Tab::FadeLevels
-            | Tab::Curve
-            | Tab::TimeLoops
-            | Tab::Geometry
-            | Tab::Text
-            | Tab::Network
-            | Tab::FadeGeometry
-            | Tab::AudioFx
-            | Tab::VideoFx => {}
+        .show(ui, |ui| {
+            // The notes and the flag in Basics are for those who may only watch, too.
+            if tab != Tab::Basics && view.doc.edit_refusal().is_some() {
+                ui.disable();
+            }
+            match tab {
+                Tab::Basics => basics::show(ui, view, chosen),
+                Tab::Triggers => triggers::show(ui, view, chosen),
+                Tab::Io => io::show(ui, view, chosen),
+                Tab::Mode => controls::mode(ui, view, chosen),
+                Tab::LoadTime => controls::load_time(ui, view, chosen),
+                Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
+                Tab::Devamp => controls::devamp(ui, view, chosen),
+                Tab::Midi => midi::show(ui, view, chosen),
+                Tab::Timecode => timecode::show(ui, view, chosen),
+                Tab::Levels
+                | Tab::Trim
+                | Tab::FadeLevels
+                | Tab::Curve
+                | Tab::TimeLoops
+                | Tab::Geometry
+                | Tab::Text
+                | Tab::Network
+                | Tab::FadeGeometry
+                | Tab::AudioFx
+                | Tab::VideoFx => {}
+            }
         });
 }
 
@@ -1341,9 +1353,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let all = selected(view.doc, &view.win.selection);
-    let workspace = view.doc.name();
+    let workspace = &view.doc.titled();
     let title = match all.as_slice() {
-        [] => workspace.to_owned(),
+        [] => workspace.clone(),
         [one] => {
             let name = cues::title(&view.doc.store, one);
             strings::inspector_window_title(workspace, &name)
@@ -1416,6 +1428,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
                 look.label_dim,
                 None,
             );
+            let mut free = footer.max_rect();
+            free.min.x = footer.min_rect().right() + 12.0;
+            super::remote_strip::foot(ui, view, free);
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
             // Once drawn, so a field the keys have just gone to counts at once. Only while this
             // window is in front: a field left half typed must not hold the list as it runs.

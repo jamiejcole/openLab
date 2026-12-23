@@ -100,6 +100,7 @@ enum MainMenu {
                 item("menu.file.newFromQlab", #selector(AppDelegate.newWorkspaceFromQlab(_:))),
                 item("menu.file.open", #selector(AppDelegate.openWorkspace(_:)), "o"),
                 recentItem,
+                item("menu.file.connect", #selector(AppDelegate.connectToWorkspace(_:)), "K"),
                 item("menu.file.recover", #selector(AppDelegate.recoverAutosaves(_:))),
                 .separator(),
                 item("menu.file.close", #selector(NSWindow.performClose(_:)), "w"),

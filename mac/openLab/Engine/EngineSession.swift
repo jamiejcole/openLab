@@ -18,6 +18,14 @@ enum SessionEvent: Equatable, Sendable {
     /// unsaved changes and were reopened from their file (no autosave newer than it was left).
     case reattached(
         failures: [ReattachFailure], restored: [String], editsLost: [String] = [], editsLostWorkspaces: [ModelID] = [])
+    /// Another computer's show closed here by itself: sent while its store is still in the session.
+    case remoteShowEnded(doc: ModelID, show: String, host: String, reason: RemoteLink.End)
+}
+
+/// What `join_show` answered: the show, or the shows to choose one of (the code is used by then).
+enum JoinAnswer: Equatable, Sendable {
+    case joined(ModelID)
+    case choose([SharedShow])
 }
 
 /// The app-level engine session: the unbound app connection, the list of open workspaces, and one
@@ -50,6 +58,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// The engine run the stores' doc ids belong to.
     private(set) var runToken: String?
     private var reattachTask: Task<Void, Never>?
+    /// The detached shows of other computers being joined again, by store.
+    private var rejoinTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
 
     init(
         transport: EngineTransport,
@@ -71,8 +81,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     func start() { appClient.start() }
 
     func stop() {
-        reattachTask?.cancel()
-        reattachTask = nil
+        cancelReattach()
         appClient.stop()
         for s in stores.values { s.client.stop() }
         for d in detached { d.store.client.stop() }
@@ -151,6 +160,54 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         return (devices, displays)
     }
 
+    /// Joins a show another computer shares (NET-06). `code`: only the first time. Not in the row of the
+    /// document requests: a computer that does not answer takes a while, and must hold up no open.
+    func joinShow(address: String, code: String? = nil, workspace: ModelID? = nil) async
+        -> Result<JoinAnswer, EngineError>
+    {
+        let result = await appClient.send {
+            .request(id: $0, .joinShow(address: address, code: code, workspace: workspace))
+        }
+        switch result {
+        case .success(let ok):
+            switch ok.data {
+            case .opened(let doc)?:
+                if stores[doc] == nil {
+                    makeStore(doc, remote: true)
+                    storesChanged.send()
+                }
+                return .success(.joined(doc))
+            case .sharedShows(let shows)?: return .success(.choose(shows))
+            default: return .failure(.encoding("join_show result has no doc and no shows"))
+            }
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    /// The computers whose shows this one has joined, the latest first.
+    func listHosts() async -> Result<[CollabHost], EngineError> {
+        switch await appClient.send({ .request(id: $0, .listHosts) }) {
+        case .success(let ok):
+            if case .hosts(let hosts)? = ok.data { return .success(hosts) }
+            return .success([])
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    func forgetHost(_ key: String) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .forgetHost(key: key)) }.map { _ in () }
+    }
+
+    /// The operator left another computer's show: its store goes at once, whatever still arrives for it.
+    func left(_ doc: ModelID) {
+        leftDocs.insert(doc)
+        removeStore(doc)
+    }
+
+    /// The remote docs of this engine run the operator left: a `workspaces` list sent before the engine had
+    /// closed one still names it, and must not bring its window back.
+    private var leftDocs: Set<ModelID> = []
+
     func openRecovery(_ entry: RecoveryEntryInfo) async -> Result<ModelID, EngineError> {
         let result = await opened(sendOpenRecovery(entry))
         if case .success(let doc) = result { cover(doc) { $0.load(entry) } }
@@ -227,8 +284,11 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// Set once `shutdown` began: the engine's end that follows is not a crash.
     private(set) var isShuttingDown = false
 
-    /// Windows waiting to be rebound in a new engine run, or a reattach under way.
-    var isReattaching: Bool { reattachTask != nil || !detached.isEmpty }
+    /// Windows on shows of this Mac waiting to be rebound in a new engine run, or a reattach under way.
+    /// Another computer's may take long to answer, so nothing waits for one.
+    var isReattaching: Bool { reattachTask != nil || oursWait }
+
+    private var oursWait: Bool { detached.contains { !$0.store.isRemote } }
 
     /// Quit: tells the engine to exit (it writes recovery for every dirty doc), then drops the connections.
     func shutdown() async {
@@ -268,12 +328,12 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             let token = client.connectedRun?.token
             // Doc ids start again from 0 in a new run: what an old run's lists named means nothing.
             if token != runToken { listed = [] }
-            if runToken != nil, token != runToken, !stores.isEmpty || !detached.isEmpty {
-                detachAll()
-            }
+            let newRun = runToken != nil && token != runToken && (!stores.isEmpty || !detached.isEmpty)
+            if newRun { detachAll() }
             runToken = token
             setWorkspaces(list)
-            if !detached.isEmpty { startReattach() }
+            startRejoins()
+            if newRun || oursWait { startReattach() }
             return .applied
         case .workspaces(let list):
             setWorkspaces(list)
@@ -293,12 +353,20 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     private func setWorkspaces(_ list: [WorkspaceInfo]) {
         workspaces = list
         // While windows wait to be rebound, a listed doc may be one of theirs being reopened: only
-        // the reattach decides (it adds the rest when done), so no window is ever made twice.
-        if detached.isEmpty && reattachTask == nil {
-            for info in list where stores[info.doc] == nil { makeStore(info.doc) }
+        // the reattach decides (it adds the rest when done), so no window is ever made twice. Another
+        // computer's show may be one being joined again, and waits for that alone.
+        if !oursWait && reattachTask == nil {
+            let rejoining = !detached.isEmpty || !rejoinTasks.isEmpty
+            for info in list where stores[info.doc] == nil && !leftDocs.contains(info.doc) {
+                if rejoining && info.host != nil { continue }
+                makeStore(info.doc, remote: info.host != nil)
+            }
         }
         listed.formUnion(list.map(\.doc))
         for doc in stores.keys where listed.contains(doc) && !list.contains(where: { $0.doc == doc }) {
+            // Another computer's show says on its own connection why it ended, which this list may
+            // overtake: it goes when that connection does.
+            if stores[doc]?.isRemote == true { continue }
             dropStore(doc)
         }
         var seen = Set<ModelID>()
@@ -339,11 +407,12 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         a.precomposedStringWithCanonicalMapping.lowercased() == b.precomposedStringWithCanonicalMapping.lowercased()
     }
 
-    private func makeStore(_ doc: ModelID) {
+    private func makeStore(_ doc: ModelID, remote: Bool = false) {
         let client = EngineClient(
             transport: transport, infoProvider: infoProvider, scheduler: scheduler, clientName: clientName,
             workspace: doc, runToken: runToken)
         let store = WorkspaceStore(client: client)
+        if remote { store.markJoined() }
         if let cover = pendingCovers.removeValue(forKey: doc) { store.autosaveCover.merge(cover) }
         attach(store, as: doc)
         client.start()
@@ -354,8 +423,32 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         if !order.contains(doc) { order.append(doc) }
         store.onClosed = { [weak self, weak store] in
             guard let self, let store, let doc = self.doc(of: store) else { return }
+            self.remoteShowEnds(store, doc: doc)
             self.removeStore(doc)
         }
+        remoteEnds[doc] =
+            !store.isRemote
+            ? nil
+            : store.client.$state.sink { [weak self, weak store] state in
+                // The show went while its connection was down: it is not reopened, as ours would be.
+                guard case .failed(.engine) = state else { return }
+                Task { @MainActor [weak self, weak store] in
+                    guard let self, let store, let doc = self.doc(of: store) else { return }
+                    self.remoteShowEnds(store, doc: doc)
+                    self.removeStore(doc)
+                }
+            }
+    }
+
+    /// Watches the connections of the shows on other computers.
+    private var remoteEnds: [ModelID: AnyCancellable] = [:]
+
+    /// Says why another computer's show closes here, unless the operator closed it.
+    private func remoteShowEnds(_ store: WorkspaceStore, doc: ModelID) {
+        guard case .ended(let reason)? = store.remote?.link else { return }
+        events.send(
+            .remoteShowEnded(
+                doc: doc, show: info(of: store, doc: doc).name, host: store.remote?.host ?? "", reason: reason))
     }
 
     private func removeStore(_ doc: ModelID) {
@@ -368,6 +461,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     private func dropStore(_ doc: ModelID) {
         guard let store = stores.removeValue(forKey: doc) else { return }
         openedPaths[doc] = nil
+        remoteEnds[doc] = nil
         order.removeAll { $0 == doc }
         store.client.stop()
     }
@@ -381,17 +475,19 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
 
     /// Every store leaves its doc id (it means nothing in the new run) and waits to be rebound.
     private func detachAll() {
-        reattachTask?.cancel()
-        reattachTask = nil
+        cancelReattach()
         for (doc, store) in orderedStores {
             store.client.stop()
             store.clearRuntime()
+            store.loseLink()
             detached.append((info(of: store, doc: doc), store))
         }
         stores = [:]
         order = []
         pendingCovers = [:]  // doc ids of the old run
         openedPaths = [:]
+        remoteEnds = [:]
+        leftDocs = []
         listed = []
         events.send(.newEngineRun)
         storesChanged.send()
@@ -400,20 +496,30 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// What the window shows: the store's own document state is the newest.
     func info(of store: WorkspaceStore, doc: ModelID) -> WorkspaceInfo {
         let listed = workspaces.first { $0.doc == doc }
-        let path = store.document != nil ? store.document?.path : listed?.path
+        let known = store.document != nil ? store.document?.path : listed?.path
+        // Another computer's show has no file here, only that file's name.
+        let path = store.isRemote ? nil : known
+        let stored = store.model?.name ?? listed?.name ?? ""
         return WorkspaceInfo(
             doc: doc, workspaceId: store.model?.id ?? listed?.workspaceId ?? ModelID(""),
-            name: store.model?.name ?? listed?.name ?? "",
+            name: store.isRemote ? WorkspaceInfo.shownName(stored: stored, path: known) : stored,
             path: path,
             dirty: store.document?.dirty ?? listed?.dirty ?? false,
             // The listed hash is of the listed path: a newer path (a save as not listed yet) has none.
             pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil,
-            host: listed?.host)
+            host: store.remote?.host ?? listed?.host)
     }
 
     private func startReattach() {
         guard reattachTask == nil else { return }
         reattachTask = Task { [weak self] in await self?.reattach() }
+    }
+
+    private func cancelReattach() {
+        reattachTask?.cancel()
+        reattachTask = nil
+        for task in rejoinTasks.values { task.cancel() }
+        rejoinTasks = [:]
     }
 
     /// Where a rebound window's show came from.
@@ -436,21 +542,24 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     private var reattachEditsLost: [String] = []
     private var reattachEditsLostIDs: [ModelID] = []
 
-    /// Reopens one window's show at a time (the engine takes one document request at a time).
+    /// Reopens one window's show at a time (the engine takes one document request at a time). Only the
+    /// shows of this Mac: see `startRejoins` for the others.
     private func reattach() async {
         // Windows with a file first: an untitled one's autosave can bind to a show file it names,
         // and that file's own window must have it by then (the engine then keeps the other untitled).
         detached = detached.filter { $0.info.path != nil } + detached.filter { $0.info.path == nil }
         var recovery: [RecoveryEntryInfo]?
-        while let next = detached.first, !Task.isCancelled {
-            let outcome = await rebind(next.info, turnedDown: next.store.autosaveCover.turnedDown, recovery: &recovery)
-            guard !Task.isCancelled, detached.first?.store === next.store else { return }
+        while let next = detached.first(where: { !$0.store.isRemote }), !Task.isCancelled {
+            let outcome = await rebind(
+                next.info, turnedDown: next.store.autosaveCover.turnedDown, recovery: &recovery)
+            // Shows of other computers may have come back meanwhile, so its place may have changed.
+            guard !Task.isCancelled, let at = detached.firstIndex(where: { $0.store === next.store }) else { return }
             switch outcome {
             case .interrupted:
                 reattachTask = nil
                 return
             case .bound(let doc, let source, let cover):
-                detached.removeFirst()
+                detached.remove(at: at)
                 next.store.autosaveCover.merge(cover)
                 attach(next.store, as: doc)
                 next.store.client.rebind(workspace: doc, runToken: runToken)
@@ -468,7 +577,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
                         "reopened \(next.info.name, privacy: .public) from its file: its unsaved edits had no autosave")
                 }
             case .failed(let reason):
-                detached.removeFirst()
+                detached.remove(at: at)
                 next.store.client.stop()
                 reattachFailures.append(ReattachFailure(name: next.info.name, reason: reason))
                 engineLog.error("could not reattach \(next.info.name, privacy: .public): \(reason, privacy: .public)")
@@ -489,6 +598,57 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         events.send(
             .reattached(
                 failures: failures, restored: restored, editsLost: editsLost, editsLostWorkspaces: editsLostIDs))
+    }
+
+    /// Joins again the other computers' shows whose windows wait for it. Each on its own: one that cannot
+    /// be reached takes many seconds to fail, and holds up neither the shows of this Mac nor the others.
+    private func startRejoins() {
+        for (_, store) in detached where store.isRemote && rejoinTasks[ObjectIdentifier(store)] == nil {
+            rejoinTasks[ObjectIdentifier(store)] = Task { [weak self] in await self?.joinAgain(store) }
+        }
+    }
+
+    private func joinAgain(_ store: WorkspaceStore) async {
+        let outcome = await rejoin(store)
+        guard !Task.isCancelled else { return }
+        rejoinTasks[ObjectIdentifier(store)] = nil
+        guard let at = detached.firstIndex(where: { $0.store === store }) else { return }
+        let name = detached[at].info.name
+        switch outcome {
+        case .interrupted: return
+        case .bound(let doc, _, _):
+            detached.remove(at: at)
+            attach(store, as: doc)
+            store.client.rebind(workspace: doc, runToken: runToken)
+            _ = store.receive(.log(.info, loc("engine.reattach.reopened")))
+        case .failed(let reason):
+            detached.remove(at: at)
+            store.client.stop()
+            engineLog.error("could not reattach \(name, privacy: .public): \(reason, privacy: .public)")
+            let failure = ReattachFailure(name: name, reason: reason)
+            if reattachTask != nil {
+                reattachFailures.append(failure)  // told with the shows of this Mac
+            } else {
+                events.send(
+                    .reattached(failures: [failure], restored: [], editsLost: [], editsLostWorkspaces: []))
+            }
+        }
+        setWorkspaces(workspaces)
+    }
+
+    /// Another computer's show after our engine restarted: joined again as any later time, with no code.
+    private func rejoin(_ store: WorkspaceStore) async -> Rebind {
+        guard let address = store.remote?.address else { return .failed(loc("engine.reattach.noDoc")) }
+        let result = await appClient.send {
+            .request(id: $0, .joinShow(address: address, workspace: store.model?.id))
+        }
+        switch result {
+        case .success(let ok):
+            if let doc = ok.data?.openedDoc, stores[doc] == nil { return .bound(doc, .file) }
+            return .failed(loc("engine.reattach.noDoc"))
+        case .failure(.notConnected), .failure(.disconnected): return .interrupted
+        case .failure(let e): return .failed(Self.describe(e))
+        }
     }
 
     private func rebind(

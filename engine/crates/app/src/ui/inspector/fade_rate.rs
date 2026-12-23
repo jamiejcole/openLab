@@ -74,7 +74,7 @@ fn set_to(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static 
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let height = ui.available_height();
     let cue = chosen.first();
     let entries = entries(view, cue);
@@ -100,7 +100,7 @@ pub fn rate_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if !has_rate {
         return;
     }
-    ui.add_enabled_ui(!view.doc.show_mode(), |ui| {
+    ui.add_enabled_ui(!view.doc.edit_locked(), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Some(on) = tick(ui, chosen, strings::FADE_RATE, |c| fade_rate(c).on) {
