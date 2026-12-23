@@ -1516,7 +1516,11 @@ impl DocCx<'_> {
                 *sent = geometry;
             }
             if !live.held_back {
-                self.eng.picture(ToStage::Geometry { picture, geometry });
+                self.eng.picture(ToStage::Geometry {
+                    picture,
+                    geometry,
+                    look: Default::default(),
+                });
             }
         }
     }
@@ -2345,6 +2349,7 @@ impl DocCx<'_> {
             offset: at_file.min(openlab_core::MAX_TIME),
             geometry: plays.geometry,
             text: plays.text.take(),
+            look: Default::default(),
         };
         Ok((load, plays))
     }
@@ -2436,6 +2441,7 @@ impl DocCx<'_> {
                     self.eng.picture(ToStage::Geometry {
                         picture: id,
                         geometry,
+                        look: Default::default(),
                     });
                 }
             }

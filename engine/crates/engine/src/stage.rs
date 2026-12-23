@@ -841,6 +841,8 @@ impl Supervisor {
                 return;
             }
             FromStage::StoodBack { seq } => StageEvent::StoodBack { seq },
+            // Taken, and nothing done with it: the engine sends no blend mode or effects yet.
+            FromStage::EffectsStatus { .. } => return,
             FromStage::Displays { displays } => StageEvent::Displays(displays),
             // Only the routes it was given: an id it made up is dropped, so what it sends cannot
             // grow the engine's memory.

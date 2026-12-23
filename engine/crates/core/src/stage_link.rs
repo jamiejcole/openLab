@@ -13,7 +13,9 @@ use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{RouteId, StageId};
+use crate::effects::{EffectIssue, EffectKind, EffectsOf, Medium, ParamRange};
+use crate::model::{EffectId, RouteId, StageId};
+use crate::picture::{BlendMode, PictureLook};
 use crate::rate_line::Glide;
 use crate::video::{
     MAX_REGIONS, MAX_ROUTES, MAX_STAGES, RouteScaling, rotation_ok, route_side_ok, side_ok,
@@ -31,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 24;
+pub const LINK_VERSION: u32 = 25;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -109,15 +111,23 @@ pub enum ToStage {
         /// into a still of its own (CT-05).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<Box<TextPicture>>,
+        /// Its blend mode and effects (VID-10): openLab's own picture effects alone
+        /// ([`Effects::drawable`](crate::Effects::drawable)), in order, those switched off
+        /// among them. Absent: normal and none.
+        #[serde(default, skip_serializing_if = "PictureLook::is_plain")]
+        look: PictureLook,
     },
     /// Which of these fonts (PostScript names) this machine does not have, answered by `fonts`
     /// with the same names. Asked for the fonts Text cues name.
     CheckFonts { fonts: Vec<String> },
-    /// The picture's geometry changed (an edit while it is up): it is drawn so from the next
-    /// frame, its run untouched.
+    /// The picture's geometry, blend mode or effects changed (an edit while it is up): it is
+    /// drawn so from the next frame, its run untouched.
     Geometry {
         picture: u64,
         geometry: VideoGeometry,
+        /// The whole of it, as `load`'s: absent is normal and no effects.
+        #[serde(default, skip_serializing_if = "PictureLook::is_plain")]
+        look: PictureLook,
     },
     /// One value of the picture's geometry moves (a Fade cue, VID-05): drawn as `ramp` says
     /// from its sample on, over the geometry's own value, until the picture goes or the next
@@ -125,6 +135,17 @@ pub enum ToStage {
     Ramp {
         picture: u64,
         param: PictureParam,
+        ramp: PictureRamp,
+    },
+    /// One number of one of the picture's effects moves (a Fade cue, VID-10), as `ramp` moves a
+    /// value of its geometry. `ramp` has no `turn` or `path`. One naming an effect the picture
+    /// does not have does nothing.
+    EffectRamp {
+        picture: u64,
+        effect: EffectId,
+        /// The effect's kind, which says what `param` may hold.
+        kind: EffectKind,
+        param: String,
         ramp: PictureRamp,
     },
     /// The picture plays from sample `at` (engine clock), `offset` seconds into the file then;
@@ -603,6 +624,16 @@ pub enum FromStage {
     PictureOpened {
         picture: u64,
     },
+    /// Whether pictures can be drawn with their blend modes and effects (VID-10): of the whole
+    /// stage host (no `picture`), or of one picture. Sent when it changes; until then they can.
+    EffectsStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        picture: Option<u64>,
+        state: EffectsState,
+        /// Why, for the log and the operator.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// The answer to `check_fonts`: of the names asked, the ones this machine does not have.
     Fonts {
         checked: Vec<String>,
@@ -770,6 +801,18 @@ pub struct Display {
     pub main: bool,
 }
 
+/// How blend modes and effects are drawn (`effects_status`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectsState {
+    /// As the cues have them (again).
+    Drawn,
+    /// They cannot be built or held here: pictures are drawn plain.
+    Unavailable,
+    /// Left out while a display skips frames: pictures are drawn plain until `drawn`.
+    Overloaded,
+}
+
 /// Where an output route is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -846,7 +889,8 @@ fn parse<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, LinkError> {
 
 /// Reads a line the engine sent (the stage host's side).
 pub fn decode_to_stage(line: &[u8]) -> Result<ToStage, LinkError> {
-    let message: ToStage = parse(line)?;
+    let mut message: ToStage = parse(line)?;
+    settle_to_stage(&mut message)?;
     check_to_stage(&message)?;
     Ok(message)
 }
@@ -924,8 +968,42 @@ fn offset_ok(offset: f64) -> bool {
     offset.is_finite() && (0.0..=crate::MAX_TIME).contains(&offset)
 }
 
+/// Puts the numbers of a look's effects within their ranges; refuses one that is otherwise not
+/// what the engine sends (an unknown blend mode or effect, a sound's effect, too many, a
+/// repeated id, a field of the wrong type).
+fn settle_to_stage(message: &mut ToStage) -> Result<(), LinkError> {
+    let (ToStage::Load { look, .. } | ToStage::Geometry { look, .. }) = message else {
+        return Ok(());
+    };
+    let refused = (look.picture_effects)
+        .repair(EffectsOf::Cue, Medium::Picture)
+        .iter()
+        .any(|issue| !matches!(issue, EffectIssue::Param { .. }));
+    if refused || look.blend_mode == BlendMode::Invalid {
+        return Err(LinkError::Invalid("bad blend mode or effects"));
+    }
+    Ok(())
+}
+
+/// Whether `ramp` moves a number `kind` has, between values it may hold.
+fn effect_ramp_ok(kind: EffectKind, param: &str, ramp: &PictureRamp) -> bool {
+    kind.medium() == Medium::Picture
+        && ramp.turn.is_none()
+        && ramp.path.is_none()
+        && kind.params().iter().any(|spec| {
+            spec.key == param
+                && matches!(spec.range, ParamRange::Number { min, max, .. }
+                    if [ramp.from, ramp.to].iter().all(|v| (min..=max).contains(v)))
+        })
+}
+
 fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
     match message {
+        ToStage::EffectRamp {
+            kind, param, ramp, ..
+        } if !effect_ramp_ok(*kind, param, ramp) => {
+            Err(LinkError::Invalid("effect value out of range"))
+        }
         ToStage::Clock { rate, .. } if *rate == 0 || *rate > MAX_CLOCK_RATE => {
             Err(LinkError::Invalid("clock rate out of range"))
         }
@@ -1143,6 +1221,9 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
             }
             _ => Ok(()),
         },
+        FromStage::EffectsStatus {
+            reason: Some(why), ..
+        } if !message_ok(why) => Err(LinkError::Invalid("bad effects reason")),
         FromStage::Log { message, .. } if !message_ok(message) => {
             Err(LinkError::Invalid("bad log message"))
         }
@@ -1253,6 +1334,7 @@ mod tests {
     fn a_bad_text_picture_or_font_check_is_refused() {
         let good = TextPicture::of(&TextStyle::default()).unwrap();
         let load = |text: TextPicture, file: &str| ToStage::Load {
+            look: Default::default(),
             picture: 1,
             stage: StageId(uuid::Uuid::from_u128(1)),
             file: file.into(),
@@ -1354,6 +1436,7 @@ mod tests {
         assert_eq!(good.runs[0].colour, Some([255, 0, 0]));
         assert_eq!(good.runs[0].font.as_deref(), Some("Menlo-Regular"));
         let load = |text: TextPicture| ToStage::Load {
+            look: Default::default(),
             picture: 1,
             stage: StageId(uuid::Uuid::from_u128(1)),
             file: String::new(),
@@ -1566,6 +1649,7 @@ mod tests {
                 pid: None,
             },
             ToStage::Load {
+                look: Default::default(),
                 picture: 4,
                 stage: stage(1),
                 file: "/show/a.mov".into(),
@@ -1575,6 +1659,7 @@ mod tests {
                 text: None,
             },
             ToStage::Load {
+                look: Default::default(),
                 picture: 5,
                 stage: stage(1),
                 file: String::new(),
@@ -1587,6 +1672,7 @@ mod tests {
                 fonts: vec!["Helvetica-Bold".into(), "Zapfino".into()],
             },
             ToStage::Geometry {
+                look: Default::default(),
                 picture: 4,
                 geometry: VideoGeometry {
                     fill_stage: false,
@@ -1941,6 +2027,7 @@ mod tests {
     #[test]
     fn picture_geometry_out_of_range_is_refused() {
         let bad = |geometry| ToStage::Geometry {
+            look: Default::default(),
             picture: 1,
             geometry,
         };
@@ -2633,5 +2720,92 @@ mod tests {
         );
         let far = ToStage::AdvanceMediaClock { ms: 86_400_001 };
         assert!(decode_to_stage(encode(&far).unwrap().as_bytes()).is_err());
+    }
+
+    /// A picture's blend mode and effects cross the link; numbers out of range are clamped, and
+    /// anything else the engine would not send is refused (VID-10).
+    #[test]
+    fn blend_modes_and_effects_cross_the_link_and_bad_ones_are_refused() {
+        let id = "00000000-0000-0000-0000-000000000001";
+        let effect = |kind: &str| format!(r#"{{"id":"{id}","on":false,"kind":"{kind}"}}"#);
+        let geometry = serde_json::to_string(&VideoGeometry::default()).unwrap();
+        let line = |look: &str| {
+            format!(r#"{{"type":"geometry","picture":1,"geometry":{geometry},"look":{look}}}"#)
+        };
+        let look = |mode: &str, effects: &str| {
+            line(&format!(
+                r#"{{"blend_mode":"{mode}","picture_effects":[{effects}]}}"#
+            ))
+        };
+        let good = look("hard_mix", &effect("key"));
+        let read = decode_to_stage(good.as_bytes()).unwrap();
+        let ToStage::Geometry { look: sent, .. } = &read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(sent.blend_mode, BlendMode::HardMix);
+        assert_eq!(sent.picture_effects.len(), 1);
+        assert_eq!(
+            decode_to_stage(encode(&read).unwrap().as_bytes()).unwrap(),
+            read
+        );
+
+        let far = format!(r#"{{"id":"{id}","kind":"gamma","params":{{"power":1e9}}}}"#);
+        let read = decode_to_stage(look("add", &far).as_bytes()).unwrap();
+        let ToStage::Geometry { look: sent, .. } = &read else {
+            panic!("{read:?}");
+        };
+        assert_eq!(
+            sent.picture_effects[0].param("power"),
+            Some(crate::effects::ParamValue::Number(10.0))
+        );
+
+        let nine: Vec<String> = (1..=9)
+            .map(|n| effect("key").replace("000000000001", &format!("{n:012}")))
+            .collect();
+        for bad in [
+            look("glow", ""),
+            look("add", &effect("eq")),
+            look("add", &effect("kaleidoscope")),
+            look("add", &format!("{0},{0}", effect("key"))),
+            look("add", &nine.join(",")),
+        ] {
+            assert!(decode_to_stage(bad.as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    /// An effect's ramp names a number of its kind, between values it may hold; the stage host's
+    /// `effects_status` reads back.
+    #[test]
+    fn effect_ramps_and_effects_status_are_bounded() {
+        let ramp = |kind, param: &str, to| ToStage::EffectRamp {
+            picture: 1,
+            effect: EffectId(uuid::Uuid::from_u128(1)),
+            kind,
+            param: param.into(),
+            ramp: PictureRamp {
+                to,
+                ..PictureRamp::held(0.0, 5)
+            },
+        };
+        let read = |m: &ToStage| decode_to_stage(encode(m).unwrap().as_bytes());
+        let good = ramp(EffectKind::Colour, "hue", -180.0);
+        assert_eq!(read(&good).unwrap(), good);
+        for bad in [
+            ramp(EffectKind::Colour, "hue", 181.0),
+            ramp(EffectKind::Colour, "stops", 0.0),
+            ramp(EffectKind::Tint, "mode", 1.0),
+            ramp(EffectKind::Reverb, "mix", 1.0),
+        ] {
+            assert!(read(&bad).is_err(), "{bad:?}");
+        }
+        let status = FromStage::EffectsStatus {
+            picture: Some(1),
+            state: EffectsState::Unavailable,
+            reason: Some("no memory".into()),
+        };
+        let line = encode(&status).unwrap();
+        assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);
+        let long = line.replace("no memory", &"x".repeat(MAX_TEXT_BYTES + 1));
+        assert!(decode_from_stage(long.as_bytes()).is_err());
     }
 }
