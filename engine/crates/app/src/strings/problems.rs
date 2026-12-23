@@ -394,6 +394,30 @@ fn notice_text(code: &str) -> Option<&'static str> {
     })
 }
 
+/// The text for a notice about the effects on an output of `patch`: what happened and what can be
+/// done; the engine's line under it names the output.
+fn output_effects_text(code: &str, patch: &str) -> Option<String> {
+    Some(match code {
+        "effects_over_budget" => format!(
+            "There is no room for all the effects on the outputs of patch \u{201c}{patch}\u{201d}. Take some effects off, or give the audio device a longer buffer."
+        ),
+        "effects_failed" => format!(
+            "Effects on an output of patch \u{201c}{patch}\u{201d} could not be made ready. Untick one there and tick it again to try once more."
+        ),
+        "effect_fault" => format!(
+            "Effects on an output of patch \u{201c}{patch}\u{201d} failed and were taken out; the sound goes on without them. Untick one there and tick it again to have them back."
+        ),
+        _ => return None,
+    })
+}
+
+/// Whether a notice is about the effects on an output of a patch: the engine keeps it in force
+/// while it is so.
+pub fn is_of_output_effects(warning: &WireWarning) -> bool {
+    matches!(warning, WireWarning::Notice { code, patch: Some(_), .. }
+        if output_effects_text(code, "").is_some())
+}
+
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
 const DETAIL_NOTICES: [&str; 11] = [
@@ -494,7 +518,8 @@ pub fn named_detail(warning: &WireWarning) -> Option<String> {
     let WireWarning::Notice { code, message, .. } = warning else {
         return None;
     };
-    if !DETAIL_NOTICES.contains(&code.as_str()) || message.is_empty() {
+    let names = DETAIL_NOTICES.contains(&code.as_str()) || is_of_output_effects(warning);
+    if !names || message.is_empty() {
         return None;
     }
     let mut text = message.clone();
@@ -652,8 +677,15 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             code,
             message,
             cue: id,
+            patch,
             ..
         } => {
+            if let Some(patch) = patch {
+                let named = label(Item::Patch(*patch));
+                if let Some(text) = output_effects_text(code, &named) {
+                    return text;
+                }
+            }
             if let Some(text) = notice_text(code) {
                 return text.to_owned();
             }

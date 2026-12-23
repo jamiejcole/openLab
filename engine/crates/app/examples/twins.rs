@@ -344,6 +344,13 @@ impl<'a> Run<'a> {
                     None => self.skip(step, "the routing is not shown"),
                 }
             }
+            "scroll" if value == "patch-editor-cue-outputs" => {
+                let editor = tool_shots::which(&self.s, "patch-editor");
+                match editor.and_then(|which| tool_shots::frame(&self.s, which)) {
+                    Some(frame) => self.wheel(step, frame.center()),
+                    None => self.skip(step, "the patch editor is not open"),
+                }
+            }
             "scroll" if value == "levels-board" || value == "trim-board" => self.scroll_board(step),
             "row_menu" => {
                 let number = value.as_str().unwrap_or("");

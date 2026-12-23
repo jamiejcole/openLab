@@ -137,7 +137,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     ui.make_persistent_id(("midi grip", patch.id.0)),
                     words::GRIP,
                 );
-                if let Some(to) = super::dropped_at(ui, &grip, &rows, at) {
+                if let Some(to) = super::dropped_at(ui, &grip, &rows, at, super::Along::Down) {
                     moved = Some((patch.id, to));
                 }
                 let mut cell = super::part(

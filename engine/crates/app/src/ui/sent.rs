@@ -2,8 +2,8 @@
 
 //! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, a
 //! path, whose points go as one list, a Network cue's fade curve, a cue's levels and slices, its
-//! effects, which each edit changes in place, the workspace's MIDI controls, a cue list's timecode
-//! settings), held from when they are sent until the engine answers them. A later edit of the same value is built on the last one sent and not on
+//! effects and those of a patch's outputs, which each edit changes in place, the workspace's MIDI
+//! controls, a cue list's timecode settings), held from when they are sent until the engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
 //! An answer of any kind lets it go: done, refused, timed out or the connection lost; and a
@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 use openlab_core::{
     Command, Cue, CueId, CueKind, CueListId, CueProperty, CurveShape, FadePath, MidiControls,
-    NetworkPath, TimecodeSync, WorkspaceSetting,
+    NetworkPath, OutputPatch, PatchProperty, TimecodeSync, WorkspaceSetting,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -81,6 +81,15 @@ impl Sent {
         sent
     }
 
+    /// The patch as the edits sent and made leave its outputs' effects and pairs.
+    pub fn patch<'p>(&self, out: &[Do], patch: &'p OutputPatch) -> Cow<'p, OutputPatch> {
+        let mut sent = Cow::Borrowed(patch);
+        for command in self.commands(out) {
+            apply_patch(command, &mut sent);
+        }
+        sent
+    }
+
     /// The workspace's MIDI controls as the last edit sent or made leaves them, if there is one.
     pub fn midi_controls<'a>(&'a self, out: &'a [Do]) -> Option<&'a MidiControls> {
         self.commands(out)
@@ -125,8 +134,34 @@ pub fn whole(command: &Command) -> bool {
             setting: WorkspaceSetting::MidiControls { .. },
         } => true,
         Command::SetCueListTimecode { .. } => true,
+        Command::SetPatchProperty { property, .. } => of_output_effects(property),
         Command::Transaction { commands } => commands.iter().any(whole),
         _ => false,
+    }
+}
+
+fn of_output_effects(property: &PatchProperty) -> bool {
+    matches!(
+        property,
+        PatchProperty::Effects { .. }
+            | PatchProperty::EditEffects { .. }
+            | PatchProperty::Channels { .. }
+    )
+}
+
+fn apply_patch(command: &Command, patch: &mut Cow<'_, OutputPatch>) {
+    match command {
+        Command::SetPatchProperty { id, property }
+            if *id == patch.id && of_output_effects(property) =>
+        {
+            effects::edit_patch(patch.to_mut(), property);
+        }
+        Command::Transaction { commands } => {
+            for command in commands {
+                apply_patch(command, patch);
+            }
+        }
+        _ => {}
     }
 }
 

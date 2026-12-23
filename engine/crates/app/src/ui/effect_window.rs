@@ -1,23 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The effect windows, as the macOS app's: one for an effect of a cue, with a graph of what it
-//! does over its settings. A window follows its cue and closes with it. It has the workspace's
+//! The effect windows, as the macOS app's: one for an effect of a cue or of an output of a patch,
+//! with a graph of what it does over its settings. A window follows its cue or patch and closes
+//! with it. It has the workspace's
 //! keys as the inspector's window has, and no field has the caret until one is clicked.
 
 mod graphs;
 
 use eframe::egui::{self, Align2, Context, Id, Rect, Sense, Ui, pos2, vec2};
 use openlab_core::{
-    CueId, CueKind, Effect, EffectEdit, EffectId, EffectKind, ParamRange, ParamSpec, ParamValue,
-    Unit,
+    CueKind, Effect, EffectEdit, EffectId, EffectKind, ParamRange, ParamSpec, ParamValue,
+    PatchPlace, Unit,
 };
 
 use super::controls::{self as ctl, Size, Tick};
 use super::inspector::{effects as list, fade_rate};
 use super::tool_window::{self, Place, Spec, Tool, Which};
 use super::window::{Do, View};
-use crate::strings::effects as words;
-use crate::{cues, effects};
+use crate::cues;
+use crate::effects::{self, Holder, Pairing};
+use crate::strings::{self, effects as words};
 
 /// How many open windows step away from each other before they start over.
 const STEPS: usize = 8;
@@ -33,7 +35,8 @@ pub struct State {
 
 #[derive(Debug)]
 struct Open {
-    cue: CueId,
+    /// Whose effect it is.
+    of: Holder,
     effect: EffectId,
     /// What it was when the window first drew it; a window closes when that changes.
     kind: Option<EffectKind>,
@@ -80,15 +83,12 @@ impl Open {
 impl State {
     /// The open windows, the one opened last at the end.
     pub fn windows(&self) -> Vec<Which> {
-        self.open.iter().map(|o| which(o.cue, o.effect)).collect()
+        self.open.iter().map(|o| which(o.of, o.effect)).collect()
     }
 
     /// The size one of the open windows is made at.
     pub fn size_of(&self, window: Which) -> Option<egui::Vec2> {
-        let open = self
-            .open
-            .iter()
-            .find(|o| which(o.cue, o.effect) == window)?;
+        let open = self.open.iter().find(|o| which(o.of, o.effect) == window)?;
         Some(spec(open.kind?)?.size)
     }
 
@@ -101,26 +101,34 @@ impl State {
     }
 }
 
-fn which(cue: CueId, effect: EffectId) -> Which {
-    Which::part(
-        Tool::Effect,
-        cue.0.as_u128() ^ effect.0.as_u128().rotate_left(1),
-    )
+fn which(of: Holder, effect: EffectId) -> Which {
+    let holder = match of {
+        Holder::Cue(id) => id.0.as_u128(),
+        // Two outputs of one patch may hold effects of one id.
+        Holder::Output(id, at) => {
+            let side = match at {
+                PatchPlace::Output { .. } => 1,
+                PatchPlace::DeviceOutput { .. } => 2,
+            };
+            id.0.as_u128() ^ (((effects::number_of(at) as u128) << 2 | side) << 64)
+        }
+    };
+    Which::part(Tool::Effect, holder ^ effect.0.as_u128().rotate_left(1))
 }
 
-/// Opens the window of `effect` of `cue`, or brings the one open to the front.
-pub fn open(view: &mut View<'_>, cue: CueId, effect: EffectId) {
+/// Opens the window of `effect` of `of`, or brings the one open to the front.
+pub fn open(view: &mut View<'_>, of: Holder, effect: EffectId) {
     let windows = &mut view.win.effect_windows.open;
     if let Some(open) = windows
         .iter_mut()
-        .find(|o| o.cue == cue && o.effect == effect)
+        .find(|o| o.of == of && o.effect == effect)
     {
         open.front = true;
         return;
     }
     let step = windows.len() % STEPS;
     windows.push(Open {
-        cue,
+        of,
         effect,
         kind: None,
         step,
@@ -138,12 +146,34 @@ struct Shown {
     /// A Fade's effect it holds no entry for yet: an edit adds it.
     stored: bool,
     fade: bool,
-    /// How many effects the cue holds.
+    /// How many effects its holder has.
     count: usize,
+    /// It is on the second output of a pair, which goes through this output's effects instead.
+    unused: Option<usize>,
+    /// Nothing can be changed: in Show Mode, or while it is unused.
+    locked: bool,
 }
 
-fn shown(view: &View<'_>, cue: CueId, effect: EffectId) -> Option<Shown> {
-    let cue = view.doc.store.cue(cue)?;
+fn shown(view: &View<'_>, of: Holder, effect: EffectId) -> Option<Shown> {
+    let locked = view.doc.show_mode();
+    let cue = match of {
+        Holder::Cue(id) => view.doc.store.cue(id)?,
+        Holder::Output(id, at) => {
+            let patches = &view.doc.store.workspace().patches;
+            let patch = patches.iter().find(|p| p.id == id)?;
+            let patch = view.win.sent.patch(view.out, patch);
+            let own = effects::chain(&patch, at)?.effects;
+            let second = effects::pairing(&patch, at, usize::MAX) == Pairing::Second;
+            return Some(Shown {
+                effect: own.iter().find(|e| e.id == effect)?.clone(),
+                stored: true,
+                fade: false,
+                count: own.len(),
+                unused: second.then(|| effects::number_of(at)),
+                locked: locked || second,
+            });
+        }
+    };
     let own = list::current(view, cue);
     let count = own.len();
     if matches!(cue.kind, CueKind::Fade { .. }) {
@@ -155,6 +185,8 @@ fn shown(view: &View<'_>, cue: CueId, effect: EffectId) -> Option<Shown> {
             stored: entry.stored,
             fade: true,
             count,
+            unused: None,
+            locked,
         });
     }
     Some(Shown {
@@ -162,43 +194,62 @@ fn shown(view: &View<'_>, cue: CueId, effect: EffectId) -> Option<Shown> {
         stored: true,
         fade: false,
         count,
+        unused: None,
+        locked,
     })
+}
+
+/// Whose effect a window shows, as its title says.
+fn holder_title(view: &View<'_>, of: Holder) -> Option<String> {
+    let store = &view.doc.store;
+    match of {
+        Holder::Cue(id) => Some(cues::title(store, store.cue(id)?)),
+        Holder::Output(id, at) => {
+            let patch = store.workspace().patches.iter().find(|p| p.id == id)?;
+            let sent = view.win.sent.patch(view.out, patch);
+            let output = if effects::chain(&sent, at)?.channels == 2 {
+                words::pair(at)
+            } else {
+                words::place(at)
+            };
+            let name = if patch.name.is_empty() {
+                strings::problems::UNTITLED_PATCH
+            } else {
+                &patch.name
+            };
+            Some(words::output_title(name, &output))
+        }
+    }
 }
 
 /// Sends the values of `values` that differ from the effect's, as one undo step.
 fn change(
     view: &mut View<'_>,
-    cue: CueId,
+    of: Holder,
     effect: EffectId,
     values: &[(String, ParamValue)],
     join: Option<String>,
 ) {
-    let Some(now) = shown(view, cue, effect) else {
+    let Some(now) = shown(view, of, effect) else {
         return;
     };
     let changed: Vec<_> = values
         .iter()
         .filter(|(key, value)| now.effect.param(key) != Some(*value))
         .collect();
-    if changed.is_empty() || view.doc.show_mode() {
+    if changed.is_empty() || now.locked {
         return;
     }
-    let Some(cue) = view.doc.store.cue(cue) else {
-        return;
-    };
     let command = if now.stored {
         cues::all(
             changed
                 .into_iter()
                 .map(|(param, value)| {
-                    list::edit(
-                        cue,
-                        EffectEdit::SetParam {
-                            id: effect,
-                            param: param.clone(),
-                            value: *value,
-                        },
-                    )
+                    of.edit(EffectEdit::SetParam {
+                        id: effect,
+                        param: param.clone(),
+                        value: *value,
+                    })
                 })
                 .collect(),
         )
@@ -206,24 +257,18 @@ fn change(
         let added = changed.into_iter().fold(now.effect, |e, (key, value)| {
             effects::with_param(&e, key, *value)
         });
-        Some(list::edit(
-            cue,
-            EffectEdit::Add {
-                index: now.count,
-                effect: added,
-            },
-        ))
+        Some(of.edit(EffectEdit::Add {
+            index: now.count,
+            effect: added,
+        }))
     };
     if let Some(command) = command {
         view.out.push(Do::Edit(command, join));
     }
 }
 
-fn set_on(view: &mut View<'_>, cue: CueId, effect: EffectId, value: bool) {
-    let Some(now) = shown(view, cue, effect) else {
-        return;
-    };
-    let Some(cue) = view.doc.store.cue(cue) else {
+fn set_on(view: &mut View<'_>, of: Holder, effect: EffectId, value: bool) {
+    let Some(now) = shown(view, of, effect) else {
         return;
     };
     let edit = if now.stored {
@@ -236,7 +281,7 @@ fn set_on(view: &mut View<'_>, cue: CueId, effect: EffectId, value: bool) {
             effect: added,
         }
     };
-    view.edit(list::edit(cue, edit));
+    view.edit(of.edit(edit));
 }
 
 /// Takes what is typed in `open`'s window, saying why when it cannot be.
@@ -244,7 +289,7 @@ fn commit(view: &mut View<'_>, open: &mut Open) {
     let Some((key, text)) = open.draft.take() else {
         return;
     };
-    let Some(now) = shown(view, open.cue, open.effect) else {
+    let Some(now) = shown(view, open.of, open.effect) else {
         return;
     };
     let Some((min, max, unit, kind)) = now.effect.kind().and_then(|kind| {
@@ -256,7 +301,7 @@ fn commit(view: &mut View<'_>, open: &mut Open) {
         return;
     };
     let was = effects::number(&now.effect, &key);
-    if text == effects::text(was, unit) || view.doc.show_mode() {
+    if text == effects::text(was, unit) || now.locked {
         return;
     }
     let Some(value) = effects::typed(&text) else {
@@ -265,7 +310,7 @@ fn commit(view: &mut View<'_>, open: &mut Open) {
     };
     open.message = None;
     let value = ParamValue::Number(value.clamp(min, max));
-    change(view, open.cue, open.effect, &[(key, value)], None);
+    change(view, open.of, open.effect, &[(key, value)], None);
 }
 
 /// Takes what is typed in every window, before something that must have it.
@@ -307,11 +352,10 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
     if std::mem::take(&mut view.win.effect_windows.unfocus) {
         ctx.memory_mut(egui::Memory::stop_text_input);
     }
-    let locked = view.doc.show_mode();
     windows.retain_mut(|open| {
-        let which = which(open.cue, open.effect);
-        let now = shown(view, open.cue, open.effect);
-        // A window closes with its cue and its effect.
+        let which = which(open.of, open.effect);
+        let now = shown(view, open.of, open.effect);
+        // A window closes with its cue or patch and its effect.
         let Some((kind, spec_of)) = now
             .as_ref()
             .and_then(|s| s.effect.kind())
@@ -322,14 +366,15 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
             return false;
         };
         let new = open.kind.replace(kind).is_none();
+        let locked = now.as_ref().is_some_and(|s| s.locked);
         if locked {
             open.draft = None;
             open.drag = None;
         }
-        let Some(cue) = view.doc.store.cue(open.cue) else {
+        let Some(holder) = holder_title(view, open.of) else {
             return false;
         };
-        let title = words::window_title(&cues::title(&view.doc.store, cue), words::kind(kind));
+        let title = words::window_title(&holder, words::kind(kind));
         if new {
             place(ctx, view, which, spec_of, open.step);
         }
@@ -390,10 +435,10 @@ const TOP: f32 = 10.0;
 const SPACING: f32 = 10.0;
 
 fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind) {
-    let Some(now) = shown(view, open.cue, open.effect) else {
+    let Some(now) = shown(view, open.of, open.effect) else {
         return;
     };
-    let locked = view.doc.show_mode();
+    let locked = now.locked;
     let specs = view
         .doc
         .store
@@ -408,7 +453,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind)
         pos2(whole.left() + MARGIN, whole.top() + TOP),
         pos2(whole.right() - MARGIN, whole.bottom() - MARGIN),
     );
-    // The top bar: why a value was not taken, and the effect's tick.
+    // The top bar: why a value was not taken or nothing can be set, and the effect's tick.
     let bar = Rect::from_min_size(inner.min, vec2(inner.width(), Size::Regular.mark()));
     let title = if now.fade {
         words::WINDOW_FADES
@@ -428,9 +473,10 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, open: &mut Open, kind: EffectKind)
         })
         .inner;
     if tick.clicked() {
-        set_on(view, open.cue, open.effect, !on);
+        set_on(view, open.of, open.effect, !on);
     }
-    if let Some(message) = &open.message {
+    let unused = now.unused.map(words::own_unused);
+    if let Some(message) = open.message.as_ref().or(unused.as_ref()) {
         top.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ctl::label(
                 ui,
@@ -492,19 +538,14 @@ impl Editor<'_, '_> {
 
     fn change(&mut self, values: &[(String, ParamValue)], join: Option<String>) {
         self.open.message = None;
-        change(self.view, self.open.cue, self.open.effect, values, join);
+        change(self.view, self.open.of, self.open.effect, values, join);
         for (key, value) in values {
             self.effect = effects::with_param(&self.effect, key, *value);
         }
     }
 
     fn join(&self) -> String {
-        format!(
-            "effect:{}:{}:{}",
-            self.open.cue.0,
-            self.open.effect.0,
-            uuid::Uuid::new_v4()
-        )
+        format!("effect:{}:{}", self.open.effect.0, uuid::Uuid::new_v4())
     }
 
     fn compressor(&mut self, ui: &mut Ui, body: Rect) {

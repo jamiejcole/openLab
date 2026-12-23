@@ -7,13 +7,12 @@
 use eframe::egui::{self, Align2, Ui, vec2};
 use openlab_core::{Command, Cue, CueKind, CueProperty, Effect, EffectEdit, FadeRate, Medium};
 
-use super::effects::{self as list, Act, Row};
+use super::effects::{self as list, Act, Area, Row, Shape};
 use super::levels::{self, SIDE};
 use super::{Chosen, change, short, tick, typed};
 use crate::store::Store;
 use crate::strings::effects as words;
 use crate::ui::controls::{Button, Size};
-use crate::ui::effect_window;
 use crate::ui::window::View;
 use crate::{cues, effects, slices, strings};
 
@@ -153,24 +152,30 @@ fn effect_rows(
         .iter()
         .map(|e| {
             let known = e.entry.kind().is_some();
+            let row = list::row(&e.entry, None);
             Row {
-                id: e.entry.id,
-                title: effects::title(&e.entry),
-                on: e.entry.on,
                 can_edit: known && e.on_target,
                 can_tick: known || e.entry.on,
                 can_remove: !e.on_target,
-                trouble: if !e.on_target {
-                    Some(words::GONE)
+                trouble: if e.on_target {
+                    row.trouble
                 } else {
-                    (!known).then_some(words::MISSING)
+                    Some(words::GONE)
                 },
+                ..row
             }
         })
         .collect();
-    let act = list::rows_area(ui, view, &rows, locked, false, words::NONE_TO_FADE, height);
-    match act {
-        Some(Act::Open(id)) => effect_window::open(view, cue.id, id),
+    let area = Area {
+        shape: Shape::Rows,
+        height,
+        locked,
+        reorder: false,
+        empty: words::NONE_TO_FADE,
+        unused: None,
+    };
+    let holder = effects::Holder::Cue(cue.id);
+    match list::rows_area(ui, view, &rows, &area) {
         Some(Act::Tick(id, value)) => {
             if let Some(e) = entries.iter().find(|e| e.entry.id == id) {
                 let edit = if e.stored {
@@ -183,10 +188,10 @@ fn effect_rows(
                         effect,
                     }
                 };
-                view.edit(list::edit(cue, edit));
+                view.edit(holder.edit(edit));
             }
         }
-        Some(Act::Remove(id)) => view.edit(list::edit(cue, EffectEdit::Remove { id })),
+        Some(act @ (Act::Open(_) | Act::Remove(_))) => list::carry_out(view, holder, act),
         Some(Act::Move(..)) | None => {}
     }
 }

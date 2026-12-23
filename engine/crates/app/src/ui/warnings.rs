@@ -257,6 +257,10 @@ pub fn rows(store: &Store) -> Vec<Row> {
         if let WireWarning::CueBroken { .. } = w {
             continue;
         }
+        // The one in force says the same, and goes once they are heard again.
+        if prefix == "r" && strings::problems::is_of_output_effects(w) {
+            continue;
+        }
         let WireWarning::Notice {
             code,
             cue,

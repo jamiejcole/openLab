@@ -7094,6 +7094,391 @@ fn flow_12_a_tail_ends_when_its_device_is_lost_and_nothing_sounds_on_its_return(
     assert!(!s.store().is_playing());
 }
 
+// Effects on the outputs of a patch (flows 13 and 14), in the patch editor.
+
+use openlab_app::strings::{effects as fx, settings as patch_words};
+use openlab_core::PatchPlace;
+
+const CUE_OUT_1: PatchPlace = PatchPlace::Output { output: 0 };
+const CUE_OUT_2: PatchPlace = PatchPlace::Output { output: 1 };
+
+/// The first patch's editor open on `tab`, from the settings' Audio page, over a workspace with a
+/// long sound for each name.
+fn outputs_of_patch(names: &[&str], tab: &str) -> Screen {
+    let mut s = Screen::workspace();
+    if !names.is_empty() {
+        let files = sounds(&s, names, 60.0);
+        s.drop_files(&files);
+        s.until("the lengths", |s| s.store().durations.len() == names.len());
+        choose(&mut s, 0);
+    }
+    open_patch_editor(&mut s, tab);
+    s
+}
+
+fn open_patch_editor(s: &mut Screen, tab: &str) {
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let page = Role::ListItem;
+    let at = s.h.get_by_role_and_label(page, patch_words::GROUP_AUDIO);
+    let at = at.rect().center();
+    s.click_at(at, NONE);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    let patch = s.store().workspace().patches[0].name.clone();
+    s.click(&patch_words::patch_edit_for(&patch));
+    s.settle();
+    s.click(tab);
+    s.settle();
+}
+
+fn chain_of(s: &Screen, at: PatchPlace) -> openlab_core::OutputChain {
+    openlab_app::effects::chain(&s.store().workspace().patches[0], at).unwrap()
+}
+
+fn kinds_on(s: &Screen, at: PatchPlace) -> Vec<Option<EffectKind>> {
+    chain_of(s, at).effects.iter().map(Effect::kind).collect()
+}
+
+/// Chooses `item` in the pop-up a screen reader calls `popup`.
+fn pick(s: &mut Screen, popup: &str, item: &str) {
+    s.click(popup);
+    s.settle();
+    s.click(item);
+    s.settle();
+}
+
+fn add_to_output(s: &mut Screen, at: PatchPlace, kind: EffectKind) {
+    pick(s, &fx::add_to(&fx::place(at)), fx::kind(kind));
+}
+
+fn named_on(kind: EffectKind, at: PatchPlace) -> String {
+    fx::of_output(fx::kind(kind), &fx::place(at))
+}
+
+/// Closes the effect windows open, as their close buttons do.
+fn close_effects(s: &mut Screen) {
+    for which in s.window().effect_windows.windows() {
+        let id = eframe::egui::Id::unique(("tool window", s.window().key.0, which));
+        let frame = s.h.ctx.memory(|m| m.area_rect(id)).unwrap();
+        let away = |r: &eframe::egui::Rect| r.center().distance_sq(frame.right_top());
+        let all = s.h.query_all_by_label("Close window").map(|n| n.rect());
+        let close = all.min_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
+        s.click_at(close.center(), NONE);
+        s.settle();
+    }
+}
+
+/// What reaches device output 1 through the patch now.
+fn heard(s: &mut Screen) -> f32 {
+    s.advance(0.5);
+    s.advance(0.2);
+    let meters = &s.store().meters.outputs;
+    meters.first().map_or(0.0, |m| m.peaks[0])
+}
+
+#[test]
+fn flow_13_an_effect_on_a_cue_output_is_shared_rings_on_and_is_silent_when_muted() {
+    let mut s = outputs_of_patch(&["a", "b"], patch_words::TAB_CUE_OUTPUTS);
+    let patch = s.store().workspace().patches[0].name.clone();
+    assert!(s.shows(fx::NONE_ON_OUTPUT));
+    add_to_output(&mut s, CUE_OUT_1, EffectKind::Reverb);
+    assert_eq!(kinds_on(&s, CUE_OUT_1), [Some(EffectKind::Reverb)]);
+    // A ticked tile, and its window, named after the patch and the output.
+    let reverb = named_on(EffectKind::Reverb, CUE_OUT_1);
+    let ticked = fx::row_on(&reverb);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, &ticked);
+    assert_eq!(
+        tick.accesskit_node().toggled(),
+        Some(eframe::egui::accesskit::Toggled::True)
+    );
+    let title = fx::window_title(&fx::output_title(&patch, "Cue output 1"), "Reverb");
+    assert!(
+        s.drawn().iter().any(|(words, _)| *words == title),
+        "{title}"
+    );
+
+    // Both cues go through it, GO pressed with the effect's window in front; a value typed while
+    // they play is taken and stops neither.
+    for row in [0, 1] {
+        s.key(NONE, Key::Space);
+        s.advance(1.0);
+        assert_eq!(run_of(&s, row), WireCueState::Running);
+    }
+    type_value(&mut s, "Decay", "8", Key::Enter);
+    type_value(&mut s, "Mix", "60", Key::Enter);
+    assert_eq!(
+        chain_of(&s, CUE_OUT_1).effects[0].param("decay"),
+        Some(ParamValue::Number(8.0))
+    );
+    assert!(
+        [0, 1]
+            .iter()
+            .all(|r| run_of(&s, *r) == WireCueState::Running)
+    );
+    assert!(heard(&mut s) > 0.01);
+
+    // Both stopped: it rings on, and no cue is marked as ringing.
+    let doc = s.window().key;
+    let stop = openlab_core::protocol::TransportAction::StopAll;
+    s.h.state_mut().client.transport(doc, stop);
+    s.settle();
+    s.advance(0.2);
+    assert!([0, 1].iter().all(|r| run_of(&s, *r) == WireCueState::Idle));
+    assert!(heard(&mut s) > 0.001, "it rings on");
+    assert!(!s.store().any_tail());
+
+    // Muted on the Routing tab: silent, though it would still ring.
+    close_effects(&mut s);
+    s.click(patch_words::TAB_ROUTING);
+    s.settle();
+    let mute = format!("{} {}", patch_words::MUTE, patch_words::device_output(0));
+    s.click(&mute);
+    s.settle();
+    assert_eq!(heard(&mut s), 0.0);
+    s.click(patch_words::UNMUTE_ALL);
+    s.settle();
+    assert!(heard(&mut s) > 0.0001, "the effect itself went on");
+}
+
+#[test]
+fn flow_14_two_outputs_set_to_2_channels_go_together_and_the_last_cannot() {
+    for (tab, first, second) in [
+        (patch_words::TAB_CUE_OUTPUTS, CUE_OUT_1, CUE_OUT_2),
+        (
+            patch_words::TAB_DEVICE_OUTPUTS,
+            PatchPlace::DeviceOutput { device_output: 0 },
+            PatchPlace::DeviceOutput { device_output: 1 },
+        ),
+    ] {
+        let mut s = outputs_of_patch(&["a"], tab);
+        add_to_output(&mut s, first, EffectKind::Reverb);
+        close_effects(&mut s);
+        add_to_output(&mut s, second, EffectKind::Eq);
+        close_effects(&mut s);
+        s.click("GO");
+        s.advance(0.5);
+
+        // The menu says what a pair does to the second output's own effects.
+        let channels = fx::channels_of(&fx::place(first));
+        s.click(&channels);
+        s.settle();
+        assert!(s.shows(&fx::pairing_keeps(2)));
+        s.click(&fx::two_channels_with(2));
+        s.settle();
+        assert_eq!(chain_of(&s, first).channels, 2);
+        assert_eq!(kinds_on(&s, second), [Some(EffectKind::Eq)], "kept");
+        // Its row says so and takes nothing; the window of its own effect says it too.
+        let eq = named_on(EffectKind::Eq, second);
+        let off = |s: &Screen, name: &str| {
+            s.h.query_all_by_label(name)
+                .all(|n| n.accesskit_node().is_disabled())
+        };
+        assert!(s.shows(&fx::own_unused_whole(1)));
+        for control in [
+            fx::row_on(&eq),
+            fx::row_remove(&eq),
+            fx::add_to(&fx::place(second)),
+            fx::channels_of(&fx::place(second)),
+        ] {
+            assert!(off(&s, &control), "{control}");
+        }
+        s.click(&fx::row_edit(&eq));
+        s.settle();
+        assert!(off(&s, "Band 1 gain"));
+        assert!(s.shows(&fx::own_unused(1)));
+        close_effects(&mut s);
+        // The first's window names both.
+        s.click(&fx::row_edit(&named_on(EffectKind::Reverb, first)));
+        s.settle();
+        let pair = fx::pair(first);
+        assert!(s.drawn().iter().any(|(words, _)| words.contains(&pair)));
+        close_effects(&mut s);
+        assert_eq!(run_of(&s, 0), WireCueState::Running);
+
+        // One undo ends the pair, a redo makes it again; then by the menu.
+        s.key(CTRL, Key::Z);
+        s.until("alone again", |s| chain_of(s, first).channels == 1);
+        s.settle();
+        assert!(!off(&s, &fx::row_remove(&eq)));
+        pick(&mut s, &channels, &fx::two_channels_with(2));
+        s.click(&channels);
+        s.settle();
+        assert!(s.shows(&fx::unpairing_returns(2)));
+        s.click(fx::ONE_CHANNEL);
+        s.settle();
+        assert_eq!(chain_of(&s, first).channels, 1);
+
+        // The last has no next one.
+        s.click(&fx::channels_of(&fx::place(second)));
+        s.settle();
+        assert!(s.shows(fx::LAST_ALONE));
+        assert!(
+            s.h.query_all_by_label(fx::TWO_CHANNELS)
+                .any(|n| n.accesskit_node().is_disabled())
+        );
+    }
+}
+
+/// Order by drag, tick and removal, each one undo step; the count of outputs made smaller takes
+/// the effects of those that go and closes their windows, and an undo brings them back.
+#[test]
+fn an_outputs_effects_are_ordered_ticked_and_removed_and_go_with_their_output() {
+    let mut s = outputs_of_patch(&[], patch_words::TAB_CUE_OUTPUTS);
+    for kind in [EffectKind::Eq, EffectKind::Delay] {
+        add_to_output(&mut s, CUE_OUT_2, kind);
+        close_effects(&mut s);
+    }
+    let (eq, delay) = (
+        named_on(EffectKind::Eq, CUE_OUT_2),
+        named_on(EffectKind::Delay, CUE_OUT_2),
+    );
+    s.click(&fx::row_on(&eq));
+    s.settle();
+    assert!(!chain_of(&s, CUE_OUT_2).effects[0].on);
+    // The second tile dragged before the first, by its name.
+    let from = s.h.get_by_role_and_label(Role::ListItem, &delay).rect();
+    let to = s.h.get_by_role_and_label(Role::ListItem, &eq).rect();
+    assert!(
+        from.left() > to.right() && from.top() == to.top(),
+        "{from:?} {to:?}"
+    );
+    s.drag(
+        pos2(from.center().x, from.bottom() - 8.0),
+        pos2(to.left() + 4.0, to.bottom() - 8.0),
+    );
+    s.settle();
+    let both = [Some(EffectKind::Delay), Some(EffectKind::Eq)];
+    assert_eq!(kinds_on(&s, CUE_OUT_2), both);
+    s.click(&fx::row_remove(&eq));
+    s.settle();
+    assert_eq!(kinds_on(&s, CUE_OUT_2), both[..1]);
+    s.key(CTRL, Key::Z);
+    s.until("back", |s| kinds_on(s, CUE_OUT_2) == both);
+    assert!(!chain_of(&s, CUE_OUT_2).effects[1].on);
+
+    s.click(&fx::row_edit(&delay));
+    s.settle();
+    assert_eq!(s.window().effect_windows.windows().len(), 1);
+    let count = patch_words::OUTPUT_COUNT;
+    let at = s.h.get_by_role_and_label(Role::TextInput, count).rect();
+    s.click_at(at.center(), NONE);
+    s.key(CTRL, Key::A);
+    s.type_text("1");
+    s.key(NONE, Key::Enter);
+    s.until("one output", |s| {
+        s.store().workspace().patches[0].outputs.len() == 1
+    });
+    s.settle();
+    assert!(s.window().effect_windows.windows().is_empty());
+    s.key(CTRL, Key::Z);
+    s.until("two again", |s| {
+        s.store().workspace().patches[0].outputs.len() == 2
+    });
+    assert_eq!(kinds_on(&s, CUE_OUT_2), both);
+}
+
+/// The patch deleted with its editor and an effect's window open: both close. The undo brings the
+/// patch back with its effects.
+#[test]
+fn a_deleted_patch_closes_its_editor_and_effect_windows_and_undo_brings_its_effects_back() {
+    let mut s = outputs_of_patch(&[], patch_words::TAB_DEVICE_OUTPUTS);
+    let at = PatchPlace::DeviceOutput { device_output: 1 };
+    add_to_output(&mut s, at, EffectKind::Compressor);
+    let id = s.store().workspace().patches[0].id;
+    assert!(s.window().settings.patch.is_some());
+    s.edit(openlab_core::Command::RemovePatch {
+        id,
+        even_if_used: false,
+    });
+    s.settle();
+    assert!(s.store().workspace().patches.is_empty());
+    assert!(s.window().settings.patch.is_none());
+    assert!(s.window().effect_windows.windows().is_empty());
+    s.key(CTRL, Key::Z);
+    s.until("the patch", |s| !s.store().workspace().patches.is_empty());
+    assert_eq!(kinds_on(&s, at), [Some(EffectKind::Compressor)]);
+    s.settle();
+    assert!(s.window().settings.patch.is_none());
+}
+
+/// Show Mode: an output's effects can be read, window included, and not changed.
+#[test]
+fn show_mode_locks_the_effects_of_a_patchs_outputs() {
+    let mut s = outputs_of_patch(&[], patch_words::TAB_CUE_OUTPUTS);
+    add_to_output(&mut s, CUE_OUT_1, EffectKind::Eq);
+    close_effects(&mut s);
+    let before = chain_of(&s, CUE_OUT_1);
+    let toggle = eframe::egui::Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    s.key(toggle, Key::CloseBracket);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.settle();
+    let eq = named_on(EffectKind::Eq, CUE_OUT_1);
+    s.click(&fx::row_edit(&eq));
+    s.settle();
+    assert_eq!(box_shows(&s, "Band 1 gain"), "0.0");
+    for name in [
+        fx::row_on(&eq),
+        fx::row_remove(&eq),
+        fx::add_to("Cue output 1"),
+        fx::channels_of("Cue output 1"),
+        "Band 1 gain".to_owned(),
+    ] {
+        let node = s.h.query_all_by_label(&name).next().unwrap();
+        assert!(node.accesskit_node().is_disabled(), "{name}");
+        let at = node.rect().center();
+        s.click_at(at, NONE);
+        s.settle();
+    }
+    assert_eq!(chain_of(&s, CUE_OUT_1), before);
+}
+
+/// More effects than there is room for: one row for each output that goes without, which names
+/// the patch and the output and says what to do, and goes with the effects.
+#[test]
+fn effects_on_outputs_there_is_no_room_for_are_told_with_their_patch_and_output() {
+    let mut s = Screen::workspace();
+    let patch = s.store().workspace().patches[0].clone();
+    let output = |n: u128| {
+        let mut output = patch.outputs[0].clone();
+        let list = (0..4).map(|i| {
+            let id = openlab_core::EffectId(uuid::Uuid::from_u128(n * 8 + i));
+            Effect::new(id, EffectKind::Reverb)
+        });
+        output.chain.effects = list.collect::<Vec<_>>().into();
+        output
+    };
+    let set = |s: &mut Screen, value: Vec<openlab_core::PatchOutput>| {
+        s.edit(openlab_core::Command::SetPatchProperty {
+            id: patch.id,
+            property: openlab_core::PatchProperty::Outputs { value },
+        });
+    };
+    set(&mut s, (1..=128).map(output).collect());
+    s.until("the notices", |s| !s.store().warnings.is_empty());
+    s.settle();
+    let rows = openlab_app::ui::warnings::rows(s.store());
+    let row = rows.last().unwrap();
+    for part in [&*patch.name, "Take some effects off"] {
+        assert!(row.title.contains(part), "{part}: {row:?}");
+    }
+    let named = |r: &openlab_app::ui::warnings::Row| {
+        r.detail.contains("cue output ") && r.detail.contains(&patch.name)
+    };
+    assert!(rows.iter().all(named), "{rows:?}");
+    let same = rows.iter().filter(|r| r.detail == row.detail).count();
+    assert_eq!(same, 1, "told once");
+    set(&mut s, patch.outputs.clone());
+    s.until("they go", |s| s.store().warnings.is_empty());
+    s.settle();
+    let left = openlab_app::ui::warnings::rows(s.store());
+    assert!(left.is_empty(), "{left:?}");
+}
+
 /// Paste Properties puts a copied cue's effects on another in place of its own, and a copied cue
 /// with none clears them.
 #[test]
