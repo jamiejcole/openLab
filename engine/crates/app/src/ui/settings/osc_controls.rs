@@ -196,7 +196,7 @@ fn capture_button(title: &str, on: bool) -> Button<'_> {
 }
 
 /// The actions with a row here and on the MIDI page, in core's order. The audition ones have none
-/// until the engine can audition (#692); an address or message set for one is kept.
+/// until this app acts on them (#692); an address or message set for one is kept.
 pub(super) fn listed() -> impl Iterator<Item = OscControlAction> {
     OscControlAction::ALL.into_iter().filter(|action| {
         !matches!(

@@ -40,7 +40,7 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - None of it counts a stop an audition may be why of (`by_guest`; `references/auditions.md`, Crashes).
 - `Stopped { crashed }` is false when the crash is theirs: no picture is a suspect for it. After `MAX_UNBUILT` it may be either's, so the pictures stay suspects.
 - `effects_status` is kept (`StageEffects`, `Live::plain`) and told by `tell_effects_not_drawn` each tick: once a run for each reason, an overload once for all the pictures it hits and every GO until they are drawn again or the show is opened again; codes `video_effects_unavailable`, `_off`, `_overloaded`, `_failed`. Changes for the whole stage host have a log line within the report budget. No start waits for any of it.
-- The apps' tabs: skill `mac-app`, `references/effects.md`.
+- The apps' tabs: skill `mac-app`, `references/effects.md`; skill `windows-app`.
 - Tests: engine `tests/control/video_effects.rs` (a shell stand-in for the stage host, its link read back; runs on Linux).
 
 ## Not proven

@@ -348,7 +348,7 @@ Scope decided by the user on 2026-11-13; the work is the open issues of the `v0.
 - **Audio and editing:** a device per output patch with several devices open at once (AUD-02, AUD-21) and the patch editor; the cue-editing keys and key-map editor (TRG-07); editing several selected cues and Paste Cue Properties (ED-06); auto-load, skip if disarmed, second colour, trigger enables, fade-and-stop others and duck others; a cue list in its own window and the row size (CL-07, UI-03); workspace settings as categories and one status window; the end-user OSC reference (DOC-02); Find Missing Files; the manual device-loss run (NFR-08).
 - **Video:** Video cues (video files and stills), stages each sent to a chosen display, geometry, opacity and geometry fades (CT-10 video part), the video's audio through the audio engine, black when idle, a stage monitor window.
 - **VID-01 / VID-02** a stage is one region on one display; stages spanning several displays, masks and warping came later (#889).
-- **VID-04** blend modes are stored but not drawn yet (with video effects, VID-10).
+- **VID-04** blend modes came later, with video effects (VID-10).
 - **CT-33** LTC through an audio output only; MTC is not built (checked 2026-12-19).
 - **AUD-02** a device per patch; no written guidance on aggregate devices or clocks that differ (checked 2026-12-10).
 - **WS-04** as QLab 5, which has no separate bundle command: media is copied into the show folder on demand, and that folder travels whole (checked 2026-12-10).
