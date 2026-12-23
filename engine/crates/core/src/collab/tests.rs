@@ -1,6 +1,573 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use uuid::Uuid;
+
 use super::*;
+use crate::model::{CueListId, NetworkPatchId, PatchId, WorkspaceId};
+use crate::protocol::{RequestId, ServerMessage, Snapshot, decode_server};
+use crate::{Position, WorkspaceSetting, resolve};
+
+/// Where the show's files are on the show computer; no part of it may reach a guest.
+const SECRET: &str = "/Users/sam/Private";
+
+fn id(n: u128) -> CueId {
+    CueId(Uuid::from_u128(n))
+}
+
+/// The protocol's snapshot fixture: cue 10 is an Audio cue.
+fn snapshot() -> Snapshot {
+    let text = include_str!("../../../../fixtures/protocol/server/snapshot.json");
+    match decode_server(text).unwrap() {
+        ServerMessage::Snapshot { snapshot } => *snapshot,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn audio(n: u128, media: &str) -> Cue {
+    let mut cue = snapshot().workspace.cue_lists[0].cues[0].clone();
+    cue.id = id(n);
+    *media_mut(&mut cue.kind).unwrap() = MediaRef::new(media);
+    cue
+}
+
+/// Cue 1 plays a file in the show folder, cue 2 one outside it.
+fn workspace() -> Workspace {
+    let mut ws = Workspace::new_empty(
+        WorkspaceId(Uuid::from_u128(1)),
+        CueListId(Uuid::from_u128(2)),
+        PatchId(Uuid::from_u128(3)),
+        NetworkPatchId(Uuid::from_u128(4)),
+    );
+    ws.cue_lists[0].cues = vec![
+        audio(1, "audio/in.wav"),
+        audio(2, &format!("{SECRET}/out.wav")),
+    ];
+    ws
+}
+
+fn cx(workspace: &Workspace, rights: CollabRights) -> GuestCx<'_> {
+    GuestCx {
+        rights,
+        show_mode: false,
+        age_ms: 0,
+        saved: true,
+        workspace,
+    }
+}
+
+fn command(command: Command) -> ClientMessage {
+    ClientMessage::Command {
+        id: RequestId(1),
+        command: Box::new(command),
+        coalesce: None,
+    }
+}
+
+fn set(cue: u128, property: CueProperty) -> Command {
+    Command::SetCueProperty {
+        id: id(cue),
+        property,
+    }
+}
+
+fn media(cue: u128, path: &str) -> Command {
+    set(
+        cue,
+        CueProperty::Media {
+            value: Some(MediaRef::new(path)),
+        },
+    )
+}
+
+fn transport(action: TransportAction) -> ClientMessage {
+    ClientMessage::Transport {
+        id: RequestId(1),
+        action,
+    }
+}
+
+const EDIT: CollabRights = CollabRights {
+    view: true,
+    edit: true,
+    control: false,
+};
+const CONTROL: CollabRights = CollabRights {
+    view: true,
+    edit: false,
+    control: true,
+};
+
+#[test]
+fn each_right_allows_its_own_and_nothing_else() {
+    let ws = workspace();
+    let flag = command(set(1, CueProperty::Flagged { value: true }));
+    let rename = command(set(
+        1,
+        CueProperty::Name {
+            value: "Storm".into(),
+        },
+    ));
+    let stop = transport(TransportAction::StopAll);
+    let go = transport(TransportAction::Go {
+        list: ws.cue_lists[0].id,
+    });
+    let result = |message: &ClientMessage, cx: &GuestCx<'_>| {
+        admit(message.clone(), cx).map(|admitted| assert_eq!(admitted.message, *message))
+    };
+    use GuestRefusal::*;
+    for (rights, expected) in [
+        (
+            CollabRights::NONE,
+            [Err(NoAccess), Err(NoAccess), Err(NoAccess), Err(NoAccess)],
+        ),
+        (
+            NEW_GUEST_RIGHTS,
+            [Ok(()), Err(NeedsEdit), Err(NeedsControl), Err(NeedsControl)],
+        ),
+        (EDIT, [Ok(()), Ok(()), Err(NeedsControl), Err(NeedsControl)]),
+        (CONTROL, [Ok(()), Err(NeedsEdit), Ok(()), Ok(())]),
+        // Edit and Control without View, as no table should say: nothing.
+        (
+            CollabRights {
+                view: false,
+                ..CollabRights::ALL
+            },
+            [Err(NoAccess), Err(NoAccess), Err(NoAccess), Err(NoAccess)],
+        ),
+    ] {
+        let cx = cx(&ws, rights);
+        let got = [&flag, &rename, &stop, &go].map(|m| result(m, &cx));
+        assert_eq!(got, expected, "{rights:?}");
+    }
+
+    // Show Mode: everyone watches, whatever they were given, and the refusal says why.
+    let show = GuestCx {
+        show_mode: true,
+        ..cx(&ws, CollabRights::ALL)
+    };
+    assert_eq!(result(&flag, &show), Ok(()));
+    for message in [&rename, &stop, &go] {
+        assert_eq!(result(message, &show), Err(ShowModeViewOnly));
+    }
+    let watching = GuestCx {
+        show_mode: true,
+        ..cx(&ws, NEW_GUEST_RIGHTS)
+    };
+    assert_eq!(result(&go, &watching), Err(NeedsControl));
+
+    // Late: a start is refused, one mixed with stops too; a stop is not.
+    let late = |age_ms| GuestCx {
+        age_ms,
+        ..cx(&ws, CollabRights::ALL)
+    };
+    let batch = transport(TransportAction::Batch {
+        actions: vec![
+            TransportAction::Stop {
+                cue: id(1),
+                fade_out: None,
+            },
+            TransportAction::Start { cue: id(2) },
+        ],
+    });
+    assert_eq!(result(&go, &late(MAX_GUEST_START_AGE_MS)), Ok(()));
+    for age in [MAX_GUEST_START_AGE_MS + 1, u64::MAX] {
+        assert_eq!(result(&go, &late(age)), Err(TooLate));
+        assert_eq!(result(&batch, &late(age)), Err(TooLate));
+        assert_eq!(result(&stop, &late(age)), Ok(()));
+        assert_eq!(result(&rename, &late(age)), Ok(()));
+    }
+}
+
+/// What a command only the show computer may give is, it is inside a transaction too.
+#[test]
+fn a_transaction_needs_what_its_strictest_command_needs() {
+    let ws = workspace();
+    let flag = || set(1, CueProperty::Flagged { value: true });
+    let class = |commands| message_class(&command(Command::Transaction { commands }));
+    assert_eq!(class(vec![flag(), flag()]), GuestClass::Annotate);
+    assert_eq!(class(vec![flag(), media(1, "a.wav")]), GuestClass::Edit);
+    assert_eq!(class(vec![]), GuestClass::Edit);
+    let setting = Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OscEnabled { value: true },
+    };
+    assert_eq!(class(vec![flag(), setting]), GuestClass::HostOnly);
+    let nested = Command::Transaction {
+        commands: vec![flag()],
+    };
+    assert_eq!(class(vec![nested]), GuestClass::HostOnly);
+    let all = cx(&ws, CollabRights::ALL);
+    let message = command(Command::Transaction {
+        commands: vec![flag(), media(1, "../a.wav")],
+    });
+    assert_eq!(admit(message, &all), Err(GuestRefusal::FileOutsideShow));
+}
+
+#[test]
+fn a_path_is_in_the_show_folder_only_when_no_system_reads_it_as_a_way_out() {
+    for inside in [
+        "a.wav",
+        "audio/Act 1/kick 2.wav",
+        ".hidden/a.wav",
+        "a..b/c...d.wav",
+        "Cafe\u{301}/\u{d55c}.wav",
+        "\u{1f469}\u{200d}\u{1f680}.wav",
+        "console.wav",
+        "com10.wav",
+        "What?.wav",
+    ] {
+        assert!(is_in_show_folder(inside), "{inside:?}");
+    }
+    for outside in [
+        "",
+        // Up, and what may be read as up.
+        "..",
+        "../a.wav",
+        "audio/../../a.wav",
+        "audio/./a.wav",
+        "audio/... /a.wav",
+        ".. /a.wav",
+        ".\u{200d}./a.wav",
+        "\u{feff}../a.wav",
+        "\u{a0}/a.wav",
+        "audio/..",
+        // Absolute, and a folder.
+        "/a.wav",
+        "//server/share/a.wav",
+        "audio//a.wav",
+        "audio/",
+        // Windows: drives, shares, devices, streams, names it trims.
+        "C:/a.wav",
+        "C:a.wav",
+        r"C:\a.wav",
+        r"\a.wav",
+        r"\\server\share\a.wav",
+        r"\\?\C:\a.wav",
+        r"audio\..\..\a.wav",
+        "a.wav:hidden",
+        "NUL",
+        "audio/nul.wav",
+        "aux .wav",
+        "COM1.wav",
+        "lpt\u{b9}",
+        "conin$",
+        "audio /a.wav",
+        "a.wav.",
+        // What no name has.
+        "a\0.wav",
+        "a\n.wav",
+        ":/a.wav",
+    ] {
+        assert!(!is_in_show_folder(outside), "{outside:?}");
+    }
+    assert!(!is_in_show_folder(&"a/".repeat(3000)));
+    assert!(!is_in_show_folder(&"a".repeat(MAX_GUEST_PATH_BYTES + 1)));
+}
+
+/// The paths a link leads to: the real path decides, byte for byte.
+#[test]
+fn a_link_out_of_the_show_folder_is_outside_it() {
+    let posix = |file, folder| real_path_inside(file, folder, PathStyle::Posix);
+    assert!(posix("/Show/audio/a.wav", "/Show"));
+    assert!(posix("/Show/a.wav", "/Show/"));
+    assert!(posix("/a.wav", "/"));
+    for outside in [
+        "/Private/a.wav",
+        "/Show2/a.wav",
+        "/show/a.wav",
+        "/Show",
+        "/Show/",
+        "/Show/../a.wav",
+        "Show/a.wav",
+        "",
+    ] {
+        assert!(!posix(outside, "/Show"), "{outside}");
+    }
+    assert!(!posix("/a.wav", "") && !posix("Show/a.wav", "Show"));
+    let windows = |file, folder| real_path_inside(file, folder, PathStyle::Windows);
+    assert!(windows(r"\\?\C:\Show\audio\a.wav", r"\\?\C:\Show"));
+    assert!(!windows(r"\\?\UNC\nas\x\a.wav", r"\\?\C:\Show"));
+    assert!(!windows(r"\\?\C:\Shows\a.wav", r"\\?\C:\Show"));
+}
+
+/// Every way an edit names a file goes by the path rule, and what passes is listed for the
+/// engine to follow its links.
+#[test]
+fn a_guest_names_files_only_inside_the_show_folder_in_every_command() {
+    let ws = workspace();
+    let edit = cx(&ws, EDIT);
+    let at = || Position {
+        list: ws.cue_lists[0].id,
+        parent: None,
+        index: 0,
+    };
+    let group = |child: Cue| {
+        let mut group = audio(20, "x.wav");
+        group.kind = CueKind::Group {
+            mode: crate::GroupMode::Timeline,
+            children: vec![child],
+        };
+        group
+    };
+    let all_with = |path: &str| {
+        let cue = || audio(9, path);
+        vec![
+            media(1, path),
+            set(
+                1,
+                CueProperty::Kind {
+                    value: cue().kind.clone(),
+                },
+            ),
+            Command::BatchSet {
+                ids: vec![id(1), id(2)],
+                property: CueProperty::Media {
+                    value: Some(MediaRef::new(path)),
+                },
+            },
+            Command::AddCue {
+                at: at(),
+                cue: group(cue()),
+                auto_number: false,
+            },
+            Command::Paste {
+                at: at(),
+                cues: vec![cue()],
+            },
+            Command::PasteClipboard {
+                at: at(),
+                cues: vec![group(cue())],
+                source_dir: None,
+            },
+        ]
+    };
+    for (n, given) in all_with("video/new.wav").into_iter().enumerate() {
+        let admitted = admit(command(given.clone()), &edit).unwrap();
+        assert_eq!(admitted.message, command(given), "{n}");
+        assert_eq!(admitted.new_files, [MediaRef::new("video/new.wav")], "{n}");
+    }
+    // A file of another cue, as the guest was told it, names nothing either.
+    for path in ["../new.wav", "/etc/passwd", "//evil/x/a.wav", ":/out.wav"] {
+        for given in all_with(path) {
+            let refused = admit(command(given), &edit);
+            assert_eq!(refused, Err(GuestRefusal::FileOutsideShow), "{path}");
+        }
+    }
+    let fields = serde_json::json!({"media": "a.wav"});
+    let kind_fields = set(
+        1,
+        CueProperty::KindFields {
+            value: fields.as_object().unwrap().clone(),
+        },
+    );
+    assert!(admit(command(kind_fields), &edit).is_err());
+    // A show with no file has no folder.
+    let unsaved = GuestCx {
+        saved: false,
+        ..edit
+    };
+    assert!(admit(command(media(1, "new.wav")), &unsaved).is_err());
+    // No file: always.
+    let clear = set(1, CueProperty::Media { value: None });
+    assert!(admit(command(clear), &unsaved).is_ok());
+}
+
+/// The guest edits, copies and pastes a cue whose file is outside the show folder without ever
+/// being told where that is, and the cue keeps its file.
+#[test]
+fn a_cue_keeps_a_file_the_guest_was_only_told_the_name_of() {
+    let ws = workspace();
+    let edit = cx(&ws, EDIT);
+    let told = guest_media(ws.cue_lists[0].cues[1].kind.media().unwrap());
+    assert_eq!(told.as_str(), ":/out.wav");
+    let paste = |n, source_dir: Option<&str>| {
+        command(Command::PasteClipboard {
+            at: Position {
+                list: ws.cue_lists[0].id,
+                parent: None,
+                index: 0,
+            },
+            cues: vec![audio(n, told.as_str())],
+            source_dir: source_dir.map(str::to_owned),
+        })
+    };
+    let kind = command(set(
+        2,
+        CueProperty::Kind {
+            value: audio(2, told.as_str()).kind,
+        },
+    ));
+    for message in [kind, paste(2, None), paste(2, Some(WITHHELD_FOLDER))] {
+        let admitted = admit(message, &edit).unwrap();
+        assert_eq!(admitted.new_files, []);
+        let text = format!("{:?}", admitted.message);
+        assert!(text.contains(&format!("{SECRET}/out.wav")), "{text}");
+    }
+    // Cue 1 does not hold that file, and files of the guest's own computer are not here.
+    for message in [paste(1, None), paste(2, Some("/Users/kim/Show"))] {
+        assert_eq!(admit(message, &edit), Err(GuestRefusal::FileOutsideShow));
+    }
+}
+
+#[test]
+fn a_guest_is_told_only_the_name_of_a_file_outside_the_show_folder() {
+    for (path, told) in [
+        ("audio/a.wav", "audio/a.wav"),
+        ("", ""),
+        ("/Users/sam/a.wav", ":/a.wav"),
+        ("../Audio/a.wav", ":/a.wav"),
+        ("//nas/share/a.wav", ":/a.wav"),
+        ("C:/Users/sam/a.wav", ":/a.wav"),
+        // A Windows path a Mac takes for one long name.
+        (r"Users\sam\a.wav", ":/a.wav"),
+        ("C:a.wav", ":/a.wav"),
+        ("/Users/sam/", ":/"),
+        (":/a.wav", ":/a.wav"),
+    ] {
+        assert_eq!(guest_path(path), told, "{path}");
+    }
+}
+
+/// Nothing sent to a guest says where the show or its files are, or an OSC passcode.
+#[test]
+fn no_message_tells_a_guest_a_path_or_a_passcode() {
+    use crate::protocol::*;
+    let mut snapshot = snapshot();
+    let file = MediaRef::new(format!("{SECRET}/x.wav"));
+    let words = format!("cannot open {SECRET}/x.wav");
+    let ws = &mut snapshot.workspace;
+    ws.settings.osc_access = crate::OscAccess::new_workspace(7777);
+    ws.settings
+        .cue_templates
+        .insert("audio".into(), audio(30, file.as_str()));
+    let mut group = audio(31, "x.wav");
+    group.kind = CueKind::Group {
+        mode: crate::GroupMode::Timeline,
+        children: vec![audio(32, file.as_str())],
+    };
+    ws.cue_lists[0].cues.push(group.clone());
+    let mut stage: crate::Stage = serde_json::from_value(serde_json::json!({
+        "id": Uuid::from_u128(5), "name": "S", "width": 10, "height": 10, "keep_black": false
+    }))
+    .unwrap();
+    stage.mask = Some(file.clone());
+    ws.stages.push(stage.clone());
+    let settings = Box::new(ws.settings.clone());
+    snapshot.document.path = Some(format!("{SECRET}/Hamlet.openlab"));
+    let problems = vec![
+        WireProblem::MediaMissing {
+            media: file.clone(),
+        },
+        WireProblem::MediaUnsupported {
+            media: file.clone(),
+            reason: words.clone(),
+        },
+    ];
+    let warning = WireWarning::notice("media_damaged", words.clone(), None);
+    snapshot.problems = vec![CueProblems {
+        cue: id(10),
+        problems: problems.clone(),
+    }];
+    snapshot.warnings = vec![warning.clone()];
+    let document = snapshot.document.clone();
+    let snapshot = Box::new(snapshot);
+    let list = CueListId(Uuid::from_u128(2));
+    let result = |outcome| ServerMessage::Result {
+        id: RequestId(1),
+        outcome,
+    };
+    let sent = [
+        ServerMessage::Welcome {
+            protocol_version: PROTOCOL_VERSION,
+            doc: Some(DocId(1)),
+            snapshot: Some(snapshot.clone()),
+            workspaces: None,
+            effects: None,
+        },
+        ServerMessage::Snapshot { snapshot },
+        ServerMessage::ModelChanged {
+            revision: 2,
+            upserts: vec![
+                Upsert::Cue {
+                    list,
+                    parent: None,
+                    index: 0,
+                    cue: Box::new(group),
+                },
+                Upsert::Stage { index: 0, stage },
+                Upsert::Settings {
+                    name: "Hamlet".into(),
+                    settings,
+                },
+            ],
+            deletes: vec![],
+        },
+        ServerMessage::Document { document },
+        ServerMessage::Runtime {
+            seq: 1,
+            changes: vec![
+                RuntimeChange::Problems {
+                    cue: id(10),
+                    problems,
+                },
+                RuntimeChange::Warning {
+                    warning: warning.clone(),
+                },
+            ],
+        },
+        ServerMessage::Warnings {
+            warnings: vec![warning],
+        },
+        ServerMessage::MediaCopied {
+            report: Box::new(MediaCopyReport {
+                on_demand: false,
+                copied: 0,
+                reused: 0,
+                in_folder: 0,
+                failed: vec![MediaCopyFailure {
+                    cue: id(10),
+                    file: file.as_str().into(),
+                    reason: MediaCopyReason::Other,
+                    message: words.clone(),
+                }],
+                failed_count: 1,
+                cancelled: false,
+            }),
+        },
+        result(Outcome::Error(ErrorBody::new(ErrorCode::Io, words.clone()))),
+        ServerMessage::refusal(ErrorCode::Io, words.clone()),
+        // An answer to what a guest is refused, should one get this far.
+        result(Outcome::Ok(OkBody {
+            revision: None,
+            data: Some(ResultData::RecoveryOffer {
+                path: words.clone(),
+                workspace_name: "Hamlet".into(),
+                modified_ms: 0,
+            }),
+        })),
+    ];
+    for message in sent {
+        let name = message.type_name();
+        let before = encode_server(&message).unwrap();
+        assert!(before.contains("Private"), "{name}: the test means it");
+        let after = encode_server(&guest_message(message).unwrap()).unwrap();
+        for secret in ["Private", "sam", "7777"] {
+            assert!(!after.contains(secret), "{name}: {after}");
+        }
+    }
+    // Not sent at all: the show log, other shows, and this computer's own lists.
+    for message in [
+        ServerMessage::Log {
+            level: LogLevel::Info,
+            message: words,
+        },
+        ServerMessage::Workspaces { workspaces: vec![] },
+        ServerMessage::Collaboration {
+            state: Box::default(),
+        },
+    ] {
+        assert_eq!(guest_message(message), None);
+    }
+}
 
 #[test]
 fn a_join_code_is_read_as_people_type_it() {
@@ -50,4 +617,26 @@ fn an_address_is_a_name_or_number_with_a_port_or_without() {
         assert_eq!(CollabAddress::parse(bad), None, "{bad}");
     }
     assert_eq!(CollabAddress::parse(&"a".repeat(254)), None);
+}
+
+proptest::proptest! {
+    /// Whatever passes the path rule stays in the show folder when the engine stores and reads
+    /// it, on either system.
+    #[test]
+    fn what_passes_the_path_rule_resolves_inside_the_show_folder(
+        path in "([a-zC:/\\\\. \u{301}\u{200d}\u{ff0e}]|\\.\\.|\\PC){0,12}"
+    ) {
+        if is_in_show_folder(&path) {
+            for (style, folder) in [(PathStyle::Posix, "/Show"), (PathStyle::Windows, r"C:\Show")] {
+                let stored = crate::portable_ref(&path, Some(folder), style);
+                proptest::prop_assert_eq!(stored.as_str(), normalize_nfc(&path));
+                let real = resolve(stored.as_str(), &to_portable(folder, style));
+                proptest::prop_assert!(real_path_inside(&real, folder, style), "{}", real);
+            }
+        }
+        // And what a guest is told is either that path or no path it may send.
+        let told = guest_path(&path);
+        proptest::prop_assert!(told == path || !is_in_show_folder(&told));
+        proptest::prop_assert!(guest_path(&told) == told);
+    }
 }

@@ -7506,3 +7506,184 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
     );
     assert!(!format!("{join:?}").contains("7KQ2"), "{join:?}");
 }
+
+/// NET-06: what a guest may send is this list and nothing else. Every message, request, action,
+/// command and cue property the protocol has a sample of is looked up, so one given a class by
+/// mistake shows here (one with no class does not compile).
+#[test]
+fn a_guest_may_send_only_what_is_listed_here() {
+    use GuestClass::*;
+    let allowed: std::collections::BTreeMap<&str, GuestClass> = [
+        ("goodbye", Watch),
+        ("undo", Edit),
+        ("redo", Edit),
+        ("request snapshot", Watch),
+        ("request sequence_span", Watch),
+        ("request waveform", Watch),
+        ("request save", Edit),
+        ("transport go", Run),
+        ("transport go_from", Run),
+        ("transport resume_all", Run),
+        ("transport reset_all", Run),
+        ("transport set_playhead", Run),
+        ("transport set_playhead_by_number", Run),
+        ("transport playhead_next", Run),
+        ("transport playhead_previous", Run),
+        ("transport playhead_next_sequence", Run),
+        ("transport playhead_previous_sequence", Run),
+        ("transport start", Run),
+        ("transport resume", Run),
+        ("transport load", Run),
+        ("transport seek", Run),
+        ("transport reset", Run),
+        ("transport revert_fade", Run),
+        ("transport trigger_released", Run),
+        ("transport preview", Run),
+        ("transport batch", Run),
+        ("transport panic", Stop),
+        ("transport stop_all", Stop),
+        ("transport hard_stop_all", Stop),
+        ("transport panic_cue", Stop),
+        ("transport pause_all", Stop),
+        ("transport stop", Stop),
+        ("transport hard_stop", Stop),
+        ("transport pause", Stop),
+        ("transport stop_preview", Stop),
+        ("command add_cue", Edit),
+        ("command paste", Edit),
+        ("command paste_clipboard", Edit),
+        ("command remove_cue", Edit),
+        ("command move_cue", Edit),
+        ("command reparent_cue", Edit),
+        ("command set_cue_numbers", Edit),
+        ("command renumber", Edit),
+        ("command add_cue_list", Edit),
+        ("command remove_cue_list", Edit),
+        ("command move_cue_list", Edit),
+        ("command rename_cue_list", Edit),
+        ("command set_cue_list_number", Edit),
+        ("command set_cue_list_timecode", Edit),
+        ("command add_cart", Edit),
+        ("command set_cart_grid", Edit),
+        ("command move_cart_cue", Edit),
+        ("command swap_cart_cues", Edit),
+        ("property flagged", Annotate),
+        ("property notes", Annotate),
+        ("property name", Edit),
+        ("property color", Edit),
+        ("property second_color", Edit),
+        ("property armed", Edit),
+        ("property auto_load", Edit),
+        ("property skip_if_disarmed", Edit),
+        ("property triggers", Edit),
+        ("property fade_and_stop_others", Edit),
+        ("property duck_others", Edit),
+        ("property group_mode", Edit),
+        ("property kind", Edit),
+        ("property kind_fields", Edit),
+        ("property media", Edit),
+        ("property stage", Edit),
+        ("property effects", Edit),
+        ("property edit_effects", Edit),
+        ("property destination", Edit),
+        ("property address", Edit),
+        ("property args", Edit),
+        ("property duration", Edit),
+        ("property load_to_time", Edit),
+        ("property pre_wait", Edit),
+        ("property post_wait", Edit),
+        ("property continue_mode", Edit),
+        ("property second_trigger", Edit),
+        ("property second_trigger_on_release", Edit),
+        ("property target", Edit),
+    ]
+    .into();
+    let command = |command: Command| ClientMessage::Command {
+        id: rid(1),
+        command: Box::new(command),
+        coalesce: None,
+    };
+    let set = |property| {
+        command(Command::SetCueProperty {
+            id: cue_id(10),
+            property,
+        })
+    };
+    let at = Position {
+        list: list(),
+        parent: None,
+        index: 0,
+    };
+    let mut messages: Vec<ClientMessage> = fixtures()
+        .into_iter()
+        .filter_map(|(_, sample)| match sample {
+            Sample::Client(message) => Some(message),
+            Sample::Server(_) => None,
+        })
+        .collect();
+    // Those the fixtures leave out.
+    messages.extend([
+        ClientMessage::Goodbye { shutdown: false },
+        ClientMessage::Goodbye { shutdown: true },
+        command(Command::Paste {
+            at: at.clone(),
+            cues: vec![sample_cue()],
+        }),
+        command(Command::RemoveCue { id: cue_id(10) }),
+        command(Command::MoveCue {
+            id: cue_id(10),
+            index: 1,
+        }),
+        command(Command::ReparentCue {
+            id: cue_id(10),
+            to: at,
+        }),
+        command(Command::SetCueNumbers { numbers: vec![] }),
+        set(CueProperty::Flagged { value: true }),
+        set(CueProperty::Color {
+            value: CueColor::Red,
+        }),
+        set(CueProperty::Armed { value: true }),
+        set(CueProperty::PreWait { value: 1.0 }),
+        set(CueProperty::PostWait { value: 1.0 }),
+        set(CueProperty::ContinueMode {
+            value: ContinueMode::AutoFollow,
+        }),
+        set(CueProperty::SecondTrigger {
+            value: SecondTrigger::Stop,
+        }),
+        set(CueProperty::SecondTriggerOnRelease { value: true }),
+        set(CueProperty::Target { value: None }),
+    ]);
+    let mut seen = BTreeSet::new();
+    for message in messages {
+        let json = serde_json::to_value(&message).unwrap();
+        let kind = |v: &serde_json::Value| v["type"].as_str().unwrap().to_owned();
+        let name = match kind(&json).as_str() {
+            "request" => format!("request {}", kind(&json["request"])),
+            "transport" => format!("transport {}", kind(&json["action"])),
+            "command" => match kind(&json["command"]).as_str() {
+                "set_cue_property" => format!("property {}", kind(&json["command"]["property"])),
+                // Judged by the commands in it: core's own tests.
+                "transaction" => continue,
+                other => format!("command {other}"),
+            },
+            other => other.to_owned(),
+        };
+        let class = message_class(&message);
+        if message == (ClientMessage::Goodbye { shutdown: true }) {
+            assert_eq!(class, HostOnly);
+            continue;
+        }
+        assert_eq!(
+            class,
+            allowed.get(name.as_str()).copied().unwrap_or(HostOnly),
+            "{name}"
+        );
+        if class != HostOnly {
+            seen.insert(name);
+        }
+    }
+    let listed: BTreeSet<String> = allowed.keys().map(|k| (*k).to_owned()).collect();
+    assert_eq!(seen, listed, "every line of the list has a sample");
+}
