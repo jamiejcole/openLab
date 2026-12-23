@@ -292,6 +292,9 @@ pub fn rows_area(ui: &mut Ui, view: &View<'_>, rows: &[Row<'_>], of: &Area<'_>) 
                 if let Some(a) = draw_row(ui, view, row, *rect, of, dragged) {
                     act = Some(a);
                 }
+                if of.shape == Shape::Tiles && ctl::tabbed_into(ui, *rect) {
+                    ui.scroll_to_rect(*rect, None);
+                }
             }
             let along = match of.shape {
                 Shape::Rows => Along::Down,
@@ -348,7 +351,8 @@ fn draw_row(
     of: &Area<'_>,
     dragged: bool,
 ) -> Option<Act> {
-    if !ui.is_rect_visible(rect) {
+    // A tile scrolled out sideways is drawn too, for Tab to come to it.
+    if of.shape == Shape::Rows && !ui.is_rect_visible(rect) {
         return None;
     }
     let look = view.look;

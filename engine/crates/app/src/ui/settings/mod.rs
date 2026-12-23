@@ -228,6 +228,8 @@ pub struct State {
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
+    /// The output whose row has the keys in the patch editor: drawn also when scrolled out of view.
+    patch_row: Option<openlab_core::PatchPlace>,
     /// The patch editor's chosen box on its board, and the one being typed in.
     patch_selected: Option<(u32, u32)>,
     patch_typing: Option<(u32, u32)>,

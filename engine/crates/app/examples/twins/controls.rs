@@ -452,6 +452,12 @@ impl Run<'_> {
             }
             _ => {}
         }
+        // The Mac's effect windows stand beside the editor; here one lies over its rows.
+        if id.starts_with("patch-editor-") {
+            for which in self.s.window().effect_windows.windows() {
+                tool_shots::close(&mut self.s, which);
+            }
+        }
         let at = match self.named_control(step, id) {
             None => return false,
             Some(Err(())) => return true,

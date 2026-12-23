@@ -94,6 +94,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if view.win.settings.patch_fronted != Some(id) {
         view.win.settings.patch_fronted = Some(id);
         view.win.settings.patch_selected = None;
+        view.win.settings.patch_row = None;
         view.win.settings.patch_typing = None;
         super::to_front(ctx, view.win.key.0, which);
     }
@@ -730,10 +731,17 @@ fn output_row(
     let whole = form.cell(ui, 0.0, width, OUTPUT_ROW).max_rect();
     form.y = top + OUTPUT_ROW + OUTPUT_ROW_GAP;
     // A patch may have 128 outputs: only the rows in view are drawn, and one past each edge, for
-    // Tab to go on to.
-    if !ui.is_rect_visible(whole.expand2(vec2(0.0, OUTPUT_ROW))) {
+    // Tab to go on to. A control that is not drawn loses the keys and what is typed in it, its drag
+    // or its menu, so the row with the keys is drawn wherever it is, and every row while a button
+    // is down or a menu open.
+    let in_view = ui.is_rect_visible(whole.expand2(vec2(0.0, OUTPUT_ROW)));
+    let held = view.win.settings.patch_row == Some(at)
+        || ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+        || egui::Popup::is_any_open(ui.ctx());
+    if !in_view && !held {
         return;
     }
+    let mut typing = false;
     let Some(chain) = effects::chain(patch, at) else {
         return;
     };
@@ -775,7 +783,8 @@ fn output_row(
             let output = number;
             put(view, patch.id, PatchProperty::OutputName { output, value });
         }
-        if output.name.is_empty() && !view.win.settings.draft.holds(field) {
+        typing = view.win.settings.draft.holds(field);
+        if output.name.is_empty() && !typing {
             let mut cell =
                 super::part(keyed, room.shrink2(vec2(6.0, (field_h - line) / 2.0)), clip);
             let number = (number + 1).to_string();
@@ -829,6 +838,16 @@ fn output_row(
     };
     if let Some(act) = list::rows_area(&mut cell, view, &rows, &area) {
         list::carry_out(view, holder, act);
+    }
+
+    let row = &mut view.win.settings.patch_row;
+    if typing || controls::focus_in(ui, whole).is_some() {
+        *row = Some(at);
+    } else if *row == Some(at) {
+        *row = None;
+    }
+    if controls::tabbed_into(ui, whole) {
+        ui.scroll_to_rect(whole, None);
     }
 }
 

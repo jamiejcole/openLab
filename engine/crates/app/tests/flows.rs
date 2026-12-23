@@ -7379,6 +7379,110 @@ fn an_outputs_effects_are_ordered_ticked_and_removed_and_go_with_their_output() 
     assert_eq!(kinds_on(&s, CUE_OUT_2), both);
 }
 
+/// Types over the name of cue output `n` (from 1) and leaves the caret there.
+fn begin_name(s: &mut Screen, n: usize, text: &str) {
+    let name = patch_words::output_name(n - 1);
+    let at = s.h.get_by_role_and_label(Role::TextInput, &name).rect();
+    s.click_at(at.center(), NONE);
+    s.key(CTRL, Key::A);
+    s.type_text(text);
+}
+
+fn output_names(s: &Screen) -> Vec<String> {
+    let outputs = &s.store().workspace().patches[0].outputs;
+    outputs.iter().map(|o| o.name.clone()).collect()
+}
+
+/// A cue outputs page of `count` rows.
+fn many_outputs(count: usize) -> Screen {
+    let mut s = outputs_of_patch(&[], patch_words::TAB_CUE_OUTPUTS);
+    let id = s.store().workspace().patches[0].id;
+    s.edit(openlab_core::Command::SetPatchProperty {
+        id,
+        property: openlab_core::PatchProperty::ChannelCount { value: count },
+    });
+    s.settle();
+    s
+}
+
+/// Turns the wheel over the patch editor by `down` points.
+fn wheel_over_rows(s: &mut Screen, down: f32) {
+    let at = s.h.get_by_label(patch_words::TAB_ROUTING).rect();
+    s.h.hover_at(pos2(at.center().x, at.bottom() + 150.0));
+    for (y, phase) in [
+        (-down, eframe::egui::TouchPhase::Move),
+        (0.0, eframe::egui::TouchPhase::End),
+    ] {
+        s.h.event(Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, y),
+            modifiers: NONE,
+            phase,
+            source: eframe::egui::MouseWheelSource::Wheel,
+        });
+        s.frame();
+    }
+    for _ in 0..30 {
+        s.frame();
+    }
+    s.settle();
+}
+
+/// A name typed in a row that is then scrolled far out of view is kept however the typing ends.
+#[test]
+fn a_name_typed_in_an_outputs_row_is_kept_when_the_row_is_scrolled_away() {
+    for (what, count) in [("done", 8), ("enter", 128), ("tab", 128)] {
+        let mut s = many_outputs(count);
+        begin_name(&mut s, 1, "Sub");
+        for _ in 0..3 {
+            wheel_over_rows(&mut s, 600.0);
+        }
+        let name = patch_words::output_name(0);
+        let first = s.h.get_by_role_and_label(Role::TextInput, &name);
+        let page = s.at(patch_words::TAB_ROUTING).bottom();
+        assert!(first.rect().bottom() < page, "{what}: it is out of view");
+        match what {
+            "enter" => s.key(NONE, Key::Enter),
+            "tab" => s.click(patch_words::TAB_ROUTING),
+            _ => {
+                let all = s.h.query_all_by_label(patch_words::DONE).map(|n| n.rect());
+                let done = all.max_by(|a, b| a.right().total_cmp(&b.right())).unwrap();
+                s.click_at(done.center(), NONE);
+            }
+        }
+        s.settle();
+        assert_eq!(output_names(&s)[0], "Sub", "{what}");
+    }
+}
+
+/// Tab goes from output to output past the last row in view, which scrolls along.
+#[test]
+fn tab_goes_down_the_outputs_past_the_rows_in_view() {
+    let mut s = many_outputs(24);
+    begin_name(&mut s, 1, "First");
+    let caret = |s: &Screen| {
+        let page = s.at(patch_words::TAB_ROUTING).bottom()..s.at(patch_words::COPY_ROUTING).top();
+        let mut focused =
+            s.h.query_all_by_role(Role::TextInput)
+                .filter(|n| n.accesskit_node().is_focused());
+        let node = focused.next()?;
+        let centre = node.rect().center().y;
+        assert!(page.contains(&centre), "{centre} in {page:?}");
+        node.accesskit_node().label()
+    };
+    let last = patch_words::output_name(23);
+    // A row has its name and two menus.
+    for _ in 0..24 * 3 {
+        if caret(&s).as_ref() == Some(&last) {
+            break;
+        }
+        s.key(NONE, Key::Tab);
+        s.settle();
+    }
+    assert_eq!(caret(&s), Some(last));
+    assert_eq!(output_names(&s)[0], "First");
+}
+
 /// The patch deleted with its editor and an effect's window open: both close. The undo brings the
 /// patch back with its effects.
 #[test]
