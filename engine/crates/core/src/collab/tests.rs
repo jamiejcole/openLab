@@ -569,6 +569,22 @@ fn no_message_tells_a_guest_a_path_or_a_passcode() {
     }
 }
 
+/// The status names every output device the engine opened, for its other shows too.
+#[test]
+fn a_guest_is_told_the_engines_health_but_no_output_device() {
+    let text = include_str!("../../../../fixtures/protocol/server/status.json");
+    let message = decode_server(text).unwrap();
+    let ServerMessage::Status { status } = &message else {
+        panic!("{message:?}");
+    };
+    assert!(status.device.name.is_some() && !status.outputs.is_empty());
+    let mut expected = status.clone();
+    expected.device.name = None;
+    expected.outputs.clear();
+    let expected = ServerMessage::Status { status: expected };
+    assert_eq!(guest_message(message), Some(expected));
+}
+
 #[test]
 fn a_join_code_is_read_as_people_type_it() {
     let code = CollabCode::from_random([0, 1, 10, 18, 31, 32, 255, 7, 8, 9]);

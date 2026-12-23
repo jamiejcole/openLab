@@ -2,8 +2,9 @@
 
 //! What a guest is sent of the engine's messages: every message, notice and problem is listed,
 //! with no default, so a new one is not sent until it is looked at here. Withheld are the show
-//! log, OSC passcodes, this computer's displays, devices and other shows, and where files are:
-//! one inside the show folder is named as the show stores it, any other by its file name alone.
+//! log, OSC passcodes, this computer's displays, its lists of devices and its other shows, and
+//! where files are: one inside the show folder is named as the show stores it, any other by its
+//! file name alone. A cue or patch of the show that lacks its device still says which.
 
 use super::{GuestRefusal, is_in_show_folder, media_mut};
 use crate::cue::{Cue, MediaRef};
@@ -11,8 +12,8 @@ use crate::mic::InputResolution;
 use crate::model::{Workspace, WorkspaceSettings};
 use crate::osc_access::{OscAccess, OscRights};
 use crate::protocol::{
-    CueProblems, DocumentState, ErrorBody, Outcome, ResultData, RuntimeChange, ServerMessage,
-    Snapshot, Upsert, WireProblem, WireResolution, WireWarning,
+    CueProblems, DeviceStatus, DocumentState, ErrorBody, Outcome, ResultData, RuntimeChange,
+    ServerMessage, Snapshot, SystemStatus, Upsert, WireProblem, WireResolution, WireWarning,
 };
 use crate::tree::walk_mut;
 use crate::video::Stage;
@@ -86,6 +87,9 @@ pub fn guest_message(message: ServerMessage) -> Option<ServerMessage> {
             seq,
             changes: changes.into_iter().map(guest_change).collect(),
         },
+        ServerMessage::Status { status } => ServerMessage::Status {
+            status: Box::new(guest_status(*status)),
+        },
         ServerMessage::Warnings { warnings } => ServerMessage::Warnings {
             warnings: warnings.into_iter().map(guest_warning).collect(),
         },
@@ -111,7 +115,6 @@ pub fn guest_message(message: ServerMessage) -> Option<ServerMessage> {
         },
         message @ (ServerMessage::Progress { .. }
         | ServerMessage::Meters { .. }
-        | ServerMessage::Status { .. }
         | ServerMessage::Closed { .. }
         | ServerMessage::MediaCopyProgress { .. }
         | ServerMessage::WaveformPartial { .. }) => message,
@@ -215,7 +218,49 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
     }
 }
 
+/// The engine's health, without this computer's output devices: they serve its other shows too.
+fn guest_status(mut status: SystemStatus) -> SystemStatus {
+    // Every field is named, so one added is looked at.
+    let SystemStatus {
+        cpu_percent: _,
+        engine_load: _,
+        xruns: _,
+        disk: _,
+        device: _,
+        outputs: _,
+        log_dropped: _,
+        log_seq: _,
+        network_output_disabled: _,
+        timecode_output_disabled: _,
+        midi_overrides: _,
+    } = &status;
+    let DeviceStatus {
+        name: _,
+        state: _,
+        sample_rate: _,
+        block_frames: _,
+        channels: _,
+        latency_ms: _,
+    } = &status.device;
+    status.device.name = None;
+    status.outputs.clear();
+    status
+}
+
 fn guest_document(mut document: DocumentState) -> DocumentState {
+    // Every field is named, so one added is looked at.
+    let DocumentState {
+        path: _,
+        dirty: _,
+        can_undo: _,
+        can_redo: _,
+        undo_name: _,
+        redo_name: _,
+        show_mode: _,
+        live_fade_preview: _,
+        osc_capture: _,
+        midi_capture: _,
+    } = &document;
     document.path = document.path.as_deref().map(guest_path);
     document
 }
@@ -254,6 +299,43 @@ fn guest_workspace(workspace: Workspace) -> Workspace {
 }
 
 fn guest_settings(mut settings: WorkspaceSettings) -> WorkspaceSettings {
+    // Every field is named, so one added is looked at.
+    let WorkspaceSettings {
+        min_go_interval: _,
+        panic_duration: _,
+        osc_access: _,
+        output_max_db: _,
+        output_min_db: _,
+        hotkeys: _,
+        osc_controls: _,
+        auto_number_increment: _,
+        new_cues_auto_load: _,
+        auto_number_new_cues: _,
+        lock_playhead: _,
+        go_needs_key_up: _,
+        autosave: _,
+        backup_automatically: _,
+        backup_before_saving: _,
+        rotate_backups: _,
+        osc_port: _,
+        osc_text_port: _,
+        active_cues_newest_top: _,
+        osc_enabled: _,
+        copy_media_on_add: _,
+        log_osc_in: _,
+        log_osc_out: _,
+        cue_list_row_size: _,
+        cart_tile_size: _,
+        toolbox_order: _,
+        open_cue: _,
+        open_cue_on: _,
+        close_cue: _,
+        close_cue_on: _,
+        cue_templates: _,
+        midi_controls: _,
+        log_midi_in: _,
+        log_midi_out: _,
+    } = &settings;
     settings.osc_access = OscAccess {
         no_passcode: OscRights::NONE,
         passcodes: Vec::new(),
@@ -265,6 +347,18 @@ fn guest_settings(mut settings: WorkspaceSettings) -> WorkspaceSettings {
 }
 
 fn guest_stage(mut stage: Stage) -> Stage {
+    // Every field is named, so one added is looked at.
+    let Stage {
+        id: _,
+        name: _,
+        width: _,
+        height: _,
+        keep_black: _,
+        layer: _,
+        regions: _,
+        blend_gamma: _,
+        mask: _,
+    } = &stage;
     stage.mask = stage.mask.as_ref().map(guest_media);
     stage
 }
