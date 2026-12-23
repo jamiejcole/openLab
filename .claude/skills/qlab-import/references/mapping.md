@@ -79,6 +79,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 |---|---|---|
 | `GroupCue` mode 0 under the root | cue list: `name`, `cues` | cue-types (Main Cue List, Second List) |
 | `GroupCue` mode 5 (cart), a top-level list | a cart (`cart` grid from `cartRows`, `cartColumns`; tiles from `cartUniqueIDs`) | assumed: the key names are read from the QLab binary's strings, the shape of `cartUniqueIDs` is not known (no QLab-saved cart: unlicensed QLab refuses `/new cart`), so a pair is read either way round and a cue without a readable tile takes the first free one |
+| A top-level list's or cart's `number`, `notes`, `colorName`, `flagged`, `armed`, `autoLoad` and its trigger keys (as a cue's, below) | the list's `number` and `settings`; ones that cannot be read are a new list's, with a note, its cues kept | assumed: a list is a `GroupCue` in the file and has a cue's keys; the built-in test |
 | `GroupCue` mode 5 inside a list | unsupported, reason `cart`; a placeholder | QLab only makes carts at the top level |
 
 ## Every cue

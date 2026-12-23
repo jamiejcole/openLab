@@ -26,6 +26,7 @@ use crate::fade_curve::{
     AudioDomain, CurvePoint, CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, FadeCueCurve,
     MAX_CURVE_POINTS,
 };
+use crate::list_settings::ListSettings;
 use crate::mic::{InputDevice, InputPatch, MAX_INPUT_CHANNEL, MAX_MIC_CHANNELS};
 use crate::model::{
     CueId, CueList, CueListId, DeviceOutputLevel, InputPatchId, NetworkPatch, NetworkPatchId,
@@ -791,20 +792,59 @@ impl Converter<'_, '_> {
             } else {
                 None
             };
+            let (number, settings) = self.list_settings(&f, &name)?;
             lists.push(CueList {
                 id,
                 name,
-                number: None,
+                number,
                 cues,
                 timecode: Default::default(),
                 cart,
-                settings: Default::default(),
+                settings: Box::new(settings),
             });
         }
         if !lists.is_empty() {
             ws.cue_lists = lists;
         }
         Ok(())
+    }
+
+    /// A list's or cart's number and own settings, read as a cue's are (a list is a cue in the
+    /// file). Ones that cannot be read are a new list's, with a note: its cues still come.
+    fn list_settings(
+        &mut self,
+        f: &Fields<'_>,
+        name: &str,
+    ) -> Result<(Option<String>, ListSettings), QlabError> {
+        let mark = self.mark();
+        match self.read_list_settings(f) {
+            Err(QlabError::Damaged(_) | QlabError::NotKeyedArchive | QlabError::NotPlist) => {
+                self.roll_back(mark);
+                let detail = format!(
+                    "The number, notes and triggers of cue list \u{201c}{name}\u{201d} could not be \
+                     read, so they were not kept."
+                );
+                self.note(None, QlabNoteKind::Structure, detail);
+                Ok((None, ListSettings::default()))
+            }
+            other => other,
+        }
+    }
+
+    fn read_list_settings(
+        &mut self,
+        f: &Fields<'_>,
+    ) -> Result<(Option<String>, ListSettings), QlabError> {
+        let ar = self.ar;
+        let common = self.common(f)?;
+        let mut cue = base_cue(CueId(uuid::Uuid::nil()), &common);
+        cue.color = colour(ar.string(f.get("colorName"))?.as_deref());
+        cue.flagged = ar.boolean(f.get("flagged"))?.unwrap_or(false);
+        cue.armed = ar.boolean(f.get("armed"))?.unwrap_or(true);
+        cue.auto_load = ar.boolean(f.get("autoLoad"))?.unwrap_or(false);
+        self.triggers(f, &common, &mut cue)?;
+        let number = Some(common.number).filter(|n| !n.is_empty());
+        Ok((number, ListSettings::from_cue(cue)))
     }
 
     /// The tile of each of a cart's cues: `cartUniqueIDs` pairs a tile with a cue's unique id,
