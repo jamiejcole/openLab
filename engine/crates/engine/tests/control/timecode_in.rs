@@ -1163,3 +1163,75 @@ fn incoming_timecode_switched_off_holds_every_workspace() {
     both.sort_unstable();
     assert_eq!(both, vec![id(1), id(4)]);
 }
+
+/// A cue the code's stop paused is still that stop's after the switch goes off and on: the code
+/// returning resumes it where it stood, or starts it again from a rewound time.
+#[test]
+fn the_timecode_input_switch_keeps_a_cue_the_codes_stop_paused() {
+    let rate = TimecodeRate::Fps30Nd;
+    for back in ["1:00:01:00", "0:59:59:00"] {
+        let mut wave = ltc(rate, "0:59:59:00", 2.0);
+        wave.extend(silence(1.0));
+        wave.extend(ltc(rate, back, 2.0));
+        let sync = ltc_sync(TimecodeFormat::Fps30Nd);
+        let mut r = ltc_rig(vec![timed(1, "1:00:00:00", 30.0)], sync, wave);
+        run_secs(&mut r, 2.8);
+        assert_eq!(r.state(1), CueState::Paused, "{back}");
+        input_override(&mut r, true);
+        input_override(&mut r, false);
+        run_secs(&mut r, 2.0);
+        assert_eq!(r.state(1), CueState::Running, "{back}");
+    }
+}
+
+/// Code that ran on unbroken while the switch was off: no cue taken before fires again, ended or
+/// stopped by hand, and a cue passed while off follows the list's on-start choice, once.
+#[test]
+fn switching_timecode_input_off_and_on_fires_no_cue_twice() {
+    for (on_start, after) in [
+        (TimecodeStart::AllEarlier, vec![1, 2, 3, 4]),
+        (TimecodeStart::DoNotStart, vec![1, 2, 3]),
+    ] {
+        let mut sync = ltc_sync(TimecodeFormat::Fps30Nd);
+        sync.on_start = on_start;
+        let cues = vec![
+            timed(1, "1:00:00:00", 0.5),
+            timed(2, "1:00:01:00", 0.5),
+            timed(3, "1:00:02:00", 30.0),
+            timed(4, "1:00:04:00", 0.2),
+        ];
+        let wave = ltc(TimecodeRate::Fps30Nd, "0:59:59:00", 8.0);
+        let mut r = ltc_rig(cues, sync, wave);
+        run_secs(&mut r, 4.5);
+        r.s.transport(openlab_core::protocol::TransportAction::Stop {
+            cue: id(3),
+            fade_out: None,
+        });
+        input_override(&mut r, true);
+        run_secs(&mut r, 1.0);
+        input_override(&mut r, false);
+        run_secs(&mut r, 1.0);
+        let want: Vec<CueId> = after.into_iter().map(id).collect();
+        assert_eq!(fired(&r), want, "{on_start:?}");
+        assert_eq!(r.state(3), CueState::Idle, "{on_start:?}");
+    }
+}
+
+/// Code that stopped and started again further back while the switch was off: nothing happens
+/// until it is on, then the cues from the rewound time that the code has passed start, once.
+#[test]
+fn a_rewind_while_timecode_input_is_off_is_taken_when_it_is_on() {
+    let rate = TimecodeRate::Fps30Nd;
+    let mut wave = ltc(rate, "0:59:59:00", 3.0);
+    wave.extend(silence(1.0));
+    wave.extend(ltc(rate, "0:59:59:00", 4.0));
+    let cues = vec![timed(1, "1:00:00:00", 0.5), timed(2, "1:00:05:00", 30.0)];
+    let mut r = ltc_rig(cues, ltc_sync(TimecodeFormat::Fps30Nd), wave);
+    run_secs(&mut r, 2.0);
+    input_override(&mut r, true);
+    run_secs(&mut r, 4.0);
+    assert_eq!(fired(&r), vec![id(1)]);
+    input_override(&mut r, false);
+    run_secs(&mut r, 1.0);
+    assert_eq!(fired(&r), vec![id(1), id(1)]);
+}
