@@ -987,7 +987,10 @@ extension MidiTests {
             self.app?.overrides.panel?.close()
             self.app?.timecodeStatus.window?.close()
         }
-        await soon("the switch follows the engine") { self.app.overrides.timecodeInputSwitch.isEnabled }
+        await soon("the switch follows the engine") {
+            try? await self.play(0.3)
+            return self.app.overrides.timecodeInputSwitch.isEnabled
+        }
         app.overrides.timecodeInputSwitch.performClick(nil)
         await soon("the footer says so") {
             try? await self.play(0.3)
