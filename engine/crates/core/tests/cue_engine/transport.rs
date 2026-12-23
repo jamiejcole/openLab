@@ -2474,10 +2474,21 @@ fn stops_given_together_do_what_they_do_one_by_one() {
     };
     for round in 0..40usize {
         // Another selection, order and mix of fades each time.
-        let stops: Vec<(CueId, Option<FadeSpec>)> = (0..all.len())
+        let stops: Vec<Input> = (0..all.len())
             .map(|i| (i * 3 + round) % all.len())
             .filter(|i| (round >> (i % 5)) & 1 == 0 || i % 3 == round % 3)
-            .map(|i| (id(all[i]), fade((i + round).is_multiple_of(4))))
+            .map(|i| {
+                let cue = id(all[i]);
+                match (i + round) % 6 {
+                    0 => Input::Pause { cue },
+                    1 => Input::PanicCue { cue },
+                    2 => Input::PanicCueInBatch { cue },
+                    n => Input::Stop {
+                        cue,
+                        fade_out: fade(n == 3),
+                    },
+                }
+            })
             .collect();
         let mut runs = [false, true].map(|together| {
             let mut engine = CueEngine::new(EngineConfig::new(1000, 10, 7).unwrap());
@@ -2486,11 +2497,11 @@ fn stops_given_together_do_what_they_do_one_by_one() {
             }
             let mut out = Vec::new();
             if together {
-                let stops = stops.clone();
-                out.extend(engine.handle(&ws, Input::StopEach { stops }, 600));
+                let inputs = stops.clone();
+                out.extend(engine.handle(&ws, Input::Each { inputs }, 600));
             } else {
-                for &(cue, fade_out) in &stops {
-                    out.extend(engine.handle(&ws, Input::Stop { cue, fade_out }, 600));
+                for stop in &stops {
+                    out.extend(engine.handle(&ws, stop.clone(), 600));
                 }
             }
             for now in (700..9000).step_by(100) {

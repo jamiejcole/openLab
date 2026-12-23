@@ -127,9 +127,9 @@ pub enum Input {
     HardStop {
         cue: CueId,
     },
-    /// Several [`Input::Stop`]s at one moment, in order (Stop Selected).
-    StopEach {
-        stops: Vec<(CueId, Option<FadeSpec>)>,
+    /// Several stops, pauses or panics of a cue at one moment, in order (Stop Selected).
+    Each {
+        inputs: Vec<Input>,
     },
     Pause {
         cue: CueId,

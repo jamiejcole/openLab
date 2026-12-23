@@ -4,37 +4,38 @@
 //!
 //! What a guest sends takes effect in the order it was sent, so a cue it disarmed is disarmed
 //! when its next GO comes. Two things leave the order:
-//! - A stop goes ahead of everything. One of the whole show also calls off the guest's starts
-//!   still waiting; one of a cue is made again in its place if a start waits before it, so that
-//!   start does not come after the stop meant for it.
+//! - A stop goes ahead of everything, once, and calls off the guest's starts that were sent
+//!   before it, still wait and may be the ones it was meant for ([`may_start`]). A panic or
+//!   another stop of the whole show waits in no queue at all.
 //! - What only reads the show, or saves it, waits for what was sent before it and holds nothing
 //!   up behind it.
 //!
 //! A wake's work is bounded by what it costs: a GO that comes meanwhile waits for it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use openlab_core::protocol::{ClientMessage, ErrorCode, Request, RequestId, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, Outcome, Request, RequestId, ServerMessage, TransportAction,
+};
 use openlab_core::{
-    CollabRights, CueEngine, CueId, CueState, GuestClass, GuestCx, GuestId, GuestRefusal,
-    MAX_GUEST_EDIT, MediaRef, admit, edit_cost, message_class, release_only_stops,
+    CollabRights, CueId, CueIndex, GuestClass, GuestCx, GuestId, GuestRefusal, MAX_GUEST_EDIT,
+    MediaRef, admit, edit_cost, message_class, release_only_stops,
 };
 
 use super::super::docs::folder_of;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
-use super::seat::{rest_after, stopped_cues};
+use super::seat::{ShowStop, rest_after, stopped_cues};
 use super::{Checking, HostClock, Pace};
 
 /// A wake's work for guests ends once it took this long; a piece begun is finished.
 const TIME_PER_WAKE: Duration = Duration::from_millis(2);
 /// The most of it whatever the clock says: starts and playhead moves, and cues stopped.
 const STARTS_PER_WAKE: usize = 4;
-const STOPS_PER_WAKE: usize = 500;
-/// Cues of one batch stopped before the clock is looked at.
-const STOPS_AT_ONCE: usize = 100;
+const STOPS_PER_WAKE: usize = 1000;
 /// What starting several cues in one message may cost, in cues started while nothing runs: the
 /// cues of a batch start on one sample, so it cannot be spread.
 const MAX_START_WORK: usize = 250;
@@ -58,8 +59,6 @@ pub(super) struct Waiting {
     pub(super) sent: Option<u64>,
     /// The guest is told how it went.
     pub(super) answered: bool,
-    /// A stop that is begun, or was made already and is made again in its place.
-    pub(super) begun: bool,
 }
 
 /// One wake's work so far.
@@ -100,25 +99,103 @@ fn started(action: &TransportAction) -> Vec<CueId> {
     }
 }
 
-/// What is left to do of a stop that was made once already, ahead of a start sent before it:
-/// a cue that fades out is not stopped twice, which would cut it.
-fn still_to_stop(action: TransportAction, engine: &CueEngine) -> Option<TransportAction> {
-    let plays = |cue: CueId| {
-        let state = engine.state(cue);
-        state.is_active() && state != CueState::Stopping
-    };
+/// Whether `action` can start something that a stop sent after it was meant for. `stopped`: the
+/// cues that stop names; `None`: everything. A playhead move or a load starts nothing.
+fn may_start(action: &TransportAction, stopped: Option<&Stopped<'_>>) -> bool {
     match action {
-        TransportAction::Batch { mut actions } => {
-            actions.retain(|a| a.batch_cue().is_some_and(plays));
-            (!actions.is_empty()).then_some(TransportAction::Batch { actions })
+        TransportAction::Start { cue }
+        | TransportAction::Resume { cue }
+        | TransportAction::Preview { cue }
+        // One that waits here starts its cue again.
+        | TransportAction::TriggerReleased { cue } => stopped.is_none_or(|s| s.touches(*cue)),
+        // Which cue it starts is not known before it does.
+        TransportAction::Go { .. } | TransportAction::GoFrom { .. } | TransportAction::ResumeAll => {
+            stopped.is_none_or(|s| !s.release)
         }
-        TransportAction::TriggerReleased { .. } => Some(action),
-        action => action.batch_cue().is_some_and(plays).then_some(action),
+        TransportAction::Batch { actions } => actions.iter().any(|a| may_start(a, stopped)),
+        _ => false,
+    }
+}
+
+/// The cues a stop names.
+struct Stopped<'a> {
+    cues: HashSet<CueId>,
+    /// It is the end of a press, so it is meant for the start that names its cue.
+    release: bool,
+    index: &'a CueIndex,
+}
+
+impl<'a> Stopped<'a> {
+    fn by(stop: &TransportAction, index: &'a CueIndex) -> Self {
+        let (cues, release) = match stop {
+            TransportAction::Batch { actions } => {
+                let cues = actions.iter().filter_map(TransportAction::batch_cue);
+                (cues.collect(), false)
+            }
+            TransportAction::TriggerReleased { cue } => (HashSet::from([*cue]), true),
+            stop => (stop.batch_cue().into_iter().collect(), false),
+        };
+        Self {
+            cues,
+            release,
+            index,
+        }
+    }
+
+    /// Whether `cue`, what it is in or what is in it is stopped.
+    fn touches(&self, cue: CueId) -> bool {
+        self.cues.contains(&cue)
+            || self.index.ancestors(cue).any(|at| self.cues.contains(&at))
+            || (self.cues.iter()).any(|stopped| self.index.ancestors(*stopped).any(|at| at == cue))
     }
 }
 
 impl Control {
-    /// Carries out the stops that wait, the guests in turn.
+    /// Carries out the guests' stops of the whole show, all of them and before anything else.
+    pub(super) fn guest_show_stops(&mut self) {
+        // What several ask for at once is done as often as does anything, and answered to each.
+        let mut done: HashMap<(DocId, ShowStop), (usize, Option<Outcome>)> = HashMap::new();
+        for guest in self.eng.guests.in_turn() {
+            let Some(seat) = self.eng.guests.seat(guest) else {
+                continue;
+            };
+            let stops = std::mem::take(&mut *crate::lock(&seat.shared.show_stops));
+            seat.called_off = seat.called_off.max(stops.seq);
+            let (doc, to) = (seat.doc, seat.to.clone());
+            for (stop, times) in stops.asked {
+                let message = ClientMessage::Transport {
+                    id: RequestId(0),
+                    action: stop.action(),
+                };
+                let mut outcome = None;
+                match self.admit_guest_message(guest, message.clone(), u64::MAX) {
+                    Err(refusal) => outcome = Some(Outcome::Error(refusal.into())),
+                    Ok(_) => {
+                        for _ in 0..times {
+                            if done.get(&(doc, stop)).is_some_and(|d| d.0 >= stop.most()) {
+                                break;
+                            }
+                            let (answer, mut answered) = reply_channel();
+                            self.guest_transport(guest, message.clone(), u64::MAX, Some(&answer));
+                            let entry = done.entry((doc, stop)).or_default();
+                            entry.0 += 1;
+                            if let Ok(ServerMessage::Result { outcome, .. }) = answered.try_recv() {
+                                entry.1 = Some(outcome);
+                            }
+                        }
+                    }
+                }
+                let outcome = outcome.or_else(|| done.get(&(doc, stop))?.1.clone());
+                for (_, id) in stops.ids.iter().filter(|(kind, _)| *kind == stop) {
+                    if let Some(outcome) = outcome.clone() {
+                        reply(&to, ServerMessage::Result { id: *id, outcome });
+                    }
+                }
+            }
+        }
+    }
+
+    /// Carries out the stops that wait, each whole and the guests in turn.
     pub(super) fn guest_stops(&mut self, wake: &mut Wake<'_>) {
         let mut left = STOPS_PER_WAKE;
         let mut waiting = self.eng.guests.in_turn();
@@ -127,97 +204,57 @@ impl Control {
                 if left == 0 || wake.over() {
                     return false;
                 }
-                let Some(cues) = self.next_stop(guest, wake.clock, left.min(STOPS_AT_ONCE)) else {
+                let Some(cues) = self.next_stop(guest, wake.clock) else {
                     return false;
                 };
                 wake.any = true;
-                left = left.saturating_sub(cues.max(1));
+                left = left.saturating_sub(cues);
                 true
             });
         }
     }
 
-    /// The next stop of a guest's, up to `max` cues of a batch, and how many it was. `None`:
-    /// none waits.
-    fn next_stop(&mut self, guest: GuestId, clock: &HostClock, max: usize) -> Option<usize> {
+    /// Carries out a guest's next stop: how many cues it names. `None`: none waits.
+    fn next_stop(&mut self, guest: GuestId, clock: &HostClock) -> Option<usize> {
         let seat = self.eng.guests.seat(guest)?;
-        let mut stop = seat.stops.pop_front()?;
+        let stop = seat.stops.pop_front()?;
+        let doc = seat.doc;
         let ClientMessage::Transport { action, .. } = &stop.message else {
-            return Some(0);
+            return Some(1);
         };
-        if !stop.begun {
-            seat.shared.stop_begun(action);
-            let doc = seat.doc;
-            let show = (self.docs.iter().find(|d| d.id == doc)).map(|d| d.model.ws());
-            if show.is_some_and(|ws| message_class(&stop.message, ws) == GuestClass::Run) {
-                // Letting go of this cue starts it again: no stop, and in its place.
-                self.eng.guests.seat(guest)?.put_in_order(stop);
-                return Some(0);
-            }
-            self.overtake(guest, &stop);
-            stop.begun = true;
-        }
-        let ClientMessage::Transport { id, action } = &mut stop.message else {
-            return Some(0);
-        };
-        if let TransportAction::Batch { actions } = action
-            && actions.len() > max
-        {
-            let rest = actions.split_off(max);
-            let part = ClientMessage::Transport {
-                id: *id,
-                action: action.clone(),
-            };
-            let (unread, _) = reply_channel();
-            // Refused, the rest is refused too, and that is answered.
-            self.guest_transport(guest, part, clock.age_ms(stop.sent), Some(&unread));
-            *action_of(&mut stop.message)? = TransportAction::Batch { actions: rest };
-            self.eng.guests.seat(guest)?.stops.push_front(stop);
-            return Some(max);
-        }
         let cues = stopped_cues(action);
+        seat.shared.cue_stops.fetch_sub(cues, Ordering::AcqRel);
+        let show = self.docs.iter().find(|d| d.id == doc)?;
+        if message_class(&stop.message, show.model.ws()) == GuestClass::Run {
+            // Letting go of this cue starts it again: no stop, and in its place.
+            self.eng.guests.seat(guest)?.put_in_order(stop);
+            return Some(cues);
+        }
+        // The starts sent before it that it may be meant for would come after it.
+        let stopped = Stopped::by(action, show.media.index());
+        let seat = self.eng.guests.seat(guest)?;
+        let effects = std::mem::take(&mut seat.effects);
+        let (off, left): (VecDeque<Waiting>, _) = effects.into_iter().partition(|w| {
+            w.seq < stop.seq
+                && matches!(&w.message, ClientMessage::Transport { action, .. }
+                    if may_start(action, Some(&stopped)))
+        });
+        seat.effects = left;
+        for start in off {
+            self.call_off(guest, &start);
+        }
         self.do_transport(guest, stop, clock);
         Some(cues)
     }
 
-    /// What a stop going ahead means for the starts sent before it.
-    fn overtake(&mut self, guest: GuestId, stop: &Waiting) {
-        let ClientMessage::Transport { action, .. } = &stop.message else {
-            return;
-        };
-        let Some(seat) = self.eng.guests.seat(guest) else {
-            return;
-        };
-        let is_start =
-            |w: &Waiting| w.seq < stop.seq && matches!(w.message, ClientMessage::Transport { .. });
-        if !seat.effects.iter().any(is_start) {
-            return;
+    /// Answers a start that is not carried out for a stop sent after it.
+    fn call_off(&mut self, guest: GuestId, start: &Waiting) {
+        if start.answered
+            && let Some((_, id, to)) = self.sender(guest, &start.message)
+        {
+            let text = "it was still waiting when it was stopped";
+            fail(&to, id, ErrorCode::CommandRefused, text);
         }
-        if stopped_cues(action) > 0 {
-            seat.put_in_order(Waiting {
-                seq: stop.seq,
-                message: stop.message.clone(),
-                sent: stop.sent,
-                answered: false,
-                begun: true,
-            });
-            return;
-        }
-        if matches!(action, TransportAction::StopPreview { .. }) {
-            return;
-        }
-        let to = seat.to.clone();
-        seat.effects.retain(|w| {
-            let off = is_start(w);
-            if off
-                && w.answered
-                && let Some(id) = w.message.request_id()
-            {
-                let text = "it was still waiting when everything was stopped";
-                fail(&to, id, ErrorCode::CommandRefused, text);
-            }
-            !off
-        });
     }
 
     fn do_transport(&mut self, guest: GuestId, waiting: Waiting, clock: &HostClock) {
@@ -365,24 +402,22 @@ impl Control {
     }
 
     fn ordered_transport(&mut self, guest: GuestId, clock: &HostClock) {
-        let next =
-            (self.eng.guests.seat(guest)).and_then(|s| Some((s.doc, s.effects.pop_front()?)));
-        let Some((doc, mut waiting)) = next else {
+        let next = (self.eng.guests.seat(guest))
+            .and_then(|s| Some((s.doc, s.called_off, s.effects.pop_front()?)));
+        let Some((doc, called_off, waiting)) = next else {
             return;
         };
         let Some(engine) = (self.docs.iter().find(|d| d.id == doc)).map(|d| d.model.engine())
         else {
             return;
         };
-        let Some(action) = action_of(&mut waiting.message) else {
+        let ClientMessage::Transport { action, .. } = &waiting.message else {
             return;
         };
-        if waiting.begun {
-            let Some(left) = still_to_stop(action.clone(), engine) else {
-                return;
-            };
-            *action = left;
-        } else if let TransportAction::Batch { actions } = action {
+        if waiting.seq < called_off && may_start(action, None) {
+            return self.call_off(guest, &waiting);
+        }
+        if let TransportAction::Batch { actions } = action {
             // Each looks at every cue that runs, those before it among them.
             let runs = engine.runs().saturating_add(actions.len());
             if actions.len().saturating_mul(1 + runs / 100) > MAX_START_WORK {
@@ -495,7 +530,6 @@ impl Control {
                         message: sent,
                         sent: sent_at,
                         answered: true,
-                        begun: false,
                     };
                     return self.check_files(guest, waiting, (folder, new_files), now);
                 }
@@ -634,12 +668,5 @@ impl Control {
             }
             _ => reply(&to, failed(id, GuestRefusal::HostOnly.into())),
         }
-    }
-}
-
-fn action_of(message: &mut ClientMessage) -> Option<&mut TransportAction> {
-    match message {
-        ClientMessage::Transport { action, .. } => Some(action),
-        _ => None,
     }
 }

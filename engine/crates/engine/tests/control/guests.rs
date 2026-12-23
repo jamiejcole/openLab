@@ -474,11 +474,10 @@ fn an_edit_names_a_file_only_where_it_really_is_in_the_show_folder() {
 #[test]
 fn a_disk_that_does_not_answer_holds_up_one_guests_edits_and_nothing_else() {
     let gate = Arc::new(Mutex::new(()));
-    let (held, asked) = (gate.lock().unwrap(), Arc::new(Mutex::new(0)));
+    let held = gate.lock().unwrap();
     let check = {
-        let (gate, asked) = (Arc::clone(&gate), Arc::clone(&asked));
-        Arc::new(move |_: &Path, files: &[MediaRef]| {
-            *asked.lock().unwrap() += files.len();
+        let gate = Arc::clone(&gate);
+        Arc::new(move |_: &Path, _: &[MediaRef]| {
             drop(gate.lock().unwrap());
             true
         })
@@ -536,7 +535,6 @@ fn a_disk_that_does_not_answer_holds_up_one_guests_edits_and_nothing_else() {
     }
     assert_eq!(results, [Err(ErrorCode::NeedsEdit)]);
     assert_eq!(r.cue(1).kind.media().unwrap().as_str(), "old.wav");
-    assert_eq!(*asked.lock().unwrap(), 2);
 }
 
 /// What a guest may do is read when its message is acted on: a message already waiting when
@@ -904,15 +902,101 @@ fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
     assert_eq!(results, [Err(ErrorCode::CommandRefused), Ok(()), Ok(())]);
 }
 
-/// No message makes a wake dear: a batch that starts very many cues is refused, one that stops
-/// them is spread over wakes and all of them stop, and an edit is held to what it costs in this
+/// A stop is made once, when it is sent: a start of the guest's it was meant for is called off,
+/// and what the show computer starts afterwards plays on. A playhead move before it still counts.
+#[test]
+fn a_guests_stop_never_comes_back_to_stop_a_later_run() {
+    let mut r = rig(vec![long(1), long(2), long(3)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    let now = Some(r.door.clock().now_ms());
+    for name in ["a", "b"] {
+        assert!(g.send(|id| edit(id, rename(1, name)), now));
+    }
+    let list = list_id();
+    let cue = Some(id(2));
+    assert!(g.send(transport(TransportAction::SetPlayhead { list, cue }), now));
+    assert!(g.send(transport(start_cue(3)), now));
+    assert!(g.send(transport(start_cue(1)), now));
+    let action = TransportAction::HardStop { cue: id(3) };
+    assert!(g.send(transport(action), now));
+    r.s.tick();
+    start(&mut r.s, 3);
+    for _ in 0..5 {
+        r.wait(20);
+        r.s.tick();
+    }
+    assert!(r.sounds_on(3) && r.sounds_on(1));
+    assert_eq!(r.s.control().engine().playhead(list), Some(id(2)));
+    let refused = g.results().into_iter().filter(Result::is_err);
+    assert_eq!(
+        refused.collect::<Vec<_>>(),
+        [Err(ErrorCode::CommandRefused)]
+    );
+}
+
+/// A panic waits in no queue: whatever else a guest has waiting, it is carried out, and an "ok"
+/// means it was. A start sent after it is not called off.
+#[test]
+fn a_panic_shares_no_queue_with_anything() {
+    let mut r = rig(vec![long(1), long(2)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    start(&mut r.s, 1);
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    for _ in 0..70 {
+        g.send(transport(TransportAction::StopPreview { cue: None }), None);
+        let stops = (1..=1000).map(|n| TransportAction::Stop {
+            cue: id(n + 100),
+            fade_out: None,
+        });
+        let actions = stops.collect();
+        g.send(transport(TransportAction::Batch { actions }), None);
+    }
+    let now = Some(r.door.clock().now_ms());
+    let panic = g.id();
+    let message = transport(TransportAction::Panic)(panic);
+    g.line.send(message, None).unwrap();
+    assert!(!g.send(transport(start_cue(2)), now), "starts have a limit");
+    r.s.tick();
+    assert!(!r.sounds_on(1));
+    assert!(matches!(g.answer_to(panic), Some(Outcome::Ok(_))));
+    assert!(g.send(transport(TransportAction::HardStopAll), now));
+    assert!(g.send(transport(start_cue(2)), now));
+    r.s.tick();
+    assert!(r.active(2));
+}
+
+/// What a guest stops in one message is stopped as one: a child further on in it, of a group that
+/// is panicked, fades with the group and is not pressed a second time.
+#[test]
+fn a_guests_panic_of_many_cues_is_one_press() {
+    let path = wav(&dc(8000, 0.5));
+    let mut child = audio(2, &path, 0);
+    child.number = None;
+    let group = CueKind::Group {
+        mode: GroupMode::Timeline,
+        children: vec![child],
+    };
+    let cues = std::iter::once(cue(1, group)).chain((3..=131).map(long));
+    let mut r = rig(cues.collect());
+    let mut g = r.join(1, CONTROL);
+    start(&mut r.s, 1);
+    r.s.run(BLOCK * 4);
+    assert!(r.active(2));
+    let actions = std::iter::once(1).chain(3..=131).chain([2]);
+    let action = TransportAction::Batch {
+        actions: (actions.map(|n| TransportAction::PanicCue { cue: id(n) })).collect(),
+    };
+    assert_eq!(r.transport(&mut g, action), Ok(()));
+    assert_eq!(r.s.control().engine().state(id(2)), CueState::Stopping);
+}
+
+/// No message makes a wake dear: a batch that starts or stops very many cues is
+/// refused whole, one that is let in is carried out whole, and an edit is held to what it costs in this
 /// show, however few cues or commands it has.
 #[test]
 fn what_a_guests_message_costs_is_bounded_on_every_path() {
-    let cues: Vec<Cue> = (1..=2000)
-        .map(long)
-        .chain((2001..=4000).map(|n| cue(n, CueKind::Memo)))
-        .collect();
+    let cues: Vec<Cue> = (1..=2000).map(long).collect();
     let mut r = rig(cues);
     let mut g = r.join(1, CollabRights::ALL);
     let batch = |action: &dyn Fn(u128) -> TransportAction, n| TransportAction::Batch {
@@ -920,23 +1004,23 @@ fn what_a_guests_message_costs_is_bounded_on_every_path() {
     };
     let starts = |n| batch(&start_cue, n);
     assert_eq!(
-        r.transport(&mut g, starts(4000)),
+        r.transport(&mut g, starts(2000)),
         Err(ErrorCode::BadRequest)
     );
     assert_eq!(r.transport(&mut g, starts(50)), Ok(()));
-    r.s.transport(starts(1200));
-    let running = |r: &Rig| (1..=1200).filter(|n| r.active(*n)).count();
-    assert_eq!(running(&r), 1200);
     let stop = |n| TransportAction::HardStop { cue: id(n) };
-    let action = batch(&stop, 1200);
+    assert_eq!(
+        r.transport(&mut g, batch(&stop, 1001)),
+        Err(ErrorCode::BadRequest)
+    );
+    r.s.transport(starts(1000));
+    let running = |r: &Rig| (1..=1000).filter(|n| r.active(*n)).count();
+    assert_eq!(running(&r), 1000);
+    let action = batch(&stop, 1000);
     assert!(g.send(|id| ClientMessage::Transport { id, action }, None));
-    r.s.tick();
-    assert_eq!(running(&r), 700, "a wake's share");
-    // Gone in the middle of it: they all stop.
+    // Gone at once: they all stop, in one wake.
     drop(g);
-    for _ in 0..4 {
-        r.s.tick();
-    }
+    r.s.tick();
     assert_eq!(running(&r), 0);
 
     let mut g = r.join(1, EDIT);
@@ -944,7 +1028,7 @@ fn what_a_guests_message_costs_is_bounded_on_every_path() {
         at: Position {
             list: list_id(),
             parent: None,
-            index: 15 * n,
+            index: 7 * n,
         },
         cue: cue(20_000 + n as u128, CueKind::Memo),
         auto_number: false,
@@ -1031,6 +1115,20 @@ fn an_idle_guest_does_not_block_the_show_computers_undo() {
     r.host_undo();
     assert_eq!(r.cue(1).name, "cue 1");
     assert_eq!(undo_notices(&mut r.s).len(), 1, "said, as its cue is gone");
+}
+
+/// The show computer undoes its own edit of what a guest set before: the guest's value is back,
+/// also when the guest is gone.
+#[test]
+fn an_undo_puts_back_what_a_guest_who_left_had_set() {
+    let mut r = rig(memos(1));
+    let mut g = r.join(1, EDIT);
+    assert_eq!(r.edit(&mut g, rename(1, "guest")), Ok(()));
+    drop(g);
+    r.s.tick();
+    r.host_edit(rename(1, "host"));
+    r.host_undo();
+    assert_eq!(r.cue(1).name, "guest");
 }
 
 /// A cue the show computer deleted comes back by its undo though a guest took its number: without

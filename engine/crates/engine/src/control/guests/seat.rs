@@ -8,7 +8,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
@@ -24,7 +24,7 @@ use openlab_core::{
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::inbox::{Inbox, Outgoing, ReplyRx};
-use super::super::{DocId, ProbeClock, failed, ok};
+use super::super::{DocId, ProbeClock, failed};
 use super::link::Book;
 use super::{GuestConfig, GuestMail};
 
@@ -35,10 +35,10 @@ const MAX_OTHERS: usize = 8;
 /// A stop is never refused for these limits. Past this many of a guest's whose answers it has not
 /// read, the next ones are carried out and not answered.
 const MAX_STOP_ANSWERS: usize = 64;
-/// One guest's stops the control thread has not got to: of the whole show, past which another
-/// adds nothing to those on their way, and of single cues, which only a guest that sends more
-/// than the loop can carry out for a second gets to.
-const MAX_SHOW_STOPS_WAITING: usize = 64;
+/// Cues one message may stop: it is carried out whole, in one wake.
+const MAX_CUES_STOPPED: usize = 1000;
+/// Cues to stop that one guest's messages may name before the control thread gets to them: some
+/// wakes' worth. The stops of the whole show do not count, and wait for none of these.
 const MAX_CUE_STOPS_WAITING: usize = 16_384;
 /// Joins the control thread has not answered yet, over all links.
 const MAX_JOINS_WAITING: usize = 16;
@@ -210,48 +210,71 @@ pub(super) struct UndoState {
 #[derive(Debug, Default)]
 pub(super) struct Shared {
     in_flight: Mutex<VecDeque<(RequestId, Lane)>>,
-    /// Stops handed in and not begun: of the whole show, and cues of the others.
-    pub(super) show_stops: AtomicUsize,
+    /// The stops of the whole show the guest asked for and the control thread has not taken.
+    pub(super) show_stops: Mutex<ShowStops>,
+    /// Cues the stops handed in name.
     pub(super) cue_stops: AtomicUsize,
+    /// Messages sent: each has its place among the guest's by this.
+    sent: AtomicU64,
     pub(super) undo: Mutex<UndoState>,
     /// The guest's place is gone.
     pub(super) over: AtomicBool,
 }
 
-impl Shared {
-    /// Counts a stop in; `false`: too many are waiting.
-    fn take_stop(&self, stop: &TransportAction) -> bool {
-        let (count, more, max) = match stopped_cues(stop) {
-            0 => (&self.show_stops, 1, MAX_SHOW_STOPS_WAITING),
-            cues => (&self.cue_stops, cues, MAX_CUE_STOPS_WAITING),
-        };
-        count
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n.saturating_add(more) <= max).then_some(n.saturating_add(more))
-            })
-            .is_ok()
+/// A stop of everything that plays.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum ShowStop {
+    PauseAll,
+    StopAll,
+    HardStopAll,
+    Panic,
+}
+
+impl ShowStop {
+    fn of(message: &ClientMessage) -> Option<Self> {
+        match message {
+            ClientMessage::Transport { action, .. } => match action {
+                TransportAction::PauseAll => Some(Self::PauseAll),
+                TransportAction::StopAll => Some(Self::StopAll),
+                TransportAction::HardStopAll => Some(Self::HardStopAll),
+                TransportAction::Panic => Some(Self::Panic),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
-    /// The control thread has got to a stop.
-    pub(super) fn stop_begun(&self, stop: &TransportAction) {
-        let (count, less) = match stopped_cues(stop) {
-            0 => (&self.show_stops, 1),
-            cues => (&self.cue_stops, cues),
-        };
-        let _ = count.try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-            Some(n.saturating_sub(less))
-        });
+    pub(super) fn action(self) -> TransportAction {
+        match self {
+            Self::PauseAll => TransportAction::PauseAll,
+            Self::StopAll => TransportAction::StopAll,
+            Self::HardStopAll => TransportAction::HardStopAll,
+            Self::Panic => TransportAction::Panic,
+        }
+    }
+
+    /// How often at one moment does more than once: a second panic cuts the fade of the first.
+    pub(super) fn most(self) -> usize {
+        if self == Self::Panic { 2 } else { 1 }
     }
 }
 
-/// How many cues a stop names; 0: it is of the whole show.
+/// The stops of the whole show one guest asked for since the control thread last looked. They
+/// wait in no queue, so nothing it sent, and no number of them, keeps one out: a kind asked for
+/// more often than does anything is done as often as does.
+#[derive(Debug, Default)]
+pub(super) struct ShowStops {
+    /// Each kind asked for and how often, in the order first asked for.
+    pub(super) asked: Vec<(ShowStop, usize)>,
+    /// Who is to be answered.
+    pub(super) ids: Vec<(ShowStop, RequestId)>,
+    /// The place of the last among the guest's messages: starts sent before it are called off.
+    pub(super) seq: u64,
+}
+
+/// How many cues a stop names.
 pub(super) fn stopped_cues(stop: &TransportAction) -> usize {
     match stop {
-        TransportAction::Panic
-        | TransportAction::StopAll
-        | TransportAction::HardStopAll
-        | TransportAction::PauseAll
-        | TransportAction::StopPreview { cue: None } => 0,
         TransportAction::Batch { actions } => actions.len(),
         _ => 1,
     }
@@ -332,7 +355,27 @@ impl GuestLine {
             let error = ErrorBody::new(ErrorCode::NoAccess, "the show is not shared any more");
             return Err(refused_here(id, error));
         }
+        let seq = self.shared.sent.fetch_add(1, Ordering::AcqRel) + 1;
         let lane = Lane::of(&message);
+        if let ClientMessage::Transport { action, .. } = &message
+            && lane == Lane::Stop
+            && ShowStop::of(&message).is_none()
+        {
+            let cues = stopped_cues(action);
+            if cues > MAX_CUES_STOPPED {
+                let text = format!("one message can stop at most {MAX_CUES_STOPPED} cues");
+                return Err(refused_here(
+                    id,
+                    ErrorBody::new(ErrorCode::BadRequest, text),
+                ));
+            }
+            let count =
+                |waiting: usize| Some(waiting + cues).filter(|all| *all <= MAX_CUE_STOPS_WAITING);
+            let stops = &self.shared.cue_stops;
+            if (stops.try_update(Ordering::AcqRel, Ordering::Acquire, count)).is_err() {
+                return Err(refused_here(id, busy()));
+            }
+        }
         let answered = {
             let mut in_flight = crate::lock(&self.shared.in_flight);
             let waiting = in_flight.iter().filter(|(_, l)| *l == lane).count();
@@ -345,21 +388,26 @@ impl GuestLine {
             }
             answered
         };
-        if let ClientMessage::Transport { action, .. } = &message
-            && lane == Lane::Stop
-            && !self.shared.take_stop(action)
-        {
-            crate::lock(&self.shared.in_flight).retain(|(of, _)| *of != id);
-            // Of the whole show: those on their way do all this one would.
-            return Err(if stopped_cues(action) == 0 {
-                ok(id, None)
-            } else {
-                refused_here(id, busy())
-            });
+        if let Some(stop) = ShowStop::of(&message) {
+            let mut stops = crate::lock(&self.shared.show_stops);
+            let first = stops.asked.is_empty();
+            match stops.asked.iter_mut().find(|(kind, _)| *kind == stop) {
+                Some((_, times)) => *times = (*times + 1).min(stop.most()),
+                None => stops.asked.push((stop, 1)),
+            }
+            if answered {
+                stops.ids.push((stop, id));
+            }
+            stops.seq = seq;
+            if first {
+                let _ = self.inbox.send(Inbox::Guest(GuestMail::ShowStop));
+            }
+            return Ok(());
         }
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Message {
             guest: self.id,
             message: Box::new(message),
+            seq,
             sent,
             answered,
         }));

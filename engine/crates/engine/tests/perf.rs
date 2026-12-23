@@ -834,10 +834,12 @@ fn guest_budget(limit: Duration) {
             assert_eq!(s.control().engine().runs(), 4096);
         };
         start_all(&mut s);
-        send(&mut s, "stop of 4,096", &|id| ClientMessage::Transport {
+        send(&mut s, "stop of 1,000", &|id| ClientMessage::Transport {
             id,
-            action: batch(&waits[..4096], stop),
+            action: batch(&waits[..1000], stop),
         });
+        s.transport(TransportAction::HardStopAll);
+        s.tick();
         for (what, action) in [
             ("host: stop of 4,096", batch(&waits[..4096], stop)),
             ("host: stop all", TransportAction::StopAll),

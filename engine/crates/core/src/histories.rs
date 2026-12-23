@@ -13,8 +13,7 @@
 //!
 //! While another person can edit, adding, removing and moving are not undoable at all (as QLab 5,
 //! manual p. 330), so the places in older steps may be off by then: they are taken as near as
-//! they fit. Until a guest edits, or such an edit is made, the show computer's history is exactly
-//! a [`History`].
+//! they fit. There is one way for everyone, and for a show nobody joined: then every step fits.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::Discriminant;
@@ -72,8 +71,6 @@ pub struct Stepped {
 pub struct Histories {
     host: History,
     guests: BTreeMap<GuestId, History>,
-    /// The steps may not fit any more: a guest has edited, or an edit was made that has none.
-    loose: bool,
     /// Counts the edits, to tell which came after a step.
     clock: u64,
     changed: Changed,
@@ -116,9 +113,6 @@ impl Histories {
         weight: &mut Weight,
     ) -> Result<bool, CommandError> {
         let who = by.who;
-        if self.guests.is_empty() && who.is_none() && !by.shared {
-            return self.host.execute_within(workspace, command, key, weight);
-        }
         self.clock += 1;
         let mut slots = Vec::new();
         flat(&command).for_each(|c| each_slot(c, &mut |slot| slots.push(slot)));
@@ -145,7 +139,6 @@ impl Histories {
         let result = history.execute_entry(workspace, command, key, (weight, &footprint), entry);
         match &result {
             Ok(true) => {
-                self.loose |= who.is_some() || !entry.record;
                 self.remember(slots, who, workspace);
                 if who.is_some() {
                     self.of_mut(who)
@@ -190,16 +183,6 @@ impl Histories {
         undo: bool,
         weight: &mut Weight,
     ) -> Result<Stepped, CommandError> {
-        if who.is_none() && !self.loose {
-            let footprint = (self.peek(who, undo).map(Command::footprint)).unwrap_or_default();
-            let changed = self.host.step_within(workspace, undo, weight)?;
-            return Ok(Stepped {
-                stepped: changed,
-                changed,
-                footprint,
-                ..Stepped::default()
-            });
-        }
         let Some(step) = self.of_mut(who).take_next(undo) else {
             return Ok(Stepped::default());
         };
@@ -269,14 +252,11 @@ impl Histories {
     ) -> Result<(), CommandError> {
         // First without what somebody else has set since, all at once: as cheap as any edit,
         // and nearly always all there is to it.
-        let mut parts = Vec::new();
-        for part in flat(&step.command) {
-            parts.extend(self.without_later_values(part, step.at, who, doing));
-        }
+        let parts = self.parts_left(step, who, doing);
         if parts.is_empty() {
             return Ok(());
         }
-        let whole = match <[Command; 1]>::try_from(parts.clone()) {
+        let whole = match <[Command; 1]>::try_from(parts) {
             Ok([only]) => only,
             Err(commands) => Command::Transaction { commands },
         };
@@ -288,6 +268,7 @@ impl Histories {
             Err(_) => {}
         }
         // Something in it has no place any more: part by part, each as it fits by then.
+        let parts = self.parts_left(step, who, doing);
         for part in parts {
             let Some(part) = fitted(part, doing) else {
                 doing.out.left_out += 1;
@@ -317,6 +298,15 @@ impl Histories {
             }
         }
         Ok(())
+    }
+
+    /// The parts of `step` with what nobody else has set since. Counts what it leaves out, afresh.
+    fn parts_left(&self, step: &Step, who: Editor, doing: &mut Doing<'_>) -> Vec<Command> {
+        doing.slots.clear();
+        doing.out.left_out = 0;
+        flat(&step.command)
+            .filter_map(|part| self.without_later_values(part, step.at, who, doing))
+            .collect()
     }
 
     /// `part` of a step taken at `at`, without the values somebody but `who` set since; `None`:

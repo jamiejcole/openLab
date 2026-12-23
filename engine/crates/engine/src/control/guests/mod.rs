@@ -104,6 +104,8 @@ pub enum GuestMail {
     Message {
         guest: GuestId,
         message: Box<ClientMessage>,
+        /// Its place among the guest's messages.
+        seq: u64,
         /// When it was sent, on the [`HostClock`].
         sent: Option<u64>,
         /// The guest is told how it went.
@@ -115,6 +117,8 @@ pub enum GuestMail {
         /// Every file is in the show folder.
         inside: bool,
     },
+    /// A guest stops the whole show: the loop looks for itself what it asked for.
+    ShowStop,
     /// The guest left, or its link dropped.
     Left(GuestId),
     Remember(Remember),
@@ -149,6 +153,8 @@ struct Seat {
     stops: VecDeque<Waiting>,
     effects: VecDeque<Waiting>,
     reads: VecDeque<Waiting>,
+    /// Starts sent before this are called off: it stopped the whole show then.
+    called_off: u64,
     checking: Option<Checking>,
     /// The cues it started that letting go of the trigger stops, with the run it started.
     held: BTreeMap<CueId, RunId>,
@@ -190,7 +196,6 @@ pub(super) struct Guests {
     paces: BTreeMap<CollabKey, Pace>,
     next_id: u64,
     next_ticket: u64,
-    next_seq: u64,
     /// A read goes before the next edit.
     read_next: bool,
     /// The guest whose work was done last: the next one's turn is after it.
@@ -219,7 +224,6 @@ impl Guests {
             paces: BTreeMap::new(),
             next_id: 0,
             next_ticket: 0,
-            next_seq: 0,
             read_next: false,
             turn: None,
             rest_until: None,
@@ -250,16 +254,15 @@ impl Guests {
             GuestMail::Message {
                 guest,
                 message,
+                seq,
                 sent,
                 answered,
             } => {
-                self.next_seq += 1;
                 let waiting = Waiting {
-                    seq: self.next_seq,
+                    seq,
                     message: *message,
                     sent,
                     answered,
-                    begun: false,
                 };
                 if let Some(seat) = self.seat(guest) {
                     seat.queue_of(&waiting.message).push_back(waiting);
@@ -276,6 +279,7 @@ impl Guests {
                     checking.inside = Some(inside);
                 }
             }
+            GuestMail::ShowStop => {}
             GuestMail::Left(guest) => self.left.push(guest),
             // Dropped, and so refused, by an engine that takes no guests.
             GuestMail::Remember(new) if self.enabled() => self.remembers.push_back(new),
@@ -365,6 +369,7 @@ impl Control {
         self.review_guests();
         let mut wake = Wake::new(&clock);
         // Before it leaves: a guest's last word may be a panic.
+        self.guest_show_stops();
         self.guest_stops(&mut wake);
         self.guests_leave();
         self.guest_work(&mut wake);
@@ -544,6 +549,7 @@ impl Control {
             stops: VecDeque::new(),
             effects: VecDeque::new(),
             reads: VecDeque::new(),
+            called_off: 0,
             checking: None,
             held: BTreeMap::new(),
         });

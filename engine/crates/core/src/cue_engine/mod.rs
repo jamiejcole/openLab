@@ -715,9 +715,9 @@ impl CueEngine {
             }
             // As one after another, in one call: what every call looks at once (each running
             // cue's timers) is looked at once for all of them.
-            Input::StopEach { stops } => {
-                for (cue, fade_out) in stops {
-                    self.apply(Input::Stop { cue, fade_out }, cx);
+            Input::Each { inputs } => {
+                for input in inputs {
+                    self.apply(input, cx);
                     self.drain(cx);
                 }
             }

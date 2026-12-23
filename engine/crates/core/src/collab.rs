@@ -258,11 +258,15 @@ pub fn release_only_stops(cue: &Cue) -> bool {
         }
 }
 
-/// Whether `action` only stops or pauses, or is a release, which may: what a guest can always
-/// get through, however much else of it waits.
+/// Whether `action` only stops or pauses the show, or is a release, which may: what a guest can
+/// always get through, ahead of what else of it waits. The end of a preview is not: it belongs
+/// after the preview's start.
 pub fn may_only_stop(action: &TransportAction) -> bool {
-    matches!(action, TransportAction::TriggerReleased { .. })
-        || transport_class(action) == GuestClass::Stop
+    match action {
+        TransportAction::TriggerReleased { .. } => true,
+        TransportAction::StopPreview { .. } => false,
+        action => transport_class(action) == GuestClass::Stop,
+    }
 }
 
 fn transport_class(action: &TransportAction) -> GuestClass {
