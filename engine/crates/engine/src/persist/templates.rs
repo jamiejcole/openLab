@@ -69,7 +69,7 @@ pub fn find_template(folder: &Path, name: &str) -> io::Result<Option<Template>> 
 }
 
 /// Where a new template `name` (checked) goes.
-fn path_of(folder: &Path, name: &str) -> PathBuf {
+pub fn template_path(folder: &Path, name: &str) -> PathBuf {
     folder.join(format!("{name}.{EXTENSION}"))
 }
 
@@ -104,7 +104,7 @@ pub fn write_template(
     }
     // Written under a name no listing shows, then put in place only if nothing is there.
     static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let path = path_of(folder, name);
+    let path = template_path(folder, name);
     let new = folder.join(format!(
         ".{}-{}.new",
         std::process::id(),
@@ -125,7 +125,7 @@ pub fn write_template(
 /// Renames `from` to `name` (checked), replacing nothing: `AlreadyExists` when another file
 /// answers to the new name, however it is spelled.
 pub fn rename_template(folder: &Path, from: &Template, name: &str) -> io::Result<()> {
-    let to = path_of(folder, name);
+    let to = template_path(folder, name);
     if another_at(folder, &from.path, &to)? {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }

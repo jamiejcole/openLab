@@ -26,8 +26,8 @@ use super::docs::{MAX_STUCK_WORKERS, load_show_text, random_id, read_show_text, 
 use super::inbox::reply;
 use super::{Control, DocId, Inbox, ReplyTx, fail, ok};
 use crate::persist::{
-    AppDirs, PersistError, Template, file_key, find_template, list_templates, media_path,
-    rename_template, write_template,
+    AppDirs, Holdings, PersistError, Template, file_key, find_template, lexical_key,
+    list_templates, media_path, rename_template, template_path, write_template,
 };
 
 /// Templates a listing answers with.
@@ -75,29 +75,18 @@ pub(super) fn existing(folder: &Path, name: &str) -> Result<Template, Failure> {
         })
 }
 
-/// The show files of the open workspaces.
-pub(super) struct Claims {
-    /// Resolved already ([`file_key`]), so nothing is asked of their volumes.
-    keys: Vec<String>,
-    /// Being opened or saved: resolved here.
-    unresolved: Vec<PathBuf>,
-}
-
-/// Refuses to change the file of an open workspace.
-fn unclaimed(template: &Template, claimed: &Claims) -> Result<(), Failure> {
-    // A link is renamed or deleted itself, whatever it points at.
-    if !fs::symlink_metadata(&template.path).is_ok_and(|m| m.is_file()) {
-        return Ok(());
-    }
-    let key = file_key(&template.path);
-    let held = claimed.keys.contains(&key) || claimed.unresolved.iter().any(|p| file_key(p) == key);
-    if held {
-        return Err((
+/// Refuses to change a file that is held. A link is renamed or deleted itself, whatever it
+/// points at.
+fn unheld(path: &Path, held: &Holdings) -> Result<(), Failure> {
+    let link = fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let key_of = if link { lexical_key } else { file_key };
+    match held.holder(path, key_of) {
+        Some(by) => Err((
             ErrorCode::AlreadyOpen,
-            format!("the template {} is open as a workspace", template.name),
-        ));
+            format!("{} {}", path.display(), by.why()),
+        )),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 fn persist_failure(e: PersistError) -> Failure {
@@ -258,7 +247,7 @@ fn save(
     name: &str,
     replace: bool,
     from: SaveFrom,
-    claimed: &Claims,
+    claimed: &Holdings,
     fault: bool,
     commit: &dyn Fn() -> bool,
 ) -> Result<Done, Failure> {
@@ -266,6 +255,10 @@ fn save(
         .map_err(|e| (ErrorCode::Io, format!("{}: {e}", folder.display())))?;
     let old = find_template(folder, name)
         .map_err(|e| (ErrorCode::Io, format!("{}: {e}", folder.display())))?;
+    let target = old
+        .as_ref()
+        .map_or_else(|| template_path(folder, name), |t| t.path.clone());
+    unheld(&target, claimed)?;
     if let Some(old) = &old {
         if !replace {
             return Err((
@@ -279,7 +272,6 @@ fn save(
                 format!("{} is a link or not a regular file", old.path.display()),
             ));
         }
-        unclaimed(old, claimed)?;
     }
     let mut workspace = *from.workspace;
     let source = workspace.id;
@@ -301,7 +293,7 @@ fn save(
 fn run(
     folder: &Path,
     job: Job,
-    claimed: &Claims,
+    claimed: &Holdings,
     fault: bool,
     commit: &dyn Fn() -> bool,
 ) -> Result<Done, Failure> {
@@ -322,7 +314,8 @@ fn run(
         } => save(folder, &name, replace, from, claimed, fault, commit),
         Job::Rename { name, new_name } => {
             let old = existing(folder, &name)?;
-            unclaimed(&old, claimed)?;
+            unheld(&old.path, claimed)?;
+            unheld(&template_path(folder, &new_name), claimed)?;
             let taken = find_template(folder, &new_name).map_err(io_failure)?;
             if taken.is_some_and(|t| t.path != old.path) {
                 return Err((
@@ -341,7 +334,7 @@ fn run(
         }
         Job::Delete { name } => {
             let old = existing(folder, &name)?;
-            unclaimed(&old, claimed)?;
+            unheld(&old.path, claimed)?;
             if !commit() {
                 return Err(given_up());
             }
@@ -366,7 +359,7 @@ struct Order {
     ticket: u64,
     folder: PathBuf,
     job: Job,
-    claimed: Claims,
+    claimed: Holdings,
     fault: bool,
     state: Arc<AtomicU8>,
 }
@@ -418,6 +411,8 @@ pub(super) struct Templates {
     thread: Option<Sender<Order>>,
     waiting: VecDeque<Waiting>,
     running: Option<Running>,
+    /// Requests answered while inside a change: the files may still change.
+    stalled: Vec<(Arc<AtomicU8>, Vec<String>)>,
     ticket: u64,
     stuck: Arc<Stuck>,
 }
@@ -430,6 +425,36 @@ impl Templates {
 
     pub(super) fn busy(&self) -> usize {
         self.waiting.len() + usize::from(self.running.is_some())
+    }
+}
+
+/// Stands in for the thread's last words if a request panics it: the request is answered,
+/// or its count taken back, so nothing stays held or stuck.
+struct Unwound {
+    ticket: u64,
+    changes: bool,
+    state: Arc<AtomicU8>,
+    stuck: Arc<Stuck>,
+    inbox: Sender<Inbox>,
+    armed: bool,
+}
+
+impl Drop for Unwound {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        if self.state.swap(FINISHED, Ordering::SeqCst) == GIVEN_UP {
+            self.stuck.remove(self.changes);
+        } else {
+            let _ = self.inbox.send(Inbox::Template(TemplateAnswer {
+                ticket: self.ticket,
+                result: Err((
+                    ErrorCode::Internal,
+                    "the template request failed".to_owned(),
+                )),
+            }));
+        }
     }
 }
 
@@ -448,6 +473,14 @@ fn spawn(
                     (hook.0)();
                 }
                 let changes = order.job.changes();
+                let mut guard = Unwound {
+                    ticket: order.ticket,
+                    changes,
+                    state: Arc::clone(&order.state),
+                    stuck: Arc::clone(&stuck),
+                    inbox: inbox.clone(),
+                    armed: true,
+                };
                 let commit = || {
                     let wanted = order
                         .state
@@ -465,6 +498,7 @@ fn spawn(
                     order.fault,
                     &commit,
                 );
+                guard.armed = false;
                 // Before the answer goes: the control loop then leaves the request to it.
                 let given_up = order.state.swap(FINISHED, Ordering::SeqCst) == GIVEN_UP;
                 let sent = inbox.send(Inbox::Template(TemplateAnswer {
@@ -493,11 +527,23 @@ impl Control {
             .map(AppDirs::templates_dir)
     }
 
-    /// The files the change under way is at, until it is answered.
+    /// The files a change under way is at: until it is answered, and longer for one that
+    /// stalled inside the change, until its thread ends.
     pub(super) fn templates_changing(&self) -> Vec<PathBuf> {
-        let at = self.eng.templates.running.iter().flat_map(|r| &r.at);
+        let templates = &self.eng.templates;
+        let running = templates.running.iter().flat_map(|r| &r.at);
+        let stalled = templates
+            .stalled
+            .iter()
+            .filter(|(state, _)| state.load(Ordering::SeqCst) != FINISHED)
+            .flat_map(|(_, at)| at);
         self.templates_folder()
-            .map(|folder| at.map(|n| folder.join(format!("{n}.openlab"))).collect())
+            .map(|folder| {
+                running
+                    .chain(stalled)
+                    .map(|name| template_path(&folder, name))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -631,8 +677,7 @@ impl Control {
                 }
                 continue;
             };
-            let (keys, unresolved) = self.show_claims();
-            let claimed = Claims { keys, unresolved };
+            let claimed = self.holdings(None);
             let at = job.at();
             #[cfg(any(test, feature = "test-support"))]
             let fault = self
@@ -695,6 +740,10 @@ impl Control {
             .templates
             .running
             .take_if(|r| r.ticket == answer.ticket);
+        // Only a panic answers so: that thread is gone.
+        if running.is_some() && matches!(answer.result, Err((ErrorCode::Internal, _))) {
+            self.eng.templates.thread = None;
+        }
         match (answer.result, running) {
             (Ok(done), Some(r)) => self.template_done(done, Some((r.id, &r.reply))),
             // Answered `io` already, but what it did to the files stands.
@@ -834,7 +883,14 @@ impl Control {
         } else {
             "the templates folder did not answer in time"
         };
-        self.eng.templates.thread = None;
+        let templates = &mut self.eng.templates;
+        templates.thread = None;
+        templates
+            .stalled
+            .retain(|(state, _)| state.load(Ordering::SeqCst) != FINISHED);
+        if was == CHANGING {
+            templates.stalled.push((running.state, running.at));
+        }
         fail(&running.reply, running.id, ErrorCode::Io, why);
         self.eng.log(
             LogLevel::Error,

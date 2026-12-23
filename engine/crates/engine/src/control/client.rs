@@ -1006,7 +1006,7 @@ impl DocCx<'_> {
                     buckets,
                 } => self.waveform(id, cue, (start, end, buckets), to),
                 // Saves come through [`Control::save`], which knows the other docs.
-                request => self.doc_request(id, request, to, Vec::new()),
+                request => self.doc_request(id, request, to, Default::default()),
             },
             ClientMessage::Goodbye { shutdown: true } => return Flow::Shutdown,
             // The network layer handles the handshake and closing.

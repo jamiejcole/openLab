@@ -26,7 +26,7 @@ use openlab_core::{
     Command, CueKind, CueList, CueProperty, MediaRef, PatchMapping, Workspace, load_show, save_show,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocHook};
+use openlab_engine::control::{ControlConfig, DocHook, SaveHook};
 use openlab_engine::persist::load_machine_settings_checked;
 
 /// A hook a test can make block, on the worker that runs it.
@@ -804,37 +804,6 @@ fn a_failed_save_leaves_the_old_template_whole() {
 }
 
 #[test]
-fn the_file_of_an_open_workspace_is_not_changed_under_it() {
-    let mut r = rig(memos(&[1]));
-    put(&r, "Tour", &memos(&[5]));
-    let bytes = fs::read(file(&r, "Tour")).unwrap();
-    let path = file(&r, "Tour").to_string_lossy().into_owned();
-    opened(request(
-        &mut r.s,
-        Request::Open {
-            path,
-            recovery: None,
-        },
-    ));
-    for request_ in [
-        Request::SaveTemplate {
-            name: "Tour".into(),
-            replace: true,
-        },
-        Request::DeleteTemplate {
-            name: "Tour".into(),
-        },
-        Request::RenameTemplate {
-            name: "Tour".into(),
-            new_name: "Other".into(),
-        },
-    ] {
-        assert_eq!(code(request(&mut r.s, request_)), ErrorCode::AlreadyOpen);
-    }
-    assert_eq!(fs::read(file(&r, "Tour")).unwrap(), bytes);
-}
-
-#[test]
 fn a_default_cannot_be_chosen_where_settings_cannot_be_written() {
     let env = env();
     let mut r = rig_tweak(memos(&[1]), env, |c| c.machine_writable = false);
@@ -1133,76 +1102,205 @@ fn a_new_workspace_from_a_template_is_in_edit_mode_with_full_paths() {
     );
 }
 
-/// A show opened, or saved, through a link to a template is that template's file.
+/// Who can hold `Tour.openlab`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HeldBy {
+    OpenThroughALink,
+    SavedThroughALink,
+    Saving,
+    ClosedSaving,
+    Opening,
+    TemplateChange,
+}
+
+/// Sends a request from the first doc (or `from`) and waits for its result alone: a held
+/// worker stays busy meanwhile.
+fn ask_from(r: &mut Rig, from: Option<DocId>, request: Request) -> Outcome {
+    let (reply, replies) = openlab_engine::control::reply_channel();
+    let id = r.s.request_id();
+    let message = ClientMessage::Request { id, request };
+    let message = match from {
+        Some(doc) => openlab_engine::control::Inbox::Conn {
+            doc: Some(doc),
+            message,
+            reply,
+        },
+        None => openlab_engine::control::Inbox::Client { message, reply },
+    };
+    r.s.control_mut().handle(message);
+    let replies = std::cell::RefCell::new((replies, Vec::new()));
+    assert!(r.s.wait_for(|_| {
+        let (rx, got) = &mut *replies.borrow_mut();
+        got.extend(std::iter::from_fn(|| rx.try_recv().ok()));
+        got.iter()
+            .any(|m| matches!(m, ServerMessage::Result { .. }))
+    }));
+    result_of(replies.into_inner().1)
+}
+
+fn ask(r: &mut Rig, request: Request) -> Outcome {
+    ask_from(r, None, request)
+}
+
+/// Every request that opens, saves as, creates, replaces, renames or deletes a show file,
+/// against every kind of holder of that file. (A plain `save` writes only the file its own
+/// workspace holds, which no other holder can then have.)
 #[cfg(unix)]
 #[test]
-fn a_template_open_through_a_link_of_another_name_is_not_changed() {
-    let mut r = rig(memos(&[1]));
-    let changes = || {
-        [
-            delete("Tour"),
-            Request::RenameTemplate {
-                name: "Tour".into(),
-                new_name: "Other".into(),
-            },
-            Request::SaveTemplate {
+fn a_held_file_is_refused_to_every_request_that_would_touch_it() {
+    use HeldBy::*;
+    for held in [
+        OpenThroughALink,
+        SavedThroughALink,
+        Saving,
+        ClosedSaving,
+        Opening,
+        TemplateChange,
+    ] {
+        let (writer, reader, templates) = (Gate::default(), Gate::default(), Gate::default());
+        let hooks = (writer.hook(), reader.hook(), templates.hook());
+        let mut r = rig_tweak(memos(&[1]), env(), |c| {
+            c.save_hook = Some(SaveHook(Arc::new(move |_| (hooks.0.0)())));
+            c.doc_hook = Some(hooks.1);
+            c.template_hook = Some(hooks.2);
+        });
+        let _release = Release(vec![writer.clone(), reader.clone(), templates.clone()]);
+        let mut theirs = memos(&[5]);
+        theirs.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(5));
+        put(&r, "Tour", &theirs);
+        put(&r, "Spare", &memos(&[6]));
+        let tour = file(&r, "Tour");
+        let path = tour.to_string_lossy().into_owned();
+        let link = r.env.show_dir().join("My Show.openlab");
+        std::os::unix::fs::symlink(&tour, &link).unwrap();
+        let link = link.to_string_lossy().into_owned();
+        let open = |path: &str| Request::Open {
+            path: path.to_owned(),
+            recovery: None,
+        };
+        let save_as = |path: &str| Request::SaveAs {
+            path: path.to_owned(),
+        };
+
+        match held {
+            OpenThroughALink => {
+                opened(request(&mut r.s, open(&link)));
+            }
+            SavedThroughALink => {
+                let other = opened(request(&mut r.s, Request::New {}));
+                ok(ask_from(&mut r, Some(other), save_as(&link)));
+            }
+            Saving | ClosedSaving => {
+                let other = opened(request(&mut r.s, Request::New {}));
+                writer.armed.store(true, Ordering::SeqCst);
+                let (reply, _unread) = openlab_engine::control::reply_channel();
+                let id = r.s.request_id();
+                let message = ClientMessage::Request {
+                    id,
+                    request: save_as(&path),
+                };
+                r.s.control_mut()
+                    .handle(openlab_engine::control::Inbox::Conn {
+                        doc: Some(other),
+                        message,
+                        reply,
+                    });
+                assert!(r.s.wait_for(|_| writer.entered.load(Ordering::SeqCst)));
+                if held == ClosedSaving {
+                    r.s.control_mut().close_doc(other, true).unwrap();
+                }
+            }
+            Opening => {
+                reader.armed.store(true, Ordering::SeqCst);
+                post(&mut r, open(&path));
+                assert!(r.s.wait_for(|_| reader.entered.load(Ordering::SeqCst)));
+            }
+            TemplateChange => {
+                templates.armed.store(true, Ordering::SeqCst);
+                post(&mut r, delete("Tour"));
+                assert!(r.s.wait_for(|_| templates.entered.load(Ordering::SeqCst)));
+            }
+        }
+        let bytes = fs::read(&tour).unwrap();
+
+        // Opening and saving as. While another read is under way, none starts.
+        let refused = if held == Opening {
+            ErrorCode::CommandRefused
+        } else {
+            ErrorCode::AlreadyOpen
+        };
+        assert_eq!(code(ask(&mut r, open(&path))), refused, "{held:?} open");
+        assert_eq!(
+            code(ask(&mut r, save_as(&path))),
+            ErrorCode::AlreadyOpen,
+            "{held:?} save_as"
+        );
+        // An autosave of the file opens, but bound to nothing.
+        if held != Opening {
+            openlab_engine::persist::write_recovery(&r.env.dirs, &theirs, Some(&tour)).unwrap();
+            crate::common::set_mtime(&tour, 1000);
+            let recover = Request::OpenRecovery {
+                workspace_id: theirs.id,
+                path_hash: None,
+                modified_ms: None,
+            };
+            let doc = opened(ask(&mut r, recover));
+            let view = r.s.control().doc(doc).unwrap();
+            assert_eq!(view.snapshot().document.path, None, "{held:?}");
+            assert!(
+                view.warnings().iter().any(|w| matches!(w,
+                    WireWarning::Notice { code, message, .. }
+                        if code == "recovery_untitled" && message.contains(" is "))),
+                "{held:?}"
+            );
+            r.s.control_mut().close_doc(doc, true).unwrap();
+        }
+        // Templates wait for a change under way rather than meet it.
+        if held != TemplateChange {
+            let replace = || Request::SaveTemplate {
                 name: "Tour".into(),
                 replace: true,
-            },
-        ]
-    };
-    put(&r, "Tour", &memos(&[5]));
-    let link = r.env.show_dir().join("My Show.openlab");
-    std::os::unix::fs::symlink(file(&r, "Tour"), &link).unwrap();
-    let path = link.to_string_lossy().into_owned();
-    let open = Request::Open {
-        path: path.clone(),
-        recovery: None,
-    };
-    for how in [open, Request::SaveAs { path }] {
-        let first = r.s.control().doc_ids()[0];
-        let doc = match how {
-            Request::Open { .. } => opened(request(&mut r.s, how)),
-            how => {
-                ok(request(&mut r.s, how));
-                first
+            };
+            let rename = |name: &str, new_name: &str| Request::RenameTemplate {
+                name: name.into(),
+                new_name: new_name.into(),
+            };
+            for change in [replace(), rename("Tour", "Other"), delete("Tour")] {
+                let what = format!("{held:?} {change:?}");
+                assert_eq!(code(ask(&mut r, change)), ErrorCode::AlreadyOpen, "{what}");
             }
-        };
-        let bytes = fs::read(file(&r, "Tour")).unwrap();
-        for change in changes() {
-            assert_eq!(code(request(&mut r.s, change)), ErrorCode::AlreadyOpen);
+            assert_eq!(fs::read(&tour).unwrap(), bytes, "{held:?}");
+            // The file gone from under its holder: nothing new is put in its place.
+            fs::remove_file(&tour).unwrap();
+            let create = Request::SaveTemplate {
+                name: "Tour".into(),
+                replace: false,
+            };
+            for change in [create, rename("Spare", "Tour")] {
+                let what = format!("{held:?} {change:?}");
+                assert_eq!(code(ask(&mut r, change)), ErrorCode::AlreadyOpen, "{what}");
+            }
+            assert!(!tour.exists(), "{held:?}");
+        } else {
+            assert_eq!(fs::read(&tour).unwrap(), bytes);
         }
-        assert_eq!(fs::read(file(&r, "Tour")).unwrap(), bytes);
-        if doc != first {
-            r.s.close_doc(doc, true).unwrap();
-        }
+        writer.release();
+        reader.release();
+        templates.release();
+        assert!(r.s.wait_for(|c| c.docs_busy() == 0), "{held:?}");
     }
 }
 
 #[test]
-fn a_template_is_not_opened_while_it_is_being_changed() {
-    let mut d = disk(memos(&[1]));
-    put(&d.r, "Tour", &memos(&[5]));
-    d.held.armed.store(true, Ordering::SeqCst);
-    let mut deleting = post(&mut d.r, delete("Tour"));
-    assert!(d.r.s.wait_for(|_| d.held.entered.load(Ordering::SeqCst)));
-    let path = file(&d.r, "Tour").to_string_lossy().into_owned();
-    let id = d.r.s.request_id();
-    let message = ClientMessage::Request {
-        id,
-        request: Request::Open {
-            path,
-            recovery: None,
-        },
-    };
-    let (reply, mut opening) = openlab_engine::control::reply_channel();
-    d.r.s
-        .control_mut()
-        .handle(openlab_engine::control::Inbox::Client { message, reply });
-    assert!(d.r.s.wait_for(|c| c.doc_answers_posted() == 1));
-    assert!(d.r.s.wait_for(|c| c.docs_busy() == 1), "the delete only");
-    assert_eq!(code(answer(&mut opening)), ErrorCode::AlreadyOpen);
-    d.held.release();
-    assert!(d.r.s.wait_for(|c| c.docs_busy() == 0));
-    ok(answer(&mut deleting));
+fn a_template_request_that_panics_holds_nothing_up() {
+    let once = Arc::new(AtomicBool::new(true));
+    let mut r = rig_tweak(memos(&[1]), env(), |c| {
+        c.template_change_hook = Some(DocHook(Arc::new(move || {
+            assert!(!once.swap(false, Ordering::SeqCst), "a test's panic");
+        })));
+    });
+    put(&r, "Tour", &memos(&[5]));
+    assert_eq!(code(request(&mut r.s, delete("Tour"))), ErrorCode::Internal);
+    ok(request(&mut r.s, delete("Tour")));
+    assert_eq!(r.s.control().stuck_templates(), 0);
 }

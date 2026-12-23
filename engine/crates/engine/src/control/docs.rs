@@ -59,9 +59,9 @@ use super::{
     Scope, fail, notice, ok,
 };
 use crate::persist::{
-    AppDirs, Autosaved, BeforeWrite, JobKind, MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck,
-    RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery, file_key, find_in_folder,
-    lexical_key, media_path, modified_ms, path_key, read_text, scan_recovery,
+    AppDirs, Autosaved, BeforeWrite, Holder, Holdings, JobKind, MAX_RECOVERY_ENTRIES, PersistError,
+    RecoveryCheck, RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery, file_key,
+    find_in_folder, lexical_key, media_path, modified_ms, path_key, read_text, scan_recovery,
 };
 
 /// Most `load_repair` notices sent for one opened show; the rest are summed in one more.
@@ -411,9 +411,9 @@ enum DocJob {
         path: PathBuf,
         recovery: Option<RecoveryChoice>,
         config: EngineConfig,
-        /// The show files open (or being saved) in other docs: `already_open` if `path` is one
-        /// of them under another spelling (a symlink, `/var` for `/private/var`).
-        others: Vec<PathBuf>,
+        /// The held files: `already_open` if `path` is one of them under another spelling (a
+        /// symlink, `/var` for `/private/var`).
+        others: Holdings,
     },
     /// A doc to add, copied from template `name`. `blank`: what opens instead if it cannot be
     /// read (the default template); without it the request fails.
@@ -438,8 +438,8 @@ enum DocJob {
         path_hash: Option<String>,
         modified_ms: Option<i64>,
         config: EngineConfig,
-        /// The show files open (or being saved) in other docs: never bound to one of them.
-        others: Vec<PathBuf>,
+        /// The held files: never bound to one of them.
+        others: Holdings,
     },
     Scan {
         ticket: u64,
@@ -921,12 +921,11 @@ fn work(
                 config,
                 others,
             } => {
-                let key = file_key(&path);
-                if others.iter().any(|o| file_key(o) == key) {
+                if let Some(by) = others.holder(&path, file_key) {
                     failed(
                         ticket,
                         ErrorCode::AlreadyOpen,
-                        format!("{} is open already", path.display()),
+                        format!("{} {}", path.display(), by.why()),
                     )
                 } else {
                     built(open(ticket, &path, recovery, dirs), config)
@@ -1213,7 +1212,7 @@ fn open_recovery(
     workspace: WorkspaceId,
     path_hash: Option<&str>,
     modified_ms: Option<i64>,
-    others: &[PathBuf],
+    others: &Holdings,
     dirs: Option<&AppDirs>,
 ) -> DocAnswer {
     let Some(dirs) = dirs else {
@@ -1293,11 +1292,10 @@ fn named_show_path(text: &str, entry: &RecoveryEntry) -> Option<PathBuf> {
 /// be bound, on what `open` with `restore` asks: the current autosave, newer than the file. A
 /// save of a bound doc writes that file, so it must be this workspace's and no other doc's; and
 /// its autosaves replace the current one, which a set-aside autosave must not cost.
-fn why_not_bound(path: &Path, entry: &RecoveryEntry, others: &[PathBuf]) -> Option<String> {
+fn why_not_bound(path: &Path, entry: &RecoveryEntry, others: &Holdings) -> Option<String> {
     let shown = path.display();
-    let key = file_key(path);
-    if others.iter().any(|o| file_key(o) == key) {
-        return Some(format!("{shown} is open in another workspace"));
+    if let Some(by) = others.holder(path, file_key) {
+        return Some(format!("{shown} {}", by.why()));
     }
     if entry.stale {
         return Some("this autosave was set aside from its file".to_owned());
@@ -1621,14 +1619,14 @@ fn folder_of(path: &Path) -> Option<PathBuf> {
 impl DocCx<'_> {
     /// A save of this doc (`save`, `save_as`); the other document requests are app-scope
     /// ([`Control::app_scope`]).
-    /// `others`: the show files of the other docs and their saves and the open in flight,
+    /// `others`: what is held besides this doc's own ([`Control::holdings`]),
     /// which this save must not write ([`Control::save`]).
     pub(super) fn doc_request(
         &mut self,
         id: RequestId,
         request: Request,
         to: &ReplyTx,
-        others: Vec<PathBuf>,
+        others: Holdings,
     ) {
         match request {
             Request::Save => match self.doc.show_path.clone() {
@@ -1927,7 +1925,7 @@ impl DocCx<'_> {
 
     // ---- Saving -----------------------------------------------------------------------------
 
-    fn start_save(&mut self, id: RequestId, to: &ReplyTx, path: PathBuf, others: Vec<PathBuf>) {
+    fn start_save(&mut self, id: RequestId, to: &ReplyTx, path: PathBuf, others: Holdings) {
         let Some(writer) = &self.eng.docs.writer else {
             fail(
                 to,
@@ -2669,20 +2667,18 @@ impl Control {
             );
             return;
         }
+        let others = self.holdings(None);
         if let DocSource::Open { path, .. } = &source
-            && self.claimed(path, None)
+            && let Some(by) = others.holder(path, lexical_key)
         {
             fail(
                 to,
                 id,
                 ErrorCode::AlreadyOpen,
-                format!("{} is open already", path.display()),
+                format!("{} {}", path.display(), by.why()),
             );
             return;
         }
-        let mut others = self.claimed_paths(None);
-        // A template being saved, renamed or deleted is not opened until that is answered.
-        others.extend(self.templates_changing());
         let config = match self.eng.engine_config(DocId(self.eng.next_doc)) {
             Ok(config) => config,
             Err(e) => {
@@ -2799,47 +2795,28 @@ impl Control {
         }
     }
 
-    /// The open shows for the templates thread: the files already resolved, and the paths
-    /// that are not (an open or a save in flight), which it resolves itself.
-    pub(super) fn show_claims(&self) -> (Vec<String>, Vec<PathBuf>) {
-        let mut keys = Vec::new();
-        let mut unresolved = Vec::new();
-        for doc in &self.docs {
-            match &doc.file.show_key {
-                Some(key) => keys.push(key.clone()),
-                None => unresolved.extend(doc.show_path.clone()),
+    /// Every show file that is held, and by whom, less what doc `except` holds itself: the one
+    /// answer every request that opens, saves, renames or deletes such a file asks.
+    pub(super) fn holdings(&self, except: Option<DocId>) -> Holdings {
+        let mut held = Holdings::default();
+        for doc in self.docs.iter().filter(|d| Some(d.id) != except) {
+            if let Some(path) = &doc.show_path {
+                held.add(Holder::Open, path.clone(), doc.file.show_key.clone());
             }
-            unresolved.extend(doc.file.saves.iter().map(|s| s.path.clone()));
+            for save in &doc.file.saves {
+                held.add(Holder::Saving, save.path.clone(), None);
+            }
         }
-        unresolved.extend(self.eng.docs.pending.as_ref().and_then(|p| p.path.clone()));
-        (keys, unresolved)
-    }
-
-    /// The show files docs other than `except` hold or are writing (saves in flight), and the
-    /// one an `open` in flight reads: no other doc may open or save over them.
-    pub(super) fn claimed_paths(&self, except: Option<DocId>) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = self
-            .docs
-            .iter()
-            .filter(|d| Some(d.id) != except)
-            .flat_map(|d| {
-                d.show_path
-                    .iter()
-                    .chain(d.file.saves.iter().map(|s| &s.path))
-                    .cloned()
-            })
-            .collect();
-        paths.extend(self.eng.docs.pending.as_ref().and_then(|p| p.path.clone()));
-        paths.extend(self.eng.docs.orphans.iter().map(|s| s.path.clone()));
-        paths
-    }
-
-    /// Whether `path` is claimed ([`Self::claimed_paths`]) as spelled (compared as media paths
-    /// are; another spelling of the same file is caught off this thread, by `file_key`).
-    fn claimed(&self, path: &Path, except: Option<DocId>) -> bool {
-        self.claimed_paths(except)
-            .iter()
-            .any(|p| same_path(p, path))
+        for save in &self.eng.docs.orphans {
+            held.add(Holder::ClosedSaving, save.path.clone(), None);
+        }
+        if let Some(path) = self.eng.docs.pending.as_ref().and_then(|p| p.path.clone()) {
+            held.add(Holder::Opening, path, None);
+        }
+        for path in self.templates_changing() {
+            held.add(Holder::TemplateChange, path, None);
+        }
+        held
     }
 
     /// Removes the current autosave of the show paths docs were saved away from, once their edits
@@ -2870,11 +2847,12 @@ impl Control {
             let mut kept = Vec::new();
             for (workspace, path) in ready {
                 match &self.eng.docs.writer {
-                    Some(writer) if !self.claimed(&path, None) => self
-                        .eng
-                        .docs
-                        .clears
-                        .push(writer.discard_recovery(workspace, Some(path))),
+                    Some(writer) if self.holdings(None).holder(&path, lexical_key).is_none() => {
+                        self.eng
+                            .docs
+                            .clears
+                            .push(writer.discard_recovery(workspace, Some(path)))
+                    }
                     // Tried again after the next save or autosave.
                     Some(_) => kept.push((workspace, path)),
                     None => {}
@@ -2890,9 +2868,9 @@ impl Control {
         }
     }
 
-    /// `save` and `save_as` of doc `doc`: refused with `already_open` when the target is a show
-    /// file another doc holds or is writing, or one an `open` is reading; the writer checks again
-    /// by the file's identity before it writes (a symlink or other spelling of the same file).
+    /// `save` and `save_as` of doc `doc`: refused with `already_open` when the target is held
+    /// ([`Self::holdings`]); the writer asks again by the file's identity before it writes (a
+    /// symlink or other spelling of the same file).
     pub(super) fn save(
         &mut self,
         doc: DocId,
@@ -2900,18 +2878,26 @@ impl Control {
         request: Request,
         to: &ReplyTx,
     ) -> super::Flow {
-        if let Request::SaveAs { path } = &request
-            && self.claimed(Path::new(path), Some(doc))
+        let others = self.holdings(Some(doc));
+        let target = match &request {
+            Request::SaveAs { path } => Some(PathBuf::from(path)),
+            _ => self
+                .docs
+                .iter()
+                .find(|d| d.id == doc)
+                .and_then(|d| d.show_path.clone()),
+        };
+        if let Some(path) = target
+            && let Some(by) = others.holder(&path, lexical_key)
         {
             fail(
                 to,
                 id,
                 ErrorCode::AlreadyOpen,
-                format!("{path} is open in another workspace"),
+                format!("{} {}", path.display(), by.why()),
             );
             return super::Flow::Continue;
         }
-        let others = self.claimed_paths(Some(doc));
         match self.cx_of(doc) {
             Some(mut cx) => cx.doc_request(id, request, to, others),
             None => fail(to, id, ErrorCode::NoWorkspace, "no workspace is open"),
@@ -3113,13 +3099,13 @@ impl Control {
         }
         // Another doc may have been saved to this path while it was read.
         if let Some(path) = &parts.path
-            && self.claimed(path, None)
+            && let Some(by) = self.holdings(None).holder(path, lexical_key)
         {
             fail(
                 to,
                 id,
                 ErrorCode::AlreadyOpen,
-                format!("{} is open already", path.display()),
+                format!("{} {}", path.display(), by.why()),
             );
             self.eng.docs.discard(Box::new(parts));
             return;
