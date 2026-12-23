@@ -1251,6 +1251,37 @@ fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
     assert_eq!(results, [Err(ErrorCode::CommandRefused), Ok(()), Ok(())]);
 }
 
+/// What a guest started that still waits for a wake with room is void after a stop made here, as
+/// what waits in the OSC and MIDI lines is; what it sends after it plays.
+#[test]
+fn a_stop_made_here_voids_a_guests_waiting_starts() {
+    let transport = |action: TransportAction| |id| ClientMessage::Transport { id, action };
+    for stop in [
+        TransportAction::Panic,
+        TransportAction::PauseAll,
+        TransportAction::HardStop { cue: id(8) },
+    ] {
+        let mut r = rig((1..=9).map(long).collect());
+        let mut g = r.join(1, CollabRights::ALL);
+        let now = Some(r.door.clock().now_ms());
+        for n in 1..=8 {
+            assert!(g.send(transport(start_cue(n)), now));
+        }
+        r.s.tick();
+        assert!(r.active(1) && !r.active(8), "a wake starts four");
+        r.s.transport(stop.clone());
+        r.s.tick();
+        r.s.tick();
+        assert!(!r.active(8), "{stop:?}");
+        let refused = g.results().iter().filter(|r| r.is_err()).count();
+        let named = matches!(stop, TransportAction::HardStop { .. });
+        assert_eq!(refused, if named { 1 } else { 4 }, "{stop:?}");
+        assert!(g.send(transport(start_cue(8)), now));
+        r.s.tick();
+        assert!(r.active(8), "{stop:?}");
+    }
+}
+
 /// A stop is made once, when it is sent: a start of the guest's it was meant for is called off,
 /// and what the show computer starts afterwards plays on. A playhead move before it still counts.
 #[test]

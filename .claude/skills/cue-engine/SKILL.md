@@ -27,6 +27,8 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Whole-workspace work (stop deleted cues, move playheads, recount chain limit, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
 - One engine per open workspace. A new engine needs one `handle(ws, Tick, now)` so the playheads are reported.
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
+- `Input::Waited { input, later }` (`waited.rs`): a command that waited while the cues of `later` were stopped or paused. In `start` and `resume_one` such a cue, active or paused, is left as it is; one the call starts is stopped at the call's end. A new way to start or resume a cue goes through these two.
+- `CueEngine::halts` lists what the last call was asked to stop or pause, whoever asked: a new kind of stop adds itself.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger

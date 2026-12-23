@@ -2521,3 +2521,104 @@ fn stops_given_together_do_what_they_do_one_by_one() {
         assert_eq!(together, one_by_one, "round {round}: {stops:?}");
     }
 }
+
+/// A command that waited, `later` stopped or paused meanwhile.
+fn waited(input: Input, later: &[u128]) -> Input {
+    let cues = later.iter().map(|n| (id(*n), 5)).collect();
+    Input::Waited {
+        input: Box::new(input),
+        later: LaterHalts::new(std::sync::Arc::new(cues), 4),
+    }
+}
+
+/// What a waiting command would start of the cues stopped since is stopped in the call, in a group or
+/// a chain (a playlist ends with its child, as a stop ends it); one that is active stays as it is; the
+/// rest plays.
+#[test]
+fn a_command_that_waited_starts_nothing_of_the_cues_stopped_since() {
+    let mut first = sound(1);
+    first.continue_mode = AC;
+    let playlist = GroupMode::Playlist {
+        loop_: true,
+        shuffle: false,
+    };
+    let cues = vec![
+        first,
+        sound(2),
+        grp(10, GroupMode::Timeline, vec![sound(11), sound(12)]),
+        grp(20, playlist, vec![sound(21), sound(22), sound(23)]),
+    ];
+    let mut rig = Rig::new(cues);
+    rig.at(100, waited(Input::Go { list: list() }, &[2]));
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Running, CueState::Idle)
+    );
+
+    rig.at(200, waited(Input::Start { cue: id(10) }, &[11]));
+    let states = [10, 11, 12].map(|n| rig.state(n));
+    assert_eq!(
+        states,
+        [CueState::Running, CueState::Idle, CueState::Running]
+    );
+
+    let (runs, idle) = (CueState::Running, CueState::Idle);
+    for (now, later) in [(300, 20), (400, 21)] {
+        rig.at(now, waited(Input::Start { cue: id(20) }, &[later]));
+        assert!([20, 21, 22, 23].iter().all(|n| rig.state(*n) == idle));
+    }
+    rig.at(500, waited(Input::Start { cue: id(20) }, &[22]));
+    assert_eq!([20, 21, 22].map(|n| rig.state(n)), [runs, runs, idle]);
+
+    rig.at(700, Input::StopAll);
+    rig.start(700, 1);
+    rig.start(700, 12);
+    rig.pause(800, 1);
+    rig.pause(800, 12);
+    rig.at(900, waited(Input::ResumeAll, &[10]));
+    assert_eq!((rig.state(1), rig.state(12)), (runs, CueState::Paused));
+    // Only for that one command.
+    rig.at(1000, Input::ResumeAll);
+    assert_eq!(rig.state(12), runs);
+}
+
+/// The same of an audition's GO, whose cue starts beside the show.
+#[test]
+fn an_auditions_go_that_waited_starts_nothing_of_the_cues_stopped_since() {
+    for (later, starts) in [(vec![2], true), (vec![1], false)] {
+        let mut rig = Rig::new(vec![sound(1), sound(2)]);
+        rig.at(100, waited(Input::AuditionGo { list: list() }, &later));
+        assert_eq!(rig.engine.is_auditioning(id(1)), starts);
+        assert_eq!(rig.playhead(), Some(id(2)));
+    }
+}
+
+/// The engine tells what each call stopped or paused, by a command, a cue or a second trigger.
+#[test]
+fn each_call_tells_what_it_stopped_or_paused() {
+    let mut again = sound(1);
+    again.second_trigger = SecondTrigger::Stop;
+    let target = Some(id(1));
+    let cues = vec![
+        again,
+        cue(2, CueKind::Stop { target }),
+        cue(3, CueKind::Pause { target }),
+    ];
+    let mut rig = Rig::new(cues);
+    let mut told = |now, input| {
+        rig.at(now, input);
+        rig.engine.halts().to_vec()
+    };
+    let start = |n| Input::Start { cue: id(n) };
+    let one = [Halt::Cue(id(1))];
+    assert_eq!(told(100, start(1)), []);
+    assert_eq!(told(200, start(1)), one);
+    assert_eq!(told(300, start(1)), []);
+    assert_eq!(told(400, start(2)), one);
+    assert_eq!(told(500, start(3)), one);
+    assert_eq!(told(600, Input::Tick), []);
+    assert_eq!(told(700, Input::PauseAll), [Halt::PauseAll]);
+    assert_eq!(told(800, Input::Panic), [Halt::Everything]);
+    let inputs = vec![Input::Pause { cue: id(1) }, Input::PanicCue { cue: id(1) }];
+    assert_eq!(told(900, Input::Each { inputs }), [one, one].concat());
+}

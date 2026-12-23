@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
 
 //! Stops and pauses against the commands that arrived before them and still wait for their turn,
 //! through the device loop: messages from the app, OSC, MIDI and a hotkey in one order of arrival.
@@ -195,9 +200,10 @@ fn after(first: &[Msg], script: &[Msg]) -> (Vec<CueState>, Vec<Turn>) {
     };
     let mut sent = 0;
     let mut end = None;
-    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    let mut wakes = 0;
     runner::run_clocked(control, &inbox, clock, |c, _| {
-        assert!(std::time::Instant::now() < deadline, "no end: {script:?}");
+        wakes += 1;
+        assert!(wakes < 10_000, "no end: {script:?}");
         let done = answers.borrow().len();
         if sent == 0 && midi.input_open("Keys") {
             (first.iter().enumerate()).for_each(|(n, msg)| send(1000 + n, msg));
@@ -213,7 +219,7 @@ fn after(first: &[Msg], script: &[Msg]) -> (Vec<CueState>, Vec<Turn>) {
             let states = (1..=LASTING).map(|n| c.engine().state(id(n))).collect();
             let mut notes = (c.show_log().tail(5000).into_iter())
                 .filter(|row| row.kind == LogKind::MidiIn)
-                .map(|row| row.time_ms as i64 - EPOCH_MS);
+                .map(|row| row.time_ms - EPOCH_MS);
             let turns = (script.iter().enumerate())
                 .map(|(n, msg)| match msg {
                     // In a tick, which comes after the messages of its step.

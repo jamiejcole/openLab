@@ -61,15 +61,12 @@ impl CueEngine {
 
     /// Stops what the waiting command started of the cues stopped or paused since it arrived.
     pub(super) fn cut_called_off(&mut self, cx: &mut Ctx) {
-        // A playlist may go on to another of them: each start is charged to the call's budget, so
-        // this ends.
+        // Each start is charged to the call's budget, so this ends whatever the stops start.
         while !self.called_off.is_empty() {
-            let cues = std::mem::take(&mut self.called_off);
-            for cue in &cues {
-                // A group takes what is in it with it: its child alone would have a playlist go on.
-                let inside = (self.problems.tree().ancestors(*cue)).any(|at| cues.contains(&at));
-                if !inside && matches!(self.slots.get(cue), Some(Slot::Active(_))) {
-                    self.stop_tree(*cue, StopHow::Cut, cx);
+            // A group started before what is in it: its stop takes them along.
+            for cue in std::mem::take(&mut self.called_off) {
+                if matches!(self.slots.get(&cue), Some(Slot::Active(_))) {
+                    self.stop_tree(cue, StopHow::Cut, cx);
                 }
             }
             self.drain(cx);
