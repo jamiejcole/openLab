@@ -19,7 +19,9 @@ final class AuditionTests: XCTestCase {
     private var wc: WorkspaceWindowController { app.windows[doc]! }
     private var store: WorkspaceStore { wc.store }
 
-    private static func id(_ n: Int) -> ModelID { ModelID("00000000-0000-0000-0000-" + String(format: "%012d", n)) }
+    private nonisolated static func id(_ n: Int) -> ModelID {
+        ModelID("00000000-0000-0000-0000-" + String(format: "%012d", n))
+    }
     private let house = AuditionTests.id(1)
     private let phones = AuditionTests.id(2)
     private let rain = AuditionTests.id(201)
@@ -536,8 +538,8 @@ final class AuditionTests: XCTestCase {
         try await choose(.audio, .patch(phones))
         await soon { label.stringValue == String(format: loc("footer.audition"), "Headphones") }
         let window = try XCTUnwrap(wc.window)
-        window.setContentSize(window.contentMinSize)
-        window.contentView?.layoutSubtreeIfNeeded()
+        window.setFrame(NSRect(origin: window.frame.origin, size: window.minSize), display: true)
+        window.layoutIfNeeded()
         XCTAssertGreaterThanOrEqual(
             label.frame.width + 0.5, label.intrinsicContentSize.width, "whole in the least window")
         XCTAssertTrue(wc.footer.bounds.contains(wc.footer.convert(label.bounds, from: label)))
