@@ -3683,6 +3683,38 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(try savedPanicTime(at: path), 7)
     }
 
+    /// A name typed in a stage editor or a patch editor, not yet left, goes into the show when the
+    /// workspace closes.
+    func testCloseWhileTypingInAStageOrPatchEditorSavesItWithTheWorkspace() async throws {
+        let wc = try XCTUnwrap(app.windows["1"])
+        let path = try XCTUnwrap(wc.store.document?.path)
+        let stage = ModelID("5d0c2a1e-0000-4000-8000-000000000001")
+        let add = Command.addStage(id: stage, name: "Stage", width: 640, height: 360, index: 0)
+        guard case .success = await wc.store.send(command: add) else { return XCTFail("add stage") }
+        await assertEventually { wc.store.model?.stages.count == 1 }
+        await wc.showSettings(page: .general).value
+        let sc = wc.settingsWindow
+        let patch = try XCTUnwrap(sc.model.patches.first?.id)
+        let stageEditor = sc.openStageEditor(stage)
+        let patchEditor = sc.openPatchEditor(patch)
+        await patchEditor.editing?.value
+        for (field, editor, text) in [
+            (stageEditor.nameField, stageEditor.window, "Cyc"),
+            (patchEditor.nameField, patchEditor.window, "Foyer"),
+        ] {
+            XCTAssertEqual(editor?.makeFirstResponder(field), true)
+            let typing = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            typing.string = text
+            typing.didChangeText()
+        }
+        alerts.saveChoices = [.save]
+        let closed = await app.closeWorkspace("1")
+        XCTAssertTrue(closed)
+        let show = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: path, encoding: .utf8)))
+        XCTAssertEqual(show["workspace"]?["stages"]?.arrayValue?.first?["name"]?.stringValue, "Cyc")
+        XCTAssertEqual(show["workspace"]?["patches"]?.arrayValue?.first?["name"]?.stringValue, "Foyer")
+    }
+
     func testQuitWhileTypingInTheSettingsSavesItWithTheWorkspace() async throws {
         _ = try await typePanicTime("7")
         let path = try XCTUnwrap(app.session.stores["1"]?.document?.path)

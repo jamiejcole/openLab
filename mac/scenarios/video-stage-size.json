@@ -1,5 +1,5 @@
 {
-  "about": "A stage's pixel size changed from its stage editor's resize dialog (#674, #813 G6, #860 B6-B7): the still playing on Stage 1 (V1), the dialog, its width typed 1080 with the shape box off (the row, the canvas and V1's picture follow, the cue plays on), then sizes refused in the dialog (0, past the limit) with the reason, and a stage deleted while its cue plays: the question naming its cues (#888), cancelled, then Delete refused with the engine's reason, the cue playing on (#642); the least window size.",
+  "about": "A stage's pixel size changed from its stage editor's resize dialog (#674, #813 G6, #860 B6-B7): the still playing on Stage 1 (V1), the dialog, its width typed 1080 with the shape box off (the row, the canvas and V1's picture follow, the cue plays on), then sizes refused in the dialog (0, past the limit) with the reason, and a stage removed while its cue plays: refused at once with the engine's reason, unasked, every time, the cue playing on (#642); the least window size.",
   "show": "Video",
   "displays": "V1:1920x1080,V2:1280x720",
   "media": {
@@ -135,7 +135,7 @@
       "answer": "show"
     },
     {
-      "shot": "remove-asks-while-playing",
+      "shot": "remove-refused-while-playing",
       "display": "V1"
     },
     {
@@ -146,7 +146,7 @@
       "advance": 0.3
     },
     {
-      "shot": "cancelled-still-playing",
+      "shot": "remove-again-still-playing",
       "display": "V1"
     },
     {
@@ -157,7 +157,7 @@
       "advance": 0.5
     },
     {
-      "shot": "delete-refused-while-playing"
+      "shot": "remove-third-time-still-refused"
     },
     {
       "resize": [

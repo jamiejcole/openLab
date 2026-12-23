@@ -2720,24 +2720,45 @@ final class UserTestFlowTests: XCTestCase {
         XCTAssertFalse(titles.contains(long), "the long name is not drawn whole")
         let cut = titles.filter { $0.contains("\u{2026}") && $0 != "\u{2026}" }
         XCTAssertFalse(cut.isEmpty, "a long folder keeps an ellipsis, not a mid-letter cut: \(titles)")
-        let font = control.font ?? .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let used = titles.reduce(CGFloat(0)) { $0 + TargetPathControl.itemWidth($1, font: font) }
+        let used = titles.reduce(CGFloat(0)) { $0 + TargetPathControl.itemWidth($1, font: control.drawnFont) }
         XCTAssertLessThanOrEqual(used, control.bounds.width, "every item fits: \(titles)")
         XCTAssertEqual(control.toolTip, url.path)
+    }
+
+    /// No item is squeezed by the control, which would cut a folder's name mid-letter: at every width
+    /// each drawn item gets the room its own title takes.
+    func testNoItemOfTheTargetPathIsSqueezedMidLetter() throws {
+        let url = URL(
+            fileURLWithPath: "/var/folders/pz/lnzq3ng96ldd10xcwzg/T/openlab-unit-E36698B0-D2D0914E25/"
+                + "shows-DD4698B0-9786E62B99/media/tracks.mov")
+        let control = TargetPathControl(frame: NSRect(x: 0, y: 0, width: 640, height: 24))
+        control.controlSize = .small
+        control.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        control.show(url: url)
+        for width in stride(from: CGFloat(300), through: 900, by: 4) {
+            control.frame.size.width = width
+            control.needsLayout = true
+            control.layoutSubtreeIfNeeded()
+            let cell = try XCTUnwrap(control.cell as? NSPathCell)
+            for item in cell.pathComponentCells {
+                let drawn = cell.rect(of: item, withFrame: control.bounds, in: control).width
+                XCTAssertGreaterThanOrEqual(
+                    drawn, item.cellSize.width - 1, "\(item.stringValue) at \(width): \(control.pathItems.map(\.title))")
+            }
+        }
     }
 
     /// A path with room for little more than the file's name (the least window, a warning beside it) shows
     /// the file alone, its name whole when it fits and cut with an ellipsis when not, never mid-letter.
     func testATargetPathWithRoomForTheFileAloneShowsItWholeOrCutWithAnEllipsis() throws {
-        let control = TargetPathControl(frame: NSRect(x: 0, y: 0, width: 88, height: 24))
+        let control = TargetPathControl(frame: NSRect(x: 0, y: 0, width: 96, height: 24))
         control.controlSize = .small
         control.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let font = try XCTUnwrap(control.font)
         for (name, whole) in [("clip.mov", true), ("overture-final.wav", false)] {
             control.show(url: URL(fileURLWithPath: "/var/folders/T/media/\(name)"))
             control.layoutSubtreeIfNeeded()
             let titles = control.pathItems.map(\.title)
-            let used = titles.reduce(CGFloat(0)) { $0 + TargetPathControl.itemWidth($1, font: font) }
+            let used = titles.reduce(CGFloat(0)) { $0 + TargetPathControl.itemWidth($1, font: control.drawnFont) }
             XCTAssertLessThanOrEqual(used, control.bounds.width, "every item fits: \(titles)")
             let shown = try XCTUnwrap(titles.last)
             XCTAssertEqual(shown == name, whole, "\(titles)")

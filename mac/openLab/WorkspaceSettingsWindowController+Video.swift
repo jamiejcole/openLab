@@ -34,6 +34,33 @@ extension WorkspaceSettingsWindowController {
         return editor
     }
 
+    /// Commits what is being typed in a stage or patch editor, as the settings window's own fields are.
+    /// False: an edit was refused; that editor is brought forward (not key) with the reason.
+    func commitEditors() async -> Bool {
+        var taken = true
+        for editor in stageEditors.values {
+            guard editor.window?.firstResponder is NSText else { continue }
+            editor.messageLabel.stringValue = ""
+            editor.endTyping()
+            await editor.editing?.value
+            if !editor.messageLabel.stringValue.isEmpty {
+                taken = false
+                if presentsEditors { editor.window?.orderFront(nil) }
+            }
+        }
+        for editor in patchEditors.values {
+            guard editor.window?.firstResponder is NSText else { continue }
+            model.message = nil
+            editor.window?.makeFirstResponder(nil)
+            await editor.editing?.value
+            if model.message != nil {
+                taken = false
+                if presentsEditors { editor.window?.orderFront(nil) }
+            }
+        }
+        return taken
+    }
+
     /// Opens the editor of `route` as a dialog run modally over the app (none while one is up, or
     /// for a route gone since its row was drawn); returns once it is up (off screen) or, on screen,
     /// once it is done.

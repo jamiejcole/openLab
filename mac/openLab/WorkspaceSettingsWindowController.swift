@@ -635,8 +635,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         endTyping()
         await edits.answered()
         for pane in panes { await pane.pending?.value }
+        let editorsTaken = await commitEditors()
         let paneRefusal = pane?.messageLabel.stringValue ?? ""
-        guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return true }
+        guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return editorsTaken }
         if window?.isVisible == true || returnsOnRefusal { bringBack(model.message ?? paneRefusal) }
         return false
     }
