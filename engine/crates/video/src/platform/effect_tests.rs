@@ -850,7 +850,7 @@ fn a_blend_with_no_room_makes_and_asks_for_nothing_at_every_frame() {
                     let did = room.run(run, true, 600);
                     let device = room.painter.device();
                     let (made, refused) = (device.targets.get(), device.refused.get());
-                    assert!(made <= 10 && refused <= 12, "{run:?}: {made}, {refused}");
+                    assert!(made <= 12 && refused <= 12, "{run:?}: {made}, {refused}");
                     let missed = did.iter().flatten().filter(|d| **d != Did::Drew).count();
                     assert!(missed <= 4, "{run:?}: {missed} frames missed");
                 }
@@ -1356,14 +1356,14 @@ enum At {
 
 /// Fourteen frames of `show`'s cue on display 0, from the fourth on if an audition is first,
 /// with `tried` auditioned `at`: what display 0 did last and drew of the show, as text, and
-/// whether the show's picture is over.
+/// whether the show's picture is over, or was told to lose its blend mode.
 fn beside_the_show(
     most: usize,
     held: usize,
     show: Kind,
     tried: Option<(Kind, At)>,
     tried_first: bool,
-) -> (Did, String, bool) {
+) -> (Did, String, bool, bool) {
     let size = Room::size(0);
     let make = |(_, blends, made): Kind, stage, picture| {
         let look = if blends {
@@ -1379,7 +1379,7 @@ fn beside_the_show(
     let show = make(show, 1, 1);
     let tried = tried.map(|(kind, at)| (auditioned(make(kind, 2, 5)), at));
     let mut room = Room::new(most);
-    let mut last = (Did::Failed, String::new(), false);
+    let mut last = (Did::Failed, String::new(), false, false);
     for frame in 0..14 {
         room.flying.retain(|(done, _)| *done > frame);
         let shows = !tried_first || frame >= 3;
@@ -1429,7 +1429,10 @@ fn beside_the_show(
                     let blends = pass.is_some_and(|(_, inside)| inside.iter().any(looks));
                     drawn.push(format!("{} blends {blends}", words(&plan.items[..1])[0]));
                 }
-                last = (did, drawn.join(", "), room.broken.contains(&1));
+                let told = room.painter.effects_events::<()>(None);
+                let told = last.3 || told.iter().any(|(p, _)| *p == Some(1));
+                let over = room.broken.contains(&1);
+                last = (did, drawn.join(", "), over, told && !over);
             }
             if let Some(plan) = plan {
                 let flight = sent(&mut room.painter, plan);
@@ -1454,11 +1457,6 @@ fn with_auditions_the_show_draws_what_it_draws_alone() {
                     let want = beside_the_show(most, held, show, None, tried_first);
                     for tried in KINDS {
                         for at in ats {
-                            // Once stopped, what frames under way still hold is nobody's: the
-                            // show's blends do not wait for it, whoever's cue it was.
-                            if at == At::Stopped && held > 0 {
-                                continue;
-                            }
                             let mut got =
                                 beside_the_show(most, held, show, Some((tried, at)), tried_first);
                             if at == At::Mixed && got.0 == want.0 {

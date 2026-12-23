@@ -867,6 +867,11 @@ pub struct Painter<G: Graphics> {
     guests_off: Option<String>,
     /// There may be room to blend again: tried once no target waits for room.
     again: bool,
+    /// Blending went off while draws up to this one were under way, which may hold what is let go
+    /// already: once they are done it is tried again.
+    held_by: Option<u64>,
+    /// That was done, and nothing let go since: they hold nothing more.
+    tried_since: bool,
     /// What is drawn on now ([`Painter::draw_on`]).
     target: u64,
     targets: HashMap<u64, Target>,
@@ -903,6 +908,8 @@ impl<G: Graphics> Painter<G> {
             off: None,
             guests_off: None,
             again: false,
+            held_by: None,
+            tried_since: false,
             target: 0,
             targets: HashMap::new(),
             sent: Vec::new(),
@@ -929,9 +936,13 @@ impl<G: Graphics> Painter<G> {
         (self.targets.get(&self.target)).is_some_and(|t| matches!(t.fits, Fits::After(_)))
     }
 
+    fn try_again(&mut self) {
+        (self.again, self.held_by, self.tried_since) = (true, None, false);
+    }
+
     /// A picture has gone, and its textures: there may be room to blend again.
     pub fn picture_gone(&mut self) {
-        self.again = true;
+        self.try_again();
     }
 
     /// `target` is drawn on no more: there may be room to blend again. One that had none for
@@ -943,7 +954,7 @@ impl<G: Graphics> Painter<G> {
             Some(t) if t.fits != Fits::Yes => t.fits = Fits::No,
             Some(_) => {
                 self.targets.remove(&key);
-                self.again = true;
+                self.try_again();
             }
             None => {}
         }
@@ -996,8 +1007,9 @@ impl<G: Graphics> Painter<G> {
     /// The first texture there is no room for, whatever it is for, turns blending off on every
     /// target at once: its textures are let go and every cue is planned as if it blended as
     /// Normal, sizes and all. It is tried once more when what is blended on a target changes, or
-    /// after [`Painter::picture_gone`] or [`Painter::target_gone`], once no target waits. A plan that still fails waits
-    /// for the draws that may hold what was let go ([`Painter::may_fit_next`]); one with none to
+    /// after [`Painter::picture_gone`] or [`Painter::target_gone`], once no target waits, and
+    /// once more when the draws under way as it went off are done: they may hold what was let go
+    /// before. A plan that still fails waits for the draws that may hold what was let go ([`Painter::may_fit_next`]); one with none to
     /// wait for fails as it would had no cue a blend mode.
     ///
     /// Before any of that, auditions give way. The first texture there is no room for turns off
@@ -1024,12 +1036,18 @@ impl<G: Graphics> Painter<G> {
         target.guests = blending.iter().any(|c| c.guest);
         let theirs = layers.iter().filter(|l| l.guest).flat_map(|l| &l.cues);
         target.tried = theirs.map(|c| c.picture).collect();
-        if target.blends != blends {
-            target.blends = blends;
-            self.again = true;
+        let waited = matches!(target.fits, Fits::After(_));
+        if std::mem::replace(&mut target.blends, blends.clone()) != blends {
+            self.try_again();
         }
-        if matches!(target.fits, Fits::After(_)) {
+        if waited {
             self.device.free();
+        }
+        self.sent.retain(|(_, f)| !G::done(f));
+        let under_way = |upto| self.sent.first().is_some_and(|(n, _)| *n <= upto);
+        if self.held_by.is_some_and(|upto| !under_way(upto)) {
+            self.try_again();
+            self.tried_since = true;
         }
         // A blend tried again takes the room a target waits for, and it would wait on.
         if self.again && !self.targets.values().any(|t| t.waits(self.draws)) {
@@ -1051,7 +1069,9 @@ impl<G: Graphics> Painter<G> {
             };
             let why = self.off.as_ref().or(self.guests_off.as_ref()).cloned();
             let why = why.or_else(|| crowded.then(|| TOO_MUCH_BLENDED.to_owned()));
-            if let Some(why) = why.filter(|_| effects) {
+            // Not told while it is to be tried again: it may be back within a frame or two.
+            let settled = self.held_by.is_none() && !self.again;
+            if let Some(why) = why.filter(|_| effects && settled) {
                 self.note_unblended(&layers, looks, &why);
             }
             let missing = match self.try_plan(size, &layers, guides, looks, last, pictures) {
@@ -1102,6 +1122,9 @@ impl<G: Graphics> Painter<G> {
                 ended = true;
             } else if kept && blended {
                 self.off = Some(missing.why);
+                if !missing.bound && !self.tried_since {
+                    self.held_by = self.sent.last().map(|(n, _)| *n);
+                }
                 self.drop_kept(|k| k.extra);
                 self.device.free();
             } else if self.waits() {
@@ -1277,7 +1300,9 @@ impl<G: Graphics> Painter<G> {
             return Ok(m.texture.clone());
         }
         // A stage's older mask is used no more.
+        let before = self.masks.len();
         self.masks.retain(|m| m.stage != stage);
+        self.tried_since &= self.masks.len() == before;
         let t = (self.device).grey(mask.width as usize, mask.height as usize, &mask.pixels)?;
         if self.masks.len() >= MAX_MASK_TEXTURES {
             self.masks.remove(0);
