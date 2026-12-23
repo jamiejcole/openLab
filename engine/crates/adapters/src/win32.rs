@@ -192,7 +192,8 @@ mod tests {
             )
         };
         assert_eq!(code, 0);
-        assert_eq!(u32::from_be_bytes(value), index);
+        // Windows takes the number in network order and gives it back in the computer's own.
+        assert_eq!(u32::from_ne_bytes(value), index);
     }
 
     #[test]
