@@ -152,6 +152,22 @@ pub struct OpBytes {
     pub(super) c: [f32; 4],
 }
 
+#[cfg(test)]
+impl ChainBytes {
+    pub fn blends(&self) -> bool {
+        self.mode != 0.0
+    }
+
+    pub fn is_finite(&self) -> bool {
+        (self.ops.iter())
+            .flat_map(|op| [op.head, op.a, op.b, op.c])
+            .flatten()
+            .chain([self.count, self.mode])
+            .chain(self.origin)
+            .all(f32::is_finite)
+    }
+}
+
 /// The bytes of the shader's `Effects`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -405,6 +421,17 @@ impl Chain {
     /// Whether it changes nothing: the plain draw is to be used.
     pub fn is_plain(&self) -> bool {
         self.0.count == 0.0 && self.0.mode == 0.0
+    }
+
+    /// Whether it blends with what is below other than by the usual "over".
+    pub fn blends(&self) -> bool {
+        self.0.mode != 0.0
+    }
+
+    /// The same effects, blended as Normal.
+    pub fn unblended(mut self) -> Self {
+        self.0.mode = 0.0;
+        self
     }
 
     /// The bytes for the shader, with the copy of what is below beginning at `origin` (target
@@ -828,6 +855,8 @@ mod tests {
     #[test]
     fn a_blend_mode_alone_is_not_plain() {
         assert!(Chain::new(&[], BlendMode::Normal).is_plain());
-        assert!(!Chain::new(&[], BlendMode::Multiply).is_plain());
+        let blended = Chain::new(&[], BlendMode::Multiply);
+        assert!(!blended.is_plain() && blended.blends());
+        assert!(blended.unblended().is_plain());
     }
 }

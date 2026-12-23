@@ -9,6 +9,7 @@ use crate::gain::{Curve, Param, Shapes};
 use crate::meter::track_all;
 
 use super::inserts::Sound;
+use super::outputs::{Room, has_row};
 use super::voice::{Lay, Move, Paused, ReadOutcome, Target, Voice};
 use super::{Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage};
 
@@ -30,23 +31,42 @@ impl Mixer {
             out_peak,
             scratch,
             stage,
+            split_dev,
+            output_fx,
+            dezip,
             #[cfg(test)]
             panic_voice,
             ..
         } = self;
 
-        patches.iter_mut().for_each(|p| p.live = false);
+        for p in patches.iter_mut() {
+            (p.live, p.closed_rows) = (false, None);
+        }
         for (i, v) in voices.iter_mut().enumerate().filter(|(_, v)| v.is_active()) {
             stage.enter(Stage::Voice(i));
             #[cfg(test)]
             if *panic_voice == Some(v.id) {
                 panic!("injected voice fault");
             }
+            v.closed = 0;
+            for k in [Some(v.patch), v.moving.map(|m| m.from)] {
+                if let Some(p) = k.and_then(|k| patches.get_mut(k)) {
+                    v.closed |= p.closed_to(v, output_fx);
+                }
+            }
             render_one(v, len, t0, block, patches, move_bus, scratch, outbox);
         }
         stage.enter(Stage::Idle);
 
-        let Some(tmp) = scratch.tmp.get_mut(..len) else {
+        let Scratch {
+            tmp,
+            og,
+            twin,
+            shapes,
+            master: mb,
+            ..
+        } = scratch;
+        let Some(tmp) = tmp.get_mut(..len) else {
             return;
         };
         clear(dev, block, len);
@@ -57,6 +77,15 @@ impl Mixer {
             .filter(|(_, p)| !p.health.disabled)
         {
             stage.enter(Stage::Patch(k));
+            let dressed = p.is_dressed();
+            if dressed {
+                let room = Room {
+                    twin: &mut *twin,
+                    gain: &mut *og,
+                    shapes: &mut *shapes,
+                };
+                p.run_chains(None, output_fx, block, len, t0, *dezip, room, outbox);
+            }
             // Rows no voice wrote to in this segment are not mixed (their bus is stale), but a
             // ramp in them still moves on.
             let mixed = if p.live { p.rows } else { 0 };
@@ -71,17 +100,26 @@ impl Mixer {
                     p.dirty |= g.is_ramping();
                 }
             }
-            if !p.live {
-                if !p.dirty {
-                    p.dirty_rows = 0;
-                }
+            let sounds = p.live || (dressed && p.rings_on_device(output_fx));
+            if !p.live && !p.dirty {
+                p.dirty_rows = 0;
+            }
+            if !sounds {
+                p.advance_post(len);
                 continue;
+            }
+            if dressed {
+                clear(split_dev, block, len);
             }
             for (pk, bo) in p.peak.iter_mut().zip(p.bus.chunks_exact(block)).take(mixed) {
                 track_all(pk, bo.get(..len).unwrap_or_default());
             }
             p.peak_rows = p.peak_rows.max(mixed);
-            for (d, dv) in dev.chunks_exact_mut(block).enumerate() {
+            let columns = dev
+                .chunks_exact_mut(block)
+                .zip(split_dev.chunks_exact_mut(block));
+            for (d, (dv, own)) in columns.enumerate() {
+                let dv = if dressed && p.is_split(d) { own } else { dv };
                 for (o, bo) in p.bus.chunks_exact(block).enumerate().take(mixed) {
                     let Some(g) = p.gains.get_mut(o * outs + d) else {
                         continue;
@@ -96,7 +134,7 @@ impl Mixer {
                             .for_each(|(y, x)| *y += x * g);
                         continue;
                     }
-                    g.fill_own(tmp, &mut scratch.shapes, &p.fade_shapes);
+                    g.fill_own(tmp, shapes, &p.fade_shapes);
                     p.dirty |= g.is_ramping();
                     for ((y, x), g) in dv.iter_mut().zip(bo).zip(tmp.iter()) {
                         *y += x * g;
@@ -106,16 +144,26 @@ impl Mixer {
             if !p.dirty {
                 p.dirty_rows = 0;
             }
+            if dressed {
+                let room = Room {
+                    twin: &mut *twin,
+                    gain: &mut *og,
+                    shapes: &mut *shapes,
+                };
+                let device = Some(&mut **split_dev);
+                p.run_chains(device, output_fx, block, len, t0, *dezip, room, outbox);
+                p.mix_split(split_dev, dev, block, tmp, shapes);
+            }
         }
 
-        let Some(mb) = scratch.master.get_mut(..len) else {
+        let Some(mb) = mb.get_mut(..len) else {
             return;
         };
         if master_health.disabled {
             mb.fill(1.0);
         } else {
             stage.enter(Stage::Master);
-            master.fill(mb, &mut scratch.shapes);
+            master.fill(mb, shapes);
         }
         for (o, ((dv, pk), h)) in dev
             .chunks_exact_mut(block)
@@ -450,8 +498,10 @@ fn render_voice(
         meter,
         width,
         fade_shapes,
+        closed,
         ..
     } = v;
+    let closed = *closed;
     let own = &**fade_shapes;
     let (outs, ch) = (cue_out.len(), *channels);
     for ((o, co), tr) in cue_out
@@ -461,7 +511,7 @@ fn render_voice(
         .take(*width)
     {
         let audible = (0..ch).any(|i| xp.get(i * outs + o).is_some_and(|p| !p.is_silent()));
-        if !audible || co.is_silent() || tr.is_silent() {
+        if !audible || co.is_silent() || tr.is_silent() || has_row(closed, o) {
             co.advance(len);
             tr.advance(len);
             xp.iter_mut()
@@ -769,6 +819,7 @@ fn mix_frozen(
         meter,
         width,
         fade_shapes,
+        closed,
         ..
     } = v;
     let own = &**fade_shapes;
@@ -783,6 +834,7 @@ fn mix_frozen(
         // As in `render_voice`: an output nothing reaches costs nothing (Pause All on many
         // voices × outputs renders every tail in one block).
         if co == 0.0
+            || has_row(*closed, o)
             || (0..ch).all(|i| {
                 xp.get(i * outs + o)
                     .is_none_or(|x| x.current_own(shapes, own) == 0.0)

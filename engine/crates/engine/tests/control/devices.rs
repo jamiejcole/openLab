@@ -30,8 +30,8 @@ use crate::show::device::{DeviceShow, Fake, FakeLayer, listed, listed_at};
 use crate::show::*;
 use openlab_engine::control::devices::{self, DEVICE_JOB_TIMEOUT, STABLE_UP};
 
-const DEV: &str = "fake:1";
-const DEV_NAME: &str = "Fake 1";
+pub(super) const DEV: &str = "fake:1";
+pub(super) const DEV_NAME: &str = "Fake 1";
 
 fn device_config(ws: &Workspace) -> ControlConfig {
     let mut c = ControlConfig::new(RATE, BLOCK);
@@ -54,7 +54,7 @@ fn device_config(ws: &Workspace) -> ControlConfig {
     c
 }
 
-fn device_show(ws: Workspace) -> DeviceShow {
+pub(super) fn device_show(ws: Workspace) -> DeviceShow {
     let c = device_config(&ws);
     DeviceShow::new(ws, vec![listed(DEV, DEV_NAME, 2)], c)
 }
@@ -2359,7 +2359,7 @@ fn two_patch_show_with(
 }
 
 /// [`two_patch_show_with`] of the whole workspace `ws`.
-fn two_patch_show_of(
+pub(super) fn two_patch_show_of(
     mut ws: Workspace,
     b: &str,
     devices: Vec<devices::ListedDevice>,
@@ -2415,7 +2415,7 @@ fn heard(samples: &[f32]) -> Vec<f32> {
 }
 
 /// Unplugs device `id`, reported lost, and lets the loop see it.
-fn unplug(s: &mut DeviceShow, id: &str) {
+pub(super) fn unplug(s: &mut DeviceShow, id: &str) {
     s.fake.unplug(id, true);
     s.settle_devices();
 }
@@ -3106,7 +3106,7 @@ fn a_primary_command_sent_during_its_outage_applies_as_soon_as_it_returns() {
 
 // AUD-21: the buffer size is set per device (16 to 1024 frames, 512 by default).
 
-fn set_buffer(s: &mut DeviceShow, device: &str, frames: u32) -> Result<(), ErrorCode> {
+pub(super) fn set_buffer(s: &mut DeviceShow, device: &str, frames: u32) -> Result<(), ErrorCode> {
     let id = s.request_id();
     let replies = s.send(ClientMessage::Request {
         id,
@@ -3735,7 +3735,7 @@ fn frequency(x: &[f32], rate: u32) -> f64 {
 }
 
 /// The second device's rate in the tests of a device at its own rate: 1.5 times the primary's.
-const RATE2: u32 = RATE * 3 / 2;
+pub(super) const RATE2: u32 = RATE * 3 / 2;
 
 /// Checklist (#654, AUD-02): a second device at another sample rate than the primary plays its
 /// patch's cues at the right pitch and on the right sample. The same 1 s file of 500 Hz plays on

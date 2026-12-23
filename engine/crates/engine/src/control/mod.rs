@@ -46,6 +46,7 @@ mod netout;
 mod network;
 mod observe;
 pub mod offline;
+mod output_chains;
 mod outputs;
 mod patches;
 mod picture_sound;
@@ -587,6 +588,8 @@ struct Engine {
     chains: chain_builder::ChainBuilder,
     /// The last chain asked for (each has its own number, whichever doc's).
     chain_ticket: u64,
+    /// The effects on patches' outputs, every doc's.
+    output_chains: output_chains::OutputChains,
     /// The voices the mixers list as only ringing, as of this wake.
     ringing: std::collections::HashSet<VoiceId>,
     /// Looks in a row, while it played on, that found an output's effects over what its blocks
@@ -796,6 +799,7 @@ struct Seen {
     dropped_events: u64,
     faults: u64,
     faulted_voices: u64,
+    stray_voices: u64,
     faulted_stages: u64,
     faulted_effects: u64,
     /// Each output's mixer's disabled units at the last health check.
@@ -1019,6 +1023,7 @@ impl Control {
             chains: chain_builder::ChainBuilder::start(inbox.clone())?,
             chain_ticket: 0,
             ringing: std::collections::HashSet::new(),
+            output_chains: Default::default(),
             over_budget: std::collections::BTreeMap::new(),
             inbox,
             stages: stages::Stages::default(),
@@ -1338,6 +1343,20 @@ impl Engine {
                 } else if let Some(output) = self.outputs.get_mut(key) {
                     output.mixer.send_guest_batch(batch);
                 }
+            }
+        }
+    }
+
+    /// The end of a hard stop of all of `doc` on `now`, after the stops the cue engine asked for:
+    /// every mixer cuts whatever of the show and its auditions still sounds, also a voice the
+    /// control thread has lost track of (told by [`Control::health`]).
+    fn sweep(&mut self, doc: DocId, now: SampleTime) {
+        let floor = self.stop_floor();
+        for (key, at) in self.outputs.sweep_dates(now, floor) {
+            let sweep = |guest| vec![(at, CommandKind::StopShow { show: doc.0, guest })];
+            self.send_to(key, sweep(false));
+            if let Some(output) = self.outputs.get_mut(key) {
+                output.mixer.send_guest_batch(sweep(true));
             }
         }
     }
@@ -1733,6 +1752,7 @@ impl Control {
             // A second panic within the fade is a hard stop.
             cx.feed(Input::Panic, now);
             cx.feed(Input::Panic, now);
+            cx.eng.sweep(cx.doc.id, now);
             cx.doc.voices.clear_primes();
         });
         self.eng.outputs.pump();

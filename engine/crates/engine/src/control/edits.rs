@@ -274,7 +274,7 @@ impl DocCx<'_> {
         self.map_unmapped_patches();
         // A slot belongs to one doc's patch at a time, so only this doc's voices can be on its
         // slots: its own slots in use are all that hold a retired one back.
-        let busy = self.doc.voices.slots_in_use();
+        let busy = self.busy_slots();
         let now = self.now();
         let (cmds, changed) = self.eng.patches.sync(
             self.doc.id,
@@ -294,6 +294,7 @@ impl DocCx<'_> {
         for (when, later) in self.eng.patches.take_later() {
             self.eng.send_on(when, later);
         }
+        self.sync_output_chains(now);
         // A mapping may name a device that is not open yet.
         self.eng.outputs_dirty = true;
         // After the routing: a voice whose cue now names another patch follows it (#293).

@@ -12,9 +12,9 @@ use openlab_audio::effects::{Chain, EffectKind, EffectSpec};
 use openlab_audio::{
     AdmittedEffects, CommandKind, Curve, EFFECTS_BUDGET, EffectCommand, EffectEvent, EffectParam,
     EffectsRefused, Event, Fade, FadeShape, FinishReason, GUEST_EFFECTS_BUDGET, GainTarget,
-    MAX_GAIN, MixerConfig, MixerController, OfflineRenderer, PatchRamp, Plays, RAMP_TOLERANCE,
-    RejectReason, SILENCE_DB, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects,
-    VoiceId, VoiceStart, db_to_linear, ramp_value,
+    MAX_GAIN, MixerConfig, MixerController, OfflineRenderer, OutputCommand, OutputPlace,
+    OutputSide, PatchRamp, Plays, RAMP_TOLERANCE, RejectReason, SILENCE_DB, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart, db_to_linear, ramp_value,
 };
 use proptest::prelude::*;
 
@@ -2441,6 +2441,7 @@ fn tails_make_way_for_new_voices() {
     let mut gone = effect_events(&mut ctl);
     gone.sort_by_key(|e| match e {
         EffectEvent::TailEnded { voice, at } | EffectEvent::Faulted { voice, at } => (*at, voice.0),
+        EffectEvent::OutputFaulted { at, .. } => (*at, 0),
     });
     let ended = |voice, at| EffectEvent::TailEnded {
         voice: VoiceId(voice),
@@ -2791,4 +2792,609 @@ fn the_effects_of_guests_take_nothing_of_the_others_budget() {
     r.render(3000, &[512]);
     ctl.collect_returns();
     assert_eq!(ctl.guest_effects_cost(), (theirs - 1) * cost);
+}
+
+// Effects on outputs (AUD-16).
+
+fn cue_out(output: u16, pair: bool) -> OutputPlace {
+    OutputPlace {
+        patch: 0,
+        side: OutputSide::Cue(output),
+        pair,
+    }
+}
+
+fn device_out(output: u16, pair: bool) -> OutputPlace {
+    OutputPlace {
+        side: OutputSide::Device(output),
+        ..cue_out(0, pair)
+    }
+}
+
+/// Puts `specs` on `output` from `at` on.
+fn dress(ctl: &mut MixerController, at: u64, output: OutputPlace, specs: &[EffectSpec]) {
+    let effects = Some(admit(ctl, output.channels(), specs).unwrap());
+    ctl.send_outputs(at, OutputCommand::Replace { output, effects });
+}
+
+fn hush(fade: u64) -> CommandKind {
+    CommandKind::SilenceOutputs {
+        patch: Some(0),
+        show: Some(0),
+        fade: Fade::new(fade, Curve::Linear),
+    }
+}
+
+/// Two voices of `frames` frames, the second 300 later, on output 0 of a mixer of two.
+fn two_on_one(ctl: &mut MixerController, frames: usize) {
+    for (id, at) in [(1, 0), (2, 300)] {
+        let v = voice(ctl, id, source(&vec![0.25; frames]), 1);
+        send_start(ctl, at, v);
+    }
+}
+
+/// Checklist 13: what plays through an output goes through one chain, which rings on after the
+/// last of it and then costs nothing; how the frames are cut into blocks changes no sample.
+#[test]
+fn two_voices_share_the_effects_of_their_output_and_leave_them_ringing() {
+    let mut first: Option<Vec<f32>> = None;
+    for &blocks in PATTERNS {
+        let (mut ctl, mut r) = setup(config(2));
+        dress(&mut ctl, 0, cue_out(0, false), &[echo()]);
+        two_on_one(&mut ctl, 500);
+        let out = r.render(900, blocks);
+        assert_eq!(ctl.sounding_patches(), 1, "{blocks:?}");
+        let mut out = [out, r.render(40_100, blocks)].concat();
+        assert_eq!(ctl.sounding_patches(), 0, "it went quiet: {blocks:?}");
+        assert_eq!(events(&mut ctl).len(), 2, "the voices end as ever");
+        // Asleep, it wakes on the first sample that sounds, as good as new.
+        let v = voice(&ctl, 3, source(&[0.25; 500]), 1);
+        send_start(&mut ctl, 41_111, v);
+        out.extend(r.render(3000, blocks));
+        let l = channel(&out, 2, 0);
+        for (at, want) in [(100, 0.25), (400, 0.5), (600, 0.25), (900, 0.0)] {
+            assert!((l[at] - want).abs() < 1e-3, "dry at {at}: {}", l[at]);
+        }
+        for (at, want) in [(1400, 0.5), (1600, 0.25), (2400, 0.25), (1950, 0.0)] {
+            assert!((l[at] - want).abs() < 0.02, "echo at {at}: {}", l[at]);
+        }
+        assert_eq!(l[41_110], 0.0);
+        assert!((l[41_111 + 1400] - 0.25).abs() < 0.02);
+        assert!(channel(&out, 2, 1).iter().all(|x| *x == 0.0));
+        match &first {
+            None => first = Some(out),
+            Some(first) => assert!(first == &out, "{blocks:?}"),
+        }
+    }
+}
+
+/// Checklist 13: the output's mute is after its effects, on a cue output as on a device output.
+#[test]
+fn muting_an_output_silences_what_rings_in_it() {
+    for output in [cue_out(0, false), device_out(0, false)] {
+        let (mut ctl, mut r) = setup(config(2));
+        let row = match output.side {
+            OutputSide::Cue(_) => 0,
+            // The gains of split outputs come after the matrix's rows.
+            OutputSide::Device(_) => 2,
+        };
+        let split = CommandKind::SplitOutput {
+            patch: 0,
+            device_output: 0,
+            gain: 1.0,
+        };
+        if row == 2 {
+            ctl.send(0, split);
+        }
+        dress(&mut ctl, 0, output, &[echo()]);
+        two_on_one(&mut ctl, 500);
+        ctl.send(1500, patch(0, row, 0, 0.0));
+        let l = channel(&r.render(4000, &[128]), 2, 0);
+        assert!((l[1400] - 0.5).abs() < 0.02, "{}", l[1400]);
+        assert!(l[1500 + D as usize..].iter().all(|x| *x == 0.0));
+        // Unmuted, the rest of the tail is heard: it was only not let out.
+        ctl.send(4000, patch(0, row, 0, 1.0));
+        let l = channel(&r.render(2000, &[128]), 2, 0);
+        assert!(l.iter().any(|x| x.abs() > 0.02), "{output:?}");
+    }
+}
+
+/// Checklist 14: a pair goes through one chain together, as the chain alone would do it.
+#[test]
+fn a_pair_of_outputs_is_processed_together() {
+    let reverb = EffectSpec::new(EffectKind::Reverb);
+    let noise: Vec<f32> = (0..3000)
+        .map(|k| ((k * 7919) % 101) as f32 / 400.0)
+        .collect();
+    let mut alone = Chain::new(48_000, 2, &[reverb]).unwrap();
+    let mut want = vec![0.0; 6000];
+    want[..3000].copy_from_slice(&noise);
+    alone.process(&mut want, 3000, 3000);
+    for output in [cue_out(1, true), device_out(1, true)] {
+        let (mut ctl, mut r) = setup(config(3));
+        dress(&mut ctl, 0, output, &[reverb]);
+        // Only its first output is played to.
+        let mut v = VoiceStart::new(VoiceId(1), source(&noise), 1, 2);
+        v.set_crosspoint(0, 1, 1.0);
+        send_start(&mut ctl, 0, v);
+        let out = r.render(3000, &[256, 31]);
+        assert!(channel(&out, 3, 0).iter().all(|x| *x == 0.0));
+        // The noise begins with a 0: it wakes on the next frame.
+        let (left, right) = (channel(&out, 3, 1), channel(&out, 3, 2));
+        let mut late = Chain::new(48_000, 2, &[reverb]).unwrap();
+        let mut want = vec![0.0; 5998];
+        want[..2999].copy_from_slice(&noise[1..]);
+        late.process(&mut want, 2999, 2999);
+        assert_eq!(left[1..], want[..2999], "{output:?}");
+        assert_eq!(right[1..], want[2999..], "{output:?}");
+        assert!(right.iter().any(|x| x.abs() > 1e-3), "heard in the other");
+    }
+    // The last output has none to go with.
+    let (mut ctl, mut r) = setup(config(3));
+    dress(&mut ctl, 0, cue_out(2, true), &[reverb]);
+    r.render(10, &[]);
+    let output = cue_out(2, true);
+    assert_eq!(
+        effect_events(&mut ctl),
+        [EffectEvent::OutputFaulted { output, at: 0 }]
+    );
+    ctl.collect_returns();
+    assert_eq!(ctl.effects_cost(), 0);
+}
+
+/// A patch without effects gives the very samples it gave beside one with them, and after its own
+/// slot had some.
+#[test]
+fn a_patch_without_effects_plays_as_if_there_were_none() {
+    let noise: Vec<f32> = (0..8000)
+        .map(|k| ((k * 7919) % 103) as f32 / 211.0)
+        .collect();
+    let render = |dressed: bool| {
+        let (mut ctl, mut r) = setup(config(2));
+        if dressed {
+            dress(&mut ctl, 0, cue_out(0, true), &[echo()]);
+            dress(&mut ctl, 0, device_out(1, false), &[echo()]);
+            // Another patch, whose slot had effects before.
+            let output = OutputPlace {
+                patch: 1,
+                ..device_out(0, false)
+            };
+            dress(&mut ctl, 0, output, &[echo()]);
+            ctl.send(100, CommandKind::ClearOutputs { patch: 1 });
+        }
+        for (cue, device, gain) in [(0, 0, 0.3), (0, 1, -0.7), (1, 0, 0.9), (1, 1, 0.123)] {
+            ctl.send(100, patch(1, cue, device, gain));
+        }
+        let mut v = voice(&ctl, 1, source(&noise), 2);
+        v.patch = 1;
+        send_start(&mut ctl, 200, v);
+        r.render(4500, &[97, 256])
+    };
+    assert!(render(false) == render(true));
+}
+
+/// Splitting a device output off the matrix is not heard, in the middle of a ramp either.
+#[test]
+fn an_output_is_split_without_a_step() {
+    for (level, gain) in [(1.0, 1.0), (0.5, 0.5), (0.25, 0.5), (0.0, 0.0)] {
+        let (mut ctl, mut r) = setup(config(1));
+        ctl.send(0, patch(0, 0, 0, level));
+        start(&mut ctl, 400, 1, mono_dc(6000), 1);
+        let split = CommandKind::SplitOutput {
+            patch: 0,
+            device_output: 0,
+            gain,
+        };
+        ctl.send(1000, split);
+        // As the control thread does: the matrix without the output's own level.
+        let rest = if gain > 0.0 { level / gain } else { 1.0 };
+        ctl.send(1000, patch(0, 0, 0, rest));
+        ctl.send(1000, patch(0, 1, 0, gain));
+        let out = r.render(2000, &[64]);
+        assert!(
+            out[400..].iter().all(|x| (x - level).abs() < 1e-6),
+            "{level} {gain}"
+        );
+    }
+}
+
+/// Effects edited while a cue plays: put on, reordered, switched, taken off, one output made two.
+/// No step is larger than the sound's own.
+#[test]
+fn live_edits_of_an_outputs_effects_neither_click_nor_leave_a_gap() {
+    let sine: Vec<f32> = (0..40_000)
+        .map(|k| (k as f32 * std::f32::consts::TAU * 100.0 / 48_000.0).sin() * 0.25)
+        .collect();
+    let eq = effect(EffectKind::Eq, &[("band_1.on", 1.0), ("band_1.gain", 6.0)]);
+    let level = effect(EffectKind::Compressor, &[("threshold", 0.0)]);
+    for side in [OutputSide::Cue(0), OutputSide::Device(0)] {
+        let one = OutputPlace {
+            side,
+            ..cue_out(0, false)
+        };
+        let two = OutputPlace { pair: true, ..one };
+        let (mut ctl, mut r) = setup(MixerConfig {
+            lookahead_ms: 1000,
+            ..config(2)
+        });
+        start(&mut ctl, 0, 1, source(&sine), 1);
+        dress(&mut ctl, 5000, one, &[eq, level]);
+        dress(&mut ctl, 9000, one, &[level, eq]);
+        let off = OutputCommand::SetOn {
+            output: one,
+            effect: 1,
+            on: false,
+        };
+        ctl.send_outputs(13_000, off);
+        let values = vec![EffectParam {
+            effect: 0,
+            param: EffectKind::Compressor.param("makeup").unwrap() as u8,
+            value: 6.0,
+        }];
+        let set = OutputCommand::Set {
+            output: one,
+            values: values.into(),
+        };
+        ctl.send_outputs(17_000, set);
+        let out_of = |output| OutputCommand::Replace {
+            output,
+            effects: None,
+        };
+        ctl.send_outputs(25_000, out_of(one));
+        dress(&mut ctl, 25_000, two, &[eq]);
+        ctl.send_outputs(30_000, out_of(two));
+        let l = channel(&r.render(36_000, &[256, 7]), 2, 0);
+        // At most twice as loud as the sound, whose steps are 0.0033.
+        assert!(max_step(&l) < 0.0085, "{side:?}: {}", max_step(&l));
+        for (k, part) in l.chunks(480).enumerate().skip(1) {
+            let peak = part.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+            assert!(peak > 0.2, "{side:?}: a gap in part {k}: {peak}");
+        }
+        assert!(
+            (17_000..24_000).any(|k| l[k].abs() > 0.4),
+            "{side:?}: louder"
+        );
+        // Dry again.
+        assert_eq!(l[32_000..], sine[32_000..36_000]);
+        ctl.collect_returns();
+        assert_eq!(ctl.effects_cost(), 0);
+        assert_eq!(effect_events(&mut ctl), []);
+    }
+}
+
+/// A panic fades what rings in an output, and nothing is left in it; a second one cuts it; a cue
+/// started meanwhile is heard.
+#[test]
+fn effects_of_an_output_are_silenced_with_a_fade_or_at_once() {
+    let mut endless = echo();
+    let feedback = EffectKind::Delay.param("feedback").unwrap();
+    assert!(endless.set(feedback, 95.0));
+    let mut first: Option<Vec<f32>> = None;
+    for blocks in [&[64][..], &[256, 7], &[1]] {
+        let (mut ctl, mut r) = setup(config(1));
+        dress(&mut ctl, 0, cue_out(0, false), &[endless]);
+        start(&mut ctl, 0, 1, mono_dc(1000), 1);
+        ctl.send(3000, hush(1000));
+        let mut out = r.render(6000, blocks);
+        assert!(out[2900] > 0.8 && out[3500] < 0.6 && out[3500] > 0.3);
+        assert!(out[4000..].iter().all(|x| *x == 0.0));
+        assert_eq!(ctl.sounding_patches(), 0);
+
+        // The second within the fade.
+        start(&mut ctl, 6000, 2, mono_dc(1000), 1);
+        ctl.send(7500, hush(1000));
+        ctl.send(7700, hush(0));
+        out.extend(r.render(2000, blocks));
+        assert!(out[7699] > 0.5);
+        assert!(out[7700..].iter().all(|x| *x == 0.0));
+
+        // GO in the fade: the old sound goes at once, the new one is whole.
+        start(&mut ctl, 8000, 3, mono_dc(1000), 1);
+        ctl.send(9500, hush(20_000));
+        start(&mut ctl, 9600, 4, mono_dc(1000), 1);
+        out.extend(r.render(4000, blocks));
+        let l = &out[9600 + 2 * D as usize..10_600];
+        assert!(l.iter().all(|x| (x - 1.0).abs() < 0.02), "{:?}", &l[..9]);
+        assert!(out[10_600 + 300..].iter().any(|x| *x > 0.8), "its echo");
+        match &first {
+            None => first = Some(out),
+            Some(first) => assert!(first == &out, "{blocks:?}"),
+        }
+    }
+}
+
+/// A cut leaves nothing ringing though the declick of a pause just before it still sounds: not in the
+/// effects, whichever of the stop and the cut comes first, of a cue output or a device output, for a
+/// voice with an echo of its own too. A cue started right after it is heard as if nothing had been.
+#[test]
+fn a_cut_leaves_no_echo_of_the_declicks_still_sounding() {
+    let mut endless = echo();
+    let feedback = EffectKind::Delay.param("feedback").unwrap();
+    assert!(endless.set(feedback, 95.0));
+    for output in [cue_out(0, false), cue_out(0, true), device_out(0, false)] {
+        for (own, stop_first, apart, fade) in [
+            (false, true, 0, 0),
+            (false, false, 0, 0),
+            (false, true, 64, 0),
+            (true, true, 0, 0),
+            (true, false, 64, 0),
+            // A panic shorter than the declick.
+            (false, true, 0, 20),
+        ] {
+            let what = format!("{output:?} {own} {stop_first} {apart} {fade}");
+            let render = |before: bool, after: bool, blocks: &[usize]| {
+                let (mut ctl, mut r) = setup(config(3));
+                if matches!(output.side, OutputSide::Device(_)) {
+                    let (patch, device_output, gain) = (0, 0, 1.0);
+                    ctl.send(
+                        0,
+                        CommandKind::SplitOutput {
+                            patch,
+                            device_output,
+                            gain,
+                        },
+                    );
+                }
+                dress(&mut ctl, 0, output, &[endless]);
+                if before {
+                    let mut v = voice(&ctl, 1, source(&[0.5; 9000]), 1);
+                    v.effects = own.then(|| admit(&mut ctl, 1, &[echo()]).unwrap());
+                    v.set_crosspoint(0, 2, 1.0);
+                    send_start(&mut ctl, 0, v);
+                    let voice = VoiceId(1);
+                    ctl.send(3000, CommandKind::PauseVoice { voice });
+                    let at = 3000 + apart;
+                    let fade = Fade::new(fade, Curve::Linear);
+                    if stop_first {
+                        ctl.send(at, stop(1, fade));
+                    }
+                    ctl.send(at, hush(fade.frames));
+                    if !stop_first {
+                        ctl.send(at, stop(1, fade));
+                    }
+                }
+                if after {
+                    start(&mut ctl, 3000 + apart, 2, mono_dc(1000), 1);
+                }
+                let out = r.render(9000, blocks);
+                assert_eq!(ctl.sounding_patches(), u64::from(after), "{what}");
+                out
+            };
+            for blocks in [&[64][..], &[7, 256]] {
+                let out = render(true, false, blocks);
+                let cut = 3000 + (apart + fade) as usize;
+                let l = channel(&out, 3, 0);
+                assert!(l[2900] > 0.4);
+                assert!(l[cut..].iter().all(|x| *x == 0.0), "{what}");
+                // The output without effects still ends softly.
+                let beside = channel(&out, 3, 2);
+                assert!(own || max_step(&beside[2900..]) < 0.01, "{what}");
+                if fade == 0 {
+                    let (beside, alone) = (render(true, true, blocks), render(false, true, blocks));
+                    let (beside, alone) = (channel(&beside, 3, 0), channel(&alone, 3, 0));
+                    assert_eq!(alone[cut], 1.0, "its first sample");
+                    assert!(beside[cut..] == alone[cut..], "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// An emptied chain is closed to what was sent to start before the cut, however it is dated: started,
+/// resumed or paused after it and stopped later still, a guest too, and at the end of a fade as at
+/// once. Another show's voice, and one sent after the cut, play through it.
+#[test]
+fn a_cut_closes_an_outputs_effects_to_what_was_sent_before_it() {
+    let mut endless = echo();
+    let feedback = EffectKind::Delay.param("feedback").unwrap();
+    assert!(endless.set(feedback, 95.0));
+    const CUT: u64 = 3000;
+    let render = |how: &str, fade: u64, output: OutputPlace, blocks: &[usize]| {
+        let (mut ctl, mut r) = setup(config(2));
+        if matches!(output.side, OutputSide::Device(_)) {
+            let (patch, device_output, gain) = (0, 0, 1.0);
+            let split = CommandKind::SplitOutput {
+                patch,
+                device_output,
+                gain,
+            };
+            ctl.send(0, split);
+        }
+        dress(&mut ctl, 0, output, &[endless]);
+        let closes = CUT + fade;
+        let play = |ctl: &mut MixerController, at, show, guest| {
+            let mut v = voice(ctl, 1, source(&[0.5; 9000]), 1);
+            (v.show, v.guest) = (show, guest);
+            let start = CommandKind::StartVoice(Box::new(v));
+            if guest {
+                ctl.send_guest_batch(vec![(at, start)]);
+            } else {
+                ctl.send(at, start);
+            }
+        };
+        let (voice, new_id) = (VoiceId(1), VoiceId(2));
+        let mut last = 1;
+        match how {
+            "start" => play(&mut ctl, closes + 50, 0, false),
+            "guest" => play(&mut ctl, closes + 50, 0, true),
+            "another show" => play(&mut ctl, closes + 50, 9, false),
+            "pause" => {
+                play(&mut ctl, 0, 0, false);
+                ctl.send(closes + 50, CommandKind::PauseVoice { voice });
+            }
+            "resume" => {
+                play(&mut ctl, 0, 0, false);
+                ctl.send(CUT - 1000, CommandKind::PauseVoice { voice });
+                ctl.send(closes + 50, CommandKind::ResumeVoice { voice, new_id });
+                last = 2;
+            }
+            _ => {}
+        }
+        let silence = CommandKind::SilenceOutputs {
+            patch: Some(0),
+            show: Some(0),
+            fade: Fade::new(fade, Curve::Linear),
+        };
+        ctl.send(CUT, silence);
+        if how == "after" {
+            play(&mut ctl, closes, 0, false);
+        }
+        ctl.send(closes + 100, stop(last, Fade::NONE));
+        let out = channel(&r.render(8000, blocks), 2, 0);
+        out[closes as usize..].to_vec()
+    };
+    for output in [cue_out(0, false), device_out(0, false)] {
+        for fade in [0, 500] {
+            for blocks in [&[64][..], &[7, 256]] {
+                for how in ["start", "guest", "pause", "resume"] {
+                    let out = render(how, fade, output, blocks);
+                    assert!(out.iter().all(|x| *x == 0.0), "{how} {fade} {output:?}");
+                }
+                for how in ["after", "another show"] {
+                    let out = render(how, fade, output, blocks);
+                    let echo = out[150..].iter().fold(0.0f32, |m, x| m.max(*x));
+                    assert!(echo > 0.2, "{how} {fade} {output:?}: {echo}");
+                }
+                assert_eq!(render("after", 0, output, blocks)[0], 0.5, "whole");
+            }
+        }
+    }
+    // What starts in the fade but was sent before it does not cut the fade short for the rest.
+    let fading = |beside: bool| {
+        let (mut ctl, mut r) = setup(config(1));
+        dress(&mut ctl, 0, cue_out(0, false), &[endless]);
+        start(&mut ctl, 0, 1, mono_dc(1000), 1);
+        if beside {
+            start(&mut ctl, CUT + 50, 2, source(&[0.0; 3000]), 1);
+        }
+        ctl.send(CUT, hush(1000));
+        r.render(6000, &[64])
+    };
+    assert!(fading(false)[CUT as usize + 600] > 0.1);
+    assert!(fading(true) == fading(false));
+}
+
+/// The effects of outputs are counted with those of voices: they never go for a voice, whose tails
+/// make way as if the budget were that much smaller.
+#[test]
+fn effects_on_outputs_take_their_share_of_the_budget_for_good() {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        max_voices: 64,
+        ..config(2)
+    });
+    let strip = EffectKind::ALL.map(EffectSpec::new);
+    dress(&mut ctl, 0, cue_out(0, true), &strip);
+    let outputs = ctl.effects_cost();
+    let mut id = 0;
+    let mut fill = |ctl: &mut MixerController, at| {
+        let first = id;
+        while let Ok(fx) = admit(ctl, 2, &strip) {
+            let mut v = voice(ctl, id, source(&[0.5; 600]), 2);
+            v.effects = Some(fx);
+            send_start(ctl, at, v);
+            id += 1;
+        }
+        id - first
+    };
+    let voices = fill(&mut ctl, 0);
+    r.render(400, &[]);
+    assert_eq!(ctl.ringing_voices().count() as u64, voices);
+    assert_eq!(ctl.effects_playing(), outputs);
+    // As many again: every tail goes, the output's chain stays.
+    assert_eq!(fill(&mut ctl, 400), voices);
+    r.render(10 + D as usize, &[]);
+    assert_eq!(ctl.ringing_voices().count(), 0);
+    ctl.collect_returns();
+    assert!(ctl.effects_cost() <= ctl.effects_budget());
+    assert!(ctl.effects_cost() > ctl.effects_budget() - outputs);
+    r.render(1000, &[]);
+    assert_eq!(ctl.sounding_patches(), 1);
+}
+
+/// The sweep that ends a hard stop of a show: it cuts every voice of that show started before it
+/// on its sample (one playing, one fading out, one paused), and counts those nothing had stopped.
+/// Another show's voices, this show's guests, and a voice whose start was sent after it play on.
+#[test]
+fn a_sweep_cuts_what_is_left_of_its_show_and_counts_what_nobody_stopped() {
+    let (mut ctl, mut r) = setup(config(8));
+    let begin = |ctl: &mut MixerController, at, id: u64, show, guest| {
+        let mut v = VoiceStart::new(VoiceId(id), mono_dc(9000), 1, 8);
+        v.set_crosspoint(0, id as usize, 1.0);
+        (v.show, v.guest) = (show, guest);
+        let start = CommandKind::StartVoice(Box::new(v));
+        if guest {
+            ctl.send_guest_batch(vec![(at, start)]);
+        } else {
+            ctl.send(at, start);
+        }
+    };
+    for id in 0..4 {
+        begin(&mut ctl, 0, id, 7, false);
+    }
+    begin(&mut ctl, 0, 4, 8, false);
+    begin(&mut ctl, 0, 5, 7, true);
+    ctl.send(500, stop(1, Fade::new(5000, Curve::Linear)));
+    ctl.send(500, CommandKind::PauseVoice { voice: VoiceId(2) });
+    ctl.send(1000, stop(3, Fade::NONE));
+    let sweep = |guest| CommandKind::StopShow { show: 7, guest };
+    ctl.send(1000, sweep(false));
+    // Sent after it, though it starts on the same sample.
+    begin(&mut ctl, 1000, 6, 7, false);
+    let out = r.render(2000, &[64]);
+    for (ch, plays_on) in [
+        (0, false),
+        (1, false),
+        (2, false),
+        (3, false),
+        (4, true),
+        (5, true),
+        (6, true),
+    ] {
+        let after = &channel(&out, 8, ch)[1000..];
+        let on = after.iter().all(|&x| x == 1.0);
+        assert_eq!(on, plays_on, "voice {ch}");
+        assert!(on || after.iter().all(|&x| x == 0.0), "voice {ch}");
+    }
+    assert_eq!(ctl.stray_voices(), 2, "the playing and the paused one");
+    ctl.send_guest_batch(vec![(2000, sweep(true))]);
+    let out = r.render(500, &[64]);
+    assert!(channel(&out, 8, 5).iter().all(|&x| x == 0.0), "the guest");
+    assert!(channel(&out, 8, 6).iter().all(|&x| x == 1.0));
+}
+
+/// A stop on the sample a voice starts on, or resumes on from silence, lets nothing of it be heard,
+/// through effects too: a release leaves nothing to ring.
+#[test]
+fn a_stop_on_the_sample_a_voice_starts_or_resumes_on_is_silence() {
+    for resumed in [false, true] {
+        for ring in [false, true] {
+            let (mut ctl, mut r) = setup(config(1));
+            let mut v = VoiceStart::new(VoiceId(1), mono_dc(9000), 1, 1);
+            v.set_crosspoint(0, 0, 1.0);
+            let delay = [EffectSpec::new(EffectKind::Delay)];
+            let fx = VoiceEffects::new(ctl.sample_rate(), 1, &delay).unwrap();
+            v.effects = Some(ctl.admit_effects(fx, 0).unwrap());
+            let at = if resumed { 90_000 } else { 100 };
+            send_start(&mut ctl, 100, v);
+            let mut id = 1;
+            if resumed {
+                // Paused as it starts, so nothing is in its effects.
+                ctl.send(100, CommandKind::PauseVoice { voice: VoiceId(1) });
+                let (voice, new_id) = (VoiceId(1), VoiceId(2));
+                ctl.send(at, CommandKind::ResumeVoice { voice, new_id });
+                id = 2;
+            }
+            if ring {
+                ctl.send_effects(at, release(id, 0));
+            } else {
+                ctl.send(at, stop(id, Fade::NONE));
+            }
+            let mut out = Vec::new();
+            for _ in 0..12 {
+                out.extend(r.render(9000, &[64]));
+            }
+            assert!(out.iter().all(|&x| x == 0.0), "{resumed} {ring}");
+            assert!(!ctl.is_ringing(VoiceId(id)), "{resumed} {ring}");
+        }
+    }
 }

@@ -306,7 +306,9 @@ impl Control {
             eng.seen.faulted_effects = effects;
             eng.log(
                 LogLevel::Error,
-                format!("audio engine fault: {effects} cue(s) lost their effects and played on"),
+                format!(
+                    "audio engine fault: {effects} cue(s) or output(s) lost their effects and played on"
+                ),
             );
         }
         if faulted > eng.seen.faulted_voices {
@@ -314,6 +316,21 @@ impl Control {
             eng.log(
                 LogLevel::Error,
                 format!("audio engine fault: {faulted} voice(s) dropped after repeated faults"),
+            );
+        }
+        let strays = eng
+            .outputs
+            .iter()
+            .map(|(_, o)| o.mixer.stray_voices())
+            .sum();
+        if strays > eng.seen.stray_voices {
+            eng.seen.stray_voices = strays;
+            eng.log(
+                LogLevel::Error,
+                format!(
+                    "audio engine fault: {strays} voice(s) no cue owned any more were still \
+                     playing at a hard stop; they were stopped"
+                ),
             );
         }
         // Reports counted at the previous check have been drained by now (the mixer counts a
@@ -487,10 +504,7 @@ impl DocCx<'_> {
     fn reclaim_slots(&mut self, now: SampleTime) {
         let doc = self.doc.id;
         if !self.eng.patches.has_retired(doc)
-            || !self
-                .eng
-                .patches
-                .reclaimable(doc, &self.doc.voices.slots_in_use())
+            || !self.eng.patches.reclaimable(doc, &self.busy_slots())
         {
             return;
         }

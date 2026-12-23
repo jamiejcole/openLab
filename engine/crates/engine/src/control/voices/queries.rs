@@ -111,7 +111,7 @@ impl Voices {
                 continue;
             }
             // Not before the voice's own (re)start, which may still be queued in the mixer.
-            let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+            let at = now.max(r.began());
             let outputs = patches.outputs(doc, patch);
             if outputs > r.levelled {
                 let ramps = if self.auditions {
@@ -266,8 +266,7 @@ impl Voices {
         let Some(r) = (self.recs.get(&id)).filter(|r| matches!(r.phase, Phase::Playing)) else {
             return Vec::new();
         };
-        let at = (floor.filter(|_| r.on_primary)).map_or(now, |f| now.min(f));
-        let at = at.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+        let at = self.stop_date(id, now, floor);
         let fade = Fade::NONE;
         (std::iter::once(id).chain(r.prev_id))
             .map(|voice| (at, CommandKind::StopVoice { voice, fade }))
@@ -450,6 +449,7 @@ impl Voices {
         self.gone.clear();
         self.unmetered.clear();
         self.trails.clear();
+        self.outgoing.clear();
         self.rings.clear();
         self.left.clear();
     }

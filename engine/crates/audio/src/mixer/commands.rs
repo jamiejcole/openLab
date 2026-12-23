@@ -14,9 +14,9 @@ use crate::plan::{MAX_SLICES, Plays};
 
 use super::inserts::free_slots;
 use super::{
-    AdmittedEffects, Command, CommandKind, EffectCommand, EffectEvent, Event, FinishReason,
-    GainTarget, Mixer, PENDING_ROOM, Patch, PatchRamp, RejectReason, Returned, SampleTime,
-    ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
+    AdmittedEffects, Command, CommandKind, EffectCommand, EffectEvent, EffectParam, Event,
+    FinishReason, GainTarget, Mixer, OutputPlace, PENDING_ROOM, Patch, PatchRamp, RejectReason,
+    Returned, SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
 };
 
 /// Audio-thread side of the queues back to the controller.
@@ -54,6 +54,16 @@ impl Outbox {
     pub(crate) fn effects_faulted(&mut self, voice: VoiceId, at: SampleTime) {
         self.shared.faulted_effects.fetch_add(1, Ordering::Relaxed);
         self.emit_effect(EffectEvent::Faulted { voice, at });
+    }
+
+    /// [`Self::effects_faulted`] for those of an output.
+    pub(crate) fn output_faulted(&mut self, output: OutputPlace, at: SampleTime) {
+        self.shared.faulted_effects.fetch_add(1, Ordering::Relaxed);
+        self.emit_effect(EffectEvent::OutputFaulted { output, at });
+    }
+
+    pub(crate) fn give_back_values(&mut self, values: Box<[EffectParam]>) {
+        self.hand_back(Returned::Values(values));
     }
 
     pub(crate) fn give_back(&mut self, start: Box<VoiceStart>) {
@@ -192,20 +202,28 @@ impl Mixer {
         let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) else {
             return;
         };
-        let silent = v.silent();
-        if v.paused.is_some() && !silent && v.fx.active() {
-            // Its echoes still sound: they fade out, with the declick at least.
-            v.stop_paused(t, block, &mut scratch.vgain, outbox);
-            v.hush(t, Fade::new(fade.frames.max(dezip), fade.curve));
-        } else if let Some(p) = v.paused.as_mut().filter(|_| !silent) {
-            // Still fading out: any stop, faded or not, ends the voice with its
-            // tail, the fade it is already making.
-            p.stopped = true;
-        } else if fade.frames == 0 || v.paused.is_some() {
-            // A paused voice past its tail is silent already.
-            v.finish(t, FinishReason::Stopped, outbox);
-        } else {
-            v.hush(t, fade);
+        v.stop(t, fade, dezip, block, &mut scratch.vgain, outbox);
+    }
+
+    /// Cuts what is left of a show as [`CommandKind::StopShow`] says.
+    fn stop_show(&mut self, show: u64, guest: bool, t: SampleTime) {
+        let (dezip, block, before) = (self.dezip, self.block, self.applying);
+        let Mixer {
+            voices,
+            outbox,
+            scratch,
+            show_voices,
+            ..
+        } = self;
+        for (k, v) in voices.iter_mut().enumerate() {
+            if v.is_active()
+                && v.show == show
+                && v.sent < before
+                && (k >= *show_voices) == guest
+                && v.sweep(t, dezip, block, &mut scratch.vgain, outbox)
+            {
+                outbox.shared.stray_voices.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 
@@ -213,6 +231,7 @@ impl Mixer {
         let (dezip, block) = (self.dezip, self.block);
         match cmd {
             EffectCommand::Release { voice, fade } => {
+                let cut = fade.frames == 0;
                 let fade = Fade::new(
                     if fade.frames == 0 { dezip } else { fade.frames },
                     fade.curve,
@@ -229,7 +248,10 @@ impl Mixer {
                 if v.ringing.is_some() {
                     return;
                 }
-                if !v.fx.active() || v.silent() {
+                if cut && v.paused.is_none() && (v.fresh || v.hushed) {
+                    // Nothing of it is heard yet (or since its pause): nothing is to ring on.
+                    v.finish(t, FinishReason::Stopped, outbox);
+                } else if !v.fx.active() || v.silent() {
                     self.stop_voice(voice, fade, t);
                 } else if v.paused.is_some() {
                     v.stop_paused(t, block, &mut scratch.vgain, outbox);
@@ -257,7 +279,7 @@ impl Mixer {
                     let fresh = v.fresh || v.fresh_fx || v.hushed;
                     v.fx.set(&values, fresh);
                 }
-                self.outbox.hand_back(Returned::Values(values));
+                self.outbox.give_back_values(values);
             }
             EffectCommand::SetOn { voice, effect, on } => {
                 if let Some(v) = self.voice_mut(voice) {
@@ -280,13 +302,15 @@ impl Mixer {
 
     fn make_way_in(&mut self, guest: bool, t: SampleTime) {
         let budget = self.outbox.shared.effects.budget(guest);
+        // Those on outputs stay: they make way for none.
+        let outputs = if guest { 0 } else { self.outputs_cost() };
         let (show, guests) = self
             .voices
             .split_at_mut_checked(self.show_voices)
             .unwrap_or_default();
         let voices = if guest { guests } else { show };
         let by = t.saturating_add(self.dezip);
-        let (mut total, mut free, mut tails) = (0u64, 0, false);
+        let (mut total, mut free, mut tails) = (outputs, 0, false);
         for v in voices.iter() {
             let tail = v.ringing.is_some();
             if !v.is_active() || (tail && v.gone_by(by)) {
@@ -312,7 +336,7 @@ impl Mixer {
     }
 
     pub(super) fn apply(&mut self, cmd: CommandKind, t: SampleTime) {
-        let outs = self.outputs;
+        let rows = self.cue_outputs;
         let dezip = self.dezip;
         #[cfg(test)]
         if self.panic_apply.is_some_and(|f| f(&cmd)) {
@@ -321,6 +345,7 @@ impl Mixer {
         match cmd {
             CommandKind::StartVoice(s) => self.start_voice(s, t),
             CommandKind::StopVoice { voice, fade } => self.stop_voice(voice, fade, t),
+            CommandKind::StopShow { show, guest } => self.stop_show(show, guest, t),
             CommandKind::Ramp {
                 voice,
                 target,
@@ -413,25 +438,17 @@ impl Mixer {
                 device_output,
                 gain,
             } => {
-                let (o, d) = (usize::from(cue_output), usize::from(device_output));
+                let at = (usize::from(cue_output), usize::from(device_output), rows);
                 let Mixer {
                     patches, scratch, ..
                 } = self;
-                if o < self.cue_outputs
-                    && d < outs
-                    && let Some(p) = routed(patches).get_mut(usize::from(patch))
+                if let Some(p) = routed(patches).get_mut(usize::from(patch))
                     && !p.health.disabled
-                    && let Some(g) = p.gains.get_mut(o * outs + d)
                 {
-                    // From where it is, also part way along a patch Fade's own curve.
-                    let from = g.current_own(&mut scratch.shapes, &p.fade_shapes);
-                    g.ramp_shaped(from, sanitize_gain(gain), dezip, Curve::Linear, None);
-                    p.dirty = true;
-                    p.dirty_rows = p.dirty_rows.max(o + 1);
+                    p.ramp(at, (gain, dezip, Curve::Linear, None), &mut scratch.shapes);
                 }
             }
             CommandKind::RampPatch(ramp) => {
-                let cue_outputs = self.cue_outputs;
                 let Mixer {
                     patches,
                     scratch,
@@ -450,17 +467,9 @@ impl Mixer {
                             .fetch_add(1, Ordering::Relaxed);
                     }
                     for &(o, d, gain) in &*ramp.gains {
-                        let (o, d) = (usize::from(o), usize::from(d));
-                        if o >= cue_outputs || d >= outs {
-                            continue;
-                        }
-                        let Some(g) = p.gains.get_mut(o * outs + d) else {
-                            continue;
-                        };
-                        let from = g.current_own(&mut scratch.shapes, &p.fade_shapes);
-                        g.ramp_shaped(from, sanitize_gain(gain), frames, ramp.curve, slot);
-                        p.dirty = true;
-                        p.dirty_rows = p.dirty_rows.max(o + 1);
+                        let to = (gain, frames, ramp.curve, slot);
+                        let at = (usize::from(o), usize::from(d), rows);
+                        p.ramp(at, to, &mut scratch.shapes);
                     }
                 }
                 self.outbox.give_back_patch(ramp);
@@ -469,15 +478,35 @@ impl Mixer {
                 if let Some(p) = routed(&mut self.patches).get_mut(usize::from(patch))
                     && !p.health.disabled
                 {
-                    for g in &mut p.gains {
+                    for g in p.gains.iter_mut().chain(&mut p.post) {
                         g.finish();
                     }
                     p.dirty = true;
                 }
             }
+            CommandKind::SplitOutput {
+                patch,
+                device_output,
+                gain,
+            } => {
+                let Mixer {
+                    patches, scratch, ..
+                } = self;
+                if let Some(p) = routed(patches).get_mut(usize::from(patch)) {
+                    let (d, gain) = (usize::from(device_output), sanitize_gain(gain));
+                    p.split_output(d, gain, &mut scratch.shapes);
+                }
+            }
+            CommandKind::ClearOutputs { patch } => self.clear_outputs(usize::from(patch)),
+            CommandKind::SilenceOutputs { patch, show, fade } => {
+                self.silence_outputs((patch, show), fade, t)
+            }
             CommandKind::MoveVoice { voice, patch } => {
                 let to = usize::from(patch);
                 let known = to < routed(&mut self.patches).len();
+                if known {
+                    self.revive_outputs(to, voice, t);
+                }
                 let Mixer { voices, outbox, .. } = self;
                 if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
                     v.moves = v.moves.wrapping_add(1);
@@ -622,11 +651,14 @@ impl Mixer {
             (None, Some(v)) => {
                 let mut s = s;
                 let effects = s.effects.take();
+                let (patch, voice) = (usize::from(s.patch), s.voice);
                 v.begin(s, t, &outbox.shared.meters);
+                v.sent = self.applying;
                 if effects.is_some() {
                     v.take_effects(effects, t, self.dezip, outbox);
                 }
                 self.crowded = true;
+                self.revive_outputs(patch, voice, t);
             }
             (reason, _) => {
                 let voice = s.voice;

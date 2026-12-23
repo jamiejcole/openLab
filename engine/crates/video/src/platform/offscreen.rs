@@ -5,6 +5,7 @@
 
 use openlab_core::stage_link::Display;
 
+use super::building::fault::Build;
 use super::pictures;
 use crate::host::Refresh;
 use crate::monitor_layout::Frame;
@@ -116,13 +117,15 @@ pub struct Offscreen {
     pub menu_bar: Option<String>,
     /// `--engine-silence-ms MS`: how long the engine may be silent (shipped `ENGINE_SILENCE`).
     pub engine_silence: Option<std::time::Duration>,
+    /// `--effects built|held|broken`: how building what draws effects and blend modes goes.
+    pub effects: Option<Build>,
 }
 
 /// Test support: the offscreen options, or `None` for anything unknown, malformed or repeated.
 /// Without an option its shipped value stays.
 pub fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
     let (mut fault, mut good, mut hand_clock, mut display_clock) = (None, None, false, false);
-    let (mut menu_bar, mut engine_silence) = (None, None);
+    let (mut menu_bar, mut engine_silence, mut effects) = (None, None, None);
     loop {
         args = match args {
             [] => {
@@ -133,6 +136,7 @@ pub fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
                     display_clock,
                     menu_bar,
                     engine_silence,
+                    effects,
                 });
             }
             [flag, value, rest @ ..] if flag == "--menu-bar-display" && menu_bar.is_none() => {
@@ -147,6 +151,15 @@ pub fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
                     .ok()
                     .filter(|ms| (1..=3_600_000).contains(ms))?;
                 engine_silence = Some(std::time::Duration::from_millis(ms));
+                rest
+            }
+            [flag, value, rest @ ..] if flag == "--effects" && effects.is_none() => {
+                effects = Some(match value.as_str() {
+                    "built" => Build::Built,
+                    "held" => Build::Held,
+                    "broken" => Build::Broken,
+                    _ => return None,
+                });
                 rest
             }
             [flag, value, rest @ ..] if flag == "--media-limits" && fault.is_none() => {
@@ -218,6 +231,7 @@ mod tests {
         assert_eq!(none.good_limits.frame, pictures::LIMITS.frame);
         assert!(!none.hand_clock);
         assert!(!none.display_clock);
+        assert_eq!(none.effects, None);
         let all = options(&[
             "--good-media-limits",
             "60000,30000",
@@ -225,6 +239,8 @@ mod tests {
             "--media-limits",
             "400,500",
             "--display-clock-by-hand",
+            "--effects",
+            "held",
         ])
         .unwrap();
         assert_eq!(all.good_limits.open.as_millis(), 60_000);
@@ -233,6 +249,7 @@ mod tests {
         assert_eq!(all.fault_limits.frame.as_millis(), 500);
         assert!(all.hand_clock);
         assert!(all.display_clock);
+        assert_eq!(all.effects, Some(Build::Held));
         for bad in [
             &["--media-limits"][..],
             &["--media-limits", "400"],
@@ -241,6 +258,8 @@ mod tests {
             &["--media-limits", "1,1", "--media-limits", "2,2"],
             &["--media-clock-by-hand", "--media-clock-by-hand"],
             &["--display-clock-by-hand", "--display-clock-by-hand"],
+            &["--effects", "maybe"],
+            &["--effects", "built", "--effects", "held"],
             &["--other"],
         ] {
             assert!(options(bad).is_none(), "{bad:?}");
