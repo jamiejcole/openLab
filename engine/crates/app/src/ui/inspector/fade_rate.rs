@@ -7,7 +7,7 @@
 use eframe::egui::{self, Align2, Ui, vec2};
 use openlab_core::{Command, Cue, CueKind, CueProperty, Effect, EffectEdit, FadeRate, Medium};
 
-use super::effects::{self as list, Act, Row};
+use super::effects::{self as list, Act, Area, Row};
 use super::levels::{self, SIDE};
 use super::{Chosen, change, short, tick, typed};
 use crate::store::Store;
@@ -18,7 +18,7 @@ use crate::ui::window::View;
 use crate::{cues, effects, slices, strings};
 
 /// The cue a Fade aims at; `None` while it aims at none.
-fn target<'s>(store: &'s Store, cue: &Cue) -> Option<&'s Cue> {
+pub fn target<'s>(store: &'s Store, cue: &Cue) -> Option<&'s Cue> {
     effects::fade_target(cue).and_then(|id| store.cue(id))
 }
 
@@ -38,8 +38,9 @@ pub fn shown(store: &Store, cue: &Cue) -> bool {
 /// What the tab and the Fade's effect windows list: the Fade's effects beside its target's, with
 /// the edits not answered yet.
 pub fn entries(view: &View<'_>, cue: &Cue) -> Vec<effects::FadeEffect> {
-    let fade = list::current(view, cue);
-    let target = target(&view.doc.store, cue).map_or_else(Vec::new, |t| list::current(view, t));
+    let sound = |cue| list::current(view, cue, Medium::Sound);
+    let fade = sound(cue);
+    let target = target(&view.doc.store, cue).map_or_else(Vec::new, sound);
     effects::fade_list(&fade, &target)
 }
 
@@ -128,8 +129,8 @@ fn take(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, entries: &[effects::FadeEff
     let Some(target) = target(&view.doc.store, cue) else {
         return;
     };
-    let fade = list::current(view, cue);
-    let taken = effects::from_target(&fade, &list::current(view, target));
+    let fade = list::current(view, cue, Medium::Sound);
+    let taken = effects::from_target(&fade, &list::current(view, target, Medium::Sound));
     if taken != fade {
         view.edit(cues::set(
             cue.id,
@@ -157,6 +158,7 @@ fn effect_rows(
                 id: e.entry.id,
                 title: effects::title(&e.entry),
                 on: e.entry.on,
+                has_tick: true,
                 can_edit: known && e.on_target,
                 can_tick: known || e.entry.on,
                 can_remove: !e.on_target,
@@ -168,8 +170,15 @@ fn effect_rows(
             }
         })
         .collect();
-    let act = list::rows_area(ui, view, &rows, locked, false, words::NONE_TO_FADE, height);
-    match act {
+    let area = Area {
+        locked,
+        reorder: false,
+        empty: words::NONE_TO_FADE,
+        height,
+        chooses: false,
+        chosen: None,
+    };
+    match list::rows_area(ui, view, &rows, &area) {
         Some(Act::Open(id)) => effect_window::open(view, cue.id, id),
         Some(Act::Tick(id, value)) => {
             if let Some(e) = entries.iter().find(|e| e.entry.id == id) {
@@ -179,14 +188,14 @@ fn effect_rows(
                     let mut effect: Effect = e.entry.clone();
                     effect.on = value;
                     EffectEdit::Add {
-                        index: list::current(view, cue).len(),
+                        index: list::current(view, cue, Medium::Sound).len(),
                         effect,
                     }
                 };
-                view.edit(list::edit(cue, edit));
+                view.edit(list::edit(cue, Medium::Sound, edit));
             }
         }
-        Some(Act::Remove(id)) => view.edit(list::edit(cue, EffectEdit::Remove { id })),
-        Some(Act::Move(..)) | None => {}
+        Some(act @ Act::Remove(_)) => list::own_edit(view, cue, Medium::Sound, act),
+        Some(Act::Move(..) | Act::Choose(_)) | None => {}
     }
 }

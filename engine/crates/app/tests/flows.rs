@@ -9632,3 +9632,648 @@ fn cues_are_renumbered_with_a_prefix_and_a_suffix() {
         .collect();
     assert_eq!(numbers, ["A10b", "A15b"]);
 }
+
+// Video effects and blend modes (VID-10): the Video FX tabs, on the show the macOS app's tests open.
+
+/// The cues of `mac/TestShows/VideoEffects`, by row.
+const BACKDROP: usize = 0;
+const GHOST: usize = 1;
+const FADE_OF_GHOST: usize = 2;
+const FADE_OF_BACKDROP: usize = 3;
+const TITLE: usize = 4;
+const ODD_FADE: usize = 5;
+const RELATIVE_FADE: usize = 6;
+
+fn pictures_show(size: eframe::egui::Vec2) -> Screen {
+    let mut s = Screen::with(
+        Look {
+            size: size.into(),
+            ..Look::default()
+        },
+        tempfile::tempdir().unwrap(),
+    );
+    let file = s.dir.path().join("VideoEffects.openlab");
+    let saved = include_str!("../../../../mac/TestShows/VideoEffects/VideoEffects.openlab");
+    std::fs::write(&file, saved).unwrap();
+    s.hand_over(vec![file]);
+    s.until("the show", |s| {
+        !s.h.state().windows().is_empty() && s.row_names().len() == 7
+    });
+    s.settle();
+    s
+}
+
+/// The show with the Video FX tab of the cue in `row`.
+fn pictures(row: usize) -> Screen {
+    let mut s = pictures_show(openlab_app::ui::window::DEFAULT_SIZE);
+    video_fx(&mut s, row);
+    s
+}
+
+fn video_fx(s: &mut Screen, row: usize) {
+    choose(s, row);
+    tab(s, "Video FX");
+}
+
+fn pictures_of(s: &Screen, row: usize) -> Vec<Effect> {
+    let cue = s.store().cue(cue_at(s, row)).unwrap();
+    cue.kind
+        .picture_effects()
+        .map_or_else(Vec::new, |e| e.to_vec())
+}
+
+fn picture_number(s: &Screen, row: usize, effect: usize, key: &str) -> f64 {
+    openlab_app::effects::number(&pictures_of(s, row)[effect], key)
+}
+
+fn blend_of(s: &Screen, row: usize) -> openlab_core::BlendMode {
+    let cue = s.store().cue(cue_at(s, row)).unwrap();
+    cue.kind.picture_look().unwrap().blend_mode
+}
+
+/// Presses the row of the effect named `name`, away from its buttons.
+fn choose_effect(s: &mut Screen, name: &str) {
+    let row = s.h.get_by_role_and_label(Role::ListItem, name).rect();
+    s.click_at(row.center(), NONE);
+    s.settle();
+}
+
+fn is_chosen(s: &Screen, name: &str) -> bool {
+    let row = s.h.get_by_role_and_label(Role::ListItem, name);
+    row.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+}
+
+/// Whether some words drawn hold `part`.
+fn shows_words(s: &Screen, part: &str) -> bool {
+    s.drawn().iter().any(|(words, _)| words.contains(part))
+}
+
+/// Turns the wheel down over `at`.
+fn wheel_down(s: &mut Screen, at: eframe::egui::Pos2, points: f32) {
+    s.point(at);
+    s.h.event(Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: eframe::egui::vec2(0.0, -points),
+        phase: eframe::egui::TouchPhase::Move,
+        modifiers: NONE,
+        source: eframe::egui::MouseWheelSource::Wheel,
+    });
+    for _ in 0..20 {
+        s.frame();
+    }
+}
+
+fn pick(s: &mut Screen, popup: &str, item: &str) {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    let at = s.h.get_by_role_and_label(Role::Button, item).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+}
+
+fn is_ticked(s: &Screen, name: &str) -> bool {
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, name);
+    tick.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+}
+
+fn click_tick(s: &mut Screen, name: &str) {
+    let at = s.h.get_by_role_and_label(Role::CheckBox, name).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+}
+
+fn problem_of(s: &Screen, row: usize) -> String {
+    let problems = s.store().problems(cue_at(s, row));
+    let words = problems
+        .iter()
+        .map(|p| strings::problem(p, "fade", &|_| String::new()));
+    words.collect::<Vec<_>>().join(" ")
+}
+
+#[test]
+fn video_flow_1_adding_the_colour_effect_shows_a_ticked_chosen_row_and_its_controls_and_undo_removes_it()
+ {
+    let mut s = pictures(BACKDROP);
+    assert!(s.shows("This cue has no effects."));
+    s.click("Add an Effect");
+    s.settle();
+    for kind in [
+        "Exposure",
+        "Gamma",
+        "Tint",
+        "Invert",
+        "Temperature",
+        "Shutter",
+    ] {
+        assert!(s.shows(kind), "{kind}");
+    }
+    assert!(!s.shows("Reverb"), "a sound's effect is not a picture's");
+    s.click("Colour");
+    s.settle();
+    let own = pictures_of(&s, BACKDROP);
+    assert_eq!(
+        own.iter().map(Effect::kind).collect::<Vec<_>>(),
+        [Some(EffectKind::Colour)]
+    );
+    assert!(is_ticked(&s, "Colour on"));
+    assert!(is_chosen(&s, "Colour"));
+    assert!(!s.shows("Open Colour"), "no window: its controls are here");
+    assert_eq!(box_shows(&s, "Saturation"), "1.00");
+    let row = s.h.get_by_role_and_label(Role::ListItem, "Colour").rect();
+    let value =
+        s.h.get_by_role_and_label(Role::TextInput, "Saturation")
+            .rect();
+    assert!(row.right() < value.left(), "{row:?} {value:?}");
+
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| pictures_of(s, BACKDROP).is_empty());
+    s.settle();
+    assert!(s.shows("This cue has no effects."));
+    assert!(!s.shows("Reset Colour"));
+}
+
+#[test]
+fn video_flow_1_at_the_least_window_names_shorten_buttons_stay_and_the_controls_scroll() {
+    let mut s = pictures_show(openlab_app::ui::window::MIN_SIZE);
+    s.menu(strings::menu::VIEW, strings::menu::SIDEBAR);
+    s.settle();
+    // The list shows one row here: the second is chosen by its key.
+    choose(&mut s, BACKDROP);
+    s.key(NONE, Key::ArrowDown);
+    tab(&mut s, "Video FX");
+    // The divider dragged down as far as it goes: the least inspector.
+    let edge = s.at("Basics").top() - 3.0;
+    s.drag(pos2(300.0, edge), pos2(300.0, edge + 200.0));
+    assert!(s.at("Basics").top() > edge + 40.0, "a short inspector");
+    let long = "A plug-in with a long name from another computer";
+    let first = s.h.get_by_role_and_label(Role::ListItem, "Colour").rect();
+    wheel_down(&mut s, first.center(), 200.0);
+    let row = s.h.get_by_role_and_label(Role::ListItem, long).rect();
+    let remove = s.h.get_by_label(&format!("Take {long} off")).rect();
+    assert!(row.contains_rect(remove), "{remove:?} in {row:?}");
+    let reset = s.h.get_by_label("Reset Colour").rect();
+    let value =
+        s.h.get_by_role_and_label(Role::TextInput, "Brightness")
+            .rect();
+    let slider = s.h.get_by_label("Brightness, slider").rect();
+    assert!(
+        row.right() < slider.left() && slider.width() >= 36.0,
+        "{slider:?}"
+    );
+    assert!(
+        slider.right() < value.left() && value.width() >= 60.0,
+        "{value:?}"
+    );
+    assert!(value.right() <= reset.right() + 1.0, "{value:?} {reset:?}");
+
+    // The last setting is reached by the wheel.
+    let was =
+        s.h.get_by_role_and_label(Role::TextInput, "Saturation")
+            .rect();
+    wheel_down(&mut s, value.center(), 60.0);
+    let now =
+        s.h.get_by_role_and_label(Role::TextInput, "Saturation")
+            .rect();
+    assert!(now.top() < was.top(), "{was:?} {now:?}");
+}
+
+/// A Text cue is played, as it needs no file: the edits are the same ones.
+#[test]
+fn video_flow_2_saturation_dragged_to_nothing_while_the_cue_plays_is_live_and_one_undo_step() {
+    let mut s = pictures(TITLE);
+    s.click("Add an Effect");
+    s.settle();
+    s.click("Colour");
+    s.settle();
+    s.right_click_at(s.row(&s.row_names()[TITLE].clone()).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    assert_eq!(run_of(&s, TITLE), WireCueState::Running);
+    video_fx(&mut s, TITLE);
+
+    let slider = s.h.get_by_label("Saturation, slider").rect();
+    let from = pos2(
+        slider.left() + 7.0 + (slider.width() - 14.0) / 4.0,
+        slider.center().y,
+    );
+    s.point(from);
+    s.button(from, true);
+    s.point(pos2(from.x - 8.0, from.y));
+    s.settle();
+    let during = picture_number(&s, TITLE, 0, "saturation");
+    assert!(
+        during < 1.0 && during > 0.0,
+        "sent before the release: {during}"
+    );
+    let end = pos2(slider.left() - 30.0, from.y);
+    s.point(end);
+    s.button(end, false);
+    s.settle();
+    assert_eq!(
+        picture_number(&s, TITLE, 0, "saturation"),
+        0.0,
+        "the last value"
+    );
+    assert_eq!(box_shows(&s, "Saturation"), "0.00");
+    assert_eq!(run_of(&s, TITLE), WireCueState::Running);
+    s.key(CTRL, Key::Z);
+    s.until("one undo", |s| {
+        picture_number(s, TITLE, 0, "saturation") == 1.0
+    });
+
+    type_value(&mut s, "Saturation", "9", Key::Enter);
+    assert_eq!(picture_number(&s, TITLE, 0, "saturation"), 4.0);
+    type_value(&mut s, "Saturation", "grey", Key::Enter);
+    assert_eq!(box_shows(&s, "Saturation"), "4.00");
+    assert!(s.shows("Saturation: that is not a number."));
+}
+
+#[test]
+fn video_flow_3_an_effect_unticked_and_one_dragged_above_it_survive_save_and_reopen() {
+    let mut s = pictures(GHOST);
+    let was: Vec<_> = pictures_of(&s, GHOST).iter().map(|e| e.id).collect();
+    click_tick(&mut s, "Colour on");
+    assert!(!pictures_of(&s, GHOST)[0].on);
+    let tint = s.h.get_by_role_and_label(Role::ListItem, "Tint").rect();
+    let colour = s.h.get_by_role_and_label(Role::ListItem, "Colour").rect();
+    s.drag(tint.center(), pos2(tint.center().x, colour.top() - 4.0));
+    s.settle();
+    let moved: Vec<_> = pictures_of(&s, GHOST).iter().map(|e| e.id).collect();
+    assert_eq!(moved, [was[1], was[0], was[2], was[3]]);
+    assert!(is_chosen(&s, "Tint"), "the one pressed, where it went");
+    assert!(s.shows("Amount"));
+
+    let held = pictures_of(&s, GHOST);
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| !s.store().document.dirty);
+    let file = s.dir.path().join("VideoEffects.openlab");
+    s.key(CTRL, Key::W);
+    s.until("closed", |s| s.h.state().windows().is_empty());
+    s.hand_over(vec![file]);
+    s.until("open again", |s| {
+        !s.h.state().windows().is_empty() && s.row_names().len() == 7
+    });
+    assert_eq!(pictures_of(&s, GHOST), held);
+    assert_eq!(blend_of(&s, GHOST), openlab_core::BlendMode::Screen);
+}
+
+#[test]
+fn video_flow_4_reset_returns_only_the_chosen_effect_and_removing_it_chooses_the_next() {
+    let mut s = pictures(GHOST);
+    let before = pictures_of(&s, GHOST);
+    s.click("Reset Colour");
+    s.settle();
+    let now = pictures_of(&s, GHOST);
+    let fresh = Effect::new(before[0].id, EffectKind::Colour);
+    assert_eq!(now[0], fresh);
+    assert_eq!(now[1..], before[1..]);
+    s.key(CTRL, Key::Z);
+    s.until("one undo", |s| pictures_of(s, GHOST) == before);
+    s.settle();
+    s.click("Take Colour off");
+    s.settle();
+    assert_eq!(pictures_of(&s, GHOST), before[1..]);
+    assert!(is_chosen(&s, "Tint"));
+    assert_eq!(box_shows(&s, "Amount"), "0.80");
+}
+
+#[test]
+fn a_tints_colour_is_one_swatch_off_while_sepia_and_an_unknown_effect_has_no_controls() {
+    let mut s = pictures(GHOST);
+    choose_effect(&mut s, "Tint");
+    assert!(
+        s.h.query_by_role_and_label(Role::TextInput, "Red")
+            .is_none()
+    );
+    let swatch = |s: &Screen| {
+        let well = s.h.get_by_role_and_label(Role::ColorWell, "Colour");
+        !well.accesskit_node().is_disabled()
+    };
+    assert!(swatch(&s));
+    pick(&mut s, "Tint with", "Sepia");
+    assert_eq!(picture_number(&s, GHOST, 1, "mode"), 0.0);
+    assert!(!swatch(&s));
+    choose_effect(&mut s, "A plug-in with a long name from another computer");
+    assert!(shows_words(&s, "no controls for this effect"));
+    assert!(!s.shows("Reset Tint"));
+}
+
+#[test]
+fn video_flow_5_the_blend_menu_sets_multiply_in_one_undo_step_while_the_cue_plays() {
+    use openlab_core::BlendMode;
+    let mut s = pictures(TITLE);
+    s.right_click_at(s.row(&s.row_names()[TITLE].clone()).center());
+    s.click(strings::ROW_MOVE_PLAYHEAD);
+    s.settle();
+    s.key(NONE, Key::Space);
+    s.advance(0.5);
+    video_fx(&mut s, TITLE);
+    assert_eq!(shown_in(&s, "Blend:"), "Normal");
+    pick(&mut s, "Blend:", "Multiply");
+    assert_eq!(blend_of(&s, TITLE), BlendMode::Multiply);
+    assert_eq!(shown_in(&s, "Blend:"), "Multiply");
+    assert_eq!(run_of(&s, TITLE), WireCueState::Running);
+    s.key(CTRL, Key::Z);
+    s.until("undone", |s| blend_of(s, TITLE) == BlendMode::Normal);
+    // Every mode has a name of its own and is one the engine takes.
+    let mut names = std::collections::HashSet::new();
+    for value in BlendMode::ALL {
+        assert!(names.insert(strings::effects::blend(value)), "{value:?}");
+        s.edit(openlab_core::Command::SetCueProperty {
+            id: cue_at(&s, TITLE),
+            property: openlab_core::CueProperty::BlendMode { value },
+        });
+        s.settle();
+        assert_eq!(blend_of(&s, TITLE), value);
+    }
+}
+
+#[test]
+fn video_flow_9_a_fade_takes_its_targets_effects_moves_the_ticked_number_and_says_when_one_is_gone()
+{
+    let mut s = pictures(FADE_OF_GHOST);
+    let target = pictures_of(&s, GHOST);
+    assert!(
+        s.h.query_by_role_and_label(Role::CheckBox, "Colour on")
+            .is_none()
+    );
+    s.click("Take Settings from Target");
+    s.settle();
+    let taken = pictures_of(&s, FADE_OF_GHOST);
+    let ids = |list: &[Effect]| list.iter().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(ids(&taken), ids(&target[..3]), "but the one openLab lacks");
+    assert!(taken.iter().all(|e| e.on && e.ticked().next().is_none()));
+    assert_eq!(picture_number(&s, FADE_OF_GHOST, 0, "brightness"), 0.25);
+    click_tick(&mut s, "Fade Brightness");
+    assert!(is_ticked(&s, "Fade Brightness"));
+    type_value(&mut s, "Brightness", "-0.4", Key::Enter);
+    let held = &pictures_of(&s, FADE_OF_GHOST)[0];
+    assert_eq!(held.ticked().collect::<Vec<_>>(), ["brightness"]);
+    assert_eq!(picture_number(&s, FADE_OF_GHOST, 0, "brightness"), -0.4);
+    s.until("something to fade", |s| {
+        problem_of(s, FADE_OF_GHOST).is_empty()
+    });
+    assert_eq!(pictures_of(&s, GHOST), target, "the target's own stay");
+
+    // A choice has no tick and is the target's, read only.
+    choose_effect(&mut s, "Tint");
+    assert_eq!(shown_in(&s, "Tint with"), "Colour");
+    let mode = s.h.get_by_role_and_label(Role::ComboBox, "Tint with");
+    assert!(mode.accesskit_node().is_disabled());
+    assert!(
+        s.h.query_by_role_and_label(Role::CheckBox, "Fade Tint with")
+            .is_none()
+    );
+
+    video_fx(&mut s, FADE_OF_BACKDROP);
+    assert!(s.shows("There are no video effects to fade."));
+
+    video_fx(&mut s, GHOST);
+    s.click("Take Colour off");
+    s.settle();
+    s.until("the fade is broken", |s| {
+        problem_of(s, FADE_OF_GHOST).contains("a picture effect its target no longer has")
+    });
+    video_fx(&mut s, FADE_OF_GHOST);
+    assert!(shows_words(&s, "no longer on the target"));
+    s.click("Take Colour off");
+    s.settle();
+    assert_eq!(ids(&pictures_of(&s, FADE_OF_GHOST)), ids(&target[1..3]));
+}
+
+/// The Fade is of the Text cue, which plays without a file.
+#[test]
+fn video_flow_9_go_on_a_fade_of_one_ticked_number_runs_it_for_its_duration() {
+    let mut s = pictures(TITLE);
+    s.click("Add an Effect");
+    s.settle();
+    s.click("Colour");
+    s.settle();
+    let title = cue_at(&s, TITLE);
+    s.edit(openlab_core::Command::SetCueProperty {
+        id: cue_at(&s, FADE_OF_BACKDROP),
+        property: openlab_core::CueProperty::Target { value: Some(title) },
+    });
+    s.settle();
+    video_fx(&mut s, FADE_OF_BACKDROP);
+    // The first tick adds the Fade's entry, which moves that number alone.
+    click_tick(&mut s, "Fade Brightness");
+    let held = pictures_of(&s, FADE_OF_BACKDROP);
+    assert_eq!(held[0].ticked().collect::<Vec<_>>(), ["brightness"]);
+    assert!(held[0].on);
+    type_value(&mut s, "Brightness", "-1", Key::Enter);
+    let start = |s: &mut Screen, row: usize| {
+        s.right_click_at(s.row(&s.row_names()[row].clone()).center());
+        s.click(strings::ROW_MOVE_PLAYHEAD);
+        s.settle();
+        s.key(NONE, Key::Space);
+    };
+    start(&mut s, TITLE);
+    s.advance(0.5);
+    start(&mut s, FADE_OF_BACKDROP);
+    s.advance(1.0);
+    assert_eq!(run_of(&s, FADE_OF_BACKDROP), WireCueState::Running);
+    s.advance(2.5);
+    assert_eq!(run_of(&s, FADE_OF_BACKDROP), WireCueState::Idle);
+    assert_eq!(run_of(&s, TITLE), WireCueState::Running);
+    assert_eq!(
+        picture_number(&s, TITLE, 0, "brightness"),
+        0.0,
+        "the show is as it was"
+    );
+}
+
+#[test]
+fn a_fade_flags_a_value_out_of_range_and_taking_from_the_target_switches_an_entry_on() {
+    let mut s = pictures(ODD_FADE);
+    assert!(shows_words(&s, "a value is out of range"));
+    assert!(shows_words(&s, "so the fade uses 0.00"));
+    assert_eq!(box_shows(&s, "Contrast"), "-0.50", "the number held");
+    assert!(shows_words(&s, "switched off, nothing moves"));
+    assert!(shows_words(&s, "no longer on the target"));
+    s.click("Take Settings from Target");
+    s.settle();
+    let taken = pictures_of(&s, ODD_FADE);
+    assert_eq!(taken.len(), 3);
+    assert!(taken[1].on);
+    assert_eq!(taken[1].ticked().collect::<Vec<_>>(), ["amount"]);
+    assert_eq!(picture_number(&s, ODD_FADE, 0, "contrast"), 1.5);
+    assert!(!shows_words(&s, "out of range"));
+    s.until("mended", |s| problem_of(s, ODD_FADE).is_empty());
+}
+
+#[test]
+fn a_tick_on_an_entry_that_is_off_switches_it_on_in_one_step() {
+    let mut s = pictures(ODD_FADE);
+    choose_effect(&mut s, "Tint");
+    let before = pictures_of(&s, ODD_FADE);
+    click_tick(&mut s, "Fade Red");
+    let now = &pictures_of(&s, ODD_FADE)[1];
+    assert!(now.on);
+    assert_eq!(now.ticked().collect::<Vec<_>>(), ["red", "amount"]);
+    s.key(CTRL, Key::Z);
+    s.until("one undo", |s| pictures_of(s, ODD_FADE) == before);
+}
+
+#[test]
+fn a_relative_fade_adds_signed_amounts_and_a_mode_change_keeps_and_flags_them() {
+    let mut s = pictures(RELATIVE_FADE);
+    assert_eq!(box_shows(&s, "Brightness"), "-0.25");
+    type_value(&mut s, "Contrast", "-0.5", Key::Enter);
+    click_tick(&mut s, "Fade Contrast");
+    assert_eq!(picture_number(&s, RELATIVE_FADE, 0, "contrast"), -0.5);
+    assert!(!shows_words(&s, "out of range"));
+    assert_eq!(problem_of(&s, RELATIVE_FADE), "");
+    // An amount past the width of the range is held at it.
+    type_value(&mut s, "Brightness", "-9", Key::Enter);
+    assert_eq!(picture_number(&s, RELATIVE_FADE, 0, "brightness"), -2.0);
+    // An effect it holds nothing for yet starts at no change.
+    choose_effect(&mut s, "Tint");
+    assert_eq!(box_shows(&s, "Amount"), "0.00");
+
+    pick(&mut s, strings::FADE_MODE, "Absolute");
+    choose_effect(&mut s, "Colour");
+    assert_eq!(
+        picture_number(&s, RELATIVE_FADE, 0, "contrast"),
+        -0.5,
+        "kept"
+    );
+    assert!(shows_words(&s, "so the fade uses 0.00"));
+    assert!(shows_words(&s, "so the fade uses -1.00"));
+}
+
+#[test]
+fn video_flow_10_a_text_cue_has_the_same_tab() {
+    let mut s = pictures(TITLE);
+    s.click("Add an Effect");
+    s.settle();
+    s.click("Exposure");
+    s.settle();
+    let kinds: Vec<_> = pictures_of(&s, TITLE).iter().map(Effect::kind).collect();
+    assert_eq!(kinds, [Some(EffectKind::Exposure)]);
+    assert!(s.shows("Exposure, slider"));
+    pick(&mut s, "Blend:", "Overlay");
+    assert_eq!(blend_of(&s, TITLE), openlab_core::BlendMode::Overlay);
+    assert_eq!(pictures_of(&s, TITLE).len(), 1);
+}
+
+#[test]
+fn video_flow_13_several_cues_have_no_tab_and_show_mode_only_reads() {
+    let mut s = pictures(GHOST);
+    let first = s.row(&s.row_names()[BACKDROP].clone()).center();
+    s.click_at(first, CTRL);
+    s.settle();
+    assert_eq!(s.selected().len(), 2);
+    assert!(s.h.query_by_role_and_label(Role::Tab, "Video FX").is_none());
+
+    video_fx(&mut s, GHOST);
+    choose_effect(&mut s, "Tint");
+    // The inspector stays on show in a window of its own, as Show Mode hides the docked one.
+    s.click(strings::POP_OUT);
+    s.settle();
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.settle();
+    tab(&mut s, "Basics");
+    tab(&mut s, "Video FX");
+    assert!(is_chosen(&s, "Tint"), "the tab opens in Show Mode");
+    choose_effect(&mut s, "Colour");
+    assert!(is_chosen(&s, "Colour"), "another can be read");
+    s.key(CTRL | SHIFT, Key::OpenBracket);
+    s.settle();
+    let slider = s.h.get_by_label("Contrast, slider").rect();
+    let from = slider.center();
+    s.point(from);
+    s.button(from, true);
+    s.point(pos2(from.x + 10.0, from.y));
+    s.settle();
+    assert!(picture_number(&s, GHOST, 0, "contrast") > 1.5, "live");
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    s.settle();
+    assert!(s.h.state().client.docs()[0].show_mode());
+    let held = pictures_of(&s, GHOST);
+    s.point(pos2(slider.left(), from.y));
+    s.button(pos2(slider.left(), from.y), false);
+    s.settle();
+    assert_eq!(pictures_of(&s, GHOST), held, "the drag was let go");
+    for (role, name) in [
+        (Role::TextInput, "Contrast"),
+        (Role::ComboBox, "Blend:"),
+        (Role::CheckBox, "Colour on"),
+        (Role::Button, "Reset Colour"),
+        (Role::Button, "Take Colour off"),
+    ] {
+        let node = s.h.get_by_role_and_label(role, name);
+        assert!(node.accesskit_node().is_disabled(), "{name}");
+    }
+    let row = s.h.get_by_role_and_label(Role::ListItem, "Tint").rect();
+    s.drag(row.center(), pos2(row.center().x, row.top() - 60.0));
+    s.settle();
+    assert_eq!(pictures_of(&s, GHOST), held);
+    assert!(is_chosen(&s, "Tint"), "another can be read");
+    assert_eq!(box_shows(&s, "Amount"), "0.80");
+}
+
+#[test]
+fn video_flow_14_an_effect_openlab_lacks_is_named_in_its_row_and_kept_by_an_edit_and_a_save() {
+    let mut s = pictures(GHOST);
+    let name = "A plug-in with a long name from another computer";
+    assert!(s.shows(name));
+    assert!(shows_words(&s, "not in this openLab"));
+    let before = pictures_of(&s, GHOST)[3].clone();
+    click_tick(&mut s, "Green or Blue Key on");
+    assert!(pictures_of(&s, GHOST)[2].on);
+    s.key(CTRL, Key::S);
+    s.until("saved", |s| !s.store().document.dirty);
+    assert_eq!(pictures_of(&s, GHOST)[3], before);
+    let saved = std::fs::read_to_string(s.dir.path().join("VideoEffects.openlab")).unwrap();
+    assert!(saved.contains(name) && saved.contains("a.b"));
+}
+
+#[test]
+fn a_value_typed_and_not_entered_goes_to_its_own_effect_when_another_or_another_cue_is_chosen() {
+    let mut s = pictures(GHOST);
+    let tint = pictures_of(&s, GHOST)[1].clone();
+    leave_typed(&mut s, "Contrast", "2.5");
+    choose_effect(&mut s, "Tint");
+    assert_eq!(picture_number(&s, GHOST, 0, "contrast"), 2.5);
+    assert_eq!(pictures_of(&s, GHOST)[1], tint);
+    leave_typed(&mut s, "Amount", "0.3");
+    choose(&mut s, TITLE);
+    assert_eq!(picture_number(&s, GHOST, 1, "amount"), 0.3);
+    // Esc drops what is typed.
+    video_fx(&mut s, GHOST);
+    leave_typed(&mut s, "Amount", "0.9");
+    s.key(NONE, Key::Escape);
+    s.settle();
+    assert_eq!(box_shows(&s, "Amount"), "0.30");
+    assert_eq!(picture_number(&s, GHOST, 1, "amount"), 0.3);
+}
+
+fn inspector_window(s: &Screen) -> Rect {
+    use openlab_app::ui::tool_window::{Tool, Which};
+    let window = ("tool window", s.window().key.0, Which::of(Tool::Inspector));
+    let window = egui::Id::unique(window);
+    s.h.ctx.memory(|m| m.area_rect(window)).unwrap()
+}
+
+/// The inspector's own window made as small as it goes and larger again: the controls have no
+/// room on the way and are left out, and nothing panics.
+#[test]
+fn the_tab_in_the_inspectors_window_is_drawn_at_every_size_of_it() {
+    let mut s = pictures(GHOST);
+    choose_effect(&mut s, "Tint");
+    s.click(strings::POP_OUT);
+    s.settle();
+    let window = inspector_window(&s);
+    let corner = window.max - egui::vec2(2.0, 2.0);
+    s.drag(corner, window.min);
+    let small = inspector_window(&s);
+    assert!(small.width() < window.width() - 100.0, "{small:?}");
+    let corner = small.max - egui::vec2(2.0, 2.0);
+    s.drag(corner, window.max);
+    assert!(is_chosen(&s, "Tint"));
+    assert_eq!(box_shows(&s, "Amount"), "0.80");
+}

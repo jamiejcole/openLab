@@ -445,7 +445,7 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
         // copied cue with none clears the cue's own.
         Prop::AudioEffects => set(CueProperty::Effects {
             list: Medium::Sound,
-            value: effects::of(source).into(),
+            value: effects::of(source, Medium::Sound).into(),
         }),
         Prop::Rate => kind_fields(&["rate"]),
         Prop::KeepPitch => kind_fields(&["preserve_pitch"]),

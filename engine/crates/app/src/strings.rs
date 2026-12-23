@@ -592,7 +592,6 @@ pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
 pub const POP_IN: &str = "Pop In Inspector Window";
-pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
 
 pub const INSPECTOR_COLOUR: &str = "Color";
 pub const TAKES_NO_TARGET: &str = "(takes no target)";
