@@ -13,7 +13,7 @@ use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
 
-use crate::effects::{EffectIssue, EffectKind, EffectsOf, Medium, ParamRange};
+use crate::effects::{Effect, EffectIssue, EffectKind, EffectsOf, Medium, ParamRange, ParamValue};
 use crate::model::{EffectId, RouteId, StageId};
 use crate::picture::{BlendMode, PictureLook};
 use crate::rate_line::Glide;
@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 25;
+pub const LINK_VERSION: u32 = 26;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -64,12 +64,26 @@ pub const MAX_CHECK_FONTS: usize = 256;
 /// Highest sample rate a `clock` may name (the engine's own limit).
 pub const MAX_CLOCK_RATE: u32 = 384_000;
 
+fn on() -> bool {
+    true
+}
+
+fn is_on(effects: &bool) -> bool {
+    *effects
+}
+
 /// A message from the engine to the stage host.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ToStage {
     /// The first message: the link version the engine speaks.
-    Hello { version: u32 },
+    Hello {
+        version: u32,
+        /// Off: the stage host is to draw without blend modes and effects (one started after
+        /// a crash with them, VID-10). Absent: on.
+        #[serde(default = "on", skip_serializing_if = "is_on")]
+        effects: bool,
+    },
     /// Every stage and output route the stage host should have, replacing the previous set.
     Stages {
         stages: Vec<StageOutput>,
@@ -968,41 +982,63 @@ fn offset_ok(offset: f64) -> bool {
     offset.is_finite() && (0.0..=crate::MAX_TIME).contains(&offset)
 }
 
-/// Puts the numbers of a look's effects within their ranges; refuses one that is otherwise not
-/// what the engine sends (an unknown blend mode or effect, a sound's effect, too many, a
-/// repeated id, a field of the wrong type).
+/// Puts the numbers of a look's effects and of an effect's ramp within their ranges; refuses a
+/// look that is otherwise not what the engine sends (an unknown blend mode or effect, a sound's
+/// effect, too many, a repeated id, a value of the wrong type).
 fn settle_to_stage(message: &mut ToStage) -> Result<(), LinkError> {
-    let (ToStage::Load { look, .. } | ToStage::Geometry { look, .. }) = message else {
-        return Ok(());
-    };
-    let refused = (look.picture_effects)
-        .repair(EffectsOf::Cue, Medium::Picture)
-        .iter()
-        .any(|issue| !matches!(issue, EffectIssue::Param { .. }));
-    if refused || look.blend_mode == BlendMode::Invalid {
-        return Err(LinkError::Invalid("bad blend mode or effects"));
+    match message {
+        ToStage::Load { look, .. } | ToStage::Geometry { look, .. } => {
+            // Before `repair`, which puts a default where there was no number.
+            let worded =
+                (look.picture_effects.iter())
+                    .flat_map(Effect::params)
+                    .any(|(spec, value)| match (&spec.range, value) {
+                        (ParamRange::Switch { .. }, ParamValue::Switch(_)) => false,
+                        (ParamRange::Switch { .. }, _) | (_, ParamValue::Switch(_)) => true,
+                        (_, ParamValue::Number(v)) => v.is_nan(),
+                    });
+            let refused = (look.picture_effects)
+                .repair(EffectsOf::Cue, Medium::Picture)
+                .iter()
+                .any(|issue| !matches!(issue, EffectIssue::Param { .. }));
+            if worded || refused || look.blend_mode == BlendMode::Invalid {
+                return Err(LinkError::Invalid("bad blend mode or effects"));
+            }
+        }
+        ToStage::EffectRamp {
+            kind, param, ramp, ..
+        } => {
+            if let Some((min, max)) = effect_range(*kind, param) {
+                ramp.from = ramp.from.clamp(min, max);
+                ramp.to = ramp.to.clamp(min, max);
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
 
-/// Whether `ramp` moves a number `kind` has, between values it may hold.
-fn effect_ramp_ok(kind: EffectKind, param: &str, ramp: &PictureRamp) -> bool {
-    kind.medium() == Medium::Picture
-        && ramp.turn.is_none()
-        && ramp.path.is_none()
-        && kind.params().iter().any(|spec| {
-            spec.key == param
-                && matches!(spec.range, ParamRange::Number { min, max, .. }
-                    if [ramp.from, ramp.to].iter().all(|v| (min..=max).contains(v)))
-        })
+/// The range of number `param` of a picture's effect of `kind`; `None`: it has no such number.
+fn effect_range(kind: EffectKind, param: &str) -> Option<(f64, f64)> {
+    let spec = (kind.medium() == Medium::Picture)
+        .then(|| kind.params().iter().find(|spec| spec.key == param))??;
+    match spec.range {
+        ParamRange::Number { min, max, .. } => Some((min, max)),
+        ParamRange::Switch { .. } | ParamRange::Choice { .. } => None,
+    }
 }
 
 fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
     match message {
         ToStage::EffectRamp {
             kind, param, ramp, ..
-        } if !effect_ramp_ok(*kind, param, ramp) => {
-            Err(LinkError::Invalid("effect value out of range"))
+        } if effect_range(*kind, param).is_none()
+            || ramp.turn.is_some()
+            || ramp.path.is_some()
+            || !ramp.from.is_finite()
+            || !ramp.to.is_finite() =>
+        {
+            Err(LinkError::Invalid("bad effect ramp"))
         }
         ToStage::Clock { rate, .. } if *rate == 0 || *rate > MAX_CLOCK_RATE => {
             Err(LinkError::Invalid("clock rate out of range"))
@@ -1608,6 +1644,7 @@ mod tests {
         let to = [
             ToStage::Hello {
                 version: LINK_VERSION,
+                effects: true,
             },
             ToStage::Stages {
                 stages: vec![StageOutput {
@@ -2759,6 +2796,9 @@ mod tests {
             Some(crate::effects::ParamValue::Number(10.0))
         );
 
+        let worded = |kind: &str, params: &str| {
+            format!(r#"{{"id":"{id}","kind":"{kind}","params":{params}}}"#)
+        };
         let nine: Vec<String> = (1..=9)
             .map(|n| effect("key").replace("000000000001", &format!("{n:012}")))
             .collect();
@@ -2768,6 +2808,9 @@ mod tests {
             look("add", &effect("kaleidoscope")),
             look("add", &format!("{0},{0}", effect("key"))),
             look("add", &nine.join(",")),
+            look("add", &worded("colour", r#"{"brightness":"loud"}"#)),
+            look("add", &worded("invert", r#"{"min":true}"#)),
+            look("add", &worded("tint", r#"{"mode":"sepia"}"#)),
         ] {
             assert!(decode_to_stage(bad.as_bytes()).is_err(), "{bad}");
         }
@@ -2790,8 +2833,12 @@ mod tests {
         let read = |m: &ToStage| decode_to_stage(encode(m).unwrap().as_bytes());
         let good = ramp(EffectKind::Colour, "hue", -180.0);
         assert_eq!(read(&good).unwrap(), good);
+        // Out of range is clamped, so a Fade's move is not lost; what is no number is refused.
+        let far = ramp(EffectKind::Colour, "hue", 181.0);
+        assert_eq!(read(&far).unwrap(), ramp(EffectKind::Colour, "hue", 180.0));
+        let worded = encode(&good).unwrap().replace("-180.0", "\"far\"");
+        assert!(decode_to_stage(worded.as_bytes()).is_err(), "{worded}");
         for bad in [
-            ramp(EffectKind::Colour, "hue", 181.0),
             ramp(EffectKind::Colour, "stops", 0.0),
             ramp(EffectKind::Tint, "mode", 1.0),
             ramp(EffectKind::Reverb, "mix", 1.0),
@@ -2807,5 +2854,19 @@ mod tests {
         assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);
         let long = line.replace("no memory", &"x".repeat(MAX_TEXT_BYTES + 1));
         assert!(decode_from_stage(long.as_bytes()).is_err());
+    }
+
+    /// `hello` has blend modes and effects on unless it says otherwise, and says nothing when on.
+    #[test]
+    fn hello_starts_a_stage_host_with_effects_unless_it_says_not() {
+        let hello = |effects| ToStage::Hello {
+            version: LINK_VERSION,
+            effects,
+        };
+        for effects in [true, false] {
+            let line = encode(&hello(effects)).unwrap();
+            assert_eq!(line.contains("effects"), !effects, "{line}");
+            assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), hello(effects));
+        }
     }
 }

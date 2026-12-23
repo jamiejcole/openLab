@@ -1,6 +1,6 @@
 # Video effects and blend modes
 
-The model, maths, ranges, packing and shader of video effects and blend modes. Nothing draws with them yet: the cue fields, commands and link messages exist, but the engine sends no look, the stage host ignores `look` and `effect_ramp`, and a Fade moves no picture effect.
+The model, maths, ranges, packing and shader of video effects and blend modes. Nothing draws with them yet: the cue fields, commands and link messages exist, but the engine sends no look and `hello` with `effects` on, the stage host ignores `look`, `effect_ramp` and `effects`, and a Fade moves no picture effect.
 - Model: `picture_effects` and `blend_mode` on Video and Text cues (core `picture.rs`), `picture_effects` on a Fade with a tick per number (`Effect::ticked`). One catalogue, core's `effects/catalogue.rs`; `effects/catalogue_tests.rs` here holds its names, order and ranges to `effects::ranges` and `BlendMode`.
 - A list holds one medium's effects: `Effects::repair` removes the others. The stage host gets `Effects::drawable` alone.
 - One source for the shader: `shaders/effects.wgsl`; the same maths in Rust is the reference the tests trust (`Chain::apply`, `BlendMode::composite`). Change both together.

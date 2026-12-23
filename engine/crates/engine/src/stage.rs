@@ -742,6 +742,7 @@ impl Supervisor {
                 });
                 self.write(&ToStage::Hello {
                     version: LINK_VERSION,
+                    effects: true,
                 });
             }
             Err(e) => self.stopped(format!("could not be started ({e})")),

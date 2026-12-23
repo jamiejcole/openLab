@@ -138,6 +138,32 @@ fn the_catalogue_and_the_maths_agree_in_names_order_and_ranges() {
         let maths: Vec<(&str, f64, f64)> =
             numbers.iter().map(|(n, r)| (*n, r.min, r.max)).collect();
         assert_eq!(catalogue, maths, "{kind:?}");
+        // As many choices as the maths has; the matches fail to build when it gains one.
+        for spec in kind.params() {
+            let ParamRange::Choice { values, .. } = &spec.range else {
+                continue;
+            };
+            let count = match (kind, spec.key.as_ref()) {
+                (EffectKind::Tint, "mode") => [TintMode::Sepia, TintMode::Colour]
+                    .map(|c| match c {
+                        TintMode::Sepia | TintMode::Colour => c,
+                    })
+                    .len(),
+                (EffectKind::Key, "screen") => [Screen::Green, Screen::Blue]
+                    .map(|c| match c {
+                        Screen::Green | Screen::Blue => c,
+                    })
+                    .len(),
+                (EffectKind::Shutter, "shape") => [Shape::Rectangle, Shape::Ellipse]
+                    .map(|c| match c {
+                        Shape::Rectangle | Shape::Ellipse => c,
+                    })
+                    .len(),
+                other => panic!("a choice the maths does not have: {other:?}"),
+            };
+            let numbers: Vec<f64> = (0..count).map(|n| n as f64).collect();
+            assert_eq!(values.as_ref(), numbers, "{kind:?} {}", spec.key);
+        }
         // As added, these change nothing; tint, invert and key are seen at once.
         let changes = matches!(
             kind,
@@ -149,6 +175,7 @@ fn the_catalogue_and_the_maths_agree_in_names_order_and_ranges() {
             "{kind:?}"
         );
     }
+    assert_eq!(openlab_core::MAX_CUE_EFFECTS, super::MAX_EFFECTS);
     let modes = openlab_core::BlendMode::ALL.map(|m| format!("{m:?}"));
     assert_eq!(modes, BlendMode::ALL.map(|m| format!("{m:?}")));
 }
