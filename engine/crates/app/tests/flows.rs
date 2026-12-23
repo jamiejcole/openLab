@@ -7854,3 +7854,49 @@ fn a_cue_asked_for_by_number_is_never_found_by_its_name_or_in_another_list() {
         }
     }
 }
+
+/// A cell typed in keeps the keys while its row is scrolled out of view: a space is text there and
+/// never GO, and Return keeps what was typed.
+#[test]
+fn a_cell_scrolled_out_of_view_while_it_is_typed_in_keeps_the_keys() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0; 80]);
+    select_row(&mut s, cue_id(1));
+    let over = s.row("5 \u{b7} cue 5").center();
+    s.key(NONE, Key::Q);
+    s.type_text("rain");
+    s.point(over);
+    for phase in [egui::TouchPhase::Move, egui::TouchPhase::End] {
+        let far = if phase == egui::TouchPhase::Move {
+            -1200.0
+        } else {
+            0.0
+        };
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, far),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    for _ in 0..60 {
+        s.frame();
+    }
+    assert!(!s.shows("cue 5, "), "the rows at the top are out of view");
+    // As the system sends it: the key, and the text it types.
+    s.h.event(Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: NONE,
+    });
+    s.type_text(" on");
+    s.settle();
+    assert!(!s.store().is_playing(), "a space typed was GO");
+    s.key(NONE, Key::Enter);
+    let name = s.store().cue(cue_id(1)).unwrap().name.clone();
+    assert_eq!(name, "rain on");
+}

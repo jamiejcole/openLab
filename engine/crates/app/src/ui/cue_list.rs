@@ -393,6 +393,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             range.start,
             &look,
         );
+        let drawn = range.clone();
         for at in range {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
@@ -411,6 +412,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 drop_at = Some(found);
             }
         }
+        #[allow(clippy::cast_precision_loss)]
+        let row_at = |at: usize| {
+            let top = first + (at as f32 - drawn.start as f32) * height;
+            Rect::from_min_size(pos2(view_rect.left(), top), vec2(width, height))
+        };
+        edit_out_of_view(ui, view, &drawn, |at| {
+            let rect = row_at(at);
+            (Columns::new(rect, size, widths.target, least), rect)
+        });
         // Below the last row a click selects nothing and a drop goes to the end.
         let top = ui.cursor().top();
         let bottom = view_rect.bottom().max(area.bottom());
@@ -1509,6 +1519,35 @@ fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
                 Stroke::new(1.5, colour),
             );
             x += PITCH;
+        }
+    }
+}
+
+/// The cell typed in keeps its field, and so the keys, where its row is scrolled out of view: with
+/// no field drawn the next Space would be GO. One whose row is in no open group any more (its
+/// group was closed) ends its typing, as a click elsewhere does.
+fn edit_out_of_view(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    drawn: &std::ops::Range<usize>,
+    place: impl FnOnce(usize) -> (Columns, Rect),
+) {
+    let Some(cue) = view.win.editing.as_ref().map(|e| e.cue) else {
+        return;
+    };
+    match view.win.rows.index(cue) {
+        Some(at) if drawn.contains(&at) => {}
+        Some(at) => {
+            let depth = view.win.rows.all().get(at).map_or(0, |r| r.depth);
+            let (columns, rect) = place(at);
+            if let Some(cue) = view.doc.store.cue(cue) {
+                edit_cell(ui, view, cue, &columns, rect, f32::from(depth) * INDENT);
+            }
+        }
+        None => {
+            if let Some(editing) = view.win.editing.take() {
+                view.commit(editing.cue, editing.field, &editing.text);
+            }
         }
     }
 }
