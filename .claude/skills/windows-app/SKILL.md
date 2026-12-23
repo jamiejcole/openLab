@@ -22,6 +22,7 @@ Must not break: Esc (panic) works in every window and never depends on what has 
   - Buttons (push, round-rect, inline, textured, square, small square, help), check and radio, pop-up, segments, tab strip, field, search, stepper (AppKit's regular 20 x 26 and small 17 x 22, `stepper_sized`), slider, disclosure, colour well, spinner, the Target path box, labels (`label`: the text starts on the label's edge, as Auto Layout places one, `label_line` high; colours `look.label` and `label_dim`), table header cells and columns.
   - A pop-up's menu is at least as wide as it and ticks the choice in force (`menu_choice`); its rows, separators and submenus are `menu_rows`, `menu_separator` and `submenu`.
   - egui's own widgets take the same faces until a surface uses these.
+- A press acts when it is let go inside what was pressed, however long it was held or far it slid there, and never outside (`ui/press.rs`, one egui plugin `theme::install` adds: it sets egui's click limits before each window takes its input). What can be dragged too keeps egui's 6 points, past which the press is a drag; a finger's long press still opens a menu.
 - A control draws with `crisp`, which keeps a disabled control's own measured colours instead of egui's fade.
 - Icons are the Mac's own SVG drawings, read from `mac/openLab/Assets.xcassets/Icons` and rasterised at the size shown (`ui/svg.rs`, `icons::drawing`); a few still drawn as shapes (`ui/icons.rs`).
 - All text is in `strings.rs`, in our own words.

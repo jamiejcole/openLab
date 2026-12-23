@@ -7657,3 +7657,60 @@ fn delete_leaves_the_cue_once_undo_took_the_chosen_point() {
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }
+
+/// A button acts when it is let go inside it, however long it was held and however far the pointer
+/// slid there, as on the Mac; let go outside it, it does nothing.
+#[test]
+fn a_firm_or_sliding_press_on_panic_all_panics_and_one_let_go_outside_does_not() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let panic = s.at(strings::PANIC_ALL);
+    let (left, middle) = (panic.left_center() + egui::vec2(8.0, 0.0), panic.center());
+    let start = |s: &mut Screen| {
+        select_row(s, cue_id(1));
+        s.key(NONE, Key::Space);
+        assert!(playing(s, cue_id(1)));
+    };
+
+    start(&mut s);
+    s.button(middle, true);
+    // Off the button, then let go: nothing.
+    s.point(panic.center_top() - egui::vec2(0.0, 30.0));
+    s.button(panic.center_top() - egui::vec2(0.0, 30.0), false);
+    s.advance(10.0);
+    assert!(playing(&s, cue_id(1)), "let go outside the button");
+
+    // Held for a second and a half: a frame is a sixtieth.
+    s.button(middle, true);
+    for _ in 0..90 {
+        s.frame();
+    }
+    s.button(middle, false);
+    s.advance(10.0);
+    assert!(!playing(&s, cue_id(1)), "a press held 1.5 seconds");
+
+    start(&mut s);
+    s.button(left, true);
+    s.point(left + egui::vec2(9.0, 0.0));
+    s.button(left + egui::vec2(9.0, 0.0), false);
+    s.advance(10.0);
+    assert!(!playing(&s, cue_id(1)), "a press that slid 9 points");
+}
+
+/// Two clicks close in time are a double click only near each other: one on each of two recents
+/// opens neither.
+#[test]
+fn a_quick_click_on_each_of_two_recents_opens_neither() {
+    let mut s = Screen::new();
+    saved_recents(&mut s, &["One", "Two"]);
+    let [one, two] = ["One", "Two"].map(|n| s.at(n).center());
+    for at in [one, two] {
+        s.button(at, true);
+        s.button(at, false);
+    }
+    s.settle();
+    s.settle();
+    assert!(s.h.state().windows().is_empty(), "a workspace was opened");
+}

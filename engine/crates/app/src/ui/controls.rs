@@ -127,7 +127,11 @@ impl State {
     pub fn of(ui: &Ui, response: &Response) -> Self {
         if !ui.is_enabled() {
             Self::Disabled
-        } else if response.is_pointer_button_down_on() {
+        } else if response.is_pointer_button_down_on()
+            // Slid off it, a button lets go of its pressed face, as AppKit's: let go there it does
+            // nothing. What can be dragged keeps it.
+            && (response.sense.senses_drag() || response.contains_pointer())
+        {
             Self::Pressed
         } else if response.hovered() {
             Self::Hovered

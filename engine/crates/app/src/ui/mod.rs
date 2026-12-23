@@ -37,6 +37,7 @@ mod open;
 mod path_canvas;
 mod perform;
 pub mod preferences;
+mod press;
 mod qlab_import;
 pub mod questions;
 mod row_menu;
