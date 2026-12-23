@@ -337,6 +337,9 @@ pub struct State {
     curves_apart: bool,
     /// The widgets drawn this frame that take keys of the list's while they have the focus.
     keys: Vec<Id>,
+    /// Popped out and in front, its text is typed in, a control held or a menu open: the list it
+    /// edits the choice of stays on that choice.
+    pub busy: bool,
     /// The line at the foot: why the last thing typed or set was refused.
     pub refusal: Option<String>,
     /// Put the caret in the notes.
@@ -1275,6 +1278,7 @@ const POPPED_FOOTER: f32 = 28.0;
 /// selected cues. Closing the window puts it back in the workspace window; hiding the inspector
 /// hides the window; Show Mode only locks it.
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    view.win.inspector.busy = false;
     if !view.win.inspector.popped || !view.win.layout.inspector {
         return;
     }
@@ -1356,6 +1360,14 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
                 None,
             );
             ui.allocate_rect(ui.max_rect(), egui::Sense::hover());
+            // Once drawn, so a field the keys have just gone to counts at once. Only while this
+            // window is in front: a field left half typed must not hold the list as it runs.
+            let front = ui.input(|i| i.viewport().focused).unwrap_or(false);
+            view.win.inspector.busy = front
+                && !ui.ctx().embed_viewports()
+                && (ui.ctx().text_edit_focused()
+                    || ui.input(|i| i.pointer.any_down())
+                    || egui::Popup::is_any_open(ui.ctx()));
         },
     );
     view.win.tools = frames;
@@ -1570,5 +1582,66 @@ mod window_tests {
                 .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if h.key == "f5"))
         );
         assert!(win.tool_has_keys);
+    }
+
+    /// Typing in the inspector's window holds the choice of cues it edits while the playhead moves
+    /// on (an OSC GO), as on the Mac; once it ends the choice follows. A field taken away would
+    /// make the next Space GO.
+    #[test]
+    fn typing_in_the_inspectors_window_holds_the_selection_while_the_playhead_moves() {
+        use openlab_core::protocol::{RuntimeChange, ServerMessage, Upsert};
+        let mut doc = doc_of("memo");
+        let list = doc.store.workspace().cue_lists[0].id;
+        let first = doc.store.workspace().cue_lists[0].cues[0].id;
+        let (command, second) =
+            crate::cues::add(&doc.store, list, &[], "wait", None, None).unwrap();
+        let Command::AddCue { cue, .. } = command else {
+            panic!("an add");
+        };
+        doc.store.apply(ServerMessage::ModelChanged {
+            revision: 2,
+            upserts: vec![Upsert::Cue {
+                list,
+                parent: None,
+                index: 1,
+                cue: Box::new(cue),
+            }],
+            deletes: Vec::new(),
+        });
+        let playhead = |doc: &mut Doc, seq, cue| {
+            let changes = vec![RuntimeChange::Playhead {
+                list,
+                cue: Some(cue),
+            }];
+            doc.store.apply(ServerMessage::Runtime { seq, changes });
+        };
+        playhead(&mut doc, 1, first);
+        let name = field_id(first.0.as_u128(), strings::field(crate::cues::Field::Name));
+        for typing in [true, false] {
+            let set = |w: &mut Window| {
+                w.sync(&doc, false, 0.0);
+                w.inspector.popped = true;
+                w.layout.inspector = true;
+            };
+            let mut at = 0;
+            let (_, mut win) = drawn_on(&doc, vec![Vec::new(); 4], set, |ui, view| {
+                at += 1;
+                if at == 2 && typing {
+                    ui.memory_mut(|m| m.request_focus(name));
+                }
+                shown(ui, view);
+            });
+            assert_eq!(win.selection.one(), Some(first));
+            let mut moved = Doc::unattached(crate::ui::window::head_tests::store(
+                doc.store.workspace().clone(),
+            ));
+            playhead(&mut moved, 1, second);
+            win.sync(&moved, false, 0.0);
+            let held = if typing { first } else { second };
+            assert_eq!(win.selection.one(), Some(held), "typing: {typing}");
+            win.inspector.busy = false;
+            win.sync(&moved, false, 0.0);
+            assert_eq!(win.selection.one(), Some(second));
+        }
     }
 }

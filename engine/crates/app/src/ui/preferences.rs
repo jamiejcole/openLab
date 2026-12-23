@@ -692,6 +692,7 @@ fn device_list(
             let popup_h = Size::Regular.height();
             let popup_w = BUFFER_POPUP;
             for device in devices {
+                let ui = &mut controls::keyed(ui, &device.name);
                 let name_room = (room.width() - popup_w - 12.0).max(20.0);
                 let line = Size::Regular.line();
                 let mut cell = settings::part(

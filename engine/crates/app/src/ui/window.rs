@@ -72,8 +72,10 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
-    /// Takes the operator to a cue.
+    /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
+    /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
+    ChooseCue(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.
@@ -337,6 +339,8 @@ impl Window {
     /// being worked on, so the selection stays where it is. True when it selected cues the operator just made: the
     /// playhead goes with them.
     pub fn sync(&mut self, doc: &Doc, held: bool, now: f64) -> bool {
+        // The inspector edits what is selected here, from a window of its own too.
+        let held = held || self.inspector.busy;
         let mut chose = false;
         let store = &doc.store;
         if let Some(made) = self

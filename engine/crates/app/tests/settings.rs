@@ -3728,3 +3728,32 @@ fn closing_keeps_what_is_still_typed_in_a_cue_lists_field() {
     s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
     assert_eq!(s.store().workspace().cue_lists[0].name, "Act two");
 }
+
+/// A row's remove button is that row's from the press on, though a row above it goes before the
+/// button comes up.
+#[test]
+fn a_press_on_a_destinations_remove_button_is_that_ones_though_the_rows_move() {
+    let mut s = settings(words::PAGE_NETWORK);
+    while s.store().workspace().network_patches.len() < 3 {
+        s.click(words::NEW_DESTINATION);
+        s.settle();
+    }
+    let ids = |s: &Screen| -> Vec<_> {
+        let patches = &s.store().workspace().network_patches;
+        patches.iter().map(|p| p.id).collect()
+    };
+    let before = ids(&s);
+    let at = (s.h.query_all_by_label(words::REMOVE))
+        .nth(1)
+        .unwrap()
+        .rect()
+        .center();
+    s.button(at, true);
+    s.edit(Command::RemoveNetworkPatch {
+        id: before[0],
+        even_if_used: true,
+    });
+    s.button(at, false);
+    s.settle();
+    assert_eq!(ids(&s), before[2..]);
+}

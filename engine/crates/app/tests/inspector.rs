@@ -3781,3 +3781,54 @@ fn delete_leaves_the_cue_once_undo_took_a_fades_chosen_point() {
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }
+
+/// After a press on a level's box the board has the keys, as on the Mac: the arrows choose a box,
+/// Return types in it and Delete does nothing. The playhead and the cue stay, and Space is GO.
+#[test]
+fn a_level_board_pressed_takes_the_arrows_return_and_delete_and_leaves_space_to_go() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    s.add_waits(&[1.0]);
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), PLAIN);
+    s.settle();
+    let audio = s.window().selection.one().unwrap();
+    let title = openlab_app::cues::title(s.store(), s.store().cue(audio).unwrap());
+    s.click_at(s.row(&title).center(), PLAIN);
+    s.settle();
+    press(&mut s, Role::Tab, "Levels");
+    let chosen = |s: &Screen| -> String {
+        let mut boxes = s.h.get_all_by_role(Role::SpinButton);
+        let on =
+            boxes.find(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True));
+        on.and_then(|n| n.accesskit_node().label().map(|l| l.to_string()))
+            .unwrap_or_default()
+    };
+    let at = widget(&s, Role::SpinButton, "Main level").center();
+    s.click_at(at, PLAIN);
+    let standby = s.standby();
+    assert_eq!(standby.as_deref(), Some(title.as_str()));
+    for (key, to) in [
+        (Key::ArrowRight, "Output 1 level"),
+        (Key::ArrowDown, "File channel 1 to output 1"),
+        (Key::ArrowDown, "File channel 2 to output 1"),
+        (Key::ArrowUp, "File channel 1 to output 1"),
+        (Key::ArrowUp, "Output 1 level"),
+        (Key::ArrowUp, "Output 1 level"),
+    ] {
+        s.key(PLAIN, key);
+        assert_eq!(chosen(&s), to);
+        assert_eq!(s.standby(), standby, "{key:?} moved the playhead");
+    }
+    s.key(PLAIN, Key::Delete);
+    assert!(s.store().cue(audio).is_some(), "Delete took the cue");
+    s.key(PLAIN, Key::Enter);
+    s.type_text("6");
+    s.key(PLAIN, Key::Enter);
+    assert_eq!(levels(&s).outputs[0].db, -6.0);
+    // The typing gave the keys back to the list; another press takes them again.
+    let at = widget(&s, Role::SpinButton, "Output 1 level").center();
+    s.click_at(at, PLAIN);
+    s.key(PLAIN, Key::Space);
+    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+}

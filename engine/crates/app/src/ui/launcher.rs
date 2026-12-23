@@ -475,7 +475,9 @@ fn recent_row(ui: &mut Ui, look: &Look, path: &str, selected: bool, gone: bool) 
         folder
     };
     let folder = folder_text;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+    // By its file: a row above it goes when a late look finds its file gone.
+    let response = ui.interact(rect, ui.scope_id().with(("recent", path)), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(egui::Role::ListItem, enabled, selected, name));
     let front = ui.ctx().input(|i| i.viewport().focused.unwrap_or(true));

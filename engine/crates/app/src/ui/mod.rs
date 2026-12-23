@@ -38,6 +38,7 @@ mod open;
 mod path_canvas;
 mod perform;
 pub mod preferences;
+mod press;
 mod qlab_import;
 pub mod questions;
 mod row_menu;
@@ -919,7 +920,6 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        typing::install(ui.ctx());
         self.held.begin_frame();
         let launcher = self.windows.is_empty();
         if !launcher && !self.launcher_open {

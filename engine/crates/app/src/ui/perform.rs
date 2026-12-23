@@ -99,6 +99,7 @@ impl App {
                     self.refuse(key, text);
                 }
                 Do::Reveal(cue) => self.reveal(key, cue),
+                Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
@@ -448,6 +449,10 @@ impl App {
             window.select(doc, &[cue]);
             Some(())
         });
+    }
+
+    fn choose_cue(&mut self, key: DocKey, cue: CueId) {
+        self.reveal(key, cue);
         self.choose(key);
     }
 
@@ -1131,6 +1136,7 @@ impl App {
     fn in_window(&mut self, key: DocKey, action: Action) -> bool {
         let mut jump = None;
         let mut live = None;
+        let mut file_of = None;
         let done = self.with(key, |doc, window| {
             match action {
                 Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
@@ -1177,7 +1183,14 @@ impl App {
                 }
                 Action::Edit(field) => {
                     let cue = window.selection.lead()?;
-                    window.edit_cell(doc, cue, field);
+                    let cart = doc.store.list(window.list)?.is_cart();
+                    let has_media = doc.store.cue(cue)?.kind.has_media();
+                    // A file cue's target is chosen, not typed.
+                    if field == cues::Field::Target && has_media {
+                        file_of = (!cart).then_some(cue);
+                    } else {
+                        window.edit_cell(doc, cue, field);
+                    }
                 }
                 Action::EditNotes => {
                     // The inspector shows the workspace window's cues, not a list window's.
@@ -1196,7 +1209,10 @@ impl App {
             Some(())
         });
         if let Some(target) = jump {
-            self.reveal(key, target);
+            self.choose_cue(key, target);
+        }
+        if let Some(cue) = file_of {
+            self.choose_file(key, cue);
         }
         if let Some(on) = live {
             self.client.tell(key, Request::SetLiveFadePreview { on });
@@ -1272,7 +1288,7 @@ impl App {
                 if let Some(key) = doc
                     && let Some(cue) = self.with(key, |doc, window| doc.store.playhead(window.list))
                 {
-                    self.reveal(key, cue);
+                    self.choose_cue(key, cue);
                 }
             }
             // What the pop-up chose stays for the next sheets, whether this one pastes or not.
@@ -1315,14 +1331,17 @@ impl App {
             Kind::SelectCue { .. } | Kind::MovePlayhead => {
                 let text = question.text.trim();
                 if let Some(key) = doc {
-                    let found = self.doc(key).and_then(|d| cues::find(&d.store, text));
+                    let found = self.with(key, |doc, window| {
+                        let shown = doc.store.list(window.list)?;
+                        cues::numbered(&shown.cues, text).map(|c| c.id)
+                    });
                     match found {
                         _ if text.is_empty() => self.say(key, strings::PROMPT_EMPTY),
                         None => self.say(key, strings::no_cue_numbered(text)),
                         Some(cue) if question.kind == Kind::MovePlayhead => {
                             self.playhead(key, Some(cue));
                         }
-                        Some(cue) => self.reveal(key, cue),
+                        Some(cue) => self.choose_cue(key, cue),
                     }
                 }
             }

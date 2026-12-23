@@ -315,6 +315,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
                     }
                 });
             });
+        view.win.inspector.take_keys(board.keys_id());
     });
     for event in events {
         handle(view, chosen, side, limits, event);

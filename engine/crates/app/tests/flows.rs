@@ -8806,3 +8806,304 @@ fn delete_leaves_the_cue_once_undo_took_the_chosen_point() {
         assert_eq!(s.row_names().len(), rows, "{name}");
     }
 }
+
+/// A button acts when it is let go inside it, however long it was held and however far the pointer
+/// slid there, as on the Mac; let go outside it, it does nothing.
+#[test]
+fn a_firm_or_sliding_press_on_panic_all_panics_and_one_let_go_outside_does_not() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let panic = s.at(strings::PANIC_ALL);
+    let (left, middle) = (panic.left_center() + egui::vec2(8.0, 0.0), panic.center());
+    let start = |s: &mut Screen| {
+        select_row(s, cue_id(1));
+        s.key(NONE, Key::Space);
+        assert!(playing(s, cue_id(1)));
+    };
+
+    start(&mut s);
+    s.button(middle, true);
+    // Off the button, then let go: nothing.
+    s.point(panic.center_top() - egui::vec2(0.0, 30.0));
+    s.button(panic.center_top() - egui::vec2(0.0, 30.0), false);
+    s.advance(10.0);
+    assert!(playing(&s, cue_id(1)), "let go outside the button");
+
+    // Held for a second and a half: a frame is a sixtieth.
+    s.button(middle, true);
+    for _ in 0..90 {
+        s.frame();
+    }
+    s.button(middle, false);
+    s.advance(10.0);
+    assert!(!playing(&s, cue_id(1)), "a press held 1.5 seconds");
+
+    start(&mut s);
+    s.button(left, true);
+    s.point(left + egui::vec2(9.0, 0.0));
+    s.button(left + egui::vec2(9.0, 0.0), false);
+    s.advance(10.0);
+    assert!(!playing(&s, cue_id(1)), "a press that slid 9 points");
+}
+
+/// Two clicks close in time are a double click only near each other: one on each of two recents
+/// opens neither.
+#[test]
+fn a_quick_click_on_each_of_two_recents_opens_neither() {
+    let mut s = Screen::new();
+    saved_recents(&mut s, &["One", "Two"]);
+    let [one, two] = ["One", "Two"].map(|n| s.at(n).center());
+    for at in [one, two] {
+        s.button(at, true);
+        s.button(at, false);
+    }
+    s.settle();
+    s.settle();
+    assert!(s.h.state().windows().is_empty(), "a workspace was opened");
+}
+
+/// The panic button of a cue's Active Cues row is that cue's from the press on: a cue above it
+/// that ends while the button is down moves the rows, and never makes it another's.
+#[test]
+fn an_active_cues_panic_stops_the_cue_it_was_pressed_on_though_the_rows_move() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[4.0, 60.0, 60.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let ids = [1, 2, 3].map(cue_id);
+    for id in ids {
+        select_row(&mut s, id);
+        s.key(NONE, Key::Space);
+        s.advance(0.1);
+    }
+    s.click(&strings::active_count_tab(3));
+    let panic = |s: &Screen, n: u8| {
+        s.at(&format!("{}: {n} \u{b7} cue {n}", strings::PANIC_CUE))
+            .center()
+    };
+    // On cue 1's: it ends, cue 2's row takes its place, and cue 2 plays on.
+    s.advance(3.5);
+    let at = panic(&s, 1);
+    s.button(at, true);
+    s.advance(0.4);
+    assert!(!playing(&s, ids[0]), "cue 1 has ended");
+    s.button(at, false);
+    s.advance(10.0);
+    assert!(playing(&s, ids[1]), "cue 2 was stopped by a press on cue 1");
+    assert!(playing(&s, ids[2]));
+}
+
+/// A press on a cue's file cell is that cue's, though a cue removed above it moves the rows
+/// before the button comes up.
+#[test]
+fn a_press_on_a_cues_file_cell_is_that_cues_though_the_rows_move() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c", "other"], 1.0);
+    s.drop_files(&files[..3]);
+    let ids: Vec<_> = list_cues(&s);
+    let title = openlab_app::cues::title(s.store(), s.store().cue(ids[1]).unwrap());
+    let at = s.cell(&title, Field::Target);
+    s.picks.borrow_mut().push_back(files[3].clone());
+    s.button(at, true);
+    s.edit(Command::RemoveCue { id: ids[0] });
+    s.button(at, false);
+    s.settle();
+    s.settle();
+    let file = |s: &Screen, id| match &s.store().cue(id).unwrap().kind {
+        CueKind::Audio { media, .. } => format!("{media:?}"),
+        _ => panic!("not an Audio cue"),
+    };
+    assert!(file(&s, ids[1]).contains("other"), "{}", file(&s, ids[1]));
+    assert!(!file(&s, ids[2]).contains("other"), "{}", file(&s, ids[2]));
+}
+
+/// A row chosen in Warnings, and a click on an Active Cues row, never change what GO fires next:
+/// the warning's cue is shown and selected, the playhead stays.
+#[test]
+fn choosing_a_warning_or_clicking_an_active_cue_leaves_the_playhead() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0, 60.0]);
+    // A Fade with no target is broken.
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.settle();
+    s.menu(strings::menu::CUES, "Fade");
+    let broken = s.window().selection.one().unwrap();
+    select_row(&mut s, cue_id(2));
+    s.key(NONE, Key::Space);
+    select_row(&mut s, cue_id(1));
+    s.click(strings::action(Action::ToggleSidebar));
+    s.click(&strings::active_count_tab(1));
+    let row = s.at(&format!("{}: 2 \u{b7} cue 2", strings::PANIC_CUE));
+    s.click_at(row.left_center() - egui::vec2(60.0, 0.0), NONE);
+    s.settle();
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "an active cue's row");
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+
+    s.key(CTRL, Key::B);
+    s.until("the status window", |s| s.window().warnings_open);
+    let warning = (s.h.get_all_by_role(Role::Row).next())
+        .expect("a warning")
+        .rect()
+        .center();
+    s.click_at(warning, NONE);
+    s.settle();
+    assert_eq!(s.window().selection.one(), Some(broken));
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+}
+
+/// Move Playhead to Cue and Select Cue take a cue's number in the shown list: never part of a
+/// name, nor another list's cue.
+#[test]
+fn a_cue_asked_for_by_number_is_never_found_by_its_name_or_in_another_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0]);
+    let named = openlab_core::CueProperty::Name {
+        value: "Track 12 storm".into(),
+    };
+    s.edit(Command::SetCueProperty {
+        id: cue_id(2),
+        property: named,
+    });
+    let other = openlab_core::CueListId(uuid::Uuid::from_u128(77));
+    s.edit(Command::AddCueList {
+        id: other,
+        name: "Other".into(),
+        index: 1,
+    });
+    let mut there = common::cue(9, CueKind::Wait { duration: 1.0 });
+    there.number = Some("40".into());
+    s.edit(Command::AddCue {
+        at: openlab_core::Position {
+            list: other,
+            parent: None,
+            index: 0,
+        },
+        cue: there,
+        auto_number: false,
+    });
+    select_row(&mut s, cue_id(1));
+    let list = s.window().list;
+    let both = Modifiers {
+        shift: true,
+        ..CTRL
+    };
+    for (keys, answer) in [(both, strings::PROMPT_MOVE), (CTRL, strings::PROMPT_SELECT)] {
+        for number in ["12", "40"] {
+            s.key(keys, Key::J);
+            s.type_text(number);
+            s.click(answer);
+            s.settle();
+            assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"), "{number}");
+            assert_eq!(s.selected(), ["1 \u{b7} cue 1"], "{number}");
+            assert_eq!(s.window().list, list, "{number}");
+            assert!(s.shows(&strings::no_cue_numbered(number)));
+        }
+    }
+}
+
+/// A cell typed in keeps the keys while its row is scrolled out of view: a space is text there and
+/// never GO, and Return keeps what was typed.
+#[test]
+fn a_cell_scrolled_out_of_view_while_it_is_typed_in_keeps_the_keys() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[60.0; 80]);
+    select_row(&mut s, cue_id(1));
+    let over = s.row("5 \u{b7} cue 5").center();
+    s.key(NONE, Key::Q);
+    s.type_text("rain");
+    s.point(over);
+    for phase in [egui::TouchPhase::Move, egui::TouchPhase::End] {
+        let far = if phase == egui::TouchPhase::Move {
+            -1200.0
+        } else {
+            0.0
+        };
+        s.h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, far),
+            phase,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: NONE,
+        });
+        s.frame();
+    }
+    for _ in 0..60 {
+        s.frame();
+    }
+    assert!(!s.shows("cue 5, "), "the rows at the top are out of view");
+    // As the system sends it: the key, and the text it types.
+    s.h.event(Event::Key {
+        key: Key::Space,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: NONE,
+    });
+    s.type_text(" on");
+    s.settle();
+    assert!(!s.store().is_playing(), "a space typed was GO");
+    s.key(NONE, Key::Enter);
+    let name = s.store().cue(cue_id(1)).unwrap().name.clone();
+    assert_eq!(name, "rain on");
+}
+
+/// With the playhead not locked to the selection, a press in a row's status column moves it to that
+/// cue; one elsewhere on the row does not.
+#[test]
+fn a_press_in_the_status_column_moves_an_unlocked_playhead() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 1.0, 1.0]);
+    select_row(&mut s, cue_id(1));
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LockPlayhead { value: false },
+    });
+    select_row(&mut s, cue_id(2));
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} cue 1"));
+    let status = s.row("3 \u{b7} cue 3").left_center() + egui::vec2(20.0, 0.0);
+    s.click_at(status, NONE);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("3 \u{b7} cue 3"));
+    assert_eq!(s.selected(), ["3 \u{b7} cue 3"]);
+}
+
+/// T on an Audio cue opens the file chooser, since its target is a file and not a number to type;
+/// in Show Mode it opens nothing.
+#[test]
+fn t_on_an_audio_cue_opens_the_file_chooser() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "other"], 1.0);
+    s.drop_files(&files[..1]);
+    let id = list_cues(&s)[0];
+    select_row(&mut s, id);
+    s.picks.borrow_mut().push_back(files[1].clone());
+    s.key(NONE, Key::T);
+    s.settle();
+    assert!(s.picks.borrow().is_empty(), "no file dialog came up");
+    assert!(s.window().editing.is_none());
+    let kind = format!("{:?}", s.store().cue(id).unwrap().kind);
+    assert!(kind.contains("other"), "{kind}");
+    s.key(CTRL.plus(SHIFT), Key::CloseBracket);
+    s.picks.borrow_mut().push_back(files[0].clone());
+    s.key(NONE, Key::T);
+    assert_eq!(s.picks.borrow().len(), 1, "a dialog in Show Mode");
+}
+
+/// Ctrl+D while a cell is typed in is not Delete Numbers, which is off then on the Mac.
+#[test]
+fn ctrl_d_while_typing_leaves_the_cues_number() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    select_row(&mut s, cue_id(1));
+    s.key(NONE, Key::Q);
+    s.type_text("rain");
+    s.key(CTRL, Key::D);
+    let number = |s: &Screen| s.store().cue(cue_id(1)).unwrap().number.clone();
+    assert_eq!(number(&s).as_deref(), Some("1"));
+    assert!(s.window().editing.is_some());
+    s.key(NONE, Key::Enter);
+    s.key(CTRL, Key::D);
+    assert_eq!(number(&s), None);
+}

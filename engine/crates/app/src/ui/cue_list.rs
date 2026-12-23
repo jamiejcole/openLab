@@ -393,12 +393,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             range.start,
             &look,
         );
+        let drawn = range.clone();
         for at in range {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
             };
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            // By its cue, not its place: a cue removed above it moves the rows under a press.
+            let id = ui.scope_id().with(("cue-row", row.cue.0));
+            let response = ui.interact(rect, id, Sense::click_and_drag());
             let parts = Parts {
                 columns: Columns::new(rect, size, widths.target, least),
                 at,
@@ -408,6 +412,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 drop_at = Some(found);
             }
         }
+        #[allow(clippy::cast_precision_loss)]
+        let row_at = |at: usize| {
+            let top = first + (at as f32 - drawn.start as f32) * height;
+            Rect::from_min_size(pos2(view_rect.left(), top), vec2(width, height))
+        };
+        edit_out_of_view(ui, view, &drawn, |at| {
+            let rect = row_at(at);
+            (Columns::new(rect, size, widths.target, least), rect)
+        });
         // Below the last row a click selects nothing and a drop goes to the end.
         let top = ui.cursor().top();
         let bottom = view_rect.bottom().max(area.bottom());
@@ -1558,6 +1571,35 @@ fn pattern(painter: &Painter, rect: Rect, colour: Color32, skipped: bool) {
     }
 }
 
+/// The cell typed in keeps its field, and so the keys, where its row is scrolled out of view: with
+/// no field drawn the next Space would be GO. One whose row is in no open group any more (its
+/// group was closed) ends its typing, as a click elsewhere does.
+fn edit_out_of_view(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    drawn: &std::ops::Range<usize>,
+    place: impl FnOnce(usize) -> (Columns, Rect),
+) {
+    let Some(cue) = view.win.editing.as_ref().map(|e| e.cue) else {
+        return;
+    };
+    match view.win.rows.index(cue) {
+        Some(at) if drawn.contains(&at) => {}
+        Some(at) => {
+            let depth = view.win.rows.all().get(at).map_or(0, |r| r.depth);
+            let (columns, rect) = place(at);
+            if let Some(cue) = view.doc.store.cue(cue) {
+                edit_cell(ui, view, cue, &columns, rect, f32::from(depth) * INDENT);
+            }
+        }
+        None => {
+            if let Some(editing) = view.win.editing.take() {
+                view.commit(editing.cue, editing.field, &editing.text);
+            }
+        }
+    }
+}
+
 /// `nested`: how far in the row's name is, for the groups it is in.
 fn edit_cell(
     ui: &mut Ui,
@@ -1659,6 +1701,17 @@ fn press(
         && ui.input(|i| i.pointer.primary_pressed() || i.pointer.secondary_pressed());
     if pressed && !on_disclosure && !on_file {
         let secondary = ui.input(|i| i.pointer.secondary_pressed());
+        // A plain press in the status column moves the playhead to the cue. Locked to the
+        // selection it goes with the choice below; unlocked, nothing else would move it.
+        let on_status = pointer.is_some_and(|p| p.x < columns.status.1);
+        let locked = view.doc.store.workspace().settings.lock_playhead;
+        if on_status && !locked && !secondary && !modifiers.any() {
+            view.out
+                .push(Do::Transport(vec![TransportAction::SetPlayhead {
+                    list: view.win.list,
+                    cue: Some(cue.id),
+                }]));
+        }
         let selected = view.win.selection.contains(cue.id);
         let Window {
             selection, rows, ..
