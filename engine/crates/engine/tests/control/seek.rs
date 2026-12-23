@@ -1143,3 +1143,25 @@ fn echoes_go_on_through_a_click_and_belong_to_the_cue_that_was_clicked() {
         assert!(s.control().is_idle(), "{case}");
     }
 }
+
+/// A click whose new voice has no chain yet waits for it, the sound playing on: neither a gap nor a
+/// moment without effects. And a compressor goes on under the new place as far down as it was.
+#[test]
+fn a_click_waits_for_its_effects_and_a_compressor_goes_on() {
+    let squash = serde_json::json!({ "threshold": -40.0, "ratio": 10.0 });
+    let squash = effect(1, "compressor", squash);
+    let c = with_effects(audio(1, &wav(&dc(60_000, 0.5)), 0), &[squash]);
+    let mut s = show(workspace(vec![c]));
+    start(&mut s, 1);
+    s.run(8000);
+    let from = s.now() as usize;
+    s.control_mut().hold_chains(true);
+    seek(&mut s, 1, 4.0);
+    s.run(1200);
+    s.control_mut().hold_chains(false);
+    s.run(2000);
+    let x = s.channel(0);
+    let level = x[from - 1];
+    assert!(level < 0.03, "held down: {level}");
+    assert_level(&x[from..], level, level * 0.1, "through the click");
+}

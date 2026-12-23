@@ -1427,9 +1427,15 @@ fn a_starved_input_is_not_a_slow_disk() {
 fn a_mic_cue_plays_through_its_effects_and_they_ring_when_it_stops() {
     let c = with_effects(mic(1, Some(1), 2, 1), &[trim(1, -6.0), echo(2, 1600, 0.0)]);
     let mut r = Rig::new(vec![c], |_, _| {});
+    // Its chain is made ahead: it needs none built now.
+    r.run(BLOCK * 2);
+    r.s.control_mut().hold_chains(true);
     go(&mut r.s);
-    r.run(SECOND);
     let half = db_to_gain(-6.0);
+    r.run(1024);
+    assert_level(&r.tail(0, 256), heard(DEVICE, 0) * half, 0.002, "it alone");
+    r.s.control_mut().hold_chains(false);
+    r.run(SECOND);
     for ch in 0..2 {
         let want = heard(DEVICE, ch) * half;
         assert_level(&r.tail(ch, 512), want * 2.0, 0.002, "it and its echo");

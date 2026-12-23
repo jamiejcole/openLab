@@ -643,3 +643,26 @@ fn effects_go_on_at_any_rate_and_while_it_fades() {
     s.run(4000);
     assert!(s.control().is_idle());
 }
+
+/// A compressor holds a steady sound as far down through every voice a rate fade hands it to.
+#[test]
+fn a_compressor_goes_on_while_the_rate_fades() {
+    for values in [
+        serde_json::json!({}),
+        serde_json::json!({ "threshold": -30.0, "ratio": 8.0 }),
+    ] {
+        let c = audio(1, &wav(&dc(80_000, 0.5)), 0);
+        let c = with_effects(c, &[effect(1, "compressor", values.clone())]);
+        let mut s = show(workspace(vec![c, rate_fade(2, 1.5, 1.0, false)]));
+        start(&mut s, 1);
+        s.run(8000);
+        let from = s.now() as usize;
+        start(&mut s, 2);
+        s.run(SEC + 1600);
+        let x = s.channel(0);
+        let level = x[from - 1];
+        assert!(level < 0.4, "held down: {level}");
+        // Two thirds of a decibel: what its release lets go within the crossfade.
+        assert_level(&x[from..], level, level * 0.08, &values.to_string());
+    }
+}

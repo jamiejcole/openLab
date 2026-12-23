@@ -833,6 +833,10 @@ impl Control {
                 }
                 match result {
                     Ok(opened) => {
+                        // A Mic cue's effects are built for the channels and rate it gives.
+                        for doc in &mut self.docs {
+                            doc.primes_dirty = true;
+                        }
                         let callbacks = opened.taps.monitor().callbacks();
                         opened.taps.set_block(inputs.table.block);
                         inputs.table.open.insert(

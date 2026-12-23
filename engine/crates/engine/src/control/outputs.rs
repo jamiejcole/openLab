@@ -695,6 +695,7 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
             v.envelope.out_after = frames(v.envelope.out_after);
             v.skip_frames = frames(v.skip_frames);
             v.play_frames = v.play_frames.map(frames);
+            v.effects_within = frames(v.effects_within);
         }
         CommandKind::StopVoice { fade: f, .. }
         | CommandKind::Ramp { fade: f, .. }

@@ -5,10 +5,16 @@
 //!
 //! **Rack.** Every voice of a cue with effects has a [`Rack`]: the list as the cue engine has it
 //! for the run, every value where it stands or is moving. The chain itself is built on a thread
-//! of its own ([`super::super::chain_builder`]), ahead for a primed or loaded cue; a voice that
-//! starts before its chain is there starts on time, dry, and the chain comes in as soon as it is
-//! built. Its order in the mixer is fixed (`Fit`), so an effect added, moved or removed is another
+//! of its own ([`super::super::chain_builder`]), ahead for a loaded cue and as a spare for one that
+//! may start ([`Voices::chains_ahead`]). Its order in the mixer is fixed (`Fit`), so an effect added, moved or removed is another
 //! chain; values and ticks are commands to the one that plays.
+//!
+//! **A late chain.** A voice that starts before its chain is there starts on its sample all the same,
+//! without a sound: the mixer holds it down for at most [`WAIT`] and a block, and it comes in
+//! where it then is, through its effects. So whatever started with it (a group, a picture) stays
+//! in step, and its end is where it was. Past that time it is heard dry, the cue is told of, and
+//! its effects come in when they are there. A voice that is to take over from another is not
+//! started before its chain is there: that one plays on ([`Rack::is_due`]).
 //!
 //! **Values a Fade moves** are worked out here: the mixer takes 50 ms to a value, so a moving one
 //! is sent where it will be 50 ms on, every [`STEP`], all voices on the same samples.
@@ -16,17 +22,18 @@
 //! **Hand-overs.** Where one voice of a run takes over from another (a seek, a new rate, plan
 //! or device) the old one is released, not cut: its effects ring on for the sound they had, and
 //! the new voice's take what comes, so together they sound as one. Such a voice still belongs to
-//! the run (`Voices::trails`, then its [`Ring`]): what stops the run stops it.
+//! the run (`Voices::trails`, then its [`Ring`]): what stops the run stops it. Its compressors' gain
+//! reduction goes on in the new chain ([`Rack::take_ready`]).
 //!
 //! **Rings.** A voice whose own sound is over is gone from the records; what its effects still
 //! sound is a [`Ring`] while the mixer lists it (`MixerController::ringing_voices`). The list, not
 //! the events, decides, so a lost event leaves nothing ringing here.
 
-use openlab_audio::effects::{self as dsp, Chain, EffectSpec};
-use openlab_audio::{EffectParam, VoiceEffects};
+use openlab_audio::effects::{self as dsp, Chain, ChainState, EffectSpec, MAX_EFFECTS};
+use openlab_audio::{EffectParam, EffectsRefused, VoiceEffects};
 use openlab_core::{Effect, EffectId, EffectKind, ParamValue};
 
-use super::super::chain_builder::{BuiltChain, ChainJob};
+use super::super::chain_builder::{BuiltChain, ChainJob, Order};
 use super::*;
 
 /// How far ahead a moving value is sent: the time the mixer takes to it.
@@ -35,13 +42,19 @@ const REACH: f64 = 0.05;
 const STEP: f64 = 0.02;
 /// Ringing shorter than this is not shown: an equaliser alone rings 50 ms.
 const SHOWN_AFTER: f64 = 0.1;
-/// Memory the chains built ahead for primed cues may take together, in bytes. The first of them,
-/// the next cue to start, has its chain whatever that takes.
+/// How long a voice is held silent at most for a chain that is not there yet, besides one block (a
+/// chain just built reaches the mixer with the next). Building all that the budget of a mixer has
+/// room for takes about 20 ms; past 50 ms a cue would be heard to start late.
+pub(super) const WAIT: f64 = 0.05;
+/// Memory the chains built ahead may take together, in bytes. The first of them, the next cue to
+/// start, has its chain whatever that takes.
 const AHEAD_BYTES: f64 = 128e6;
 
 /// The notice of a cue that plays without its effects, or without a change to them, as the
 /// processor has no room for more.
 pub const EFFECTS_OVER_BUDGET: &str = "effects_over_budget";
+/// The notice of a cue whose effects were not there in time ([`WAIT`]).
+pub const EFFECTS_LATE: &str = "effects_late";
 /// The notice of a cue whose effects could not be built.
 pub const EFFECTS_FAILED: &str = "effects_failed";
 /// The notice of a cue whose effects faulted while it played.
@@ -161,15 +174,40 @@ struct Fitted {
     values: Vec<f32>,
 }
 
+impl Fit {
+    /// For each of its effects, its place in `before`, if it is there.
+    fn places_in(&self, before: &Fit) -> [Option<u8>; MAX_EFFECTS] {
+        let mut places = [None; MAX_EFFECTS];
+        for (place, f) in places.iter_mut().zip(&self.0) {
+            let same = |b: &Fitted| (b.id, b.kind) == (f.id, f.kind);
+            *place = (before.0.iter().position(same)).and_then(|p| u8::try_from(p).ok());
+        }
+        places
+    }
+}
+
 /// The chain that is to take the place of the one the voice has.
 enum Next {
     None,
-    /// Being built.
-    Ordered(u64, Fit),
+    /// Being built, for a rate and channels, before those built ahead if `urgent`.
+    Ordered {
+        ticket: u64,
+        fit: Fit,
+        format: (u32, u16),
+        urgent: bool,
+    },
     /// Built, for a rate and channels; the voice is not in the mixer yet.
     Ready(Box<VoiceEffects>, Fit, (u32, u16)),
     /// Handed to the control loop with this turn's commands.
     Sent(Fit),
+}
+
+/// The chain a voice plays through.
+struct Playing {
+    fit: Fit,
+    /// What it takes of its mixer's budget.
+    cost: u64,
+    state: ChainState,
 }
 
 pub(super) struct Rack {
@@ -177,8 +215,10 @@ pub(super) struct Rack {
     /// The rate and channels its voice plays at, once known.
     format: Option<(u32, u16)>,
     next: Next,
-    /// The chain the voice plays through, and what it takes of its mixer's budget.
-    playing: Option<(Fit, u64)>,
+    playing: Option<Playing>,
+    /// The voice was started without its chain: the mixer holds it silent for so many frames at most,
+    /// until it is there.
+    awaited: Option<u64>,
     /// The latest sample a moving value was sent for: nothing sent later may come before it, or
     /// that value would have the last word.
     sent_until: SampleTime,
@@ -199,6 +239,7 @@ impl Rack {
             format: None,
             next: Next::None,
             playing: None,
+            awaited: None,
             sent_until: 0,
             dry: false,
         }
@@ -217,12 +258,28 @@ impl Rack {
         self.units = list.iter().filter_map(Unit::of).collect();
         self.dry = false;
         let keeps = match &self.next {
-            Next::Ordered(_, fit) | Next::Ready(_, fit, _) => self.has(fit),
+            Next::Ordered { fit, .. } | Next::Ready(_, fit, _) => self.has(fit),
             Next::Sent(_) | Next::None => true,
         };
         if !keeps {
             self.next = Next::None;
         }
+    }
+
+    /// Its voice plays at `format`: a chain made for another is of no use.
+    fn play_at(&mut self, format: (u32, u16)) {
+        self.format = Some(format);
+        if let Next::Ordered { format: made, .. } | Next::Ready(_, _, made) = &self.next
+            && *made != format
+        {
+            self.next = Next::None;
+        }
+    }
+
+    /// Whether its voice, starting now, would be heard without effects that are on their way.
+    pub(super) fn is_due(&self) -> bool {
+        let on_its_way = self.wants_chain() || matches!(self.next, Next::Ordered { .. });
+        on_its_way && !self.dry && self.units.iter().any(|u| u.on)
     }
 
     /// Whether `fit` has the effects of the list in their order.
@@ -237,14 +294,14 @@ impl Rack {
     }
 
     fn cost(&self) -> u64 {
-        self.playing.as_ref().map_or(0, |(_, cost)| *cost)
+        self.playing.as_ref().map_or(0, |p| p.cost)
     }
 
     fn wants_chain(&self) -> bool {
         !self.dry
             && !self.units.is_empty()
             && matches!(self.next, Next::None)
-            && !self.playing.as_ref().is_some_and(|(fit, _)| self.has(fit))
+            && !self.playing.as_ref().is_some_and(|p| self.has(&p.fit))
     }
 
     /// Asks for the chain of the list, its values as they are on sample `at`.
@@ -267,7 +324,12 @@ impl Rack {
                 values,
             });
         }
-        self.next = Next::Ordered(ticket, Fit(fit));
+        self.next = Next::Ordered {
+            ticket,
+            fit: Fit(fit),
+            format: (rate, channels),
+            urgent,
+        };
         Some(ChainJob {
             ticket,
             rate,
@@ -277,26 +339,46 @@ impl Rack {
         })
     }
 
+    /// The ticket of a chain asked for ahead, of which a started voice is waiting now.
+    fn hurry(&mut self) -> Option<u64> {
+        match &mut self.next {
+            Next::Ordered { ticket, urgent, .. } if !*urgent => {
+                *urgent = true;
+                Some(*ticket)
+            }
+            _ => None,
+        }
+    }
+
     fn waits_for(&self, ticket: u64) -> bool {
-        matches!(&self.next, Next::Ordered(t, _) if *t == ticket)
+        matches!(&self.next, Next::Ordered { ticket: t, .. } if *t == ticket)
     }
 
     /// The chain asked for arrived. Whether it could be built.
     fn built(&mut self, chain: Result<Box<VoiceEffects>, String>) -> Result<(), String> {
-        let Next::Ordered(_, fit) = std::mem::replace(&mut self.next, Next::None) else {
+        let Next::Ordered { fit, format, .. } = std::mem::replace(&mut self.next, Next::None)
+        else {
             return Ok(());
         };
         let chain = chain.inspect_err(|_| self.dry = true)?;
-        if let Some(format) = self.format {
-            self.next = Next::Ready(chain, fit, format);
-        }
+        self.next = Next::Ready(chain, fit, format);
         Ok(())
     }
 
-    /// The chain built for a voice of `format`, on its way to the mixer.
-    fn take_ready(&mut self, format: (u32, u16)) -> Option<Box<VoiceEffects>> {
+    /// The chain built for a voice of `format`, on its way to the mixer. It comes in in the middle of
+    /// a sound, in place of the chain `over` (another voice's) or the one its voice has, and goes
+    /// on from the gain reduction of the same effects there.
+    fn take_ready(
+        &mut self,
+        format: (u32, u16),
+        over: Option<(&Fit, ChainState)>,
+    ) -> Option<Box<VoiceEffects>> {
         match std::mem::replace(&mut self.next, Next::None) {
-            Next::Ready(chain, fit, made) if made == format => {
+            Next::Ready(mut chain, fit, made) if made == format => {
+                let own = self.playing.as_ref().map(|p| (&p.fit, p.state.clone()));
+                if let Some((before, state)) = over.or(own) {
+                    chain.follow(state, fit.places_in(before));
+                }
                 self.next = Next::Sent(fit);
                 Some(chain)
             }
@@ -382,10 +464,10 @@ impl Rack {
     /// What the chain that plays has not been told: values where they are on `at`, and ticks.
     fn unsettled(&mut self, at: SampleTime) -> (Vec<EffectParam>, Vec<(u8, bool)>) {
         let (mut values, mut ticks) = (Vec::new(), Vec::new());
-        let Some((fit, _)) = &mut self.playing else {
+        let Some(playing) = &mut self.playing else {
             return (values, ticks);
         };
-        for (place, f) in fit.0.iter_mut().enumerate() {
+        for (place, f) in playing.fit.0.iter_mut().enumerate() {
             let (Ok(place), Some(unit)) = (
                 u8::try_from(place),
                 self.units.iter().find(|u| u.id == f.id && u.kind == f.kind),
@@ -433,18 +515,25 @@ pub(super) struct Left {
 
 /// Whether voice `voice` has its effects from what was just sent.
 pub(in crate::control) enum Installed {
-    /// They cost this much.
-    In(u64),
+    /// They cost this much, and tell their gain reduction there.
+    In(u64, ChainState),
     /// It plays dry, as asked.
     Out,
-    /// The mixer has no room.
-    Refused,
+    /// The mixer does not take them, and why.
+    Refused(Option<EffectsRefused>),
 }
 
 impl VoiceRec {
     /// Whether it plays through effects: stopped, it may ring.
     pub(super) fn chained(&self) -> bool {
         self.rack.as_ref().is_some_and(|r| r.chained())
+    }
+
+    /// It has begun to sound without the effects it waited for by sample `at`.
+    fn began_dry(&self, at: SampleTime) -> bool {
+        let awaited = self.rack.as_ref().and_then(|k| k.awaited);
+        let began = self.start_at.saturating_add(self.paused_frames);
+        self.paused_at.is_none() && awaited.is_some_and(|wait| at >= began.saturating_add(wait))
     }
 
     /// The earliest sample a command to its effects sent now may be dated.
@@ -553,33 +642,51 @@ impl Voices {
     }
 
     /// Voice `id` was put in the mixer to start on `at`, playing `format` (rate, channels), in
-    /// place of `over` if given: its chain goes with it if it is there.
+    /// place of `over` if given: its chain goes with it if it is there. If it is not, the frames the
+    /// mixer is to hold the voice silent for it at most: `wait`, or 0 when none is to come.
     pub(super) fn chain_start(
         &mut self,
         id: VoiceId,
         at: SampleTime,
         format: (u32, u16),
-        over: Option<VoiceId>,
+        (over, wait): (Option<VoiceId>, u64),
         fx: &mut Effects,
-    ) {
-        let replaces = over
-            .and_then(|o| self.recs.get(&o)?.rack.as_ref())
-            .map_or(0, |rack| rack.cost());
+    ) -> u64 {
+        let old = over.and_then(|o| self.recs.get(&o)?.rack.as_ref()?.playing.as_ref());
+        let replaces = old.map_or(0, |p| p.cost);
+        let old = old.map(|p| (p.fit.clone(), p.state.clone()));
         let Some(rack) = self.recs.get_mut(&id).and_then(|r| r.rack.as_mut()) else {
-            return;
+            return 0;
         };
         // Its values stood still until it started, but for a voice's that takes over.
         if over.is_none() {
             rack.stood_still(0, at);
+            // Another chain is made for its next start.
+            self.freed = true;
         }
-        rack.format = Some(format);
-        if let Some(chain) = rack.take_ready(format) {
+        rack.play_at(format);
+        let old = old.as_ref().map(|(fit, state)| (fit, state.clone()));
+        if let Some(chain) = rack.take_ready(format, old) {
             let install = ChainCommand::Install {
                 voice: id,
                 chain: Some(chain),
                 replaces,
             };
             fx.chains.push((at, install));
+            return 0;
+        }
+        rack.awaited = rack.is_due().then_some(wait);
+        rack.awaited.unwrap_or(0)
+    }
+
+    /// The cues that are heard without the effects they waited for are told of.
+    pub(in crate::control) fn late_chains(&mut self, now: SampleTime, fx: &mut Effects) {
+        for r in self.recs.values_mut() {
+            let late = matches!(r.phase, Phase::Playing) && r.began_dry(now);
+            if late && let Some(rack) = &mut r.rack {
+                rack.awaited = None;
+                fx.notices.push(late_notice(r.cue));
+            }
         }
     }
 
@@ -688,10 +795,10 @@ impl Voices {
             let voice = id;
             if !rack.units.is_empty() {
                 // Nothing to tell a chain that is about to go; one that stays has the new values.
-                if (rack.playing.as_ref()).is_some_and(|(fit, _)| rack.has(fit)) {
+                if (rack.playing.as_ref()).is_some_and(|p| rack.has(&p.fit)) {
                     fx.chains.push((at, ChainCommand::Settle { voice }));
                 }
-            } else if rack.chained() {
+            } else if rack.chained() || rack.awaited.take().is_some() {
                 let install = ChainCommand::Install {
                     voice,
                     chain: None,
@@ -744,11 +851,14 @@ impl Voices {
         &mut self,
         now: SampleTime,
         mut ticket: impl FnMut() -> u64,
-    ) -> Vec<ChainJob> {
-        let mut jobs = Vec::new();
+    ) -> Vec<Order> {
+        let mut orders = Vec::new();
         // In the order they started: the first asked for are the first there is room for.
         let mut ids: Vec<VoiceId> = (self.recs.iter())
-            .filter(|(_, r)| r.rack.as_ref().is_some_and(|k| k.wants_chain()))
+            .filter(|(_, r)| {
+                (r.rack.as_ref())
+                    .is_some_and(|k| k.wants_chain() || matches!(k.next, Next::Ordered { .. }))
+            })
             .filter(|(_, r)| !r.retired && !matches!(r.phase, Phase::Ended))
             .map(|(id, _)| *id)
             .collect();
@@ -762,16 +872,21 @@ impl Voices {
             let Some(rack) = r.rack.as_mut() else {
                 continue;
             };
+            if !rack.wants_chain() {
+                orders.extend(urgent.then(|| rack.hurry()).flatten().map(Order::Hurry));
+                continue;
+            }
             rack.format = format.or(rack.format);
-            jobs.extend(rack.format.and_then(|_| rack.order(ticket(), now, urgent)));
-        }
-        for cue in std::mem::take(&mut self.ahead) {
-            let rack = self.primes.get_mut(&cue).and_then(|p| p.rack.as_mut());
-            if let Some(rack) = rack.filter(|k| k.wants_chain()) {
-                jobs.extend(rack.order(ticket(), now, false));
+            if rack.format.is_some() {
+                orders.extend(rack.order(ticket(), now, urgent).map(Order::Build));
             }
         }
-        jobs
+        for cue in std::mem::take(&mut self.ahead) {
+            if let Some(rack) = self.spares.get_mut(&cue).filter(|k| k.wants_chain()) {
+                orders.extend(rack.order(ticket(), now, false).map(Order::Build));
+            }
+        }
+        orders
     }
 
     /// A chain asked for as `ticket` is there: it goes into its voice, or waits for its start.
@@ -782,30 +897,39 @@ impl Voices {
         now: SampleTime,
         fx: &mut Effects,
     ) {
-        let waits = |rack: &Option<Box<Rack>>| rack.as_ref().is_some_and(|k| k.waits_for(ticket));
-        if let Some(rack) = (self.primes.values_mut())
-            .find(|p| waits(&p.rack))
-            .and_then(|p| p.rack.as_mut())
-        {
+        if let Some(rack) = self.spares.values_mut().find(|k| k.waits_for(ticket)) {
             // The start asks again, and tells the operator.
             let _ = rack.built(chain.0);
             return;
         }
         // Nobody's any more: its cue was stopped, or its effects changed again.
-        let Some((&id, r)) = self.recs.iter_mut().find(|(_, r)| waits(&r.rack)) else {
+        let waits = |r: &VoiceRec| r.rack.as_ref().is_some_and(|k| k.waits_for(ticket));
+        let Some((&id, r)) = self.recs.iter_mut().find(|(_, r)| waits(r)) else {
             return;
         };
         let at = r.reached_from(now);
         let playing = matches!(r.phase, Phase::Playing) && !r.retired;
-        let cue = r.cue;
+        let (cue, late) = (r.cue, r.began_dry(at));
         let Some(rack) = r.rack.as_mut() else { return };
         if let Err(why) = rack.built(chain.0) {
             let text = format!("the cue plays without its effects: {why}");
             fx.notices.push((EFFECTS_FAILED, text, Some(cue)));
+            if rack.awaited.take().is_some() {
+                let install = ChainCommand::Install {
+                    voice: id,
+                    chain: None,
+                    replaces: 0,
+                };
+                fx.chains.push((at, install));
+            }
             return;
         }
+        if late {
+            rack.awaited = None;
+            fx.notices.push(late_notice(cue));
+        }
         let replaces = rack.cost();
-        if playing && let Some(chain) = rack.format.and_then(|f| rack.take_ready(f)) {
+        if playing && let Some(chain) = rack.format.and_then(|f| rack.take_ready(f, None)) {
             let install = ChainCommand::Install {
                 voice: id,
                 chain: Some(chain),
@@ -815,27 +939,40 @@ impl Voices {
         }
     }
 
-    /// What became of the chain sent for `voice`.
+    /// What became of the chain sent for `voice`. Whether the mixer is to be told that the voice waits
+    /// for none.
     pub(in crate::control) fn chain_installed(
         &mut self,
         voice: VoiceId,
         what: Installed,
         fx: &mut Effects,
-    ) {
+    ) -> bool {
         let Some(r) = self.recs.get_mut(&voice) else {
-            return;
+            return false;
         };
         let cue = r.cue;
-        let Some(rack) = r.rack.as_mut() else { return };
+        let Some(rack) = r.rack.as_mut() else {
+            return false;
+        };
+        let refused = matches!(what, Installed::Refused(_));
         match (what, std::mem::replace(&mut rack.next, Next::None)) {
-            (Installed::In(cost), Next::Sent(fit)) => rack.playing = Some((fit, cost)),
+            (Installed::In(cost, state), Next::Sent(fit)) => {
+                rack.playing = Some(Playing { fit, cost, state });
+            }
             (Installed::Out, next) => {
                 rack.playing = None;
                 if !matches!(next, Next::Sent(_)) {
                     rack.next = next;
                 }
             }
-            (Installed::Refused, Next::Sent(_)) => {
+            (Installed::Refused(Some(EffectsRefused::SampleRate)), Next::Sent(_)) => {
+                rack.dry = true;
+                let text = "the sample rate of the audio device changed as the cue's effects came \
+                            in: they are not heard until it starts again";
+                fx.notices
+                    .push((EFFECTS_FAILED, text.to_owned(), Some(cue)));
+            }
+            (Installed::Refused(_), Next::Sent(_)) => {
                 rack.dry = true;
                 let text = match rack.playing {
                     Some(_) => {
@@ -851,6 +988,7 @@ impl Voices {
             }
             (_, next) => rack.next = next,
         }
+        rack.awaited.take().is_some() && refused
     }
 
     /// The place of `effect` in the chain `voice` plays through; notes there that `value` of
@@ -864,7 +1002,7 @@ impl Voices {
     ) -> Option<u8> {
         let rack = self.recs.get_mut(&voice)?.rack.as_mut()?;
         let unit = rack.units.iter().find(|u| u.id == effect)?;
-        let (fit, _) = rack.playing.as_mut()?;
+        let fit = &mut rack.playing.as_mut()?.fit;
         let same = |f: &Fitted| f.id == effect && f.kind == unit.kind;
         let place = fit.0.iter().position(same)?;
         let fitted = fit.0.get_mut(place)?;
@@ -1061,42 +1199,62 @@ impl Voices {
         news
     }
 
-    /// The primed cues of `wanted`, in its order, have their chains made ahead, as far as
-    /// [`AHEAD_BYTES`] go.
-    pub(super) fn chains_ahead(&mut self, wanted: &[CueId], env: &Env<'_>) {
+    /// A spare chain is kept for each cue of `soon` (cues near a playhead, with a key or in a cart),
+    /// in its order, then for those that play, for a restart, the latest first: at most `max`,
+    /// as far as [`AHEAD_BYTES`] go. A start, a load or a preview takes it.
+    pub fn chains_ahead(&mut self, soon: &[CueId], max: usize, env: &Env<'_>) {
+        let mut playing: Vec<(VoiceId, CueId)> = (self.recs.iter())
+            .filter(|(_, r)| matches!(r.phase, Phase::Playing) && !r.retired && r.rack.is_some())
+            .map(|(id, r)| (*id, r.cue))
+            .collect();
+        playing.sort_unstable_by_key(|(id, _)| std::cmp::Reverse(id.0));
+        let mut before = std::mem::take(&mut self.spares);
+        self.ahead.clear();
         let mut bytes = 0.0;
-        for &cue in wanted {
-            let Some(p) = self.primes.get_mut(&cue) else {
+        for cue in (soon.iter().copied()).chain(playing.into_iter().map(|(_, cue)| cue)) {
+            if self.spares.len() >= max {
+                break;
+            }
+            let c = cue_of(env, cue).filter(|_| !self.spares.contains_key(&cue));
+            let list = c.and_then(|c| c.kind.effects()).filter(|l| !l.is_empty());
+            let (Some(c), Some(list)) = (c, list) else {
                 continue;
             };
-            let list = cue_of(env, cue).and_then(|c| c.kind.effects());
-            let Some(list) = list.filter(|l| !l.is_empty()) else {
-                p.rack = None;
+            // Not known before its file is probed, or its input open.
+            let Ok((ready, _)) = priming::cue_file(c, env) else {
                 continue;
             };
-            let format = p.ready.format();
+            let format = (rate_for(env, cue), ready.probed.info.channels);
             let kinds = list.iter().filter_map(|e| Some(dsp_kind(e.kind()?)));
             let takes = Chain::line_bytes(format.0, usize::from(format.1), kinds);
             if bytes > 0.0 && bytes + takes > AHEAD_BYTES {
-                p.rack = None;
                 continue;
             }
-            bytes += takes.max(1.0);
-            match &mut p.rack {
-                Some(rack) => {
+            let mut rack = match before.remove(&cue) {
+                Some(mut rack) => {
+                    // One that could not be built is not tried again on every pass.
                     let dry = rack.dry;
                     rack.relist(list);
-                    // One that could not be built is not tried again on every pass.
                     rack.dry = dry;
+                    rack
                 }
-                rack => *rack = Rack::of(list),
-            }
-            if let Some(rack) = &mut p.rack {
-                rack.format = Some(format);
-                self.ahead.push(cue);
-            }
+                None => match Rack::of(list) {
+                    Some(rack) => rack,
+                    None => continue,
+                },
+            };
+            bytes += takes.max(1.0);
+            rack.play_at(format);
+            self.ahead.push(cue);
+            self.spares.insert(cue, rack);
         }
     }
+}
+
+fn late_notice(cue: CueId) -> (&'static str, String, Option<CueId>) {
+    let text = "the cue's effects were not ready in time: it began without them, and they come in \
+                as soon as they are";
+    (EFFECTS_LATE, text.to_owned(), Some(cue))
 }
 
 impl Ready {
@@ -1163,6 +1321,31 @@ mod tests {
         v.leave(cue, run);
         assert_eq!(tails(&mut v), [Input::TailEnded { cue, run, at: 100 }]);
         assert!(v.is_idle());
+    }
+
+    /// Each reason a mixer has not to take a chain is told as what it is.
+    #[test]
+    fn a_refusal_is_told_for_its_own_reason() {
+        let effect = Effect::new(EffectId(uuid::Uuid::from_u128(1)), EffectKind::Eq);
+        let full = EffectsRefused::Budget { cost: 2, free: 1 };
+        for (why, code, says) in [
+            (EffectsRefused::SampleRate, EFFECTS_FAILED, "sample rate"),
+            (full, EFFECTS_OVER_BUDGET, "too many effects"),
+        ] {
+            let (mut v, mut fx) = (Voices::new(), Effects::default());
+            let mut rack = Rack::with(vec![Unit::of(&effect).unwrap()]);
+            rack.next = Next::Sent(Fit(Vec::new()));
+            rack.awaited = Some(464);
+            let cue = CueId(uuid::Uuid::from_u128(1));
+            let mut r = rec(cue, RunId(7), false);
+            r.rack = Some(Box::new(rack));
+            v.insert(VoiceId(1), r);
+            let dry = v.chain_installed(VoiceId(1), Installed::Refused(Some(why)), &mut fx);
+            assert!(dry, "the mixer is told not to wait");
+            let (told, text, of) = &fx.notices[0];
+            assert_eq!((*told, *of), (code, Some(cue)));
+            assert!(text.contains(says), "{text}");
+        }
     }
 
     /// A pause holds a moving value where it is, and one asked for while paused begins on the

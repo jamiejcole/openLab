@@ -151,13 +151,21 @@ impl DocCx<'_> {
                         None => self.eng.outputs.output_of(voice),
                     };
                     let admitted = (self.eng.outputs.get_mut(key))
-                        .and_then(|o| o.mixer.admit_effects(*chain, replaces).ok());
-                    let Some(admitted) = admitted else {
-                        (self.doc.voices).chain_installed(voice, Installed::Refused, &mut fx);
-                        notices.append(&mut fx.notices);
-                        continue;
+                        .map(|o| o.mixer.admit_effects(*chain, replaces));
+                    let admitted = match admitted {
+                        Some(Ok(admitted)) => admitted,
+                        refused => {
+                            let why = refused.and_then(Result::err);
+                            let why = Installed::Refused(why);
+                            if (self.doc.voices).chain_installed(voice, why, &mut fx) {
+                                let effects = None;
+                                out.push((at, EffectCommand::Replace { voice, effects }));
+                            }
+                            notices.append(&mut fx.notices);
+                            continue;
+                        }
                     };
-                    let cost = admitted.cost();
+                    let what = Installed::In(admitted.cost(), admitted.state());
                     match start {
                         Some(s) => s.effects = Some(admitted),
                         None => {
@@ -165,7 +173,7 @@ impl DocCx<'_> {
                             out.push((at, EffectCommand::Replace { voice, effects }));
                         }
                     }
-                    (self.doc.voices).chain_installed(voice, Installed::In(cost), &mut fx);
+                    (self.doc.voices).chain_installed(voice, what, &mut fx);
                     self.settle_chain(voice, at, &mut out);
                 }
                 ChainCommand::Settle { voice } => self.settle_chain(voice, at, &mut out),
@@ -215,12 +223,12 @@ impl DocCx<'_> {
     pub(super) fn order_chains(&mut self) {
         let now = self.now();
         let ticket = &mut self.eng.chain_ticket;
-        let jobs = self.doc.voices.order_chains(now, || {
+        let orders = self.doc.voices.order_chains(now, || {
             *ticket += 1;
             *ticket
         });
-        for job in jobs {
-            self.eng.chains.build(self.doc.id, job);
+        for order in orders {
+            self.eng.chains.order(self.doc.id, order);
         }
     }
 
@@ -231,7 +239,8 @@ impl DocCx<'_> {
         self.follow(fx, now);
     }
 
-    /// The values Fade cues move, on their way (each tick; see `Voices::step_effects`).
+    /// The values Fade cues move, on their way, and the cues that go on without the effects they
+    /// waited for (each tick; see `Voices::step_effects` and `Voices::late_chains`).
     pub(super) fn step_effects(&mut self, now: SampleTime, fx: &mut Effects) {
         let floor = self.stop_floor();
         let env = Env {
@@ -250,6 +259,7 @@ impl DocCx<'_> {
             floor,
         };
         self.doc.voices.step_effects(&env, fx);
+        self.doc.voices.late_chains(now, fx);
     }
 
     /// Tells the cue engine which cues' effects sound on after them, and which no longer do.

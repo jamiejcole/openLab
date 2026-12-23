@@ -163,6 +163,7 @@ impl Voices {
     ) {
         self.release(run);
         let id = env.ids.next(env.doc);
+        let rack = self.spares.remove(&cue);
         self.insert(
             id,
             VoiceRec {
@@ -176,6 +177,7 @@ impl Voices {
                 file,
                 shown: offset,
                 media: cue_media(env.ws, cue),
+                rack,
                 ..rec(cue, run, false)
             },
         );
@@ -703,11 +705,11 @@ impl Voices {
             _ => {
                 self.release(run);
                 let id = env.ids.next(env.doc);
-                let (prepared, rack) = if preview {
-                    (None, None)
-                } else {
-                    self.take_prime(cue, offset, env)
+                let prepared = match preview {
+                    true => None,
+                    false => self.take_prime(cue, offset, env),
                 };
+                let rack = self.spares.remove(&cue);
                 self.insert(
                     id,
                     VoiceRec {
@@ -925,7 +927,9 @@ impl Voices {
                 prepared: Some(p), ..
             } = &r.phase
         {
-            let primed = p.stream.handle.is_primed();
+            // Nor before its effects are there, where another voice plays on meanwhile.
+            let primed = p.stream.handle.is_primed()
+                && (r.replaces.is_none() || !r.rack.as_ref().is_some_and(|k| k.is_due()));
             if r.relocated {
                 // A move to another device swaps on its planned sample, sent once that is in the
                 // commit window (a stop or pause decided before then reaches the old voice).
@@ -1088,8 +1092,10 @@ impl Voices {
                     queue.into_iter().map(|(t, q)| (t.max(at), q)).collect()
                 };
                 let format = (scale.local_rate(), vs.channels);
+                let mut vs = vs;
+                let wait = seconds_to_samples(chains::WAIT, env.rate).saturating_add(env.window);
+                vs.effects_within = self.chain_start(id, at, format, (replaces, wait), fx);
                 fx.commands.push((at, CommandKind::StartVoice(vs)));
-                self.chain_start(id, at, format, replaces, fx);
                 let Some(r) = self.recs.get_mut(&id) else {
                     return;
                 };
