@@ -780,12 +780,13 @@ fn names_that_start_alike_are_told_apart_by_their_ends() {
             let name = (drawn.iter()).find(|(w, r)| !w.is_empty() && area.contains_rect(*r));
             let name = &name.expect("the name is inside").0;
             let (first, second) = name.split_once('\n').expect("two lines");
+            // Both lines are used: what is cut off would not have fitted.
             assert!(
-                LONG.starts_with(&format!("{first} ")),
-                "whole words: {name}"
+                LONG.starts_with(first) && first.chars().count() >= 10,
+                "{name}"
             );
             let second = second.strip_prefix('\u{2026}').expect("a cut");
-            assert!(LONG.contains(&format!(" {}", &second[..second.len() - 4])));
+            assert!(second.chars().count() >= 10, "{name}");
             assert!(second.ends_with(end), "{name}");
         }
     };
@@ -951,6 +952,43 @@ fn a_tiles_menu_acts_on_that_tile() {
     assert_eq!(cues(store(&s, copy)).len(), 1);
 }
 
+/// A tile's menu has the keys while it is up: Return over the launcher opens no copy, and in a
+/// show Space is no GO and Esc closes the menu, the next one being the panic's again.
+#[test]
+fn a_tiles_open_menu_has_the_keys() {
+    let mut s = playing();
+    save_as(&mut s, "House");
+    show_mode(&mut s);
+    s.key(CTRL_SHIFT, Key::N);
+    menu_of(&mut s, "House");
+    let standby = s.standby();
+    s.advance(1.0);
+    s.key(NONE, Key::Space);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!((s.standby(), count(&s)), (standby, 1));
+    if in_menu(&s, words::REVEAL).is_none() {
+        menu_of(&mut s, "House");
+    }
+    s.key(NONE, Key::Escape);
+    s.advance(1.0);
+    assert!(in_menu(&s, words::REVEAL).is_none() && s.store().is_playing());
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    assert!(!s.store().is_playing(), "the panic works again");
+}
+
+#[test]
+fn return_in_a_tiles_menu_over_the_launcher_opens_no_copy() {
+    let mut s = launcher_with_many();
+    s.key(CTRL_SHIFT, Key::N);
+    menu_of(&mut s, "House");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(count(&s), 0);
+}
+
 /// A template's file is copied where the operator says, whole, and never over the file of a show
 /// that is open. In a show the file dialog, which would take the keys, is not offered.
 #[test]
@@ -973,6 +1011,20 @@ fn export_copies_the_file_and_leaves_an_open_shows_alone() {
     export(&mut s, show.clone());
     s.until("the reason", |s| s.shows(words::EXPORT_OPEN));
     assert_eq!(std::fs::read(&show).unwrap(), tonight);
+    // Nor by another path to it.
+    #[cfg(unix)]
+    {
+        let link = s.dir.path().join("link");
+        std::os::unix::fs::symlink(s.dir.path(), &link).unwrap();
+        s.key(CTRL_SHIFT, Key::N);
+        assert!(
+            !s.shows(words::EXPORT_OPEN),
+            "asked for again, it says nothing"
+        );
+        export(&mut s, link.join("Tonight.openlab"));
+        s.until("the reason", |s| s.shows(words::EXPORT_OPEN));
+        assert_eq!(std::fs::read(&show).unwrap(), tonight);
+    }
 
     let copy = s.dir.path().join("For Sam.openlab");
     export(&mut s, copy.clone());

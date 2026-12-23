@@ -611,9 +611,10 @@ final class TemplateTests: XCTestCase {
                 let tile = try await tile(name, in: window)
                 let lines = tile.label.stringValue.components(separatedBy: "\n")
                 XCTAssertEqual(lines.count, 2)
-                XCTAssertTrue(name.hasPrefix(lines[0] + " "), "whole words: \(lines)")
+                // Both lines are used: what is cut off would not have fitted.
+                XCTAssertTrue(name.hasPrefix(lines[0]) && lines[0].count >= 10, "\(lines)")
                 XCTAssertTrue(lines[1].hasPrefix("…") && lines[1].hasSuffix(end), "\(lines)")
-                XCTAssertTrue(name.contains(" " + lines[1].dropFirst()), "whole words: \(lines)")
+                XCTAssertGreaterThanOrEqual(lines[1].count, 10, "\(lines)")
                 XCTAssertLessThanOrEqual(tile.label.intrinsicContentSize.height, tile.label.frame.height + 0.5)
                 XCTAssertTrue(tile.bounds.contains(tile.label.frame))
                 XCTAssertEqual(tile.toolTip, name)
@@ -639,12 +640,12 @@ final class TemplateTests: XCTestCase {
         XCTAssertEqual(new.toolTip, "A copy of “\(Self.alikeName)”")
     }
 
-    /// Lines break between words and a cut name keeps its end; one long word is cut inside.
+    /// Lines break between words where that holds the name; one too long fills both and keeps its end.
     func testANameIsBrokenAtWordsAndCutBeforeItsEnd() {
         for (name, shown) in [
             ("House", ["House"]),
             ("Main House Stage", ["Main House", "Stage"]),
-            ("Regional Touring Production of the Season 2026", ["Regional", "…Season 2026"]),
+            ("Regional Touring Production of the Season 2026", ["Regional Touri", "…e Season 2026"]),
             ("tour_final_v2_2026_b", ["tour_final_v2_", "2026_b"]),
             ("Weihnachtsmärchenproduktion2026", ["Weihnachtsmärc", "…roduktion2026"]),
         ] {
@@ -703,6 +704,22 @@ final class TemplateTests: XCTestCase {
             // A bar in room of its own: what it leaves the tiles is narrower than the box.
             let barred = { scroll.contentSize.width < scroll.frame.width - 10 }
             XCTAssertTrue(barred(), "\(mode)")
+            // And it is drawn: its middle is not the colour of the empty track at its foot.
+            let bar = try XCTUnwrap(scroll.verticalScroller)
+            XCTAssertFalse(bar.isHidden)
+            XCTAssertLessThan(bar.knobProportion, 1)
+            let content = try XCTUnwrap(window.contentView)
+            let picture = try XCTUnwrap(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: picture)
+            let scale = CGFloat(picture.pixelsWide) / content.bounds.width
+            func colour(_ point: NSPoint) -> NSColor? {
+                let at = bar.convert(point, to: content)
+                let y = content.isFlipped ? at.y : content.bounds.height - at.y
+                return picture.colorAt(x: Int(at.x * scale), y: Int(y * scale))
+            }
+            let knob = bar.rect(for: .knob)
+            let foot = NSPoint(x: knob.midX, y: bar.isFlipped ? bar.bounds.maxY - 3 : 3)
+            XCTAssertNotEqual(colour(NSPoint(x: knob.midX, y: knob.midY)), colour(foot), "\(mode)")
             let last = try XCTUnwrap(controller.grid.tiles.last)
             last.scrollToVisible(last.bounds)
             XCTAssertTrue(scroll.documentVisibleRect.contains(last.frame), "\(mode): \(last.frame)")
@@ -790,6 +807,13 @@ final class TemplateTests: XCTestCase {
         try await export(to: show)
         await assertEventually { chooser.messageLabel.stringValue == loc("template.error.exportOpen") }
         XCTAssertEqual(try Data(contentsOf: show), before)
+        // Nor by another path to it.
+        let link = engine!.folder.appendingPathComponent("link-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: show.deletingLastPathComponent())
+        chooser.say(nil)
+        try await export(to: link.appendingPathComponent(show.lastPathComponent))
+        await assertEventually { chooser.messageLabel.stringValue == loc("template.error.exportOpen") }
+        XCTAssertEqual(try Data(contentsOf: show), before)
 
         let copy = engine!.folder.appendingPathComponent("For Sam-\(UUID().uuidString).openlab")
         try await export(to: copy)
@@ -797,6 +821,15 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(chooser.messageLabel.isHidden)
         try TemplateCenter.copyFile(file("House"), to: file("House"))
         XCTAssertEqual(try Data(contentsOf: file("House")), template, "onto itself")
+        // A disk that takes no more leaves the copy that was there.
+        let locked = engine!.folder.appendingPathComponent("locked-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: locked, withIntermediateDirectories: true)
+        let old = locked.appendingPathComponent("House.openlab")
+        try Data("old".utf8).write(to: old)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+        XCTAssertThrowsError(try TemplateCenter.copyFile(file("House"), to: old))
+        XCTAssertEqual(try Data(contentsOf: old), Data("old".utf8))
         try await export(to: engine!.folder.appendingPathComponent("no folder/House.openlab"))
         await assertEventually("why not") { chooser.messageLabel.stringValue.hasPrefix("The copy was not saved") }
 

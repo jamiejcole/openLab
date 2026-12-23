@@ -344,7 +344,8 @@ final class TemplateCenter {
         guard !inShow, let to = pickExportURL(name) else { return }
         window?.say(nil)
         var refused: String?
-        if app.session.workspaces.contains(where: { $0.path.map { EngineSession.samePath($0, to.path) } ?? false }) {
+        let open = app.session.workspaces.compactMap(\.path)
+        if await EngineSession.first(of: open, sameFileAs: to.path) != nil {
             refused = loc("template.error.exportOpen")
         } else {
             let from = file(of: name)

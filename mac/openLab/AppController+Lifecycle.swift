@@ -52,7 +52,8 @@ extension AppController {
             noteRecent(url)
             startOpenCue(of: doc, skipped: skip)
         } else if case .failure(.engine(.alreadyOpen, _)) = result,
-            let doc = session.workspaces.first(where: { $0.path == url.path })?.doc
+            let same = await EngineSession.first(of: session.workspaces.compactMap(\.path), sameFileAs: url.path),
+            let doc = session.workspaces.first(where: { $0.path == same })?.doc
         {
             show(doc)
         }

@@ -4,26 +4,42 @@ import AppKit
 
 /// A template's name on two lines.
 enum TemplateName {
-    /// `name` on two lines of what `fits`, broken after a space, `-` or `_`, or where a line is
-    /// full. What is too long loses its middle, so that its end tells it from others that start alike.
+    /// `name` on two lines of what `fits`: broken after a space, `-` or `_` where that holds all of
+    /// it, else with both lines filled. What is too long loses its middle, so that its end tells it
+    /// from others that start alike.
     static func twoLines(_ name: String, fits: (String) -> Bool) -> [String] {
         if name.isEmpty || fits(name) { return [name] }
         let all = Array(name)
         func text(_ range: Range<Int>) -> String { String(all[range]).trimmingCharacters(in: .whitespaces) }
         let anywhere = Array(1...all.count)
         let breaks = anywhere.filter { " -_".contains(all[$0 - 1]) }
-        func head(_ places: [Int]) -> Int? { places.last(where: { fits(text(0..<$0)) }) }
-        let cut = head(breaks) ?? head(anywhere) ?? 0
-        let rest = text(cut..<all.count)
-        if fits(rest) { return [text(0..<cut), rest] }
-        func tail(_ places: [Int]) -> String? {
-            for at in places where at > cut && at < all.count {
-                let end = "…" + text(at..<all.count)
-                if fits(end) { return end }
-            }
-            return nil
+        func head(_ places: [Int]) -> Int { places.last(where: { fits(text(0..<$0)) }) ?? 0 }
+        for places in [breaks, anywhere] {
+            let cut = head(places)
+            let rest = text(cut..<all.count)
+            if cut > 0, fits(rest) { return [text(0..<cut), rest] }
         }
-        return [text(0..<cut), tail(breaks) ?? tail(anywhere) ?? "…"]
+        let cut = head(anywhere)
+        for at in anywhere where at > cut && at < all.count {
+            let end = "…" + text(at..<all.count)
+            if fits(end) { return [text(0..<cut), end] }
+        }
+        return [text(0..<cut), "…"]
+    }
+}
+
+/// A scroll bar drawn here: AppKit's own is not seen in a window that is not in front, or fades.
+final class SeenScroller: NSScroller {
+    /// With one that is not, a scroll view keeps its bars beside what they scroll.
+    override class var isCompatibleWithOverlayScrollers: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard knobProportion < 1 else { return }
+        let knob = rect(for: .knob)
+        guard knob.width > 0, knob.height > 0 else { return }
+        NSColor.tertiaryLabelColor.setFill()
+        let bar = knob.insetBy(dx: max(0, (knob.width - 7) / 2), dy: 2)
+        NSBezierPath(roundedRect: bar, xRadius: bar.width / 2, yRadius: bar.width / 2).fill()
     }
 }
 
@@ -32,6 +48,7 @@ enum TemplateName {
 final class BarredScrollView: NSScrollView {
     override init(frame: NSRect) {
         super.init(frame: frame)
+        verticalScroller = SeenScroller()
         hasVerticalScroller = true
         autohidesScrollers = true
         scrollerStyle = .legacy
@@ -485,6 +502,10 @@ final class TemplateWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func fitGrid() {
         window?.contentView?.layoutSubtreeIfNeeded()
         grid.setFrameSize(NSSize(width: scroll.contentSize.width, height: 0))
+        // The bar is told at once how much there is, in a window not drawn yet too.
+        scroll.tile()
+        scroll.reflectScrolledClipView(scroll.contentView)
+        scroll.verticalScroller?.needsDisplay = true
     }
 
     // MARK: Actions

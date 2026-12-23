@@ -182,6 +182,8 @@ pub struct App {
     fronts: tool_window::Fronts,
     /// The launch choice has been carried out, once an engine answered.
     launched: bool,
+    /// Which open workspace a file asked for is, while that is found out.
+    seeking: Option<mpsc::Receiver<Option<DocKey>>>,
     /// Saved workspaces the launch is reopening, and why those that could not be were not.
     restoring: Vec<String>,
     not_restored: Vec<String>,
@@ -245,6 +247,7 @@ impl App {
             timecode_status: timecode_status::Shared::default(),
             fronts: tool_window::Fronts::default(),
             launched: false,
+            seeking: None,
             restoring: Vec::new(),
             not_restored: Vec::new(),
             open_cues: Vec::new(),
@@ -392,6 +395,10 @@ impl App {
             let edits = question.takes_keys() || matches!(question.kind, Kind::SaveTemplate(_));
             !(edits && doc.is_some_and(Doc::show_mode))
         });
+        if let Some(found) = self.seeking.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.seeking = None;
+            self.bring_forward = found.filter(|key| self.client.doc(*key).is_some());
+        }
         if let Some(key) = self.bring_forward.take() {
             self.focus(ctx, key);
         }
@@ -580,7 +587,8 @@ impl App {
             .as_ref()
             .map(|(text, at)| launcher::Notice { text, forget: *at });
         // A question over the list has its Return and arrows.
-        let keys = beside || self.questions.is_empty();
+        // An open menu, a template tile's too, has them all.
+        let keys = (beside || self.questions.is_empty()) && !controls::menu_open(ui.ctx());
         let templates = self.template_items();
         let lists = launcher::Lists {
             recent: &recent,

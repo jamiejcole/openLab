@@ -277,14 +277,16 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// `name`: what the doc is called until the engine says (a file's own name without one).
     private func opened(
         _ result: Result<OkBody, EngineError>, path: String? = nil, name: String? = nil
-    ) -> Result<ModelID, EngineError> {
-        result.flatMap { ok in
+    ) async -> Result<ModelID, EngineError> {
+        switch result {
+        case .failure(let e): return .failure(e)
+        case .success(let ok):
             switch ok.data {
             case .opened(let doc)?:
                 openedNames[doc] =
                     name ?? path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
                     ?? loc("launcher.new")
-                ensureStore(doc, openedPath: path)
+                await ensureStore(doc, openedPath: path)
                 return .success(doc)
             case .recoveryOffer(let path, let name, let modified)?:
                 return .failure(.recoveryOffered(path: path, workspaceName: name, modifiedMs: modified))
@@ -349,13 +351,13 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// path (`alreadyOpen`), so a second store would leave that window failed. `openedPath` is the
     /// path asked for, since the engine sends the `result` before the `workspaces` list that names
     /// the doc. A new or other file's doc is nobody's.
-    private func ensureStore(_ doc: ModelID, openedPath: String?) {
+    private func ensureStore(_ doc: ModelID, openedPath: String?) async {
         guard stores[doc] == nil else { return }
-        if let openedPath, !detached.isEmpty || reattachTask != nil,
-            detached.contains(where: { $0.info.path.map { Self.samePath($0, openedPath) } ?? false })
-        {
+        if let openedPath, await Self.first(of: detached.compactMap(\.info.path), sameFileAs: openedPath) != nil {
             return
         }
+        // Made meanwhile, while the disk was asked.
+        guard stores[doc] == nil else { return }
         makeStore(doc)
         if let openedPath { openedPaths[doc] = openedPath }
         storesChanged.send()
@@ -373,9 +375,25 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// What each doc this app opened was asked for as, for one lost before the engine named it.
     private var openedNames: [ModelID: String] = [:]
 
+    /// The first of `paths` that leads to the file at `path`: by its spelling, else (through a link,
+    /// say) by the file itself, asked off the main thread as a disk can stall.
+    static func first(of paths: [String], sameFileAs path: String) async -> String? {
+        if let same = paths.first(where: { samePath($0, path) }) { return same }
+        guard !paths.isEmpty else { return nil }
+        return await Task.detached { paths.first { sameFile($0, path) } }.value
+    }
+
+    /// Whether two paths lead to one file, links followed. It looks at the disk.
+    nonisolated static func sameFile(_ a: String, _ b: String) -> Bool {
+        if samePath(a, b) { return true }
+        var (one, other) = (stat(), stat())
+        guard stat(a, &one) == 0, stat(b, &other) == 0 else { return false }
+        return one.st_dev == other.st_dev && one.st_ino == other.st_ino
+    }
+
     /// The engine's path equality, close enough: NFC and case-insensitive. A false "same" only
     /// defers a store to the end of the reattach.
-    static func samePath(_ a: String, _ b: String) -> Bool {
+    nonisolated static func samePath(_ a: String, _ b: String) -> Bool {
         a.precomposedStringWithCanonicalMapping.lowercased() == b.precomposedStringWithCanonicalMapping.lowercased()
     }
 
@@ -565,7 +583,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
                 // Opened in this run already (a reattach cut short, or another client): take it.
                 // A restored autosave opens dirty, the saved file clean: a window with unsaved
                 // changes bound to a clean doc lost them (#337).
-                if let listed = workspaces.first(where: { $0.path.map { Self.samePath($0, path) } ?? false }),
+                let same = await Self.first(of: workspaces.compactMap(\.path), sameFileAs: path)
+                if let same, let listed = workspaces.first(where: { $0.path == same }),
                     stores[listed.doc] == nil
                 {
                     let source: Source = !info.dirty ? .file : listed.dirty ? .autosave : .fileEditsLost

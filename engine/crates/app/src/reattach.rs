@@ -266,8 +266,17 @@ impl Client {
             Err(Failure::NotConnected | Failure::Disconnected) => return Progress::Interrupted,
             Err(failure) => {
                 // Open in this run already (an attempt cut short): a dirty one is the autosave's.
+                // The engine may have it by another path to the same file: only then the disk is
+                // looked at, for this very show, which the engine has just read.
+                let same = |w: &&WorkspaceInfo| {
+                    w.path == window.path
+                        || w.workspace_id == window.id
+                            && (w.path.as_ref().zip(window.path.as_ref())).is_some_and(|(a, b)| {
+                                crate::ui::files::same_file(a.as_ref(), b.as_ref())
+                            })
+                };
                 let open = (failure.code() == Some(ErrorCode::AlreadyOpen))
-                    .then(|| self.workspaces.iter().find(|w| w.path == window.path))
+                    .then(|| self.workspaces.iter().find(same))
                     .flatten()
                     .filter(|w| !self.is_taken(w.doc))
                     .map(|w| (w.doc, w.dirty));

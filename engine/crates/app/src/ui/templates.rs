@@ -223,7 +223,7 @@ pub struct State {
     /// The launcher was drawn in the last pass, so its lists are followed.
     launcher: bool,
     /// The copies being written, and the window each was asked for in.
-    exports: Vec<(Mode, mpsc::Receiver<std::io::Result<()>>)>,
+    exports: Vec<(Mode, mpsc::Receiver<Result<(), String>>)>,
     frames: Frames,
     /// Where the windows float on the screen, in pixels: what is under them takes no drop.
     pub(super) floats: Vec<Rect>,
@@ -473,19 +473,23 @@ impl App {
     }
 
     fn copy_template(&mut self, mode: Mode, name: &str, to: PathBuf) {
-        // Its window would go on over a file that is another show's.
-        let key = |path: &Path| template_key(&path.to_string_lossy());
         let docs = self.client.docs().iter();
-        let mut open = docs.filter_map(|d| d.store.document.path.as_deref());
-        if open.any(|path| key(Path::new(path)) == key(&to)) {
-            return self.export_failed(mode, words::EXPORT_OPEN.to_owned());
-        }
+        let open: Vec<PathBuf> = docs
+            .filter_map(|d| d.store.document.path.as_ref().map(PathBuf::from))
+            .collect();
         let folder = PathBuf::from(&self.templates.listing.folder);
         let (name, wake) = (name.to_owned(), self.wake.clone());
         let (send, receive) = mpsc::channel();
         // A thread that could not be started drops the sender, which is said as a failure.
         let _ = (std::thread::Builder::new().name("template copy".to_owned())).spawn(move || {
-            let _ = send.send(copy_out(&file_of(&folder, &name), &to));
+            // Its window would go on over a file that is another show's.
+            let copied = if open.iter().any(|path| files::same_file(path, &to)) {
+                Err(words::EXPORT_OPEN.to_owned())
+            } else {
+                copy_out(&file_of(&folder, &name), &to)
+                    .map_err(|why| words::export_failed(&why.to_string()))
+            };
+            let _ = send.send(copied);
             wake();
         });
         self.templates.exports.push((mode, receive));
@@ -497,7 +501,7 @@ impl App {
         self.templates.exports.retain(|(mode, copy)| {
             let answer = match copy.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return true,
-                Err(mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("not started")),
+                Err(mpsc::TryRecvError::Disconnected) => Err(words::export_failed("not started")),
                 Ok(answer) => answer,
             };
             done.push((*mode, answer));
@@ -505,7 +509,7 @@ impl App {
         });
         for (mode, answer) in done {
             if let Err(why) = answer {
-                self.export_failed(mode, words::export_failed(&why.to_string()));
+                self.export_failed(mode, why);
             }
             // It may have been put among the templates.
             self.list_templates();
@@ -902,7 +906,7 @@ fn take_keys(ui: &Ui, keys_for: Option<(&Doc, Front, Doing)>, taken: &mut Taken)
         taken.has_keys |= front.place(doing).is_some();
         let presses = tool_window::keys_as(ui.ctx(), doc, front, doing);
         taken.presses.extend(presses);
-    } else if ui.input(|i| i.key_pressed(Key::Enter)) {
+    } else if !controls::menu_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter)) {
         // Over the launcher, whose Return is the template window's.
         taken.presses.push(Press::Act(Action::TemplateReturn));
     }
@@ -1371,33 +1375,39 @@ pub(super) fn always_barred(ui: &mut Ui) {
     }
 }
 
-/// `name` on two lines of what `fits`, broken after a space, `-` or `_`, or where a line is full.
-/// What is too long loses its middle, so that its end tells it from others that start alike.
+/// `name` on two lines of what `fits`: broken after a space, `-` or `_` where that holds all of
+/// it, else with both lines filled. What is too long loses its middle, so that its end tells it
+/// from others that start alike.
 fn two_lines(name: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
     if fits(name) {
         return vec![name.to_owned()];
     }
-    let after = |(i, c): (usize, char)| i + c.len_utf8();
-    let anywhere: Vec<usize> = name.char_indices().map(after).collect();
-    let between = name.char_indices().filter(|(_, c)| " -_".contains(*c));
-    let breaks: Vec<usize> = between.map(after).collect();
-    let head = |at: &&usize| fits(name.get(..**at).unwrap_or_default().trim_end());
-    let cut = (breaks.iter().rev().find(head)).or_else(|| anywhere.iter().rev().find(head));
-    let (first, rest) = name
-        .split_at_checked(cut.copied().unwrap_or(0))
-        .unwrap_or(("", name));
-    let mut second = rest.trim_start().to_owned();
-    if !fits(&second) {
-        let from = |at: &usize| {
-            let end = name.get(*at..).filter(|end| end.len() < rest.len())?;
-            let end = format!("\u{2026}{}", end.trim_start());
-            (end.len() > '\u{2026}'.len_utf8() && fits(&end)).then_some(end)
-        };
-        second = (breaks.iter().find_map(from))
-            .or_else(|| anywhere.iter().find_map(from))
-            .unwrap_or_else(|| "\u{2026}".to_owned());
+    let ends = |all: &str| -> Vec<usize> {
+        let taken = name
+            .char_indices()
+            .filter(|(_, c)| all.is_empty() || all.contains(*c));
+        taken.map(|(i, c)| i + c.len_utf8()).collect()
+    };
+    let (anywhere, breaks) = (ends(""), ends(" -_"));
+    let split = |places: &[usize]| {
+        let head = |at: &&usize| fits(name.get(..**at).unwrap_or_default().trim_end());
+        let at = places.iter().rev().find(head).copied().unwrap_or(0);
+        let (first, rest) = name.split_at_checked(at).unwrap_or(("", name));
+        (first.trim_end().to_owned(), rest)
+    };
+    for places in [&breaks, &anywhere] {
+        let (first, rest) = split(places);
+        if !first.is_empty() && fits(rest.trim_start()) {
+            return vec![first, rest.trim_start().to_owned()];
+        }
     }
-    vec![first.trim_end().to_owned(), second]
+    let (first, rest) = split(&anywhere);
+    let end = anywhere.iter().find_map(|at| {
+        let end = name.get(*at..).filter(|end| end.len() < rest.len())?;
+        let end = format!("\u{2026}{}", end.trim_start());
+        fits(&end).then_some(end)
+    });
+    vec![first, end.unwrap_or_else(|| "\u{2026}".to_owned())]
 }
 
 /// One template: its picture over its name, and its marks on lines of their own that a long name
@@ -1641,16 +1651,16 @@ mod tests {
         }
     }
 
-    /// Lines break between words and a cut name keeps its end; one long word is cut inside.
+    /// Lines break between words where that holds the name; one too long fills both and keeps its end.
     #[test]
-    fn a_name_is_broken_at_words_and_cut_before_its_end() {
+    fn a_name_is_broken_at_words_and_a_long_one_fills_both_lines() {
         let lines = |name: &str| two_lines(name, |s| s.chars().count() <= 14);
         for (name, shown) in [
             ("House", vec!["House"]),
             ("Main House Stage", vec!["Main House", "Stage"]),
             (
                 "Regional Touring Production of the Season 2026",
-                vec!["Regional", "\u{2026}Season 2026"],
+                vec!["Regional Touri", "\u{2026}e Season 2026"],
             ),
             ("tour_final_v2_2026_b", vec!["tour_final_v2_", "2026_b"]),
             (

@@ -155,3 +155,44 @@ pub fn write_whole(
     }
     written
 }
+
+/// Whether two paths lead to one file: spelled alike but for case and Unicode form, or through a
+/// link, a mapped drive or another name of a folder. It looks at the disk.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |path: &Path| openlab_core::template_key(&path.to_string_lossy());
+    key(a) == key(b) || one_file(a, b)
+}
+
+#[cfg(unix)]
+fn one_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+    let place = |path: &Path| path.metadata().ok().map(|m| (m.dev(), m.ino()));
+    place(a).is_some_and(|a| Some(a) == place(b))
+}
+
+#[cfg(not(unix))]
+fn one_file(a: &Path, b: &Path) -> bool {
+    let place = |path: &Path| path.canonicalize().ok();
+    place(a).is_some_and(|a| Some(a) == place(b))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// A disk that fills up part way leaves what was there, and nothing beside it.
+    #[test]
+    fn a_full_disk_leaves_the_old_file_whole_and_no_half_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("Copy.openlab");
+        std::fs::write(&file, "old").unwrap();
+        let full = write_whole(&file, |part| {
+            std::fs::write(part, "ha")?;
+            Err(std::io::ErrorKind::StorageFull.into())
+        });
+        assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
