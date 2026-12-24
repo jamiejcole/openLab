@@ -387,6 +387,12 @@ enum Request: Hashable, Sendable, Codable {
     case setGuestRights(key: String, rights: CollabRights)
     /// Forgets the computer `key`: it needs a new code to join again. App-scope.
     case forgetGuest(key: String)
+    /// Whether a new computer with the right code waits until it is let in (`answerGuest`). App-scope.
+    case setAskFirst(on: Bool)
+    /// Lets the computer `key`, one of `CollaborationState.asking`, in with `rights`; nil turns it away. App-scope.
+    case answerGuest(key: String, rights: CollabRights?)
+    /// Gives up the `joinShow` sent with the id `join`: it is answered `cancelled`. App-scope.
+    case cancelJoin(join: UInt64)
     /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
     /// which. `code`: that computer's join code, needed the first time only. `found`: the tag of the entry of
     /// `findShows` it was chosen by. App-scope.
@@ -555,6 +561,12 @@ enum Request: Hashable, Sendable, Codable {
         case .setSharing(let on): return ("set_sharing", [("on", on)])
         case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
         case .forgetGuest(let key): return ("forget_guest", [("key", key)])
+        case .setAskFirst(let on): return ("set_ask_first", [("on", on)])
+        case .answerGuest(let key, let rights):
+            f.append(("key", key))
+            opt(&f, "rights", rights)
+            return ("answer_guest", f)
+        case .cancelJoin(let join): return ("cancel_join", [("join", join)])
         case .joinShow(let address, let code, let workspace, let found):
             f.append(("address", address))
             opt(&f, "code", code)
@@ -735,6 +747,12 @@ enum Request: Hashable, Sendable, Codable {
                 key: try c.decode(String.self, forKey: "key"),
                 rights: try c.decode(CollabRights.self, forKey: "rights"))
         case "forget_guest": self = .forgetGuest(key: try c.decode(String.self, forKey: "key"))
+        case "set_ask_first": self = .setAskFirst(on: try c.decode(Bool.self, forKey: "on"))
+        case "answer_guest":
+            self = .answerGuest(
+                key: try c.decode(String.self, forKey: "key"),
+                rights: try c.decodeIfPresent(CollabRights.self, forKey: "rights"))
+        case "cancel_join": self = .cancelJoin(join: try c.decode(UInt64.self, forKey: "join"))
         case "join_show":
             self = .joinShow(
                 address: try c.decode(String.self, forKey: "address"),

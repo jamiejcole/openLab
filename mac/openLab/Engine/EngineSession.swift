@@ -70,6 +70,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     let events = PassthroughSubject<SessionEvent, Never>()
 
     let appClient: EngineClient
+    /// The id of the last `joinShow`.
+    private var joinRequest: UInt64?
     /// What the operator fires, in every workspace of this Mac and in all of them at once, in the order pressed.
     private let line = PressLine()
     /// The starts and Escs whose order in the engine is not known yet.
@@ -226,8 +228,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     func joinShow(address: String, code: String? = nil, workspace: ModelID? = nil, found: String? = nil) async
         -> Result<JoinAnswer, EngineError>
     {
-        let result = await appClient.send {
-            .request(id: $0, .joinShow(address: address, code: code, workspace: workspace, found: found))
+        let result = await appClient.send { id in
+            joinRequest = id
+            return .request(id: id, .joinShow(address: address, code: code, workspace: workspace, found: found))
         }
         switch result {
         case .success(let ok):
@@ -243,6 +246,12 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             }
         case .failure(let e): return .failure(e)
         }
+    }
+
+    /// Gives up the last `joinShow`: the show computer's operator is asked no more, and it is answered so.
+    func cancelJoin() async {
+        guard let join = joinRequest else { return }
+        _ = await appClient.send { .request(id: $0, .cancelJoin(join: join)) }
     }
 
     /// The computers whose shows this one has joined, the latest first.

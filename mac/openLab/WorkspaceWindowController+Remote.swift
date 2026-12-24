@@ -23,8 +23,30 @@ extension WorkspaceWindowController {
         remoteSubs = [
             store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.remoteChanged() } },
             store.refused.sink { [weak self] refusal in MainActor.assumeIsolated { self?.sayRefused(refusal) } },
+            // Published before it changes: the delivered value is the new one.
+            store.$collaboration.sink { [weak self] state in
+                MainActor.assumeIsolated { self?.showAsking(state?.asking ?? []) }
+            },
         ]
+        askStrip.onAnswer = { [weak self] key, rights in self?.answer(key, rights) }
         if store.isRemote { remoteChanged() }
+    }
+
+    // MARK: A new computer asks to join
+
+    private func showAsking(_ asking: [AskingGuest]) {
+        let was = askStrip.isHidden
+        askStrip.show(asking)
+        if askStrip.isHidden != was { syncRowSizeMinimums() }
+    }
+
+    /// The operator's answer. Refused by the engine, the question stays and the footer says why.
+    private func answer(_ key: String, _ rights: CollabRights?) {
+        answering = Task { [weak self, store] in
+            if case .failure(let e) = await store.answerGuest(key, rights) {
+                self?.quietNotice(e.detailText, error: true)
+            }
+        }
     }
 
     private func remoteChanged() {

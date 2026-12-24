@@ -42,6 +42,8 @@ final class AppController {
     /// The Connect to Show window, and the alert saying why another computer's show closed, with how it
     /// is put on screen (a seam) (`AppController+Collaboration`).
     var existingConnectWindow: ConnectWindowController?
+    /// Tells that window when the operator of a show computer is asked.
+    var joinWaitsSub: AnyCancellable?
     var endedAlert: FloatingAlert?
     var presentEnded: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
     var sharingSubs: [ObjectIdentifier: AnyCancellable] = [:]

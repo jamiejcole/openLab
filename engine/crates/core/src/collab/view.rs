@@ -128,7 +128,8 @@ pub fn guest_message(message: ServerMessage) -> Option<ServerMessage> {
         | ServerMessage::MidiDevices { .. }
         | ServerMessage::InputDevices { .. }
         | ServerMessage::Collaboration { .. }
-        | ServerMessage::RemoteShow { .. } => return None,
+        | ServerMessage::RemoteShow { .. }
+        | ServerMessage::JoinWaiting { .. } => return None,
     })
 }
 

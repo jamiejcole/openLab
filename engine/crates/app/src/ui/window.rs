@@ -14,8 +14,8 @@ use super::actions::Action;
 use super::questions::Question;
 use super::theme::Look;
 use super::{
-    App, alarm, cue_list, footer, inspector, masthead, menus, remote_strip, settings, sidebar,
-    toolbar,
+    App, alarm, ask_strip, cue_list, footer, inspector, masthead, menus, remote_strip, settings,
+    sidebar, toolbar,
 };
 use crate::client::{Answer, Call, Doc, DocKey};
 use crate::cues::Field;
@@ -290,6 +290,8 @@ pub struct Window {
     /// What the engine said of who may join, seen, and when the join code then said runs out.
     collab_seen: u64,
     pub code_ends: Option<f64>,
+    /// The computer that waits to be let in, as drawn, and since when (`ask_strip`).
+    pub asked: Option<(openlab_core::CollabKey, f64)>,
     /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
     pub behind: bool,
 }
@@ -386,6 +388,7 @@ impl Window {
             refused_at: f64::NEG_INFINITY,
             collab_seen: 0,
             code_ends: None,
+            asked: None,
             behind: false,
         }
     }
@@ -768,6 +771,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             footer::show(ui, view);
             footer::wake(ui, view);
         });
+    if ask_strip::is_shown(view) {
+        Panel::bottom("ask strip")
+            .frame(plain)
+            .exact_size(ask_strip::HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| ask_strip::show(ui, view));
+    } else {
+        view.win.asked = None;
+    }
 
     // Little windows open over all but the menu bar, footer and GO area, inspector included.
     let whole = ui.available_rect_before_wrap();

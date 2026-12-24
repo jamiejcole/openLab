@@ -7,6 +7,7 @@
 mod about;
 pub mod actions;
 mod alarm;
+mod ask_strip;
 mod audio_inputs;
 mod awaited;
 pub mod carry;

@@ -11,6 +11,7 @@
 //! ([`openlab_core::admit`]). A file an edit names is looked up on the disk first, on another
 //! thread, and then the edit is judged again.
 
+mod asking;
 mod files;
 mod link;
 mod seat;
@@ -34,10 +35,12 @@ use openlab_core::{
 };
 use tokio::sync::mpsc;
 
+pub use asking::ASK_WAIT;
 pub use files::{FileCheck, FileList, ListLimits, files_inside, show_files};
 pub use link::{HostLink, Remember};
 pub use seat::{
     GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, HostClock, JoinAnswer, JoinRequest,
+    Joining,
 };
 
 use super::inbox::{ReplyTx, reply, reply_channel};
@@ -230,6 +233,7 @@ pub(super) struct Guests {
     joins: VecDeque<Join>,
     left: Vec<GuestId>,
     remembers: VecDeque<Remember>,
+    asking: asking::Asking,
     /// The link was told to listen.
     listening: bool,
     /// The shows it was told to announce: each one's id, stored name and file.
@@ -266,6 +270,7 @@ impl Guests {
             joins: VecDeque::new(),
             left: Vec::new(),
             remembers: VecDeque::new(),
+            asking: asking::Asking::default(),
             listening: false,
             announced: Vec::new(),
             paces: BTreeMap::new(),
@@ -448,16 +453,16 @@ impl Control {
         if let Some(new) = self.eng.guests.remembers.pop_front() {
             // Sharing may have gone off since it was let in.
             let kept = if self.docs.iter().any(|d| d.sharing) {
-                self.keep_guest(&new.key, &new.name).map_err(|e| e.message)
+                self.take_in(&new.key, &new.name).map_err(|e| e.message)
             } else {
                 Err("no show is shared any more".to_owned())
             };
             let _ = new.answer.try_send(kept);
         }
         if let Some(join) = self.eng.guests.joins.pop_front() {
-            let answer = self.join(&join);
-            join.answer(answer);
+            self.join_or_ask(join);
         }
+        self.review_asking();
         self.tell_collaboration();
     }
 
@@ -730,6 +735,8 @@ impl Control {
                     .set_guest_rights(key, *rights)
                     .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))
             }),
+            Request::SetAskFirst { on } => self.eng.set_ask_first(*on),
+            Request::AnswerGuest { key, rights } => self.answer_guest(key, *rights),
             Request::ForgetGuest { key } => {
                 (self.eng).change_guest(key, |machine| Ok(machine.forget_guest(key)))
             }
@@ -850,6 +857,8 @@ impl Engine {
                 expires_in: u32::try_from(left.as_secs()).unwrap_or(u32::MAX),
             }),
             guests,
+            ask_first: !self.config.machine.collaboration.unasked,
+            asking: self.guests.asking.at(doc),
         }
     }
 }

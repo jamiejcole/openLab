@@ -149,6 +149,8 @@ pub enum FromHost {
     Bye(Bye),
     /// What the guest may do now.
     Rights(CollabRights),
+    /// The answer to its `Join` waits for the operator, who is asked whether to let it in.
+    Asked,
     /// Of a `ServerMessage`.
     Part {
         end: End,
@@ -409,6 +411,7 @@ impl FromHost {
                 Writer::new(5).bytes(&[rights.view, rights.edit, rights.control].map(u8::from))
             }
             Self::Part { end, bytes } => Writer::new(6).bytes(&[index_of(&ENDS, end)]).bytes(bytes),
+            Self::Asked => Writer::new(7),
         }
         .frame()
     }
@@ -437,6 +440,7 @@ impl FromHost {
                 end: r.one_of(&ENDS)?,
                 bytes: r.rest()?,
             },
+            7 => Self::Asked,
             _ => return Err(WireError::Message),
         };
         r.end(message)
@@ -607,6 +611,7 @@ mod tests {
                 clock_ms: 2,
             },
             FromHost::Rights(openlab_core::NEW_GUEST_RIGHTS),
+            FromHost::Asked,
             FromHost::Part {
                 end: End::Whole,
                 bytes: vec![2; PART_BYTES],

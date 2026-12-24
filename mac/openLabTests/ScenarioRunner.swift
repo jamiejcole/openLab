@@ -914,6 +914,10 @@ final class ScenarioRunner {
         // The sheet is never put on screen, and copies stay off the user's pasteboard and settings.
         wc.presentSheet = { _ in }
         wc.settingsWindow.presentsEditors = false
+        // A question's buttons are on in the next shot, not some time after it.
+        for strip in [wc.askStrip, wc.settingsWindow.collaborationPane.askStrip] {
+            strip.scheduleSettled = { _, work in work() }
+        }
         wc.inspector.effectWindows.presents = false
         let board = NSPasteboard.withUniqueName()
         wc.cuePasteboard = board

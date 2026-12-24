@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 105,
+  "id": 108,
   "request": {
     "type": "join_show",
     "address": "192.0.2.10",

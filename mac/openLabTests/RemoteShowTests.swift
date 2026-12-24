@@ -54,6 +54,9 @@ private final class Computer {
         await pane.refresh()
         pane.shareCheck.performClick(nil)
         await pane.pending?.value
+        // Being asked first has tests of its own.
+        pane.askCheck.performClick(nil)
+        await pane.pending?.value
         var port: Substring?
         let marker = "can join on port "
         let ready = await eventually {
@@ -61,7 +64,7 @@ private final class Computer {
                 wc.store.logEntries.compactMap { entry in
                     entry.message.range(of: marker).map { entry.message[$0.upperBound...] }
                 }.last
-            return port != nil && wc.store.collaboration?.code != nil
+            return port != nil && wc.store.collaboration?.code != nil && wc.store.collaboration?.askFirst == false
         }
         guard ready, let port, let code = wc.store.collaboration?.code?.code else {
             throw TestEngineError.refused("nothing is shared: \(engine.logText)")
@@ -294,6 +297,164 @@ final class RemoteShowTests: XCTestCase {
         await connect.joining?.value
         let again = try await laptop.remoteWindow()
         XCTAssertEqual(name(intro, again), "Intro")
+    }
+
+    // MARK: Asking before a new computer joins
+
+    /// Booth asks first, as from the start; Laptop has typed the right code and waits.
+    private func asking(_ host: WorkspaceWindowController) async throws -> (address: String, code: String) {
+        host.askStrip.scheduleSettled = { _, work in work() }
+        let shared = try await booth.share(host)
+        let pane = host.settingsWindow.collaborationPane
+        XCTAssertEqual(pane.askCheck.state, .off)
+        pane.askCheck.performClick(nil)
+        await pane.pending?.value
+        await assertEventually("asked first") { host.store.collaboration?.askFirst == true }
+        try await ask(host, shared.address, shared.code)
+        return shared
+    }
+
+    /// Types into Connect to Show and presses Connect, until Booth is asked and Laptop says that it waits.
+    private func ask(_ host: WorkspaceWindowController, _ address: String, _ code: String) async throws {
+        let connect = laptop.app.connectWindow
+        connect.addressField.stringValue = address
+        connect.codeField.stringValue = code
+        connect.connectClicked()
+        await assertEventually("the question") { host.askStrip.asker?.name == "Laptop" }
+        await assertEventually("it says that it waits") {
+            connect.messageLabel.stringValue == String(format: loc("connect.waiting"), "Booth")
+        }
+    }
+
+    func testAsk1ANewComputerIsLetInWithTheRightsTheOperatorChose() async throws {
+        let host = try await booth.open("Demo")
+        _ = try await asking(host)
+        XCTAssertFalse(host.askStrip.isHidden)
+        XCTAssertNil(host.window?.attachedSheet, "no dialog")
+        XCTAssertEqual(host.store.collaboration?.guests, [])
+        XCTAssertEqual(
+            host.askStrip.askLabel.toolTip?.hasPrefix(
+                String(format: loc("collab.ask.who"), "Laptop", "127.0.0.1")), true)
+        XCTAssertTrue(laptop.app.allWindows.isEmpty)
+        host.askStrip.answerButtons[2].performClick(nil)
+        let remote = try await laptop.remoteWindow()
+        await assertEventually("Edit") {
+            remote.store.remote?.rights == CollabRights(view: true, edit: true, control: false)
+        }
+        await assertEventually("the question goes") { host.askStrip.isHidden }
+        // Back later nobody is asked.
+        let left = await laptop.app.closeWorkspace(remote.store)
+        XCTAssertTrue(left)
+        await assertEventually("it left") { host.store.collaboration?.guests.first?.address == nil }
+        let connect = laptop.app.connectWindow
+        await connect.readHosts()
+        connect.hostsTable.selectRowIndexes([0], byExtendingSelection: false)
+        connect.hostActivated()
+        await connect.joining?.value
+        _ = try await laptop.remoteWindow()
+        XCTAssertNil(host.askStrip.asker)
+    }
+
+    func testAsk2TheShowRunsOnWhateverIsAsked() async throws {
+        let host = try await booth.open("Demo")
+        _ = try await asking(host)
+        await host.requestShowMode(true)
+        await assertEventually("Show Mode") { host.store.document?.showMode == true }
+        XCTAssertTrue(host.askStrip.answerButtons.allSatisfy { !$0.acceptsFirstResponder && $0.keyEquivalent.isEmpty })
+        try booth.press("\r", 36)
+        let standing = try XCTUnwrap(host.store.playheads[list])
+        try booth.pressSpace()
+        await assertEventually("GO") { host.store.cueStates[standing]?.state == .running }
+        try booth.pressEscape()
+        await assertEventually("Esc") {
+            host.store.cueStates[standing].map { $0.state == .stopping || $0.state == .idle } ?? true
+        }
+        XCTAssertEqual(host.askStrip.asker?.name, "Laptop", "nothing answered it")
+        XCTAssertEqual(host.store.collaboration?.guests, [])
+        host.askStrip.answerButtons[3].performClick(nil)
+        let remote = try await laptop.remoteWindow()
+        await assertEventually("view only in Show Mode") { remote.store.controlRefusal == .showModeViewOnly }
+    }
+
+    func testAsk3WhoeverIsNotLetInLeavesNothingBehind() async throws {
+        let host = try await booth.open("Demo")
+        let (address, code) = try await asking(host)
+        let connect = laptop.app.connectWindow
+        host.askStrip.answerButtons[0].performClick(nil)
+        await connect.joining?.value
+        XCTAssertEqual(connect.messageLabel.stringValue, loc("collab.refused.not_let_in"))
+        await assertEventually("a new code") {
+            host.askStrip.isHidden && host.store.collaboration?.code.map { $0.code != code } == true
+        }
+        XCTAssertEqual(host.store.collaboration?.guests, [])
+        let next = try XCTUnwrap(host.store.collaboration?.code?.code)
+        try await ask(host, address, next)
+        XCTAssertEqual(connect.connectButton.title, loc("connect.cancel"))
+        connect.connectButton.performClick(nil)
+        await connect.joining?.value
+        XCTAssertEqual(connect.messageLabel.stringValue, "")
+        XCTAssertEqual(connect.connectButton.title, loc("connect.connect"))
+        await assertEventually("the question goes") { host.askStrip.isHidden }
+        await connect.readHosts()
+        XCTAssertEqual(connect.hosts, [])
+        XCTAssertEqual(host.store.collaboration?.guests, [])
+        connect.window?.close()
+    }
+
+    /// Several computers wait, one with a very long name, in the least window; an answer to one is none to the next.
+    func testAsk4ManyAskInANarrowWindowAndEachIsAnsweredForItself() async throws {
+        let host = try await booth.open("Demo")
+        var settled: [@MainActor () -> Void] = []
+        host.askStrip.scheduleSettled = { _, work in settled.append(work) }
+        host.window?.setContentSize(NSSize(width: 800, height: 600))
+        let long = "The rehearsal room's computer \(String(repeating: "very ", count: 20))old"
+        func tell(_ names: [String]) throws {
+            let asking = names.map { name in
+                let key = String(repeating: name == long ? "a" : name == "Laptop" ? "b" : "c", count: 64)
+                return #"{"key": "\#(key)", "name": "\#(name)", "address": "192.0.2.20"}"#
+            }.joined(separator: ", ")
+            try receive(
+                host.store,
+                """
+                {"type": "collaboration", "state": {"sharing": true, "guests": [], "ask_first": true,
+                "asking": [\(asking)]}}
+                """
+            )
+            host.window?.layoutIfNeeded()
+        }
+        try tell([long, "Laptop", "Desk"])
+        let strip = host.askStrip
+        XCTAssertTrue(strip.askLabel.stringValue.hasPrefix("The rehearsal"), strip.askLabel.stringValue)
+        XCTAssertTrue(
+            strip.askLabel.stringValue.hasSuffix(
+                String(format: loc("collab.ask.who.short"), "old") + String(format: loc("collab.ask.more"), 2)),
+            strip.askLabel.stringValue)
+        XCTAssertLessThan(strip.askLabel.frame.maxX, strip.answerButtons[0].frame.minX)
+        XCTAssertLessThanOrEqual(strip.answerButtons[3].frame.maxX, strip.bounds.maxX)
+        XCTAssertFalse(strip.answerButtons[3].isEnabled, "a click under way answers nothing")
+        settled[0]()
+        XCTAssertTrue(strip.answerButtons[3].isEnabled)
+        try tell(["Laptop", "Desk"])
+        XCTAssertFalse(strip.answerButtons[3].isEnabled)
+        settled[0]()
+        XCTAssertFalse(strip.answerButtons[3].isEnabled, "the first one's time is not the second's")
+        settled[1]()
+        XCTAssertTrue(strip.answerButtons[3].isEnabled)
+        try tell([])
+        XCTAssertTrue(strip.isHidden)
+    }
+
+    func testAsk5TheQuestionIsOnThePageWithTheCodeToo() async throws {
+        let host = try await booth.open("Demo")
+        let pane = host.settingsWindow.collaborationPane
+        pane.askStrip.scheduleSettled = { _, work in work() }
+        _ = try await asking(host)
+        XCTAssertEqual(pane.askStrip.asker?.name, "Laptop")
+        pane.askStrip.answerButtons[1].performClick(nil)
+        await pane.pending?.value
+        let remote = try await laptop.remoteWindow()
+        XCTAssertEqual(remote.store.remote?.rights, CollabRights(view: true, edit: false, control: false))
+        await assertEventually("the question goes") { pane.askStrip.isHidden }
     }
 
     // MARK: Finding shows on the network

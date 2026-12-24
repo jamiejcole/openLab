@@ -491,6 +491,13 @@ struct Place {
 }
 
 impl Place {
+    /// Whether this computer joined a moment ago.
+    fn is_too_soon(shared: &Shared, key: &CollabKey) -> bool {
+        let (now, again) = (shared.now(), shared.config.rejoin_after);
+        let links = lock(&shared.links);
+        (links.joined.get(key)).is_some_and(|at| now.saturating_sub(*at) < again)
+    }
+
     /// A computer that is still listed gives way to its own newer link: the network may have
     /// dropped the old one without either side having noticed.
     fn take(shared: &Arc<Shared>, who: Connected) -> Result<Self, Refusal> {
@@ -937,6 +944,10 @@ async fn judge(
         Admission::NoAccess => Err(Refusal::NoAccess),
         Admission::Unknown => Err(Refusal::CodeNeeded),
     };
+    // Before the code is tested: it would be used up for nothing.
+    if Place::is_too_soon(shared, &key) {
+        return Err(Refusal::Wait);
+    }
     let proof = match &hello.proof {
         None => None,
         // Also for a computer that is known: it may have lost its own list, and it must be shown

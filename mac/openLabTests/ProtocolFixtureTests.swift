@@ -35,6 +35,7 @@ final class ProtocolFixtureTests: XCTestCase {
         case .waveformPartial: return "waveform_partial"
         case .collaboration: return "collaboration"
         case .remoteShow: return "remote_show"
+        case .joinWaiting: return "join_waiting"
         case .unknown(_): return "?"
         }
     }
@@ -785,6 +786,13 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(state.guests.map(\.name), ["Front of house", "Stage manager"])
         XCTAssertEqual(state.guests.map(\.address), ["192.0.2.20", nil])
         XCTAssertEqual(state.guests.last?.rights, CollabRights(view: true, edit: false, control: false))
+        XCTAssertTrue(state.askFirst)
+        XCTAssertEqual(state.asking.map(\.name), ["Production desk"])
+        guard case .joinWaiting(let join, let host) = try ServerMessage.decode(
+            try Fixtures.text("server", "join_waiting"))
+        else { return XCTFail("join_waiting") }
+        XCTAssertEqual(join, 7)
+        XCTAssertEqual(host, "Booth")
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),

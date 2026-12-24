@@ -899,12 +899,29 @@ pub enum Request {
     ForgetGuest {
         key: crate::CollabKey,
     },
+    /// Whether a computer that is new here and gave the right code still waits until it is let in
+    /// (`answer_guest`), or is let in at once to watch. On until switched off. Those that wait
+    /// already go on waiting. Kept on this machine, for every show shared here. Answers `ok` or
+    /// `io`. App-scope.
+    SetAskFirst {
+        on: bool,
+    },
+    /// Lets the computer `key` in, one of `collaboration`'s `asking`, with `rights`; `null`:
+    /// turns it away, and nothing of it is kept. It needs View (else `bad_request`). Answers
+    /// `ok`, `not_found` (it is not waiting any more), `io` or `command_refused` (it could not
+    /// be kept; it still waits). App-scope.
+    AnswerGuest {
+        key: crate::CollabKey,
+        #[serde(default)]
+        rights: Option<crate::CollabRights>,
+    },
     /// Joins a show shared by the computer at `address` ([`crate::CollabAddress`]). `code`: that
     /// computer's join code, needed the first time only. `workspace`: which of its shows, when
     /// it shares several. `found`: the entry of `find_shows` it was chosen by, which says both
     /// which show and which computer is meant: one joined before is known by its key, wherever
     /// it is now. Answers `opened { doc }`, or `shared_shows` when `workspace` has to say which.
-    /// App-scope.
+    /// While the show computer's operator is asked, `join_waiting` says so; the answer comes
+    /// once they have answered. App-scope.
     JoinShow {
         address: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -913,6 +930,11 @@ pub enum Request {
         workspace: Option<WorkspaceId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         found: Option<crate::ShowTag>,
+    },
+    /// Gives up the `join_show` with the id `join`, asked on this connection: it is answered
+    /// `cancelled`, unless its show was opened already. Answers `ok` in any case. App-scope.
+    CancelJoin {
+        join: RequestId,
     },
     /// The computers whose shows this one has joined, the latest first: answers `hosts`.
     /// App-scope.
@@ -1080,6 +1102,16 @@ impl ClientMessage {
                 request: Request::SetGuestRights { rights, .. },
                 ..
             } if !rights.is_consistent() => Err(ProtocolError::OutOfRange {
+                field: "request.rights",
+            }),
+            Self::Request {
+                request:
+                    Request::AnswerGuest {
+                        rights: Some(rights),
+                        ..
+                    },
+                ..
+            } if !rights.view => Err(ProtocolError::OutOfRange {
                 field: "request.rights",
             }),
             #[cfg(feature = "test-support")]

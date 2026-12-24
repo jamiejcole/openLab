@@ -25,6 +25,8 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     private let forgetHost: @MainActor (String) async -> Result<Void, EngineError>
     /// The show is open. `wanted`: the window was not closed while it was being joined.
     var onJoined: ((ModelID, _ wanted: Bool) -> Void)?
+    /// Gives up the join under way; its answer then says so.
+    var cancelJoin: @MainActor () async -> Void = {}
 
     let addressField = NSTextField()
     let codeField = NSTextField()
@@ -350,8 +352,10 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         // The longest, on where to look, is the small type of the window's other help.
         foundLabel.font = .systemFont(ofSize: found.state == .nothingFound ? 11 : 13)
         let typed = !addressField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
-        connectButton.isEnabled = !isBusy && typed
-        connectButton.title = loc(shows.isEmpty ? "connect.connect" : "connect.open")
+        // While a computer is asked the button gives that up; Return does not.
+        connectButton.isEnabled = isBusy || typed
+        connectButton.title = loc(isBusy ? "connect.cancel" : shows.isEmpty ? "connect.connect" : "connect.open")
+        connectButton.keyEquivalent = isBusy ? "" : "\r"
         forgetButton.isEnabled = !isBusy && hosts.indices.contains(hostsTable.selectedRow)
         emptyLabel.isHidden = !hosts.isEmpty
         messageLabel.isHidden = messageLabel.stringValue.isEmpty
@@ -367,7 +371,17 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
 
     // MARK: Joining
 
+    /// The operator of the show computer `host` is asked whether to let this computer in: that can take minutes.
+    func waits(for host: String) {
+        guard isBusy else { return }
+        say(String(format: loc("connect.waiting"), host), refused: false)
+    }
+
     @objc func connectClicked() {
+        guard !isBusy else {
+            Task { [cancelJoin] in await cancelJoin() }
+            return
+        }
         let address = addressField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !isBusy, !address.isEmpty else { return }
         let code = codeField.stringValue.trimmingCharacters(in: .whitespaces)
@@ -412,10 +426,13 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
             codeField.stringValue = ""
             say(loc("connect.several"), refused: false)
             Task { await readHosts() }
+        case .failure(.engine(.cancelled, _)): say("", refused: false)
         case .failure(let e):
             say(Self.reason(e, address: address))
             // The code is what is wrong or missing: the caret goes there.
-            if case .engine(let code, _) = e, [.wrongCode, .codeNeeded, .hostChanged].contains(code) {
+            if case .engine(let code, _) = e,
+                [.wrongCode, .codeNeeded, .hostChanged, .notLetIn, .nobodyAnswered].contains(code)
+            {
                 window?.makeFirstResponder(codeField)
             }
         }
@@ -464,6 +481,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     func windowWillClose(_ notification: Notification) {
         // An answer still on its way is for a window that is gone: it opens nothing.
         attempt += 1
+        if isBusy { Task { [cancelJoin] in await cancelJoin() } }
         isBusy = false
         // The engine stops looking when it is not asked any more.
         looking?.cancel()

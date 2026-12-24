@@ -1,0 +1,122 @@
+{
+  "about": "A new computer asks to join this show (#949): the strip over the footer while a cue plays, several asking with a long name, in the least window and in Show Mode, and on the Collaboration page.",
+  "show": "Demo",
+  "steps": [
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "guests": [],
+          "addresses": [
+            "192.168.1.20:53100"
+          ],
+          "code": {
+            "code": "7KQ2MXW9PD",
+            "expires_in": 565
+          },
+          "ask_first": true,
+          "asking": [
+            {
+              "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Laptop",
+              "address": "192.168.1.31"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shot": "asks"
+    },
+    {
+      "key": "space"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "shot": "asks-while-a-cue-plays"
+    },
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "guests": [],
+          "addresses": [
+            "192.168.1.20:53100"
+          ],
+          "code": {
+            "code": "7KQ2MXW9PD",
+            "expires_in": 565
+          },
+          "ask_first": true,
+          "asking": [
+            {
+              "key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "name": "The rehearsal room's old computer beside the piano, the one with the sticker",
+              "address": "192.168.1.32"
+            },
+            {
+              "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Laptop",
+              "address": "192.168.1.31"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "shot": "two-ask"
+    },
+    {
+      "resize": [
+        800,
+        521
+      ]
+    },
+    {
+      "shot": "two-ask-least"
+    },
+    {
+      "resize": [
+        1200,
+        800
+      ]
+    },
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "guests": [],
+          "addresses": [
+            "192.168.1.20:53100"
+          ],
+          "code": {
+            "code": "7KQ2MXW9PD",
+            "expires_in": 565
+          },
+          "ask_first": true,
+          "asking": [
+            {
+              "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "Laptop",
+              "address": "192.168.1.31"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "collaboration"
+    },
+    {
+      "shot": "on-the-page"
+    }
+  ]
+}

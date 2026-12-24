@@ -716,6 +716,10 @@ pub struct ShowSharing {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollabSettings {
+    /// A computer that is new here and gave the right code is let in to watch without anybody
+    /// being asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unasked: bool,
     /// The computers that have joined a show here, by key.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub guests: BTreeMap<CollabKey, CollabGuest>,
@@ -726,7 +730,7 @@ pub struct CollabSettings {
 
 impl CollabSettings {
     fn is_empty(&self) -> bool {
-        self.guests.is_empty() && self.hosts.is_empty()
+        !self.unasked && self.guests.is_empty() && self.hosts.is_empty()
     }
 }
 
@@ -790,6 +794,8 @@ fn take_collaboration(value: &mut serde_json::Value, warnings: &mut Vec<String>)
         warnings
             .push("the collaboration settings are damaged; every computer was forgotten".into());
     }
+    // Damaged, or not said: ask.
+    settings.unasked = collaboration.get("unasked") == Some(&serde_json::Value::Bool(true));
     let mut list = |key: &str| collaboration.get_mut(key).map(serde_json::Value::take);
     let (guests, hosts) = (list("guests"), list("hosts"));
     match guests {

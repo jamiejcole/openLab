@@ -128,6 +128,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// The strip over a show on another computer (`+Remote`): whose it is, its link, and why something was refused.
     let remoteStrip = RemoteStrip()
+    /// The question whether a new computer may join this show.
+    let askStrip = AskStrip(id: "ask-strip")
+    /// The last answer to it (tests wait for it).
+    var answering: Task<Void, Never>?
     /// What the window follows of such a show, and of who else is on ours (`+Remote`).
     var remoteSubs: [AnyCancellable] = []
     /// The question before a delete nobody can undo, while it is up.
@@ -942,8 +946,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
         let least = Self.minCueListHeight + extra
         if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
-        // The strip over another computer's show takes its room beside them, not from them.
-        let strip = remoteStrip.isHidden ? 0 : RemoteStrip.height
+        // The strip over another computer's show, and the one that asks, take their room beside them, not from them.
+        let strip =
+            (remoteStrip.isHidden ? 0 : RemoteStrip.height) + (askStrip.isHidden ? 0 : AskStrip.height)
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra + strip)
         if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
     }
@@ -1275,11 +1280,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspectorHeightConstraint = inspectorHeight
 
         remoteStrip.isHidden = true
-        let stack = NSStackView(views: [remoteStrip, verticalSplit, footer])
+        let stack = NSStackView(views: [remoteStrip, verticalSplit, askStrip, footer])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.distribution = .fill
-        for v in [remoteStrip, verticalSplit, footer] {
+        for v in [remoteStrip, verticalSplit, askStrip, footer] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         footer.heightAnchor.constraint(equalToConstant: 36).isActive = true

@@ -23,7 +23,7 @@ use openlab_core::{
 use openlab_engine::control::guests::HostLink;
 use openlab_engine::control::guests::{
     GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, JoinAnswer,
-    JoinRequest, MAX_GUESTS, files_inside,
+    JoinRequest, Joining, MAX_GUESTS, files_inside,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, DocId, DocSource};
@@ -86,6 +86,8 @@ fn rig_with(
     let door = GuestDoor::new(&guests, s.inbox());
     let mut r = Rig { s, door, time, env };
     r.host(Request::SetSharing { on: true });
+    // Asking first has tests of its own.
+    r.host(Request::SetAskFirst { on: false });
     r
 }
 
@@ -124,14 +126,23 @@ impl Rig {
         if paired {
             let _ = self.remember(n);
         }
-        let mut answer = self.door.join(JoinRequest {
+        let mut joining = self.wants_in(n, workspace);
+        joining
+            .answer
+            .try_recv()
+            .expect("an answer at the next tick")
+    }
+
+    /// Asks for a show, and gives the loop a turn.
+    fn wants_in(&mut self, n: u8, workspace: Option<openlab_core::WorkspaceId>) -> Joining {
+        let joining = self.door.join(JoinRequest {
             key: key(n),
             name: format!("Desk {n}"),
             address: format!("192.0.2.{n}"),
             workspace,
         });
         self.s.tick();
-        answer.try_recv().expect("an answer at the next tick")
+        joining
     }
 
     /// A computer gave the right code: the link asks from its own thread, and waits.
@@ -989,7 +1000,7 @@ fn a_guests_panic_voids_the_osc_starts_waiting_before_it() {
                     workspace: None,
                 })
             });
-            if let Ok(JoinAnswer::Joined(line, feed)) = asked.try_recv() {
+            if let Ok(JoinAnswer::Joined(line, feed)) = asked.answer.try_recv() {
                 let next = 0;
                 guest = Some(Guest { line, feed, next });
                 (1..=STARTS).for_each(|n| inbox_tx.send(osc(n)).unwrap());
@@ -2899,4 +2910,126 @@ fn rights_taken_away_in_the_middle_of_a_message_count() {
     });
     assert_eq!(ended, Bye::AccessEnded);
     l.r.s.shutdown();
+}
+
+/// A rig whose operator is asked before a new computer is let in, as from the start.
+fn asking_rig(cues: Vec<Cue>) -> Rig {
+    let mut r = rig(cues);
+    r.host(Request::SetAskFirst { on: true });
+    r
+}
+
+impl Rig {
+    /// Who the show computer's operator is asked about.
+    fn asking(&mut self) -> Vec<String> {
+        let Some(ResultData::Collaboration(state)) = self.host(Request::Collaboration) else {
+            panic!("no state");
+        };
+        state.asking.into_iter().map(|a| a.name).collect()
+    }
+
+    fn known(&self, n: u8) -> Option<CollabRights> {
+        self.s.control().machine().guest_rights(&key(n))
+    }
+
+    fn answer_guest(&mut self, n: u8, rights: Option<CollabRights>) -> Result<(), ErrorCode> {
+        let id = self.s.request_id();
+        let request = Request::AnswerGuest {
+            key: key(n),
+            rights,
+        };
+        let replies = self.s.send(ClientMessage::Request { id, request });
+        code(outcome(replies.last()))
+    }
+}
+
+/// A new computer waits until the operator lets it in, with the rights they chose; the show runs
+/// on meanwhile. A computer that is known is never asked about, and asking can be switched off.
+#[test]
+fn a_new_computer_waits_until_it_is_let_in() {
+    let mut r = asking_rig(vec![long(1), long(2)]);
+    assert_eq!(r.remember(1), Ok(()));
+    // The right code alone keeps nothing and asks nobody.
+    assert_eq!((r.known(1), r.asking()), (None, vec![]));
+    let mut joining = r.wants_in(1, None);
+    assert!(joining.asked.try_recv().is_ok());
+    assert_eq!(r.asking(), ["Desk 1"]);
+    let request = r.s.request_id();
+    r.s.send(ClientMessage::Transport {
+        id: request,
+        action: start_cue(1),
+    });
+    r.wait(200_000);
+    r.s.run(BLOCK * 4);
+    assert!(joining.answer.try_recv().is_err() && r.active(1));
+    assert_eq!(r.known(1), None);
+
+    assert_eq!(r.answer_guest(1, Some(CONTROL)), Ok(()));
+    let Ok(JoinAnswer::Joined(line, feed)) = joining.answer.try_recv() else {
+        panic!("not let in");
+    };
+    let next = 0;
+    let mut g = Guest { line, feed, next };
+    assert_eq!((r.known(1), r.asking()), (Some(CONTROL), vec![]));
+    assert_eq!(r.transport(&mut g, start_cue(2)), Ok(()));
+    assert_eq!(r.answer_guest(1, None), Err(ErrorCode::NotFound));
+    // It left and is back.
+    drop(g);
+    r.s.tick();
+    assert!(matches!(r.ask(1, false), JoinAnswer::Joined(..)));
+
+    // Whoever waits already goes on waiting; the next is let in to watch.
+    let _ = r.remember(2);
+    let mut waits = r.wants_in(2, None);
+    r.host(Request::SetAskFirst { on: false });
+    r.s.tick();
+    assert!(waits.answer.try_recv().is_err());
+    assert_eq!(r.asking(), ["Desk 2"]);
+    assert!(matches!(r.ask(3, true), JoinAnswer::Joined(..)));
+    assert_eq!(r.known(3), Some(openlab_core::NEW_GUEST_RIGHTS));
+}
+
+/// No answer is never a yes, nor is one that comes too late; a computer that is turned away, gives
+/// up or runs out of time is not kept, and needs a code to ask again.
+#[test]
+fn no_answer_is_never_a_yes() {
+    let mut r = asking_rig(memos(1));
+    let ask = |r: &mut Rig, n: u8| {
+        let _ = r.remember(n);
+        let joining = r.wants_in(n, None);
+        assert_eq!(r.asking(), [format!("Desk {n}")]);
+        joining
+    };
+    let gone = |r: &mut Rig, n: u8| {
+        assert_eq!((r.known(n), r.asking()), (None, vec![]));
+        assert_eq!(r.answer_guest(n, Some(EDIT)), Err(ErrorCode::NotFound));
+        assert_eq!(refusal(r.ask(n, false)), ErrorCode::CodeNeeded);
+    };
+    // Turned away.
+    let mut joining = ask(&mut r, 1);
+    assert_eq!(r.answer_guest(1, None), Ok(()));
+    let answer = joining.answer.try_recv().unwrap();
+    assert_eq!(refusal(answer), ErrorCode::NotLetIn);
+    gone(&mut r, 1);
+    // Nobody answered.
+    let mut joining = ask(&mut r, 2);
+    r.wait(299_000);
+    r.s.tick();
+    assert!(joining.answer.try_recv().is_err());
+    r.wait(1_000);
+    r.s.tick();
+    let answer = joining.answer.try_recv().unwrap();
+    assert_eq!(refusal(answer), ErrorCode::NobodyAnswered);
+    gone(&mut r, 2);
+    // It gave up, or its link dropped.
+    drop(ask(&mut r, 3));
+    r.s.tick();
+    gone(&mut r, 3);
+    // Not shared any more.
+    let mut joining = ask(&mut r, 4);
+    r.host(Request::SetSharing { on: false });
+    r.s.tick();
+    let answer = joining.answer.try_recv().unwrap();
+    assert_eq!(refusal(answer), ErrorCode::NoAccess);
+    assert_eq!(r.asking(), Vec::<String>::new());
 }

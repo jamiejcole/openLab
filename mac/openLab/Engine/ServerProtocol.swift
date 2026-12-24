@@ -412,6 +412,12 @@ extension ErrorCode {
     static let hostUnreachable: ErrorCode = "host_unreachable"
     static let wrongCode: ErrorCode = "wrong_code"
     static let codeNeeded: ErrorCode = "code_needed"
+    /// The show computer's operator turned this computer away,
+    static let notLetIn: ErrorCode = "not_let_in"
+    /// or did not answer in time.
+    static let nobodyAnswered: ErrorCode = "nobody_answered"
+    /// `cancelJoin` gave it up.
+    static let cancelled: ErrorCode = "cancelled"
     /// Too many wrong codes: wait and try again.
     static let joinLocked: ErrorCode = "join_locked"
     /// Another computer than the one joined before answers at that address.
@@ -1501,6 +1507,8 @@ enum ServerMessage: Sendable, Decodable {
     case collaboration(CollaborationState)
     /// NET-06: this workspace is another computer's: what we may do in it and how the link is.
     case remoteShow(RemoteShowState)
+    /// NET-06: the `joinShow` with the id `join` waits: the operator of `host` is asked whether to let us in.
+    case joinWaiting(join: UInt64, host: String)
     /// A `type` this client does not know: logged and dropped by the client.
     case unknown(type: String)
 
@@ -1556,6 +1564,7 @@ enum ServerMessage: Sendable, Decodable {
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         case "collaboration": self = .collaboration(try d("state"))
         case "remote_show": self = .remoteShow(try d("state"))
+        case "join_waiting": self = .joinWaiting(join: try d("join"), host: try d("host"))
         default: self = .unknown(type: type)
         }
     }

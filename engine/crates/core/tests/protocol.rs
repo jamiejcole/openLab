@@ -685,6 +685,15 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             },
         ),
         ("forget_guest", Request::ForgetGuest { key: collab_key(1) }),
+        ("set_ask_first", Request::SetAskFirst { on: false }),
+        (
+            "answer_guest",
+            Request::AnswerGuest {
+                key: collab_key(4),
+                rights: Some(NEW_GUEST_RIGHTS),
+            },
+        ),
+        ("cancel_join", Request::CancelJoin { join: rid(7) }),
         (
             "join_show",
             Request::JoinShow {
@@ -1935,6 +1944,13 @@ fn fixtures() -> Vec<(String, Sample)> {
         "collaboration",
         server(ServerMessage::Collaboration {
             state: Box::new(collaboration_sample()),
+        }),
+    );
+    add(
+        "join_waiting",
+        server(ServerMessage::JoinWaiting {
+            join: rid(7),
+            host: "Booth".into(),
         }),
     );
     add(
@@ -3283,6 +3299,12 @@ fn collaboration_sample() -> CollaborationState {
                 address: None,
             },
         ],
+        ask_first: true,
+        asking: vec![AskingGuest {
+            key: collab_key(4),
+            name: "Production desk".into(),
+            address: "192.0.2.21".into(),
+        }],
     }
 }
 
@@ -3650,7 +3672,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 71);
+    assert_eq!(all_requests().len(), 75);
 }
 
 #[test]
@@ -4928,7 +4950,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 32;
+const ERROR_CODE_COUNT: usize = 35;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -4963,6 +4985,9 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::HostChanged => 29,
         ErrorCode::OtherVersion => 30,
         ErrorCode::OutcomeUnknown => 31,
+        ErrorCode::NotLetIn => 32,
+        ErrorCode::NobodyAnswered => 33,
+        ErrorCode::Cancelled => 34,
     }
 }
 
@@ -5503,6 +5528,9 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::HostChanged,
         ErrorCode::OtherVersion,
         ErrorCode::OutcomeUnknown,
+        ErrorCode::NotLetIn,
+        ErrorCode::NobodyAnswered,
+        ErrorCode::Cancelled,
     ]
 }
 
@@ -7209,6 +7237,20 @@ fn arb_request() -> impl Strategy<Value = Request> {
         }),
         any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
         any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
+        any::<bool>().prop_map(|on| Request::SetAskFirst { on }),
+        any::<u64>().prop_map(|join| Request::CancelJoin {
+            join: RequestId(join)
+        }),
+        (any::<u8>(), proptest::option::of(any::<(bool, bool)>())).prop_map(|(k, rights)| {
+            Request::AnswerGuest {
+                key: collab_key(k),
+                rights: rights.map(|(edit, control)| CollabRights {
+                    view: true,
+                    edit,
+                    control,
+                }),
+            }
+        }),
         (
             "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
             proptest::option::of(any::<[u8; 10]>()),

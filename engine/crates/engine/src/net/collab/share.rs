@@ -15,7 +15,6 @@ use openlab_core::protocol::{
     ClientMessage, OkBody, Outcome, RemoteEnd, Request, RequestId, ResultData, ServerMessage,
     decode_client, encode_server,
 };
-use tokio::sync::oneshot;
 use tokio::time::{Instant, Interval, MissedTickBehavior, interval_at, sleep_until};
 
 use super::broadcasts::{Broadcasts, Subscription};
@@ -25,7 +24,7 @@ use super::wire::{Bye, Cut, End, FromGuest, FromHost, Parts, Stream, WireError};
 use super::wires::{Moved, Wires};
 use crate::control::Outgoing;
 use crate::control::guests::{
-    GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, JoinAnswer, JoinRequest,
+    GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, JoinAnswer, JoinRequest, Joining,
 };
 use crate::net::hub::Kind;
 use crate::net::liveness::Liveness;
@@ -104,7 +103,7 @@ struct Place {
 enum At {
     /// It has not asked for a show.
     Door,
-    Asking(oneshot::Receiver<JoinAnswer>),
+    Asking(Joining),
     Show(Box<Place>),
     /// It got no place: the link ends once it was told.
     Turned,
@@ -158,6 +157,8 @@ enum Woke {
     Ping,
     Moved(Moved),
     Answer(JoinAnswer),
+    /// Its operator is asked first.
+    Asked,
     Given(Option<GuestOutput>),
     Broadcast(Arc<Outgoing>),
     Late,
@@ -184,10 +185,11 @@ impl Session<'_> {
                 _ = self.ping.tick() => Woke::Ping,
                 moved = wires.next() => Woke::Moved(moved?),
             },
-            At::Asking(answer) => tokio::select! {
+            At::Asking(joining) => tokio::select! {
                 _ = self.ping.tick() => Woke::Ping,
                 moved = wires.next() => Woke::Moved(moved?),
-                answer = answer => match answer {
+                Ok(()) = &mut joining.asked, if !joining.asked.is_terminated() => Woke::Asked,
+                answer = &mut joining.answer => match answer {
                     Ok(answer) => Woke::Answer(answer),
                     Err(_) => return Err(stopping()),
                 },
@@ -217,6 +219,10 @@ impl Session<'_> {
             Woke::Moved(Moved::Room) => Ok(()),
             Woke::Moved(Moved::Heard(body)) => self.heard(&body),
             Woke::Answer(answer) => self.placed(answer),
+            Woke::Asked => {
+                self.small.push_back(FromHost::Asked.encode());
+                Ok(())
+            }
             Woke::Given(given) => self.given(given),
             Woke::Broadcast(out) => {
                 self.broadcast(&out);

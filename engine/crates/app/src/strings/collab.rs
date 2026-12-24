@@ -67,6 +67,15 @@ pub fn connecting(address: &str) -> String {
     format!("Connecting to {address}\u{2026}")
 }
 
+pub const GIVE_UP: &str = "Cancel";
+
+/// While the operator of `host` is asked whether to let this computer in.
+pub fn waiting(host: &str) -> String {
+    format!(
+        "{host} has been asked to let this computer in. Waiting for somebody there to answer\u{2026}"
+    )
+}
+
 /// Why the computer at `address` could not be joined.
 pub fn join_refused(body: &ErrorBody, address: &str) -> Option<String> {
     let text = match body.code {
@@ -177,6 +186,13 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         ErrorCode::CodeNeeded => {
             "Type the code the show computer shows. It is needed the first time, and again after this computer was forgotten there."
         }
+        ErrorCode::NotLetIn => {
+            "The show computer did not let this computer in. To ask again, type the new code it shows."
+        }
+        ErrorCode::NobodyAnswered => {
+            "Nobody at the show computer answered, so this computer was not let in. To ask again, type the new code it shows."
+        }
+        ErrorCode::Cancelled => "Joining was given up.",
         ErrorCode::JoinLocked => "Too many wrong codes. Wait half a minute, then try again.",
         ErrorCode::HostChanged => {
             "Another computer than before answers at that address. If that is right, type the code it shows."
@@ -285,6 +301,8 @@ pub fn delete_title(cues: usize) -> String {
 pub const PAGE: &str = "Collaboration";
 pub const SHARE: &str = "Let other computers join this show";
 pub const SHARE_NOTE: &str = "Off until it is ticked here, and kept on this computer, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show. If Windows asks whether openLab may use the network, allow it, or no computer can join.";
+pub const ASK_FIRST: &str = "Ask me before a new computer joins";
+pub const ASK_NOTE: &str = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
 pub const PAGE_ADDRESS: &str = "Address to type there:";
 pub const PAGE_CODE: &str = "Code:";
 pub const COMPUTERS: &str = "Computers";
@@ -303,6 +321,45 @@ pub const FORGET: &str = "Forget";
 pub const FORGET_TIP: &str = "Lets the computer go. It needs a new code to come back.";
 pub const UNSUPPORTED: &str =
     "Sharing is not available until openLab has been closed and opened again.";
+
+// A new computer asks to join
+pub const TURN_AWAY: &str = "Turn Away";
+pub const LET_VIEW: &str = "Let In to View";
+pub const LET_EDIT: &str = "View and Edit";
+pub const LET_CONTROL: &str = "Edit and Control";
+
+/// Who asks: a computer's name and address, and how many `more` wait behind it.
+pub fn asks(name: &str, address: &str, more: usize) -> String {
+    format!("{name} ({address}) asks to join{}", waiting_too(more))
+}
+
+/// The same with no address, where there is no room for it.
+pub fn asks_short(name: &str, more: usize) -> String {
+    format!("{name} asks to join{}", waiting_too(more))
+}
+
+fn waiting_too(more: usize) -> String {
+    match more {
+        0 => String::new(),
+        n => format!(", {n} more waiting"),
+    }
+}
+
+pub fn asks_tip(asks: &str) -> String {
+    format!(
+        "{asks}\nIt typed the code of this computer. The show goes on whatever is answered here. Without an answer it is not let in, and stops asking after five minutes."
+    )
+}
+
+/// What a button that answers it does.
+pub fn answer_tip(title: &str) -> &'static str {
+    match title {
+        TURN_AWAY => "It is not let in, and needs a new code to ask again.",
+        LET_VIEW => "It may watch the show, and change cue notes and flags.",
+        LET_EDIT => "It may also change, add and delete cues, and save the show.",
+        _ => "It may also start, pause and stop cues and move the playhead.",
+    }
+}
 
 /// Why nobody can join, and what to do about it. `why`: the engine's words, which name the port
 /// when it cannot be had.

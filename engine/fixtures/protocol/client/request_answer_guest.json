@@ -1,0 +1,13 @@
+{
+  "type": "request",
+  "id": 106,
+  "request": {
+    "type": "answer_guest",
+    "key": "0404040404040404040404040404040404040404040404040404040404040404",
+    "rights": {
+      "view": true,
+      "edit": false,
+      "control": false
+    }
+  }
+}

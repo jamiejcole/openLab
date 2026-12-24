@@ -820,6 +820,13 @@ impl Conn {
                 relay.join(id, wanted, &self.reply_tx);
                 Ok(())
             }
+            ClientMessage::Request {
+                id,
+                request: Request::CancelJoin { join },
+            } if let Some(relay) = relay => {
+                relay.cancel(id, join, &self.reply_tx);
+                Ok(())
+            }
             // The engine's end and another doc's are the control loop's, wherever they come from.
             message @ (ClientMessage::Goodbye { .. } | ClientMessage::Close { .. }) => {
                 self.to_inbox(message)

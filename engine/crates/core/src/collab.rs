@@ -401,7 +401,10 @@ fn request_class(request: &Request) -> GuestClass {
         | Request::SetSharing { .. }
         | Request::SetGuestRights { .. }
         | Request::ForgetGuest { .. }
+        | Request::SetAskFirst { .. }
+        | Request::AnswerGuest { .. }
         | Request::JoinShow { .. }
+        | Request::CancelJoin { .. }
         | Request::ListHosts
         | Request::ForgetHost { .. }
         | Request::FindShows => GuestClass::HostOnly,

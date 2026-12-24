@@ -239,7 +239,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, key: DocKey, text: impl Into<String>) {
+    pub(super) fn say(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
         }

@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "not_let_in",
+  "message": "message",
+  "protocol_version": 7
+}

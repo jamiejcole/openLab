@@ -74,6 +74,10 @@ pub struct PartialWaveform {
 struct CallState {
     answer: Option<Answer>,
     partial: Option<PartialWaveform>,
+    /// The id it was sent with.
+    id: Option<RequestId>,
+    /// The show computer whose operator is asked (`join_show`).
+    waits_for: Option<String>,
 }
 
 /// A request's answer to come. Cloning gives another handle on the same answer.
@@ -99,6 +103,16 @@ impl Call {
     /// The answer, once it has come; only the first caller gets it.
     pub fn take(&self) -> Option<Answer> {
         self.0.borrow_mut().answer.take()
+    }
+
+    /// The request's id, once it was sent.
+    pub fn id(&self) -> Option<RequestId> {
+        self.0.borrow().id
+    }
+
+    /// Of a `join_show`: the show computer whose operator is asked whether to let this one in.
+    pub fn waits_for(&self) -> Option<String> {
+        self.0.borrow().waits_for.clone()
     }
 
     /// The newest part of a waveform still being read.
@@ -752,6 +766,7 @@ impl Client {
         } else {
             None
         };
+        given.call.0.borrow_mut().id = Some(id);
         self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(
             (conn, id),
@@ -1010,6 +1025,11 @@ impl Client {
                         buckets,
                         channels,
                     });
+                }
+            }
+            ServerMessage::JoinWaiting { join, host } => {
+                if let Some(pending) = self.pending.get(&(conn, join)) {
+                    pending.call.0.borrow_mut().waits_for = Some(host);
                 }
             }
             ServerMessage::Error { code, message, .. } => {

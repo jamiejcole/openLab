@@ -26,6 +26,10 @@ extension AppController {
             findShows: { [session] in await session.findShows() },
             listHosts: { [session] in await session.listHosts() },
             forgetHost: { [session] in await session.forgetHost($0) })
+        made.cancelJoin = { [session] in await session.cancelJoin() }
+        joinWaitsSub = session.appClient.joinWaits.sink { [weak made] waits in
+            MainActor.assumeIsolated { made?.waits(for: waits.host) }
+        }
         made.onJoined = { [weak self] doc, wanted in
             // Joined after the operator gave up on it: it is left again.
             if wanted { self?.show(doc) } else { Task { await self?.closeWorkspace(doc) } }

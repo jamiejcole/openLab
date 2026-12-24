@@ -47,6 +47,7 @@ pub const SERVER_TYPES: &[&str] = &[
     "error",
     "collaboration",
     "remote_show",
+    "join_waiting",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -234,6 +235,12 @@ pub enum ServerMessage {
     RemoteShow {
         state: Box<RemoteShowState>,
     },
+    /// To the connection whose `join_show` `join` is under way: its code was right, and the
+    /// operator of the show computer `host` is asked whether to let this computer in.
+    JoinWaiting {
+        join: RequestId,
+        host: String,
+    },
 }
 
 /// Who may join a workspace from another computer (NET-06). The rights and the list are this
@@ -253,6 +260,22 @@ pub struct CollaborationState {
     pub code: Option<JoinCode>,
     /// Every computer that has joined a show here and was not forgotten, by name.
     pub guests: Vec<GuestEntry>,
+    /// Whether a new computer waits to be let in (`set_ask_first`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_first: bool,
+    /// The computers that wait for `answer_guest` to join this show, the first first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asking: Vec<AskingGuest>,
+}
+
+/// A computer that gave the right code and waits to be let in. Nothing of it is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskingGuest {
+    /// What `answer_guest` names.
+    pub key: crate::CollabKey,
+    /// The name it gave itself.
+    pub name: String,
+    pub address: String,
 }
 
 /// The join code now, good for one computer.
@@ -1182,6 +1205,12 @@ pub enum ErrorCode {
     WrongCode,
     /// `join_show`: the show computer does not know this one, and no code was given.
     CodeNeeded,
+    /// `join_show`: the show computer's operator turned this computer away.
+    NotLetIn,
+    /// `join_show`: the operator did not answer in time. That is no yes, and no no either.
+    NobodyAnswered,
+    /// `join_show`: `cancel_join` gave it up.
+    Cancelled,
     /// `join_show`: too many wrong codes from here; wait and try again.
     JoinLocked,
     /// `join_show`: another computer than the one joined before answers at that address.
@@ -1579,6 +1608,7 @@ impl ServerMessage {
             Self::Error { .. } => "error",
             Self::Collaboration { .. } => "collaboration",
             Self::RemoteShow { .. } => "remote_show",
+            Self::JoinWaiting { .. } => "join_waiting",
         }
     }
 }

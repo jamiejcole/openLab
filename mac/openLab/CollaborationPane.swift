@@ -15,6 +15,10 @@ final class CollaborationPane: NSObject, SettingsPane {
     let store: WorkspaceStore
     let view = PageStack()
     let shareCheck = NSButton(checkboxWithTitle: loc("settings.collab.share"), target: nil, action: nil)
+    /// A new computer waits to be let in, though it has the code.
+    let askCheck = NSButton(checkboxWithTitle: loc("settings.collab.askFirst"), target: nil, action: nil)
+    /// Who waits: this page is over the show's window while its code is read out.
+    let askStrip = AskStrip(id: "settings-collab-ask")
     let addressLabel = NSTextField(labelWithString: "")
     let codeLabel = NSTextField(labelWithString: "")
     let codeTimeLabel = NSTextField(labelWithString: "")
@@ -84,10 +88,17 @@ final class CollaborationPane: NSObject, SettingsPane {
         shareCheck.target = self
         shareCheck.action = #selector(shareClicked)
         shareCheck.setAX("\(Self.id)-share")
+        askCheck.target = self
+        askCheck.action = #selector(askFirstClicked)
+        askCheck.setAX("\(Self.id)-ask-first")
+        askStrip.onAnswer = { [weak self] key, rights in self?.ask { await $0.answerGuest(key, rights) } }
         let note = NSTextField(wrappingLabelWithString: loc("settings.collab.note"))
-        note.font = .systemFont(ofSize: 11)
-        note.textColor = .secondaryLabelColor
-        note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let askNote = NSTextField(wrappingLabelWithString: loc("settings.collab.askFirst.note"))
+        for label in [note, askNote] {
+            label.font = .systemFont(ofSize: 11)
+            label.textColor = .secondaryLabelColor
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
 
         addressLabel.setAX("\(Self.id)-addresses")
         addressLabel.isSelectable = true
@@ -163,8 +174,12 @@ final class CollaborationPane: NSObject, SettingsPane {
         scroll.setAX("\(Self.id)-table", label: loc("settings.collab.computers"))
         let heading = NSTextField(labelWithString: loc("settings.collab.computers"))
         heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        for v in [shareCheck, note, howTo, problemLabel, heading, scroll, messageLabel] { view.addArrangedSubview(v) }
-        for v in [note, howTo, problemLabel, scroll, messageLabel] {
+        for v in [
+            shareCheck, note, askCheck, askNote, howTo, problemLabel, askStrip, heading, scroll, messageLabel,
+        ] {
+            view.addArrangedSubview(v)
+        }
+        for v in [note, askNote, howTo, problemLabel, askStrip, scroll, messageLabel] {
             v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
         }
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
@@ -206,6 +221,9 @@ final class CollaborationPane: NSObject, SettingsPane {
     private func show(_ state: CollaborationState?, fresh: Bool = false) {
         shareCheck.isEnabled = state != nil && unavailable == nil
         shareCheck.state = state?.sharing == true ? .on : .off
+        askCheck.isEnabled = shareCheck.isEnabled
+        askCheck.state = state?.askFirst == false ? .off : .on
+        askStrip.show(state?.asking ?? [])
         let sharing = state?.sharing == true
         howTo.isHidden = !sharing
         addressLabel.stringValue = state?.addresses.joined(separator: "   ") ?? ""
@@ -332,6 +350,11 @@ final class CollaborationPane: NSObject, SettingsPane {
     @objc func shareClicked() {
         let on = shareCheck.state == .on
         ask { await $0.setSharing(on) }
+    }
+
+    @objc func askFirstClicked() {
+        let on = askCheck.state == .on
+        ask { await $0.setAskFirst(on) }
     }
 
     /// Edit and Control need View: ticking one ticks View, and without View nothing is left.

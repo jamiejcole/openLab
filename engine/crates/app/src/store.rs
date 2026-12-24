@@ -600,6 +600,7 @@ impl Store {
             | ServerMessage::Workspaces { .. }
             | ServerMessage::Closed { .. }
             | ServerMessage::WaveformPartial { .. }
+            | ServerMessage::JoinWaiting { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
             ServerMessage::Collaboration { state } => self.set_collaboration(*state),

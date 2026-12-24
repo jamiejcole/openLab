@@ -2453,6 +2453,8 @@
 "connect.show" = "Show:";
 "connect.several" = "That computer shares several shows. Choose one and open it.";
 "connect.busy" = "Connecting to %@…";
+"connect.waiting" = "%@ has been asked to let this computer in. Waiting for somebody there to answer…";
+"connect.cancel" = "Cancel";
 "connect.connect" = "Connect";
 "connect.open" = "Open";
 "connect.close" = "Close";
@@ -2484,6 +2486,8 @@
 "collab.refused.host_unreachable" = "Not done: there is no connection to the show computer.";
 "collab.refused.wrong_code" = "That code is not right. It may have been used or replaced: type the one the show computer shows now.";
 "collab.refused.code_needed" = "Type the code the show computer shows. It is needed the first time, and again after this computer was forgotten there.";
+"collab.refused.not_let_in" = "The show computer did not let this computer in. To ask again, type the new code it shows.";
+"collab.refused.nobody_answered" = "Nobody at the show computer answered, so this computer was not let in. To ask again, type the new code it shows.";
 "collab.refused.join_locked" = "Too many wrong codes. Wait half a minute, then try again.";
 "collab.refused.host_changed" = "Another computer than before answers at that address. If that is right, type the code it shows.";
 "collab.refused.other_version" = "The show computer has openLab %1$@ and this one has %2$@. Both need the same version.";
@@ -2516,6 +2520,18 @@
 "collab.preview" = "%@: the picture is seen on the show computer";
 "collab.neverSaved" = "Not saved: this show has no file yet. Save it on the show computer first.";
 "collab.paste.files" = "These cues have files on another computer, so they cannot be pasted into this show.";
+"collab.ask.who" = "%1$@ (%2$@) asks to join";
+"collab.ask.who.short" = "%@ asks to join";
+"collab.ask.more" = ", %d more waiting";
+"collab.ask.tip" = "It typed the code of this computer. The show goes on whatever is answered here. Without an answer it is not let in, and stops asking after five minutes.";
+"collab.ask.turnAway" = "Turn Away";
+"collab.ask.turnAway.tip" = "It is not let in, and needs a new code to ask again.";
+"collab.ask.view" = "Let In to View";
+"collab.ask.view.tip" = "It may watch the show, and change cue notes and flags.";
+"collab.ask.edit" = "View and Edit";
+"collab.ask.edit.tip" = "It may also change, add and delete cues, and save the show.";
+"collab.ask.control" = "Edit and Control";
+"collab.ask.control.tip" = "It may also start, pause and stop cues and move the playhead.";
 "collab.delete.one" = "Delete this cue for good?";
 "collab.delete.many" = "Delete these %d cues for good?";
 "collab.delete.final" = "Another computer can edit this show now, so this cannot be undone.";
@@ -2534,6 +2550,8 @@
 "settings.page.collaboration" = "Collaboration";
 "settings.collab.share" = "Let other computers join this show";
 "settings.collab.note" = "Off until it is ticked here, and kept on this Mac, not in the show. Share only on a network you trust: a computer with Edit or Control can change or run the show.";
+"settings.collab.askFirst" = "Ask me before a new computer joins";
+"settings.collab.askFirst.note" = "Its code is needed either way. Without this tick a computer with the code is let in at once, to watch.";
 "settings.collab.address" = "Address to type there:";
 "settings.collab.code" = "Code:";
 "settings.collab.codeTime" = "for one computer, replaced in %@";

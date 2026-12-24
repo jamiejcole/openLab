@@ -619,6 +619,19 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         await client.send { .request(id: $0, .setSharing(on: on)) }
     }
 
+    /// Whether a new computer waits until it is let in.
+    func setAskFirst(_ on: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setAskFirst(on: on)) }
+    }
+
+    /// Lets a computer that waits in with `rights`; nil turns it away. One that is not waiting any more is no
+    /// failure: the question went with it.
+    func answerGuest(_ key: String, _ rights: CollabRights?) async -> Result<OkBody, EngineError> {
+        let result = await client.send { .request(id: $0, .answerGuest(key: key, rights: rights)) }
+        if case .failure(.engine(.notFound, _)) = result { return .success(OkBody()) }
+        return result
+    }
+
     func setGuestRights(_ key: String, _ rights: CollabRights) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setGuestRights(key: key, rights: rights)) }
     }
@@ -946,7 +959,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             setMidiDevices(inputs: inputs, outputs: outputs)
         case .inputDevices(let devices, let access):
             setInputDevices(devices, access: access)
-        case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
+        case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial, .joinWaiting:
             // These belong to the client or session.
             break
         case .collaboration(let state):

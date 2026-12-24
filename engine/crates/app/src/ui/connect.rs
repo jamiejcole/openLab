@@ -22,7 +22,7 @@ use super::controls::{self, Button, Size};
 use super::keys::{self, Place, Press};
 use super::theme::{Look, semibold};
 use super::{App, window_icon};
-use crate::client::{Answer, Failure};
+use crate::client::{Answer, Call, Failure};
 use crate::strings::{self, collab as words};
 
 const SIZE: egui::Vec2 = vec2(460.0, 568.0);
@@ -65,6 +65,8 @@ pub struct State {
     pub message: Option<(String, bool)>,
     /// A computer is being asked.
     pub busy: bool,
+    /// The asking under way.
+    call: Option<Call>,
     /// Counts the asking and the closing: an answer to one asked before the window was closed is
     /// known as such.
     attempt: u64,
@@ -92,6 +94,7 @@ impl State {
         self.attempt += 1;
         self.open = false;
         self.busy = false;
+        self.call = None;
         self.picked = None;
         self.take_found(Vec::new(), FindState::Looking);
         self.forget_typed();
@@ -114,6 +117,8 @@ enum Asked {
         workspace: Option<WorkspaceId>,
         found: Option<ShowTag>,
     },
+    /// Give up the one under way.
+    GiveUp,
     Forget(CollabKey),
 }
 
@@ -226,6 +231,7 @@ impl App {
             }
         }
         if close {
+            self.give_up_joining();
             self.connect.close();
             return;
         }
@@ -236,6 +242,7 @@ impl App {
                 workspace,
                 found,
             }) => self.join(address, code, workspace, found),
+            Some(Asked::GiveUp) => self.give_up_joining(),
             Some(Asked::Forget(key)) => {
                 let call = self.client.app_request(Request::ForgetHost { key });
                 self.then(call, |app, answer| {
@@ -246,6 +253,14 @@ impl App {
                 });
             }
             None => {}
+        }
+    }
+
+    /// The engine stops asking, and the show computer's operator is asked no more. The answer
+    /// to the join says so.
+    fn give_up_joining(&mut self) {
+        if let Some(join) = self.connect.call.take().and_then(|call| call.id()) {
+            let _ = self.client.app_request(Request::CancelJoin { join });
         }
     }
 
@@ -267,6 +282,7 @@ impl App {
             workspace,
             found,
         });
+        self.connect.call = Some(call.clone());
         self.then(call, move |app, answer| {
             let wanted = app.connect.attempt == mine;
             app.join_answered(answer, wanted, &asked);
@@ -278,11 +294,22 @@ impl App {
             Ok(body) => body.data,
             Err(failure) if wanted => {
                 self.connect.busy = false;
+                self.connect.call = None;
+                if failure.code() == Some(ErrorCode::Cancelled) {
+                    self.connect.message = None;
+                    return;
+                }
                 self.connect.say(reason(&failure, address));
                 // The code is what is wrong or missing: the caret goes there.
                 if matches!(
                     failure.code(),
-                    Some(ErrorCode::WrongCode | ErrorCode::CodeNeeded | ErrorCode::HostChanged)
+                    Some(
+                        ErrorCode::WrongCode
+                            | ErrorCode::CodeNeeded
+                            | ErrorCode::HostChanged
+                            | ErrorCode::NotLetIn
+                            | ErrorCode::NobodyAnswered
+                    )
                 ) {
                     self.connect.focus = Some(Field::Code);
                 }
@@ -297,13 +324,17 @@ impl App {
             Some(ResultData::SharedShows { shows }) if wanted => {
                 let state = &mut self.connect;
                 state.busy = false;
+                state.call = None;
                 state.shows = shows;
                 state.chosen = 0;
                 state.code.clear();
                 state.message = Some((words::SEVERAL.to_owned(), false));
                 self.read_hosts();
             }
-            _ if wanted => self.connect.busy = false,
+            _ if wanted => {
+                self.connect.busy = false;
+                self.connect.call = None;
+            }
             _ => {}
         }
     }
@@ -407,6 +438,9 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
             state.chosen = chosen;
         });
     }
+    if let Some(host) = state.call.as_ref().and_then(Call::waits_for) {
+        state.message = Some((words::waiting(&host), false));
+    }
     if let Some((text, failed)) = &state.message {
         let ink = if *failed { look.red } else { look.label };
         ui.label(RichText::new(text).size(12.0).color(ink));
@@ -423,9 +457,16 @@ fn contents(ui: &mut Ui, look: &Look, state: &mut State, ready: bool) -> (Option
             };
             let on = ready && free && !state.address.trim().is_empty();
             enter &= on;
-            let go = ui.add_enabled_ui(on, |ui| Button::new(name).default_button(true).show(ui));
-            if go.inner.clicked() || enter {
-                asked = join_typed(state);
+            if state.busy {
+                if Button::new(words::GIVE_UP).show(ui).clicked() {
+                    asked = Some(Asked::GiveUp);
+                }
+            } else {
+                let go =
+                    ui.add_enabled_ui(on, |ui| Button::new(name).default_button(true).show(ui));
+                if go.inner.clicked() || enter {
+                    asked = join_typed(state);
+                }
             }
             close = Button::new(words::CLOSE).show(ui).clicked();
         });

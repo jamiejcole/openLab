@@ -629,7 +629,9 @@ impl Control {
                 request @ (Request::Collaboration
                 | Request::SetSharing { .. }
                 | Request::SetGuestRights { .. }
-                | Request::ForgetGuest { .. }) => {
+                | Request::ForgetGuest { .. }
+                | Request::SetAskFirst { .. }
+                | Request::AnswerGuest { .. }) => {
                     let doc = match from {
                         Addr::Doc(doc) => doc,
                         Addr::App => None,
@@ -639,8 +641,9 @@ impl Control {
                     }
                     fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                 }
-                // The network layer takes `join_show` if this engine joins shows.
+                // The network layer takes `join_show` and `cancel_join` if this engine joins shows.
                 request @ (Request::JoinShow { .. }
+                | Request::CancelJoin { .. }
                 | Request::ListHosts
                 | Request::ForgetHost { .. }
                 | Request::FindShows) => {

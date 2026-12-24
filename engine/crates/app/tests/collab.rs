@@ -27,8 +27,8 @@ use openlab_app::store::Store;
 use openlab_app::strings::{self, collab as words, menu};
 use openlab_app::ui::settings::Page;
 use openlab_core::protocol::{
-    ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, Request, ServerMessage,
-    SharedShow, WireCueState,
+    AskingGuest, ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, Request,
+    ServerMessage, SharedShow, WireCueState,
 };
 use openlab_core::{
     CollabRights, Command, CueId, CueKind, CueProperty, FindState, FoundShow, MediaRef, Position,
@@ -201,6 +201,11 @@ impl Pair {
         self.booth.settle();
         self.booth.until("the code", |s| code(s.store()).is_some());
         self.booth.until("the port", |s| port(s.store()).is_some());
+        // Being asked first has tests of its own.
+        self.booth.click(words::ASK_FIRST);
+        self.booth.until("nobody is asked", |s| {
+            !s.store().collaboration.as_ref().unwrap().ask_first
+        });
         let code = code(self.booth.store()).unwrap();
         assert!(self.booth.shows(&code), "the code is drawn: {code}");
         let port = port(self.booth.store()).unwrap();
@@ -2156,4 +2161,256 @@ fn saving_in_the_remote_window_writes_the_hosts_file_and_clears_both_marks() {
     };
     pair.laptop.key(shift, Key::S);
     assert_eq!(pair.laptop.strip(), refused(ErrorCode::HostOnly));
+}
+
+// Asking before a new computer joins (QLab 5 manual, "Collaboration" and "Workspace Settings").
+
+/// A computer's button in the question about it.
+fn about(title: &str) -> String {
+    words::of_computer(title, "Laptop")
+}
+
+impl Pair {
+    /// Booth shares and asks first, as from the start; its settings window is closed. Laptop has
+    /// typed the right code and waits.
+    fn asking() -> Self {
+        let mut pair = Self::new();
+        let (address, code) = pair.share();
+        pair.booth.click(words::ASK_FIRST);
+        pair.booth.until("asked first", |s| {
+            s.store().collaboration.as_ref().unwrap().ask_first
+        });
+        pair.booth.click(strings::settings::DONE);
+        pair.ask(&address, &code);
+        pair
+    }
+
+    fn ask(&mut self, address: &str, code: &str) {
+        if !self.laptop.h.state().connect.open {
+            self.laptop.click_button(words::CONNECT_TITLE);
+        }
+        self.laptop.type_in(words::ADDRESS, address);
+        self.laptop.type_in(words::CODE, code);
+        self.laptop.click_button(words::CONNECT);
+        self.until("the question, and that it waits", |b, l| {
+            b.shows(&about(words::TURN_AWAY)) && l.shows(&words::waiting("Booth"))
+        });
+        self.until("its buttons work", |b, _| {
+            b.enabled(Role::Button, &about(words::TURN_AWAY))
+        });
+    }
+}
+
+fn guests(s: &Screen) -> Vec<(String, CollabRights)> {
+    let state = s.store().collaboration.as_ref().unwrap();
+    let guests = state.guests.iter();
+    guests.map(|g| (g.name.clone(), g.rights)).collect()
+}
+
+/// A new computer with the right code → the show computer's window says who asks, over its
+/// footer → a button lets it in with the rights it names. The next time nobody is asked.
+#[test]
+fn ask_1_a_new_computer_is_let_in_with_the_rights_the_operator_chose() {
+    let mut pair = Pair::asking();
+    assert!(guests(&pair.booth).is_empty() && pair.laptop.h.state().windows().is_empty());
+    assert!(pair.booth.h.state().question().is_none(), "no dialog");
+    let asks = pair.booth.at(&words::asks("Laptop", "127.0.0.1", 0));
+    assert!(asks.bottom() <= 800.0 - 36.0, "over the footer: {asks}");
+    pair.booth.click_button(&about(words::LET_EDIT));
+    pair.until("the show", |b, l| {
+        !b.shows(&about(words::TURN_AWAY))
+            && !l.h.state().windows().is_empty()
+            && l.doc().store.remote.is_some()
+            && l.doc().edit_refusal().is_none()
+    });
+    let edit = CollabRights {
+        view: true,
+        edit: true,
+        control: false,
+    };
+    assert_eq!(guests(&pair.booth), [("Laptop".to_owned(), edit)]);
+    assert_eq!(
+        pair.laptop.doc().control_refusal(),
+        Some(ErrorCode::NeedsControl)
+    );
+    // Back later, from the computers joined before.
+    pair.laptop.key(CTRL, Key::W);
+    pair.until("it left", |_, l| l.h.state().windows().is_empty());
+    if !pair.laptop.h.state().connect.open {
+        pair.laptop.click_button(words::CONNECT_TITLE);
+    }
+    let port = port(pair.booth.store()).unwrap();
+    pair.laptop
+        .type_in(words::ADDRESS, &format!("127.0.0.1:{port}"));
+    pair.laptop.click_button(words::CONNECT);
+    pair.until("the show again", |b, l| {
+        assert!(!b.shows(&about(words::TURN_AWAY)));
+        !l.h.state().windows().is_empty()
+    });
+}
+
+/// A question stands, in Show Mode too → GO, Return, a hotkey and Esc do what they always do and
+/// answer nothing.
+#[test]
+fn ask_2_the_show_runs_on_whatever_is_asked() {
+    let mut pair = Pair::asking();
+    let key = pair.booth.window().key;
+    let mut value = pair.booth.store().cue(cue_id(2)).unwrap().triggers.clone();
+    value.hotkey = Some(openlab_core::Hotkey {
+        key: "f5".into(),
+        modifiers: openlab_core::Modifiers::default(),
+    });
+    value.hotkey_enabled = true;
+    pair.booth.edit(Command::SetCueProperty {
+        id: cue_id(2),
+        property: CueProperty::Triggers { value },
+    });
+    let on = Request::SetShowMode { on: true };
+    pair.booth.h.state_mut().client.tell(key, on);
+    pair.until("Show Mode", |b, _| b.store().document.show_mode);
+    let stands = |s: &Screen| s.shows(&about(words::TURN_AWAY));
+    assert!(stands(&pair.booth));
+    pair.booth.key(NONE, Key::Enter);
+    pair.booth.key(NONE, Key::Space);
+    pair.until("GO", |b, _| b.state_of(1) == WireCueState::Running);
+    pair.booth.key(NONE, Key::F5);
+    pair.until("the hotkey", |b, _| b.state_of(2) == WireCueState::Running);
+    pair.booth.key(NONE, Key::Escape);
+    pair.booth.advance(5.0);
+    pair.until("Esc", |b, _| {
+        b.state_of(1) == WireCueState::Idle && b.state_of(2) == WireCueState::Idle
+    });
+    assert!(stands(&pair.booth) && guests(&pair.booth).is_empty());
+    assert!(pair.laptop.h.state().connect.busy);
+    // Answered in Show Mode it is let in, to watch only until Show Mode ends.
+    pair.booth.click_button(&about(words::LET_CONTROL));
+    pair.until("the show", |_, l| {
+        !l.h.state().windows().is_empty() && l.doc().store.remote.is_some() && l.doc().show_mode()
+    });
+    assert_eq!(
+        pair.laptop.doc().control_refusal(),
+        Some(ErrorCode::ShowModeViewOnly)
+    );
+}
+
+/// Turned away, given up on the other computer, or its network gone → the question goes, nothing
+/// of the computer is kept, and it needs a new code to ask again.
+#[test]
+fn ask_3_whoever_is_not_let_in_leaves_nothing_behind() {
+    let mut pair = Pair::asking();
+    let port = port(pair.booth.store()).unwrap();
+    let address = format!("127.0.0.1:{port}");
+    pair.booth.click_button(&about(words::TURN_AWAY));
+    pair.until("told", |b, l| {
+        !b.shows(&about(words::TURN_AWAY)) && l.shows(&refused(ErrorCode::NotLetIn))
+    });
+    let asks_again = |pair: &mut Pair| {
+        assert!(guests(&pair.booth).is_empty());
+        pair.booth
+            .until("the next code", |s| code(s.store()).is_some());
+        let code = code(pair.booth.store()).unwrap();
+        pair.ask(&address, &code);
+    };
+    asks_again(&mut pair);
+    pair.laptop.click_button(words::GIVE_UP);
+    pair.until("given up", |b, l| {
+        !b.shows(&about(words::TURN_AWAY)) && !l.h.state().connect.busy
+    });
+    assert_eq!(pair.laptop.h.state().connect.message, None);
+    assert!(pair.laptop.h.state().connect.hosts.is_empty());
+    asks_again(&mut pair);
+    kill(&pair.laptop);
+    pair.booth
+        .until("nobody asks", |s| !s.shows(&about(words::TURN_AWAY)));
+    assert!(guests(&pair.booth).is_empty());
+}
+
+/// Several computers wait, one with a very long name, in the narrowest window → one question at a
+/// time with how many more wait, its buttons whole; an answer to one is never one to the next.
+#[test]
+fn ask_4_many_ask_in_a_narrow_window_and_each_is_answered_for_itself() {
+    let mut booth = computer("Booth");
+    open_show(&mut booth, "Demo");
+    booth.h.set_size(egui::vec2(800.0, 560.0));
+    let key = booth.window().key;
+    let asking = |names: &[&str]| -> Vec<AskingGuest> {
+        let guest = |(i, name): (usize, &&str)| AskingGuest {
+            key: openlab_core::CollabKey::from_hash([u8::try_from(i).unwrap() + 1; 32]),
+            name: (*name).to_owned(),
+            address: "192.0.2.20".into(),
+        };
+        names.iter().enumerate().map(guest).collect()
+    };
+    let long = format!("The rehearsal room's computer {}old", "very ".repeat(20));
+    let mut told = asking(&[&long, "Laptop", "Desk"]);
+    let tell = |s: &mut Screen, asking: &[AskingGuest]| {
+        let state = openlab_core::protocol::CollaborationState {
+            sharing: true,
+            ask_first: true,
+            asking: asking.to_vec(),
+            ..Default::default()
+        };
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        doc.receive(ServerMessage::Collaboration {
+            state: Box::new(state),
+        });
+        s.frame();
+        s.frame();
+    };
+    booth.frame();
+    booth.frame();
+    let list = booth.row(ONE);
+    let go = booth.window().go_button;
+    tell(&mut booth, &told);
+    assert_eq!(booth.row(ONE).top(), list.top(), "the list stays");
+    assert_eq!(booth.window().go_button, go, "and GO");
+    let drawn = booth.drawn();
+    let (said, at) = (drawn.iter())
+        .find(|(text, _)| text.starts_with("The rehearsal"))
+        .expect("who asks");
+    assert!(said.ends_with("old asks to join, 2 more waiting"), "{said}");
+    let first = booth.at(&words::of_computer(words::TURN_AWAY, &long));
+    let last = booth.at(&words::of_computer(words::LET_CONTROL, &long));
+    assert!(at.right() < first.left() && last.right() <= 800.0);
+    // The first is gone as the second takes its place: a click at once answers nothing.
+    let wait = |s: &mut Screen| {
+        for _ in 0..60 {
+            s.frame();
+        }
+    };
+    wait(&mut booth);
+    assert!(booth.enabled(Role::Button, &words::of_computer(words::LET_CONTROL, &long)));
+    told.remove(0);
+    tell(&mut booth, &told);
+    assert!(!booth.enabled(Role::Button, &about(words::LET_CONTROL)));
+    wait(&mut booth);
+    assert!(booth.enabled(Role::Button, &about(words::LET_CONTROL)));
+    // None left: the strip is gone, and the window as it was.
+    tell(&mut booth, &[]);
+    assert!(!booth.shows(&about(words::LET_CONTROL)));
+}
+
+/// The page with the code is in front of the show's window → the question is on it too; with the
+/// box unticked the next computer is let in at once, to watch.
+#[test]
+fn ask_5_the_question_is_on_the_page_with_the_code_too() {
+    let mut pair = Pair::new();
+    let (address, code) = pair.share();
+    pair.booth.click(words::ASK_FIRST);
+    pair.booth.settle();
+    pair.ask(&address, &code);
+    let mut rects: Vec<egui::Rect> = (pair.booth.h)
+        .query_all_by_label(&about(words::LET_VIEW))
+        .map(|n| n.rect())
+        .collect();
+    assert_eq!(rects.len(), 2, "on the page and in the window");
+    rects.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    pair.booth.click_at(rects[0].center(), NONE);
+    pair.until("let in", |b, l| {
+        b.shows(&words::of_computer(words::FORGET, "Laptop")) && !l.h.state().windows().is_empty()
+    });
+    assert_eq!(
+        guests(&pair.booth),
+        [("Laptop".to_owned(), openlab_core::NEW_GUEST_RIGHTS)]
+    );
 }

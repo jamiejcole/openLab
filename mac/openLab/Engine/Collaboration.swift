@@ -22,8 +22,15 @@ struct CollaborationState: Hashable, Sendable, Decodable {
     let error: String?
     let code: JoinCode?
     let guests: [GuestEntry]
+    /// Whether a new computer waits to be let in.
+    let askFirst: Bool
+    /// The computers that wait for an answer to join this show, the first first.
+    let asking: [AskingGuest]
 
-    private enum CodingKeys: String, CodingKey { case sharing, addresses, error, code, guests }
+    private enum CodingKeys: String, CodingKey {
+        case sharing, addresses, error, code, guests, asking
+        case askFirst = "ask_first"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -32,7 +39,17 @@ struct CollaborationState: Hashable, Sendable, Decodable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
         code = try c.decodeIfPresent(JoinCode.self, forKey: .code)
         guests = try c.decode([GuestEntry].self, forKey: .guests)
+        askFirst = try c.decodeIfPresent(Bool.self, forKey: .askFirst) ?? false
+        asking = try c.decodeIfPresent([AskingGuest].self, forKey: .asking) ?? []
     }
+}
+
+/// A computer that gave the right code and waits to be let in. Nothing of it is kept.
+struct AskingGuest: Hashable, Sendable, Decodable {
+    let key: String
+    /// The name it gave itself.
+    let name: String
+    let address: String
 }
 
 /// The code a new computer joins with, good for one; another replaces it after `expiresIn` seconds.

@@ -105,6 +105,8 @@ pub(super) enum Said {
     /// There is room for a part ([`Peer::room`]).
     Room,
     Rights(CollabRights),
+    /// Its operator is asked whether to let this computer in.
+    Asked,
     /// A message, and its length.
     Message(Box<ServerMessage>, usize),
 }
@@ -199,6 +201,7 @@ impl Peer {
                 }
                 FromHost::Bye(why) => return Err(Ended::Bye(why)),
                 FromHost::Rights(rights) => Some(Said::Rights(rights.consistent())),
+                FromHost::Asked => Some(Said::Asked),
                 FromHost::Part { end, bytes } => {
                     match self.parts.add(end, &bytes).map_err(broken)? {
                         None => None,

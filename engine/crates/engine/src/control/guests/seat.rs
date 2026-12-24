@@ -114,13 +114,37 @@ impl Drop for JoinTicket {
 pub struct Join {
     pub(super) request: JoinRequest,
     answer: oneshot::Sender<JoinAnswer>,
-    _ticket: JoinTicket,
+    /// Told once if somebody has to be asked first.
+    asked: Option<oneshot::Sender<()>>,
+    /// Until it is answered or somebody is asked: then only its link waits, and those are few.
+    ticket: Option<JoinTicket>,
+}
+
+/// The way to the answer to a [`JoinRequest`].
+#[derive(Debug)]
+pub struct Joining {
+    pub answer: oneshot::Receiver<JoinAnswer>,
+    /// The operator is asked whether to let the computer in: the answer can take minutes.
+    pub asked: oneshot::Receiver<()>,
 }
 
 impl Join {
     /// A link gone meanwhile drops the answer, and with it the seat.
     pub(super) fn answer(self, answer: JoinAnswer) {
         let _ = self.answer.send(answer);
+    }
+
+    /// Somebody is asked first.
+    pub(super) fn ask(&mut self) {
+        self.ticket = None;
+        if let Some(asked) = self.asked.take() {
+            let _ = asked.send(());
+        }
+    }
+
+    /// Nobody waits for the answer any more.
+    pub(super) fn is_gone(&self) -> bool {
+        self.answer.is_closed()
     }
 }
 
@@ -149,20 +173,26 @@ impl GuestDoor {
     }
 
     /// Asks to join; the answer comes at the control loop's next turn. An answer dropped unread
-    /// gives the place back.
-    pub fn join(&self, request: JoinRequest) -> oneshot::Receiver<JoinAnswer> {
+    /// gives the place back. One that has to be let in first waits for the operator.
+    pub fn join(&self, request: JoinRequest) -> Joining {
         let (answer, answered) = oneshot::channel();
+        let (asked, is_asked) = oneshot::channel();
+        let joining = Joining {
+            answer: answered,
+            asked: is_asked,
+        };
         let ticket = JoinTicket(Arc::clone(&self.joins));
         if self.joins.fetch_add(1, Ordering::AcqRel) >= MAX_JOINS_WAITING {
             let _ = answer.send(JoinAnswer::Refused(busy()));
-            return answered;
+            return joining;
         }
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Join(Box::new(Join {
             request,
             answer,
-            _ticket: ticket,
+            asked: Some(asked),
+            ticket: Some(ticket),
         }))));
-        answered
+        joining
     }
 }
 

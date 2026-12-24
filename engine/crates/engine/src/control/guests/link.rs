@@ -4,7 +4,7 @@
 //! may join and has new computers kept; the loop says when to listen and whom to let go. The link
 //! decides neither, and nothing here waits for it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,21 +63,40 @@ impl HostLink for Listener {
 }
 
 /// The computers this machine's settings hold and whether each may watch, for the link's thread
-/// to read without the control loop.
+/// to read without the control loop; and those that gave the right code and are not let in yet,
+/// whose link has to stay up while somebody is asked.
 #[derive(Clone, Debug, Default)]
-pub(super) struct Book(Arc<Mutex<BTreeMap<CollabKey, bool>>>);
+pub(super) struct Book(Arc<Mutex<Pages>>);
+
+#[derive(Debug, Default)]
+struct Pages {
+    known: BTreeMap<CollabKey, bool>,
+    asking: BTreeSet<CollabKey>,
+}
 
 impl Book {
     /// Takes over what the settings say now.
     pub(super) fn follow(&self, machine: &MachineSettings) {
         let known = machine.collaboration.guests.iter();
-        *crate::lock(&self.0) = known
+        crate::lock(&self.0).known = known
             .map(|(key, guest)| (key.clone(), guest.rights.consistent().view))
             .collect();
     }
 
+    /// Whether `key` may stay until it is let in or turned away.
+    pub(super) fn set_asking(&self, key: &CollabKey, asking: bool) {
+        let mut pages = crate::lock(&self.0);
+        if asking {
+            pages.asking.insert(key.clone());
+        } else {
+            pages.asking.remove(key);
+        }
+    }
+
     fn admission(&self, key: &CollabKey) -> Admission {
-        match crate::lock(&self.0).get(key) {
+        let pages = crate::lock(&self.0);
+        match pages.known.get(key) {
+            None if pages.asking.contains(key) => Admission::Welcome,
             None => Admission::Unknown,
             Some(false) => Admission::NoAccess,
             Some(true) => Admission::Welcome,
@@ -98,8 +117,8 @@ impl People for GuestDoor {
         self.book.admission(key)
     }
 
-    /// Has the control loop, whose settings they are, keep it: a new computer may watch, a known
-    /// one keeps the rights it has.
+    /// Has the control loop, whose settings they are, keep it, or have it wait to be let in: a
+    /// new computer may watch, a known one keeps the rights it has.
     fn remember(&self, key: &CollabKey, name: &str) -> Result<(), String> {
         let (answer, kept) = crossbeam_channel::bounded(1);
         let _ = self.inbox.send(Inbox::Guest(GuestMail::Remember(Remember {

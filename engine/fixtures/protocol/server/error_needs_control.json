@@ -2,5 +2,5 @@
   "type": "error",
   "code": "needs_control",
   "message": "message",
-  "protocol_version": 6
+  "protocol_version": 7
 }

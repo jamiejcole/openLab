@@ -17,6 +17,7 @@ use openlab_core::protocol::{CollaborationState, ErrorCode, GuestEntry, Request}
 
 use super::Form;
 use crate::strings::{self, collab as words};
+use crate::ui::ask_strip;
 use crate::ui::controls::{self, Button, Size, Tick};
 use crate::ui::theme::{Look, fixed, semibold};
 use crate::ui::window::{Do, View};
@@ -56,6 +57,17 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let note = words::SHARE_NOTE;
     form.y += form.words(ui, 0.0, width, note, small.clone(), look.label_dim) + GAP;
 
+    let mut ask_first = state.as_ref().is_none_or(|s| s.ask_first);
+    let mut cell = form.cell(ui, 0.0, width, height);
+    cell.add_enabled_ui(known && state.is_some(), |ui| {
+        if controls::checkbox(ui, &mut ask_first, words::ASK_FIRST).clicked() {
+            ask(view, Request::SetAskFirst { on: ask_first });
+        }
+    });
+    form.y += height + LABEL_GAP;
+    let note = words::ASK_NOTE;
+    form.y += form.words(ui, 0.0, width, note, small.clone(), look.label_dim) + GAP;
+
     if let Some(state) = state.as_ref().filter(|s| s.sharing) {
         what_to_type(ui, view, &mut form, state, width);
     }
@@ -67,6 +79,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         (view.win.settings.collab_unavailable.clone()).or_else(|| refused.map(words::problem));
     if let Some(text) = problem {
         form.y += form.words(ui, 0.0, width, &text, small, look.red) + GAP;
+    }
+
+    // Here too: the page with the code is over the show's window.
+    if ask_strip::is_shown(view) {
+        let area = form.cell(ui, 0.0, width, ask_strip::HEIGHT).max_rect();
+        let mut strip = own(ui, area, "who asks to join");
+        ask_strip::show(&mut strip, view);
+        form.y += ask_strip::HEIGHT + GAP;
     }
 
     let heading = semibold(13.0);

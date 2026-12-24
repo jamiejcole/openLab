@@ -239,6 +239,15 @@ fn remote(folder: &Path, name: &str, theme: Theme) {
     connect.code = code;
     shot(&mut laptop, "connect");
     laptop.click(words::CONNECT);
+    let let_in = words::of_computer(words::LET_VIEW, "Laptop");
+    booth.until("the question", |s| s.shows(&let_in));
+    laptop.until("that it waits", |s| s.shows(&words::waiting("Booth")));
+    for _ in 0..60 {
+        booth.frame();
+    }
+    shot(&mut booth, "asks");
+    shot(&mut laptop, "waits");
+    booth.click(&let_in);
     laptop.until("the show", |s| !s.h.state().windows().is_empty());
     booth.until("the computer", |s| s.shows("Laptop"));
     shot(&mut booth, "page");

@@ -130,6 +130,20 @@ enum RemoteText {
         return String(format: loc(key), host ?? state.host)
     }
 
+    /// Who asks to join, from where, and how many `others` wait behind it.
+    static func asks(_ guest: AskingGuest, others: Int) -> String {
+        String(format: loc("collab.ask.who"), guest.name, guest.address) + more(others)
+    }
+
+    /// The same with no address, where there is no room for it.
+    static func asksShort(_ name: String, others: Int) -> String {
+        String(format: loc("collab.ask.who.short"), name) + more(others)
+    }
+
+    private static func more(_ others: Int) -> String {
+        others == 0 ? "" : String(format: loc("collab.ask.more"), others)
+    }
+
     /// Why another computer's show closed here by itself: a headline and what to do.
     static func ended(show: String, host: String, reason: RemoteLink.End) -> (title: String, detail: String) {
         (

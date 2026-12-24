@@ -487,7 +487,11 @@ async fn introduce(
                 version,
             });
         }
-        FromHost::Ping { .. } | FromHost::Bye(_) | FromHost::Rights(_) | FromHost::Part { .. } => {
+        FromHost::Ping { .. }
+        | FromHost::Bye(_)
+        | FromHost::Rights(_)
+        | FromHost::Asked
+        | FromHost::Part { .. } => {
             return Err(LinkError::Wire(WireError::Message).into());
         }
     };

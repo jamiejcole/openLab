@@ -73,6 +73,8 @@ impl Computer {
 
     /// Shares its show: the port and the code to join with.
     async fn share(&mut self) -> (u16, CollabCode) {
+        // Asking first has a test of its own.
+        self.ask(Request::SetAskFirst { on: false }).await;
         ok_call(&mut self.window, |id| {
             request(id, Request::SetSharing { on: true })
         })
@@ -804,6 +806,94 @@ async fn of_two_shows_on_one_computer_the_chosen_one_opens_and_ones_own_are_not_
     let list = laptop.list().await;
     let joined = list.iter().find(|w| w.doc == joined).unwrap();
     assert_eq!(joined.name, "Second");
+    end(booth.engine);
+    end(laptop.engine);
+}
+
+/// What an engine says on the app connection while its `join_show` waits to be let in.
+async fn waits(laptop: &mut Computer) -> (RequestId, String) {
+    loop {
+        if let ServerMessage::JoinWaiting { join, host } = laptop.app.next().await {
+            return (join, host);
+        }
+    }
+}
+
+/// A new computer's join waits, and says so, until the operator there answers: let in, it has the
+/// show with the rights they gave it; given up from here, or turned away, neither computer keeps
+/// anything of it.
+#[tokio::test]
+async fn a_new_computer_is_let_in_by_the_operator_there() {
+    let (mut booth, mut laptop) = tokio::join!(Computer::start("Booth"), Computer::start("Laptop"));
+    let (port, mut code) = booth.share().await;
+    booth.ask(Request::SetAskFirst { on: true }).await;
+    let edit = CollabRights {
+        view: true,
+        edit: true,
+        control: false,
+    };
+    for answer in [None, Some(None), Some(Some(edit))] {
+        let address = format!("127.0.0.1:{port}");
+        laptop.next += 1;
+        let join = RequestId(laptop.next);
+        let request_ = Request::JoinShow {
+            address,
+            code: Some(code.clone()),
+            workspace: None,
+            found: None,
+        };
+        laptop.app.send(&request(join, request_)).await;
+        assert_eq!(waits(&mut laptop).await, (join, "Booth".into()));
+        let asking = loop {
+            if let ServerMessage::Collaboration { state } = booth.window.next().await
+                && let [asking] = state.asking.as_slice()
+            {
+                break asking.clone();
+            }
+        };
+        assert_eq!(asking.name, "Laptop");
+        match answer {
+            None => {
+                let given_up = laptop.ask(Request::CancelJoin { join }).await;
+                assert!(matches!(given_up, Outcome::Ok(_)));
+            }
+            Some(rights) => {
+                let key = asking.key;
+                let answered = booth.ask(Request::AnswerGuest { key, rights }).await;
+                assert!(matches!(answered, Outcome::Ok(_)), "{answered:?}");
+            }
+        }
+        let outcome = laptop.app.result(join.0).await;
+        if answer == Some(Some(edit)) {
+            let doc = opened(outcome);
+            let (mut remote, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+            let state = state_when(&mut remote, |s| s.link == RemoteLink::Connected).await;
+            assert_eq!(state.rights, edit);
+            break;
+        }
+        let expected = match answer {
+            None => ErrorCode::Cancelled,
+            _ => ErrorCode::NotLetIn,
+        };
+        assert_eq!(refused(outcome), expected);
+        // Nobody is asked any more, and there is a new code.
+        code = loop {
+            if let ServerMessage::Collaboration { state } = booth.window.next().await
+                && state.asking.is_empty()
+                && let Some(new) = state.code
+                && new.code != code
+            {
+                assert!(state.guests.is_empty());
+                break new.code;
+            }
+        };
+        let hosts = laptop.ask(Request::ListHosts).await;
+        let Outcome::Ok(OkBody { data, .. }) = hosts else {
+            panic!("no list");
+        };
+        assert_eq!(data, Some(ResultData::Hosts { hosts: vec![] }));
+    }
+    quiet(&laptop);
     end(booth.engine);
     end(laptop.engine);
 }
