@@ -100,6 +100,7 @@ impl UpTo {
 #[derive(Debug, Default)]
 struct CallState {
     answer: Option<Answer>,
+    ended: bool,
     partial: Option<PartialWaveform>,
 }
 
@@ -117,12 +118,19 @@ impl Call {
     }
 
     pub(crate) fn answer(&self, answer: Answer) {
-        self.0.borrow_mut().answer = Some(answer);
+        let mut state = self.0.borrow_mut();
+        state.answer = Some(answer);
+        state.ended = true;
     }
 
     /// Whether the answer has come and was not taken yet.
     pub fn is_answered(&self) -> bool {
         self.0.borrow().answer.is_some()
+    }
+
+    /// Whether the answer has come, taken since or not.
+    pub fn has_ended(&self) -> bool {
+        self.0.borrow().ended
     }
 
     /// The answer, once it has come; only the first caller gets it.

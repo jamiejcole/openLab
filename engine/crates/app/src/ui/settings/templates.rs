@@ -212,8 +212,11 @@ type TickEdit = fn(bool) -> CueProperty;
 /// The template a type has: its own, or the one openLab makes, which an edit stores first.
 fn template_of(view: &View<'_>, kind: &str) -> Option<(Cue, bool)> {
     let workspace = view.doc.store.workspace();
-    if let Some(template) = workspace.settings.cue_templates.get(kind) {
-        return Some((template.clone(), true));
+    // With the edits not answered yet: the first makes the template, which the next must not make
+    // again, and some send a whole value.
+    let stored = workspace.settings.cue_templates.get(kind);
+    if let Some(template) = view.win.sent.template(view.out, kind, stored) {
+        return Some((template, true));
     }
     let network = workspace.network_patches.first().map(|p| p.id);
     let mut cue = cues::new_cue(kind, workspace, network)?;

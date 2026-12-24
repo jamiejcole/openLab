@@ -153,8 +153,12 @@ impl Hands for Screen {
 impl Pair {
     /// Two computers, a show open on Booth.
     fn new() -> Self {
+        Self::with(computer("Booth"))
+    }
+
+    fn with(booth: Screen) -> Self {
         let mut pair = Self {
-            booth: computer("Booth"),
+            booth,
             laptop: computer("Laptop"),
         };
         open_show(&mut pair.booth, "Demo");
@@ -218,7 +222,11 @@ impl Pair {
     /// The show open on Booth and joined from Laptop with these rights, given by the ticks of
     /// Booth's page. The settings window there is closed again.
     fn joined(edit: bool, control: bool) -> Self {
-        let mut pair = Self::new();
+        Self::new().join(edit, control)
+    }
+
+    fn join(self, edit: bool, control: bool) -> Self {
+        let mut pair = self;
         let (address, code) = pair.share();
         pair.connect(&address, &code);
         pair.until("the remote window", |_, l| {
@@ -230,16 +238,7 @@ impl Pair {
                 let name = words::of_computer(right, "Laptop");
                 let at = pair.booth.by_role(Role::CheckBox, &name).unwrap();
                 pair.booth.click_at(at, NONE);
-                // Each tick sends all the rights as the page has them.
-                pair.booth.until("it is ticked", |b| {
-                    let state = b.store().collaboration.as_ref();
-                    state.is_some_and(|c| {
-                        c.guests.iter().any(|g| match right {
-                            words::EDIT => g.rights.edit,
-                            _ => g.rights.control,
-                        })
-                    })
-                });
+                pair.booth.settle();
             }
         }
         pair.until("the rights arrive", |_, l| {
@@ -533,6 +532,57 @@ fn the_versions_of_both_computers_are_named_when_they_differ() {
 }
 
 // Rights
+
+/// Edit is taken away and Control given at once, the engine's answers before its news of either:
+/// each tick changes its own right alone, on the page as each word comes and in the end.
+#[test]
+fn two_rights_ticked_before_the_first_is_heard_of_are_both_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = launch_as("Booth", dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let booth = Screen::starting(launch, Look::default(), dir);
+    let mut pair = Pair::with(booth).join(true, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let ticked = |s: &Screen| {
+        [words::VIEW, words::EDIT, words::CONTROL].map(|right| {
+            let name = words::of_computer(right, "Laptop");
+            let tick = s.h.get_by_role_and_label(Role::CheckBox, &name);
+            tick.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        })
+    };
+    let told = |s: &Screen| {
+        let rights = s.store().collaboration.as_ref().unwrap().guests[0].rights;
+        [rights.view, rights.edit, rights.control]
+    };
+    assert_eq!(ticked(s), [true, true, false]);
+
+    // A playhead move is held back, and all news behind it.
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    let (key, list) = (s.window().key, s.window().list);
+    let cue = Some(cue_id(2));
+    let action = openlab_core::protocol::TransportAction::SetPlayhead { list, cue };
+    s.h.state_mut().client.transport(key, action);
+    for right in [words::EDIT, words::CONTROL] {
+        let at = s.by_role(Role::CheckBox, &words::of_computer(right, "Laptop"));
+        s.click_at(at.unwrap(), NONE);
+        s.settle();
+    }
+    assert_eq!(told(s), [true, true, false], "not heard yet");
+    assert_eq!(ticked(s), [true, false, true]);
+    std::fs::remove_file(&news).unwrap();
+    s.until("the engine's word", |s| {
+        assert_eq!(ticked(s), [true, false, true]);
+        told(s) == [true, false, true]
+    });
+    pair.until("Laptop's rights", |_, l| {
+        let rights = l.doc().store.remote.as_ref().unwrap().rights;
+        rights.control && !rights.edit
+    });
+}
 
 /// The page changes by itself: a tick being clicked is still that computer's.
 #[test]

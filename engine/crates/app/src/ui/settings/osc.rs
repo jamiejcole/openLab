@@ -123,7 +123,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     status(ui, &mut form, &line, look.label_dim, small.clone());
 
     // New Passcode and the note beside it.
-    let access = settings.osc_access.clone();
+    // With the edits not answered yet: a tick sends every right of its row.
+    let access = (view.win.sent).osc_access(view.out, &settings.osc_access);
     let add = Button::new(words::NEW_PASSCODE);
     let add_size = add.fitting(ui);
     let top = form.y;

@@ -12,8 +12,8 @@ use std::time::Duration;
 use eframe::egui::{
     Align, FontId, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use openlab_core::CollabRights;
 use openlab_core::protocol::{CollaborationState, ErrorCode, GuestEntry, Request};
+use openlab_core::{CollabKey, CollabRights};
 
 use super::Form;
 use crate::strings::{self, collab as words};
@@ -218,7 +218,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
-        let now = guest.rights;
+        let now = given(view, guest);
         let boxes = [
             (words::VIEW, words::VIEW_TIP, now.view),
             (words::EDIT, words::EDIT_TIP, now.edit),
@@ -234,8 +234,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
             if response.clicked() {
                 let key = guest.key.clone();
-                let rights = with(now, i, !on);
-                ask(view, Request::SetGuestRights { key, rights });
+                give(view, key, with(now, i, !on));
             }
         }
         let button = Button::new(words::FORGET).size(Size::Small);
@@ -303,6 +302,64 @@ fn ask(view: &mut View<'_>, request: Request) {
         request,
         Box::new(|app, key, answer| {
             if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                window.settings.say(strings::failure(&why));
+            }
+        }),
+    ));
+}
+
+/// Rights given to a computer that the engine has not said it has yet.
+#[derive(Clone, Debug)]
+pub(super) struct Given {
+    key: CollabKey,
+    rights: CollabRights,
+    ticket: u64,
+    until: f64,
+}
+
+/// How long given rights are waited for, seconds: the engine answers in that time or not at all.
+const GIVEN_WAIT: f64 = 10.0;
+
+/// The rights of `guest` as last given here. A tick sends all three, and what the engine says of an
+/// earlier one can come after its answer, so the next is built on these and not on the engine's word.
+fn given(view: &mut View<'_>, guest: &GuestEntry) -> CollabRights {
+    let state = &mut view.win.settings;
+    let said = view.doc.store.collaboration_said;
+    if state.rights_said != said {
+        state.rights_said = said;
+        // The engine tells of each in the order given.
+        let guests = view.doc.store.collaboration.iter().flat_map(|c| &c.guests);
+        for guest in guests {
+            let first = state.rights_given.iter().position(|g| g.key == guest.key);
+            if let Some(first) = first
+                && (state.rights_given.get(first)).is_some_and(|g| g.rights == guest.rights)
+            {
+                state.rights_given.remove(first);
+            }
+        }
+    }
+    state.rights_given.retain(|g| view.now < g.until);
+    let mut mine = state.rights_given.iter().filter(|g| g.key == guest.key);
+    mine.next_back().map_or(guest.rights, |g| g.rights)
+}
+
+fn give(view: &mut View<'_>, key: CollabKey, rights: CollabRights) {
+    let state = &mut view.win.settings;
+    state.problem = None;
+    state.rights_tickets += 1;
+    let ticket = state.rights_tickets;
+    state.rights_given.push(Given {
+        key: key.clone(),
+        rights,
+        ticket,
+        until: view.now + GIVEN_WAIT,
+    });
+    view.out.push(Do::Ask(
+        Request::SetGuestRights { key, rights },
+        Box::new(move |app, key, answer| {
+            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                let given = &mut window.settings.rights_given;
+                given.retain(|g| g.ticket != ticket);
                 window.settings.say(strings::failure(&why));
             }
         }),

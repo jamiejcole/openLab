@@ -21,3 +21,4 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 ## Tests and pictures
 - `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does. `Pair::until` draws both.
 - `--example shots -- <folder> remote` draws a real join, a refusal and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
+- The rights boxes of a computer show the rights last given here until the engine has told of them (10 s at most): a tick sends all three rights, and the word on an earlier one can come late (`collaboration::given`).

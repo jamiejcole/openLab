@@ -14,8 +14,8 @@ use eframe::egui::{
 use openlab_core::protocol::{Request, RouteEntry, WireCueState};
 use openlab_core::stage_link::{Display, RouteState};
 use openlab_core::{
-    Command, Cue, CueKind, GuideColour, OutputRoute, Partial, Region, RegionId, RouteId,
-    RouteProperty, Stage, StageId,
+    Command, Cue, CueKind, DisplayChoice, GuideColour, OutputRoute, Partial, Region, RegionId,
+    RouteId, RouteProperty, Stage, StageId,
 };
 
 use super::route_dialog::Dialog;
@@ -974,10 +974,25 @@ fn display_popup(
             view,
             Request::SetRouteDisplay {
                 route: route.id,
-                display: chosen,
+                display: chosen.clone(),
                 partial: None,
             },
         );
+        // A layout picked next goes with this display, also before the engine has answered.
+        let listed = view.win.settings.route_displays.as_mut();
+        let entry = listed.and_then(|(all, _)| all.iter_mut().find(|e| e.route == route.id));
+        if let Some(entry) = entry {
+            entry.mapping = displays
+                .iter()
+                .find(|d| Some(&d.id) == chosen.as_ref())
+                .map(|d| DisplayChoice {
+                    display: d.id.clone(),
+                    name: d.name.clone(),
+                    width: d.width,
+                    height: d.height,
+                    partial: None,
+                });
+        }
         super::route_displays(view);
     }
 }
