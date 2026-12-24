@@ -46,7 +46,7 @@ use crate::effects::{self, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
 use crate::platform::building::Building;
 use crate::platform::paint::{
-    self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, Painter, QuadBytes,
+    self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, OnShow, Painter, QuadBytes,
     TextureFormat,
 };
 
@@ -821,7 +821,7 @@ impl Gpu {
         see_through: bool,
         pictures: &mut Pictures<'_>,
     ) -> Result<(), String> {
-        let effects = (self.look_shaders.as_ref()).is_some_and(|b| b.built().is_some());
+        let effects = self.effects_built();
         let plan = (self.painter).plan(size, layers, guides, effects, pictures)?;
         for (texture, inside) in &plan.passes {
             let into = texture.target.as_ref().ok_or("a pass into no target")?;
@@ -998,6 +998,16 @@ impl Gpu {
         self.probe_clear(size, layers, guides, false, points, pictures)
     }
 
+    fn effects_built(&self) -> bool {
+        (self.look_shaders.as_ref()).is_some_and(|b| b.built().is_some())
+    }
+
+    /// [`Painter::prepare`], for the draws that follow.
+    pub fn prepare(&mut self, on: &[OnShow<'_>], pictures: &mut Pictures<'_>) {
+        let effects = self.effects_built();
+        self.painter.prepare(on, effects, pictures);
+    }
+
     /// [`Gpu::probe`] with the clear transparent when `see_through` (as a window of guides only
     /// is drawn).
     #[cfg(feature = "test-support")]
@@ -1015,6 +1025,8 @@ impl Gpu {
         let device = self.device().clone();
         let target = device.target(size)?;
         let view = target.target.clone().ok_or("a probe of no target")?;
+        self.painter.draw_on("probe");
+        self.prepare(&[(paint::target_key("probe"), size, layers)], pictures);
         self.draw(&view, size, layers, guides, see_through, pictures)?;
         let desc = D3D11_TEXTURE2D_DESC {
             Width: size.0,
