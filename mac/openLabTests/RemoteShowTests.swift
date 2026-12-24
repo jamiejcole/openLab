@@ -186,9 +186,10 @@ final class RemoteShowTests: XCTestCase {
             box.performClick(nil)
             await pane.pending?.value
         }
-        await assertEventually("the rights arrive") {
-            remote.store.remote?.rights == CollabRights(view: true, edit: edit, control: control)
-        }
+        // The two computers hear of it in either order.
+        let given = CollabRights(view: true, edit: edit, control: control)
+        await assertEventually("the rights arrive") { remote.store.remote?.rights == given }
+        await assertEventually("the host hears of them") { host.store.collaboration?.guests.first?.rights == given }
     }
 
     private func name(_ cue: ModelID, _ wc: WorkspaceWindowController) -> String? { wc.store.model?.cue(cue)?.name }
