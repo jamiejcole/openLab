@@ -622,10 +622,16 @@ impl Client {
         })
     }
 
-    /// Per-cue actions carried out at one moment, so cues started together start on one sample.
-    pub fn transport_all(&mut self, doc: DocKey, mut actions: Vec<TransportAction>) {
+    /// Per-cue actions carried out at one moment, so cues started together start on one sample. What a
+    /// batch may not carry (`RevertFade`) goes in messages of its own.
+    pub fn transport_all(&mut self, doc: DocKey, actions: Vec<TransportAction>) {
+        let (mut actions, single): (Vec<_>, Vec<_>) =
+            (actions.into_iter()).partition(|a| a.batch_cue().is_some());
+        for action in single {
+            self.transport(doc, action);
+        }
         let mut seen = HashSet::new();
-        actions.retain(|a| a.batch_cue().is_none_or(|cue| seen.insert(cue)));
+        actions.retain(|a| a.batch_cue().is_some_and(|cue| seen.insert(cue)));
         if actions.len() == 1 {
             if let Some(only) = actions.pop() {
                 self.transport(doc, only);

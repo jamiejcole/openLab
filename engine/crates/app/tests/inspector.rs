@@ -5517,15 +5517,19 @@ fn standing_by(s: &Screen, words: &str) -> bool {
         .any(|l| l == words)
 }
 
-/// How many records of the Logs page say `words`, those out of view too; the page is then put away.
+/// How many records the Logs page lists when it is searched for `words`; the page is then put away.
 fn logged(s: &mut Screen, words: &str) -> usize {
     s.menu(strings::menu::WINDOW, strings::menu::STATUS);
     s.until("the status window", |s| s.window().warnings_open);
     s.click(strings::STATUS_LOGS);
     s.settle();
-    let drawn = s.h.query_all_by_label_contains(words).count();
-    let records = s.store().log.iter();
-    let found = drawn.max(records.filter(|(_, e)| e.message.contains(words)).count());
+    s.click(strings::LOG_SEARCH);
+    s.type_text(words);
+    s.settle();
+    let rows = s.h.query_all_by_role(Role::Row);
+    let labels = rows.filter_map(|n| n.accesskit_node().label());
+    let found = labels.filter(|l| l.contains(words)).count();
+    s.click(strings::SEARCH_CLEAR);
     s.click(strings::STATUS_WARNINGS);
     close_status(s);
     found
@@ -6328,6 +6332,35 @@ fn d6_a_fade_paused_stopped_and_reverted() {
     s.advance(0.5);
     sounds_at(&mut s, RAIN, 0.0);
     sounds_at(&mut s, THUNDER, -6.0);
+}
+
+/// Two Fades selected are both reverted; one selected with another cue is, and that cue plays on.
+#[test]
+fn d6_two_fades_and_a_mixed_selection_reverted() {
+    let show = Lists::new();
+    let down = show.fade(2, EFFECTS, -20.0, false);
+    let mut softer = show.fade(3, EFFECTS, -20.0, false);
+    softer.name = "Softer".into();
+    if let CueKind::Fade { target, .. } = &mut softer.kind {
+        *target = Some(cue_id(MUSIC));
+    }
+    let mut s = fading(show, vec![down, softer]);
+    for others in [["Fade", "Softer"], ["Music", "Softer"]] {
+        click_row(&mut s, "Fade");
+        go(&mut s);
+        go(&mut s);
+        s.advance(2.5);
+        sounds_at(&mut s, RAIN, -20.0);
+        sounds_at(&mut s, MUSIC, -20.0);
+        let rows = others.map(|n| s.row_names().iter().position(|r| r == n).unwrap());
+        select(&mut s, &rows);
+        s.menu(strings::menu::TOOLS, strings::menu::REVERT_FADE);
+        s.advance(0.5);
+        sounds_at(&mut s, MUSIC, 0.0);
+        rows_say(&s, &[("Music", "playing")]);
+        let both = others[0] == "Fade";
+        sounds_at(&mut s, RAIN, if both { 0.0 } else { -20.0 });
+    }
 }
 
 /// With nothing playing in the list the Fade runs its time, warns of nothing, and the cue after it
