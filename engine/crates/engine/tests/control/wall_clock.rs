@@ -674,38 +674,43 @@ fn a_lists_own_time_is_a_go_on_it() {
 }
 
 /// A list whose time of day was slept through stays in Warnings until it is started: a Start cue aimed at
-/// it does that as a GO there would, an audition of that Start does not.
+/// it does that as a GO there would, an audition of that Start does not; whether the cue standing by
+/// plays on, is over at once or is broken.
 #[test]
 fn a_cue_aimed_at_a_list_makes_up_for_the_lists_missed_time() {
-    let mut ws = workspace(vec![]);
-    let mut other = ws.cue_lists[0].clone();
-    other.id = openlab_core::CueListId(Uuid::from_u128(0x11_0000));
-    other.cues = (51..=53)
-        .map(|n| cue(n, CueKind::Wait { duration: 9000.0 }))
-        .collect();
-    other.settings.triggers.wall_clock = clocked(9, 0, 0);
-    let target = Some(other.id.as_target());
-    ws.cue_lists[0].cues = vec![cue(1, CueKind::Start { target })];
-    ws.cue_lists.push(other);
-    let now = hms(MONDAY, 8, 59, 0);
-    let (mut s, clock) = zone_show(ws, now, LocalZone::fixed(ZONE), ZONE);
-    at(&mut s, &clock, now + 600, 0);
-    assert_eq!(notices(&mut s, "wall_clock_missed"), [None]);
-    for (audition, left) in [(true, true), (false, false)] {
-        s.transport(TransportAction::Start {
-            cue: id(1),
-            audition,
-        });
-        s.run(BLOCK);
-        let list = listed(&s.take_outbound());
-        let missed = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "wall_clock_missed");
-        if let Some(list) = list {
-            assert_eq!(list.iter().any(missed), left, "audition {audition}");
-        } else {
-            assert!(left, "the list is told as it changes");
+    let broken = audio(9, std::path::Path::new("none.wav"), 0).kind;
+    for standing in [CueKind::Wait { duration: 9000.0 }, CueKind::Memo, broken] {
+        let plays_on = matches!(standing, CueKind::Wait { .. });
+        let mut ws = workspace(vec![]);
+        let mut other = ws.cue_lists[0].clone();
+        other.id = openlab_core::CueListId(Uuid::from_u128(0x11_0000));
+        other.cues = (51..=53).map(|n| cue(n, standing.clone())).collect();
+        other.settings.triggers.wall_clock = clocked(9, 0, 0);
+        let target = Some(other.id.as_target());
+        ws.cue_lists[0].cues = vec![cue(1, CueKind::Start { target })];
+        ws.cue_lists.push(other);
+        let now = hms(MONDAY, 8, 59, 0);
+        let (mut s, clock) = zone_show(ws, now, LocalZone::fixed(ZONE), ZONE);
+        at(&mut s, &clock, now + 600, 0);
+        assert_eq!(notices(&mut s, "wall_clock_missed"), [None]);
+        for (audition, left) in [(true, true), (false, false)] {
+            s.transport(TransportAction::Start {
+                cue: id(1),
+                audition,
+            });
+            s.run(BLOCK);
+            let list = listed(&s.take_outbound());
+            let missed = |w: &WireWarning| matches!(w, WireWarning::Notice { code, .. } if code == "wall_clock_missed");
+            if let Some(list) = list {
+                assert_eq!(list.iter().any(missed), left, "{standing:?} {audition}");
+            } else {
+                assert!(left, "the list is told as it changes: {standing:?}");
+            }
+        }
+        if plays_on {
+            assert_eq!(s.control().engine().state(id(52)), CueState::Running);
         }
     }
-    assert_eq!(s.control().engine().state(id(52)), CueState::Running);
 }
 
 /// A list and the cue standing by in it share a second: a cue over at once is started once.

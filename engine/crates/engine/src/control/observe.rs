@@ -808,16 +808,17 @@ impl DocCx<'_> {
     /// What cues of the last call did to the lists they start or load.
     pub(super) fn observe_list_acts(&mut self) {
         for act in self.doc.model.engine().list_acts().to_vec() {
-            // A GO there by a cue makes up for the list's time of day, as any other start of it; an
-            // audition, whose cue does not run in the show, does not.
-            if let ListActCame::Go { cue } = act.came
-                && self.doc.model.engine().state(cue) != CueState::Idle
+            // A GO there by a cue makes up for the list's time of day, as any other start of it, also
+            // when what it started is over at once; an audition does not.
+            if let ListActCame::Go {
+                audition: false, ..
+            } = act.came
             {
                 self.missed_time_made_up(Missed::List(act.list));
             }
             let (by, label) = (self.cue_label(act.by), self.list_label(act.list));
             let (level, came, cue) = match act.came {
-                ListActCame::Go { cue } => (
+                ListActCame::Go { cue, .. } => (
                     LogLevel::Info,
                     format!("GO on {label}: {}", self.cue_label(cue)),
                     Some(cue),
