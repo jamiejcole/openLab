@@ -1363,3 +1363,19 @@ fn run_tool(mut tool: std::process::Command) -> Result<std::process::Output, Str
         }
     }
 }
+
+/// How many columns of a waveform are drawn inside `wave`: upright lines of any height.
+pub fn wave_columns(s: &Screen, wave: egui::Rect) -> usize {
+    fn walk(shape: &egui::Shape, wave: egui::Rect) -> usize {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().map(|s| walk(s, wave)).sum(),
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                let inside = wave.shrink(8.0).contains(*a) && wave.shrink(8.0).contains(*b);
+                usize::from(a.x == b.x && inside)
+            }
+            _ => 0,
+        }
+    }
+    let shapes = &s.h.output().shapes;
+    shapes.iter().map(|c| walk(&c.shape, wave)).sum()
+}

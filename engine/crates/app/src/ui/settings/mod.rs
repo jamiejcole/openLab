@@ -311,6 +311,9 @@ pub struct State {
     pub machine: Option<Machine>,
     /// Find Missing Files is open.
     pub missing: Option<crate::ui::missing_files::State>,
+    /// A file of another computer's show is being chosen, and what was asked for that so far.
+    pub show_files: Option<crate::ui::show_files::State>,
+    pub show_files_asked: u64,
     pub overrides_open: bool,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,

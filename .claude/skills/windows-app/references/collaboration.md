@@ -1,6 +1,6 @@
 # Collaboration in the Windows app (NET-06)
 
-As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829. What differs is where it lives.
+As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973. What differs is where it lives.
 
 ## Pieces
 - `collab.rs`: what is allowed in a show (`edit_locked`, `notes_locked`, `edit_refusal`, `control_refusal`, `link_down`, `shares_editing`), all "yes" for a show of this computer. `Store::host` names the show computer (from the `workspaces` list, kept across snapshots); `Store::remote` and `Store::collaboration` are the engine's last word.
@@ -11,6 +11,8 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 - A cue hotkey pressed with a remote window in front goes to the engine when a show open here uses it too, for a cue, a list or a cart (`App::fires_here`), else it is refused.
 - Notes half typed when a show locks are refused by the gate and kept as any refused notes are (`ui/notes_notice.rs`).
 - `ui/remote_strip.rs`: the strip under the menu bar, and the last refusal for 12 s; `as_last_seen` draws the list, cart, masthead's texts and sidebar while the link is down (dimmed, with `Look::at_rest` for the state colours); a list window and the inspector's window say it in their own foot. `ui/connect.rs`: the Connect to Show window, one for the app, drawn after the launcher or the workspaces.
+- `ui/show_files.rs` (`Tool::ShowFiles`, state in `settings::State::show_files`): choosing a cue's file from the show computer's folder, reached from `App::choose_file` for a remote show, so every way to choose one leads there and never to the system's dialog. `why_not` says why none can be chosen; it greys Choose in the inspector and the open window alike.
+  - Its table is Find Missing Files' (`missing_files::table_ground`, `cell_text`), only the rows in view made. Each asking has a number (`State::asked`), so an answer for a window closed or asked anew meanwhile is dropped; a list that could not be used for a while (`stale`) is read again before it can be.
 - `ui/leave.rs`: a remote window closes with no question once the last edit is answered (3 s at most); a quit waits as long. `Kind::DeleteForGood` and `DeleteList { last }` are the questions before a final delete; `App::take_in` takes them away when the show locks.
 - Why a show ended is a card like the alarm's, which takes no keys (`App::remote_ended`); with a show of this computer in Show Mode it is a footer line.
 - `ui/settings/collaboration.rs`: each tick and Forget has an id of its computer's key. By egui's own count they change as the code's time goes or a computer joins, and a click under way is lost or lands on another computer.
@@ -19,5 +21,5 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 - The engine listens on port 53100 only while a show is shared. The installer adds no firewall rule: it is per user and may not. Windows asks about `openlab-engine.exe` the first time it listens, for OSC already, and that answer covers this port too; the page says so.
 
 ## Tests and pictures
-- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does. `Pair::until` draws both.
-- `--example shots -- <folder> remote` draws a real join, a refusal and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
+- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does (`flow_a_` to `flow_f_`: choosing files). `Pair::until` draws both.
+- `--example shots -- <folder> remote` draws a real join, a refusal, choosing a file and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).
