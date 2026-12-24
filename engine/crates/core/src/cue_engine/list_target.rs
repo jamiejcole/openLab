@@ -33,8 +33,8 @@ pub struct ListAct {
 /// What came of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListActCame {
-    /// A GO on the list: what stood by there started.
-    Go { cue: CueId },
+    /// A GO on the list: what stood by there started, in the show or as an `audition`.
+    Go { cue: CueId, audition: bool },
     /// The cue that stood by is skipped while it is disarmed: the playhead moved on from it, and
     /// nothing started.
     Skipped { cue: CueId },
@@ -466,7 +466,8 @@ impl CueEngine {
         Some(if skipped {
             ListActCame::Skipped { cue }
         } else {
-            ListActCame::Go { cue }
+            let audition = false;
+            ListActCame::Go { cue, audition }
         })
     }
 
@@ -517,7 +518,8 @@ impl CueEngine {
                     }
                     return None;
                 };
-                self.note_act(by, list, ListActCame::Go { cue });
+                let audition = true;
+                self.note_act(by, list, ListActCame::Go { cue, audition });
                 Some(Begin {
                     cue,
                     at,

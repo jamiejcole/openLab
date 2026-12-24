@@ -181,7 +181,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         var blendsOff: Bool
     }
 
-    static let minSize = NSSize(width: 700, height: 480)
+    /// Wide enough that a region's route menu shows a short route and its display whole.
+    static let minSize = NSSize(width: 800, height: 480)
     /// The selected region's box: its labels, two number fields and the lock between them, then
     /// its four blend widths in a cross with the Auto box under them.
     static let regionBoxWidth: CGFloat = 420

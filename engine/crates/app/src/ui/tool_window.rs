@@ -102,8 +102,7 @@ impl Tool {
         match self {
             Self::Settings => Spec::sized(900.0, 710.0, 808.0, 710.0),
             Self::PatchEditor => Spec::sized(640.0, 540.0, 520.0, 460.0),
-            // The macOS window asks for less, but its contents hold it to this.
-            Self::StageEditor => Spec::sized(900.0, 700.0, 712.0, 480.0),
+            Self::StageEditor => Spec::sized(900.0, 700.0, 800.0, 480.0),
             // As high as their contents, which each gives.
             Self::RouteEditor => Spec::fixed(520.0, 317.0),
             Self::ResizeStage => Spec::fixed(340.0, 350.0),
