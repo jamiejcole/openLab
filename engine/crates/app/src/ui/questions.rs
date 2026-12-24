@@ -71,6 +71,16 @@ pub enum Kind {
         name: String,
         cues: Vec<String>,
     },
+    /// Whether to delete a template: asked over the window that manages them ([`sheet`]).
+    DeleteTemplate {
+        name: String,
+    },
+    /// Whether to replace a template: asked over the save sheet ([`sheet`]).
+    ReplaceTemplate {
+        name: String,
+    },
+    /// The sheet that saves the workspace as a template; the name is the question's text.
+    SaveTemplate(Box<super::templates::Saver>),
     /// Whether to run the open cue of the workspace that just opened.
     OpenCue {
         cue: CueId,
@@ -183,6 +193,7 @@ fn width(kind: &Kind) -> f32 {
         Kind::MissingFile(_) => 520.0,
         Kind::PasteProperties { .. } => 700.0,
         Kind::Recover { .. } => 380.0,
+        Kind::SaveTemplate(_) => super::templates::SAVE_WIDTH,
         k if alert(k).is_some() => ALERT_WIDTH,
         _ => PROMPT_WIDTH,
     }
@@ -205,7 +216,7 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         (20, 16, 16)
     } else if matches!(question.kind, Kind::QlabImport(_) | Kind::QlabNotes(_)) {
         (20, 18, 16)
-    } else if matches!(question.kind, Kind::MissingFile(_)) {
+    } else if matches!(question.kind, Kind::MissingFile(_) | Kind::SaveTemplate(_)) {
         (20, 16, 16)
     } else {
         (20, 20, 16)
@@ -220,7 +231,9 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         egui::Align2::CENTER_TOP,
         egui::vec2(0.0, super::window::MENU_BAR),
     );
-    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    // Esc is the replace question's while that is up over the save sheet.
+    let covered = matches!(&question.kind, Kind::SaveTemplate(s) if s.is_asking());
+    let escape = !covered && ctx.input(|i| i.key_pressed(Key::Escape));
     let modal = egui::Modal::new(egui::Id::unique("question"))
         .area(area)
         .frame(frame)
@@ -376,6 +389,21 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: Some(Reply::No),
         },
+        // Cancel first: Return, which may be the show's, deletes nothing; nor does Esc, the
+        // panic's, take the question away.
+        Kind::DeleteTemplate { name } => AlertSpec {
+            message: strings::templates::delete_text(name),
+            buttons: vec![
+                cancel,
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
+            ],
+            escape: None,
+        },
+        Kind::ReplaceTemplate { name } => AlertSpec {
+            message: strings::templates::replace_text(name),
+            buttons: vec![(strings::templates::REPLACE, Reply::Yes), cancel],
+            escape: Some(Reply::No),
+        },
         // As the save question: the action first, the way out without it, Cancel.
         Kind::CloseCue {
             playing, show_mode, ..
@@ -518,6 +546,9 @@ fn title(kind: &Kind) -> String {
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
         Kind::DeleteForGood { cues, .. } => strings::collab::delete_title(cues.len()),
         Kind::DeleteStage { name, .. } => strings::settings::delete_stage_title(name),
+        Kind::DeleteTemplate { .. } => strings::templates::DELETE_TITLE.to_owned(),
+        Kind::ReplaceTemplate { .. } => strings::templates::REPLACE_TITLE.to_owned(),
+        Kind::SaveTemplate(_) => strings::templates::SAVE_TITLE.to_owned(),
         Kind::OpenCue {
             number, workspace, ..
         } => strings::open_cue_title(number, workspace),
@@ -554,6 +585,15 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     }
     if let Kind::QlabImport(choices) = &mut question.kind {
         return super::qlab_import::contents(ui, choices);
+    }
+    if let Question {
+        kind: Kind::SaveTemplate(saver),
+        text,
+        new,
+        ..
+    } = question
+    {
+        return super::templates::save_sheet(ui, saver, text, new);
     }
     if let Kind::QlabNotes(notes) = &question.kind {
         return super::qlab_import::notes(ui, notes);
@@ -594,6 +634,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::MovePlayhead => {}
         Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}
         Kind::PasteProperties { .. } => {}
+        Kind::SaveTemplate(_) | Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } => {}
     }
     reply
 }

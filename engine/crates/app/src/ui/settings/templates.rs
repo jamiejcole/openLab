@@ -105,6 +105,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     Some(text.width().max(0.0)),
                 );
                 if response.clicked() {
+                    // What is typed is the type's shown until now: its field, drawn after this,
+                    // gives it up. A press has ended the typing, a screen reader's click has not.
+                    ui.memory_mut(eframe::egui::Memory::stop_text_input);
                     view.win.settings.template = Some(kind);
                 }
                 y += ROW;

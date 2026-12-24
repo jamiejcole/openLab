@@ -346,6 +346,8 @@ fn spec(kind: EffectKind) -> Spec {
         size,
         least,
         resizable: true,
+        floats: false,
+        takes_keys: true,
     }
 }
 

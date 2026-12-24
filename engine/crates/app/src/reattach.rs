@@ -6,7 +6,9 @@
 use std::collections::{HashSet, VecDeque};
 
 use openlab_core::WorkspaceId;
-use openlab_core::protocol::{ErrorCode, RecoveryChoice, RecoveryEntryInfo, Request, ResultData};
+use openlab_core::protocol::{
+    DocId, ErrorCode, RecoveryChoice, RecoveryEntryInfo, Request, ResultData, WorkspaceInfo,
+};
 
 use crate::client::{Answer, Call, Client, ClientEvent, DocKey, Failure};
 use crate::strings;
@@ -39,20 +41,42 @@ enum Step {
     Scan(Call),
 }
 
+/// What is opened again.
+#[derive(Clone, Debug, PartialEq)]
+enum Item {
+    Window(DocKey),
+    /// A workspace that had no window yet when its engine went (`Client::unshown`).
+    Unshown(WorkspaceInfo),
+}
+
 pub(crate) struct Reattach {
-    queue: VecDeque<DocKey>,
+    queue: VecDeque<Item>,
     step: Step,
     autosaves: Option<Vec<RecoveryEntryInfo>>,
     report: Reattached,
 }
 
+impl Reattach {
+    /// What the engine opened for a window that was not bound to it yet.
+    pub(crate) fn opened(self) -> Option<DocId> {
+        let (Step::Open(call) | Step::Bind(call, _)) = self.step else {
+            return None;
+        };
+        match call.take()?.ok()?.data? {
+            ResultData::Opened { doc } => Some(doc),
+            _ => None,
+        }
+    }
+}
+
 /// What is known of the window being bound.
 struct Window {
-    key: DocKey,
+    item: Item,
     id: WorkspaceId,
     name: String,
     path: Option<String>,
     dirty: bool,
+    maybe_template: bool,
     turned_down: HashSet<i64>,
 }
 
@@ -135,28 +159,31 @@ impl Client {
     /// Starts binding the windows that wait for it, if any.
     pub(crate) fn begin_reattach(&mut self) {
         self.begin_rejoins();
-        if self.reattach.is_some() || !self.is_reattaching() {
+        if self.reattach.is_some() || !(self.is_reattaching() || !self.lost.is_empty()) {
             return;
         }
         // Windows with a file first: an untitled one's autosave can name a show file, and that
         // file's own window must have it by then.
-        let (saved, untitled): (Vec<_>, Vec<_>) = self
-            .docs()
-            .iter()
-            .filter(|d| d.detached && !d.is_remote())
-            .map(|d| (d.key, d.store.document.path.is_some()))
+        let ours = |d: &&crate::client::Doc| d.detached && !d.is_remote();
+        let windows = self.docs().iter().filter(ours);
+        let (saved, untitled): (Vec<_>, Vec<_>) = windows
+            .map(|d| (Item::Window(d.key), d.store.document.path.is_some()))
+            .chain((self.unshown.iter()).map(|w| (Item::Unshown(w.clone()), w.path.is_some())))
             .partition(|(_, has_path)| *has_path);
         self.reattach = Some(Reattach {
-            queue: saved.into_iter().chain(untitled).map(|(k, _)| k).collect(),
+            queue: saved.into_iter().chain(untitled).map(|(i, _)| i).collect(),
             step: Step::Next,
             autosaves: None,
-            report: Reattached::default(),
+            report: Reattached {
+                failed: std::mem::take(&mut self.lost),
+                ..Reattached::default()
+            },
         });
     }
 
     pub(crate) fn advance_reattach(&mut self) {
         while let Some(mut job) = self.reattach.take() {
-            let Some(window) = job.queue.front().and_then(|key| self.window(*key)) else {
+            let Some(window) = job.queue.front().and_then(|item| self.window(item)) else {
                 if job.queue.pop_front().is_some() {
                     // Its window was closed meanwhile.
                     job.step = Step::Next;
@@ -174,19 +201,37 @@ impl Client {
                 }
                 Progress::On => self.reattach = Some(job),
                 // The engine went again: it starts over with the next connection.
-                Progress::Interrupted => return,
+                Progress::Interrupted => {
+                    self.lost = job.report.failed;
+                    return;
+                }
             }
         }
     }
 
-    fn window(&self, key: DocKey) -> Option<Window> {
+    fn window(&self, item: &Item) -> Option<Window> {
+        let key = match item {
+            Item::Window(key) => *key,
+            Item::Unshown(info) => {
+                return self.unshown.contains(info).then(|| Window {
+                    item: item.clone(),
+                    id: info.workspace_id,
+                    name: info.name.clone(),
+                    path: info.path.clone(),
+                    dirty: info.dirty,
+                    maybe_template: info.from_template,
+                    turned_down: HashSet::new(),
+                });
+            }
+        };
         let doc = self.doc(key).filter(|d| d.detached)?;
         Some(Window {
-            key,
+            item: item.clone(),
             id: doc.store.workspace().id,
             name: doc.name().to_owned(),
             path: doc.store.document.path.clone(),
             dirty: doc.store.document.dirty,
+            maybe_template: doc.maybe_template,
             turned_down: doc.turned_down.clone(),
         })
     }
@@ -244,7 +289,8 @@ impl Client {
         }
     }
 
-    /// Only an autosave holds a workspace never saved; one with no changes is a new one.
+    /// Only an autosave holds a workspace never saved, an untouched copy of a template included.
+    /// One with no changes that was no such copy is blank, and never a copy of the default.
     fn open_untitled(&mut self, job: &mut Reattach, window: &Window) -> Progress {
         let autosaves = job.autosaves.as_deref().unwrap_or_default();
         let mine = |e: &&RecoveryEntryInfo| e.workspace_id == window.id;
@@ -260,9 +306,16 @@ impl Client {
                     path_hash: entry.path_hash.clone(),
                     modified_ms: entry.modified_ms,
                 },
-                Source::Autosave,
+                // Untouched, it is as it was: no edit after the autosave is lost.
+                if window.dirty {
+                    Source::Autosave
+                } else {
+                    Source::File
+                },
             ),
-            None if !window.dirty => (Request::New {}, Source::File),
+            None if !window.dirty && !window.maybe_template => {
+                (Request::NewFromTemplate { name: None }, Source::File)
+            }
             None => {
                 self.fail(job, window, strings::REATTACH_NO_AUTOSAVE.to_owned());
                 return Progress::On;
@@ -279,10 +332,9 @@ impl Client {
         answer: Answer,
         source: Source,
     ) -> Progress {
-        let bound = |client: &Self, id| client.docs().iter().any(|d| !d.detached && d.id == id);
         let (id, source) = match answer {
             Ok(body) => match body.data {
-                Some(ResultData::Opened { doc }) if !bound(self, doc) => (doc, source),
+                Some(ResultData::Opened { doc }) if !self.is_taken(doc) => (doc, source),
                 _ => {
                     self.fail(job, window, strings::REATTACH_NOT_OPENED.to_owned());
                     return Progress::On;
@@ -291,10 +343,19 @@ impl Client {
             Err(Failure::NotConnected | Failure::Disconnected) => return Progress::Interrupted,
             Err(failure) => {
                 // Open in this run already (an attempt cut short): a dirty one is the autosave's.
+                // The engine may have it by another path to the same file: only then the disk is
+                // looked at, for this very show, which the engine has just read.
+                let same = |w: &&WorkspaceInfo| {
+                    w.path == window.path
+                        || w.workspace_id == window.id
+                            && (w.path.as_ref().zip(window.path.as_ref())).is_some_and(|(a, b)| {
+                                crate::ui::files::same_file(a.as_ref(), b.as_ref())
+                            })
+                };
                 let open = (failure.code() == Some(ErrorCode::AlreadyOpen))
-                    .then(|| self.workspaces.iter().find(|w| w.path == window.path))
+                    .then(|| self.workspaces.iter().find(same))
                     .flatten()
-                    .filter(|w| !bound(self, w.doc))
+                    .filter(|w| !self.is_taken(w.doc))
                     .map(|w| (w.doc, w.dirty));
                 match open {
                     Some((doc, true)) if window.dirty => (doc, Source::Autosave),
@@ -306,7 +367,17 @@ impl Client {
                 }
             }
         };
-        self.bind(window.key, id);
+        match &window.item {
+            Item::Window(key) => self.bind(*key, id),
+            Item::Unshown(info) => {
+                self.unshown.retain(|w| w != info);
+                let listed = self.workspaces.iter().find(|w| w.doc == id).cloned();
+                self.connect(listed.unwrap_or_else(|| WorkspaceInfo {
+                    doc: id,
+                    ..info.clone()
+                }));
+            }
+        }
         match source {
             Source::File => {}
             Source::Autosave => job.report.restored.push(window.name.clone()),
@@ -318,7 +389,10 @@ impl Client {
     }
 
     fn fail(&mut self, job: &mut Reattach, window: &Window, why: String) {
-        self.drop_doc(window.key);
+        match &window.item {
+            Item::Window(key) => self.drop_doc(*key),
+            Item::Unshown(info) => self.unshown.retain(|w| w != info),
+        }
         job.report.failed.push((window.name.clone(), why));
         job.queue.pop_front();
         job.step = Step::Next;

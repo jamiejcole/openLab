@@ -48,6 +48,9 @@ impl CueEngine {
             self.step(cue, at, cx);
             self.drain(cx);
         }
+        // A cue reached by a continue can have been panicked, its tail with a fade that ends
+        // within the horizon.
+        self.end_tails(cx);
     }
 
     fn earliest_due(&self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {

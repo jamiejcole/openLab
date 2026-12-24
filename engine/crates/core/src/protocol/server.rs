@@ -364,6 +364,10 @@ pub struct WorkspaceInfo {
     /// doc never saved. Absent from an engine that predates it: read as `null`.
     #[serde(default)]
     pub path_hash: Option<String>,
+    /// Copied from a template and never saved: not blank, though `dirty` may be false. Its
+    /// autosave is written as it opens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_template: bool,
     /// The show computer's name, for a workspace that is another computer's (NET-06; its `path`
     /// is `null`). Absent: one of this computer's.
     #[serde(default, skip_serializing_if = "Option::is_none")]

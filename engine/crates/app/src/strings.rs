@@ -21,6 +21,7 @@ pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
+pub mod templates;
 pub mod timecode;
 
 pub use problems::{
@@ -32,6 +33,7 @@ pub const APP_NAME: &str = "openLab";
 // Taking workspaces up again after the engine went
 pub const REATTACH_NO_AUTOSAVE: &str =
     "It was never saved and has no autosave, so there is nothing to reopen.";
+pub const REATTACH_NOT_SEEN: &str = "The engine stopped before its window came. Open it again, or look in File > Recover Autosaves.";
 pub const REATTACH_NOT_OPENED: &str =
     "The engine did not open it. Try opening it again with File > Open.";
 
@@ -338,6 +340,11 @@ pub fn action(action: Action) -> &'static str {
         Action::FindNext => "Find Next",
         Action::FindPrevious => "Find Previous",
         Action::NewFromQlab => "New from QLab Workspace...",
+        Action::ChooseTemplate => menu::NEW_FROM_TEMPLATE,
+        Action::FromTemplate(_) => menu::TEMPLATES_NEW,
+        Action::SaveAsTemplate | Action::StoreTemplate => menu::SAVE_AS_TEMPLATE,
+        Action::ManageTemplates => menu::MANAGE_TEMPLATES,
+        Action::ListTemplates | Action::TemplateReturn => menu::TEMPLATES,
         Action::CopyMedia => "Copy Media into Show Folder",
         Action::FindMissing => "Find Missing Files...",
         Action::Preferences => "Preferences...",

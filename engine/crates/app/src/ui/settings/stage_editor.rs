@@ -1086,18 +1086,11 @@ fn save_grid(view: &mut View<'_>, editor: &Editor, scene: &Scene<'_>) {
     ));
 }
 
-/// Writes the grid beside its place and then into it, so a write that fails leaves no half file.
 fn write_grid(path: &Path, width: u32, height: u32, light: bool) -> Result<(), String> {
     let bytes = stage_tools::grid_png(width, height, light)
         .ok_or_else(|| words::GRID_TOO_BIG.to_owned())?;
-    let mut name = path.as_os_str().to_owned();
-    name.push(".part");
-    let part = PathBuf::from(name);
-    let written = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
-    written.map_err(|why| {
-        let _ = std::fs::remove_file(&part);
-        words::grid_not_saved(&why.to_string())
-    })
+    crate::ui::files::write_whole(path, |part| std::fs::write(part, bytes))
+        .map_err(|why| words::grid_not_saved(&why.to_string()))
 }
 
 /// What became of a grid image being written.

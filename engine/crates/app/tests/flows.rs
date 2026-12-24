@@ -9732,6 +9732,25 @@ fn cues_are_renumbered_with_a_prefix_and_a_suffix() {
     assert_eq!(numbers, ["A10b", "A15b"]);
 }
 
+/// A show asked for by another path to its file is the one open: its window comes forward.
+#[cfg(unix)]
+#[test]
+fn an_open_show_asked_for_through_a_link_comes_forward() {
+    let mut s = Screen::workspace();
+    let show = s.dir.path().join("Tonight.openlab");
+    s.picks.borrow_mut().push_back(show);
+    s.key(CTRL | Modifiers::SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+    let link = s.dir.path().join("link");
+    std::os::unix::fs::symlink(s.dir.path(), &link).unwrap();
+    s.commands.clear();
+    s.hand_over(vec![link.join("Tonight.openlab")]);
+    s.until("its window", |s| {
+        s.commands.contains(&egui::ViewportCommand::Focus)
+    });
+    assert_eq!(s.h.state().windows().len(), 1);
+}
+
 // Video effects and blend modes (VID-10): the Video FX tabs, on the show the macOS app's tests open.
 
 /// The cues of `mac/TestShows/VideoEffects`, by row.

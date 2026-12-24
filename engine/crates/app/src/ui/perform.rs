@@ -115,6 +115,9 @@ impl App {
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
                     refused = true;
+                    if let Some(window) = self.window_mut(key) {
+                        window.refusals += 1;
+                    }
                     self.refuse(key, text);
                 }
                 Do::RefuseHostOnly => {
@@ -284,7 +287,7 @@ impl App {
 
     /// Every show of this computer panics, and another computer's whose window it was asked in, if
     /// this one may; its window says why not.
-    fn panic(&mut self, key: Option<DocKey>) {
+    pub(super) fn panic(&mut self, key: Option<DocKey>) {
         self.client.panic();
         if let Some(key) = key.filter(|k| self.doc(*k).is_some_and(Doc::is_remote)) {
             self.client.transport(key, TransportAction::Panic);
@@ -908,8 +911,11 @@ impl App {
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
             // typed, and in Show Mode nothing typed there goes into the running show.
-            let settings = !matches!(action, Action::Save | Action::SaveAs)
-                && !self.doc(key).is_some_and(Doc::show_mode);
+            let saves = matches!(
+                action,
+                Action::Save | Action::SaveAs | Action::StoreTemplate
+            );
+            let settings = !saves && !self.doc(key).is_some_and(Doc::show_mode);
             if let Some(window) = self.window_mut(key) {
                 let editors = !matches!(action, Action::ShowMode);
                 let fields = settings && window.settings.ask_end(editors);
@@ -1027,6 +1033,11 @@ impl App {
             Action::ForgetRecent(at) => return self.prefs.forget(at),
             Action::Recover => return self.recover(false),
             Action::NewFromQlab => return self.new_from_qlab(),
+            Action::ChooseTemplate => return self.choose_template(),
+            Action::ManageTemplates => return self.manage_templates(),
+            Action::ListTemplates => return self.list_templates(),
+            Action::FromTemplate(at) => return self.open_listed(at),
+            Action::TemplateReturn => return self.template_return(),
             Action::Panic => return self.panic(key),
             Action::Connect => {
                 if self.connect_blocked() {
@@ -1096,6 +1107,14 @@ impl App {
             Action::Save | Action::SaveAs => {
                 if !self.types_first(ctx, &[key], Some(key), action) {
                     self.save(key, action == Action::SaveAs, false);
+                }
+            }
+            Action::SaveAsTemplate => self.save_as_template(key),
+            Action::StoreTemplate => {
+                // What was refused is counted: the sheet says it, and nothing is saved.
+                if !self.types_first(ctx, &[key], Some(key), action) || self.after_typing.is_none()
+                {
+                    self.store_template(key);
                 }
             }
             Action::Find | Action::FindNext | Action::FindPrevious => {
@@ -1424,6 +1443,14 @@ impl App {
         reply: Reply,
     ) {
         let yes = reply == Reply::Yes;
+        // The save sheet stays until its template is saved.
+        if matches!(question.kind, Kind::SaveTemplate(_)) {
+            if let (Some(key), true) = (doc, yes) {
+                self.questions.push_front((doc, question));
+                self.act(ctx, Some(key), Action::StoreTemplate);
+            }
+            return;
+        }
         // Asks again with why it cannot be.
         let mut again = None;
         // The sheet stays up after what it was asked for (Save Notes).
@@ -1431,6 +1458,8 @@ impl App {
         match &question.kind {
             // The stage's is asked, and answered, over the settings window.
             Kind::Problem { .. } | Kind::DeleteStage { .. } => {}
+            // Asked and answered over their own window, or above.
+            Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } | Kind::SaveTemplate(_) => {}
             Kind::QuitPlaying
             | Kind::ClosePlaying
             | Kind::CloseShowMode { .. }

@@ -15,7 +15,8 @@
       "name": "Untitled",
       "path": null,
       "dirty": false,
-      "path_hash": null
+      "path_hash": null,
+      "from_template": true
     },
     {
       "doc": 5,

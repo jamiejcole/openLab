@@ -197,8 +197,9 @@ pub struct Window {
     /// `new_drag` as the list windows are told of it, and it as a list window is given it.
     pub carried: Option<super::carry::Carried>,
     pub foreign: Option<super::carry::Foreign>,
-    /// Where the Timecode Status window floats on the screen, and the list windows are.
-    pub float: Option<egui::Rect>,
+    /// Where the Timecode Status window and the template windows float on the screen, and the
+    /// list windows are.
+    pub float: Vec<egui::Rect>,
     pub list_rects: Vec<egui::Rect>,
     /// The empty tile of the cart shown that was chosen: where a new or pasted cue goes.
     pub chosen_tile: Option<CartPosition>,
@@ -224,6 +225,14 @@ pub struct Window {
     pub midi_asked: bool,
     /// The audio input devices were asked for.
     pub inputs_asked: bool,
+    /// The templates, as the File menu lists them.
+    pub templates: super::templates::Menu,
+    /// How many typed values were refused here, and how many had been, the engine's refusals of
+    /// edits with them, before the press or the menu there is now ([`Self::note_refusals`]).
+    pub(super) refusals: u64,
+    pub(super) refusals_before: u64,
+    /// The footer has said that the default template could not be copied.
+    pub(super) told_template_fallback: bool,
     pub find: super::find::State,
     pub load_bar: super::load_bar::State,
     /// A list to show as soon as the engine has made it.
@@ -311,7 +320,7 @@ impl Window {
             front: None,
             asking: false,
             fitted: std::collections::HashMap::new(),
-            inspector: inspector::State::default(),
+            inspector: inspector::State::of(doc.key),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.
             elapsed: [true; 3],
@@ -327,7 +336,7 @@ impl Window {
             new_drag: None,
             carried: None,
             foreign: None,
-            float: None,
+            float: Vec::new(),
             list_rects: Vec::new(),
             chosen_tile: None,
             tile_under: None,
@@ -343,6 +352,10 @@ impl Window {
             midi_wait: None,
             midi_asked: false,
             inputs_asked: false,
+            templates: super::templates::Menu::default(),
+            refusals: 0,
+            refusals_before: 0,
+            told_template_fallback: false,
             find: super::find::State::default(),
             load_bar: super::load_bar::State::default(),
             show_list_when_made: None,
@@ -643,6 +656,16 @@ impl Window {
 
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
         self.selection.in_order(&doc.store)
+    }
+
+    /// The press that opens a menu ends the typing, which the Mac's does not: a value refused by
+    /// it is still one typed as what the menu asks for begins.
+    pub(super) fn note_refusals(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let pressing = ctx
+            .input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
+        if !pressing && !egui::Popup::is_any_open(ctx) {
+            self.refusals_before = self.refusals + doc.edits_refused;
+        }
     }
 }
 

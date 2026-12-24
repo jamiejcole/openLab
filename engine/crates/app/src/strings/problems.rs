@@ -411,6 +411,10 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."
         }
+        // The engine's sentence under it says what opened, which template was not used and why.
+        "template_unavailable" => {
+            "Put the default template back, or choose another in File > Saved Templates > Organize Templates."
+        }
         "undo_left_out" => {
             "Part of that undo or redo was left out, as somebody else has changed the same cues since."
         }
@@ -438,7 +442,7 @@ pub fn output_effects(code: &str) -> Option<&'static str> {
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 12] = [
+const DETAIL_NOTICES: [&str; 13] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -451,6 +455,7 @@ const DETAIL_NOTICES: [&str; 12] = [
     "patch_no_device",
     "mixer_patches_exhausted",
     "network_send_failed",
+    "template_unavailable",
 ];
 
 /// Straight double quotes made curly, in pairs.
@@ -467,6 +472,11 @@ fn curly_quotes(text: &str) -> String {
             }
         })
         .collect()
+}
+
+/// The engine's own words as a sentence, its quotes curly.
+pub(super) fn engine_sentence(text: &str) -> String {
+    sentence(text, true)
 }
 
 /// The engine's English as a sentence of the list: a first word in lower case capitalised, and a

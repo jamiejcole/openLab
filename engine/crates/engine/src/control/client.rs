@@ -181,6 +181,9 @@ impl Control {
     /// A client message: app-scope ones first, whoever sends them; the rest act on the doc the
     /// sender is bound to.
     fn client(&mut self, from: Addr, message: ClientMessage, to: &ReplyTx) -> Flow {
+        if matches!(message, ClientMessage::Goodbye { shutdown: true }) {
+            self.eng.quitting = true;
+        }
         let message = match self.app_scope(from, message, to) {
             Ok(flow) => return flow,
             Err(message) => message,

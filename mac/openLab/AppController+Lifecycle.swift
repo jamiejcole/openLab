@@ -52,7 +52,8 @@ extension AppController {
             noteRecent(url)
             startOpenCue(of: doc, skipped: skip)
         } else if case .failure(.engine(.alreadyOpen, _)) = result,
-            let doc = session.workspaces.first(where: { $0.path == url.path })?.doc
+            let same = await EngineSession.first(of: session.openPaths, sameFileAs: url.path),
+            let doc = session.workspaces.first(where: { $0.host == nil && $0.path == same })?.doc
         {
             show(doc)
         }
@@ -329,7 +330,7 @@ extension AppController {
     }
 
     /// Typed-in inspector edits go to the engine before a save, close or quit looks at the workspace.
-    private func commitEdits(_ doc: ModelID) async -> Bool {
+    func commitEdits(_ doc: ModelID) async -> Bool {
         await windows[doc]?.commitPendingEdits() ?? true
     }
 

@@ -3242,6 +3242,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             path_hash: Some("0123456789abcdef".into()),
+            from_template: false,
             host: None,
         },
         WorkspaceInfo {
@@ -3251,6 +3252,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            from_template: true,
             host: None,
         },
         // Another computer's show, joined from here.
@@ -3261,6 +3263,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            from_template: false,
             host: Some("Booth".into()),
         },
     ]

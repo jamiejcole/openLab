@@ -595,6 +595,7 @@ mod tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
                 host: None,
             }],
         }));
@@ -762,6 +763,7 @@ mod tap_tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
                 host: None,
             }],
         }));

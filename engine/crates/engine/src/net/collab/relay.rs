@@ -1047,6 +1047,7 @@ impl Show {
             path: None,
             dirty: document.dirty,
             path_hash: None,
+            from_template: false,
             host: Some(self.listed.host.clone()),
         }
     }

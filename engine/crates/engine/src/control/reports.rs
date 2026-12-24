@@ -74,6 +74,7 @@ impl Control {
                     .map(|p| p.to_string_lossy().into_owned()),
                 dirty: d.is_dirty(),
                 path_hash: d.show_path.as_deref().map(crate::persist::path_key),
+                from_template: d.is_only_copy(),
                 host: None,
             })
             .collect()

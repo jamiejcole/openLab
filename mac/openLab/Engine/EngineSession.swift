@@ -113,6 +113,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         detached = []
         workspaces = []
         pendingCovers = [:]
+        openedNames = [:]
         listed = []
         offeredAutosaves = [:]
         storesChanged.send()
@@ -144,6 +145,36 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         if case .failure(.recoveryOffered(_, _, let ms)) = result { offeredAutosaves[path] = ms }
         if recovery != nil { offeredAutosaves[path] = nil }
         return result
+    }
+
+    /// A new workspace copied from a template, nil for a blank one.
+    func newWorkspace(template name: String?) async -> Result<ModelID, EngineError> {
+        await opened(docRequest(.newFromTemplate(name: name)), name: name)
+    }
+
+    func listTemplates() async -> Result<TemplateListing, EngineError> {
+        switch await appClient.send({ .request(id: $0, .listTemplates) }) {
+        case .success(let ok):
+            if case .templates(let entries, let name, let folder, let warning)? = ok.data {
+                return .success(
+                    TemplateListing(
+                        entries: entries, defaultName: name, warning: warning, folder: folder, known: true))
+            }
+            return .failure(.encoding("list_templates result has no list"))
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    func setDefaultTemplate(_ name: String?) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .setDefaultTemplate(name: name)) }.map { _ in () }
+    }
+
+    func renameTemplate(_ name: String, to newName: String) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .renameTemplate(name: name, newName: newName)) }.map { _ in () }
+    }
+
+    func deleteTemplate(_ name: String) async -> Result<Void, EngineError> {
+        await appClient.send { .request(id: $0, .deleteTemplate(name: name)) }.map { _ in () }
     }
 
     /// What a QLab 5 workspace file converts to; opens nothing.
@@ -461,11 +492,19 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     /// A `new` / `open` result: the new doc, or the autosave offer that opened nothing.
-    private func opened(_ result: Result<OkBody, EngineError>, path: String? = nil) -> Result<ModelID, EngineError> {
-        result.flatMap { ok in
+    /// `name`: what the doc is called until the engine says (a file's own name without one).
+    private func opened(
+        _ result: Result<OkBody, EngineError>, path: String? = nil, name: String? = nil
+    ) async -> Result<ModelID, EngineError> {
+        switch result {
+        case .failure(let e): return .failure(e)
+        case .success(let ok):
             switch ok.data {
             case .opened(let doc)?:
-                ensureStore(doc, openedPath: path)
+                openedNames[doc] =
+                    name ?? path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
+                    ?? loc("launcher.new")
+                await ensureStore(doc, openedPath: path)
                 return .success(doc)
             case .recoveryOffer(let path, let name, let modified)?:
                 return .failure(.recoveryOffered(path: path, workspaceName: name, modifiedMs: modified))
@@ -538,13 +577,13 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// path (`alreadyOpen`), so a second store would leave that window failed. `openedPath` is the
     /// path asked for, since the engine sends the `result` before the `workspaces` list that names
     /// the doc. A new or other file's doc is nobody's.
-    private func ensureStore(_ doc: ModelID, openedPath: String?) {
+    private func ensureStore(_ doc: ModelID, openedPath: String?) async {
         guard stores[doc] == nil else { return }
-        if let openedPath, !detached.isEmpty || reattachTask != nil,
-            detached.contains(where: { $0.info.path.map { Self.samePath($0, openedPath) } ?? false })
-        {
+        if let openedPath, await Self.first(of: detached.compactMap(\.info.path), sameFileAs: openedPath) != nil {
             return
         }
+        // Made meanwhile, while the disk was asked.
+        guard stores[doc] == nil else { return }
         makeStore(doc)
         if let openedPath { openedPaths[doc] = openedPath }
         storesChanged.send()
@@ -559,9 +598,31 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     func takeOpenedPath(_ doc: ModelID) -> String? { openedPaths.removeValue(forKey: doc) }
     var openedPathCount: Int { openedPaths.count }
 
+    /// What each doc this app opened was asked for as, for one lost before the engine named it.
+    private var openedNames: [ModelID: String] = [:]
+
+    /// The files of this computer's open shows: another's path names no file here.
+    var openPaths: [String] { workspaces.filter { $0.host == nil }.compactMap(\.path) }
+
+    /// The first of `paths` that leads to the file at `path`: by its spelling, else (through a link,
+    /// say) by the file itself, asked off the main thread as a disk can stall.
+    static func first(of paths: [String], sameFileAs path: String) async -> String? {
+        if let same = paths.first(where: { samePath($0, path) }) { return same }
+        guard !paths.isEmpty else { return nil }
+        return await Task.detached { paths.first { sameFile($0, path) } }.value
+    }
+
+    /// Whether two paths lead to one file, links followed. It looks at the disk.
+    nonisolated static func sameFile(_ a: String, _ b: String) -> Bool {
+        if samePath(a, b) { return true }
+        var (one, other) = (stat(), stat())
+        guard stat(a, &one) == 0, stat(b, &other) == 0 else { return false }
+        return one.st_dev == other.st_dev && one.st_ino == other.st_ino
+    }
+
     /// The engine's path equality, close enough: NFC and case-insensitive. A false "same" only
     /// defers a store to the end of the reattach.
-    static func samePath(_ a: String, _ b: String) -> Bool {
+    nonisolated static func samePath(_ a: String, _ b: String) -> Bool {
         a.precomposedStringWithCanonicalMapping.lowercased() == b.precomposedStringWithCanonicalMapping.lowercased()
     }
 
@@ -621,6 +682,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     private func dropStore(_ doc: ModelID) {
         guard let store = stores.removeValue(forKey: doc) else { return }
         openedPaths[doc] = nil
+        openedNames[doc] = nil
         remoteEnds[doc] = nil
         order.removeAll { $0 == doc }
         store.client.stop()
@@ -649,6 +711,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         order = []
         pendingCovers = [:]  // doc ids of the old run
         openedPaths = [:]
+        openedNames = [:]
         remoteEnds = [:]
         leftDocs = []
         listed = []
@@ -662,7 +725,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         let known = store.document != nil ? store.document?.path : listed?.path
         // Another computer's show has no file here, only that file's name.
         let path = store.isRemote ? nil : known
-        let stored = store.model?.name ?? listed?.name ?? ""
+        let stored = store.model?.name ?? listed?.name ?? openedNames[doc] ?? ""
         return WorkspaceInfo(
             doc: doc, workspaceId: store.model?.id ?? listed?.workspaceId ?? ModelID(""),
             name: store.isRemote ? WorkspaceInfo.shownName(stored: stored, path: known) : stored,
@@ -670,6 +733,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             dirty: store.document?.dirty ?? listed?.dirty ?? false,
             // The listed hash is of the listed path: a newer path (a save as not listed yet) has none.
             pathHash: path != nil && path == listed?.path ? listed?.pathHash : nil,
+            // Not listed yet: it may be one, so it is never taken for a blank workspace.
+            fromTemplate: listed?.fromTemplate ?? true,
             host: store.remote?.host ?? listed?.host)
     }
 
@@ -844,7 +909,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
                 // Opened in this run already (a reattach cut short, or another client): take it.
                 // A restored autosave opens dirty, the saved file clean: a window with unsaved
                 // changes bound to a clean doc lost them (#337).
-                if let listed = workspaces.first(where: { $0.path.map { Self.samePath($0, path) } ?? false }),
+                let same = await Self.first(of: openPaths, sameFileAs: path)
+                if let same, let listed = workspaces.first(where: { $0.host == nil && $0.path == same }),
                     stores[listed.doc] == nil
                 {
                     let source: Source = !info.dirty ? .file : listed.dirty ? .autosave : .fileEditsLost
@@ -855,7 +921,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             case .failure(let e): return .failed(Self.describe(e))
             }
         }
-        // Untitled: only its autosave holds it (a clean one is an empty new workspace).
+        // The engine went before it had said anything of it: which autosave is its is not known.
+        if info.workspaceId == ModelID("") { return .failed(loc("engine.reattach.notSeen")) }
+        // Untitled: only its autosave holds it. The engine writes one for an untouched copy of a
+        // template too, so a clean one with none is blank unless the list says it was a copy.
         if recovery == nil {
             switch await scanRecovery() {
             case .success(let entries): recovery = entries
@@ -871,8 +940,9 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         if let entry {
             request = .openRecovery(
                 workspaceId: entry.workspaceId, pathHash: entry.pathHash, modifiedMs: entry.modifiedMs)
-        } else if !info.dirty {
-            request = .new
+        } else if !info.dirty, !info.fromTemplate {
+            // Not `new`: that would copy whatever template is the default now.
+            request = .newFromTemplate(name: nil)
         } else {
             return .failed(loc("engine.reattach.noAutosave"))
         }
@@ -881,7 +951,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             if let doc = ok.data?.openedDoc, stores[doc] == nil {
                 var cover = AutosaveCover()
                 if let entry { cover.load(entry) }
-                return .bound(doc, request == .new ? .file : .autosave, cover: cover)
+                // A clean one came back whole: only edits can be newer than the autosave.
+                return .bound(doc, info.dirty ? .autosave : .file, cover: cover)
             }
             return .failed(loc("engine.reattach.noDoc"))
         case .failure(.notConnected), .failure(.disconnected): return .interrupted

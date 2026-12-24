@@ -191,6 +191,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// Carries a refusal's reason to the workspace's footer and show log while a show runs, when this
     /// window must not come in front of it.
     var onQuietRefusal: (String) -> Void = { _ in }
+    /// The workspace templates page's button: opens the window that manages them.
+    var onManageTemplates: (() -> Void)?
+    /// That page, which names the default template, is shown: the app gives it the listing.
+    var onShowTemplates: (() -> Void)?
+    /// Which template a new workspace copies; hidden until the engine has said.
+    let defaultTemplateLabel = NSTextField(labelWithString: "")
+    /// That page is on show in an open window.
+    var showsTemplates: Bool { window?.isVisible == true && shownPage == .workspaceTemplates }
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     /// The footer's Import and Export buttons, and what they use (`+Transfer`).
@@ -342,6 +350,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for pane in panes { pane.messageLabel.stringValue = "" }
         model.keyRefusal = nil
         render()
+        if shownPage == .workspaceTemplates { onShowTemplates?() }
     }
 
     func windowDidResignKey(_ notification: Notification) { endKeyCapture() }
@@ -402,6 +411,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // No caret in a field: the next Space (GO, in an operator's hands) would replace its text. One
         // typed in already keeps it: opening the window again is not leaving the field.
         if !fieldWithCaretIsTyped { window?.makeFirstResponder(nil) }
+        if showsTemplates { onShowTemplates?() }
         return Task {
             await model.refresh()
             await videoPane.refresh()
@@ -426,6 +436,33 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     // MARK: Building
 
+    private func buildWorkspaceTemplatesTab() -> NSView {
+        let note = NSTextField(wrappingLabelWithString: loc("settings.workspaceTemplates.note"))
+        let manage = NSButton(
+            title: loc("settings.workspaceTemplates.manage"), target: self, action: #selector(manageTemplatesClicked))
+        manage.setAX(AX.settingsManageTemplates)
+        // A long name is cut in its middle, whole in the tooltip, and never widens the window.
+        defaultTemplateLabel.lineBreakMode = .byTruncatingMiddle
+        defaultTemplateLabel.setContentCompressionResistancePriority(.init(1), for: .horizontal)
+        defaultTemplateLabel.setAX(AX.settingsDefaultTemplate)
+        defaultTemplateLabel.isHidden = true
+        let column = NSStackView(views: [note, defaultTemplateLabel, manage])
+        column.orientation = .vertical
+        column.alignment = .leading
+        column.spacing = 12
+        return column
+    }
+
+    /// Names the default template on the Saved Templates page.
+    func show(templates listing: TemplateListing) {
+        let text = listing.defaultShown.map { String(format: loc("settings.workspaceTemplates.default"), $0) }
+        defaultTemplateLabel.stringValue = text ?? ""
+        defaultTemplateLabel.toolTip = text
+        defaultTemplateLabel.isHidden = text == nil
+    }
+
+    @objc private func manageTemplatesClicked() { onManageTemplates?() }
+
     private func buildContent() -> NSView {
         let general = buildGeneralTab()
 
@@ -435,6 +472,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, midiControlsPane, "midiControls"),
             (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), nil, "oscControls"),
             (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, templatesPane, "cueTemplates"),
+            (
+                loc(SettingsPage.workspaceTemplates.titleKey), buildWorkspaceTemplatesTab(), nil, "workspaceTemplates"
+            ),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), nil, "audio"),
             (loc(SettingsPage.audioInputs.titleKey), inputsPane.view, inputsPane, "audioInputs"),
             (loc(SettingsPage.osc.titleKey), buildOscTab(), nil, "osc"),

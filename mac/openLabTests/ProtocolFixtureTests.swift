@@ -737,6 +737,7 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .workspaces(let listed) = try ServerMessage.decode(try Fixtures.text("server", "workspaces"))
         else { return XCTFail("workspaces") }
         XCTAssertEqual(listed.map(\.pathHash), ["0123456789abcdef", nil, nil])
+        XCTAssertEqual(listed.map(\.fromTemplate), [false, true, false])
         XCTAssertEqual(listed.map(\.host), [nil, nil, "Booth"], "the last is another computer's show")
         let closed = try ServerMessage.decode(#"{"type":"closed","doc":4}"#)
         guard case .closed(let d) = closed else { return XCTFail() }

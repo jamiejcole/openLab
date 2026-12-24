@@ -52,6 +52,7 @@ mod show_tools;
 mod sidebar;
 pub mod status;
 pub mod svg;
+pub mod templates;
 pub mod theme;
 pub mod timecode_status;
 pub mod tool_window;
@@ -171,8 +172,10 @@ pub struct App {
     started: Instant,
     /// The launcher is shown beside the open workspaces (Window > Launcher Window).
     launcher_open: bool,
-    /// The recent workspace the launcher has selected.
-    launcher_row: Option<usize>,
+    /// The launcher's tab, and what is selected in its lists.
+    launcher_chosen: launcher::Chosen,
+    /// The workspace templates, and the windows about them.
+    templates: templates::State,
     /// Whether the recent workspaces' files are there, and the list last looked at; none
     /// while the launcher is not shown, so it looks again each time it shows.
     recent_check: RecentCheck,
@@ -193,6 +196,8 @@ pub struct App {
     fronts: tool_window::Fronts,
     /// The launch choice has been carried out, once an engine answered.
     launched: bool,
+    /// Which open workspace a file asked for is, while that is found out.
+    seeking: Option<mpsc::Receiver<Option<DocKey>>>,
     /// Saved workspaces the launch is reopening, and why those that could not be were not.
     restoring: Vec<String>,
     not_restored: Vec<String>,
@@ -256,7 +261,8 @@ impl App {
             copied: false,
             started: Instant::now(),
             launcher_open: false,
-            launcher_row: None,
+            launcher_chosen: launcher::Chosen::default(),
+            templates: templates::State::default(),
             recent_check,
             launcher_checked: None,
             launcher_listed: Vec::new(),
@@ -270,6 +276,7 @@ impl App {
             timecode_status: timecode_status::Shared::default(),
             fronts: tool_window::Fronts::default(),
             launched: false,
+            seeking: None,
             restoring: Vec::new(),
             not_restored: Vec::new(),
             open_cues: Vec::new(),
@@ -434,15 +441,21 @@ impl App {
         // Show Mode leaves no sheet up that could change the show, and whose Space is not GO.
         self.questions.retain(|(doc, question)| {
             let doc = doc.and_then(|key| client.doc(key));
-            !(question.takes_keys() && doc.is_some_and(Doc::show_mode))
+            let edits = question.takes_keys() || matches!(question.kind, Kind::SaveTemplate(_));
+            !(edits && doc.is_some_and(Doc::show_mode))
         });
         self.place_first_window(ctx);
+        if let Some(found) = self.seeking.as_ref().and_then(|s| s.try_recv().ok()) {
+            self.seeking = None;
+            self.bring_forward = found.filter(|key| self.client.doc(*key).is_some());
+        }
         if showing && let Some(ended) = self.remote_ended.take() {
             self.tell_shows(&ended);
         }
         if let Some(key) = self.bring_forward.take() {
             self.focus(ctx, key);
         }
+        self.follow_templates();
         self.open_cues_next();
         self.restored();
         self.leave_next(ctx);
@@ -655,23 +668,32 @@ impl App {
             .as_ref()
             .map(|(text, at)| launcher::Notice { text, forget: *at });
         // A question over the list has its Return and arrows.
-        let keys = beside || self.questions.is_empty();
-        let mut row = self.launcher_row;
+        // An open menu, a template tile's too, has them all.
+        let keys = (beside || self.questions.is_empty()) && !controls::menu_open(ui.ctx());
+        let templates = self.template_items();
+        let lists = launcher::Lists {
+            recent: &recent,
+            notice,
+            templates: &templates,
+            known: self.templates.listing.known,
+            covered: self.templates.takes_return(),
+        };
+        let mut selected = self.launcher_chosen.clone();
         let chosen = CentralPanel::default()
             .frame(Frame::new().fill(look.window))
             .show(ui, |ui| {
-                launcher::show(
-                    ui,
-                    &recent,
-                    notice,
-                    (ready, connect),
-                    (busy, keys),
-                    &mut row,
-                )
+                launcher::show(ui, lists, (ready, connect), (busy, keys), &mut selected)
             })
             .inner;
-        self.launcher_row = row;
+        self.launcher_chosen = selected;
         if !beside {
+            let room = ui.ctx().content_rect();
+            let taken = self.template_windows(ui.ctx(), room, None);
+            for press in taken.presses {
+                if let Press::Act(action) = press {
+                    self.act(ui.ctx(), None, action);
+                }
+            }
             self.ask(ui.ctx(), None);
             self.show_notes_notices(ui.ctx(), None);
         }
@@ -820,6 +842,7 @@ impl App {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
+            window.note_refusals(&ctx, doc);
             // A drag or an open menu works on the selected cues, as typing does.
             let recording = doing.recording || doing.capture;
             let held = typing
@@ -915,10 +938,14 @@ impl App {
                 connect: !showing,
                 now,
             };
+            let status = (self.timecode_status.float_rect).filter(|_| self.timecode_status.open);
             view.win.float = self
-                .timecode_status
-                .float_rect
-                .filter(|_| self.timecode_status.open);
+                .templates
+                .floats
+                .iter()
+                .copied()
+                .chain(status)
+                .collect();
             let alarm = self.alarm.as_ref().or(self.remote_ended.as_ref());
             window::show(ui, &mut view, alarm);
             if hosts_preferences {
@@ -972,22 +999,18 @@ impl App {
             let presses = std::mem::take(&mut self.timecode_status.keys);
             self.held.window(self.timecode_status.has_keys);
             if let Some((to, front, _)) = keys_to {
-                // A list window's keys act in it, while it is still open.
-                let list = match front {
-                    tool_window::Front::List { id, .. } => Some(id).filter(|id| {
-                        (self.windows.iter())
-                            .any(|w| w.key == to && w.list_windows.iter().any(|l| l.id == *id))
-                    }),
-                    _ => None,
-                };
-                for press in presses {
-                    match list {
-                        Some(id) => self.in_list_window(&ctx, to, id, |app, ctx, key| {
-                            app.press(ctx, key, press);
-                        }),
-                        None => self.press(&ctx, to, press),
-                    }
-                }
+                self.press_in_front(&ctx, to, front, presses);
+            }
+        }
+        if first == Some(key) {
+            let room = self
+                .windows
+                .get(at)
+                .map_or(egui::Rect::NOTHING, |w| w.below_go);
+            let taken = self.template_windows(&ctx, room, keys_to);
+            self.held.window(taken.has_keys);
+            if let Some((to, front, _)) = keys_to {
+                self.press_in_front(&ctx, to, front, taken.presses);
             }
         }
         if hosts_preferences {
@@ -1010,6 +1033,33 @@ impl App {
                 Some(key),
                 if last { Action::Quit } else { Action::Close },
             );
+        }
+    }
+
+    /// Carries out keys pressed in a window that has none of its own, in the workspace `to`'s
+    /// window that was last in front.
+    fn press_in_front(
+        &mut self,
+        ctx: &Context,
+        to: DocKey,
+        front: tool_window::Front,
+        presses: Vec<Press>,
+    ) {
+        // A list window's keys act in it, while it is still open.
+        let list = match front {
+            tool_window::Front::List { id, .. } => Some(id).filter(|id| {
+                (self.windows.iter())
+                    .any(|w| w.key == to && w.list_windows.iter().any(|l| l.id == *id))
+            }),
+            _ => None,
+        };
+        for press in presses {
+            match list {
+                Some(id) => self.in_list_window(ctx, to, id, |app, ctx, key| {
+                    app.press(ctx, key, press);
+                }),
+                None => self.press(ctx, to, press),
+            }
         }
     }
 
@@ -1175,6 +1225,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.held.begin_frame();
         let launcher = self.windows.is_empty();
+        self.launcher_templates(launcher || self.launcher_open);
         if !launcher && !self.launcher_open {
             self.launcher_checked = None;
             // A workspace window in front takes away what the launcher said.

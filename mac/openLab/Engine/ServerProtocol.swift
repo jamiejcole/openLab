@@ -1369,16 +1369,20 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
     /// The hash the engine names this doc's autosave by (a `recovery_entries` entry's
     /// `path_hash`); nil for a doc never saved, or from an engine that does not send it.
     let pathHash: String?
+    /// Never saved and made from a template: no show file holds what is in it, dirty or not.
+    let fromTemplate: Bool
     /// NET-06: the show computer's name, for a workspace that is another computer's; nil: ours.
     let host: String?
     enum CodingKeys: String, CodingKey {
         case doc, name, path, dirty, host
         case workspaceId = "workspace_id"
         case pathHash = "path_hash"
+        case fromTemplate = "from_template"
     }
 
     init(
         doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil,
+        fromTemplate: Bool = false,
         host: String? = nil
     ) {
         self.doc = doc
@@ -1387,6 +1391,7 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         self.path = path
         self.dirty = dirty
         self.pathHash = pathHash
+        self.fromTemplate = fromTemplate
         self.host = host
     }
 
@@ -1407,6 +1412,7 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         name = Self.shownName(stored: stored, path: path)
         dirty = try c.decode(Bool.self, forKey: .dirty)
         pathHash = try c.decodeIfPresent(String.self, forKey: .pathHash)
+        fromTemplate = try c.decodeIfPresent(Bool.self, forKey: .fromTemplate) ?? false
         host = try c.decodeIfPresent(String.self, forKey: .host)
     }
 }

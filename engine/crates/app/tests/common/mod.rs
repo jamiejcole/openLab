@@ -177,6 +177,19 @@ impl Rig {
         }
     }
 
+    /// Moves the engine on, taking in none of its messages, until `done`: what it does meanwhile
+    /// the app learns only from the next message it looks at.
+    pub fn until_unseen(&mut self, what: &str, done: impl Fn() -> bool) {
+        let end = self.waited + WAITS;
+        while !done() {
+            assert!(self.waited < end, "never came: {what}");
+            self.client.app_request(Request::Advance { frames: 0 });
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
+            }
+        }
+    }
+
     /// The answer to a request that the engine's document worker answers.
     pub fn worked(&mut self, call: &Call) -> Answer {
         let mut answer = None;

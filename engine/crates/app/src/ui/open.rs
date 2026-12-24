@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     WireCueState,
 };
 
-use super::files::Wanted;
+use super::files::{self, Wanted};
 use super::questions::{Kind, Question};
 use super::{App, Purpose};
 use crate::client::{Answer, DocKey, Failure};
@@ -88,12 +88,27 @@ impl App {
             }
             Ok(_) => self.prefs.opened(path),
             Err(Failure::Engine(body)) if body.code == ErrorCode::AlreadyOpen => {
-                self.bring_forward = self
-                    .client
-                    .docs()
-                    .iter()
-                    .find(|d| d.store.document.path.as_deref() == Some(path) && !d.is_remote())
-                    .map(|d| d.key);
+                // The path of another computer's show names no file of this one.
+                let docs = self.client.docs().iter().filter(|d| !d.is_remote());
+                let open: Vec<(DocKey, PathBuf)> = docs
+                    .filter_map(|d| Some((d.key, d.store.document.path.as_ref()?.into())))
+                    .collect();
+                let path = PathBuf::from(path);
+                self.bring_forward = open.iter().find(|(_, p)| *p == path).map(|(key, _)| *key);
+                if self.bring_forward.is_none() {
+                    // Another path to the same file. On a thread: a stalled disk never holds the
+                    // window.
+                    let (send, receive) = std::sync::mpsc::channel();
+                    let wake = self.wake.clone();
+                    let _ = (std::thread::Builder::new().name("open file".to_owned())).spawn(
+                        move || {
+                            let found = open.iter().find(|(_, p)| files::same_file(p, &path));
+                            let _ = send.send(found.map(|(key, _)| *key));
+                            wake();
+                        },
+                    );
+                    self.seeking = Some(receive);
+                }
             }
             // A file the launch reopens is never a dialog: the app may be starting in front of
             // a show. What could not be reopened is said once the rest are open.

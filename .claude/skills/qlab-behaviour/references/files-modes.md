@@ -21,6 +21,17 @@ Q1700 | A default template that cannot be read at New: a blank workspace opens w
 Q1701 | A template refers to its media where it is (nothing copied); a new workspace keeps the template's OSC passcodes, cue ids and patch ids | user 2026-12-23 (issue #1007)
 Q1702 | Template names differ by more than case; besides path separators and Windows device names, `: < > " | ? *`, characters that look like a separator, and names over 200 bytes are refused | assumed 2026-12-23 (searched: template name)
 Q1703 | A template that is a link is listed invalid and never followed; save, rename and delete are refused for the file of an open workspace | assumed 2026-12-23 (searched: template, alias)
+Q1704 | Saving a template is off in Show Mode, where no sheet may hold the keys; the template chooser and manager stay available there | assumed 2026-12-23 (searched: save as template show mode)
+Q1705 | The template chooser and manager are palettes that never take the keys, so GO, Space and Esc reach the workspace; Esc does not close them | assumed 2026-12-23 (show safety; QLab's are ordinary windows)
+Q1706 | Picking the blank one in the template chooser opens an empty workspace whatever the default is | assumed 2026-12-23 (searched: blank template default; UI map dialog.new-from-template)
+Q1707 | An unusable template can be renamed or deleted, not opened or made the default (saving over it is allowed) | assumed 2026-12-23 (manual p. 116 lists them as invalid)
+Q1708 | A new name typed in the save-as-a-template sheet that matches a saved one, in any case, asks before replacing, as picking it does | assumed 2026-12-23 (UI map alert.overwrite-template)
+Q1709 | In the launcher Return or a double-click on a template opens a new workspace from it, as the bottom button does | assumed 2026-12-23 (UI map launcher.templates)
+Q1872 | A template's file is shown in Finder or Explorer, and a copy of it exported, from a right click on its tile in the chooser or the manager. A copy is never written over an open workspace's file, and is not offered in Show Mode, where a file dialog would hold the keys | assumed 2026-12-23 (issue #1007 step 5; searched: template export, reveal)
+Q1873 | The launcher's Templates tab selects the default template until another is picked, and again once the default changes | assumed 2026-12-23 (issue #1007; searched: launcher, default template)
+Q1764 | On Windows the template chooser, manager and rename box stay over the other windows and open without the system's keys; a key pressed in one is the workspace window's last in front. The question before a template is deleted has no default button there, so Return deletes nothing | assumed 2026-12-23 (show safety, as Q1705)
+Q1874 | An untouched new workspace made from a template is kept on disk: after an engine crash its window comes back with its cues, unsaved; after a crash of both it is offered with the other autosaves. A close or a quit asks nothing and leaves nothing | assumed 2026-12-24 (show safety; searched: template, recover, crash)
+Q1875 | In Show Mode the delete question and the rename box of a template are shown without the keys: Space is GO, Esc panics, Return answers nothing; a click in the name field takes them | assumed 2026-12-24 (show safety; searched: template show mode)
 
 ## Media check pages, 2026-10-27
 C-R1 | Renaming or moving a cue's file does not break the cue; an unrenamed cue's name follows the file (also in an unsaved workspace). A file moved to the Trash breaks the cue at once | user

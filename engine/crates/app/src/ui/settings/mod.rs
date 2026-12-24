@@ -63,6 +63,8 @@ pub enum Page {
     OscControls,
     MidiControls,
     Templates,
+    /// The workspace templates: a line, and the button that manages them.
+    SavedTemplates,
     Audio,
     AudioInputs,
     Video,
@@ -76,12 +78,13 @@ pub enum Page {
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
         Self::MidiControls,
         Self::Templates,
+        Self::SavedTemplates,
         Self::Audio,
         Self::AudioInputs,
         Self::Video,
@@ -99,6 +102,7 @@ impl Page {
             Self::Keys => words::PAGE_KEYS,
             Self::OscControls => words::PAGE_OSC_CONTROLS,
             Self::Templates => words::PAGE_TEMPLATES,
+            Self::SavedTemplates => strings::templates::PAGE,
             Self::Audio => words::PAGE_AUDIO,
             Self::AudioInputs => words::PAGE_AUDIO_INPUTS,
             Self::Video => words::PAGE_VIDEO,
@@ -117,7 +121,7 @@ impl Page {
         match self {
             Self::General => Category::General,
             Self::Keys | Self::OscControls | Self::MidiControls => Category::Controls,
-            Self::Templates => Category::Templates,
+            Self::Templates | Self::SavedTemplates => Category::Templates,
             Self::Audio | Self::AudioInputs => Category::Audio,
             Self::Video | Self::VideoOutputs | Self::VideoDevices => Category::Video,
             Self::MidiOutputs => Category::Midi,
@@ -804,6 +808,7 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::Keys => keys::show(ui, view),
         Page::OscControls => osc_controls::show(ui, view),
         Page::Templates => templates::show(ui, view),
+        Page::SavedTemplates => saved_templates(ui, view),
         Page::Audio => audio::show(ui, view),
         // Show Mode locks the input patches, as the Mac does (the page does it: its privacy
         // button stays on).
@@ -821,6 +826,23 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::MidiOutputs => {
             ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi::show(ui, view));
         }
+    }
+}
+
+/// Saved Templates, as the Mac's: what they are for, which is the default, and the button that
+/// manages them.
+fn saved_templates(ui: &mut Ui, view: &mut View<'_>) {
+    use crate::strings::templates::{PAGE_MANAGE, PAGE_NOTE};
+    ui.spacing_mut().item_spacing.y = 12.0;
+    let font = controls::font(controls::Size::Regular);
+    controls::label(ui, PAGE_NOTE, font.clone(), view.look.label, None);
+    if let Some(name) = &view.win.templates.default {
+        let whole = crate::strings::templates::default_is(name);
+        let shown = controls::middle_cut(ui.painter(), &whole, ui.available_width(), &font);
+        controls::label(ui, &shown, font, view.look.label, None).on_hover_text(whole);
+    }
+    if Button::new(PAGE_MANAGE).show(ui).clicked() {
+        view.act(super::actions::Action::ManageTemplates);
     }
 }
 
@@ -871,6 +893,7 @@ fn ask_for(view: &mut View<'_>, page: Page) {
         }
         Page::Collaboration => collaboration::read(view),
         Page::General => general::read_backups_size(view),
+        Page::SavedTemplates => view.act(super::actions::Action::ListTemplates),
         Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {
                 if let ResultData::Displays { displays, .. } = data {

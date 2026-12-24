@@ -24,7 +24,7 @@ use openlab_app::client::{Doc, DocKey, Failure};
 use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::store::Store;
-use openlab_app::strings::{self, collab as words};
+use openlab_app::strings::{self, collab as words, menu};
 use openlab_app::ui::settings::Page;
 use openlab_core::protocol::{
     ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
@@ -827,6 +827,12 @@ fn edit_buttons_and_items_that_open_the_hosts_settings_and_editors_are_refused_w
     pair.until("the cues", |_, l| {
         all.iter().all(|c| l.store().cue(*c).is_some())
     });
+    // Another computer's show is not made a template of this one.
+    let s = &mut pair.laptop;
+    s.click(menu::FILE);
+    let item = s.h.get_by_label_contains(menu::SAVE_AS_TEMPLATE);
+    assert!(item.accesskit_node().is_disabled());
+    s.key(NONE, Key::Escape);
     let key = pair.laptop.window().key;
     for (cue, tab, button) in [
         (made[0], "Levels", strings::LEVEL_EDIT_PATCH),

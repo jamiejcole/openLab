@@ -42,6 +42,9 @@ pub enum Tool {
     List,
     TimecodeStatus,
     TimecodeMonitor,
+    TemplateChooser,
+    TemplateManager,
+    TemplateRename,
     /// An effect's editor.
     Effect,
 }
@@ -53,6 +56,10 @@ pub struct Spec {
     pub size: Vec2,
     pub least: Vec2,
     pub resizable: bool,
+    /// Kept over the other windows, as the Mac's floating panels are.
+    pub floats: bool,
+    /// The system gives it the keys as it opens.
+    pub takes_keys: bool,
 }
 
 impl Spec {
@@ -61,6 +68,8 @@ impl Spec {
             size: vec2(w, h),
             least: vec2(least_w, least_h),
             resizable: true,
+            floats: false,
+            takes_keys: true,
         }
     }
 
@@ -69,6 +78,17 @@ impl Spec {
             size: vec2(w, h),
             least: vec2(w, h),
             resizable: false,
+            floats: false,
+            takes_keys: true,
+        }
+    }
+
+    /// Over the other windows, and opened without the system's keys: they stay the show's.
+    const fn floating(self) -> Self {
+        Self {
+            floats: true,
+            takes_keys: false,
+            ..self
         }
     }
 }
@@ -98,6 +118,11 @@ impl Tool {
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
             Self::TimecodeStatus => Spec::sized(520.0, 560.0, 360.0, 300.0),
             Self::TimecodeMonitor => Spec::sized(640.0, 240.0, 240.0, 100.0),
+            Self::TemplateChooser | Self::TemplateManager => {
+                Spec::sized(634.0, 470.0, 440.0, 320.0).floating()
+            }
+            // As high as what it says, which its caller gives.
+            Self::TemplateRename => Spec::fixed(390.0, 88.0).floating(),
             // Each kind of effect gives its own.
             Self::Effect => Spec::sized(480.0, 333.0, 440.0, 313.0),
         }
@@ -265,6 +290,12 @@ pub fn show_in<R>(
         .with_resizable(spec.resizable)
         .with_minimize_button(spec.resizable)
         .with_maximize_button(spec.resizable);
+    if spec.floats {
+        builder = builder.with_always_on_top();
+    }
+    if !spec.takes_keys {
+        builder = builder.with_active(false);
+    }
     if let Some(corner) = place.corner {
         builder = builder.with_position(corner);
     }
@@ -605,6 +636,8 @@ pub fn show_over<R>(
         size,
         least: size,
         resizable: false,
+        floats: false,
+        takes_keys: true,
     };
     show_as(ctx, view, which, spec, title, open, add)
 }

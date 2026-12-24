@@ -41,7 +41,7 @@ use super::keys;
 use super::theme::{self, Look};
 use super::tool_window::{self, Spec, Tool, Which};
 use super::window::{Do, View};
-use crate::client::Doc;
+use crate::client::{Doc, DocKey};
 use crate::rows::Selection;
 use crate::store::Store;
 use crate::{cues, lists, strings};
@@ -331,6 +331,8 @@ type Commit = Box<dyn Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static
 
 #[derive(Default)]
 pub struct State {
+    /// The workspace window's key, which its fields' ids hold.
+    owner: u64,
     /// The tab shown: the one last chosen for this type of cue, if the cue has it.
     tab: Tab,
     chosen: HashMap<&'static str, Tab>,
@@ -393,6 +395,13 @@ pub struct State {
 }
 
 impl State {
+    pub fn of(owner: DocKey) -> Self {
+        Self {
+            owner: owner.0,
+            ..Self::default()
+        }
+    }
+
     /// Whether the Triggers tab is the one shown.
     pub fn on_triggers(&self) -> bool {
         self.tab == Tab::Triggers
@@ -499,13 +508,13 @@ impl State {
         let [cue] = draft.cues.as_slice() else {
             return None;
         };
-        (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
+        (draft.id == field_id(self.owner, cue.0.as_u128(), name)).then_some(*cue)
     }
 
     /// What is typed in a field of these cues now.
     fn typed_text(&self, chosen: Chosen<'_>, name: &str) -> Option<&str> {
         let draft = self.draft.as_ref()?;
-        (draft.id == field_id(chosen.key, name)).then_some(draft.text.as_str())
+        (draft.id == field_id(self.owner, chosen.key, name)).then_some(draft.text.as_str())
     }
 
     /// Selects every point of the path whose canvas has the keys, if one does.
@@ -647,7 +656,7 @@ fn send_as_typed(
     join: String,
     make: impl Fn(&Cue, &str) -> Option<Command>,
 ) {
-    let id = field_id(chosen.key, name);
+    let id = field_id(view.win.inspector.owner, chosen.key, name);
     let Some(draft) = view.win.inspector.draft.as_mut().filter(|d| d.id == id) else {
         return;
     };
@@ -658,8 +667,10 @@ fn send_as_typed(
     }
 }
 
-fn field_id(key: u128, name: &str) -> Id {
-    Id::unique(("typed", key, name))
+/// `owner`: the workspace window's key. A copy of a template or of a show has the same cue ids as
+/// what it was copied from, and its fields are not the same fields.
+fn field_id(owner: u64, key: u128, name: &str) -> Id {
+    Id::unique(("typed", owner, key, name))
 }
 
 /// A text field over a value of the chosen cues: it shows what `text` reads, and what is typed is
@@ -934,7 +945,7 @@ fn typed_in(
     commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
     add: impl FnOnce(&mut Ui, &mut String, Id, bool) -> egui::Response,
 ) -> egui::Response {
-    let id = field_id(chosen.key, name);
+    let id = field_id(view.win.inspector.owner, chosen.key, name);
     let pass = pass_of(ui.ctx());
     let mine = view.win.inspector.draft.take_if(|d| d.id == id);
     let same = chosen.same(text);
@@ -1711,6 +1722,7 @@ mod window_tests {
         let doc = doc_of("text");
         let set = popped(&doc, "text", Tab::Text);
         let words = field_id(
+            doc.key.0,
             doc.store.workspace().cue_lists[0].cues[0].id.0.as_u128(),
             strings::TEXT_FIELD,
         );
@@ -1771,7 +1783,11 @@ mod window_tests {
                 w.asking = asking;
             };
             let cue = doc.store.workspace().cue_lists[0].cues[0].id;
-            let name = field_id(cue.0.as_u128(), strings::field(crate::cues::Field::Name));
+            let name = field_id(
+                doc.key.0,
+                cue.0.as_u128(),
+                strings::field(crate::cues::Field::Name),
+            );
             let mut at = 0;
             let (out, _) = drawn_on(
                 &doc,
@@ -1837,7 +1853,11 @@ mod window_tests {
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };
         playhead(&mut doc, 1, first);
-        let name = field_id(first.0.as_u128(), strings::field(crate::cues::Field::Name));
+        let name = field_id(
+            doc.key.0,
+            first.0.as_u128(),
+            strings::field(crate::cues::Field::Name),
+        );
         for typing in [true, false] {
             let set = |w: &mut Window| {
                 w.sync(&doc, false, 0.0);

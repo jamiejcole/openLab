@@ -246,6 +246,7 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    from_template: false,
                     host: None,
                 };
                 let mut workspaces = vec![info(DOC, &ws)];
@@ -362,6 +363,7 @@ impl Out {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
                 host: None,
             }],
         };
@@ -3111,6 +3113,7 @@ impl Fix {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    from_template: false,
                     host: None,
                 },
                 openlab_core::protocol::WorkspaceInfo {
@@ -3120,6 +3123,7 @@ impl Fix {
                     path: None,
                     dirty: false,
                     path_hash: None,
+                    from_template: false,
                     host: None,
                 },
             ],

@@ -182,7 +182,7 @@ enum ProblemText {
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
-        "effects_failed", "effect_fault",
+        "effects_failed", "effect_fault", "template_unavailable",
     ]
 
     /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that

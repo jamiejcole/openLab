@@ -35,6 +35,9 @@ extension AppController {
             wc.onCueAction = { [weak self] action in self?.run(action, on: store) }
             wc.inspector.onSend = { [weak self] action, text in self?.run(action, on: store, after: text) }
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }
+            wc.onShowModeStarted = { [weak self, weak wc] in wc.map { self?.templates.showModeStarted(in: $0) } }
+            wc.onManageTemplates = { [weak self] in self?.templates.showManage() }
+            wc.onShowTemplates = { [weak self] in self?.templates.settingsPageShown() }
             wc.keyWindow = { [weak self] in self?.keyWindow() }
             wc.showElsewhere = { [weak self, weak wc] in
                 self?.controllers.values.contains { $0 !== wc && $0.isShowMode } ?? false
@@ -103,6 +106,7 @@ extension AppController {
         timecodeSubs[id] = nil
         sharingSubs[id] = nil
         mediaCopyFollowers[id] = nil
+        templates.workspaceClosed(wc)
         wc.window?.close()
         syncOverridePanel()
         syncTimecodeStatus()
@@ -153,6 +157,7 @@ extension AppController {
         launcher.clearMissingNotice()
         reloadLauncher()
         launcher.window?.makeKeyAndOrderFront(nil)
+        Task { await templates.refresh() }
     }
 
     /// Dock click with nothing on screen: bring back a minimised workspace, else the launcher.
@@ -171,6 +176,7 @@ extension AppController {
         launcher.window?.close()
         existingConnectWindow?.window?.close()
         overrides.panel?.close()
+        templates.closeAll()
     }
 
     /// A click on the app's black over a stage's display: the app comes forward and the frontmost
