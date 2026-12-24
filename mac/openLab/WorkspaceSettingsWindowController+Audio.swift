@@ -111,8 +111,8 @@ extension WorkspaceSettingsWindowController {
         return stack
     }
 
-    /// Narrow, so at the least window the device pop-up keeps the width it needs.
-    static let patchNameWidth: CGFloat = 60
+    /// Wide enough for a name of two or three words; the device pop-up takes the rest.
+    static let patchNameWidth: CGFloat = 130
     static let editWidth: CGFloat = 56
     static let removeWidth: CGFloat = 22
     /// A vertical scroller's width (and the border), always kept free beside the rows.
@@ -208,6 +208,7 @@ extension WorkspaceSettingsWindowController {
             name.send = { [model] in await model.setPatchName(id, $0) }
             name.isBezeled = true
             name.delegate = self
+            name.placeholderString = loc("settings.audio.untitledPatch")
             name.lineBreakMode = .byTruncatingTail
             name.cell?.usesSingleLineMode = true
             name.widthAnchor.constraint(equalToConstant: Self.patchNameWidth).isActive = true

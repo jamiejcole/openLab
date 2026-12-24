@@ -45,6 +45,10 @@ const FOOT_ROOM: f32 = 24.0;
 const GRIP: f32 = 14.0;
 const NAME: f32 = 90.0;
 const ROUTE_NAME_LEAST: f32 = 74.0;
+/// The name takes what is over `COMFORT_WIDE`, up to this, before the display grows on: the Mac's
+/// `comfortName` and `comfortDisplay`.
+const COMFORT_NAME: f32 = 90.0;
+const COMFORT_WIDE: f32 = 168.0;
 const SIZE: f32 = 72.0;
 const WIDE_LEAST: f32 = 120.0;
 const WIDE_MOST: f32 = 260.0;
@@ -135,8 +139,8 @@ const ROUTE_COLS: [Col; 8] = [
 const DEVICE_COLS: [Col; 4] = [Col::Device, Col::Name, Col::Resolution, Col::Rate];
 
 /// Each column's left edge and width across `width`: what the fixed columns leave goes to the
-/// display (or destinations) column first, up to its most, then to the name, as the macOS app
-/// shares it.
+/// display (or destinations) column up to `COMFORT_WIDE`, to the name up to `COMFORT_NAME`, to the
+/// display up to its most, then to the name again, as the macOS app shares it.
 fn fit(cols: &[Col], width: f32, least_name: f32) -> Vec<(f32, f32)> {
     let wide = cols
         .iter()
@@ -150,7 +154,8 @@ fn fit(cols: &[Col], width: f32, least_name: f32) -> Vec<(f32, f32)> {
     let gaps = COLUMN_GAP * cols.len().saturating_sub(1) as f32;
     let spare = (width - 2.0 * INSET - fixed - gaps).floor();
     let (display, name) = if wide.is_some() {
-        let display = (spare - least_name).clamp(WIDE_LEAST, WIDE_MOST);
+        let kept = least_name.max(COMFORT_NAME.min(spare - COMFORT_WIDE));
+        let display = (spare - kept).clamp(WIDE_LEAST, WIDE_MOST);
         (display, least_name.max(spare - display))
     } else {
         (WIDE_LEAST, least_name.max(spare))
@@ -1223,8 +1228,8 @@ pub fn devices(ui: &mut Ui, view: &mut View<'_>) {
 mod tests {
     use super::*;
 
-    /// The display column takes what the fixed columns leave first, up to its most, then the name
-    /// the rest, as the macOS app shares the room.
+    /// The name keeps its comfortable width, the display column takes the rest up to its most,
+    /// then the name what is over, as the macOS app shares the room.
     #[test]
     fn the_columns_share_the_room_as_the_macs() {
         let at = |cols: &[Col], width: f32, least: f32| fit(cols, width, least);
@@ -1233,7 +1238,7 @@ mod tests {
         let spare = (700.0 - 2.0 * INSET - fixed).floor();
         assert_eq!(
             routes[3].1,
-            (spare - ROUTE_NAME_LEAST).clamp(WIDE_LEAST, WIDE_MOST)
+            (spare - COMFORT_NAME).clamp(WIDE_LEAST, WIDE_MOST)
         );
         assert_eq!(routes[1].1, spare - routes[3].1);
         // Narrow: both at their least.

@@ -208,11 +208,7 @@ fn remove_patch(view: &mut View<'_>, id: InputPatchId) {
             .iter()
             .find(|p| p.id == id)
             .map_or("", |p| p.name.as_str());
-        let name = if name.is_empty() {
-            words::UNTITLED_PATCH
-        } else {
-            name
-        };
+        let name = words::shown_patch(name);
         let title = cues::title(store, cue);
         view.win
             .settings
@@ -239,7 +235,7 @@ fn row(
 ) {
     let id = patch.id;
     let state = &mut view.win.settings;
-    if let Some(value) = super::text(
+    if let Some(value) = super::patch_name(
         ui,
         state,
         &words::row_field(words::COL_NAME, at),

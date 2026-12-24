@@ -294,7 +294,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             })
         // Taller than the pages need by the message row's two lines, which never take the pages' room.
         // Wide enough that Output Routing's scaling choice reads whole beside its guides. Its display
-        // column is then 199 pt with overlay scroll bars and 182 pt with an always-shown (legacy
+        // column is then about 187 pt with overlay scroll bars and 170 pt with an always-shown (legacy
         // 17 pt) one; a display name wider than that is cut with an ellipsis, its whole name in the
         // tooltip (with its size, "Built-in Retina Display (3024 × 1964)" needs 235 pt).
         window.contentMinSize = NSSize(width: 808, height: 710)
