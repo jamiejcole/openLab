@@ -131,6 +131,8 @@ pub struct Store {
     log_seq: u64,
     /// Records were missed: a log window reads `log_tail` again.
     pub log_gap: bool,
+    /// The connections made so far: each may be a new engine run, whose records count from 1.
+    pub log_run: u64,
     pub meters: Meters,
     pub copying: Copying,
     /// The end of a copy, for the window to take and tell.
@@ -240,6 +242,7 @@ impl Store {
             log: VecDeque::new(),
             log_seq: 0,
             log_gap: false,
+            log_run: 0,
             meters: Meters::default(),
             copying: Copying::default(),
             copied: None,
@@ -320,6 +323,7 @@ impl Store {
         new.log = std::mem::take(&mut self.log);
         new.log_seq = self.log_seq;
         new.log_gap = self.log_gap;
+        new.log_run = self.log_run;
         new.meters.count = self.meters.count + 1;
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
@@ -512,8 +516,10 @@ impl Store {
                 self.replace(*snapshot);
                 self.effects = effects.map(|e| *e);
                 // A new connection's health is not known yet, and the engine run may be another,
-                // counting its records from 1.
+                // counting its records from 1: the old one's would stand after them.
                 self.status = None;
+                self.log.clear();
+                self.log_run += 1;
                 self.log_seq = 0;
                 self.log_gap = true;
                 self.copying = Copying::default();
@@ -559,9 +565,7 @@ impl Store {
                 self.log_gap |= self.log_seq > 0 && seq - self.log_seq > 1;
                 self.log_seq = seq;
                 self.log.push_back((seq, entry));
-                if self.log.len() > MAX_LOG_ENTRIES {
-                    self.log.pop_front();
-                }
+                self.trim_log();
             }
             ServerMessage::VideoOutputs {
                 displays,
@@ -617,14 +621,29 @@ impl Store {
     pub fn set_log(&mut self, entries: Vec<LogEntry>, seq: u64) {
         let first = seq.saturating_sub(u64::try_from(entries.len()).unwrap_or(0));
         let newer: Vec<_> = self.log.drain(..).filter(|(s, _)| *s > seq).collect();
+        // Records missed while the answer was on its way are asked for again.
+        let mut whole = seq;
+        for (s, _) in &newer {
+            if s - whole > 1 {
+                break;
+            }
+            whole = *s;
+        }
+        let newest = self.status.as_ref().map_or(0, |s| s.log_seq);
         self.log = entries
             .into_iter()
             .enumerate()
             .map(|(i, e)| (first + u64::try_from(i).unwrap_or(0) + 1, e))
             .chain(newer)
             .collect();
+        self.trim_log();
         self.log_seq = self.log_seq.max(seq);
-        self.log_gap = false;
+        self.log_gap = whole < self.log_seq.max(newest);
+    }
+
+    fn trim_log(&mut self) {
+        let over = self.log.len().saturating_sub(MAX_LOG_ENTRIES);
+        self.log.drain(..over);
     }
 
     /// With the effects the engine said it has.

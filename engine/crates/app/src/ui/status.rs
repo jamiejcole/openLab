@@ -54,6 +54,14 @@ pub struct State {
     pub least_level: usize,
     /// Records up to this number were emptied from the page.
     pub cleared_up_to: u64,
+    /// The connection the records are of (`Store::log_run`): another's count from 1 again.
+    pub log_run: u64,
+    /// The Logs page's list is at its end, and follows new records there.
+    pub log_at_end: bool,
+    /// The engine's newest records could not be read.
+    pub tail_failed: bool,
+    /// Records the engine could not write to its log file, as of the last read.
+    pub log_dropped: u64,
     /// The engine's newest records are on their way.
     pub log_asked: bool,
     /// The Logs page has read the engine's newest records since the window opened.
@@ -71,6 +79,10 @@ impl Default for State {
             search: String::new(),
             least_level: 0,
             cleared_up_to: 0,
+            log_run: 0,
+            log_at_end: true,
+            tail_failed: false,
+            log_dropped: 0,
             log_asked: false,
             tail_read: false,
         }
@@ -84,6 +96,7 @@ pub fn open(win: &mut super::window::Window, page: Page) {
     }
     win.warnings_open = true;
     win.status.page = page;
+    win.status.log_at_end = true;
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
@@ -152,6 +165,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>) {
         .inner;
     if let Some(page) = clicked.and_then(|i| Page::ALL.get(i)) {
         view.win.status.page = *page;
+        // The Logs page opens on its newest record.
+        view.win.status.log_at_end = true;
     }
 
     let page = Rect::from_min_max(

@@ -3614,6 +3614,76 @@ fn the_logs_page_searches_and_empties() {
     assert!(!s.store().log.is_empty());
 }
 
+/// The Logs page is on its newest record in every picture drawn while OSC floods in, more of it
+/// than a page holds; a list scrolled up stays there, and opening the page again goes to the end.
+#[test]
+fn the_logs_page_shows_the_newest_record_while_messages_flood_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    s.click("New Workspace");
+    s.until("a workspace", |s| !s.h.state().windows().is_empty());
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = {
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    for setting in [
+        openlab_core::WorkspaceSetting::OscPort { value: port },
+        openlab_core::WorkspaceSetting::LogOscIn { value: true },
+    ] {
+        s.edit(Command::SetWorkspaceSetting { setting });
+    }
+    let key = s.window().key;
+    s.h.state_mut().client.tell(key, Request::OscState);
+    s.settle();
+    s.key(CTRL_SHIFT, Key::W);
+    s.click(strings::STATUS_LOGS);
+    s.settle();
+    let flood = |from: u32, to: u32| {
+        for n in from..to {
+            let mut packet = format!("/flood/{n}/end").into_bytes();
+            packet.resize((packet.len() / 4 + 1) * 4, 0);
+            packet.extend_from_slice(b",\0\0\0");
+            socket.send_to(&packet, ("127.0.0.1", port)).unwrap();
+        }
+    };
+    let last = |s: &Screen| s.store().log.back().map(|(_, e)| e.message.clone());
+    let drawn = |s: &Screen, words: &str| s.drawn_words().iter().any(|(w, ..)| w == words);
+    let has = |s: &Screen, n: u32| last(s).is_some_and(|m| m.contains(&format!("/flood/{n}/end")));
+    // Fifty of one sender are logged in ten seconds, and 32 can wait to be.
+    for batch in 0..5 {
+        flood(batch * 8, batch * 8 + 8);
+        s.until("the batch", |s| {
+            let newest = last(s).unwrap();
+            assert!(drawn(s, &newest), "not in view: {newest}");
+            has(s, batch * 8 + 7)
+        });
+    }
+
+    let row =
+        s.h.get_by_role_and_label(Role::Row, &last(&s).unwrap())
+            .rect();
+    s.h.hover_at(row.center());
+    s.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 600.0),
+        modifiers: NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    s.settle();
+    assert!(!drawn(&s, &last(&s).unwrap()), "scrolled up");
+    flood(40, 45);
+    s.until("more", |s| has(s, 44));
+    assert!(!drawn(&s, &last(&s).unwrap()), "it stays where it was put");
+    s.click(strings::STATUS_INFO);
+    s.click(strings::STATUS_LOGS);
+    s.settle();
+    assert!(drawn(&s, &last(&s).unwrap()), "opened on the newest");
+}
+
 /// The Info page names the workspace, its id with Copy, and says it has no file yet.
 #[test]
 fn the_info_page_shows_and_copies_the_workspace_id() {

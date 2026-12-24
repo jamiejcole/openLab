@@ -2166,6 +2166,10 @@ pub const LOG_SEARCH: &str = "Search";
 pub const SEARCH_CLEAR: &str = "Clear the search";
 pub const LOG_CLEAR: &str = "Empty Log";
 pub const LOG_SHOW: &str = "Show";
+pub const LOG_TAIL_FAILED: &str = "The engine's log history could not be loaded.";
+pub fn log_dropped(count: u64) -> String {
+    format!("{count} records were dropped by the engine.")
+}
 pub const LOG_REFRESH: &str = "Refresh";
 pub const LOG_LEVELS: [&str; 4] = [
     "All records",
