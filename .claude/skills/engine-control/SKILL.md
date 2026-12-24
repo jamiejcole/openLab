@@ -339,6 +339,7 @@ Every timed gate (these, the soak's and `cpu_budget.rs`'s) goes through `engine/
 | A list disarmed by a cue in a show of 10,550 cues, and the GO after it | < 12 ms |
 | GO on 4,200 cues (each kind of group, chains; Memos, Waits, Audio cues), one message (`start_budget`) | < 400 ms and < 9x a quarter of them; Pause All, Resume All, Panic, Stop All of them < 120 ms |
 | A Stop over OSC behind 64 of the app's edits of 200 cues each (`stop_behind_edits_budget`) | < 60 ms |
+| A stop of one cue in the middle of long work, 10,000 cues and 200 sounds (`stops_behind_budget`), also behind 2,000 waiting commands | the mixer told < 12 ms; 50 such stops < 100 ms together; longest wake < 50 ms. What waits is not copied and stops that wait are counted by cue, never gone through for each hand-out |
 | 64 stereo fading cues, 512-frame blocks | >= 10x real time; two docs <= 1.25x slower than one |
 
 - A wake looks at no cue that is at rest: the input patches Mic cues name are read once an edit (`MicPatches`), and a cue's log label is made only for a line that is written.

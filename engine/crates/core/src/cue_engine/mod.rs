@@ -214,6 +214,11 @@ pub struct CueEngine {
     held: Vec<Action>,
     /// What moments have done to voices that begin and that a stop still to have its turn covers.
     kept: Vec<Action>,
+    /// Their runs; what the stops that wait cover; and whether one has had its turn since `kept` was gone
+    /// through.
+    kept_runs: BTreeSet<RunId>,
+    covered: queue::Covers,
+    uncovered: bool,
     /// How voices have been silenced ahead of the turn of the stop that does it.
     hushed: BTreeMap<RunId, Vec<Action>>,
     /// The engine as those stops leave it, while nothing else has happened.
@@ -371,6 +376,9 @@ impl CueEngine {
             todo: None,
             held: Vec::new(),
             kept: Vec::new(),
+            kept_runs: BTreeSet::new(),
+            covered: queue::Covers::default(),
+            uncovered: false,
             hushed: BTreeMap::new(),
             ahead: None,
             worked_out: false,

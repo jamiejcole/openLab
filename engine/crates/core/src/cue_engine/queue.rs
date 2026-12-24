@@ -21,7 +21,7 @@
 //! once a moment's work comes to [`CHAIN_WORK`]. Not one that would still stop or pause something, and
 //! nothing in a show that is only big: its cues have a turn or two each.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::cue::{ContinueMode, Cue, CueKind, TargetType};
 use crate::model::{CueId, Workspace};
@@ -103,50 +103,53 @@ enum Reach {
     Preview(Option<CueId>),
 }
 
-/// What stops that wait silence: nothing of it that begins before their turn is handed out.
+/// What stops silence, each counted: a cue stands for all in it. Of what those that wait cover, nothing that
+/// begins before their turn is handed out.
 #[derive(Clone, Debug, Default)]
-struct Covers {
-    everything: bool,
+pub(super) struct Covers {
+    everything: usize,
     /// All but the auditions.
-    show: bool,
-    cues: BTreeSet<CueId>,
-    /// Those of [`Self::cues`] in the show alone.
-    in_show: BTreeSet<CueId>,
-    all_previews: bool,
-    /// Previewed cues, or groups with what is in them.
-    previews: BTreeSet<CueId>,
+    show: usize,
+    cues: BTreeMap<CueId, usize>,
+    /// In the show alone.
+    in_show: BTreeMap<CueId, usize>,
+    all_previews: usize,
+    previews: BTreeMap<CueId, usize>,
 }
 
 impl Covers {
-    /// Whether `action`, which silences a voice of `cue`, does so to one of these.
-    fn silences(&self, cue: CueId, action: &Action) -> bool {
-        let (action, audition) = match action {
-            Action::Audition { action, .. } => (&**action, true),
-            action => (action, false),
-        };
-        self.everything
-            || (self.show && !audition)
-            || match action {
-                Action::PreviewStop { .. } => self.all_previews || self.previews.contains(&cue),
-                _ => self.cues.contains(&cue) || (!audition && self.in_show.contains(&cue)),
+    fn add(&mut self, other: &Self) {
+        self.everything += other.everything;
+        self.show += other.show;
+        self.all_previews += other.all_previews;
+        for (all, new) in [
+            (&mut self.cues, &other.cues),
+            (&mut self.in_show, &other.in_show),
+            (&mut self.previews, &other.previews),
+        ] {
+            for (cue, n) in new {
+                *all.entry(*cue).or_default() += n;
             }
+        }
     }
 
-    /// Whether what `action` begins is one of these.
-    fn begins(&self, action: &Action, audition: bool) -> bool {
-        if self.everything || (self.show && !audition) {
-            return begins(action).is_some();
-        }
-        match action {
-            Action::Audition { action, .. } => self.begins(action, true),
-            Action::PreviewStart { cue, .. } => self.all_previews || self.previews.contains(cue),
-            Action::StartVoice { cue, .. }
-            | Action::ResumeVoice { cue, .. }
-            | Action::SeekVoice { cue, .. }
-            | Action::RelocateVoice { cue, .. } => {
-                self.cues.contains(cue) || (!audition && self.in_show.contains(cue))
+    fn remove(&mut self, other: &Self) {
+        self.everything = self.everything.saturating_sub(other.everything);
+        self.show = self.show.saturating_sub(other.show);
+        self.all_previews = self.all_previews.saturating_sub(other.all_previews);
+        for (all, gone) in [
+            (&mut self.cues, &other.cues),
+            (&mut self.in_show, &other.in_show),
+            (&mut self.previews, &other.previews),
+        ] {
+            for (cue, n) in gone {
+                if let Some(left) = all.get_mut(cue) {
+                    *left = left.saturating_sub(*n);
+                    if *left == 0 {
+                        all.remove(cue);
+                    }
+                }
             }
-            _ => false,
         }
     }
 }
@@ -341,18 +344,15 @@ fn is_as_heard(early: &Action, action: &Action) -> bool {
     }
 }
 
-/// `out` without the voices that begin in it and are stopped in it, which nobody has heard.
-fn without_unheard(out: Vec<Action>) -> Vec<Action> {
-    let new: BTreeSet<RunId> = (out.iter())
-        .filter(|a| is_new(a))
-        .filter_map(begins)
-        .collect();
+/// `out` without the voices of `late`, whose start was kept back, that are stopped in it: nobody has heard
+/// them. Any other that begins and is stopped at one moment does so.
+fn without_unheard(out: Vec<Action>, late: &BTreeSet<RunId>) -> Vec<Action> {
     let on: BTreeSet<RunId> = out.iter().filter_map(begins_from).collect();
     let cut: BTreeSet<RunId> = (out.iter())
         .filter(|a| stops_voice(a))
         .filter_map(silences)
         .map(|(_, run)| run)
-        .filter(|run| new.contains(run) && !on.contains(run))
+        .filter(|run| late.contains(run) && !on.contains(run))
         .collect();
     unheard(out, &cut)
 }
@@ -562,13 +562,13 @@ impl CueEngine {
         self.in_moment = self.has_left();
         if !self.in_moment && self.held.is_empty() {
             self.worked_out = true;
-            return out.extend(self.sift(did));
+            return out.extend(self.sift(ws, did));
         }
         self.held.extend(did);
         if self.in_moment {
-            self.let_out(out);
+            self.let_out(ws, out);
         } else if self.spent.saturating_add(self.held.len()) <= self.call_work.max(HELD_MOST) {
-            self.hand_out(out);
+            self.hand_out(ws, out);
         }
     }
 
@@ -597,15 +597,15 @@ impl CueEngine {
             })
     }
 
-    fn hand_out(&mut self, out: &mut Vec<Action>) {
+    fn hand_out(&mut self, ws: &Workspace, out: &mut Vec<Action>) {
         let held = std::mem::take(&mut self.held);
-        out.extend(self.sift(held));
+        out.extend(self.sift(ws, held));
         self.worked_out = true;
     }
 
     /// `held` as it may go out: without what a stop that waits covers and that begins, which stays until
     /// that has had its turn (`kept`), and without what has been heard already.
-    fn sift(&mut self, held: Vec<Action>) -> Vec<Action> {
+    fn sift(&mut self, ws: &Workspace, held: Vec<Action>) -> Vec<Action> {
         // Voices may have changed since.
         self.ahead = None;
         let held = if self.hushed.is_empty() {
@@ -617,38 +617,70 @@ impl CueEngine {
             };
             held.into_iter().filter(|a| !known(a)).collect()
         };
-        let waiting: Vec<&Covers> = self
-            .waiting
+        // What is kept is gone through again only once a stop has had its turn.
+        let kept = match std::mem::take(&mut self.uncovered) {
+            true => {
+                self.kept_runs.clear();
+                std::mem::take(&mut self.kept)
+            }
+            false => Vec::new(),
+        };
+        self.spent = self.spent.saturating_add(kept.len() / 8);
+        let late: BTreeSet<RunId> = kept
             .iter()
-            .filter_map(|w| w.covers.as_ref())
+            .filter(|a| is_new(a))
+            .filter_map(begins)
             .collect();
-        if waiting.is_empty() && self.kept.is_empty() {
-            return held;
-        }
-        let mut covers = Covers::default();
-        for c in waiting {
-            covers.everything |= c.everything;
-            covers.show |= c.show;
-            covers.all_previews |= c.all_previews;
-            covers.cues.extend(&c.cues);
-            covers.in_show.extend(&c.in_show);
-            covers.previews.extend(&c.previews);
-        }
-        let (mut out, mut runs) = (Vec::new(), BTreeSet::new());
-        for action in std::mem::take(&mut self.kept).into_iter().chain(held) {
+        let mut out = Vec::with_capacity(held.len());
+        for action in kept.into_iter().chain(held) {
             let of = [run_of(&action), begins_from(&action)];
-            if of.iter().flatten().any(|run| runs.contains(run)) || covers.begins(&action, false) {
-                runs.extend(begins(&action));
+            let follows = of.iter().flatten().any(|run| self.kept_runs.contains(run));
+            let begun = begins(&action);
+            if follows || (begun.is_some() && self.is_covered(ws, &self.covered, &action)) {
+                self.kept_runs.extend(begun);
                 self.kept.push(action);
             } else {
                 out.push(action);
             }
         }
-        without_unheard(out)
+        if late.is_empty() {
+            return out;
+        }
+        without_unheard(out, &late)
+    }
+
+    /// Whether the voice `action` begins or silences is of what `covers` says.
+    fn is_covered(&self, ws: &Workspace, covers: &Covers, action: &Action) -> bool {
+        let (action, audition) = match action {
+            Action::Audition { action, .. } => (&**action, true),
+            action => (action, false),
+        };
+        if covers.everything > 0 || (covers.show > 0 && !audition) {
+            return true;
+        }
+        let holds = |cues: &BTreeMap<CueId, usize>, cue: &CueId| {
+            !cues.is_empty()
+                && (cues.contains_key(cue)
+                    || (self.groups_around(ws, *cue).iter()).any(|g| cues.contains_key(g)))
+        };
+        match action {
+            Action::PreviewStart { cue, .. } | Action::PreviewStop { cue, .. } => {
+                covers.all_previews > 0 || holds(&covers.previews, cue)
+            }
+            Action::StartVoice { cue, .. }
+            | Action::ResumeVoice { cue, .. }
+            | Action::SeekVoice { cue, .. }
+            | Action::RelocateVoice { cue, .. }
+            | Action::StopVoice { cue, .. }
+            | Action::PauseVoice { cue, .. } => {
+                holds(&covers.cues, cue) || (!audition && holds(&covers.in_show, cue))
+            }
+            _ => false,
+        }
     }
 
     /// Keeps what is held in bounds ([`HELD_MOST`]).
-    fn let_out(&mut self, out: &mut Vec<Action>) {
+    fn let_out(&mut self, ws: &Workspace, out: &mut Vec<Action>) {
         if self.held.len() < HELD_MOST {
             return;
         }
@@ -661,7 +693,7 @@ impl CueEngine {
             // Messages of it go out: it is not done twice.
             self.asked.clear();
             let held = std::mem::take(&mut self.held);
-            out.extend(self.sift(held));
+            out.extend(self.sift(ws, held));
         }
     }
 
@@ -671,7 +703,7 @@ impl CueEngine {
         while out.is_empty() && self.spent < self.call_work {
             if !self.in_moment {
                 if !self.held.is_empty() {
-                    return self.hand_out(out);
+                    return self.hand_out(ws, out);
                 }
                 let Some((next, at)) = self.next_moment() else {
                     return;
@@ -716,7 +748,13 @@ impl CueEngine {
         match at {
             Some(at) if at < until && !again => Some((self.arrived(Input::Tick), at)),
             _ => match self.waiting.pop_front() {
-                Some(next) => Some((next, until)),
+                Some(next) => {
+                    if let Some(covers) = &next.covers {
+                        self.covered.remove(covers);
+                        self.uncovered = true;
+                    }
+                    Some((next, until))
+                }
                 None => (due.is_some() && !again || self.model_dirty)
                     .then(|| (self.arrived(Input::Tick), until)),
             },
@@ -753,17 +791,17 @@ impl CueEngine {
                         self.hush(ws, Input::Each { inputs }, out);
                     }
                     later.retain(|i| !self.goes_with_a_stop_of_all(i, &input, ws));
-                    self.wait(ws, std::mem::take(&mut later));
+                    self.wait(std::mem::take(&mut later));
                     let again = self.cut_short(ws, &input);
                     self.take_along(ws, &input);
                     let marker = Waiting {
                         again: true,
-                        covers: self.covers(ws, &input),
+                        covers: Self::covers(&input),
                         ..self.arrived(input.clone())
                     };
                     self.stop_show(ws, input, again, out);
                     if self.waiting.iter().any(|w| !w.answer) {
-                        self.waiting.push_back(marker);
+                        self.queue(marker);
                     }
                 }
                 Kind::Stop(_) => {
@@ -775,11 +813,11 @@ impl CueEngine {
         if !heard.is_empty() {
             self.hush(ws, Input::Each { inputs: heard }, out);
         }
-        self.wait(ws, later);
+        self.wait(later);
         self.behind = self.is_left();
     }
 
-    fn wait(&mut self, ws: &Workspace, mut inputs: Vec<Input>) {
+    fn wait(&mut self, mut inputs: Vec<Input>) {
         let input = match inputs.pop() {
             None => return,
             Some(input) if inputs.is_empty() => input,
@@ -788,16 +826,16 @@ impl CueEngine {
                 Input::Each { inputs }
             }
         };
-        let covers = self.covers(ws, &input);
+        let covers = Self::covers(&input);
         let arrived = Waiting {
             covers,
             ..self.arrived(input)
         };
-        self.waiting.push_back(arrived);
+        self.queue(arrived);
     }
 
     /// What the stops in `input` silence.
-    fn covers(&self, ws: &Workspace, input: &Input) -> Option<Covers> {
+    fn covers(input: &Input) -> Option<Covers> {
         let mut covers = Covers::default();
         let mut stops = false;
         let parts = match input {
@@ -813,21 +851,23 @@ impl CueEngine {
             };
             stops = true;
             match reach {
-                Reach::Everything if in_show => covers.show = true,
-                Reach::Everything => covers.everything = true,
-                Reach::Cue(cue) if in_show => covers.in_show.extend(self.with_inside(ws, cue)),
-                Reach::Cue(cue) => covers.cues.extend(self.with_inside(ws, cue)),
-                Reach::Preview(None) => covers.all_previews = true,
-                Reach::Preview(Some(cue)) => covers.previews.extend(self.with_inside(ws, cue)),
+                Reach::Everything if in_show => covers.show += 1,
+                Reach::Everything => covers.everything += 1,
+                Reach::Cue(cue) if in_show => *covers.in_show.entry(cue).or_default() += 1,
+                Reach::Cue(cue) => *covers.cues.entry(cue).or_default() += 1,
+                Reach::Preview(None) => covers.all_previews += 1,
+                Reach::Preview(Some(cue)) => *covers.previews.entry(cue).or_default() += 1,
             }
         }
         stops.then_some(covers)
     }
 
-    /// `cue` and all in it.
-    fn with_inside(&self, ws: &Workspace, cue: CueId) -> BTreeSet<CueId> {
-        let inside = self.cue_in(ws, cue).map(super::group::descendants);
-        inside.into_iter().flatten().chain([cue]).collect()
+    /// Puts `waiting` at the end of the line.
+    fn queue(&mut self, waiting: Waiting) {
+        if let Some(covers) = &waiting.covers {
+            self.covered.add(covers);
+        }
+        self.waiting.push_back(waiting);
     }
 
     /// Silences at once what `stop`, which has its turn later, silences of what sounds now: what a copy
@@ -837,14 +877,21 @@ impl CueEngine {
             Some(ahead) if !self.model_dirty => ahead,
             _ => {
                 let kept = std::mem::take(&mut self.kept);
+                // It does nothing of what waits: its cost must not grow with that.
+                let waiting = std::mem::take(&mut self.waiting);
+                let hushed = std::mem::take(&mut self.hushed);
+                let covered = std::mem::take(&mut self.covered);
+                let (todo, asked) = (self.todo.take(), std::mem::take(&mut self.asked));
                 let mut ahead = Box::new(self.clone());
                 ahead.held.splice(0..0, kept.iter().cloned());
-                self.kept = kept;
+                ahead.kept_runs.clear();
+                (self.kept, self.waiting, self.hushed) = (kept, waiting, hushed);
+                (self.todo, self.asked, self.covered) = (todo, asked, covered);
                 ahead
             }
         };
         let mut did = Vec::new();
-        let covers = self.covers(ws, &stop).unwrap_or_default();
+        let covers = Self::covers(&stop).unwrap_or_default();
         ahead.aside(ws, stop, &covers, &mut did);
         for action in did {
             let Some((_, run)) = silences(&action) else {
@@ -1033,6 +1080,8 @@ impl CueEngine {
         let todo = todo.and_then(|i| keep_parts(i, &stays));
         let their_todo = their_todo.and_then(|i| keep_parts(i, &stays));
         (self.waiting, self.todo) = (waiting, todo);
+        self.covered = Covers::default();
+        self.uncovered = true;
         if let Some(auditions) = &mut self.auditions {
             auditions.todo = their_todo;
         }
@@ -1058,8 +1107,8 @@ impl CueEngine {
         let held = held.into_iter().map(|a| (a, false));
         for (action, now) in held.chain(did.into_iter().map(|a| (a, true))) {
             match silences(&action) {
-                Some((cue, run))
-                    if !new.contains(&run) && (now || stopped.silences(cue, &action)) =>
+                Some((_, run))
+                    if !new.contains(&run) && (now || self.is_covered(ws, stopped, &action)) =>
                 {
                     out.push(action);
                 }
@@ -1079,6 +1128,7 @@ impl CueEngine {
     ) {
         let mut todo = vec![self.todo.take()];
         let mut held = std::mem::take(&mut self.kept);
+        self.kept_runs.clear();
         held.append(&mut self.held);
         let new = (held.iter())
             .filter(|a| is_new(a))

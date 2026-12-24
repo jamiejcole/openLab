@@ -629,6 +629,7 @@ fn performance_budgets() {
     stop_behind_edits_budget(&mut gates);
     start_budget(&mut gates);
     many_cues_budget(&mut gates);
+    stops_behind_budget(&mut gates);
     gates.finish();
 }
 
@@ -665,6 +666,86 @@ fn wakes_within(gates: &mut Gates, what: &str, mut run: impl FnMut() -> (Duratio
     gates.judge_time(&wake, Gate::time(WAKE_LIMIT), &longest);
     let wait = format!("{what}, a GO behind it");
     gates.judge_time(&wait, Gate::time(GO_WAIT_LIMIT), &all);
+}
+
+/// A show of 10,000 cues, 200 sounds of it playing, in the middle of a cycle with no waits: from a stop's
+/// arrival to the mixer having its command, with nothing else waiting and behind 2,000 commands, which it
+/// must not cost more for; 50 such stops in 100 ms; and the longest wake until all is done.
+fn stops_behind_budget(gates: &mut Gates) {
+    const PLAYING: u128 = 200;
+    const WAITING: u128 = 2_000;
+    let tone = wav(&dc(48_000 * 20, 0.001));
+    let starts = |n: u128, next| {
+        let target = Some(id(next));
+        cue(n, CueKind::Start { target })
+    };
+    let mut ws = workspace(vec![starts(1, 2), starts(2, 1)]);
+    let sounds = (0..PLAYING).map(|n| audio(1_000 + n, &tone, 0));
+    ws.cue_lists[0].cues.extend(sounds);
+    let rest = (0..10_000 - PLAYING - 2).map(|n| cue(10_000 + n, CueKind::Memo));
+    ws.cue_lists[0].cues.extend(rest);
+    let start = |n| TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    };
+    let stop = |n| TransportAction::HardStop { cue: id(n) };
+    let mut s = show(ws);
+    let (mut alone, mut behind, mut many) = (Vec::new(), Vec::new(), Vec::new());
+    let mut longest = Vec::new();
+    for round in 0..RUNS {
+        for waiting in [0, WAITING] {
+            s.transport(TransportAction::ResetAll);
+            s.run(BLOCK * 2);
+            for n in 0..PLAYING {
+                s.transport(start(1_000 + n));
+            }
+            s.run(BLOCK * 8);
+            assert_eq!(s.control().engine().runs(), PLAYING as usize);
+            s.transport(start(1));
+            for n in 0..waiting {
+                let (n, stops) = (10_000 + n, n % 2 == 1);
+                s.transport(if stops { stop(n) } else { start(n) });
+            }
+            assert!(s.control().is_behind());
+            let t = Instant::now();
+            s.transport(stop(1_000 + round as u128));
+            let one = if waiting == 0 {
+                &mut alone
+            } else {
+                &mut behind
+            };
+            one.push(t.elapsed());
+            let (mut told, mut wake) = (Duration::ZERO, Duration::ZERO);
+            for n in 0..50 {
+                let t = Instant::now();
+                s.transport(stop(1_050 + n));
+                told += t.elapsed();
+                s.control_mut().tick();
+                wake = wake.max(t.elapsed());
+            }
+            while s.control().is_behind() {
+                let t = Instant::now();
+                s.control_mut().tick();
+                wake = wake.max(t.elapsed());
+            }
+            if waiting > 0 {
+                many.push(told);
+                longest.push(wake);
+            }
+            s.take_outbound();
+        }
+    }
+    let step = || Gate::time(EDIT_LIMIT);
+    gates.judge_time(
+        "200 play, a stop in the middle of long work",
+        step(),
+        &alone,
+    );
+    gates.judge_time("200 play, a stop behind 2,000 commands", step(), &behind);
+    let what = "200 play, 50 stops behind 2,000 commands, together";
+    gates.judge_time(what, Gate::time(Duration::from_millis(100)), &many);
+    let what = "200 play, 50 stops behind 2,000 commands, longest wake";
+    gates.judge_time(what, Gate::time(WAKE_LIMIT), &longest);
 }
 
 /// Cues that act on many cues, in a show of 10,550: 10,000 of them run in a list or in a group, and

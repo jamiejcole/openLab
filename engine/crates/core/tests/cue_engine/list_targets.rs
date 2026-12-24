@@ -1326,6 +1326,65 @@ fn a_stop_in_a_batch_with_a_panic_is_heard_as_a_stop() {
     assert_eq!(fade, Some((id(1000), None)));
 }
 
+/// What a stop costs to be heard at once does not grow with what waits before it, starts or stops, and
+/// those stops are no work of their own for what is handed out.
+#[test]
+fn a_stop_behind_many_commands_costs_what_it_costs_alone() {
+    let of = |waiting: u128, stops: bool| {
+        let mut rig = busy_beside(Some(1000));
+        rig.engine.set_edit_cross_check(false);
+        for _ in 0..waiting {
+            let (cue, fade_out) = (id(1001), None);
+            let input = match stops {
+                true => Input::Stop { cue, fade_out },
+                false => Input::Start { cue },
+            };
+            rig.engine.handle(&rig.ws, input, 11);
+        }
+        // Another tick: the next stop looks afresh. One start more has the line grow before it counts.
+        rig.engine.handle(&rig.ws, Input::Tick, 12);
+        rig.engine
+            .handle(&rig.ws, Input::Start { cue: id(1001) }, 12);
+        let stop = Input::HardStop { cue: id(1000) };
+        let handle = || rig.engine.handle(&rig.ws, stop, 12);
+        let (out, _, bytes) = crate::heap::allocated(handle);
+        assert_eq!(voice_stops(&out).len(), 1);
+        bytes
+    };
+    let alone = of(1, false);
+    for stops in [false, true] {
+        let behind = of(5_000, stops);
+        assert!(behind < alone + 4096, "{behind} bytes, {alone} alone");
+    }
+}
+
+/// A sound that one GO starts and, by its next cue, fades out at the same moment is heard, also while a stop
+/// of another cue waits.
+#[test]
+fn a_sound_started_and_faded_out_by_one_go_is_heard() {
+    let first = go_on(sound(1000));
+    let mut next = sound(1001);
+    next.fade_and_stop_others.enabled = true;
+    let work = (1..100).map(|n| go_on(memo(n))).collect();
+    let ws = with_second(work, vec![first, next, sound(1002)]);
+    let heard = |out: &[Action]| {
+        assert!(is_told_to_begin(out, 1000));
+        let fades = voice_stops(out)
+            .iter()
+            .any(|s| s.0 == id(1000) && s.2.is_some());
+        assert!(fades, "it fades out");
+    };
+    let mut alone = rig(ws.clone());
+    alone.tick(10);
+    heard(&alone.engine.handle(&alone.ws, go_two(), 11));
+
+    let mut behind = rig(ws);
+    behind.engine.set_call_work(2);
+    in_the_middle(&mut behind, vec![]);
+    let stop = Input::HardStop { cue: id(1002) };
+    heard(&all_of(&mut behind, &[go_two(), stop]));
+}
+
 /// Reset All between the two ends of one event leaves none open: a cue it had started starts again.
 #[test]
 fn a_reset_of_everything_in_the_middle_of_an_event_leaves_no_event_open() {
