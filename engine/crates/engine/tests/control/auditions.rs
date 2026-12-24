@@ -1054,7 +1054,7 @@ fn a_batch_of_stops_reaches_shows_and_auditions_alike() {
 
 /// A list started by its own trigger is the show: its cue leaves its audition for the house, and
 /// the list's second trigger, which stops what runs in it, leaves another audition be. An auditioned
-/// GoTo cue takes GO to its target's list as one in the show does.
+/// GoTo cue takes GO to its target's list as one in the show does, also where the target stood by.
 #[test]
 fn a_lists_trigger_acts_on_the_show_and_a_goto_moves_the_active_list() {
     let a = tone(20_000);
@@ -1078,7 +1078,7 @@ fn a_lists_trigger_acts_on_the_show_and_a_goto_moves_the_active_list() {
     assert_eq!(engine.state(id(1)), CueState::Idle);
     assert_eq!(engine.auditioning().collect::<Vec<_>>(), [id(2)]);
 
-    for audition in [false, true] {
+    for (audition, stood_by) in [(false, 4), (true, 4), (false, 3), (true, 3)] {
         let target = Some(id(3));
         let mut ws = workspace(vec![cue(1, CueKind::GoTo { target }), audio(2, &a, 0)]);
         let mut other = ws.cue_lists[0].clone();
@@ -1089,10 +1089,9 @@ fn a_lists_trigger_acts_on_the_show_and_a_goto_moves_the_active_list() {
         let mut s = show(ws);
         let active = |s: &OfflineShow| s.control().doc(DocId(0)).unwrap().snapshot().active_list;
         assert_eq!(active(&s), Some(list));
-        // Its playhead is elsewhere first, so that the GoTo moves it.
         s.transport(TransportAction::SetPlayhead {
             list: to,
-            cue: Some(id(4)),
+            cue: Some(id(stood_by)),
         });
         s.transport(TransportAction::SetPlayhead {
             list,
@@ -1103,7 +1102,7 @@ fn a_lists_trigger_acts_on_the_show_and_a_goto_moves_the_active_list() {
         s.transport(TransportAction::Start { cue, audition });
         s.run(BLOCK);
         assert_eq!(s.control().engine().playhead(to), Some(id(3)));
-        assert_eq!(active(&s), Some(to), "audition {audition}");
+        assert_eq!(active(&s), Some(to), "{audition} {stood_by}");
     }
 }
 

@@ -416,6 +416,18 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if held.seq > chosenAtSeq, setGoList(held.list) { changes.send(.runtime(cues: [], playheads: [])) }
     }
 
+    /// The panic sent again, behind a start that an Esc overtook: one of the transport messages the engine counts
+    /// a later GO's `pending` by, as any other.
+    func panicAgain(completion: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
+        let sent = beginTransport(.panic)
+        client.sendNow(
+            { .transport(id: $0, .panic) },
+            completion: { [weak self] result in
+                self?.endTransport(sent, result)
+                completion(result)
+            })
+    }
+
     @discardableResult
     func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
         let sent = beginTransport(action)

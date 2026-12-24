@@ -3948,3 +3948,37 @@ fn an_auditions_go_and_the_shows_are_counted_apart() {
     assert_eq!(r.transport(&mut a, go_seen(seen)), Ok(()));
     assert!(r.active(1), "in the show it was not started yet");
 }
+
+/// Edits of the settings and their undos, done, refused or given up, are no presses: a GO counts
+/// back over them to the presses it does not know the end of, and is for what those left.
+#[test]
+fn edits_and_undos_between_two_gos_do_not_count_for_the_second() {
+    let mut r = rig((1..=6).map(long).collect());
+    let mut a = r.join(1, CollabRights::ALL);
+    let panic = |value| setting(WorkspaceSetting::PanicDuration { value });
+    let max = |value| setting(WorkspaceSetting::OutputMaxDb { value });
+    let patch = r.s.control().workspace().patches[0].id;
+    let seen = r.sees();
+    assert_eq!(r.transport(&mut a, go_seen(seen)), Ok(()));
+    assert_eq!(r.edit(&mut a, panic(7.0)), Ok(()));
+    assert_eq!(r.undo(&mut a), Ok(()));
+    r.host_edit(max(0.0));
+    r.wait(100);
+    assert_eq!(r.edit(&mut a, max(12.0)), Ok(()));
+    r.host_edit(Command::SetPatchProperty {
+        id: patch,
+        property: openlab_core::PatchProperty::MasterDb { value: 12.0 },
+    });
+    r.wait(100);
+    assert_eq!(r.undo(&mut a), Err(ErrorCode::CommandRefused));
+    // Somebody else moves the playhead: the second GO is still for the cue after the first.
+    r.s.transport(head_to(5));
+    let list = list_id();
+    assert_eq!(r.transport(&mut a, go_there(list, seen, 1)), Ok(()));
+    assert_eq!((r.plays(1..=6), r.head()), (vec![1, 2], Some(id(3))));
+    // Nor does one hide that a press before it is known.
+    assert_eq!(r.edit(&mut a, panic(8.0)), Ok(()));
+    let seen = r.sees();
+    assert_eq!(r.transport(&mut a, go_seen(seen)), Ok(()));
+    assert_eq!(r.plays(1..=6), [1, 2, 3]);
+}

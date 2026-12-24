@@ -1394,6 +1394,19 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
     }
 
+    /// The Esc sent again behind a start it overtook counts for the GO pressed after it until it is done.
+    func testLock13ThePanicSentAgainCountsForTheGoAfterIt() async throws {
+        let (host, _) = try await joined(control: true)
+        func pending() -> UInt32? {
+            guard case .goSeen(_, _, _, let pending, _)? = host.store.go(on: list, audition: false) else { return nil }
+            return pending
+        }
+        await assertEventually("nothing on its way") { pending() == 0 }
+        host.store.panicAgain { _ in }
+        XCTAssertEqual(pending(), 1)
+        await assertEventually("done") { pending() == 0 }
+    }
+
     // MARK: Losing and ending
 
     func testALostConnectionGreysTheRemoteWindowSaysSoAndSendsNothingPressedMeanwhile() async throws {
