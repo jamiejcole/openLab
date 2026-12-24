@@ -35,7 +35,9 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - `Chain` holds them beside the operations, each with how many come before, so the list's order holds; operations between two of them are a pass of the look shader (`ChainBytes::place` tells a shutter where the picture is in its texture). `has_areas`: there is something to run now. `needs_room`: such an effect is switched on, at 0 too.
 - Worked at the picture's own pixels, or the nearest halving no smaller than where it lands on the largest output, so scale comes after, as in QLab. Radii are the picture's pixels.
 - A wide kernel is run on a halved copy brought back by a cubic: at most 12 texels to each side whatever the radius. What the halvings spread is taken off the kernel, so the width is right at every level (within 4/255 of the exact kernel; `area_tests.rs`). Change a threshold in `Kernel::new` only with `a_radius_moved_slowly_never_steps` run.
-- The textures depend on size and kinds, never on values: a Fade or drag makes none (test). A spill that has no room in them has the picture drawn at a further halving inside the same textures; only a far shadow or a wide bloom shows it (Q1915).
+- The textures depend on size and kinds, never on values: a Fade or drag makes none (test). The picture is seated in them where the spill has most room (`seat`), and what has none is cut (Q1915). Only a picture whose last effect of these is a wide blur is drawn at a further halving instead (`blurred_away`): a shadow or a glow must never cost the picture itself detail.
+- No side is wider than the card takes (`Graphics::widest`), and both `make` refuse one that is: Metal ends the process over it.
+- A glow or shadow up to a radius of 1.33 is one pass over a square of the picture; a wider one runs on halved copies, so it needs no third full-size texture (sharpen has one). With a shadow, full HD takes two of 2560 x 1720 and the halved ones, 4K two of 4480 x 2800 (half of the bound in all), 4096 x 4096 two of 4352 x 4352 (three quarters): test `a_4k_shadow_leaves_room_for_a_blended_cue`.
 - Room: each picture's are one entry of the blends' order (`Blend` by `picture_key`), the show's before its blend modes, with the same bound, giving way and telling. `Kept::of` keeps them for that picture. All or none of a picture's; without, `Chain::without_areas`.
 - Once a frame for all outputs: `Painter::made`, emptied by `prepare`. A plan's passes count as run only once its draw is `sent`; the next output's plan has them again otherwise.
 - Drawn: the picture's quad turned to the texture (`QuadBytes::of_worked`), grown by the spill in its own plane; not grown when any side is cropped.
@@ -59,5 +61,5 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - Tests: engine `tests/control/video_effects.rs` (a shell stand-in for the stage host, its link read back; runs on Linux).
 
 ## Not proven
-- The passes of blur, sharpen, bloom and shadow on Metal, and what they cost on old graphics (counted: at most 90 texels read for each pixel of the texture, whatever the radius; far fewer at wide ones).
+- The passes of blur, sharpen, bloom and shadow on Metal, and what they cost on old graphics (counted: at most 100 texels read for each pixel of the texture, whatever the radius; far fewer at wide ones).
 - On a real Windows graphics card: CI draws with WARP only.

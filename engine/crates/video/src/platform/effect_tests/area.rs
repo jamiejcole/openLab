@@ -272,17 +272,18 @@ fn expected(
     (left, top): (i64, i64),
 ) -> Vec<Px> {
     let image = Image::of(*native, |x, y| unit(px[(y * native.0 + x) as usize]));
-    let layout = Layout::new(look, *native, [f64::from(native.0), f64::from(native.1)]);
+    let landed = [f64::from(native.0), f64::from(native.1)];
+    let layout = Layout::new(look, *native, landed, 16_384);
     let work = Work::new(look, &layout).unwrap();
     let made = run(&work, &layout, &image);
     let [x0, y0, w, h] = work.picture;
     assert_eq!((w, h), *native, "not halved");
-    let spill = i64::from(work.spill);
+    let [left_by, top_by, right_by, bottom_by] = work.spill.map(i64::from);
     (0..i64::from(size.1))
         .flat_map(|y| (0..i64::from(size.0)).map(move |x| (x - left, y - top)))
         .map(|(x, y)| {
-            let inside = (-spill..i64::from(w) + spill).contains(&x)
-                && (-spill..i64::from(h) + spill).contains(&y);
+            let inside = (-left_by..i64::from(w) + right_by).contains(&x)
+                && (-top_by..i64::from(h) + bottom_by).contains(&y);
             if !inside {
                 return below;
             }
@@ -506,7 +507,77 @@ fn a_blurred_cue_blends_and_an_unseen_one_costs_nothing() {
     assert_eq!(all_words(&plans[0]), ["quad"]);
     assert!(plans[0].passes.is_empty());
     assert!(matches!(
-        Layout::new(&look, SIZE, [1.0; 2]).slots().next(),
+        Layout::new(&look, SIZE, [1.0; 2], 16_384).slots().next(),
         Some(Slot::Full(0))
     ));
+}
+
+/// A 4K picture with a shadow, playing over another that blends, is normal use: both are drawn
+/// whole, on a full HD display and on a 4K one, and so is the shadow of a 4096 x 4096 picture.
+#[test]
+fn a_4k_shadow_leaves_room_for_a_blended_cue() {
+    for picture in [(3840, 2160), (4096, 4096)] {
+        for display in [(1920, 1080), (3840, 2160)] {
+            let mut painter = Counting::painter(usize::MAX);
+            let stage = display;
+            let cues = [
+                Cue::solid([255; 4], mode(BlendMode::Multiply)),
+                Cue::solid([255; 4], list(&[shadow()])).at(own_size()),
+            ];
+            let layers = [layer(stage, 0, &cues)];
+            let mut pictures = given(|c, _| {
+                let size = if c.picture == 1 { picture } else { (1, 1) };
+                Ok(Some((Rc::new(1), size, Colour::Premultiplied)))
+            });
+            painter.prepare(&[(target_key(0), display, &layers)], true, &mut pictures);
+            painter.draw_on(0);
+            let plan = (painter.plan(display, &layers, &[], true, &mut pictures)).unwrap();
+            let words = all_words(&plan);
+            let what = format!("{picture:?} on {display:?}: {words:?}");
+            assert!(words.contains(&"area"), "{what}");
+            assert!(words.contains(&"blend"), "{what}");
+            assert!(painter.effects_events::<()>(None).is_empty(), "{what}");
+            let kept = painter.warp_targets.iter().filter(|k| k.of.is_some());
+            let pixels: u64 = kept
+                .map(|k| u64::from(k.size.0) * u64::from(k.size.1))
+                .sum();
+            // The bound of all such textures and those for blending is 1 << 26.
+            let most = if picture.0 == 3840 { 34 } else { 51 };
+            assert!(pixels <= most * 1_000_000, "{what}: {pixels}");
+        }
+    }
+}
+
+/// A picture as long as the card's widest texture, blurred: nothing wider is asked for
+/// ([`Counting`] says so), on a card that takes less too.
+#[test]
+fn a_banner_as_long_as_the_cards_widest_texture_is_blurred_within_it() {
+    let mut painter = Counting::painter(usize::MAX);
+    for widest in [16_384, 8192] {
+        painter.device().widest.set(widest);
+        let cues = [Cue::solid([255; 4], list(&[blur(5.0)])).at(own_size())];
+        let layers = [layer((1920, 1080), 0, &cues)];
+        let size = (widest, 64);
+        let mut pictures = given(|_, _| Ok(Some((Rc::new(1), size, Colour::Premultiplied))));
+        let shown = [(target_key(0), (1920, 1080), &layers[..])];
+        painter.prepare(&shown, true, &mut pictures);
+        painter.draw_on(0);
+        let plan = painter.plan((1920, 1080), &layers, &[], true, &mut pictures);
+        assert!(all_words(&plan.unwrap()).contains(&"area"));
+    }
+}
+
+/// This machine's card says what it takes, and what is wider is refused, never asked of it.
+#[test]
+fn a_texture_wider_than_the_card_takes_is_refused() {
+    let gpu = gpu();
+    let device = gpu.device();
+    let widest = device.widest();
+    assert!(widest >= 8192);
+    assert!(device.target((widest, 1)).is_ok());
+    for size in [(widest + 1, 1), (1, widest + 1), (0, 1)] {
+        assert!(device.target(size).is_err(), "{size:?}");
+        let (w, h) = (size.0 as usize, size.1 as usize);
+        assert!(device.empty(w, h, TextureFormat::Bgra).is_err(), "{size:?}");
+    }
 }

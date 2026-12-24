@@ -27,7 +27,7 @@ mod shader_tests;
 
 #[cfg(test)]
 pub use area::reference;
-pub use area::{AreaBytes, BlurShape, Layout, Part, Pass, Slot, Work};
+pub use area::{AreaBytes, BlurShape, Layout, Part, Pass, Sides, Slot, Work};
 pub use blend::BlendMode;
 pub use chain::{
     Chain, ChainBytes, Effect, MAX_EFFECTS, NEUTRAL_KELVIN, OpBytes, Range, Screen, Shape,

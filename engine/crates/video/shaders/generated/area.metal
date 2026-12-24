@@ -31,28 +31,28 @@ metal::float4 texel(
     metal::int2 at,
     metal::texture2d<float, metal::access::sample> source
 ) {
-    bool local_3 = {};
     bool local_4 = {};
     bool local_5 = {};
+    bool local_6 = {};
     metal::int2 size = static_cast<metal::int2>(metal::uint2(source.get_width(), source.get_height()));
     if (!((at.x < 0))) {
-        local_3 = at.y < 0;
-    } else {
-        local_3 = true;
-    }
-    bool _e14 = local_3;
-    if (!(_e14)) {
-        local_4 = at.x >= size.x;
+        local_4 = at.y < 0;
     } else {
         local_4 = true;
     }
-    bool _e22 = local_4;
-    if (!(_e22)) {
-        local_5 = at.y >= size.y;
+    bool _e14 = local_4;
+    if (!(_e14)) {
+        local_5 = at.x >= size.x;
     } else {
         local_5 = true;
     }
-    bool _e30 = local_5;
+    bool _e22 = local_5;
+    if (!(_e22)) {
+        local_6 = at.y >= size.y;
+    } else {
+        local_6 = true;
+    }
+    bool _e30 = local_6;
     if (_e30) {
         return metal::float4(0.0);
     }
@@ -89,7 +89,7 @@ int naga_neg(int val) {
     return as_type<int>(-as_type<uint>(val));
 }
 
-metal::float4 line_at(
+metal::float4 line(
     metal::int2 at_1,
     constant Area& area,
     metal::texture2d<float, metal::access::sample> source
@@ -98,10 +98,10 @@ metal::float4 line_at(
     float total = 0.0;
     int i = {};
     float _e3 = area.reach;
-    int n = metal::min(naga_f2i32(_e3), MAX_REACH);
+    int n_1 = metal::min(naga_f2i32(_e3), MAX_REACH);
     metal::float2 _e9 = area.step;
     metal::int2 along = naga_f2i32(_e9);
-    i = naga_neg(n);
+    i = naga_neg(n_1);
     uint2 loop_bound = uint2(4294967295u);
     bool loop_init = true;
     while(true) {
@@ -113,7 +113,7 @@ metal::float4 line_at(
         }
         loop_init = false;
         int _e18 = i;
-        if (_e18 <= n) {
+        if (_e18 <= n_1) {
         } else {
             break;
         }
@@ -133,24 +133,94 @@ metal::float4 line_at(
     return _e36 / metal::float4(_e37);
 }
 
-metal::float4 line(
+int naga_abs(int val) {
+    return metal::select(as_type<int>(-as_type<uint>(val)), val, val >= 0);
+}
+
+float side(
+    int i_1,
+    int n,
+    float part,
+    constant Area& area
+) {
+    float _e5 = weight(metal::abs(static_cast<float>(i_1)), area);
+    float one = (naga_abs(i_1) <= n) ? _e5 : 0.0;
+    float _e14 = weight(metal::abs(static_cast<float>(as_type<int>(as_type<uint>(i_1) - as_type<uint>(1)))), area);
+    float next = (naga_abs(as_type<int>(as_type<uint>(i_1) - as_type<uint>(1))) <= n) ? _e14 : 0.0;
+    return (one * (1.0 - part)) + (next * part);
+}
+
+metal::float4 near(
     metal::int2 at_2,
     constant Area& area,
     metal::texture2d<float, metal::access::sample> source
 ) {
-    metal::float2 _e3 = area.step;
-    metal::int2 along_1 = naga_f2i32(_e3);
-    metal::float2 _e7 = area.shift;
-    metal::float2 _e10 = area.step;
-    float back = -(metal::dot(_e7, _e10));
-    float whole = metal::floor(back);
-    float part = back - whole;
-    metal::float4 _e18 = line_at(as_type<metal::int2>(as_type<metal::uint2>(at_2) + as_type<metal::uint2>(as_type<metal::int2>(as_type<metal::uint2>(along_1) * as_type<uint>(naga_f2i32(whole))))), area, source);
-    if (part <= 0.0) {
-        return _e18;
+    metal::float4 sum_1 = metal::float4(0.0);
+    float total_1 = 0.0;
+    int j = {};
+    int i_2 = {};
+    float _e3 = area.reach;
+    int n_2 = metal::min(naga_f2i32(_e3), MAX_REACH);
+    metal::float2 _e9 = area.shift;
+    metal::float2 whole = metal::floor(-(_e9));
+    metal::float2 _e14 = area.shift;
+    metal::float2 part_1 = -(_e14) - whole;
+    metal::int2 from_here = as_type<metal::int2>(as_type<metal::uint2>(at_2) + as_type<metal::uint2>(naga_f2i32(whole)));
+    j = naga_neg(n_2);
+    uint2 loop_bound_1 = uint2(4294967295u);
+    bool loop_init_1 = true;
+    while(true) {
+        if (metal::all(loop_bound_1 == uint2(0u))) { break; }
+        loop_bound_1 -= uint2(loop_bound_1.y == 0u, 1u);
+        if (!loop_init_1) {
+            int _e58 = j;
+            j = as_type<int>(as_type<uint>(_e58) + as_type<uint>(1));
+        }
+        loop_init_1 = false;
+        int _e26 = j;
+        if (_e26 <= as_type<int>(as_type<uint>(n_2) + as_type<uint>(1))) {
+        } else {
+            break;
+        }
+        {
+            int _e30 = j;
+            float _e32 = side(_e30, n_2, part_1.y, area);
+            i_2 = naga_neg(n_2);
+            uint2 loop_bound_2 = uint2(4294967295u);
+            bool loop_init_2 = true;
+            while(true) {
+                if (metal::all(loop_bound_2 == uint2(0u))) { break; }
+                loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
+                if (!loop_init_2) {
+                    int _e55 = i_2;
+                    i_2 = as_type<int>(as_type<uint>(_e55) + as_type<uint>(1));
+                }
+                loop_init_2 = false;
+                int _e35 = i_2;
+                if (_e35 <= as_type<int>(as_type<uint>(n_2) + as_type<uint>(1))) {
+                } else {
+                    break;
+                }
+                {
+                    int _e39 = i_2;
+                    float _e41 = side(_e39, n_2, part_1.x, area);
+                    float w = _e41 * _e32;
+                    if (w > 0.0) {
+                        metal::float4 _e45 = sum_1;
+                        int _e46 = i_2;
+                        int _e47 = j;
+                        metal::float4 _e50 = texel(as_type<metal::int2>(as_type<metal::uint2>(from_here) + as_type<metal::uint2>(metal::int2(_e46, _e47))), source);
+                        sum_1 = _e45 + (_e50 * w);
+                        float _e53 = total_1;
+                        total_1 = _e53 + w;
+                    }
+                }
+            }
+        }
     }
-    metal::float4 _e26 = line_at(as_type<metal::int2>(as_type<metal::uint2>(at_2) + as_type<metal::uint2>(as_type<metal::int2>(as_type<metal::uint2>(along_1) * as_type<uint>(as_type<int>(as_type<uint>(naga_f2i32(whole)) + as_type<uint>(1)))))), area, source);
-    return metal::mix(_e18, _e26, part);
+    metal::float4 _e61 = sum_1;
+    float _e62 = total_1;
+    return _e61 / metal::float4(_e62);
 }
 
 metal::float4 disc(
@@ -158,64 +228,64 @@ metal::float4 disc(
     constant Area& area,
     metal::texture2d<float, metal::access::sample> source
 ) {
-    metal::float4 sum_1 = metal::float4(0.0);
-    float total_1 = 0.0;
-    int j = {};
-    int i_1 = {};
+    metal::float4 sum_2 = metal::float4(0.0);
+    float total_2 = 0.0;
+    int j_1 = {};
+    int i_3 = {};
     float _e3 = area.reach;
-    int n_1 = metal::min(naga_f2i32(_e3), MAX_REACH);
-    j = naga_neg(n_1);
-    uint2 loop_bound_1 = uint2(4294967295u);
-    bool loop_init_1 = true;
+    int n_3 = metal::min(naga_f2i32(_e3), MAX_REACH);
+    j_1 = naga_neg(n_3);
+    uint2 loop_bound_3 = uint2(4294967295u);
+    bool loop_init_3 = true;
     while(true) {
-        if (metal::all(loop_bound_1 == uint2(0u))) { break; }
-        loop_bound_1 -= uint2(loop_bound_1.y == 0u, 1u);
-        if (!loop_init_1) {
-            int _e42 = j;
-            j = as_type<int>(as_type<uint>(_e42) + as_type<uint>(1));
+        if (metal::all(loop_bound_3 == uint2(0u))) { break; }
+        loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
+        if (!loop_init_3) {
+            int _e42 = j_1;
+            j_1 = as_type<int>(as_type<uint>(_e42) + as_type<uint>(1));
         }
-        loop_init_1 = false;
-        int _e14 = j;
-        if (_e14 <= n_1) {
+        loop_init_3 = false;
+        int _e14 = j_1;
+        if (_e14 <= n_3) {
         } else {
             break;
         }
         {
-            i_1 = naga_neg(n_1);
-            uint2 loop_bound_2 = uint2(4294967295u);
-            bool loop_init_2 = true;
+            i_3 = naga_neg(n_3);
+            uint2 loop_bound_4 = uint2(4294967295u);
+            bool loop_init_4 = true;
             while(true) {
-                if (metal::all(loop_bound_2 == uint2(0u))) { break; }
-                loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
-                if (!loop_init_2) {
-                    int _e39 = i_1;
-                    i_1 = as_type<int>(as_type<uint>(_e39) + as_type<uint>(1));
+                if (metal::all(loop_bound_4 == uint2(0u))) { break; }
+                loop_bound_4 -= uint2(loop_bound_4.y == 0u, 1u);
+                if (!loop_init_4) {
+                    int _e39 = i_3;
+                    i_3 = as_type<int>(as_type<uint>(_e39) + as_type<uint>(1));
                 }
-                loop_init_2 = false;
-                int _e18 = i_1;
-                if (_e18 <= n_1) {
+                loop_init_4 = false;
+                int _e18 = i_3;
+                if (_e18 <= n_3) {
                 } else {
                     break;
                 }
                 {
-                    int _e20 = i_1;
-                    int _e22 = j;
+                    int _e20 = i_3;
+                    int _e22 = j_1;
                     float _e26 = weight(metal::length(metal::float2(static_cast<float>(_e20), static_cast<float>(_e22))), area);
                     if (_e26 > 0.0) {
-                        metal::float4 _e29 = sum_1;
-                        int _e30 = i_1;
-                        int _e31 = j;
+                        metal::float4 _e29 = sum_2;
+                        int _e30 = i_3;
+                        int _e31 = j_1;
                         metal::float4 _e34 = texel(as_type<metal::int2>(as_type<metal::uint2>(at_3) + as_type<metal::uint2>(metal::int2(_e30, _e31))), source);
-                        sum_1 = _e29 + (_e34 * _e26);
-                        float _e37 = total_1;
-                        total_1 = _e37 + _e26;
+                        sum_2 = _e29 + (_e34 * _e26);
+                        float _e37 = total_2;
+                        total_2 = _e37 + _e26;
                     }
                 }
             }
         }
     }
-    metal::float4 _e45 = sum_1;
-    float _e46 = total_1;
+    metal::float4 _e45 = sum_2;
+    float _e46 = total_2;
     return _e45 / metal::float4(_e46);
 }
 
@@ -232,8 +302,8 @@ metal::float4 raised(
     constant Area& area,
     metal::texture2d<float, metal::access::sample> source
 ) {
-    metal::float4 sum_2 = metal::float4(0.0);
-    int j_1 = 0;
+    metal::float4 sum_3 = metal::float4(0.0);
+    int j_2 = 0;
     metal::float2 _e3 = area.shift;
     float _e7 = area.scale;
     metal::float2 at_4 = ((pos_1 - _e3) / metal::float2(_e7)) - metal::float2(0.5);
@@ -241,39 +311,39 @@ metal::float4 raised(
     metal::float2 f_1 = at_4 - metal::floor(at_4);
     metal::float4 _e21 = cubic(f_1.x);
     metal::float4 _e23 = cubic(f_1.y);
-    uint2 loop_bound_3 = uint2(4294967295u);
-    bool loop_init_3 = true;
+    uint2 loop_bound_5 = uint2(4294967295u);
+    bool loop_init_5 = true;
     while(true) {
-        if (metal::all(loop_bound_3 == uint2(0u))) { break; }
-        loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
-        if (!loop_init_3) {
-            int _e68 = j_1;
-            j_1 = as_type<int>(as_type<uint>(_e68) + as_type<uint>(1));
+        if (metal::all(loop_bound_5 == uint2(0u))) { break; }
+        loop_bound_5 -= uint2(loop_bound_5.y == 0u, 1u);
+        if (!loop_init_5) {
+            int _e68 = j_2;
+            j_2 = as_type<int>(as_type<uint>(_e68) + as_type<uint>(1));
         }
-        loop_init_3 = false;
-        int _e29 = j_1;
+        loop_init_5 = false;
+        int _e29 = j_2;
         if (_e29 < 4) {
         } else {
             break;
         }
         {
-            int _e32 = j_1;
+            int _e32 = j_2;
             metal::float4 _e36 = texel(as_type<metal::int2>(as_type<metal::uint2>(first) + as_type<metal::uint2>(metal::int2(0, _e32))), source);
-            int _e39 = j_1;
+            int _e39 = j_2;
             metal::float4 _e43 = texel(as_type<metal::int2>(as_type<metal::uint2>(first) + as_type<metal::uint2>(metal::int2(1, _e39))), source);
-            int _e47 = j_1;
+            int _e47 = j_2;
             metal::float4 _e51 = texel(as_type<metal::int2>(as_type<metal::uint2>(first) + as_type<metal::uint2>(metal::int2(2, _e47))), source);
-            int _e55 = j_1;
+            int _e55 = j_2;
             metal::float4 _e59 = texel(as_type<metal::int2>(as_type<metal::uint2>(first) + as_type<metal::uint2>(metal::int2(3, _e55))), source);
             metal::float4 row = (((_e36 * _e21.x) + (_e43 * _e21.y)) + (_e51 * _e21.z)) + (_e59 * _e21.w);
-            metal::float4 _e63 = sum_2;
-            int _e64 = j_1;
-            sum_2 = _e63 + (row * _e23[_e64]);
+            metal::float4 _e63 = sum_3;
+            int _e64 = j_2;
+            sum_3 = _e63 + (row * _e23[_e64]);
         }
     }
-    float _e72 = sum_2.w;
+    float _e72 = sum_3.w;
     float alpha = metal::saturate(_e72);
-    metal::float4 _e74 = sum_2;
+    metal::float4 _e74 = sum_3;
     return metal::clamp(_e74, metal::float4(0.0), metal::float4(alpha));
 }
 
@@ -320,6 +390,7 @@ fragment area_fragmentOutput area_fragment(
     bool local = {};
     bool local_1 = {};
     bool local_2 = {};
+    bool local_3 = {};
     metal::int2 at_5 = naga_f2i32(metal::floor(pos.xy));
     float _e6 = area.op;
     int op = naga_f2i32(_e6);
@@ -346,49 +417,60 @@ fragment area_fragmentOutput area_fragment(
         metal::float4 _e51 = raised(pos.xy, area, source);
         soft = _e51;
     } else {
-        metal::float4 _e52 = line(at_5, area, source);
-        soft = _e52;
+        if (!((op == OP_BLOOM))) {
+            local_1 = op == OP_SHADOW;
+        } else {
+            local_1 = true;
+        }
+        bool _e60 = local_1;
+        if (_e60) {
+            metal::float4 _e61 = near(at_5, area, source);
+            soft = _e61;
+        } else {
+            metal::float4 _e62 = line(at_5, area, source);
+            soft = _e62;
+        }
     }
     if (!((op == OP_LINE))) {
-        local_1 = op == OP_RAISE;
+        local_2 = op == OP_RAISE;
     } else {
-        local_1 = true;
+        local_2 = true;
     }
-    bool _e61 = local_1;
-    if (_e61) {
-        metal::float4 _e62 = soft;
-        return area_fragmentOutput { _e62 };
+    bool _e71 = local_2;
+    if (_e71) {
+        metal::float4 _e72 = soft;
+        return area_fragmentOutput { _e72 };
     }
     metal::float4 c_1 = own.read(metal::uint2(at_5), 0);
     switch(op) {
         case 5: {
             if (!((c_1.w <= 0.0))) {
-                float _e73 = soft.w;
-                local_2 = _e73 <= 0.0;
+                float _e83 = soft.w;
+                local_3 = _e83 <= 0.0;
             } else {
-                local_2 = true;
+                local_3 = true;
             }
-            bool _e77 = local_2;
-            if (_e77) {
+            bool _e87 = local_3;
+            if (_e87) {
                 return area_fragmentOutput { c_1 };
             }
-            float _e80 = area.amount;
-            float _e81 = luma(c_1);
-            metal::float4 _e82 = soft;
-            float _e83 = luma(_e82);
-            float more = _e80 * (_e81 - _e83);
+            float _e90 = area.amount;
+            float _e91 = luma(c_1);
+            metal::float4 _e92 = soft;
+            float _e93 = luma(_e92);
+            float more = _e90 * (_e91 - _e93);
             return area_fragmentOutput { metal::float4(metal::saturate((c_1.xyz / metal::float3(c_1.w)) + metal::float3(more)) * c_1.w, c_1.w) };
         }
         case 6: {
-            metal::float4 _e97 = soft;
-            float _e100 = area.amount;
-            metal::float4 glow = _e97 * _e100;
+            metal::float4 _e107 = soft;
+            float _e110 = area.amount;
+            metal::float4 glow = _e107 * _e110;
             return area_fragmentOutput { (c_1 + glow) - (c_1 * glow) };
         }
         case 7: {
-            float _e108 = soft.w;
-            float _e111 = area.amount;
-            return area_fragmentOutput { metal::float4(c_1.xyz, c_1.w + ((_e108 * _e111) * (1.0 - c_1.w))) };
+            float _e118 = soft.w;
+            float _e121 = area.amount;
+            return area_fragmentOutput { metal::float4(c_1.xyz, c_1.w + ((_e118 * _e121) * (1.0 - c_1.w))) };
         }
         default: {
             return area_fragmentOutput { c_1 };

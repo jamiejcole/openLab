@@ -251,7 +251,7 @@ Q1911 | Drop shadow: black, behind the picture, following its transparency; dist
 Q1912 | A drop shadow's angle is where it falls, 0 to the right and anticlockwise, as a picture's rotation; as added it falls to the lower right: distance 10, angle -45, blur 10, opacity 0.5 | assumed 2026-12-24 (searched: drop shadow angle direction, defaults)
 Q1913 | A shutter after a blur cuts by the picture's own edges, not those of the picture grown by the blur, so any shutter that does something cuts the spill too | assumed 2026-12-24 (searched: shutter after blur)
 Q1914 | With no graphics memory for blur, sharpen, bloom or shadow the cue plays without those alone, its other effects and blend mode kept, and is warned of once as in Q1754. They go before a picture does, and auditions' before the show's | assumed 2026-12-24 from Q1754
-Q1915 | A picture shown smaller than it is is blurred on a copy halved to no less than its shown size, and one whose spill has no room on a smaller one yet: a shadow thrown some 300 pixels or more from a full HD picture costs the picture detail | assumed 2026-12-24 (openLab's own limit; nothing to match)
+Q1915 | A bloom or shadow never costs the picture detail. Its spill is kept to 640 picture pixels along a side of the texture, both ends together (256 for a picture over 8 million pixels, more for a small one), the picture seated away from the shadow; what is past that is cut. A picture blurred wide in any case may be halved instead | assumed 2026-12-24 (openLab's own limit; nothing to match)
 
 ## Effects on patch outputs (AUD-16)
 

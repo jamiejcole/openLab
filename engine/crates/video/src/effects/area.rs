@@ -11,8 +11,10 @@
 //! same at every level.
 //!
 //! The textures depend on the picture's size and the kinds of its effects, not on their values:
-//! a Fade needs none it had not from the start. What spills further than there is room for has the
-//! picture drawn at a further halving inside the same textures.
+//! a Fade needs none it had not from the start. The picture is put where what spills has most room.
+//! What spills further than that is cut; only a picture that is blurred wide in any case is drawn
+//! at a further halving inside the same textures instead. A shadow and a glow never cost the
+//! picture itself any detail.
 
 use super::chain::{Chain, ChainBytes, MAX_EFFECTS};
 
@@ -47,10 +49,14 @@ pub(super) enum Area {
     },
 }
 
-/// Most pixels of one full-size texture: a 4K picture with its spill (64 MiB).
+/// Most pixels of a full-size texture for a picture that is only blurred (64 MiB).
 const MAX_PIXELS: u64 = 1 << 24;
-/// A picture may always have this many, however small it is itself.
+/// A full-size texture may always have this many, however small the picture is.
 const LEAST_BUDGET: u64 = 1 << 21;
+/// The pixels kept free for the spill along a side, both ends together: around a picture of up to
+/// [`LARGE`] pixels, and around a larger one, whose textures would leave no memory for others.
+const SPARE: (u32, u32) = (640, 256);
+const LARGE: u64 = 1 << 23;
 /// The most halvings a kernel is run at.
 const MAX_LEVEL: u32 = 8;
 /// The most texels a kernel reads to each side: the shader's too.
@@ -98,6 +104,9 @@ pub enum Slot {
 
 /// A part of a texture: x, y, width and height.
 pub type Part = [u32; 4];
+
+/// One for each edge: left, top, right, bottom.
+pub type Sides<T> = [T; 4];
 
 /// One pass of a picture's.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,36 +157,43 @@ fn pixels((w, h): (u32, u32)) -> u64 {
 }
 
 impl Layout {
-    /// For `chain` on a picture of `native` pixels that lands on `landed` at most.
-    pub fn new(chain: &Chain, native: (u32, u32), landed: [f64; 2]) -> Self {
+    /// For `chain` on a picture of `native` pixels that lands on `landed` at most; the graphics
+    /// card takes textures of `limit` a side.
+    pub fn new(chain: &Chain, native: (u32, u32), landed: [f64; 2], limit: u32) -> Self {
         let native = (native.0.max(1), native.1.max(1));
         let at = |k: u32| (halved(native.0, k), halved(native.1, k));
         let mut halvings = 0;
         while halvings < MAX_HALVINGS {
             let (w, h) = at(halvings + 1);
             let still_enough = f64::from(w) >= landed[0] && f64::from(h) >= landed[1];
-            if !still_enough && pixels(at(halvings)) <= MAX_PIXELS {
+            let now = at(halvings);
+            let too_large =
+                now.0.max(now.1) > limit || pixels(now) > MAX_PIXELS && !chain.keeps_its_picture();
+            if !still_enough && !too_large {
                 break;
             }
             halvings += 1;
         }
         let picture = at(halvings);
-        let budget = (2 * pixels(picture)).clamp(LEAST_BUDGET, MAX_PIXELS);
-        // What fits around the picture: (w + 2m)(h + 2m) = budget.
+        let spare = if pixels(picture) <= LARGE {
+            SPARE.0
+        } else {
+            SPARE.1
+        };
+        // What fits around a small one: (w + room)(h + room) = the budget.
         let half_sides = f64::from(picture.0 + picture.1) / 2.0;
-        let spare = budget.saturating_sub(pixels(picture)) as f64;
-        let fits = ((half_sides * half_sides + spare).sqrt() - half_sides) / 2.0;
+        let left = LEAST_BUDGET.saturating_sub(pixels(picture)) as f64;
+        let fits = (half_sides * half_sides + left).sqrt() - half_sides;
         let wanted = f64::from(chain.spill()) / f64::from(1 << halvings);
-        let room = fits.min(wanted).max(0.0) as u32;
-        let size = (picture.0 + 2 * room, picture.1 + 2 * room);
-        // A Gaussian that fits is no wider than a sixth of a side.
-        let widest = (size.0.min(size.1) / 6).max(1);
+        let room = fits.max(f64::from(spare)).min(wanted).max(0.0) as u32;
+        let side = |own: u32| (own + room).min(limit.max(own));
+        let size = (side(picture.0), side(picture.1));
         Self {
             native,
             halvings,
             size,
-            fulls: if chain.keeps_its_picture() { 3 } else { 2 },
-            levels: widest.ilog2().min(MAX_LEVEL),
+            fulls: if chain.sharpens() { 3 } else { 2 },
+            levels: size.0.max(size.1).ilog2().min(MAX_LEVEL),
         }
     }
 
@@ -204,8 +220,8 @@ pub struct Work {
     /// The texture's size and where the picture is in it: x, y, width and height, in texels.
     pub size: (u32, u32),
     pub picture: Part,
-    /// How far what is drawn reaches past the picture, in texels.
-    pub spill: u32,
+    /// How far what is drawn reaches past the picture's edges, in texels.
+    pub spill: Sides<u32>,
     /// The effects after the last pass, drawn with the picture.
     pub rest: Chain,
 }
@@ -221,12 +237,18 @@ struct Kernel {
     spreads: f64,
 }
 
+/// The widest Gaussian of a glow or a shadow run on the picture as it is. That is one pass over a
+/// square, with no texture of the full size between two, which takes 100 texels to a pixel at this
+/// width; a wider one is as good on a halved copy.
+const NEAR: f64 = 1.33;
+
 impl Kernel {
-    /// Of `radius` texels of the full size, with at most `most` halvings.
-    fn new(shape: BlurShape, radius: f64, most: u32) -> Self {
+    /// Of `radius` texels of the full size, with at most `most` halvings; a Gaussian wider than
+    /// `near` is run on a halved copy.
+    fn new(shape: BlurShape, radius: f64, near: f64, most: u32) -> Self {
         // The widest run on the picture as it is, and on a halved one.
         let (here, below) = match shape {
-            BlurShape::Gaussian => (3.0, 3.0),
+            BlurShape::Gaussian => (near, 3.0),
             BlurShape::Box => (12.0, 12.0),
             BlurShape::Disc => (4.0, 8.0),
         };
@@ -288,35 +310,73 @@ impl Area {
             }
             Self::Shadow { blur, .. } => (BlurShape::Gaussian, blur),
         };
-        Kernel::new(shape, radius * scale, most)
+        let near = match self {
+            Self::Bloom { .. } | Self::Shadow { .. } => NEAR,
+            _ => 3.0,
+        };
+        Kernel::new(shape, radius * scale, near, most)
     }
 
-    /// How far it spreads the picture past its edge, in texels.
-    fn spill(&self, scale: f64, most: u32) -> f64 {
-        let kernel = self.kernel(scale, most);
+    /// How far it spreads the picture past each of its edges, in texels.
+    fn spill(&self, scale: f64, most: u32) -> Sides<f64> {
+        let spreads = self.kernel(scale, most).spreads;
         match *self {
-            Self::Sharpen { .. } => 0.0,
+            Self::Sharpen { .. } => [0.0; 4],
             Self::Shadow { offset: [x, y], .. } => {
-                x.abs().max(y.abs()) * scale + kernel.spreads + 1.0
+                [-x, -y, x, y].map(|v| (v * scale + spreads + 1.0).max(0.0))
             }
-            _ => kernel.spreads,
+            _ => [spreads; 4],
         }
     }
 }
 
-/// `part` of a texture of `size` with `by` texels more all round, as far as there are any.
-fn grown([x, y, w, h]: Part, by: u32, size: (u32, u32)) -> Part {
-    let (l, t) = (x.saturating_sub(by), y.saturating_sub(by));
-    let r = (x + w).saturating_add(by).min(size.0);
-    let b = (y + h).saturating_add(by).min(size.1);
-    [l, t, r.saturating_sub(l), b.saturating_sub(t)]
+fn added<const N: usize>(mut sum: [f64; N], more: [f64; N]) -> [f64; N] {
+    for (s, m) in sum.iter_mut().zip(more) {
+        *s += m;
+    }
+    sum
+}
+
+/// `part` of a texture of `size` with `by` texels more at each edge, as far as there are any.
+fn grown([x, y, w, h]: Part, [l, t, r, b]: Sides<u32>, size: (u32, u32)) -> Part {
+    let (left, top) = (x.saturating_sub(l), y.saturating_sub(t));
+    let right = (x + w).saturating_add(r).min(size.0);
+    let bottom = (y + h).saturating_add(b).min(size.1);
+    let (w, h) = (right.saturating_sub(left), bottom.saturating_sub(top));
+    [left, top, w, h]
+}
+
+/// Where a picture begins that `room` texels are left beside, `before` of them wanted on this
+/// side and `after` on the other: in the middle if that is enough for both, each giving way by its
+/// share where there is not enough.
+fn seat(room: u32, before: f64, after: f64) -> u32 {
+    let (all, wanted) = (f64::from(room), before + after);
+    let at = if wanted > all {
+        all * before / wanted
+    } else {
+        (all / 2.0).floor().clamp(
+            before.ceil().min(all),
+            (all - after.ceil()).max(before.ceil().min(all)),
+        )
+    };
+    (at as u32).min(room)
+}
+
+/// How many more times a picture may be halved unseen: as often as its last blur's kernel is, if
+/// nothing after that makes a new edge.
+fn blurred_away(areas: &[(usize, Area)], scale: f64, most: u32) -> u32 {
+    let blur = (areas.iter()).rfind(|(_, a)| matches!(a, Area::Blur { .. }));
+    match (blur, areas.last()) {
+        (Some((at, blur)), Some((last, _))) if at == last => blur.kernel(scale, most).level,
+        _ => 0,
+    }
 }
 
 /// `part` on the texture halved `times`, with a few texels more all round for what reads it.
 fn part_halved([x, y, w, h]: Part, times: u32, size: (u32, u32)) -> Part {
     let (l, t) = (x >> times, y >> times);
     let part = [l, t, halved(x + w, times) - l, halved(y + h, times) - t];
-    grown(part, 2, size)
+    grown(part, [2; 4], size)
 }
 
 /// The passes under way: which full texture holds the picture so far.
@@ -400,13 +460,13 @@ impl Making<'_> {
             } => (SHADOW, opacity, offset),
         };
         let shift = shift.map(|v| v as f32);
-        let from = if op == DISC {
+        let from = if op == DISC || here && op != SHARPEN {
+            // Read as it is: a square of it for each pixel.
             Slot::Full(self.now)
         } else if here {
             // The columns are run as the result is put together.
             let line = AreaBytes {
                 step: ACROSS,
-                shift,
                 ..kernel.bytes(LINE)
             };
             self.area(Slot::Full(self.now), Slot::Full(2), after, line);
@@ -432,21 +492,26 @@ impl Work {
         if areas.is_empty() {
             return None;
         }
-        // Halved until all that spills has room; past the last halving it is cut.
+        // A wide blur's picture is halved until all that spills has room; else that is cut.
         let mut halvings = layout.halvings;
+        let scale_at = |halvings: u32| 1.0 / f64::from(1u32 << halvings);
+        let most = halvings + blurred_away(&areas, scale_at(halvings), layout.levels);
         let (scale, picture, spills) = loop {
-            let scale = 1.0 / f64::from(1u32 << halvings);
-            let (w, h) = (
-                halved(layout.native.0, halvings),
-                halved(layout.native.1, halvings),
-            );
-            let room = (layout.size.0 - w).min(layout.size.1 - h) / 2;
-            let spills: Vec<f64> = (areas.iter())
+            let scale = scale_at(halvings);
+            let own = [layout.native.0, layout.native.1].map(|v| halved(v, halvings));
+            let [w, h] = own;
+            let spills: Vec<Sides<f64>> = (areas.iter())
                 .map(|(_, a)| a.spill(scale, layout.levels))
                 .collect();
-            if spills.iter().sum::<f64>() <= f64::from(room) || halvings >= MAX_HALVINGS {
-                let at = |size: u32, own: u32| (size - own) / 2;
-                let picture = [at(layout.size.0, w), at(layout.size.1, h), w, h];
+            let [l, t, r, b] = (spills.iter()).fold([0.0; 4], |sum, s| added(sum, *s));
+            let room = [
+                layout.size.0.saturating_sub(w),
+                layout.size.1.saturating_sub(h),
+            ];
+            let [across, down] = room;
+            let enough = l + r <= f64::from(across) && t + b <= f64::from(down);
+            if enough || halvings >= most.min(MAX_HALVINGS) {
+                let picture = [seat(across, l, r), seat(down, t, b), w, h];
                 break (scale, picture, spills);
             }
             halvings += 1;
@@ -470,9 +535,12 @@ impl Work {
             share(w, layout.size.0),
             share(h, layout.size.1),
         ];
-        let (mut done, mut spilt) = (first, 0.0);
+        let (mut done, mut spilt) = (first, [0.0; 4]);
         for ((before, area), spill) in areas.iter().zip(spills) {
-            let part = |spilt: f64| grown(picture, f64::ceil(spilt) as u32, layout.size);
+            let part = |spilt: Sides<f64>| {
+                let whole = spilt.map(|v| v.ceil() as u32);
+                grown(picture, whole, layout.size)
+            };
             if *before > done {
                 let to = Slot::Full(making.other());
                 let ops = ChainBytes {
@@ -501,15 +569,20 @@ impl Work {
                 area => area,
             };
             let kernel = area.kernel(scale, layout.levels);
-            making.draw(&area, &kernel, part(spilt), part(spilt + spill));
-            spilt += spill;
+            let after = added(spilt, spill);
+            making.draw(&area, &kernel, part(spilt), part(after));
+            spilt = after;
         }
+        let [left, top, wide, high] = {
+            let whole = spilt.map(|v| v.ceil() as u32);
+            grown(picture, whole, layout.size)
+        };
         Some(Self {
             passes: making.passes,
             result: Slot::Full(making.now),
             size: layout.size,
             picture,
-            spill: spilt.ceil() as u32,
+            spill: [x - left, y - top, left + wide - x - w, top + high - y - h],
             rest: chain.after(done, place),
         })
     }
@@ -583,7 +656,7 @@ pub mod reference {
         }
     }
 
-    fn line_at(a: &AreaBytes, from: &Image, x: i64, y: i64) -> [f32; 4] {
+    fn line(a: &AreaBytes, from: &Image, x: i64, y: i64) -> [f32; 4] {
         let (mut sum, mut total) = ([0.0; 4], 0.0);
         let n = a.reach as i64;
         for i in -n..=n {
@@ -595,24 +668,33 @@ pub mod reference {
         sum.map(|v| v / total)
     }
 
-    fn line(a: &AreaBytes, from: &Image, x: i64, y: i64) -> [f32; 4] {
-        let back = -(a.shift[0] * a.step[0] + a.shift[1] * a.step[1]);
-        let (whole, part) = (back.floor(), back - back.floor());
-        let at = |more: f32| {
-            let by = whole + more;
-            line_at(
-                a,
-                from,
-                x + (by * a.step[0]) as i64,
-                y + (by * a.step[1]) as i64,
-            )
+    fn near(a: &AreaBytes, from: &Image, x: i64, y: i64) -> [f32; 4] {
+        let back = a.shift.map(|v| -v);
+        let part = back.map(|v| v - v.floor());
+        let n = a.reach as i64;
+        let side = |i: i64, f: f32| {
+            let one = |i: i64| {
+                if i.abs() <= n {
+                    weight(a, i.abs() as f32)
+                } else {
+                    0.0
+                }
+            };
+            one(i) * (1.0 - f) + one(i - 1) * f
         };
-        let mut out = [0.0; 4];
-        add(&mut out, at(0.0), 1.0 - part);
-        if part > 0.0 {
-            add(&mut out, at(1.0), part);
+        let (mut sum, mut total) = ([0.0; 4], 0.0);
+        for j in -n..=n + 1 {
+            for i in -n..=n + 1 {
+                let w = side(i, part[0]) * side(j, part[1]);
+                let at = (
+                    x + back[0].floor() as i64 + i,
+                    y + back[1].floor() as i64 + j,
+                );
+                add(&mut sum, from.at(at.0, at.1), w);
+                total += w;
+            }
         }
-        out
+        sum.map(|v| v / total)
     }
 
     fn cubic(f: f32) -> [f32; 4] {
@@ -667,6 +749,8 @@ pub mod reference {
         }
         let soft = if a.scale > 1.5 && a.op != LINE {
             raised(a, from, x, y)
+        } else if a.op == BLOOM || a.op == SHADOW {
+            near(a, from, x, y)
         } else {
             line(a, from, x, y)
         };

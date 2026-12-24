@@ -15,7 +15,7 @@ use openlab_core::{Quad, RouteScaling, StageId, WarpVertex, quad};
 
 use super::building::Building;
 use super::pictures::Asked;
-use crate::effects::{AreaBytes, Chain, ChainBytes, Layout, Part, Pass as Step, Slot, Work};
+use crate::effects::{AreaBytes, Chain, ChainBytes, Layout, Part, Pass as Step, Sides, Slot, Work};
 use crate::hap::Variant;
 use crate::host::EffectsEvent;
 use crate::host::{CuePicture, Guide, Layer, Picture, Placement, WHOLE_DISPLAY, grid_bars};
@@ -85,6 +85,9 @@ pub trait Graphics {
     /// A guide's name drawn `height` pixels tall in `colour`, as premultiplied BGRA: its size and
     /// its pixels in rows of `width * 4` bytes.
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String>;
+
+    /// The most pixels a side of a texture may have on this graphics card.
+    fn widest(&self) -> u32;
 
     /// Gives back the memory of textures let go, where that is put off until asked for.
     fn free(&self) {}
@@ -233,19 +236,22 @@ impl QuadBytes {
     /// The quad of a whole or cropped picture turned to one of a texture that holds the picture at
     /// `picture` (x, y, width and height) of its `size` pixels. A whole one goes on `spill` of
     /// them past its edges, in its own plane.
-    fn of_worked(mut self, picture: Part, size: (u32, u32), spill: u32, smooth: bool) -> Self {
+    fn of_worked(
+        mut self,
+        picture: Part,
+        size: (u32, u32),
+        spill: Sides<u32>,
+        smooth: bool,
+    ) -> Self {
         let [x, y, w, h] = picture.map(f64::from);
         let whole = self.uv == [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
-        if whole && spill > 0 {
-            let (ex, ey) = (f64::from(spill) / w, f64::from(spill) / h);
+        if whole && spill != [0; 4] {
+            let [left, top, right, bottom] = spill.map(f64::from);
+            let (left, right) = (-left / w, 1.0 + right / w);
+            let (top, bottom) = (-top / h, 1.0 + bottom / h);
             // A corner is linear in the picture's own coordinates: homogeneous, turned or not.
             let [p00, p10, p01, _] = self.pos.map(|p| p.map(f64::from));
-            let corners = [
-                (-ex, -ey),
-                (1.0 + ex, -ey),
-                (-ex, 1.0 + ey),
-                (1.0 + ex, 1.0 + ey),
-            ];
+            let corners = [(left, top), (right, top), (left, bottom), (right, bottom)];
             for ((pos, uv), (u, v)) in self.pos.iter_mut().zip(&mut self.uv).zip(corners) {
                 for (((p, a), b), c) in pos.iter_mut().zip(p00).zip(p10).zip(p01) {
                     *p = (a + u * (b - a) + v * (c - a)) as f32;
@@ -1232,7 +1238,7 @@ impl<G: Graphics> Painter<G> {
             guest: cue.guest,
             native,
             landed: lands,
-            layout: Layout::new(&cue.look, native, lands),
+            layout: Layout::new(&cue.look, native, lands, self.device.widest()),
         };
         match known.and_then(|at| self.worked.get_mut(at)) {
             Some(w) => *w = worked,

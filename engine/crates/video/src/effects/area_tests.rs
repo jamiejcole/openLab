@@ -17,11 +17,16 @@ fn blur(shape: BlurShape, radius: f64) -> Effect {
     Effect::Blur { shape, radius }
 }
 
+/// The textures for `chain` on a picture of `native` pixels shown at its own size.
+fn layout(chain: &Chain, native: (u32, u32)) -> Layout {
+    let landed = [f64::from(native.0), f64::from(native.1)];
+    Layout::new(chain, native, landed, 16_384)
+}
+
 /// What `effects` make of `picture` at its own size, and where the picture is in it.
 fn made(effects: &[Effect], picture: &Image) -> (Image, Work) {
     let chain = chain(effects);
-    let (w, h) = picture.size;
-    let layout = Layout::new(&chain, picture.size, [f64::from(w), f64::from(h)]);
+    let layout = layout(&chain, picture.size);
     let work = Work::new(&chain, &layout).expect("something to do");
     (run(&work, &layout, picture), work)
 }
@@ -185,7 +190,7 @@ fn flat_colour_stays_and_each_effect_gives_its_hand_worked_colours() {
     // No rim at the picture's own edge, and nothing past it.
     let corner = made(&[sharpen], &flat);
     near(at(&corner, &flat, 0.0, 0.0), colour, "sharpen's corner");
-    assert_eq!(corner.1.spill, 0);
+    assert_eq!(corner.1.spill, [0; 4]);
     let bloom = Effect::Bloom {
         intensity: 0.5,
         radius: 10.0,
@@ -360,11 +365,10 @@ fn the_passes_and_their_textures_are_bounded() {
     ];
     for native in sizes {
         for list in &lists {
-            let landed = [f64::from(native.0), f64::from(native.1)];
-            let layout = Layout::new(&chain(&list(0.0)), native, landed);
-            for v in [0.0, 0.001, 0.01, 0.1, 0.5, 1.0] {
+            let layout = layout(&chain(&list(0.0)), native);
+            for v in [0.0, 0.001, 0.0033, 0.01, 0.1, 0.5, 1.0] {
                 let chain = chain(&list(v));
-                assert_eq!(Layout::new(&chain, native, landed), layout);
+                assert_eq!(super::area_tests::layout(&chain, native), layout);
                 let Some(work) = Work::new(&chain, &layout) else {
                     continue;
                 };
@@ -387,7 +391,11 @@ fn the_passes_and_their_textures_are_bounded() {
                             assert!(there.contains(from) && there.contains(with), "{pass:?}");
                             assert!(bytes.reach <= MAX_REACH as f32);
                             let line = 2.0 * f64::from(bytes.reach) + 1.0;
-                            let reads = if bytes.op == super::area::DISC {
+                            let square = bytes.scale < 1.5
+                                && [super::area::BLOOM, super::area::SHADOW].contains(&bytes.op);
+                            let reads = if square {
+                                (line + 1.0) * (line + 1.0)
+                            } else if bytes.op == super::area::DISC {
                                 line * line
                             } else {
                                 line.max(16.0)
@@ -404,20 +412,127 @@ fn the_passes_and_their_textures_are_bounded() {
                 assert!(there.contains(&work.result));
                 let full = f64::from(work.size.0) * f64::from(work.size.1);
                 let each = texels / full.max(4096.0) / list(v).len() as f64;
-                assert!(each <= 90.0, "{native:?} {v}: {each} texels to a pixel");
+                assert!(each <= 101.0, "{native:?} {v}: {each} texels to a pixel");
             }
             let (w, h) = layout.size_of(Slot::Full(0));
-            assert!(u64::from(w) * u64::from(h) <= 1 << 24, "{w} x {h}");
+            assert!(w <= native.0 + 1448 && h <= native.1 + 1448, "{w} x {h}");
         }
     }
     // Shown small, it is worked on small; shown large, at its own size.
     let list = chain(&[blur(BlurShape::Box, 3.0)]);
     let side = |landed: f64| {
-        let layout = Layout::new(&list, (1920, 1080), [landed, landed * 9.0 / 16.0]);
+        let layout = Layout::new(&list, (1920, 1080), [landed, landed * 9.0 / 16.0], 16_384);
         Work::new(&list, &layout).unwrap().picture[2]
     };
     assert_eq!(
         [4000.0, 1920.0, 961.0, 960.0, 480.0].map(side),
         [1920, 1920, 1920, 960, 480]
     );
+}
+
+fn shadow(distance: f64, blur: f64) -> Effect {
+    Effect::Shadow {
+        distance,
+        angle: -45.0,
+        blur,
+        opacity: 1.0,
+    }
+}
+
+fn bloom(radius: f64) -> Effect {
+    Effect::Bloom {
+        intensity: 1.0,
+        radius,
+    }
+}
+
+/// Strokes two pixels wide under a shadow or in a glow are the picture's own, however far the one
+/// is thrown and however wide the other: only the spill gives way, never the picture.
+#[test]
+fn a_shadow_or_a_bloom_never_takes_the_pictures_own_detail() {
+    let pictures = [(1920, 1080), (3840, 2160), (4096, 4096), (300, 40)];
+    let lists = [0.0, 10.0, 61.0, 65.0, 100.0, 246.0, 400.0].map(|v| {
+        [
+            vec![shadow(v, 0.0)],
+            vec![shadow(10.0, v)],
+            vec![shadow(v, v)],
+            vec![bloom(v.min(100.0))],
+            vec![bloom(v.min(100.0)), shadow(v, v)],
+        ]
+    });
+    for native in pictures {
+        for list in lists.iter().flatten() {
+            let chain = chain(list);
+            let layout = layout(&chain, native);
+            let [.., w, h] = Work::new(&chain, &layout).unwrap().picture;
+            assert_eq!((w, h), native, "{list:?}");
+        }
+    }
+    let strokes = Image::of((120, 60), |x, _| {
+        let v = if x / 2 % 2 == 0 { 0.0 } else { 1.0 };
+        [v, v, v, 1.0]
+    });
+    let made = made(&[shadow(400.0, 100.0)], &strokes);
+    for x in 0..120 {
+        let got = at(&made, &strokes, f64::from(x), 30.0);
+        assert_eq!(got, strokes.at(x.into(), 30), "{x}");
+    }
+}
+
+/// No texture is wider or higher than the graphics card takes, however long a picture is.
+#[test]
+fn no_texture_is_wider_than_the_card_takes() {
+    for limit in [8192, 16_384] {
+        for native in [
+            (limit, 64),
+            (64, limit),
+            (limit - 3, 64),
+            (4096, 4096),
+            (1, 1),
+        ] {
+            for list in [
+                vec![blur(BlurShape::Gaussian, 0.0)],
+                vec![shadow(400.0, 400.0)],
+            ] {
+                let landed = [f64::from(native.0), f64::from(native.1)];
+                let layout = Layout::new(&chain(&list), native, landed, limit);
+                for slot in layout.slots() {
+                    let (w, h) = layout.size_of(slot);
+                    assert!(w <= limit && h <= limit, "{native:?} {slot:?}: {w} x {h}");
+                }
+                let blurred = vec![blur(BlurShape::Gaussian, 30.0)];
+                let work = Work::new(&chain(&blurred), &layout).unwrap();
+                let [x, y, w, h] = work.picture;
+                assert!(x + w <= work.size.0 && y + h <= work.size.1);
+            }
+        }
+    }
+}
+
+/// A radius moved slowly under a glow or a shadow steps no more than a blur's.
+#[test]
+fn a_glow_and_a_shadow_moved_slowly_never_step() {
+    let picture = Image::of((90, 80), |x, y| {
+        let on = if (x / 30 + y / 30) % 2 == 0 { 0.8 } else { 0.1 };
+        [on, on * 0.5, 0.05, 1.0]
+    });
+    for edge in [1.33, 2.66, 3.0, 6.0, 12.0, 24.0] {
+        for effect in [|r| bloom(r), |r| shadow(9.3, r)] {
+            let (a, b) = (
+                made(&[effect(edge * 0.999)], &picture),
+                made(&[effect(edge * 1.001)], &picture),
+            );
+            let mut worst = 0.0f32;
+            for (x, y) in (-9..36).flat_map(|x| (-9..32).map(move |y| (x, y))) {
+                let (x, y) = (f64::from(x) * 3.0, f64::from(y) * 3.0);
+                for (p, q) in at(&a, &picture, x, y).iter().zip(at(&b, &picture, x, y)) {
+                    worst = worst.max((p - q).abs());
+                }
+            }
+            let what = effect(edge);
+            // At the first halving a hard edge is a little softer.
+            let most = if edge < 2.0 { 10.5 } else { 6.5 };
+            assert!(worst * 255.0 <= most, "{what:?}: {}", worst * 255.0);
+        }
+    }
 }

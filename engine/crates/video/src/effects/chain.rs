@@ -485,18 +485,16 @@ impl Effect {
         }
     }
 
-    /// The pixels of the picture kept free around it for what the effect spills, whatever its
-    /// values; `None` for an effect of single pixels. A wide blur is as good on a picture halved,
-    /// which takes less; a glow or a shadow would have the picture itself lose its detail.
+    /// The pixels of the picture it may want free for what it spills, on two opposite sides
+    /// together, whatever its values; `None` for an effect of single pixels. A wide blur is as
+    /// good on a picture halved, which takes less.
     fn room(self) -> Option<f32> {
         use ranges as r;
         match self {
-            Self::Blur { .. } => Some(128.0),
+            Self::Blur { .. } => Some(256.0),
             Self::Sharpen { .. } => Some(0.0),
-            Self::Bloom { .. } => Some((r::BLOOM_RADIUS.max * 3.0) as f32 + 4.0),
-            Self::Shadow { .. } => {
-                Some((r::SHADOW_DISTANCE.max + r::SHADOW_BLUR.max * 3.0) as f32 + 4.0)
-            }
+            Self::Bloom { .. } => Some((r::BLOOM_RADIUS.max * 6.0) as f32 + 8.0),
+            Self::Shadow { .. } => Some((r::SHADOW_BLUR.max * 6.0) as f32 + 8.0),
             _ => None,
         }
     }
@@ -511,8 +509,9 @@ pub struct Chain {
     /// The room its effects of a pixel's surroundings keep free ([`Effect::room`]), those at
     /// their neutral values too; `None` without any.
     room: Option<f32>,
-    /// One of them needs the picture as it was beside its blurred copy.
+    /// One of them shows the picture itself, not only a blur of it.
     keeps: bool,
+    sharpens: bool,
 }
 
 impl Chain {
@@ -526,6 +525,7 @@ impl Chain {
             if let Some(room) = effect.room() {
                 out.room = Some(out.room.unwrap_or(0.0) + room);
                 out.keeps |= !matches!(effect, Effect::Blur { .. });
+                out.sharpens |= matches!(effect, Effect::Sharpen { .. });
             }
             if let Some(op) = effect.op()
                 && let Some(slot) = ops.next()
@@ -578,6 +578,10 @@ impl Chain {
 
     pub(super) fn keeps_its_picture(&self) -> bool {
         self.keeps
+    }
+
+    pub(super) fn sharpens(&self) -> bool {
+        self.sharpens
     }
 
     /// Its operations from number `from` up to `to`, blended as Normal.

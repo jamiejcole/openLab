@@ -15,8 +15,8 @@ use objc2_metal::MTLBuffer;
 use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
     MTLCommandEncoder, MTLCommandQueue, MTLCompileOptions, MTLCreateSystemDefaultDevice, MTLDevice,
-    MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+    MTLGPUFamily, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
+    MTLRegion, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
     MTLRenderPipelineState, MTLResourceOptions, MTLScissorRect, MTLSize, MTLStorageMode,
     MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
@@ -79,8 +79,12 @@ impl Device {
         usage: MTLTextureUsage,
         storage: Option<MTLStorageMode>,
     ) -> Result<Texture, String> {
-        // SAFETY: a plain 2D descriptor; every caller's size was checked against the picture,
-        // mask, warp or probe limits, all within Metal's.
+        let widest = self.widest() as usize;
+        if width == 0 || height == 0 || width > widest || height > widest {
+            // Metal ends the process over one.
+            return Err(format!("no texture can be {width} x {height} pixels"));
+        }
+        // SAFETY: a plain 2D descriptor of a size this device takes (checked above).
         let desc = unsafe {
             MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
                 format, width, height, false,
@@ -193,6 +197,17 @@ impl Graphics for Device {
             MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead,
             Some(MTLStorageMode::Private),
         )
+    }
+
+    fn widest(&self) -> u32 {
+        // By Metal's table of feature sets: every Mac's own graphics, and Apple's from the third
+        // family on.
+        let families = [MTLGPUFamily::Mac2, MTLGPUFamily::Apple3];
+        if (families.into_iter()).any(|f| self.0.supportsFamily(f)) {
+            16_384
+        } else {
+            8192
+        }
     }
 
     fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Vec<u8>), String> {

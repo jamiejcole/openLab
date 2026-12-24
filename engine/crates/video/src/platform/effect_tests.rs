@@ -139,6 +139,8 @@ struct Counts {
     most: Cell<usize>,
     all: Cell<bool>,
     by_size: Cell<bool>,
+    /// The most pixels a side of a texture has.
+    widest: Cell<u32>,
     /// What is let go is held until [`Graphics::free`].
     put_off: Cell<bool>,
     held: RefCell<Vec<(Weak<u32>, usize)>>,
@@ -160,6 +162,7 @@ impl Counting {
             most: Cell::new(most),
             all: Cell::new(false),
             by_size: Cell::new(false),
+            widest: Cell::new(16_384),
             put_off: Cell::new(false),
             held: RefCell::default(),
         })))
@@ -224,7 +227,11 @@ impl Graphics for Counting {
     fn free(&self) {
         (self.held.borrow_mut()).retain(|(t, _)| t.strong_count() > 0);
     }
+    fn widest(&self) -> u32 {
+        self.widest.get()
+    }
     fn target(&self, (w, h): (u32, u32)) -> Result<Rc<u32>, String> {
+        assert!(w.max(h) <= self.widest.get(), "{w} x {h}");
         let texture = self.counted(w as usize * h as usize)?;
         self.targets.set(self.targets.get() + 1);
         Ok(texture)

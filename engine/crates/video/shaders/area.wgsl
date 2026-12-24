@@ -60,7 +60,7 @@ fn weight(d: f32) -> f32 {
     return saturate(area.radius + 1.0 - d);
 }
 
-fn line_at(at: vec2<i32>) -> vec4<f32> {
+fn line(at: vec2<i32>) -> vec4<f32> {
     let n = min(i32(area.reach), MAX_REACH);
     let along = vec2<i32>(area.step);
     var sum = vec4<f32>(0.0);
@@ -73,17 +73,33 @@ fn line_at(at: vec2<i32>) -> vec4<f32> {
     return sum / total;
 }
 
-// The kernel along one line, the picture moved by `shift` along it: between two texels, both.
-fn line(at: vec2<i32>) -> vec4<f32> {
-    let along = vec2<i32>(area.step);
-    let back = -dot(area.shift, area.step);
-    let whole = floor(back);
-    let part = back - whole;
-    let first = line_at(at + along * i32(whole));
-    if (part <= 0.0) {
-        return first;
+// The kernel's weight `i` texels along a side of the square, the picture `part` of a texel off:
+// between two texels, both.
+fn side(i: i32, n: i32, part: f32) -> f32 {
+    let one = select(0.0, weight(abs(f32(i))), abs(i) <= n);
+    let next = select(0.0, weight(abs(f32(i - 1))), abs(i - 1) <= n);
+    return one * (1.0 - part) + next * part;
+}
+
+// A narrow kernel over a square at once, the picture moved by `shift`.
+fn near(at: vec2<i32>) -> vec4<f32> {
+    let n = min(i32(area.reach), MAX_REACH);
+    let whole = floor(-area.shift);
+    let part = -area.shift - whole;
+    let from_here = at + vec2<i32>(whole);
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var j = -n; j <= n + 1; j = j + 1) {
+        let down = side(j, n, part.y);
+        for (var i = -n; i <= n + 1; i = i + 1) {
+            let w = side(i, n, part.x) * down;
+            if (w > 0.0) {
+                sum = sum + texel(from_here + vec2<i32>(i, j)) * w;
+                total = total + w;
+            }
+        }
     }
-    return mix(first, line_at(at + along * (i32(whole) + 1)), part);
+    return sum / total;
 }
 
 fn disc(at: vec2<i32>) -> vec4<f32> {
@@ -153,6 +169,8 @@ fn area_fragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     var soft = vec4<f32>(0.0);
     if (area.scale > 1.5 && op != OP_LINE) {
         soft = raised(pos.xy);
+    } else if (op == OP_BLOOM || op == OP_SHADOW) {
+        soft = near(at);
     } else {
         soft = line(at);
     }

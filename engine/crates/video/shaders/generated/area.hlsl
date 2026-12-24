@@ -39,29 +39,29 @@ uint2 NagaDimensions2D(Texture2D<float4> tex)
 
 float4 texel(int2 at)
 {
-    bool local_3 = (bool)0;
     bool local_4 = (bool)0;
     bool local_5 = (bool)0;
+    bool local_6 = (bool)0;
 
     int2 size = int2(NagaDimensions2D(source));
     if (!((at.x < int(0)))) {
-        local_3 = (at.y < int(0));
-    } else {
-        local_3 = true;
-    }
-    bool _e14 = local_3;
-    if (!(_e14)) {
-        local_4 = (at.x >= size.x);
+        local_4 = (at.y < int(0));
     } else {
         local_4 = true;
     }
-    bool _e22 = local_4;
-    if (!(_e22)) {
-        local_5 = (at.y >= size.y);
+    bool _e14 = local_4;
+    if (!(_e14)) {
+        local_5 = (at.x >= size.x);
     } else {
         local_5 = true;
     }
-    bool _e30 = local_5;
+    bool _e22 = local_5;
+    if (!(_e22)) {
+        local_6 = (at.y >= size.y);
+    } else {
+        local_6 = true;
+    }
+    bool _e30 = local_6;
     if (_e30) {
         return (0.0).xxxx;
     }
@@ -96,17 +96,17 @@ int2 naga_f2i32(float2 value) {
     return int2(clamp(value, -2147483600.0, 2147483500.0));
 }
 
-float4 line_at(int2 at_1)
+float4 line_(int2 at_1)
 {
     float4 sum = (0.0).xxxx;
     float total = 0.0;
     int i = (int)0;
 
     float _e3 = area.reach;
-    int n = min(naga_f2i32(_e3), MAX_REACH);
+    int n_1 = min(naga_f2i32(_e3), MAX_REACH);
     float2 _e9 = area.step_;
     int2 along = naga_f2i32(_e9);
-    i = naga_neg(n);
+    i = naga_neg(n_1);
     uint2 loop_bound = uint2(4294967295u, 4294967295u);
     bool loop_init = true;
     while(true) {
@@ -118,7 +118,7 @@ float4 line_at(int2 at_1)
         }
         loop_init = false;
         int _e18 = i;
-        if ((_e18 <= n)) {
+        if ((_e18 <= n_1)) {
         } else {
             break;
         }
@@ -138,84 +138,151 @@ float4 line_at(int2 at_1)
     return (_e36 / (_e37).xxxx);
 }
 
-float4 line_(int2 at_2)
-{
-    float2 _e3 = area.step_;
-    int2 along_1 = naga_f2i32(_e3);
-    float2 _e7 = area.shift;
-    float2 _e10 = area.step_;
-    float back = -(dot(_e7, _e10));
-    float whole = floor(back);
-    float part = (back - whole);
-    const float4 _e18 = line_at(asint(asuint(at_2) + asuint(asint(asuint(along_1) * asuint(naga_f2i32(whole))))));
-    if ((part <= 0.0)) {
-        return _e18;
-    }
-    const float4 _e26 = line_at(asint(asuint(at_2) + asuint(asint(asuint(along_1) * asuint(asint(asuint(naga_f2i32(whole)) + asuint(int(1))))))));
-    return lerp(_e18, _e26, part);
+int naga_abs(int val) {
+    return val >= 0 ? val : asint(-asuint(val));
 }
 
-float4 disc(int2 at_3)
+float side(int i_1, int n, float part)
+{
+    const float _e5 = weight(abs(float(i_1)));
+    float one = ((naga_abs(i_1) <= n) ? _e5 : 0.0);
+    const float _e14 = weight(abs(float(asint(asuint(i_1) - asuint(int(1))))));
+    float next = ((naga_abs(asint(asuint(i_1) - asuint(int(1)))) <= n) ? _e14 : 0.0);
+    return ((one * (1.0 - part)) + (next * part));
+}
+
+float4 near(int2 at_2)
 {
     float4 sum_1 = (0.0).xxxx;
     float total_1 = 0.0;
     int j = (int)0;
-    int i_1 = (int)0;
+    int i_2 = (int)0;
 
     float _e3 = area.reach;
-    int n_1 = min(naga_f2i32(_e3), MAX_REACH);
-    j = naga_neg(n_1);
+    int n_2 = min(naga_f2i32(_e3), MAX_REACH);
+    float2 _e9 = area.shift;
+    float2 whole = floor(-(_e9));
+    float2 _e14 = area.shift;
+    float2 part_1 = (-(_e14) - whole);
+    int2 from_here = asint(asuint(at_2) + asuint(naga_f2i32(whole)));
+    j = naga_neg(n_2);
     uint2 loop_bound_1 = uint2(4294967295u, 4294967295u);
     bool loop_init_1 = true;
     while(true) {
         if (all(loop_bound_1 == uint2(0u, 0u))) { break; }
         loop_bound_1 -= uint2(loop_bound_1.y == 0u, 1u);
         if (!loop_init_1) {
-            int _e42 = j;
-            j = asint(asuint(_e42) + asuint(int(1)));
+            int _e58 = j;
+            j = asint(asuint(_e58) + asuint(int(1)));
         }
         loop_init_1 = false;
-        int _e14 = j;
-        if ((_e14 <= n_1)) {
+        int _e26 = j;
+        if ((_e26 <= asint(asuint(n_2) + asuint(int(1))))) {
         } else {
             break;
         }
         {
-            i_1 = naga_neg(n_1);
+            int _e30 = j;
+            const float _e32 = side(_e30, n_2, part_1.y);
+            i_2 = naga_neg(n_2);
             uint2 loop_bound_2 = uint2(4294967295u, 4294967295u);
             bool loop_init_2 = true;
             while(true) {
                 if (all(loop_bound_2 == uint2(0u, 0u))) { break; }
                 loop_bound_2 -= uint2(loop_bound_2.y == 0u, 1u);
                 if (!loop_init_2) {
-                    int _e39 = i_1;
-                    i_1 = asint(asuint(_e39) + asuint(int(1)));
+                    int _e55 = i_2;
+                    i_2 = asint(asuint(_e55) + asuint(int(1)));
                 }
                 loop_init_2 = false;
-                int _e18 = i_1;
-                if ((_e18 <= n_1)) {
+                int _e35 = i_2;
+                if ((_e35 <= asint(asuint(n_2) + asuint(int(1))))) {
                 } else {
                     break;
                 }
                 {
-                    int _e20 = i_1;
-                    int _e22 = j;
-                    const float _e26 = weight(length(float2(float(_e20), float(_e22))));
-                    if ((_e26 > 0.0)) {
-                        float4 _e29 = sum_1;
-                        int _e30 = i_1;
-                        int _e31 = j;
-                        const float4 _e34 = texel(asint(asuint(at_3) + asuint(int2(_e30, _e31))));
-                        sum_1 = (_e29 + (_e34 * _e26));
-                        float _e37 = total_1;
-                        total_1 = (_e37 + _e26);
+                    int _e39 = i_2;
+                    const float _e41 = side(_e39, n_2, part_1.x);
+                    float w = (_e41 * _e32);
+                    if ((w > 0.0)) {
+                        float4 _e45 = sum_1;
+                        int _e46 = i_2;
+                        int _e47 = j;
+                        const float4 _e50 = texel(asint(asuint(from_here) + asuint(int2(_e46, _e47))));
+                        sum_1 = (_e45 + (_e50 * w));
+                        float _e53 = total_1;
+                        total_1 = (_e53 + w);
                     }
                 }
             }
         }
     }
-    float4 _e45 = sum_1;
-    float _e46 = total_1;
+    float4 _e61 = sum_1;
+    float _e62 = total_1;
+    return (_e61 / (_e62).xxxx);
+}
+
+float4 disc(int2 at_3)
+{
+    float4 sum_2 = (0.0).xxxx;
+    float total_2 = 0.0;
+    int j_1 = (int)0;
+    int i_3 = (int)0;
+
+    float _e3 = area.reach;
+    int n_3 = min(naga_f2i32(_e3), MAX_REACH);
+    j_1 = naga_neg(n_3);
+    uint2 loop_bound_3 = uint2(4294967295u, 4294967295u);
+    bool loop_init_3 = true;
+    while(true) {
+        if (all(loop_bound_3 == uint2(0u, 0u))) { break; }
+        loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
+        if (!loop_init_3) {
+            int _e42 = j_1;
+            j_1 = asint(asuint(_e42) + asuint(int(1)));
+        }
+        loop_init_3 = false;
+        int _e14 = j_1;
+        if ((_e14 <= n_3)) {
+        } else {
+            break;
+        }
+        {
+            i_3 = naga_neg(n_3);
+            uint2 loop_bound_4 = uint2(4294967295u, 4294967295u);
+            bool loop_init_4 = true;
+            while(true) {
+                if (all(loop_bound_4 == uint2(0u, 0u))) { break; }
+                loop_bound_4 -= uint2(loop_bound_4.y == 0u, 1u);
+                if (!loop_init_4) {
+                    int _e39 = i_3;
+                    i_3 = asint(asuint(_e39) + asuint(int(1)));
+                }
+                loop_init_4 = false;
+                int _e18 = i_3;
+                if ((_e18 <= n_3)) {
+                } else {
+                    break;
+                }
+                {
+                    int _e20 = i_3;
+                    int _e22 = j_1;
+                    const float _e26 = weight(length(float2(float(_e20), float(_e22))));
+                    if ((_e26 > 0.0)) {
+                        float4 _e29 = sum_2;
+                        int _e30 = i_3;
+                        int _e31 = j_1;
+                        const float4 _e34 = texel(asint(asuint(at_3) + asuint(int2(_e30, _e31))));
+                        sum_2 = (_e29 + (_e34 * _e26));
+                        float _e37 = total_2;
+                        total_2 = (_e37 + _e26);
+                    }
+                }
+            }
+        }
+    }
+    float4 _e45 = sum_2;
+    float _e46 = total_2;
     return (_e45 / (_e46).xxxx);
 }
 
@@ -228,8 +295,8 @@ float4 cubic(float f)
 
 float4 raised(float2 pos_1)
 {
-    float4 sum_2 = (0.0).xxxx;
-    int j_1 = int(0);
+    float4 sum_3 = (0.0).xxxx;
+    int j_2 = int(0);
 
     float2 _e3 = area.shift;
     float _e7 = area.scale;
@@ -238,39 +305,39 @@ float4 raised(float2 pos_1)
     float2 f_1 = (at_4 - floor(at_4));
     const float4 _e21 = cubic(f_1.x);
     const float4 _e23 = cubic(f_1.y);
-    uint2 loop_bound_3 = uint2(4294967295u, 4294967295u);
-    bool loop_init_3 = true;
+    uint2 loop_bound_5 = uint2(4294967295u, 4294967295u);
+    bool loop_init_5 = true;
     while(true) {
-        if (all(loop_bound_3 == uint2(0u, 0u))) { break; }
-        loop_bound_3 -= uint2(loop_bound_3.y == 0u, 1u);
-        if (!loop_init_3) {
-            int _e68 = j_1;
-            j_1 = asint(asuint(_e68) + asuint(int(1)));
+        if (all(loop_bound_5 == uint2(0u, 0u))) { break; }
+        loop_bound_5 -= uint2(loop_bound_5.y == 0u, 1u);
+        if (!loop_init_5) {
+            int _e68 = j_2;
+            j_2 = asint(asuint(_e68) + asuint(int(1)));
         }
-        loop_init_3 = false;
-        int _e29 = j_1;
+        loop_init_5 = false;
+        int _e29 = j_2;
         if ((_e29 < int(4))) {
         } else {
             break;
         }
         {
-            int _e32 = j_1;
+            int _e32 = j_2;
             const float4 _e36 = texel(asint(asuint(first) + asuint(int2(int(0), _e32))));
-            int _e39 = j_1;
+            int _e39 = j_2;
             const float4 _e43 = texel(asint(asuint(first) + asuint(int2(int(1), _e39))));
-            int _e47 = j_1;
+            int _e47 = j_2;
             const float4 _e51 = texel(asint(asuint(first) + asuint(int2(int(2), _e47))));
-            int _e55 = j_1;
+            int _e55 = j_2;
             const float4 _e59 = texel(asint(asuint(first) + asuint(int2(int(3), _e55))));
             float4 row = ((((_e36 * _e21.x) + (_e43 * _e21.y)) + (_e51 * _e21.z)) + (_e59 * _e21.w));
-            float4 _e63 = sum_2;
-            int _e64 = j_1;
-            sum_2 = (_e63 + (row * _e23[min(uint(_e64), 3u)]));
+            float4 _e63 = sum_3;
+            int _e64 = j_2;
+            sum_3 = (_e63 + (row * _e23[min(uint(_e64), 3u)]));
         }
     }
-    float _e72 = sum_2.w;
+    float _e72 = sum_3.w;
     float alpha = saturate(_e72);
-    float4 _e74 = sum_2;
+    float4 _e74 = sum_3;
     return clamp(_e74, (0.0).xxxx, (alpha).xxxx);
 }
 
@@ -301,6 +368,7 @@ float4 area_fragment(FragmentInput_area_fragment fragmentinput_area_fragment) : 
     bool local = (bool)0;
     bool local_1 = (bool)0;
     bool local_2 = (bool)0;
+    bool local_3 = (bool)0;
 
     int2 at_5 = naga_f2i32(floor(pos.xy));
     float _e6 = area.op;
@@ -328,49 +396,60 @@ float4 area_fragment(FragmentInput_area_fragment fragmentinput_area_fragment) : 
         const float4 _e51 = raised(pos.xy);
         soft = _e51;
     } else {
-        const float4 _e52 = line_(at_5);
-        soft = _e52;
+        if (!((op == OP_BLOOM))) {
+            local_1 = (op == OP_SHADOW);
+        } else {
+            local_1 = true;
+        }
+        bool _e60 = local_1;
+        if (_e60) {
+            const float4 _e61 = near(at_5);
+            soft = _e61;
+        } else {
+            const float4 _e62 = line_(at_5);
+            soft = _e62;
+        }
     }
     if (!((op == OP_LINE))) {
-        local_1 = (op == OP_RAISE);
+        local_2 = (op == OP_RAISE);
     } else {
-        local_1 = true;
+        local_2 = true;
     }
-    bool _e61 = local_1;
-    if (_e61) {
-        float4 _e62 = soft;
-        return _e62;
+    bool _e71 = local_2;
+    if (_e71) {
+        float4 _e72 = soft;
+        return _e72;
     }
     float4 c_1 = own.Load(int3(at_5, int(0)));
     switch(op) {
         case 5: {
             if (!((c_1.w <= 0.0))) {
-                float _e73 = soft.w;
-                local_2 = (_e73 <= 0.0);
+                float _e83 = soft.w;
+                local_3 = (_e83 <= 0.0);
             } else {
-                local_2 = true;
+                local_3 = true;
             }
-            bool _e77 = local_2;
-            if (_e77) {
+            bool _e87 = local_3;
+            if (_e87) {
                 return c_1;
             }
-            float _e80 = area.amount;
-            const float _e81 = luma(c_1);
-            float4 _e82 = soft;
-            const float _e83 = luma(_e82);
-            float more = (_e80 * (_e81 - _e83));
+            float _e90 = area.amount;
+            const float _e91 = luma(c_1);
+            float4 _e92 = soft;
+            const float _e93 = luma(_e92);
+            float more = (_e90 * (_e91 - _e93));
             return float4((saturate(((c_1.xyz / (c_1.w).xxx) + (more).xxx)) * c_1.w), c_1.w);
         }
         case 6: {
-            float4 _e97 = soft;
-            float _e100 = area.amount;
-            float4 glow = (_e97 * _e100);
+            float4 _e107 = soft;
+            float _e110 = area.amount;
+            float4 glow = (_e107 * _e110);
             return ((c_1 + glow) - (c_1 * glow));
         }
         case 7: {
-            float _e108 = soft.w;
-            float _e111 = area.amount;
-            return float4(c_1.xyz, (c_1.w + ((_e108 * _e111) * (1.0 - c_1.w))));
+            float _e118 = soft.w;
+            float _e121 = area.amount;
+            return float4(c_1.xyz, (c_1.w + ((_e118 * _e121) * (1.0 - c_1.w))));
         }
         default: {
             return c_1;
