@@ -441,6 +441,25 @@ impl Screen {
         }
     }
 
+    /// As [`Screen::until`], while the engine moves device time: `done` is also told whether the
+    /// last wait passed with no message. What the engine says meanwhile is that it gets on, the
+    /// more of it the slower the machine, and it ends with the frames asked for: so only waits
+    /// with no message count.
+    fn until_stepped(&mut self, what: &str, mut done: impl FnMut(&mut Self, bool) -> bool) {
+        let (mut waited, mut quiet) = (0, false);
+        loop {
+            self.frame();
+            if done(self, quiet) {
+                self.frame();
+                self.frame();
+                return;
+            }
+            assert!(waited < WAITS, "never came: {what}");
+            quiet = self.woken.recv_timeout(WAIT).is_err();
+            waited += u32::from(quiet);
+        }
+    }
+
     /// Waits a moment for a message; false when none came.
     pub fn wait(&mut self) -> bool {
         if self.woken.recv_timeout(WAIT).is_ok() {
@@ -608,7 +627,7 @@ impl Screen {
         let client = &mut self.h.state_mut().client;
         let call = client.app_request(Request::Advance { frames });
         let mut timed_out = false;
-        self.until("device time moves", |_| match call.take() {
+        self.until_stepped("device time moves", |_, _| match call.take() {
             Some(Err(Failure::Timeout)) => {
                 timed_out = true;
                 true
@@ -668,25 +687,21 @@ impl Screen {
     /// fault. The engine refuses a second advance until the first is done, so a zero advance it
     /// accepts means the first has finished. `engine` is the one that was asked.
     fn slow_advance_done(&mut self, engine: Option<u32>) {
-        let mut done = false;
         let mut call: Option<Call> = None;
-        self.until("the slow advance finishes", |s| {
-            if let Some(c) = &call {
-                match c.take() {
-                    None => return false,
-                    Some(Ok(_)) => done = true,
-                    Some(Err(_)) => {}
-                }
+        self.until_stepped("the slow advance finishes", |s, quiet| {
+            match call.as_ref().and_then(Call::take) {
+                Some(Ok(_)) => return true,
+                Some(Err(_)) => call = None,
+                None => {}
             }
-            if !done {
+            // Only once no message has come for a wait: asked on every frame, the refusals would
+            // be messages themselves, and keep an engine busy that is slow as it is.
+            if quiet && call.is_none() {
                 let frames = 0;
-                call = Some(
-                    s.h.state_mut()
-                        .client
-                        .app_request(Request::Advance { frames }),
-                );
+                let client = &mut s.h.state_mut().client;
+                call = Some(client.app_request(Request::Advance { frames }));
             }
-            done
+            false
         });
         let now = self.engine_pid();
         assert!(
