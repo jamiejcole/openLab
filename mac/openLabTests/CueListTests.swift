@@ -9308,18 +9308,19 @@ extension PlayheadFlowTests {
 final class ScreenReaderTests: XCTestCase {
     typealias H = CueListHarness
     private var told: [String] = []
-    private let wasListening = SpokenNotices.isListening
-    private let announced = SpokenNotices.announce
+    private var putBack: () -> Void = {}
+
+    override func setUp() async throws {
+        let (listening, announce) = (SpokenNotices.isListening, SpokenNotices.announce)
+        putBack = { (SpokenNotices.isListening, SpokenNotices.announce) = (listening, announce) }
+    }
 
     private func listen(_ on: Bool = true) {
         SpokenNotices.isListening = { on }
         SpokenNotices.announce = { [weak self] text, _ in self?.told.append(text) }
     }
 
-    override func tearDown() async throws {
-        SpokenNotices.isListening = wasListening
-        SpokenNotices.announce = announced
-    }
+    override func tearDown() async throws { putBack() }
 
     private func row(_ h: H, _ id: ModelID) throws -> NSTableRowView {
         let row = h.spy.row(forItem: try XCTUnwrap(h.vc.node(id)))

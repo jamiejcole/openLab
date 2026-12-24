@@ -11,7 +11,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use eframe::egui::accesskit::{Action, Live, Role};
+use eframe::egui::accesskit::{Action, Live, Rect, Role};
 use eframe::egui::{self, Context, EventFilter, FullOutput, Id, Plugin, Response, Ui, ViewportId};
 use openlab_core::protocol::WireCueState;
 use openlab_core::{ContinueMode, Cue, CueId, CueKind};
@@ -155,11 +155,18 @@ pub fn item(
 
 /// Names what holds the rows or tiles, `count` of them though only those in view are there.
 pub fn items(ui: &Ui, count: usize, name: impl FnOnce() -> String) {
+    let seen = ui.clip_rect();
     ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
         node.set_role(Role::ListBox);
         node.set_label(name());
         node.set_size_of_set(count);
         node.set_multiselectable();
+        node.set_bounds(Rect {
+            x0: seen.min.x.into(),
+            y0: seen.min.y.into(),
+            x1: seen.max.x.into(),
+            y1: seen.max.y.into(),
+        });
     });
 }
 

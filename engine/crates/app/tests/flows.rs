@@ -9310,6 +9310,7 @@ fn the_continue_cell_opens_a_menu_of_the_modes() {
         pos2(row.right() - 27.0, row.center().y)
     };
     let follow = strings::continue_mode(ContinueMode::AutoFollow);
+    let offered = |s: &Screen| s.h.query_by_label(follow).is_some();
     s.click_at(cell(&s), NONE);
     s.settle();
     assert_eq!(mode(&s), ContinueMode::DoNotContinue, "nothing chosen yet");
@@ -9319,14 +9320,14 @@ fn the_continue_cell_opens_a_menu_of_the_modes() {
     s.click(follow);
     s.settle();
     assert_eq!(mode(&s), ContinueMode::AutoFollow);
-    assert!(!s.shows(follow), "the menu closes");
+    assert!(!offered(&s), "the menu closes");
     s.key(CTRL, Key::Z);
     assert_eq!(mode(&s), ContinueMode::DoNotContinue);
     s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
     s.settle();
     s.click_at(cell(&s), NONE);
     s.settle();
-    assert!(!s.shows(follow));
+    assert!(!offered(&s));
 }
 
 /// Where the toolbar's button of a type is.
