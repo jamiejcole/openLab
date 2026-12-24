@@ -71,6 +71,7 @@ extension InspectorViewController {
                 // Notes that differ show as an empty view with a Mixed hint, as a text field does.
                 notesView.placeholder = shown.count > 1 ? loc("inspector.mixed") : nil
             } else if let tf = field(f) {
+                drawnText[f] = text
                 if tf.stringValue != text { tf.stringValue = text }
                 // A number belongs to one cue: its field is off and empty, not mixed.
                 tf.placeholderString = shown.count > 1 && f != .number ? loc("inspector.mixed") : nil
@@ -427,7 +428,8 @@ extension InspectorViewController {
         var commands: [Command] = []
         for cue in batchCues {
             switch InspectorEdit.command(
-                f, text: text, cue: cue, model: model, typed: true, media: store.mediaDurations[cue.id],
+                f, text: text, cue: cue, model: model, typed: true,
+                emptied: drawnText[f]?.isEmpty == false, media: store.mediaDurations[cue.id],
                 notesRuns: f == .notes ? notesView.styledRuns : nil)
             {
             case .failure(let r):

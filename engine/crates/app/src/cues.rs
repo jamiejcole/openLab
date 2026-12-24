@@ -1147,10 +1147,13 @@ impl Field {
         cue: &Cue,
         text: &str,
     ) -> Result<Option<Command>, &'static str> {
-        if text == self.text(store, cue) {
+        let trimmed = text.trim();
+        // A Target emptied clears what the cue has, also when it reads empty by now (its number
+        // has come to mean something else): a field left as it opened is not asked about.
+        let clears = self == Self::Target && trimmed.is_empty() && cue.kind.cue_target().is_some();
+        if text == self.text(store, cue) && !clears {
             return Ok(None);
         }
-        let trimmed = text.trim();
         let seconds = || match times::parse(text) {
             Some(seconds) => Ok(seconds),
             None if times::parse(&text.replace(',', ".")).is_some() => Err(strings::DECIMAL_COMMA),

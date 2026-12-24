@@ -311,6 +311,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Fields typed in since their last commit or cancel. Only these count as "being edited": a
     /// focused field the user has not changed takes model updates (after Return, say).
     private(set) var dirty: Set<InspectorField> = []
+    /// What each text field was last drawn with: what it held as its typing began.
+    var drawnText: [InspectorField: String] = [:]
     /// Newest edit number per cue and control; a refusal only reverts when it is still the newest.
     private var editSeq: [String: Int] = [:]
     private var inFlight: [Int: Task<Void, Never>] = [:]
@@ -1394,8 +1396,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             let text = InspectorEdit.display(f, cue: cue, model: model, media: store.mediaDurations[cue.id])
             if f == .notes {
                 notesView.show(text: text, runs: cue.raw["notes_runs"]?.arrayValue ?? [])
-            } else if let tf = field(f), tf.stringValue != text {
-                tf.stringValue = text
+            } else if let tf = field(f) {
+                drawnText[f] = text
+                if tf.stringValue != text { tf.stringValue = text }
             }
         }
         let kind = cue.kindType
@@ -1613,7 +1616,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         if isBatch { return commitBatch(f, text: text, typed: wasDirty) }
         guard let cue = cueForEdit else { return true }
         switch InspectorEdit.command(
-            f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id],
+            f, text: text, cue: cue, model: model, typed: wasDirty,
+            emptied: wasDirty && drawnText[f]?.isEmpty == false, media: store.mediaDurations[cue.id],
             notesRuns: f == .notes ? shownNotes.styledRuns : nil)
         {
         case .failure(let r):

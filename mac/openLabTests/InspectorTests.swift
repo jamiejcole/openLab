@@ -2545,6 +2545,32 @@ extension CueTargetFlowTests {
         XCTAssertEqual(rig.store.model?.cue(start)?.name, "Elsewhere")
     }
 
+    /// A Target emptied, in its cell or in the inspector, is cleared, also when a cue has come to have the
+    /// list's number meanwhile and the target reads empty by then.
+    func testATargetEmptiedIsClearedThoughItReadsEmptyByThen() async throws {
+        try await addEffectsAndSpots()
+        for inCell in [true, false] {
+            await send(.setNumber(Self.intro, "1"), .setProperty(Self.fade, .target(Self.effects)))
+            await select(Self.fade)
+            await assertEventually {
+                self.targetCell(Self.fade) == "E" && self.inspector.targetField.stringValue == "E"
+            }
+            if inCell {
+                XCTAssertTrue(wc.cueList.beginCellEdit(Self.fade, column: "target"))
+            } else {
+                XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(inspector.targetField))
+            }
+            let field: NSTextField = inCell ? wc.cueList.cellEditor : inspector.targetField
+            let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText("", replacementRange: editor.selectedRange())
+            await send(.setNumber(Self.intro, "E"))
+            await assertEventually { self.rig.store.model?.cue(Self.intro)?.number == "E" }
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            await assertEventually("in the cell: \(inCell)") { self.target(Self.fade) == nil }
+        }
+    }
+
     /// T8: the cell, an unnamed cue's name, and the names made from that name follow the list.
     func testT8TheCellAndTheNamesFollowTheListsNameAndNumber() async throws {
         try await addEffectsAndSpots()

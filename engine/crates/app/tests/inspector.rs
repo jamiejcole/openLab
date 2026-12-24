@@ -4794,3 +4794,39 @@ fn a_cell_left_as_it_was_changes_nothing_when_numbers_change_meanwhile() {
     }
     assert_eq!(row(&s, 1).name, "Elsewhere");
 }
+
+/// A Target emptied, in its cell or in the inspector, is cleared, also when a cue has come to have
+/// the list's number meanwhile and the target reads empty by then.
+#[test]
+fn a_target_emptied_is_cleared_though_it_reads_empty_by_then() {
+    let mut s = with_lists(&["Memo", "Start"]);
+    let memo = row(&s, 0).id;
+    let cue_number = |number: &str| Command::SetCueNumbers {
+        numbers: vec![openlab_core::NumberAssignment {
+            id: memo,
+            number: Some(number.to_owned()),
+        }],
+    };
+    for in_cell in [true, false] {
+        s.edit(cue_number("1"));
+        type_target(&mut s, 1, Some("E"));
+        assert_eq!(aimed_at(&s, 1), Some(EFFECTS.as_target()));
+        for _ in 0..60 {
+            s.frame();
+        }
+        if in_cell {
+            let cell = cell_at(&s, 1, Field::Target);
+            s.double_click_at(cell);
+        } else {
+            select(&mut s, &[1]);
+            let at = widget(&s, Role::TextInput, "Target").center();
+            s.click_at(at, PLAIN);
+        }
+        s.key(CONTROL, Key::A);
+        s.key(PLAIN, Key::Backspace);
+        s.edit(cue_number("E"));
+        s.key(PLAIN, Key::Enter);
+        s.settle();
+        assert_eq!(aimed_at(&s, 1), None, "in the cell: {in_cell}");
+    }
+}
