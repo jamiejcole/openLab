@@ -1276,10 +1276,80 @@ fn at_rest(pid: u32) -> bool {
     ps.is_ok_and(|out| out.stdout.trim_ascii_start().starts_with(b"T"))
 }
 
-/// Not looked at: no failure of this kind was seen with `NtSuspendProcess`.
+/// Suspending a thread only asks for it, too. Reading its registers waits until it has left the
+/// program for the system, which holds it there: the documented way to know that it is suspended.
 #[cfg(windows)]
-fn at_rest(_: u32) -> bool {
-    true
+fn at_rest(pid: u32) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    /// `THREADENTRY32`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Entry {
+        size: u32,
+        usage: u32,
+        thread: u32,
+        owner: u32,
+        priorities: [i32; 2],
+        flags: u32,
+    }
+    /// `CONTEXT`, with room to spare; what is wanted of it is set at a place of each processor's.
+    #[repr(C, align(16))]
+    struct Registers([u32; 1024]);
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Thread32First(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn Thread32Next(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, thread: u32) -> *mut c_void;
+        fn GetThreadContext(thread: *mut c_void, registers: *mut Registers) -> i32;
+    }
+    const SNAP_THREADS: u32 = 4;
+    const THREAD_GET_CONTEXT: u32 = 8;
+    /// `ContextFlags`' place in units of 4 bytes, and `CONTEXT_CONTROL`.
+    const WANTED: (usize, u32) = if cfg!(target_arch = "aarch64") {
+        (0, 0x0040_0001)
+    } else {
+        (12, 0x0010_0001)
+    };
+
+    let mut entry = Entry {
+        size: size_of::<Entry>() as u32,
+        ..Entry::default()
+    };
+    // SAFETY: takes plain numbers, and gives a new handle or -1.
+    let threads = unsafe { CreateToolhelp32Snapshot(SNAP_THREADS, 0) };
+    if threads.is_null() || threads as isize == -1 {
+        return false;
+    }
+    // SAFETY: the handle was opened just now and is owned by nothing else.
+    let threads = unsafe { OwnedHandle::from_raw_handle(threads) };
+    let mut seen = false;
+    // SAFETY: the handle is open until the end of this function, and the entry says its size.
+    let mut more = unsafe { Thread32First(threads.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        if entry.owner == pid {
+            // SAFETY: takes plain numbers, and gives a new handle or null.
+            let thread = unsafe { OpenThread(THREAD_GET_CONTEXT, 0, entry.thread) };
+            if thread.is_null() {
+                return false;
+            }
+            // SAFETY: as above.
+            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            let mut registers = Registers([0; 1024]);
+            registers.0[WANTED.0] = WANTED.1;
+            // SAFETY: the handle is open with the right this needs, and the registers are larger
+            // and at least as aligned as any processor's.
+            if unsafe { GetThreadContext(thread.as_raw_handle(), &mut registers) } == 0 {
+                return false;
+            }
+            seen = true;
+        }
+        // SAFETY: as for the first.
+        more = unsafe { Thread32Next(threads.as_raw_handle(), &mut entry) } != 0;
+    }
+    seen
 }
 
 /// Stops every thread of process `pid`, or lets them go on. Whether it could.
