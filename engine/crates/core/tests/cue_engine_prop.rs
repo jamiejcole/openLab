@@ -11,7 +11,8 @@
 //! sequences against a simulated mixer, checked against the cue engine's rules.
 //!
 //! **Generator.** Lists with nested groups of every mode, control and Fade cues with random
-//! targets (so Start/GoTo cycles, self-targets and missing targets), duplicate ids (more
+//! targets (so Start/GoTo cycles, self-targets and missing targets, and the list itself; several
+//! lists aimed at each other have a property of their own), duplicate ids (more
 //! cycles), and random input sequences: every operation, model edits (deletes, moves out of
 //! groups, reorders, mode and timing changes), Arm/Disarm changes applied to the model as the
 //! binary does, Panic, Stop All, a cue's own panic (alone and as a batch's later item), Reset
@@ -304,9 +305,13 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
             // The cue just before: [sound, Devamp / Fade / Stop] with a continue between.
             _ => (i > 0).then_some(i as u128),
         };
-        let target = Some(cue_id(
-            picked.unwrap_or(u128::from(s.target) % (specs.len() as u128 + 2) + 1),
-        ));
+        let named = picked.unwrap_or(u128::from(s.target) % (specs.len() as u128 + 2) + 1);
+        // One past the end is missing, the next is the list itself.
+        let target = Some(if named == specs.len() as u128 + 2 {
+            list_id(1).as_target()
+        } else {
+            cue_id(named)
+        });
         let kind = match s.kind {
             0 => CueKind::Memo,
             1 => CueKind::Wait {
@@ -1941,7 +1946,7 @@ impl Run {
         );
 
         let mut starts = 0usize;
-        let mut arm = Vec::new();
+        let (mut arm, mut list_arm) = (Vec::new(), Vec::new());
         let ph_before = self.ph;
         let mut moves = 0usize;
         // Groups reported active in this call.
@@ -2070,6 +2075,7 @@ impl Run {
                     );
                 }
                 Action::SetArmed { cue, armed } => arm.push((*cue, *armed)),
+                Action::SetListArmed { armed, .. } => list_arm.push(*armed),
                 _ => {}
             }
             // Commands for one voice never go backwards in time (committed ones cannot be
@@ -2340,6 +2346,9 @@ impl Run {
             if let Some(c) = find_mut(&mut self.ws.cue_lists[0].cues, cue) {
                 c.armed = armed;
             }
+        }
+        for armed in list_arm {
+            self.ws.cue_lists[0].settings.armed = armed;
         }
 
         // A cue that broke at run time never auto-follows (rule 2): in a list where only a cue's
@@ -4279,12 +4288,264 @@ effects: Default::default(),
     }
 
     #[test]
+    fn lists_aimed_at_each_other_are_bounded_and_stop(
+        cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
+        inputs in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..20),
+    ) {
+        lists_aimed_at_each_other(&cues, &inputs)?;
+    }
+
+    #[test]
     fn engine_invariants(case in case()) {
         invariants(&case)?;
     }
 }
 
-/// Arm, Disarm, GoTo and Target cues act on the show when auditioned too: Memos instead.
+/// A cue of a show whose lists are aimed at each other: its kind, what it is aimed at, its pre-wait
+/// and continue, and whether it sits in a Group.
+type Aimed = (u8, u8, u8, u8, bool);
+
+/// Three cue lists and a cart of cues of every kind that takes a target, aimed at the lists, the cart
+/// and one another.
+fn aimed_lists(cues: &[Aimed]) -> Workspace {
+    let mut ws = workspace(vec![]);
+    for n in 2..=4 {
+        let mut list = ws.cue_lists[0].clone();
+        list.id = list_id(n);
+        ws.cue_lists.push(list);
+    }
+    ws.cue_lists[3].cart = Some(CartGrid::default());
+    ws.settings.panic_duration = 0.1;
+    let count = cues.len() as u128;
+    for (i, &(kind, at, pre, mode_of, grouped)) in cues.iter().enumerate() {
+        let n = i as u128 + 1;
+        // Mostly a list.
+        let target = Some(match u128::from(at) {
+            at @ 0..=7 => list_id(at % 4 + 1).as_target(),
+            at => cue_id(at % count + 1),
+        });
+        let faded = |stop| match fade(1) {
+            CueKind::Fade {
+                curve,
+                levels,
+                mode,
+                geometry,
+                path,
+                patch_levels,
+                rate,
+                effects,
+                picture_effects,
+                ..
+            } => CueKind::Fade {
+                target,
+                stop_target_when_done: stop,
+                duration: f64::from(pre) * 0.02,
+                target_patch: None,
+                target_type: Default::default(),
+                curve,
+                levels,
+                mode,
+                geometry,
+                path,
+                patch_levels,
+                rate,
+                effects,
+                picture_effects,
+            },
+            other => other,
+        };
+        let kind = match kind % 14 {
+            0..=3 => CueKind::Start { target },
+            4 => CueKind::Stop { target },
+            5 => CueKind::Pause { target },
+            6 => CueKind::Load {
+                target,
+                load_to_time: f64::from(at) * 0.01,
+            },
+            7 => CueKind::Reset {
+                target,
+                target_patch: None,
+                target_type: Default::default(),
+            },
+            8 | 9 => CueKind::GoTo { target },
+            10 if at % 2 == 0 => CueKind::Arm { target },
+            10 => CueKind::Disarm { target },
+            11 => faded(at % 2 == 0),
+            12 => CueKind::Wait { duration: 0.05 },
+            _ => audio(),
+        };
+        let mut c = cue(n, kind);
+        c.pre_wait = f64::from(pre % 3) * 0.01;
+        c.continue_mode = mode(mode_of);
+        let in_list = usize::from(mode_of / 3 % 4);
+        let list = &mut ws.cue_lists[in_list].cues;
+        if in_list == 3 {
+            c.continue_mode = ContinueMode::DoNotContinue;
+            let tile = list.len() as u16;
+            c.cart_position = Some(CartPosition {
+                row: tile / 4 + 1,
+                column: tile % 4 + 1,
+            });
+            if list.len() < 16 {
+                list.push(c);
+            }
+        } else if grouped {
+            let around = CueKind::Group {
+                mode: group_mode(at),
+                children: vec![c],
+            };
+            list.push(cue(1000 + n, around));
+        } else {
+            list.push(c);
+        }
+    }
+    let options = [
+        SecondTrigger::Nothing,
+        SecondTrigger::Stop,
+        SecondTrigger::HardStopAndRestart,
+        SecondTrigger::Panic,
+    ];
+    for (list, &(kind, at, ..)) in ws.cue_lists.iter_mut().zip(cues) {
+        let s = &mut list.settings;
+        s.second_trigger = options[usize::from(kind) % 4];
+        s.fade_and_stop_others.enabled = at % 3 == 0;
+        s.duck_others.enabled = at % 4 == 0;
+    }
+    ws
+}
+
+/// Lists aimed at each other every way: no sample starts more lists, or cues, than it may; a panic
+/// and the like leave nothing that starts by itself, in the show or auditioned; a cart keeps its
+/// room; an audition plays nothing in the show; and the same inputs give the same actions.
+fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
+    const ROOM: usize = 5;
+    let first = aimed_lists(cues);
+    let run = |engine: &mut CueEngine, ws: &mut Workspace| -> Result<Vec<Action>, TestCaseError> {
+        let mut all = Vec::new();
+        let mut now = 0;
+        for &(what, which, dt) in inputs {
+            now += SampleTime::from(dt % 30);
+            let list = list_id(u128::from(which % 3) + 1);
+            let cue = pick(ws, which);
+            let cue = ws.cue_lists[usize::from(which % 4)]
+                .cues
+                .first()
+                .map_or(cue, |c| c.id);
+            let input = match what % 12 {
+                0..=2 => Input::Go { list },
+                3 => Input::AuditionGo { list },
+                4 => Input::Start { cue },
+                5 => Input::AuditionStart { cue },
+                6 => Input::Panic,
+                7 => Input::StopAll,
+                8 => Input::ResetAll,
+                9 => Input::PauseAll,
+                10 => Input::ResumeAll,
+                _ => Input::Tick,
+            };
+            let stops = match input {
+                Input::StopAll | Input::ResetAll => Some(now),
+                Input::Panic => Some(now + 200),
+                _ => None,
+            };
+            let auditions = matches!(
+                input,
+                Input::AuditionGo { .. } | Input::AuditionStart { .. }
+            );
+            if auditions {
+                // What is due in the show is not the audition's doing.
+                engine.set_cart_room(ROOM, ROOM);
+                all.extend(engine.handle(ws, Input::Tick, now));
+                follow_arms(engine, ws, &all);
+            }
+            engine.set_cart_room(ROOM, ROOM);
+            let loaded = engine.loaded_count();
+            let out = engine.handle(ws, input.clone(), now);
+            let limit = CueEngine::chain_limit(ws);
+            prop_assert!(engine.list_acts().len() <= 2 * (ws.cue_lists.len() + CHAIN_MARGIN));
+            let started = out.iter().filter(|a| {
+                matches!(
+                    a,
+                    Action::StateChanged {
+                        state: CueState::PreWaiting,
+                        ..
+                    }
+                )
+            });
+            prop_assert!(started.count() <= limit, "{input:?}");
+            prop_assert!(out.len() < 5000, "{} actions", out.len());
+            prop_assert_eq!(engine.unsignalled_model_changes(), 0);
+            let carts = engine
+                .list_acts()
+                .iter()
+                .any(|a| matches!(a.came, ListActCame::CartLoaded { .. }));
+            let by_load_cue = ws.cues().any(|c| matches!(c.kind, CueKind::Load { .. }));
+            if carts && !by_load_cue {
+                prop_assert!(engine.loaded_count() <= loaded + ROOM);
+            }
+            if auditions {
+                let show = out
+                    .iter()
+                    .find(|a| matches!(a, Action::StartVoice { .. } | Action::StateChanged { .. }));
+                prop_assert!(show.is_none(), "{input:?} did {show:?}");
+            }
+            follow_arms(engine, ws, &out);
+            all.extend(out);
+            if let Some(over) = stops {
+                now = over;
+                let after = engine.handle(ws, Input::Tick, now);
+                let begun = after.iter().find(|a| {
+                    matches!(
+                        a,
+                        Action::StartVoice { .. }
+                            | Action::StateChanged {
+                                state: CueState::PreWaiting,
+                                ..
+                            }
+                            | Action::AuditionStateChanged {
+                                state: CueState::PreWaiting,
+                                ..
+                            }
+                    )
+                });
+                prop_assert!(begun.is_none(), "{begun:?} after {input:?}");
+                prop_assert!(!engine.has_active_cues(), "after {input:?}");
+                prop_assert_eq!(engine.next_deadline(), None);
+            }
+        }
+        Ok(all)
+    };
+    let config = EngineConfig::new(1000, 8, 7).unwrap();
+    let mut both = Vec::new();
+    for _ in 0..2 {
+        both.push(run(&mut CueEngine::new(config), &mut first.clone())?);
+    }
+    prop_assert!(both[0] == both[1], "two runs of the same case differ");
+    Ok(())
+}
+
+/// Applies what Arm and Disarm cues did to the model, as the binary does.
+fn follow_arms(engine: &mut CueEngine, ws: &mut Workspace, actions: &[Action]) {
+    for action in actions {
+        match action {
+            Action::SetArmed { cue, armed } => {
+                if let Some(c) = ws.find_cue_mut(*cue) {
+                    c.armed = *armed;
+                }
+            }
+            Action::SetListArmed { list, armed } => {
+                if let Some(l) = ws.cue_lists.iter_mut().find(|l| l.id == *list) {
+                    l.settings.armed = *armed;
+                }
+            }
+            _ => continue,
+        }
+        engine.model_changed();
+    }
+}
+
+/// Arm, Disarm, GoTo and Target cues act on the show when auditioned too, and a Start aimed at a
+/// list moves its playhead: Memos instead.
 fn quieten(cues: &mut [Cue]) {
     for c in cues {
         match &mut c.kind {
@@ -4292,6 +4553,9 @@ fn quieten(cues: &mut [Cue]) {
             | CueKind::Disarm { .. }
             | CueKind::GoTo { .. }
             | CueKind::Target { .. } => c.kind = CueKind::Memo,
+            CueKind::Start { target } if *target == Some(list_id(1).as_target()) => {
+                c.kind = CueKind::Memo;
+            }
             CueKind::Group { children, .. } => quieten(children),
             _ => {}
         }

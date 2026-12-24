@@ -7,6 +7,7 @@
 use openlab_core::protocol::{RuntimeChange, TransportAction};
 use openlab_core::{CueId, CueListId, Input, MAX_CART_LOADS, OscControlAction, SampleTime};
 
+use super::auditions::MAX_AUDITIONS;
 use super::{DocCx, Engine, notice};
 
 /// Everything in the workspace one event matches.
@@ -109,5 +110,10 @@ impl Engine {
         MAX_CART_LOADS
             .saturating_sub(loaded)
             .min(streams.saturating_sub(open))
+    }
+
+    /// The most cues a cart may load as auditions now.
+    pub(super) fn audition_cart_room(&self) -> usize {
+        MAX_AUDITIONS.saturating_sub(self.auditions.values().sum())
     }
 }

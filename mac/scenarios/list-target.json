@@ -1,0 +1,25 @@
+{
+  "about": "A cue list as a cue's target (#1010): its number in the Target cell and the Basics field with its name beside; with no number its long name, cut in both; then the show button, which chooses the list.",
+  "show": "list-triggers.openlab",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"list": "Interval music"},
+    {"type": "inspector-cue-list-number", "text": "M"},
+    {"list": "Main"},
+    {"select": "2"},
+    {"type": "inspector-target", "text": "M"},
+    {"advance": 0.3},
+    {"shot": "number"},
+    {"list": "Interval music"},
+    {"type": "inspector-cue-list-number", "text": ""},
+    {"type": "inspector-cue-list-name", "text": "Interval music for the foyer, both bars, the terrace and the long gallery above them, until the third bell"},
+    {"list": "Main"},
+    {"select": "2"},
+    {"advance": 0.3},
+    {"shot": "long-name"},
+    {"click": "inspector-target-jump"},
+    {"advance": 0.3},
+    {"shot": "shown"}
+  ]
+}

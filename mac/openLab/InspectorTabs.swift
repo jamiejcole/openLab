@@ -47,7 +47,7 @@ enum InspectorTabs {
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
-            let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ model.cue(ModelID($0)) })
+            let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ model.targetCue(ModelID($0)) })
             if let target, target.hasPicture, !target.sounds(media[target.id]) {
                 ids.removeAll { $0 == "fadeLevels" }
             }
@@ -247,7 +247,7 @@ extension InspectorViewController {
         let isCueTarget = InspectorEdit.targetKinds.contains(kind) && !onPatch
         let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
         let targetID = isCueTarget ? cue.raw["kind"]?["target"]?.stringValue.map { ModelID($0) } : nil
-        let target = targetID.flatMap { model.cue($0) }
+        let target = targetID.flatMap { model.targetCue($0) }
         targetField.placeholderString = isFile && media.isEmpty ? loc("inspector.target.noFile") : nil
         // A file cue's field is not typed in, and a field that can be selected would swallow the double-click.
         if targetField.isEditable != isCueTarget {
@@ -304,10 +304,9 @@ extension InspectorViewController {
             targetNote.stringValue = gone ? loc("inspector.target.patchMissing") : ""
             targetNote.textColor = gone ? .systemOrange : .secondaryLabelColor
         } else if isCueTarget {
-            let lookup: (ModelID) -> Cue? = { model.cue($0) }
             // A target that is gone leaves the field empty and the note says so.
             targetNote.stringValue =
-                target?.listName(lookup: lookup)
+                target.map { model.listName($0) }
                 ?? loc(targetID == nil ? "inspector.target.none" : "inspector.target.missing")
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")
@@ -405,9 +404,9 @@ extension InspectorViewController {
         }
     }
 
-    /// Selects the target cue as a click on its row would.
+    /// Selects the target cue, or chooses the target list, as a click on its row would.
     @objc func jumpToTargetClicked() {
-        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.model?.cue(id) != nil
+        guard let id = cue?.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), store.model?.targetCue(id) != nil
         else { return }
         onJumpToTarget?(id)
     }

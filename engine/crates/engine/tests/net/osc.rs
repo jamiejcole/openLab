@@ -4803,6 +4803,108 @@ async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch()
     real.stop();
 }
 
+/// "OSC": a cue is aimed at a cue list by the list's number or id, and reads them back; `none` or an
+/// empty id clears it, an unknown number, a refused pair or a cue without targets is an error and
+/// changes nothing, a list without a number reads empty with its id, and a peer needs Edit.
+#[tokio::test]
+async fn an_osc_client_aims_a_cue_at_a_cue_list_by_number_and_by_id() {
+    let devamp = CueKind::Devamp {
+        target: None,
+        start_next_cue: false,
+        stop_target_when_slice_ends: false,
+        devamp_mode: Default::default(),
+    };
+    let cues = vec![
+        cue(1, CueKind::Memo),
+        cue(2, CueKind::Start { target: None }),
+        cue(3, devamp),
+    ];
+    let mut ws = workspace(cues);
+    let mut list = ws.cue_lists[0].clone();
+    list.id = openlab_core::CueListId(uuid::Uuid::from_u128(0xEEE));
+    (list.name, list.number) = ("Effects".into(), Some("E".into()));
+    list.cues.clear();
+    ws.cue_lists.push(list.clone());
+    // The same number as a cue's: the cue is meant.
+    list.id = openlab_core::CueListId(uuid::Uuid::from_u128(0xFFF));
+    list.number = Some("1".into());
+    ws.cue_lists.push(list);
+    let effects = ws.cue_lists[1].id.0.to_string().to_uppercase();
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(2));
+    let text = |s: &str| OscType::String(s.into());
+    // Both addresses, and whether an update came before their answers.
+    let read = async || {
+        let (mut data, mut news) = (Vec::new(), false);
+        for field in ["cueTargetNumber", "cueTargetID"] {
+            real.send(msg(&format!("/cue/2/{field}"), vec![])).await;
+            loop {
+                let m = real.recv().await;
+                if m.addr == format!("/reply/cue/2/{field}") {
+                    data.push(body(&m)["data"].clone());
+                    break;
+                }
+                news |= m.addr == updated;
+            }
+        }
+        (data, news)
+    };
+    let now = async |number: &str, target: &str| {
+        assert_eq!(read().await.0, [json!(number), json!(target)]);
+    };
+    now("", "none").await;
+    let one = id(1).to_string().to_uppercase();
+    for (field, arg, number, target) in [
+        ("cueTargetNumber", text("E"), "E", effects.as_str()),
+        ("cueTargetID", text("none"), "", "none"),
+        ("cueTargetID", text(&effects), "E", &effects),
+        ("cueTargetID", text(""), "", "none"),
+        ("cueTargetNumber", OscType::Int(1), "1", &one),
+        ("cueTargetNumber", text("E"), "E", &effects),
+    ] {
+        real.send(msg(&format!("/cue/2/{field}"), vec![arg])).await;
+        // The cue is broken or mended with it, which is an update of its own.
+        real.recv_at(&updated).await;
+        loop {
+            let (data, news) = read().await;
+            if data == [json!(number), json!(target)] {
+                break;
+            }
+            if !news {
+                real.recv_at(&updated).await;
+            }
+        }
+    }
+    for (number, field, arg) in [
+        ("2", "cueTargetNumber", text("nobody")),
+        ("2", "cueTargetID", text("not an id")),
+        ("2", "cueTargetNumber", text("2")),
+        ("3", "cueTargetNumber", text("E")),
+        ("1", "cueTargetNumber", text("E")),
+    ] {
+        real.send(msg(&format!("/cue/{number}/{field}"), vec![arg.clone()]))
+            .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/{number}/{field}")).await);
+        assert_eq!(reply["status"], json!("error"), "{number} {field} {arg:?}");
+    }
+    now("E", &effects).await;
+    real.stop();
+
+    ws.cue_lists[1].number = None;
+    let list = ws.cue_lists[1].id.as_target();
+    ws.cue_lists[0].cues[1].kind.set_target(Some(list));
+    ws.settings.osc_access.no_passcode.edit = false;
+    let real = RealLoop::start(ws).await;
+    assert_eq!(real.read("2", "cueTargetNumber").await["data"], json!(""));
+    assert_eq!(real.read("2", "cueTargetID").await["data"], json!(effects));
+    real.send(msg("/cue/2/cueTargetNumber", vec![text("1")]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/2/cueTargetNumber").await);
+    assert_eq!(reply["status"], json!("denied"));
+    real.stop();
+}
+
 // ---- the plain-text port (#690)
 
 /// A fixture with the plain-text port open (the OS picks it).

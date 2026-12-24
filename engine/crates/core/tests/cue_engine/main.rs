@@ -15,6 +15,7 @@ mod group_playhead_follow;
 mod groups;
 mod incremental;
 mod length;
+mod list_targets;
 mod live_levels;
 mod mic;
 mod midi;

@@ -6,7 +6,7 @@
 use eframe::egui::{self, Align, Layout, PointerButton, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 
 use super::actions::{self, Action};
-use super::carry::{self, Carried};
+use super::carry::{self, Cargo, Carried};
 use super::controls::{self, Segment, Size};
 use super::window::View;
 use crate::strings;
@@ -145,18 +145,19 @@ fn picked_up(ui: &Ui, view: &mut View<'_>, over: &egui::Response, kind: &'static
     });
     if far {
         ui.data_mut(|d| d.remove::<bool>(armed));
-        view.win.new_drag = Some(kind);
+        view.win.new_drag = Some(Cargo::Kind(kind));
     }
 }
 
-/// The cue type being dragged, drawn under the pointer, and whether it was let go in this frame.
+/// The cue type being dragged, drawn under the pointer, or the list dragged from the sidebar, and
+/// whether it was let go in this frame.
 /// The drag ends with Esc, in Show Mode and when its release was lost; the list or the cart drawn
 /// takes it where it is let go.
-pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'static str, bool)> {
-    let kind = view.win.new_drag?;
+pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(Cargo, bool)> {
+    let what = view.win.new_drag?;
     // In a list window it came from the workspace window, which says when it is let go.
     if let Some(foreign) = view.win.foreign {
-        return Some((kind, foreign.released));
+        return Some((what, foreign.released));
     }
     let (released, down, escape, at) = ui.input(|i| {
         (
@@ -178,7 +179,7 @@ pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'sta
         .map(|at| carry::to_screen(ctx, at))
         .or(kept)
         .map(|at| Carried {
-            kind,
+            what,
             at,
             home: carry::screen_rect(ctx),
             released,
@@ -193,13 +194,16 @@ pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'sta
         ui.ctx().set_cursor_icon(
             if at.is_some_and(|at| carry::floated_over(ctx, view.win, at)) {
                 egui::CursorIcon::NoDrop
+            } else if matches!(what, Cargo::List(_)) {
+                // As cues dragged in the list.
+                egui::CursorIcon::Grabbing
             } else if over_target || over_list {
                 egui::CursorIcon::Copy
             } else {
                 egui::CursorIcon::Default
             },
         );
-        if let Some(at) = at {
+        if let (Some(at), Cargo::Kind(kind)) = (at, what) {
             let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("new-cue-drag"));
             let picture = Rect::from_min_size(at - vec2(8.0, 8.0), vec2(16.0, 16.0));
             let icon = super::icons::Icon::Kind(kind);
@@ -207,7 +211,7 @@ pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'sta
             super::icons::draw(&painter, picture, icon, view.look.text);
         }
     }
-    Some((kind, released))
+    Some((what, released))
 }
 
 #[cfg(test)]

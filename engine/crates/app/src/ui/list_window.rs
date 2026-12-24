@@ -32,7 +32,7 @@ pub struct ListWindow {
     selection: Selection,
     editing: Option<CellEdit>,
     drag: Option<Vec<CueId>>,
-    new_drag: Option<&'static str>,
+    new_drag: Option<carry::Cargo>,
     scroll_to: Option<CueId>,
     scrolled: f32,
     list_room: Option<f32>,
@@ -301,7 +301,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             .max_rect(rect),
         |ui| {
             let before = view.out.len();
-            // A type carried here from the workspace window.
+            // A type or a list carried here from the workspace window.
             let handed = carry::handed(ui, view.win);
             // Let go over list windows that lie on each other, one takes it: one cue is made.
             if handed.is_some_and(|(_, foreign)| foreign.released) {
@@ -309,8 +309,8 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
             }
             lw.trade(view.win);
             view.win.in_list_window = true;
-            if let Some((kind, foreign)) = handed {
-                view.win.new_drag = Some(kind);
+            if let Some((what, foreign)) = handed {
+                view.win.new_drag = Some(what);
                 view.win.foreign = Some(foreign);
             }
             super::remote_strip::as_last_seen(ui, view, cue_list::show);

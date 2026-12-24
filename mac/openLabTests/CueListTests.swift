@@ -8060,7 +8060,11 @@ final class CueListColumnLayoutTests: XCTestCase {
 @MainActor
 final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
-    init(_ item: NSPasteboardItem) {
+    let draggingSource: Any?
+    let draggingLocation: NSPoint
+    init(_ item: NSPasteboardItem, from source: Any? = nil, at location: NSPoint = .zero) {
+        draggingSource = source
+        draggingLocation = location
         draggingPasteboard = NSPasteboard(name: NSPasteboard.Name("openlab-test-\(UUID().uuidString)"))
         draggingPasteboard.clearContents()
         draggingPasteboard.writeObjects([item])
@@ -8068,10 +8072,8 @@ final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
     }
     var draggingDestinationWindow: NSWindow? { nil }
     var draggingSourceOperationMask: NSDragOperation { .copy }
-    var draggingLocation: NSPoint { .zero }
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
-    var draggingSource: Any? { nil }
     var draggingSequenceNumber: Int { 1 }
     var draggingFormation: NSDraggingFormation = .default
     var animatesToDestination = false

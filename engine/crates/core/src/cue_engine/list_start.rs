@@ -5,10 +5,10 @@
 //! keeps beside its triggers. A GO aimed at the list by the operator is not a start of it: none
 //! of those options stands between GO and the show.
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
-use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
-use crate::model::{CueId, CueList, CueListId};
+use crate::cue::{Cue, CueKind, DuckOthers, GroupMode, SecondTrigger};
+use crate::model::{CueId, CueList, CueListId, Workspace};
 use crate::tree;
 
 use super::audition::Route;
@@ -16,6 +16,7 @@ use super::control::DevampOrder;
 use super::operations::{StartPath, StopHow};
 use super::others::Duck;
 use super::run::Slot;
+use super::time::SampleTime;
 use super::types::{Action, EngineWarning, GoIgnoredReason};
 use super::{Ctx, CueEngine};
 use crate::cue::DevampMode;
@@ -26,56 +27,48 @@ use crate::cue::DevampMode;
 pub const MAX_CART_LOADS: usize = 64;
 
 impl CueEngine {
+    /// A start of the list or cart itself. `room`: the most cues a cart may load now.
     pub(super) fn start_list(&mut self, list: CueListId, room: usize, cx: &mut Ctx) {
         self.cart_left = 0;
-        let ws = cx.ws;
-        let Some(model) = ws.cue_lists.iter().find(|l| l.id == list) else {
+        let Some(model) = cx.ws.cue_lists.iter().find(|l| l.id == list) else {
             return cx.warn(EngineWarning::UnknownList { list });
         };
-        let settings = &model.settings;
-        let ignored = |reason, cx: &mut Ctx| cx.out.push(Action::GoIgnored { list, reason });
-        let option = settings.second_trigger.effective(&CueKind::Memo);
-        if option != SecondTrigger::Nothing && self.list_active(model, false) {
-            // The stop and the start of a restart are one: a repeat of the press just made must
-            // not do the first without the second.
-            if option == SecondTrigger::HardStopAndRestart && self.list_double_go(list, cx) {
-                return ignored(GoIgnoredReason::DoubleGo, cx);
-            }
-            self.list_second_trigger(model, option, cx);
-            if option != SecondTrigger::HardStopAndRestart {
-                return;
-            }
-        }
-        if !settings.armed {
-            return;
+        if !model.is_cart() {
+            return self.list_go(None, model, cx.now, cx);
         }
         // A load plays nothing, so it has no others to stop or duck.
-        if model.is_cart() {
-            return self.load_cart(model, room, cx);
+        if !self.list_second_trigger_by(None, model, cx.now, cx) && self.is_list_armed(model) {
+            (_, self.cart_left) = self.load_cart(model, room, 0.0, Route::Show, cx);
         }
-        if self.list_double_go(list, cx) {
-            return ignored(GoIgnoredReason::DoubleGo, cx);
+    }
+
+    /// The second trigger of a start of the list, by Start cue `by` or its own trigger or name, if
+    /// one of its cues is active; `true` when that is all the start does.
+    pub(super) fn list_second_trigger_by(
+        &mut self,
+        by: Option<CueId>,
+        list: &CueList,
+        at: SampleTime,
+        cx: &mut Ctx,
+    ) -> bool {
+        let option = list.settings.second_trigger.effective(&CueKind::Memo);
+        if option == SecondTrigger::Nothing || !self.list_active(list, false, by, cx.ws) {
+            return false;
         }
-        // Nothing else is touched for a start that starts nothing.
-        let plays = self
-            .standing_by(ws, list)
-            .is_some_and(|c| self.go_plays(c.id, cx))
-            && self.budget_left(cx);
-        if plays {
-            self.stop_other_lists(model, cx);
+        // The stop and the start of a restart are one: a repeat of the press just made must
+        // not do the first without the second.
+        if option == SecondTrigger::HardStopAndRestart
+            && by.is_none()
+            && self.list_double_go(list.id, cx)
+        {
+            cx.out.push(Action::GoIgnored {
+                list: list.id,
+                reason: GoIgnoredReason::DoubleGo,
+            });
+            return true;
         }
-        if let Err(reason) = self.go_on(list, cx.now, Route::Show, cx) {
-            return ignored(reason, cx);
-        }
-        if let Some(playhead) = self.playheads.get_mut(&list) {
-            playhead.last_go = Some(cx.now);
-        }
-        let duck = settings.duck_others;
-        if duck.enabled && plays && self.list_active(model, true) {
-            let frames = cx.secs(duck.duration, &self.config);
-            self.list_ducks.insert(list, Duck::new(duck.db, frames));
-            self.apply_ducks(cx.now, frames, cx);
-        }
+        self.as_of(at, cx, |e, cx| e.list_second_trigger(list, option, by, cx));
+        option != SecondTrigger::HardStopAndRestart
     }
 
     /// The key that started the list went up: its second-trigger option, if it is set for the
@@ -88,14 +81,14 @@ impl CueEngine {
         let option = settings.second_trigger.effective(&CueKind::Memo);
         if !settings.second_trigger_on_release
             || option == SecondTrigger::Nothing
-            || !self.list_active(model, true)
+            || !self.list_active(model, true, None, cx.ws)
         {
             return;
         }
         if option == SecondTrigger::HardStopAndRestart {
             // With no protection against a repeat: the press this ends is the GO just made.
-            self.list_second_trigger(model, option, cx);
-            if settings.armed
+            self.list_second_trigger(model, option, None, cx);
+            if self.is_list_armed(model)
                 && !model.is_cart()
                 && let Err(reason) = self.go_on(list, cx.now, Route::Show, cx)
             {
@@ -103,15 +96,15 @@ impl CueEngine {
             }
             return;
         }
-        self.list_second_trigger(model, option, cx);
+        self.list_second_trigger(model, option, None, cx);
     }
 
     /// Whether a GO on `cue` starts or resumes an action: its own, or one of the cues its continues
     /// lead to. Not so for a skipped, disarmed or broken cue, a group with none inside that would
     /// play, or a cue under way whose second trigger only stops it or does nothing.
-    fn go_plays(&self, cue: CueId, cx: &Ctx) -> bool {
+    pub(super) fn go_plays(&self, cue: CueId, cx: &Ctx) -> bool {
         self.sequence(cue, cx).cues.iter().any(|(id, _)| {
-            cx.ws.find_cue(*id).is_some_and(|c| {
+            self.cue_in(cx.ws, *id).is_some_and(|c| {
                 self.starts_action(c)
                     && (c.children().is_empty() && !matches!(c.kind, CueKind::Group { .. })
                         || tree::descendants(c.children()).any(|child| {
@@ -148,9 +141,42 @@ impl CueEngine {
     }
 
     /// Whether a cue of the list is active as a cue's second trigger counts it: not broken, not
-    /// fading out in a panic, and paused only if `paused` says so.
-    pub(super) fn list_active(&self, list: &CueList, paused: bool) -> bool {
-        tree::descendants(&list.cues).any(|c| self.cue_runs(c.id, paused))
+    /// fading out in a panic, and paused only if `paused` says so. Start cue `by`, and a group that
+    /// runs because it does, are not what plays in its own list.
+    pub(super) fn list_active(
+        &self,
+        list: &CueList,
+        paused: bool,
+        by: Option<CueId>,
+        ws: &Workspace,
+    ) -> bool {
+        let mut acting: Vec<CueId> = by.into_iter().collect();
+        acting.extend(
+            (by.and_then(|by| self.place_of(ws, by)))
+                .into_iter()
+                .flat_map(|p| p.1),
+        );
+        self.active_in(list, paused, ws)
+            .any(|(cue, _)| !acting.contains(&cue))
+    }
+
+    /// The cues of the list that run ([`Self::cue_runs`]), each with the groups around it. By what
+    /// has a runtime, not by the list: a GO on it may be one of many at a sample.
+    fn active_in<'a>(
+        &'a self,
+        list: &CueList,
+        paused: bool,
+        ws: &'a Workspace,
+    ) -> impl Iterator<Item = (CueId, Vec<CueId>)> + 'a {
+        let at = ws.cue_lists.iter().position(|l| l.id == list.id);
+        let running = self
+            .slots
+            .keys()
+            .filter(move |c| self.cue_runs(**c, paused));
+        running.filter_map(move |cue| {
+            let (of, groups) = self.place_of(ws, *cue)?;
+            (Some(of) == at).then_some((*cue, groups))
+        })
     }
 
     fn cue_runs(&self, cue: CueId, paused: bool) -> bool {
@@ -158,9 +184,15 @@ impl CueEngine {
             if !run.is_broken() && !run.panicked && (paused || run.paused_at.is_none()))
     }
 
-    /// The option on every top-level cue of the list with something active in it. A devamp goes to
-    /// each cue that loops.
-    fn list_second_trigger(&mut self, list: &CueList, option: SecondTrigger, cx: &mut Ctx) {
+    /// The option on every top-level cue of the list with something active in it, but for Start
+    /// cue `by` ([`Self::spared`]). A devamp goes to each cue that loops.
+    fn list_second_trigger(
+        &mut self,
+        list: &CueList,
+        option: SecondTrigger,
+        by: Option<CueId>,
+        cx: &mut Ctx,
+    ) {
         if option == SecondTrigger::Devamp {
             let order = DevampOrder {
                 start_next: false,
@@ -183,18 +215,17 @@ impl CueEngine {
             }
             return;
         }
-        let running: Vec<CueId> = list
-            .cues
-            .iter()
-            .filter(|c| {
-                tree::descendants(std::slice::from_ref(*c)).any(|c| self.cue_runs(c.id, true))
-            })
-            .map(|c| c.id)
-            .collect();
-        for cue in tree::descendants(&list.cues) {
-            if self.cue_runs(cue.id, true) {
-                self.touch(cue.id);
-            }
+        let spared = by.and_then(|by| self.spared(by, cx.ws));
+        // The groups around it have no run, so what runs in them is taken cue by cue.
+        let around = (spared.and_then(|by| self.place_of(cx.ws, by))).map_or(Vec::new(), |p| p.1);
+        let active: Vec<_> = self.active_in(list, true, cx.ws).collect();
+        let mut running: BTreeSet<CueId> = BTreeSet::new();
+        for (cue, groups) in active.iter().filter(|(cue, _)| Some(*cue) != spared) {
+            let outermost = groups.iter().rev().find(|g| !around.contains(g));
+            running.insert(*outermost.unwrap_or(cue));
+        }
+        for (cue, _) in active {
+            self.touch(cue);
         }
         // The two stops differ only for effects: a hard stop leaves nothing of them ringing.
         let how = match option {
@@ -218,42 +249,66 @@ impl CueEngine {
             _ if how == StopHow::Cut => None,
             _ => return,
         };
-        for cue in &list.cues {
-            self.silence_tree(cue.id, end, cx);
-        }
+        let rings: BTreeSet<CueId> = self.tails.values().map(|t| t.cue).collect();
+        let rings = self.cues_of(list.id, rings, cx.ws);
+        self.silence_tails(|_, t| rings.contains(&t.cue), end, cx);
     }
 
-    /// "Fade and stop others" of a list: the cues of every other list and cart.
-    fn stop_other_lists(&mut self, list: &CueList, cx: &mut Ctx) {
+    /// "Fade and stop others" of a list: the cues of every other list and cart, but for the Start
+    /// cue `by` that started this one.
+    pub(super) fn stop_other_lists(&mut self, by: Option<CueId>, list: &CueList, cx: &mut Ctx) {
         let others = list.settings.fade_and_stop_others;
-        if !others.enabled {
-            return;
-        }
         let ws = cx.ws;
-        let mine: HashSet<CueId> = tree::descendants(&list.cues).map(|c| c.id).collect();
+        let spared = by.and_then(|by| self.spared(by, ws));
+        let mine = ws.cue_lists.iter().position(|l| l.id == list.id);
         let targets = self
             .slots
             .iter()
             .filter(|(id, slot)| {
                 // Another list the same key or second has just started plays on.
-                !mine.contains(*id)
+                Some(**id) != spared
                     && !self.event_touched(**id)
                     && super::others::can_be_stopped(slot)
             })
-            .filter_map(|(id, _)| Some((self.place_of(ws, *id)?.1.len(), *id)))
+            .filter_map(|(id, _)| {
+                let (of, groups) = self.place_of(ws, *id)?;
+                (Some(of) != mine).then_some((groups.len(), *id))
+            })
             .collect();
         self.fade_out_and_stop(targets, others.duration, cx);
     }
 
-    /// Loads each cue of a cart that is idle, armed and has no problem, row by row, at
-    /// most `room`.
-    fn load_cart(&mut self, cart: &CueList, room: usize, cx: &mut Ctx) {
-        let mut left: Vec<_> = self.loadable(cart).collect();
-        left.sort_by_key(|(tile, _)| *tile);
-        self.cart_left = left.len().saturating_sub(room);
-        for (_, cue) in left.into_iter().take(room) {
-            self.load_tree(cue, 0.0, false, Route::Show, cx);
+    /// Loads each cue of a cart that is idle, armed and has no problem to `time`, row by row, at
+    /// most `room`. How many it loaded, and how many had no room.
+    pub(super) fn load_cart(
+        &mut self,
+        cart: &CueList,
+        room: usize,
+        time: f64,
+        route: Route,
+        cx: &mut Ctx,
+    ) -> (usize, usize) {
+        let mut cues: Vec<_> = self.loadable(cart).collect();
+        cues.sort_by_key(|(tile, _)| *tile);
+        let count = cues.len();
+        for (_, cue) in cues.into_iter().take(room) {
+            let time = self.load_time(cue, time, cx);
+            self.load_tree(cue, time, false, route, cx);
         }
+        (count.min(room), count.saturating_sub(room))
+    }
+
+    /// "Duck others" of a list: every other list's cues, while one of its own is active.
+    pub(super) fn duck_other_lists(
+        &mut self,
+        list: CueListId,
+        duck: DuckOthers,
+        at: SampleTime,
+        cx: &mut Ctx,
+    ) {
+        let frames = cx.secs(duck.duration, &self.config);
+        self.list_ducks.insert(list, Duck::new(duck.db, frames));
+        self.apply_ducks(at, frames, cx);
     }
 
     /// How many cues stand loaded.
@@ -271,7 +326,10 @@ impl CueEngine {
         cart.cues
             .iter()
             .filter(|c| {
-                !self.slots.contains_key(&c.id) && self.is_armed(c) && !self.has_problems(c.id)
+                !self.slots.contains_key(&c.id)
+                    && self.is_armed(c)
+                    && !self.has_problems(c.id)
+                    && !self.plays_in_show(c.id)
             })
             .map(|c| (c.cart_position, c.id))
     }

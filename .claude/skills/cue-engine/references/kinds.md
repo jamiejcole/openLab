@@ -5,6 +5,7 @@ A control cue is a cue like any other. At its action start `A` (after its own pr
 - The operation is dated `A`: inside the lookahead window it acts on its own sample (`StopVoice { at: A }`); late (`A < now`) it acts at `now`, except a start, which is dated `A` like any trigger so later timing keeps its schedule (the late rule then applies to voices).
 - The cue is still in its action while it acts, so a trigger from its target back to it is ignored (`TriggerIgnored`); a Start cue targeting itself is such a case.
 - Targets: no target, missing target, itself, or the wrong kind are static problems (`broken-and-edits.md`): broken, action never runs. The run-time checks (`NoTarget`, `TargetMissing`, `TargetWrongKind`: does nothing, timing and continue apply) remain for out-of-date static problems after a model change the binary did not signal.
+- A target may be a cue list or cart: "Aimed at a cue list or cart" below. `Workspace::target` (`model.rs`, `Target`: a cue, else a list) is the one place that says what a target id names; `CueEngine::target_in` is the same by the cue index.
 - Group targets use the group operations (`groups-playhead.md`): Stop/Pause/Load/Reset reach every descendant; Start starts the group in its mode. A target inside a group starts on its own; its groups do not run.
 
 | Cue | Action at `A` |
@@ -19,6 +20,20 @@ A control cue is a cue like any other. At its action start `A` (after its own pr
 | Memo | nothing; action completes at once |
 
 A running Wait takes an edited duration (`broken-and-edits.md`); its pending auto-continue moves to the new end.
+
+## Aimed at a cue list or cart (`list_target.rs`, Q1890-Q1900, Q1905)
+Every targeting cue but a Devamp and a Target cue may be (`can_target`); a list with a number may be a Target cue's new target.
+- **Start**: `list_go`, the GO of a list's own trigger (`timing.md`) dated `A`, without double-GO protection either way and without `playhead_move`. A cart: its second trigger, armed state, then its load.
+  - The cue it starts is only entered in `slots` and acts in the deadline loop, after the GO that ran the Start has moved its playhead: so a Start of its own list starts the cue after itself. Never carry a start out inside `go_on`.
+- **Load**: the cue standing by, with its sequence, to the time; a cart's idle cues, each to the time.
+- **Stop, Pause, Reset**: `running_in` / `of_list`, each cue with a run in the list (Reset also each played, retargeted or loaded one), looked up by what has a runtime, never by walking the list. Loaded cues stay on Stop and Pause.
+- **The acting cue spares itself** (`spared`) unless a group around it runs; in a Stop, Pause, Reset, a Fade's stop when done, and the second trigger and stop-others a Start sets off.
+- **GoTo**: `note_go_to` and a `PlayheadChanged` with the cue the playhead has, which the binary reads as for any GoTo. A cart: nothing.
+- **Arm, Disarm**: `SetListArmed { list, armed }`, an override for the rest of the call as `SetArmed` is.
+- **Fade**: `fade-levels.md`.
+- `list_acts()`: what the starts and loads of the last call came to, for the show log. Nothing of it is a warning on the wire.
+- Bound: `may_start_list` counts starts and loads of lists by cues at one sample, at most `CHAIN_MARGIN` and one per list; past it `ChainLimit`, dropped. The chain bound alone would let a cycle read a list of 10,000 cues 10,000 times.
+- A cart's room is told before each call (`set_cart_room`, the show's and the auditions'), and what the call has loaded comes off it.
 
 ## GoTo
 - Moves the playhead of the target's cue list (any list, not only its own) to the target, at any depth.

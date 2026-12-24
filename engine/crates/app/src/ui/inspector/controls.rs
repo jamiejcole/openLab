@@ -156,8 +156,9 @@ fn new_target(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &
     let new = if number.is_empty() {
         None
     } else {
-        let found = cues::by_number(store.workspace(), number).ok_or(strings::UNKNOWN_TARGET)?;
-        if Some(found.id) == target {
+        let found =
+            cues::target_by_number(store.workspace(), number).ok_or(strings::UNKNOWN_TARGET)?;
+        if Some(found.id()) == target {
             return Err(strings::NEW_TARGET_IS_TARGET);
         }
         if let Some(target) = target.and_then(|id| store.cue(id))
@@ -165,7 +166,7 @@ fn new_target(store: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &
         {
             return Err(problem);
         }
-        Some(found.id)
+        Some(found.id())
     };
     Ok(cues::change(cue, |kind| {
         if let CueKind::Target { new_target, .. } = kind {
@@ -191,7 +192,8 @@ pub fn new_target_tab(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             strings::NEW_TARGET,
             |cue| {
                 read(cue)
-                    .and_then(|id| store.cue(id)?.number.clone())
+                    .and_then(|id| cues::target_number(store, store.target(id)?))
+                    .map(str::to_owned)
                     .unwrap_or_default()
             },
             new_target,

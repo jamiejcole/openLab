@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{Cue, CueId, CueListId};
+use openlab_core::{Cue, CueId, CueListId, ListActCame};
 
 use super::devices::OutputKey;
 use super::{Control, ControlConfig, DocCx, DocId, Engine};
@@ -651,6 +651,10 @@ impl Engine {
     }
 }
 
+/// Why a cart's cues stay unloaded.
+const NO_CART_ROOM: &str =
+    "to leave the open shows room for what they start; they start all the same";
+
 impl DocCx<'_> {
     pub(super) fn record(
         &mut self,
@@ -789,13 +793,50 @@ impl DocCx<'_> {
         self.record(LogKind::Go, level, message, at.filter(|_| armed), None);
     }
 
+    /// What cues of the last call did to the lists they start or load.
+    pub(super) fn observe_list_acts(&mut self) {
+        for act in self.doc.model.engine().list_acts().to_vec() {
+            let (by, label) = (self.cue_label(act.by), self.list_label(act.list));
+            let (level, came, cue) = match act.came {
+                ListActCame::Go { cue } => (
+                    LogLevel::Info,
+                    format!("GO on {label}: {}", self.cue_label(cue)),
+                    Some(cue),
+                ),
+                ListActCame::NothingStandingBy => (
+                    LogLevel::Warn,
+                    format!("nothing stands by in {label}"),
+                    None,
+                ),
+                ListActCame::Disarmed => (
+                    LogLevel::Warn,
+                    format!("{label} is disarmed; it does not start"),
+                    None,
+                ),
+                ListActCame::SecondTrigger => (
+                    LogLevel::Info,
+                    format!("{label} was playing: its second trigger, and no GO"),
+                    None,
+                ),
+                ListActCame::CartLoaded { left: 0 } => {
+                    (LogLevel::Info, format!("the cues of {label} load"), None)
+                }
+                ListActCame::CartLoaded { left } => (
+                    LogLevel::Warn,
+                    format!("{label}: {left} of its cues were not loaded, {NO_CART_ROOM}"),
+                    None,
+                ),
+            };
+            self.record(LogKind::Go, level, format!("{by}: {came}"), cue, None);
+        }
+    }
+
     /// Says so when a start of a cart left cues of it unloaded.
     pub(super) fn observe_cart_load(&mut self, list: CueListId) {
         let left = self.doc.model.engine().cart_cues_not_loaded();
         if left > 0 {
             let message = format!(
-                "{}: {left} of its cues were not loaded, to leave the open shows room for what \
-                 they start; they start all the same",
+                "{}: {left} of its cues were not loaded, {NO_CART_ROOM}",
                 self.list_label(list)
             );
             self.record(LogKind::Transport, LogLevel::Warn, message, None, None);

@@ -127,7 +127,7 @@ extension CueListViewController: NSMenuDelegate {
         }
         let transport = #selector(rowCommand(_:))
         // QLab's order: the cue's own title (greyed), then Edit, then the commands.
-        let shown = node.cue.shownName(lookup: { [store] in store.model?.cue($0) })
+        let shown = node.cue.shownName(lookup: { [store] in store.model?.targetCue($0) })
         let title = menu.addItem(
             withTitle: [node.cue.number ?? "", shown].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "),
             action: nil,

@@ -22,6 +22,18 @@ use openlab_core::protocol::*;
 use openlab_core::*;
 use proptest::prelude::*;
 
+/// The list ids the fixtures hold.
+fn list_id(n: u128) -> CueListId {
+    CueListId(uuid::Uuid::from_u128(n))
+}
+
+/// The common workspace, its list under the id the fixtures hold.
+fn workspace(cues: Vec<Cue>) -> Workspace {
+    let mut ws = common::workspace(cues);
+    ws.cue_lists[0].id = list_id(1);
+    ws
+}
+
 enum Sample {
     Client(ClientMessage),
     Server(Box<ServerMessage>),

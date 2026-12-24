@@ -92,7 +92,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `flagged`, `armed`, `autoLoad`, `skipIfDisarmed` | same | cue-types 1, 4, 5 |
 | `preWait`, `postWait` | same | cue-types 1 |
 | `continueMode` 0 / 1 / 2 | do not continue / auto-continue / auto-follow | groups-triggers C0-C2 |
-| `cueTargetUniqueID` | the kind's target | cue-types 2-12 |
+| `cueTargetUniqueID` | the kind's target: the cue, else the cue list or cart (the root's groups) with that unique id; in none of them: none, with a `target` note | cue-types 2-12; lists: synthetic archive test |
 | `useHotKey`, `hotKey` (`F53HotKey`: `QLActionKeyKeyCharacter`, `...KeyCode`, `...Shift`, `...Control`, `...Option`, `...Command`, `...Function`, `...NumericPad`, `...CapsLock`) | `triggers.hotkey`, `hotkey_enabled` (on only for a key with `useHotKey` on; a key with it off is kept, switched off; a cue with no key has it off) | groups-triggers H0-H3 |
 | `useWallClock`, `wallHours`, `wallMinutes`, `wallSeconds`, `wallSunday`..`wallSaturday` (missing: on) | `triggers.wall_clock` | groups-triggers W1 (19:30:15, Mon Wed Fri) |
 | `wallClockMode` 1 | `twelve_hour` | assumed: only 0 seen |
@@ -119,7 +119,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `LoadCue` `loadTime` | Load `load_to_time` | cue-types 6 (0.75) |
 | `DevampCue` `devampType` 1 / 2, `fireNextCueAtMomentLoopEnds`, `stopTargetWhenDone` | current slice / looping cue, `start_next_cue`, `stop_target_when_slice_ends` | cue-types 8 |
 | `GotoCue` | Go To (QLab stores no then-go option) | cue-types 9 |
-| `TargetCue` `targetCueNumber` | Target, `new_target` by cue number | cue-types 12 (empty) |
+| `TargetCue` `targetCueNumber` | Target, `new_target` by number: a cue's, else a list's or cart's | cue-types 12 (empty) |
 | `WaitCue` `duration` | Wait | cue-types 13 |
 | `MemoCue` | Memo | cue-types 14 |
 | `OSCCue` (`NetworkCue` accepted) `networkPatchID`, `oscString` | Network: address and arguments split from the text (a quoted string is one argument; a whole number an int, a number with a point a float, else a string) | cue-types 15 (`/cue/1/start`) |

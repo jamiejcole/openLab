@@ -697,9 +697,9 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let shown = match target {
         None => strings::MIXED.to_owned(),
         Some(None) => strings::TARGET_NONE.to_owned(),
-        Some(Some(id)) => store.cue(id).map_or_else(
+        Some(Some(id)) => store.target(id).map_or_else(
             || strings::TARGET_GONE.to_owned(),
-            |t| cues::label(store, t).into_owned(),
+            |t| cues::target_label(store, t).into_owned(),
         ),
     };
     let room = (ui.available_width() - 16.0 - 4.0 - 16.0 - 6.0).max(0.0);
@@ -717,7 +717,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Target { value: None });
     }
-    let found = target.flatten().filter(|id| store.cue(*id).is_some());
+    let found = target.flatten().filter(|id| store.target(*id).is_some());
     let jump = ui
         .add_enabled_ui(found.is_some(), |ui| {
             glyph(ui, "field-jump", strings::SHOW_TARGET)
@@ -726,7 +726,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if jump.clicked()
         && let Some(id) = found
     {
-        view.out.push(Do::ChooseCue(id));
+        view.out.push(Do::ShowTarget(id));
     }
 }
 

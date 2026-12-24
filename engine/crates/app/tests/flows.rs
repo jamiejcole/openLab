@@ -512,6 +512,62 @@ fn every_cell_is_edited_in_the_list() {
     assert_eq!(mode, ContinueMode::AutoContinue);
 }
 
+/// A Start aimed at a cue list shows the list's number in its Target cell and field with its name
+/// beside the field, and the name alone once the list has no number; never that the target is gone.
+/// Return in the field without a change leaves the list the target.
+#[test]
+fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let made = s.store().workspace().cue_lists[0].cues[0].id;
+    let effects = CueListId(uuid::Uuid::from_u128(0xE));
+    let number = |number: Option<&str>| Command::SetCueListNumber {
+        id: effects,
+        number: number.map(str::to_owned),
+    };
+    let start = CueProperty::Kind {
+        value: CueKind::Start {
+            target: Some(effects.as_target()),
+        },
+    };
+    for command in [
+        Command::AddCueList {
+            index: 1,
+            id: effects,
+            name: "Effects".into(),
+        },
+        number(Some("9")),
+        Command::SetCueProperty {
+            id: made,
+            property: start,
+        },
+    ] {
+        s.edit(command);
+        s.settle();
+    }
+    let title = |s: &Screen| openlab_app::cues::title(s.store(), s.store().cue(made).unwrap());
+    s.click_at(s.row(&title(&s)).center(), NONE);
+    s.settle();
+    let text = |s: &Screen| Field::Target.text(s.store(), s.store().cue(made).unwrap());
+    assert_eq!(text(&s), "9");
+    assert!(s.shows("Effects") && !s.shows(strings::TARGET_GONE));
+    let at = s.cell(&title(&s), Field::Target);
+    s.double_click_at(at);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    let target = s.store().cue(made).unwrap().kind.target();
+    assert_eq!(target, Some(effects.as_target()));
+    assert_eq!(s.cell_words(&title(&s), Field::Target), "9");
+    s.edit(number(None));
+    s.settle();
+    assert_eq!(text(&s), "");
+    assert!(s.shows("Effects") && !s.shows(strings::TARGET_GONE));
+    // Cut to the column's width.
+    let cell = s.cell_words(&title(&s), Field::Target);
+    let shown = cell.trim_end_matches('\u{2026}');
+    assert!(!shown.is_empty() && "Effects".starts_with(shown), "{cell}");
+}
+
 #[test]
 fn two_thousand_cues_are_listed_and_only_those_in_view_are_drawn() {
     let mut s = Screen::workspace();
@@ -3280,7 +3336,7 @@ fn display_frame(s: &mut Screen) -> Option<u16> {
 
 use openlab_app::strings::settings as words;
 use openlab_core::protocol::Request;
-use openlab_core::{CueId, InputDevice, InputPatchId, MicrophoneAccess};
+use openlab_core::{CueId, CueListId, InputDevice, InputPatchId, MicrophoneAccess};
 
 const DESK: &str = "Desk";
 
@@ -5435,13 +5491,17 @@ fn a_cut_cue_keeps_its_timecode_trigger_when_pasted_and_a_copy_does_not() {
 /// A new workspace with the sidebar open and a cart made with New Cart, shown.
 fn with_cart() -> Screen {
     let mut s = Screen::workspace();
+    show_new_cart(&mut s);
+    s
+}
+
+fn show_new_cart(s: &mut Screen) {
     s.click(strings::action(
         openlab_app::ui::actions::Action::ToggleSidebar,
     ));
     s.click(strings::NEW_CART);
     s.settle();
     s.until("the cart is shown", |s| shown_is_cart(s));
-    s
 }
 
 fn shown_is_cart(s: &Screen) -> bool {
@@ -5580,6 +5640,68 @@ fn add_a_cue_to_a_tile() {
     s.settle();
     assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), before);
     assert!(s.shows(strings::GROUP_IN_CART));
+}
+
+/// A movie dropped on an empty tile is a Video cue there, on the workspace's stage; its start button
+/// plays it: the tile says so with the movie's time and bar, the picture is on the display, and Esc
+/// ends both. Skipped as `a_video_cue_with_a_movie_plays_on_the_stage_host_and_stops` is.
+#[test]
+fn a_movie_dropped_on_a_tile_shows_and_plays_there() {
+    let Some(host) = common::stage_host() else {
+        return common::skip("openlab-stage is not built beside the test engine");
+    };
+    let mut s = Screen::workspace_with_display();
+    let movie = s.dir.path().join("clip.mov");
+    if let Err(why) = common::make_movie(&host, &movie, "h264", 100, 25) {
+        return common::skip(&format!("no test movie here: {why}"));
+    }
+    match common::decodes_reliably(&host, &movie) {
+        Ok(false) if !common::stage_required() => {
+            return common::skip("the movie decodes in a virtual machine's hardware");
+        }
+        Ok(_) => {}
+        Err(why) => panic!("the decoder test: {why}"),
+    }
+    show_new_cart(&mut s);
+    let at = tile(&s, 2, 3).center();
+    s.drop_files_at(at, std::slice::from_ref(&movie));
+    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    let cue = tile_cue(&s, 2, 3).expect("on the tile it was dropped on");
+    let CueKind::Video { stage, .. } = &cue.kind else {
+        panic!("{:?}", cue.kind);
+    };
+    assert_eq!(*stage, Some(s.store().workspace().stages[0].id));
+    let title = tile_title(&s, 2, 3);
+    assert!(title.ends_with("clip.mov"), "{title}");
+    let shown = tile(&s, 2, 3);
+    let words = |s: &Screen| -> Vec<String> {
+        let words = s.drawn_words().into_iter();
+        let inside = words.filter(|(_, at, _)| shown.contains(*at));
+        inside.map(|(text, ..)| text).collect()
+    };
+    let length = openlab_app::times::running(4.0);
+    assert!(words(&s).contains(&length), "its length: {:?}", words(&s));
+
+    start_tile(&mut s, 2, 3);
+    s.advance(1.0);
+    assert_eq!(tile_state(&s, 2, 3), WireCueState::Running);
+    let playing = strings::state(WireCueState::Running);
+    assert!(s.shows(&format!("{title}, {playing}")));
+    assert!(!words(&s).contains(&length), "it counts: {:?}", words(&s));
+    let frame = display_frame(&mut s).expect("the movie is on V1");
+    assert!((15..=35).contains(&frame), "{frame}");
+    // A second movie is refused on a tile that has one.
+    s.drop_files_at(at, &[movie]);
+    assert_eq!(s.store().list(s.window().list).unwrap().cues.len(), 1);
+    assert!(s.shows(strings::TILE_TAKEN));
+
+    for _ in 0..2 {
+        s.key(NONE, Key::Escape);
+        s.advance(0.1);
+    }
+    assert_eq!(tile_state(&s, 2, 3), WireCueState::Idle);
+    assert!(words(&s).contains(&length), "its length again");
+    assert_eq!(display_frame(&mut s), None, "the picture left V1");
 }
 
 #[test]
@@ -9291,7 +9413,10 @@ fn a_dragged_cue_type_is_dropped_nowhere() {
     s.frame();
     s.h.hover_at(row);
     s.frame();
-    assert_eq!(s.window().new_drag, Some("memo"));
+    assert_eq!(
+        s.window().new_drag,
+        Some(openlab_app::ui::carry::Cargo::Kind("memo"))
+    );
     s.key(NONE, Key::Escape);
     assert_eq!(s.window().new_drag, None);
     s.h.drop_at(row);

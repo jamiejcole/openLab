@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The Cue Lists tab: the workspace's lists and carts, each opening to show its cues set in by
-//! their depth, with New List, New Cart and Open in New Window under them.
+//! their depth, with New List, New Cart and Open in New Window under them. A list dragged up or
+//! down among them is put there.
 
 use eframe::egui::{
-    self, Color32, FontId, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo,
-    pos2, vec2,
+    self, Color32, FontId, PointerButton, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
 use crate::ui::actions::Action;
+use crate::ui::carry::{self, Cargo};
 use crate::ui::controls::{self, Size};
 use crate::ui::cue_list::{self, clipped, cue_mark};
 use crate::ui::icons;
@@ -183,7 +185,74 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, table: Rect, editable: bool) {
                 }
                 row(ui, view, *line, rect, picked, editable);
             }
+            if editable {
+                reorder(ui, view, &lines, whole, table);
+            }
         });
+}
+
+/// The place among the lists nearest `y` points below the first row: how many lists stand above
+/// it, and its row. A list goes with the cues shown under it, so no place is between those.
+#[allow(clippy::cast_precision_loss)]
+fn place(lines: &[Line], y: f32) -> (usize, usize) {
+    let tops = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l, Line::List(_)))
+        .map(|(row, _)| row)
+        .chain([lines.len()]);
+    let away = |row: usize| (y - row as f32 * ROW).abs();
+    tops.enumerate()
+        .min_by(|(_, a), (_, b)| away(*a).total_cmp(&away(*b)))
+        .unwrap_or((0, 0))
+}
+
+/// The index the list at `from` has once put at the place `gap` lists down; `None` where it
+/// stands already.
+fn moved_to(from: usize, gap: usize) -> Option<usize> {
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// A list carried over the lists: a line shows the place it would go to, and let go there it
+/// moves. Where the nearest place is out of view no line can show it, and nothing is moved.
+fn reorder(ui: &mut Ui, view: &mut View<'_>, lines: &[Line], whole: Rect, table: Rect) {
+    let Some(Cargo::List(id)) = view.win.new_drag else {
+        return;
+    };
+    cue_list::scroll_while_dragging(ui, view, table);
+    // This is drawn before the list, which ends the drag with the same keys and buttons.
+    let (released, escape) = ui.input(|i| {
+        (
+            i.pointer.button_released(PointerButton::Primary),
+            i.key_pressed(egui::Key::Escape),
+        )
+    });
+    let shown = ui.clip_rect().intersect(table);
+    let lists = &view.doc.store.workspace().cue_lists;
+    // Another person can take the list away while it is carried.
+    let from = lists.iter().position(|l| l.id == id);
+    let at = carry::drag_at(ui, view.win).filter(|p| shown.contains(*p));
+    let (Some(from), Some(at), false) = (from, at, escape) else {
+        return;
+    };
+    let (gap, row) = place(lines, at.y - whole.top());
+    #[allow(clippy::cast_precision_loss)]
+    let y = whole.top() + row as f32 * ROW;
+    if !shown.y_range().expand(0.5).contains(y) {
+        return;
+    }
+    if released {
+        if let Some(index) = moved_to(from, gap) {
+            view.edit(Command::MoveCueList { id, index });
+        }
+        return;
+    }
+    // In the room round the lists too, or the line at either end would be cut.
+    let mut painter = ui.painter().clone();
+    painter.set_clip_rect(shown.expand2(vec2(0.0, 4.0)));
+    let y = y.clamp(shown.top(), shown.bottom());
+    cue_list::insertion_line(&painter, pos2(shown.left() + 2.0, y), &view.look);
 }
 
 fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, editable: bool) {
@@ -192,7 +261,11 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
         rect,
         ui.scope_id()
             .with(("list-row", line_key(&view.doc.store, line))),
-        Sense::click(),
+        // A list can be dragged onto a cue's Target cell, or up and down among the lists.
+        match line {
+            Line::List(_) => Sense::click_and_drag(),
+            Line::Cue { .. } => Sense::click(),
+        },
     );
     if picked {
         ui.painter().rect_filled(rect, 0.0, look.selection_behind);
@@ -274,7 +347,13 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 view.win.inspect_list(id);
                 view.win.go_to = Some(id);
             }
-            response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
+            if response.drag_started_by(PointerButton::Primary) && editable {
+                view.win.new_drag = Some(Cargo::List(id));
+            }
+            // No menu comes up while something is carried: its right click does nothing.
+            if view.win.new_drag.is_none() {
+                response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
+            }
             let says = [
                 go.then(|| strings::go_elsewhere(&name)),
                 (!armed).then(|| strings::sidebar_disarmed(&name)),
@@ -422,4 +501,39 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
 
 fn ask(view: &mut View<'_>, kind: Kind, text: String) {
     view.out.push(Do::Question(Question::with(kind, text)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rows: a list, an open one with three cues, a list.
+    #[test]
+    fn a_place_is_between_lists_never_between_an_open_ones_cues() {
+        let cue = |n| Line::Cue {
+            list: CueListId(uuid::Uuid::from_u128(1)),
+            cue: CueId(uuid::Uuid::from_u128(n)),
+            depth: 1,
+        };
+        let lines = [
+            Line::List(0),
+            Line::List(1),
+            cue(1),
+            cue(2),
+            cue(3),
+            Line::List(2),
+        ];
+        let at = |row: f32| place(&lines, row * ROW);
+        assert_eq!(at(-3.0), (0, 0));
+        assert_eq!(at(0.4), (0, 0));
+        assert_eq!(at(0.6), (1, 1));
+        assert_eq!(at(2.9), (1, 1), "above the middle of the open list");
+        assert_eq!(at(3.1), (2, 5), "below it");
+        assert_eq!(at(5.4), (2, 5));
+        assert_eq!(at(40.0), (3, 6));
+        assert_eq!(moved_to(1, 1), None);
+        assert_eq!(moved_to(1, 2), None);
+        assert_eq!(moved_to(0, 3), Some(2));
+        assert_eq!(moved_to(2, 0), Some(0));
+    }
 }

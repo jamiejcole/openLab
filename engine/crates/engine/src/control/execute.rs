@@ -191,7 +191,10 @@ impl DocCx<'_> {
             }
             *count += 1;
             let silences = output_chains::silences(&input);
+            let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
+            self.doc.model.set_cart_room(room, auditions);
             let actions = self.doc.model.handle(input, now);
+            self.observe_list_acts();
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
                 self.doc.seen_unsignalled = unsignalled;
@@ -250,7 +253,7 @@ impl DocCx<'_> {
     /// model, voice actions to the mixer and streams. Returns feedback to hand back at once.
     pub(super) fn execute(&mut self, actions: &[Action], now: SampleTime) -> Vec<Input> {
         let mut changes = Vec::new();
-        let mut armed = Vec::new();
+        let mut armed = Footprint::default();
         let mut fx = Effects::default();
         // The active list may be gone since: GO is on the main list then, and stays there.
         self.doc.active_list = self.active_list();
@@ -332,7 +335,16 @@ impl DocCx<'_> {
                     let applied = set_armed(&mut edit, *cue, *value);
                     edit.touched(&Footprint::edited([*cue]));
                     if applied {
-                        armed.push(*cue);
+                        armed.edited.insert(*cue);
+                    }
+                }
+                Action::SetListArmed { list, armed: value } => {
+                    // The guard tells the engine: the lists changed.
+                    let mut edit = self.doc.model.edit();
+                    let found = edit.cue_lists.iter_mut().find(|l| l.id == *list);
+                    if let Some(found) = found.filter(|l| l.settings.armed != *value) {
+                        found.settings.armed = *value;
+                        armed.lists.changed.insert(*list);
                     }
                 }
                 Action::SendOsc {
@@ -358,7 +370,7 @@ impl DocCx<'_> {
         }
         let mut feedback = self.after(fx);
         if !armed.is_empty() {
-            feedback.extend(self.model_changed(&Footprint::edited(armed)));
+            feedback.extend(self.model_changed(&armed));
             self.document();
         }
         // After the show's, in batches of their own: its commands go out as without them.

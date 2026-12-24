@@ -95,6 +95,8 @@ pub enum Do {
     CopyList(CueListId),
     /// Pastes the copied cues at the end of a list, shown or not.
     PasteIntoList(CueListId),
+    /// Goes to what a cue's target names: a cue, or a cue list or cart.
+    ShowTarget(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.
@@ -202,8 +204,8 @@ pub struct Window {
     /// Where this window's tool windows are, so each opens again where it was left.
     pub tools: super::tool_window::Frames,
     pub drag: Option<Vec<CueId>>,
-    /// The type of a new cue dragged from the toolbar or the toolbox.
-    pub new_drag: Option<&'static str>,
+    /// A new cue's type dragged from the toolbar or the toolbox, or a list from the sidebar.
+    pub new_drag: Option<super::carry::Cargo>,
     /// `new_drag` as the list windows are told of it, and it as a list window is given it.
     pub carried: Option<super::carry::Carried>,
     pub foreign: Option<super::carry::Foreign>,
