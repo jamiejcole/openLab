@@ -898,7 +898,8 @@ pub enum Action {
         at: SampleTime,
         position: SampleTime,
     },
-    /// Release a loaded run that never started.
+    /// Release a loaded run that never started. A stop of everything that takes back a start not
+    /// yet given out sends it whether the run was loaded or not: one never heard of is ignored.
     UnloadVoice {
         cue: CueId,
         run: RunId,

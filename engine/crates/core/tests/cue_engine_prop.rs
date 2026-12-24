@@ -1434,7 +1434,8 @@ impl Sim {
                     }
                 }
                 Action::UnloadVoice { run, .. } => {
-                    if self.loaded.remove(run).is_none() {
+                    // One it was never told of is a start taken back before it was given out.
+                    if self.loaded.remove(run).is_none() && self.known.contains(run) {
                         self.errors
                             .push(format!("unload of {run:?} which is not loaded"));
                     }
@@ -6884,6 +6885,49 @@ fn what_a_preview_still_sounds_does_not_change_what_a_cues_panic_does_to_the_sho
         lookahead: 0,
         min_go: 0,
         panic: 1,
+    })
+    .unwrap();
+}
+
+/// A looping sound's pre-wait ends late, in a moment that a cycle of zero waits keeps from being done,
+/// and a panic with no fade comes in the middle of it: the sound's start, which nobody was told of,
+/// is taken back with an unload of a run that was never loaded.
+#[test]
+fn a_start_taken_back_before_anyone_heard_of_it_unloads_nothing() {
+    let memo = Spec {
+        kind: 0,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let mut specs = vec![memo; 11];
+    specs[1].target = 1;
+    (specs[2].kind, specs[2].pre, specs[2].second) = (27, 1, 2);
+    (specs[3].mode, specs[3].target) = (2, 40);
+    (specs[4].dup, specs[4].target) = (true, 16);
+    specs[9].kind = 5;
+    let steps = [
+        (0, 11, 12),
+        (0, 11, 138),
+        (0, 1, 0),
+        (300, 1, 0),
+        (300, 1, 0),
+        (598, 20, 0),
+    ];
+    invariants(&Case {
+        specs,
+        steps: steps.map(|(dt, op, a)| Step { dt, op, a, b: 0 }).to_vec(),
+        lookahead: 3,
+        min_go: 0,
+        panic: 0,
     })
     .unwrap();
 }
