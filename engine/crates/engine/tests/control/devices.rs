@@ -1792,6 +1792,29 @@ fn a_sleep_gives_the_stream_one_loss_limit_to_wake_up() {
     assert!(idle_ms_until_down(&mut s, 3200, true));
 }
 
+/// A computer whose own clock counts the sleep too, as Windows does in some of its sleeps: a device that
+/// comes back within the same time is not even warned of, and one that never does is lost after it.
+#[test]
+fn a_sleep_that_the_steady_clock_counts_gives_the_stream_the_same_time_to_wake_up() {
+    let mut s = running_cue_show();
+    s.take_outbound();
+    s.fake.stall();
+    s.advance(Duration::from_secs(60));
+    idle_ms(&mut s, 2900);
+    assert!(!s.control().device_down());
+    assert_eq!(stalled_warning(&s.take_outbound()), None);
+    s.fake.unstall();
+    s.run(BLOCK);
+    idle_ms(&mut s, 5000);
+    assert!(!s.control().device_down());
+    assert_eq!(stalled_warning(&s.take_outbound()), None);
+
+    let mut s = running_cue_show();
+    s.fake.stall();
+    s.advance(Duration::from_secs(60));
+    assert!(idle_ms_until_down(&mut s, 3200, true));
+}
+
 #[test]
 fn a_stream_that_is_not_up_is_not_watched() {
     // Closing: the host still holds the callback, the mixer is polled for.
