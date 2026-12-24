@@ -1529,6 +1529,84 @@ fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
     assert_eq!(serde_json::to_value(keys.audition_go).unwrap(), go);
 }
 
+/// The Audition page goes to a settings file and comes back as one step, its defaults too. A row
+/// that names a patch the workspace does not have goes nowhere, never to the show's output, and the
+/// window says so; with the Audio group ticked the patch comes along and the row keeps it.
+#[test]
+fn audition_outputs_come_from_a_file_and_one_whose_patch_is_not_here_goes_nowhere() {
+    use openlab_app::ui::settings::transfer::Group;
+    use openlab_core::{AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo};
+    let mut s = settings(words::PAGE_AUDIO);
+    let row = |row| Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::Audition { row },
+    };
+    let mut far = s.store().workspace().patches[0].clone();
+    far.id = openlab_core::PatchId(uuid::Uuid::from_u128(0xFA2));
+    far.name = "Phones".into();
+    let chosen = AuditionOutput::Patch(far.id);
+    s.edit(Command::AddPatch {
+        index: 1,
+        patch: far.clone(),
+    });
+    s.edit(row(AuditionRow::Audio { value: chosen }));
+    s.edit(row(AuditionRow::Video {
+        value: AuditionVideo::None,
+    }));
+    let exported = s.store().workspace().settings.audition;
+    let file: PathBuf = s.dir.path().join("audition.openlabsettings");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |s| s.shows(words::EXPORTED));
+
+    s.edit(Command::RemovePatch {
+        id: far.id,
+        even_if_used: false,
+    });
+    let network = AuditionOutput::Unchanged;
+    s.edit(row(AuditionRow::Network { value: network }));
+    let audition = |s: &Screen| s.store().workspace().settings.audition;
+    let before = audition(&s);
+    let import = |s: &mut Screen, groups: &[Group]| {
+        s.picks.borrow_mut().push_back(file.clone());
+        s.click(words::IMPORT);
+        s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+        for group in groups {
+            let group = words::group(*group);
+            let tick = s.h.get_by_role_and_label(Role::CheckBox, group);
+            tick.scroll_to_me();
+            s.settle();
+            let tick = s.h.get_by_role_and_label(Role::CheckBox, group).rect();
+            s.click_at(tick.center(), NONE);
+        }
+        s.click(words::IMPORT_GO);
+        s.settle();
+    };
+    import(&mut s, &[Group::Audition]);
+    let silent = AuditionOutputs {
+        audio: AuditionOutput::None,
+        ..exported
+    };
+    assert_eq!(audition(&s), silent);
+    assert!(s.shows(&words::auditions_silenced(1)));
+    s.key(CTRL, Key::Z);
+    assert_eq!(audition(&s), before, "one step");
+
+    import(&mut s, &[Group::Audio, Group::Audition]);
+    assert_eq!(audition(&s), exported);
+    assert!(s.store().workspace().patches.iter().any(|p| p.id == far.id));
+
+    // A row of the wrong form is named and left out; the rest comes in.
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    json["settings"]["audition"]["midi"] = "loud".into();
+    json["settings"]["audition"]["smell"] = "none".into();
+    let read = openlab_app::ui::settings::transfer::read(json.to_string().as_bytes()).unwrap();
+    for name in ["audition.midi", "audition.smell"] {
+        assert!(read.warnings.contains(&words::left_out(name)), "{name}");
+    }
+    assert!(read.has(Group::Audition));
+}
+
 /// Both controls pages have a row for each audition action, beside the action it is like.
 #[test]
 fn the_controls_pages_have_the_audition_rows() {

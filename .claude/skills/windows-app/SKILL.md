@@ -159,7 +159,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
   - `row_marks` are a row's two: that drawing keeps the state's place through pause and stop, whose mark goes beside it; a preview's stands beside the state. A row is read out with ", auditioning" at its end. Active Cues leads a row's times with the word, but one on its way out says it is stopping, as any cue does.
 - `Press::AuditionGoKey` is held to "key up before the next GO" as GO's key is, whatever its letter.
 - Alt+Space: winit takes the character message that would open the window menu (`WM_SYSCHAR`) with the key press, so the system never sees it. No test here can show it: the tests have no system window. Check it on Windows after a winit change.
-- Settings > Audition is `settings/audition.rs`; its Show Audition Windows sends `set_audition_windows`, and the stage host draws the windows. An imported key map takes no key from a cue (`transfer::beside_cues`): an action whose default key a cue has gets none, and the window's foot counts them.
+- Settings > Audition is `settings/audition.rs`; its Show Audition Windows sends `set_audition_windows`, and the stage host draws the windows. An imported key map takes no key from a cue (`transfer::beside_cues`): an action whose default key a cue has gets none, and the window's foot counts them, as it counts audition rows whose patch or stage is not there (`transfer::audition`).
 - `tests/audition.rs` has a test per flow, on the Mac's `Audition` test show; the `audition-*` scenarios run in `twins`.
 
 ## Timecode in

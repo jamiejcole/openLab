@@ -14,9 +14,9 @@ use eframe::egui::{
 };
 use openlab_core::protocol::Request;
 use openlab_core::{
-    Command, CueKind, Hotkey, NetworkPatch, NetworkPatchProperty, OscControlAction, OscRights,
-    OscRightsTarget, OutputPatch, OutputRoute, PatchProperty, RouteProperty, Stage, StageProperty,
-    Workspace, WorkspaceSetting,
+    AuditionRow, Command, CueKind, Hotkey, NetworkPatch, NetworkPatchProperty, OscControlAction,
+    OscRights, OscRightsTarget, OutputPatch, OutputRoute, PatchProperty, RouteProperty, Stage,
+    StageProperty, Workspace, WorkspaceSetting,
 };
 use openlab_core::{DisplayChoice, PatchMapping};
 use serde_json::{Map, Value};
@@ -63,10 +63,11 @@ pub enum Group {
     Network,
     Video,
     Osc,
+    Audition,
 }
 
 impl Group {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
@@ -75,6 +76,7 @@ impl Group {
         Self::Network,
         Self::Video,
         Self::Osc,
+        Self::Audition,
     ];
 }
 
@@ -92,6 +94,26 @@ pub struct File {
 }
 
 impl File {
+    /// Keeps the audition rows openLab has, each with a value it can take, and names the others.
+    fn read_audition(&mut self, value: &Value) {
+        let Some(rows) = value.as_object() else {
+            self.warnings.push(words::left_out("audition"));
+            return;
+        };
+        let mut kept = Map::new();
+        for (name, value) in rows {
+            if audition_row(name, value).is_some() {
+                kept.insert(name.clone(), value.clone());
+            } else {
+                self.warnings
+                    .push(words::left_out(&format!("audition.{name}")));
+            }
+        }
+        if !kept.is_empty() {
+            self.settings.insert("audition".into(), Value::Object(kept));
+        }
+    }
+
     pub fn has(&self, group: Group) -> bool {
         let any = |keys: &[&str]| keys.iter().any(|k| self.settings.contains_key(*k));
         match group {
@@ -103,6 +125,7 @@ impl File {
             Group::Network => self.network_patches.is_some(),
             Group::Video => self.routes.is_some() || self.stages.is_some(),
             Group::Osc => any(&["osc_enabled", "osc_port", "osc_text_port", "osc_access"]),
+            Group::Audition => any(&["audition"]),
         }
     }
 }
@@ -238,6 +261,8 @@ pub fn export(doc: &Doc, state: &State) -> Value {
             settings.insert((*key).to_owned(), value);
         }
     }
+    // Every row, the defaults too, so an import replaces what is there.
+    settings.insert("audition".into(), json(&workspace.settings.audition));
     file.insert("settings".into(), Value::Object(settings));
     file.insert("patches".into(), json(&workspace.patches));
     file.insert("network_patches".into(), json(&workspace.network_patches));
@@ -284,6 +309,10 @@ pub fn read(bytes: &[u8]) -> Result<File, &'static str> {
     let mut file = File::default();
     if let Some(settings) = object.get("settings").and_then(Value::as_object) {
         for (key, value) in settings {
+            if key == "audition" {
+                file.read_audition(value);
+                continue;
+            }
             let known = GENERAL.contains(&key.as_str())
                 || [
                     "hotkeys",
@@ -416,6 +445,46 @@ fn beside_cues(workspace: &Workspace, command: &mut Command) -> usize {
     left
 }
 
+/// The audition row `name` with `value`, or `None` when it is of the wrong form.
+fn audition_row(name: &str, value: &Value) -> Option<AuditionRow> {
+    let row = serde_json::json!({ "type": name, "value": value });
+    serde_json::from_value(row).ok()
+}
+
+/// The edits that make the audition rows the file's, after the patches and stages `out` brings and
+/// takes away. A row that names one the workspace will not have goes nowhere, never to the show's
+/// output, as when a show without that patch is opened. How many went nowhere so.
+fn audition(workspace: &Workspace, file: &File, out: &mut Vec<Command>) -> usize {
+    let rows = file.settings.get("audition").and_then(Value::as_object);
+    let mut then = workspace.clone();
+    for command in out.iter() {
+        match command {
+            Command::AddPatch { patch, .. } => then.patches.push(patch.clone()),
+            Command::RemovePatch { id, .. } => then.patches.retain(|p| p.id != *id),
+            Command::AddNetworkPatch { patch, .. } => then.network_patches.push(patch.clone()),
+            Command::RemoveNetworkPatch { id, .. } => {
+                then.network_patches.retain(|p| p.id != *id);
+            }
+            Command::AddStage { stage, .. } => then.stages.push(stage.clone()),
+            Command::RemoveStage { id } => then.stages.retain(|s| s.id != *id),
+            _ => {}
+        }
+    }
+    let mut missing = 0;
+    for (name, value) in rows.into_iter().flatten() {
+        let Some(mut row) = audition_row(name, value) else {
+            continue;
+        };
+        if row.check(&then).is_err() {
+            row = row.silenced();
+            missing += 1;
+        }
+        let setting = WorkspaceSetting::Audition { row };
+        out.push(Command::SetWorkspaceSetting { setting });
+    }
+    missing
+}
+
 /// The workspace edits a `settings` entry makes, or `None` when it is of the wrong form.
 fn setting(key: &str, value: &Value) -> Option<Vec<Command>> {
     let put = |setting: WorkspaceSetting| Command::SetWorkspaceSetting { setting };
@@ -468,13 +537,13 @@ fn setting(key: &str, value: &Value) -> Option<Vec<Command>> {
     }
 }
 
-/// The edits importing these groups of the file makes to the workspace, in one step, and the
-/// requests for this machine after it.
+/// The edits importing these groups of the file makes to the workspace, in one step, the requests
+/// for this machine after it, and how many audition rows name what the workspace does not have.
 pub fn commands(
     workspace: &Workspace,
     file: &File,
     ticked: &HashSet<Group>,
-) -> (Vec<Command>, Vec<Request>) {
+) -> (Vec<Command>, Vec<Request>, usize) {
     let mut out = Vec::new();
     let mut after = Vec::new();
     let take = |out: &mut Vec<Command>, keys: &[&str]| {
@@ -529,7 +598,13 @@ pub fn commands(
     if ticked.contains(&Group::Osc) {
         osc(workspace, file, &mut out);
     }
-    (out, after)
+    // Last: its rows name the patches and stages brought in above.
+    let missing = if ticked.contains(&Group::Audition) {
+        audition(workspace, file, &mut out)
+    } else {
+        0
+    };
+    (out, after, missing)
 }
 
 fn kinds(workspace: &Workspace) -> Vec<&CueKind> {
@@ -982,19 +1057,26 @@ pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     }
     if go && let Some(import) = view.win.settings.import.take() {
         let workspace = view.doc.store.workspace();
-        let (mut commands, after) = commands(workspace, &import.file, &import.ticked);
+        let (mut commands, after, missing) = commands(workspace, &import.file, &import.ticked);
         let left: usize = (commands.iter_mut())
             .map(|command| beside_cues(workspace, command))
             .sum();
         let commands = place_at_end(workspace, commands);
         if !commands.is_empty() {
             let command = Command::Transaction { commands };
-            if left > 0 {
+            let notes: Vec<String> = [
+                (left > 0).then(|| words::keys_left(left)),
+                (missing > 0).then(|| words::auditions_silenced(missing)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            if !notes.is_empty() {
                 // Said once the edit is taken.
                 let then = Box::new(move |app: &mut App, key, answer: Answer| {
                     if let Some(window) = app.window_mut(key) {
                         window.settings.say(match answer {
-                            Ok(_) => words::keys_left(left),
+                            Ok(_) => notes.join(" "),
                             Err(why) => crate::strings::failure(&why),
                         });
                     }
