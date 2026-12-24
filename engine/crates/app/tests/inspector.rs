@@ -755,10 +755,14 @@ fn a_fades_preview_button_switches_the_live_preview_and_runs_nothing() {
         s.settle();
         s.advance(0.2);
         assert_eq!(s.store().state(fade).state, WireCueState::Idle, "{tab}");
-        assert_eq!(s.store().document.live_fade_preview, on, "{tab}");
+        s.until("the live preview switched", |s| {
+            s.store().document.live_fade_preview == on
+        });
     }
     s.menu(strings::menu::TOOLS, strings::menu::LIVE_FADE_PREVIEW);
-    assert!(!s.store().document.live_fade_preview);
+    s.until("the live preview switched", |s| {
+        !s.store().document.live_fade_preview
+    });
 }
 
 /// With the inspector dragged to its least, the Curve tab's left column scrolls to its last control,
@@ -813,7 +817,9 @@ fn a_fades_curve_column_scrolls_to_preview_in_the_least_inspector() {
     );
     s.click_at(button(&s).center(), PLAIN);
     s.settle();
-    assert!(s.store().document.live_fade_preview);
+    s.until("the live preview switched", |s| {
+        s.store().document.live_fade_preview
+    });
 }
 
 fn fade_curve(s: &Screen) -> openlab_core::FadeCueCurve {
@@ -4066,7 +4072,9 @@ fn a_level_board_pressed_takes_the_arrows_return_and_delete_and_leaves_space_to_
     let at = widget(&s, Role::SpinButton, "Output 1 level").center();
     s.click_at(at, PLAIN);
     s.key(PLAIN, Key::Space);
-    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(audio).state == WireCueState::Running
+    });
 }
 
 #[test]
@@ -4194,7 +4202,7 @@ fn return_ends_the_typing_of_a_sysex_message_and_space_is_go() {
     s.key(PLAIN, Key::Enter);
     s.settle();
     s.key(PLAIN, Key::Space);
-    s.settle();
+    s.until("GO, not a space typed", |s| s.standby() != first);
     let sent = match &row(&s, 0).kind {
         CueKind::Midi { message, .. } => message.sysex.clone(),
         _ => panic!("a MIDI cue"),
@@ -4432,7 +4440,9 @@ fn return_at_a_question_over_the_level_board_opens_no_box_and_space_is_go() {
     s.key(PLAIN, Key::ArrowDown);
     assert_eq!(s.standby(), row, "the board has its keys again");
     s.key(PLAIN, Key::Space);
-    assert_eq!(s.store().state(audio).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(audio).state == WireCueState::Running
+    });
 }
 
 /// Delete at a question over a fade's chosen point leaves the point, on every graph.
@@ -4903,7 +4913,7 @@ fn a_carried_list_that_lands_nowhere_changes_nothing() {
     s.settle();
     same(&s, "in Show Mode");
     s.click(strings::action(Action::EditMode));
-    s.settle();
+    s.until("Edit Mode", |s| !s.store().document.show_mode);
     carry_list(&mut s, "Effects", up);
     assert_eq!(list_order(&s)[2], "Effects", "and in Edit Mode it moves");
 }
@@ -5225,7 +5235,7 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     type_target(&mut s, 0, Some("E"));
     select(&mut s, &[0]);
     s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
-    assert!(s.h.state().client.docs()[0].show_mode());
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
     let cell = cell_at(&s, 0, Field::Target);
     assert!(!carry_list(&mut s, "Spots", cell));
     s.double_click_at(cell);
@@ -5235,7 +5245,9 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     let main = s.window().list;
     s.key(PLAIN, Key::Space);
     s.advance(0.5);
-    assert_eq!(s.store().state(rain_id).state, WireCueState::Running);
+    s.until("it plays", |s| {
+        s.store().state(rain_id).state == WireCueState::Running
+    });
     assert_eq!(s.window().list, main);
     select(&mut s, &[0]);
     s.menu(strings::menu::TOOLS, strings::menu::JUMP_TO_TARGETS);
