@@ -9419,6 +9419,8 @@ final class ScreenReaderTests: XCTestCase {
         wc.sidebar.addNew = { isCart in made.append(isCart ? "cart" : "list") }
         wc.footer.onModeChange = { _ in made.append("mode") }
         let mode = wc.footer.modeSwitch
+        // Hidden, its buttons are in no window, where nobody can press them.
+        wc.setVisible(.sidebar, true)
         func pressAll() {
             wc.cueToolbar.add(group: 1, segment: 0)
             wc.sidebar.newListButton.performClick(nil)
@@ -9459,7 +9461,9 @@ final class ScreenReaderTests: XCTestCase {
             try h.runtime(#"{"type":"cue_state","cue":"\#(H.intro)","state":"\#(state)"}"#)
         }
         XCTAssertEqual(told, [])
-        try h.runtime(problems(H.intro, "no_media"))
+        // As the engine says it: with the state.
+        try h.runtime(
+            problems(H.intro, "no_media") + #",{"type":"cue_state","cue":"\#(H.intro)","state":"broken"}"#)
         XCTAssertEqual(told.count, 1)
         let why = SpokenCue.oneLine(try XCTUnwrap(h.store.displayState(H.intro).detail))
         XCTAssertEqual(told.first, String(format: loc("spoken.broken"), "1 \u{00B7} Intro", why))
