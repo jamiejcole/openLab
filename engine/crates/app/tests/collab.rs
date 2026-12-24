@@ -1419,10 +1419,11 @@ fn closing_the_remote_window_asks_nothing_and_the_hosts_show_plays_on() {
 fn an_engine_that_crashes_here_joins_the_other_computers_show_again() {
     let mut pair = Pair::joined(true, false);
     let key = pair.laptop.window().key;
+    let old = pair.laptop.engine_pid();
     kill(&pair.laptop);
     pair.until("the alarm", |_, l| l.shows("The engine crashed"));
     pair.until("it is joined again", |_, l| {
-        !l.doc().link_down() && l.h.state().client.is_bound(key)
+        l.has_engine_after(old) && !l.doc().link_down() && l.h.state().client.is_bound(key)
     });
     assert_eq!(pair.laptop.h.state().windows().len(), 1);
     assert_eq!(pair.laptop.window().key, key, "the same window");
@@ -1434,14 +1435,12 @@ fn an_engine_that_crashes_here_joins_the_other_computers_show_again() {
 #[cfg_attr(not(unix), ignore = "needs Unix signals")]
 fn a_remote_window_closed_while_it_is_joined_again_stays_closed() {
     let mut pair = Pair::joined(true, false);
-    let run = |s: &Screen| read_info(&common::launch(s.dir.path()).info_path()).map(|i| i.pid);
-    let old = run(&pair.laptop);
+    let old = pair.laptop.engine_pid();
     // Booth answers nothing, so the joining goes on until it does.
     let paused = pair.booth.pause_engine();
     kill(&pair.laptop);
-    pair.laptop.until("a new engine", |l| {
-        l.h.state().client.is_connected() && run(l) != old
-    });
+    pair.laptop
+        .until("a new engine", |l| l.has_engine_after(old));
     assert_eq!(pair.laptop.h.state().windows().len(), 1);
     pair.laptop.key_unanswered(CTRL, Key::W);
     pair.laptop

@@ -114,6 +114,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
   - A refusal is said in the window it was asked from; one for want of an engine goes when it is back.
   - A name is cut, never its marks, and in its middle: names that start alike are told apart by their ends. A tile breaks it at words over two lines, or fills both when it is too long (`two_lines`); the launcher's row and New's detail keep one (`controls::middle_cut`). The tip has the whole name.
   - Until the engine has listed the templates (`Listing::known`) none is called the default. The launcher selects the default until the operator picks one, and again once another is the default.
+  - A refusal for want of an engine, and a listing that went with its engine, are said only until the app is connected again, also when both come in one frame; the templates are then listed anew.
   - More tiles or rows than fit have a bar that is always seen (`always_barred`), its room kept clear of tiles.
   - A right click on a tile of the chooser or the manager opens its menu (`Contents::menu`): open a copy, the manager's actions, Show in Explorer, Export a Copy. The save sheet's tiles have none.
   - An export writes beside the place chosen and then into it (`files::write_whole`), on a thread, never over the file of an open show, by whatever path (`files::same_file`, which every "is it open" asks). It is off in Show Mode: a file dialog takes the keys.
