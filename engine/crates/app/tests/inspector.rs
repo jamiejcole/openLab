@@ -4646,11 +4646,39 @@ fn d8_a_fade_aimed_at_a_list_has_a_group_fades_tabs_and_controls() {
     s.settle();
     assert_eq!(aimed_at(&s, 1), Some(EFFECTS.as_target()));
     assert_eq!((tabs(&s), controls(&mut s)), group);
+    // With only a rate to fade there is nothing on a list for it to do.
+    let id = row(&s, 1).id;
+    for (main, broken) in [(Some(-20.0), false), (None, true)] {
+        let levels = serde_json::json!({ "master_db": main, "output_db": [], "crosspoints": [] });
+        let rate = serde_json::json!({ "on": true, "to": 2.0 });
+        let fields = [("levels".to_owned(), levels), ("rate".to_owned(), rate)];
+        s.edit(Command::SetCueProperty {
+            id,
+            property: CueProperty::KindFields {
+                value: serde_json::Map::from_iter(fields),
+            },
+        });
+        assert_eq!(is_broken(&s, 1), broken, "main {main:?}");
+    }
 }
 
 #[test]
 fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     let mut s = with_lists(&["Start"]);
+    let rain = common::cue(0x99, CueKind::Wait { duration: 60.0 });
+    let (rain_id, at) = (
+        rain.id,
+        Position {
+            list: EFFECTS,
+            parent: None,
+            index: 0,
+        },
+    );
+    s.edit(Command::AddCue {
+        at,
+        cue: rain,
+        auto_number: false,
+    });
     type_target(&mut s, 0, Some("E"));
     select(&mut s, &[0]);
     s.key(CONTROL | Modifiers::SHIFT, Key::CloseBracket);
@@ -4660,7 +4688,39 @@ fn x1_show_mode_refuses_a_list_as_a_target_and_still_shows_it() {
     s.double_click_at(cell);
     assert!(s.window().editing.is_none());
     assert_eq!(aimed_at(&s, 0), Some(EFFECTS.as_target()));
+    // GO runs it as in Edit Mode: the list's cue plays and the list on screen stays.
+    let main = s.window().list;
+    s.key(PLAIN, Key::Space);
+    s.advance(0.5);
+    assert_eq!(s.store().state(rain_id).state, WireCueState::Running);
+    assert_eq!(s.window().list, main);
+    select(&mut s, &[0]);
     s.menu(strings::menu::TOOLS, strings::menu::JUMP_TO_TARGETS);
     s.settle();
     assert_eq!(s.window().list, EFFECTS);
+}
+
+/// A Target cue's new target that is a list reads in its field by the list's number, typed there
+/// or set elsewhere, and is refused where the cue it retargets cannot act on a list.
+#[test]
+fn a_target_cues_new_target_that_is_a_list_shows_the_lists_number() {
+    let mut s = with_lists(&["Start", "Devamp", "Target"]);
+    select(&mut s, &[2]);
+    fill(&mut s, "Target", "1");
+    press(&mut s, Role::Tab, "New Target");
+    fill(&mut s, strings::NEW_TARGET, "E");
+    s.settle();
+    let CueKind::Target { new_target, .. } = row(&s, 2).kind else {
+        panic!("a Target cue");
+    };
+    assert_eq!(new_target, Some(EFFECTS.as_target()));
+    assert_eq!(field(&s, strings::NEW_TARGET), "E");
+    s.edit(numbered(EFFECTS, Some("20")));
+    assert_eq!(field(&s, strings::NEW_TARGET), "20");
+    press(&mut s, Role::Tab, "Basics");
+    fill(&mut s, "Target", "2");
+    press(&mut s, Role::Tab, "New Target");
+    fill(&mut s, strings::NEW_TARGET, "S");
+    assert!(s.shows(strings::WRONG_TARGET));
+    assert_eq!(field(&s, strings::NEW_TARGET), "20");
 }
