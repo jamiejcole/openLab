@@ -1330,6 +1330,7 @@ final class AppControllerTests: XCTestCase {
 
     /// V on a cue whose preview a panic is fading out previews it afresh.
     func testPreviewPressedDuringAPanicsFadePreviewsAfresh() async throws {
+        keyDoc = "1"
         let store = try XCTUnwrap(app.session.stores["1"])
         try XCTUnwrap(app.windows["1"]).cueList.select([intro])
         XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
@@ -6023,7 +6024,9 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
     }
 
-    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on.
+    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on. The panic goes
+    /// again behind the GO the engine carried out after the Esc, and behind no other: a second panic during
+    /// the fade would stop that show hard.
     func testEscStopsTheUnansweredGosOfTwoWorkspaces() async throws {
         let (first, window) = try keyWindow { $0.cueList.outlineView }
         let doc = try await addWorkspace()
@@ -6064,7 +6067,13 @@ final class AppControllerTests: XCTestCase {
             }
         }
         XCTAssertEqual(panics(), [nil])
-        XCTAssertEqual(transports(.panic).count, 2, "one behind each GO")
+        let esc = engine.places.filter { if case .panic = $0.message { return true } else { return false } }
+        let gos = engine.places.filter { if case .transport(_, .go) = $0.message { return true } else { return false } }
+        XCTAssertEqual(Set(gos.map(\.doc)), ["1", doc])
+        XCTAssertEqual(Set(esc.map(\.doc)), ["1", doc], "one Esc, in both")
+        let overtaken = gos.filter { go in esc.contains { $0.doc == go.doc && $0.seq <= go.seq } }.map(\.doc)
+        XCTAssertEqual(Set(transports(.panic)), Set(overtaken))
+        XCTAssertEqual(transports(.panic).count, overtaken.count, "once each")
     }
 
     func testDoubleEscStopsAtOnceWithoutABeep() async throws {
