@@ -573,11 +573,6 @@ impl<G: Graphics> Picture<G> {
         self
     }
 
-    /// Whether it is an audition's and holds graphics memory.
-    fn guest_holds(&self) -> bool {
-        self.guest && self.slots.iter().any(Option::is_some)
-    }
-
     /// What became of it since the last call, as the host is told of picture `id`, and whether
     /// it is over.
     pub fn events(&mut self, id: u64) -> (Vec<PictureEvent>, bool) {
@@ -739,9 +734,11 @@ impl<G: Graphics, H: Holds<G>> Pictures<G::Texture> for Shown<'_, G, H> {
         self.media.contains_key(&picture)
     }
 
-    fn guests_holding(&mut self) -> Vec<u64> {
+    fn holding(&mut self) -> Vec<(u64, usize, bool)> {
         (self.media.iter_mut())
-            .filter_map(|(id, held)| held.picture().guest_holds().then_some(*id))
+            .map(|(id, held)| (*id, held.picture()))
+            .map(|(id, p)| (id, p.slots.iter().flatten().count(), p.guest))
+            .filter(|(_, textures, _)| *textures > 0)
             .collect()
     }
 
@@ -763,7 +760,7 @@ pub fn given<T, F: FnMut(&CuePicture, bool) -> Asked<T>>(drawn: F) -> impl Pictu
         fn is_up(&self, _: u64) -> bool {
             true
         }
-        fn guests_holding(&mut self) -> Vec<u64> {
+        fn holding(&mut self) -> Vec<(u64, usize, bool)> {
             Vec::new()
         }
         fn end(&mut self, _: u64, _: &str) {}
