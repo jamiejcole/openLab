@@ -414,6 +414,12 @@ impl Control {
         self.eng.pictures_opened()
     }
 
+    /// Test support: the cues of the show whose picture is up, neither stopped nor hushed.
+    #[cfg(feature = "test-support")]
+    pub fn pictures_in_sight(&self) -> Vec<CueId> {
+        self.eng.pictures_in_sight()
+    }
+
     /// Pictures opened ahead for cues standing by, and of those the ones the stage host has
     /// open, every doc's.
     pub fn pictures_primed(&self) -> (usize, usize) {

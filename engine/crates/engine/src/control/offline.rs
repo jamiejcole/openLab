@@ -197,14 +197,13 @@ impl OfflineShow {
                     message,
                     reply: reply_channel().0,
                 };
-                let hushed = self.control.hush(&msg);
+                let hushed = self.control.hush(&msg, true);
                 (msg, hushed)
             })
             .collect();
         for (msg, hushed) in line {
             let _ = self.control.handle_hushed(msg, hushed);
         }
-        self.control.check_hushes();
     }
 
     /// Sends a client message, then waits until `done` holds (answers from other threads

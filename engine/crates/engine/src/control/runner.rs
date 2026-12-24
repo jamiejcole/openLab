@@ -13,8 +13,9 @@
 //! the deadlines of any doc. The rest waits for the next wake, which comes at once.
 //!
 //! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
-//! sounding: what sounds and shows then is hushed ([`Control::hush`]), which changes nothing of what
-//! the messages before it find.
+//! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many
+//! stops wait, which changes nothing of what the messages before it find. One that a message before it
+//! may yet have refused is heard in its turn alone.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -81,7 +82,7 @@ pub fn run_clocked(
     mut clock: impl FnMut() -> Duration,
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
-    let mut line = Line::new();
+    let mut line = Line::default();
     loop {
         // Not at all if messages are left from the last wake.
         let wanted = if line.is_empty() {
@@ -92,7 +93,7 @@ pub fn run_clocked(
         let began = Instant::now();
         if line.is_empty() {
             match inbox.recv_timeout(wanted) {
-                Ok(msg) => queue(&mut line, &mut control, msg),
+                Ok(msg) => line.push(&mut control, msg),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
@@ -113,7 +114,34 @@ pub fn run_clocked(
 }
 
 /// The messages that have arrived, each with its stops that were hushed as it did.
-type Line = VecDeque<(Inbox, Hushed)>;
+#[derive(Default)]
+struct Line {
+    waiting: VecDeque<(Inbox, Hushed)>,
+    /// How many of them may change whether a stop is allowed.
+    unsettling: usize,
+}
+
+impl Line {
+    fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
+    fn next(&mut self) -> Option<(Inbox, Hushed)> {
+        let next = self.waiting.pop_front()?;
+        self.unsettling -= usize::from(!next.0.leaves_stops_as_they_are());
+        Some(next)
+    }
+
+    fn push(&mut self, control: &mut Control, msg: Inbox) {
+        let hushed = if control.hushes() {
+            control.hush(&msg, self.unsettling == 0)
+        } else {
+            Hushed::new()
+        };
+        self.unsettling += usize::from(!msg.leaves_stops_as_they_are());
+        self.waiting.push_back((msg, hushed));
+    }
+}
 
 /// Handles what is in line and what arrives meanwhile, in order, until nothing is left or
 /// [`MAX_WAIT`] has gone by.
@@ -125,7 +153,7 @@ fn handle_arrived(
 ) -> Flow {
     let began = clock();
     take_in(line, control, inbox);
-    while let Some((msg, hushed)) = line.pop_front() {
+    while let Some((msg, hushed)) = line.next() {
         if control.handle_hushed(msg, hushed) == Flow::Shutdown {
             return Flow::Shutdown;
         }
@@ -133,9 +161,6 @@ fn handle_arrived(
         if clock().saturating_sub(began) >= MAX_WAIT {
             break;
         }
-    }
-    if line.is_empty() {
-        control.check_hushes();
     }
     Flow::Continue
 }
@@ -151,15 +176,6 @@ fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
         inbox.len()
     };
     for msg in inbox.try_iter().take(most) {
-        queue(line, control, msg);
+        line.push(control, msg);
     }
-}
-
-fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
-    let hushed = if control.hushes() {
-        control.hush(&msg)
-    } else {
-        Hushed::new()
-    };
-    line.push_back((msg, hushed));
 }

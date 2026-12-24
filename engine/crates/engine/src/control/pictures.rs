@@ -1024,6 +1024,18 @@ impl Engine {
         runs
     }
 
+    /// See [`Control::pictures_in_sight`](super::Control::pictures_in_sight).
+    #[cfg(feature = "test-support")]
+    pub(super) fn pictures_in_sight(&self) -> Vec<CueId> {
+        let up = |l: &&Live| l.first.is_some() && l.stop.is_none() && l.hush.is_none();
+        let mut cues: Vec<CueId> = (self.pictures.live.values())
+            .filter(up)
+            .map(|l| l.cue)
+            .collect();
+        cues.sort_unstable();
+        cues
+    }
+
     fn hush_picture(&mut self, picture: u64, at: SampleTime, fade: SampleTime) {
         let Some(l) = self.pictures.live.get_mut(&picture) else {
             return;

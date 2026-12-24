@@ -13,12 +13,18 @@
 
 use std::time::Duration;
 
+use crate::common::env;
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, RequestId, ServerMessage, TransportAction};
+use crate::video_effects::{stage_id, text_cue};
+use openlab_core::protocol::{ClientMessage, Request, RequestId, ServerMessage, TransportAction};
 use openlab_core::{
-    ByteMatch, Command, ContinueMode, Cue, CueId, CueKind, CueState, FadeCueCurve, FadeCurve,
-    FadeLevels, GroupMode, MidiCommand, MidiControl, MidiTrigger, OscControlAction, SecondTrigger,
-    TriggerChannel, Workspace, WorkspaceSetting,
+    ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueState,
+    FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand, MidiControl, MidiTrigger,
+    OscControlAction, PictureLook, SecondTrigger, Stage, TriggerChannel, Workspace,
+    WorkspaceSetting,
+};
+use openlab_engine::control::guests::{
+    GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestOutput, JoinAnswer, JoinRequest,
 };
 use openlab_engine::control::midi::{MidiConfig, VirtualMidi};
 use openlab_engine::control::{
@@ -36,18 +42,23 @@ enum Msg {
     Delete(u128),
     /// The workspace takes no MIDI controls any more.
     Unmap,
+    ShowMode(bool),
+    /// Whether the guest, a person at another computer, may run the show.
+    MayRun(bool),
+    /// The guest's.
+    Guest(TransportAction),
     Undo,
     Redo,
 }
-use Msg::{Delete, Do, Note, NoteOff, Redo, Undo, Unmap};
+use Msg::{Delete, Do, Guest, MayRun, Note, NoteOff, Redo, ShowMode, Undo, Unmap};
 
 const GO: u8 = 100;
 const PANIC: u8 = 101;
 const NEXT: u8 = 102;
 /// 1 is a sound that continues to 2; 3 a five second Fade that stops 1; 4 and 5 last; 6 is a Stop
 /// cue aimed at 4; 10 is a group of 11 and 12; 20 is one of 21 and 22 that is entered, and goes on to
-/// 30, 31 the last. The list's second trigger stops it.
-const CUES: [u128; 14] = [1, 2, 3, 4, 5, 6, 10, 11, 12, 20, 21, 22, 30, 31];
+/// 30, before 31; 40 is a text on a stage. The list's second trigger stops it.
+const CUES: [u128; 15] = [1, 2, 3, 4, 5, 6, 10, 11, 12, 20, 21, 22, 30, 31, 40];
 
 fn start(n: u128) -> Msg {
     Do(TransportAction::Start {
@@ -156,7 +167,9 @@ fn the_show(file: &std::path::Path) -> Workspace {
         entered,
         lasting(30),
         lasting(31),
+        text_cue(40, PictureLook::default()),
     ]);
+    ws.stages = vec![Stage::new(stage_id(), "Front", 640, 360)];
     ws.cue_lists[0].settings.second_trigger = SecondTrigger::Stop;
     ws.settings.midi_controls.musical = true;
     ws.settings.midi_controls.controls = [
@@ -199,11 +212,20 @@ type Seen = (Vec<(CueId, CueState)>, Option<u64>);
 /// [`after`], with `first` having had its turn before; and what is seen at each tick from `script` on.
 /// `moves`: time goes on by a block each tick.
 fn play(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> (Left, Vec<Seen>) {
-    heard(first, script, how, moves).0
+    let (left, seen, _) = perceived(first, script, how, moves);
+    (left, seen)
 }
 
-/// [`play`], and the loudest sample of each block from `script` on.
-fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<Seen>), Vec<f32>) {
+/// What reaches the audience in a block: its loudest sample, and the cues whose pictures are up.
+type Block = (f32, Vec<CueId>);
+
+/// [`play`], and the blocks from `script` on.
+fn perceived(
+    first: &[Msg],
+    script: &[Msg],
+    how: Sent,
+    moves: bool,
+) -> (Left, Vec<Seen>, Vec<Block>) {
     let ahead = first.len();
     let script = &[first, script].concat();
     let file = wav(&dc(48_000, 0.5));
@@ -211,6 +233,22 @@ fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<S
     let midi = VirtualMidi::with(&["Keys"], &[]);
     let mut config = config(&ws);
     config.midi = MidiConfig::Virtual(midi.clone());
+    let (env, time) = (env(), ProbeTime::new());
+    let guests = GuestConfig::new(time.clock());
+    config.guests = Some(guests.clone());
+    config.app_dirs = Some(env.dirs.clone());
+    config.show_path = Some(env.show_path());
+    let guest = || CollabKey::from_hash([1; 32]);
+    let rights = |control| CollabRights {
+        view: true,
+        edit: false,
+        control,
+    };
+    config.machine.admit_guest(guest(), "Desk").unwrap();
+    config
+        .machine
+        .set_guest_rights(&guest(), rights(true))
+        .unwrap();
     config.hushes = how != Unhushed;
     let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
     let mut block = vec![0.0; BLOCK as usize * 2];
@@ -220,9 +258,48 @@ fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<S
     let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
     let doc = control.doc_ids()[0];
     let (reply, mut replies) = reply_channel();
-    let send = |from: &Msg| {
+    let door = GuestDoor::new(&guests, inbox_tx.clone());
+    let ask = |request| {
+        let (message, reply) = (
+            ClientMessage::Request {
+                id: RequestId(0),
+                request,
+            },
+            reply_channel().0,
+        );
+        inbox_tx
+            .send(Inbox::Conn {
+                doc: Some(doc),
+                message,
+                reply,
+            })
+            .unwrap();
+    };
+    // A guest joins before all else.
+    ask(Request::SetSharing { on: true });
+    let mut joins = door.join(JoinRequest {
+        key: guest(),
+        name: "Desk".into(),
+        address: "192.0.2.1".into(),
+        workspace: None,
+    });
+    let mut desk: Option<(GuestLine, GuestFeed)> = None;
+    let send = |from: &Msg, desk: &Option<(GuestLine, GuestFeed)>| {
         let id = RequestId(1);
+        let request = |request| ClientMessage::Request { id, request };
         let message = match from {
+            Guest(action) => {
+                let (line, _) = desk.as_ref().unwrap();
+                let action = action.clone();
+                return line
+                    .send(ClientMessage::Transport { id, action }, Some(0))
+                    .unwrap();
+            }
+            ShowMode(on) => request(Request::SetShowMode { on: *on }),
+            MayRun(may) => request(Request::SetGuestRights {
+                key: guest(),
+                rights: rights(*may),
+            }),
             Note(note) => return assert!(midi.receive("Keys", &[0x90, *note, 127])),
             NoteOff(note) => return assert!(midi.receive("Keys", &[0x80, *note, 0])),
             Do(action) => ClientMessage::Transport {
@@ -264,14 +341,23 @@ fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<S
     let (mut sent, mut answered, mut quiet) = (None, 0, 0);
     let mut left = None;
     let mut seen = Vec::new();
-    let mut levels = Vec::new();
+    let mut blocks_seen = Vec::new();
     // Those before the script take as many as its files take to be read.
     let mut blocks = 0;
     runner::run_clocked(control, &inbox, clock, |c, _| {
         while let Ok(m) = replies.try_recv() {
             answered += usize::from(matches!(m, ServerMessage::Result { .. }));
         }
-        let ready = midi.input_open("Keys")
+        if let Ok(JoinAnswer::Joined(line, feed)) = joins.try_recv() {
+            desk = Some((line, feed));
+        }
+        while let Some(out) = desk.as_mut().and_then(|(_, feed)| feed.try_next()) {
+            if let GuestOutput::Message(m) = out {
+                answered += usize::from(matches!(*m, ServerMessage::Result { .. }));
+            }
+        }
+        let ready = desk.is_some()
+            && midi.input_open("Keys")
             && c.midi_listed().is_some()
             && c.probes_pending() == 0
             && c.preloads_pending() == 0;
@@ -282,15 +368,20 @@ fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<S
         if sent > Some(ahead) || (ahead == 0 && sent.is_some()) {
             seen.push((
                 cues.clone(),
-                c.engine().panic_end().map(|end| end - blocks * BLOCK),
+                c.engine()
+                    .panic_end()
+                    .and_then(|end| end.checked_sub(blocks * BLOCK))
+                    .filter(|left| *left > 0),
             ));
         }
         if moves {
+            // The disk is as fast in every run.
+            c.wait_streams((blocks + 1) * BLOCK, Duration::from_secs(10));
             mixer.process(&mut block, BLOCK as usize);
             blocks += 1;
             if !seen.is_empty() {
                 let loudest = block.iter().fold(0.0, |a: f32, x| a.max(x.abs()));
-                levels.push(loudest);
+                blocks_seen.push((loudest, c.pictures_in_sight()));
             }
         }
         let Some(done) = sent else {
@@ -300,7 +391,9 @@ fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<S
         let due = script[..done].iter().filter(|m| !of_midi(m)).count();
         let idle = answered == due && !c.midi_input_waiting();
         quiet = if idle { quiet + 1 } else { 0 };
-        if quiet < 2 || left.is_some() {
+        // A panic's fade is over at the end.
+        let rests = if done == script.len() && moves { 30 } else { 2 };
+        if quiet < rests || left.is_some() {
             return;
         }
         quiet = 0;
@@ -313,10 +406,10 @@ fn heard(first: &[Msg], script: &[Msg], how: Sent, moves: bool) -> ((Left, Vec<S
             Together | Unhushed if done >= ahead => script.len(),
             _ => done + 1,
         };
-        script[done..end].iter().for_each(send);
+        script[done..end].iter().for_each(|m| send(m, &desk));
         sent = Some(end);
     });
-    ((left.unwrap(), seen), levels)
+    (left.unwrap(), seen, blocks_seen)
 }
 
 #[track_caller]
@@ -380,6 +473,11 @@ fn the_messages_before_a_stop_find_what_it_will_stop() {
     }
 }
 
+fn heard(first: &[Msg], script: &[Msg]) -> (Left, Vec<f32>) {
+    let (left, _, blocks) = perceived(first, script, Together, true);
+    (left, blocks.into_iter().map(|b| b.0).collect())
+}
+
 /// What sounds as a stop of everything arrives falls silent and is not heard again, whatever the
 /// messages before the stop do to it; a cue they start is heard until the stop.
 #[test]
@@ -419,7 +517,7 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
             vec![seek(0.1), next(), pause(1), resume(1)],
             vec![fade.clone(), seek(0.2), Delete(2), Undo],
         ] {
-            let ((left, _), levels) = heard(&first, &script(&touch, stop_all), Together, true);
+            let (left, levels) = heard(&first, &script(&touch, stop_all));
             let fades = matches!(stop_all, Do(TransportAction::Panic) | Note(PANIC));
             assert!(levels[0] > 0.4, "{levels:?}");
             if !fades {
@@ -434,7 +532,7 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
         }
         // Started anew: it is another run.
         let touch = [stop(1), start(1)];
-        let (_, levels) = heard(&first, &script(&touch, stop_all), Together, true);
+        let (_, levels) = heard(&first, &script(&touch, stop_all));
         let again = levels.iter().rposition(|x| *x > 0.4).unwrap();
         assert!((190..=205).contains(&again), "{stop_all:?} {again}");
     }
@@ -443,31 +541,53 @@ fn a_stop_of_everything_is_heard_as_it_arrives() {
         cue: id(1),
         audition: true,
     });
-    let (_, levels) = heard(&[audition], &script(&[], &stops[0]), Together, true);
+    let (_, levels) = heard(&[audition], &script(&[], &stops[0]));
     assert!(
         levels[0] > 0.4 && levels[4..].iter().all(|x| *x == 0.0),
         "{levels:?}"
     );
     // The second Escape in line cuts.
     let two = [&backlog(1000)[..], &[stops[3].clone(), stops[3].clone()]].concat();
-    let (_, levels) = heard(&first, &two, Together, true);
+    let (_, levels) = heard(&first, &two);
     assert!(levels[4..].iter().all(|x| *x == 0.0), "{levels:?}");
 }
 
-/// What was hushed for a stop is stopped, also when the messages before it left nothing to ask for it.
+/// A stop is allowed or refused in its turn. One that a message before it has refused stops nothing,
+/// and is not heard either.
 #[test]
-fn a_stop_that_was_heard_always_comes() {
+fn a_stop_refused_in_its_turn_is_never_heard() {
     let first = [start(1), start(4)];
-    let script = [&[Unmap, Note(PANIC)][..], &vec![next(); 100]].concat();
-    let ((left, _), levels) = heard(&first, &script, Together, true);
-    assert!(left.0.iter().all(|c| c.1 != CueState::Running), "{left:?}");
-    assert!(levels.last() < levels.first(), "{levels:?}");
+    let stop_all = || Guest(TransportAction::StopAll);
+    for script in [
+        [Unmap, Note(PANIC)],
+        [ShowMode(true), stop_all()],
+        [MayRun(false), stop_all()],
+    ] {
+        let (left, levels) = heard(&first, &script);
+        for n in [1, 4] {
+            assert!(left.0.contains(&(id(n), CueState::Running)), "{script:?}");
+        }
+        assert!(levels.iter().all(|x| *x == 0.5), "{script:?} {levels:?}");
+    }
+    // Allowed, behind what cannot change that, it is heard at once.
+    let backlog = vec![next(); 1000];
+    for stop in [Note(PANIC), stop_all()] {
+        let (_, levels) = heard(
+            &first,
+            &[&backlog[..], std::slice::from_ref(&stop)].concat(),
+        );
+        assert!(
+            levels[20..].iter().all(|x| *x == 0.0),
+            "{stop:?} {levels:?}"
+        );
+    }
 }
 
 fn messages() -> impl Strategy<Value = Msg> {
     let cue = || prop::sample::select(&CUES[..]);
     prop_oneof![
         5 => cue().prop_map(start),
+        3 => prop::sample::select(vec![1, 40]).prop_map(start),
         3 => Just(go()),
         3 => cue().prop_map(stop),
         2 => cue().prop_map(pause),
@@ -488,6 +608,10 @@ fn messages() -> impl Strategy<Value = Msg> {
         2 => cue().prop_map(Delete),
         2 => Just(Undo),
         1 => Just(Redo),
+        1 => Just(Unmap),
+        1 => any::<bool>().prop_map(ShowMode),
+        1 => any::<bool>().prop_map(MayRun),
+        2 => prop::sample::select(vec![TransportAction::Panic, TransportAction::StopAll]).prop_map(Guest),
     ]
 }
 
@@ -506,11 +630,20 @@ proptest! {
 
     #[test]
     fn messages_together_leave_the_show_as_one_at_a_time(
-        script in prop::collection::vec(messages(), 1..25),
-        moves: bool,
+        script in prop::collection::vec(messages(), 1..25)
     ) {
         prop_assert_eq!(after(&script, Together), after(&script, OneByOne));
-        // Each tick finds the show as it would without a hush.
-        prop_assert_eq!(play(&[], &script, Together, moves), play(&[], &script, Unhushed, moves));
+        // Each tick finds the show as it would without a hush. Nothing is louder or longer in sight for
+        // it, and once the stops are over all is as loud and in sight as without.
+        let first = [start(1), start(40)];
+        let run = |how| perceived(&first, &script, how, true);
+        let ((left, seen, hushed), (plain_left, plain_seen, plain)) = (run(Together), run(Unhushed));
+        prop_assert_eq!((left, seen), (plain_left, plain_seen));
+        prop_assert_eq!(hushed.last(), plain.last());
+        prop_assert_eq!(hushed.len(), plain.len());
+        for (k, ((loud, up), (most, all))) in hushed.iter().zip(&plain).enumerate() {
+            prop_assert!(*loud <= most + 1e-6, "block {}: {} over {}", k, loud, most);
+            prop_assert!(up.iter().all(|cue| all.contains(cue)), "block {}: {:?}", k, up);
+        }
     }
 }
