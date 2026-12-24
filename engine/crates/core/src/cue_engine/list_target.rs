@@ -34,8 +34,8 @@ pub struct ListAct {
 /// What came of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListActCame {
-    /// A GO on the list: what stood by there started.
-    Go { cue: CueId },
+    /// A GO on the list: what stood by there started, in the show or as an `audition`.
+    Go { cue: CueId, audition: bool },
     /// Nothing stands by in the list.
     NothingStandingBy,
     /// The list is disarmed, so it does not start.
@@ -445,7 +445,8 @@ impl CueEngine {
             }
             (Ok(()), Some(by)) => {
                 if let Some(cue) = stood {
-                    self.note_act(by, list.id, ListActCame::Go { cue });
+                    let audition = false;
+                    self.note_act(by, list.id, ListActCame::Go { cue, audition });
                 }
             }
         }
@@ -491,7 +492,8 @@ impl CueEngine {
                     }
                     return None;
                 };
-                self.note_act(by, list, ListActCame::Go { cue });
+                let audition = true;
+                self.note_act(by, list, ListActCame::Go { cue, audition });
                 Some(Begin {
                     cue,
                     at,
