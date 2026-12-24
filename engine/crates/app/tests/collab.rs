@@ -533,6 +533,121 @@ fn the_versions_of_both_computers_are_named_when_they_differ() {
 
 // Rights
 
+/// The boxes of Laptop's rights on Booth's page: View, Edit and Control.
+fn ticked(s: &Screen) -> [bool; 3] {
+    [words::VIEW, words::EDIT, words::CONTROL].map(|right| {
+        let name = words::of_computer(right, "Laptop");
+        let tick = s.h.get_by_role_and_label(Role::CheckBox, &name);
+        tick.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    })
+}
+
+/// Laptop's rights as the engine last told of them.
+fn told(s: &Screen) -> [bool; 3] {
+    let rights = s.store().collaboration.as_ref().unwrap().guests[0].rights;
+    [rights.view, rights.edit, rights.control]
+}
+
+fn tick(s: &mut Screen, right: &str) {
+    let at = s.by_role(Role::CheckBox, &words::of_computer(right, "Laptop"));
+    s.click_at(at.unwrap(), NONE);
+}
+
+/// Edit and Control are ticked on a busy engine, which tells of both in one word, and taken away
+/// elsewhere: the page shows neither, and a tick of one gives that one alone.
+#[test]
+fn rights_taken_away_elsewhere_after_two_ticks_on_a_busy_engine_stay_away() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let paused = s.pause_engine();
+    tick(s, words::EDIT);
+    tick(s, words::CONTROL);
+    assert_eq!(ticked(s), [true, true, true]);
+    drop(paused);
+    s.until("both are given", |s| told(s) == [true, true, true]);
+    let guest = s.store().collaboration.as_ref().unwrap().guests[0].clone();
+    let view = CollabRights {
+        view: true,
+        edit: false,
+        control: false,
+    };
+    let taken = openlab_core::protocol::Request::SetGuestRights {
+        key: guest.key,
+        rights: view,
+    };
+    s.request(taken).unwrap();
+    s.until("both are taken away", |s| told(s) == [true, false, false]);
+    assert_eq!(ticked(s), [true, false, false]);
+    tick(s, words::CONTROL);
+    s.until("Control alone", |s| told(s) == [true, false, true]);
+    assert_eq!(ticked(s), [true, false, true]);
+}
+
+/// A computer given every right on a busy engine is forgotten and joins again: it has View alone, on
+/// the page too.
+#[test]
+fn a_computer_forgotten_after_two_ticks_joins_again_with_view_alone() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let paused = s.pause_engine();
+    tick(s, words::EDIT);
+    tick(s, words::CONTROL);
+    s.click_button(&words::of_computer(words::FORGET, "Laptop"));
+    drop(paused);
+    pair.until("it is forgotten", |b, l| {
+        let state = b.store().collaboration.as_ref().unwrap();
+        state.guests.is_empty() && state.code.is_some() && l.h.state().windows().is_empty()
+    });
+    let address = format!("127.0.0.1:{}", port(pair.booth.store()).unwrap());
+    let code = code(pair.booth.store()).unwrap();
+    pair.connect(&address, &code);
+    pair.until("it is listed again", |b, _| b.shows("Laptop"));
+    assert_eq!(told(&pair.booth), [true, false, false]);
+    assert_eq!(ticked(&pair.booth), [true, false, false]);
+}
+
+/// A right the engine cannot keep is refused: its box goes back at once, and the next tick gives
+/// its own right alone.
+#[test]
+fn a_right_the_engine_refuses_is_not_given_with_the_next() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let guest = s.store().collaboration.clone().unwrap().guests[0].clone();
+    let forget = openlab_core::protocol::Request::ForgetGuest {
+        key: guest.key.clone(),
+    };
+    s.request(forget).unwrap();
+    s.until("it is forgotten", |s| {
+        s.store().collaboration.as_ref().unwrap().guests.is_empty()
+    });
+    // The page still has it, as with a word on its way.
+    let key = s.window().key;
+    let mut still = s.store().collaboration.clone().unwrap();
+    still.guests = vec![guest];
+    let client = &mut s.h.state_mut().client;
+    client.doc_mut(key).unwrap().store.set_collaboration(still);
+    s.frame();
+    let paused = s.pause_engine();
+    tick(s, words::EDIT);
+    assert_eq!(ticked(s), [true, true, false]);
+    drop(paused);
+    s.settle();
+    assert!(s.window().settings.problem.is_some(), "it is said");
+    assert_eq!(ticked(s), [true, false, false]);
+    let paused = s.pause_engine();
+    tick(s, words::CONTROL);
+    assert_eq!(ticked(s), [true, false, true], "without the one refused");
+    drop(paused);
+    s.settle();
+    assert_eq!(ticked(s), [true, false, false]);
+}
+
 /// Edit is taken away and Control given at once, the engine's answers before its news of either:
 /// each tick changes its own right alone, on the page as each word comes and in the end.
 #[test]
@@ -547,17 +662,6 @@ fn two_rights_ticked_before_the_first_is_heard_of_are_both_changed() {
     let s = &mut pair.booth;
     s.key(CTRL, Key::Comma);
     s.settle();
-    let ticked = |s: &Screen| {
-        [words::VIEW, words::EDIT, words::CONTROL].map(|right| {
-            let name = words::of_computer(right, "Laptop");
-            let tick = s.h.get_by_role_and_label(Role::CheckBox, &name);
-            tick.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
-        })
-    };
-    let told = |s: &Screen| {
-        let rights = s.store().collaboration.as_ref().unwrap().guests[0].rights;
-        [rights.view, rights.edit, rights.control]
-    };
     assert_eq!(ticked(s), [true, true, false]);
 
     // A playhead move is held back, and all news behind it.
@@ -567,8 +671,7 @@ fn two_rights_ticked_before_the_first_is_heard_of_are_both_changed() {
     let action = openlab_core::protocol::TransportAction::SetPlayhead { list, cue };
     s.h.state_mut().client.transport(key, action);
     for right in [words::EDIT, words::CONTROL] {
-        let at = s.by_role(Role::CheckBox, &words::of_computer(right, "Laptop"));
-        s.click_at(at.unwrap(), NONE);
+        tick(s, right);
         s.settle();
     }
     assert_eq!(told(s), [true, true, false], "not heard yet");

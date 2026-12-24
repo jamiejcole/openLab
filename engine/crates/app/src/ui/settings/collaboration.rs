@@ -218,7 +218,7 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
-        let now = given(view, guest);
+        let now = given(ui, view, guest);
         let boxes = [
             (words::VIEW, words::VIEW_TIP, now.view),
             (words::EDIT, words::EDIT_TIP, now.edit),
@@ -314,6 +314,10 @@ pub(super) struct Given {
     key: CollabKey,
     rights: CollabRights,
     ticket: u64,
+    /// The engine has taken it.
+    answered: bool,
+    /// How many words the engine had said when it was given: those tell nothing of it.
+    said: u64,
     until: f64,
 }
 
@@ -322,28 +326,39 @@ const GIVEN_WAIT: f64 = 10.0;
 
 /// The rights of `guest` as last given here. A tick sends all three, and what the engine says of an
 /// earlier one can come after its answer, so the next is built on these and not on the engine's word.
-fn given(view: &mut View<'_>, guest: &GuestEntry) -> CollabRights {
-    let state = &mut view.win.settings;
-    let said = view.doc.store.collaboration_said;
-    if state.rights_said != said {
-        state.rights_said = said;
-        // The engine tells of each in the order given.
-        let guests = view.doc.store.collaboration.iter().flat_map(|c| &c.guests);
-        for guest in guests {
-            let first = state.rights_given.iter().position(|g| g.key == guest.key);
-            if let Some(first) = first
-                && (state.rights_given.get(first)).is_some_and(|g| g.rights == guest.rights)
-            {
-                state.rights_given.remove(first);
-            }
-        }
+fn given(ui: &Ui, view: &mut View<'_>, guest: &GuestEntry) -> CollabRights {
+    let held = &mut view.win.settings.rights_given;
+    let guests = view.doc.store.collaboration.iter().flat_map(|c| &c.guests);
+    let guests: Vec<&GuestEntry> = guests.collect();
+    let_go(held, &guests, view.doc.store.collaboration_said, view.now);
+    // With no word from the engine the page is drawn again as the wait ends.
+    if let Some(ends) = held.iter().map(|g| g.until).reduce(f64::min) {
+        let left = std::time::Duration::from_secs_f64((ends - view.now).max(0.0));
+        ui.ctx().request_repaint_after(left);
     }
-    state.rights_given.retain(|g| view.now < g.until);
-    let mut mine = state.rights_given.iter().filter(|g| g.key == guest.key);
+    let mut mine = held.iter().filter(|g| g.key == guest.key);
     mine.next_back().map_or(guest.rights, |g| g.rights)
 }
 
+/// Lets go of the rights that the engine's last word, its `said`th, settles. One word can tell of
+/// several changes, so one that has any of those given settles it and all before it. One that has
+/// none of them, with every request answered, tells of a change made since, elsewhere.
+fn let_go(held: &mut Vec<Given>, guests: &[&GuestEntry], said: u64, now: f64) {
+    held.retain(|g| now < g.until && guests.iter().any(|guest| guest.key == g.key));
+    for guest in guests {
+        let mine = || held.iter().filter(|g| g.key == guest.key);
+        let told = mine().rfind(|g| g.said < said && g.rights == guest.rights);
+        let last = match told {
+            Some(told) => told.ticket,
+            None if mine().all(|g| g.answered && g.said < said) => u64::MAX,
+            None => continue,
+        };
+        held.retain(|g| g.key != guest.key || g.ticket > last);
+    }
+}
+
 fn give(view: &mut View<'_>, key: CollabKey, rights: CollabRights) {
+    let said = view.doc.store.collaboration_said;
     let state = &mut view.win.settings;
     state.problem = None;
     state.rights_tickets += 1;
@@ -352,15 +367,27 @@ fn give(view: &mut View<'_>, key: CollabKey, rights: CollabRights) {
         key: key.clone(),
         rights,
         ticket,
+        answered: false,
+        said,
         until: view.now + GIVEN_WAIT,
     });
     view.out.push(Do::Ask(
         Request::SetGuestRights { key, rights },
         Box::new(move |app, key, answer| {
-            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
-                let given = &mut window.settings.rights_given;
-                given.retain(|g| g.ticket != ticket);
-                window.settings.say(strings::failure(&why));
+            let Some(window) = app.window_mut(key) else {
+                return;
+            };
+            let given = &mut window.settings.rights_given;
+            match answer {
+                Ok(_) => {
+                    for one in given.iter_mut().filter(|g| g.ticket == ticket) {
+                        one.answered = true;
+                    }
+                }
+                Err(why) => {
+                    given.retain(|g| g.ticket != ticket);
+                    window.settings.say(strings::failure(&why));
+                }
             }
         }),
     ));
