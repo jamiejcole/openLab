@@ -957,6 +957,64 @@ fn a_failed_display_comes_back_when_a_blend_took_the_room_it_needs() {
     }
 }
 
+/// Two displays of different sizes blend with room for one: the blend that ran goes as the other
+/// starts, and neither is back for a frame it cannot stay, also when a picture has gone that
+/// leaves too little. Nothing more is asked for meanwhile. Once there is room both are back, for
+/// good.
+#[test]
+fn a_blend_is_never_back_for_less_than_it_can_stay() {
+    for order in orders(2) {
+        for held in [0, 1, 2] {
+            // The pictures, one plain beside them, and what one display blends with.
+            let mut room = Room::new(5);
+            let look = |on| Cue::solid([9; 4], if on { mode(BlendMode::Add) } else { plain() });
+            let mut seen = [String::new(), String::new()];
+            let mut asked = 0;
+            for frame in 0..40 {
+                room.flying.retain(|(done, _)| *done > frame);
+                match frame {
+                    15 => asked = room.painter.device().refused.get(),
+                    20 => {
+                        assert_eq!(room.painter.device().refused.get(), asked, "asked on");
+                        room.gone(9);
+                    }
+                    30 => {
+                        room.painter.device().most.set(9);
+                        room.painter.picture_gone();
+                    }
+                    _ => {}
+                }
+                for &display in &order {
+                    let size = Room::size(display);
+                    let mut cues = vec![look(display == 0 || frame >= 7)];
+                    if display == 0 && frame < 20 {
+                        cues.push(look(false));
+                    }
+                    let mut l = layer(size, 8 * display as u64 + 8, &cues);
+                    l.stage = StageId(uuid::Uuid::from_u128(display as u128));
+                    let (did, plan) = room.draw(display, &[l]);
+                    let mark = plan
+                        .as_ref()
+                        .map_or('s', |p| [".", "B"][blended(p)].chars().next().unwrap());
+                    assert_ne!(did, Did::Failed);
+                    seen[display].push(mark);
+                    if let Some(plan) = plan {
+                        let flight = sent(&mut room.painter, plan);
+                        room.flying.push((frame + held, flight));
+                    }
+                }
+            }
+            for (display, seen) in seen.iter().enumerate() {
+                let what = format!("display {display}, order {order:?}, held {held}: {seen}");
+                let runs = seen[7..].trim_start_matches('B');
+                let off = runs.trim_end_matches('B');
+                assert!(!off.contains('B'), "{what}");
+                assert!(seen.ends_with("BBBBBB") && off.len() >= 21, "{what}");
+            }
+        }
+    }
+}
+
 /// Pictures go one after another on a display that blends, each perhaps leaving room to blend
 /// again, while another display waits for the room of its new picture: it gets it first, and
 /// misses no more than without blend modes but for a few frames.
