@@ -2132,16 +2132,19 @@ impl DocCx<'_> {
                     self.start_if_open(id, fx);
                     return;
                 }
-                // Not before its pause, which may still be ahead, as its sound: it is that much
-                // later then.
-                let (mut on, mut into) = (at, offset);
-                if let Some(l) = self.eng.pictures.live.get_mut(&id)
-                    && let Some(ToStage::Pause { at: held, .. }) = l.now
-                    && held > at
-                {
-                    l.add_late(signed(held, at));
-                    (on, into) = (held, offset.saturating_add(held - at));
+                // As its sound: not before its pause, which may still be ahead, nor in the past, as
+                // what was worked out late is. It is that much later then.
+                let mut on = match self.stop_floor() {
+                    None => at.max(now),
+                    Some(_) => at,
+                };
+                if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+                    if let Some(ToStage::Pause { at: held, .. }) = l.now {
+                        on = on.max(held);
+                    }
+                    l.add_late(signed(on, at));
                 }
+                let into = offset.saturating_add(on - at);
                 // Without sound there is no stream to read: at the fade's rate to the sample.
                 if !self.run_has_sound(cue, run) {
                     self.take_up_glide(run, on, 0.001, fx);
