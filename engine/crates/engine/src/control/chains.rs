@@ -77,7 +77,7 @@ impl Control {
 
     /// An output that plays shorter blocks than when its cues started may have no room for the
     /// effects it has. One rule for all of them: the cues started last lose theirs, until the rest
-    /// fit; then those on outputs, which every cue is heard through, the last put in first. A
+    /// fit; then those on outputs, which every cue is heard through, the last put in first.
     /// Echoes past the budget go too, the oldest first, where those that then remain do not fit. A
     /// device opened again is looked at as it opens ([`Self::refit`]); this finds one whose blocks
     /// are not as long as it said.
