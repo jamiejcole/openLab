@@ -4267,6 +4267,25 @@ fn a_device_whose_first_open_is_pending_is_reported_as_opening() {
     );
 }
 
+/// A playing cue's patch is put on a device that opens only once it is waited for: the move waits
+/// for it, so the cue is heard there from the next blocks on, as the video tests count on.
+#[test]
+fn a_patch_moved_to_a_device_slow_to_open_is_heard_there_after_the_move() {
+    let ws = workspace(vec![audio(1, &wav(&dc(8000, 0.25)), 0)]);
+    let c = device_config(&ws);
+    let devices = vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)];
+    let mut s = DeviceShow::new(ws, devices, c);
+    start(&mut s, 1);
+    s.run(10 * BLOCK);
+    assert!(!s.control().output_up(DEV2_NAME));
+    s.fake.open_when_waited();
+    s.move_patch(patch_id(), DEV2_NAME);
+    s.run(20 * BLOCK);
+    let there = s.control().output_mixer(DEV2_NAME).unwrap();
+    assert_eq!(there.samples_rendered(), 20 * BLOCK);
+    assert_eq!(s.device_channel(DEV2, 0).last(), Some(&0.25));
+}
+
 /// A closed device mapped to again whose reopen keeps failing (it left the system while the
 /// open was under way) stays opening, retried with the backoff, never lost: nothing played on
 /// it, so there is no outage to report. Its patch says why it cannot play.

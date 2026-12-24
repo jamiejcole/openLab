@@ -7008,24 +7008,6 @@ fn a_seek_on_a_slow_volume_shows_its_picture_at_once() {
     }
 }
 
-/// Moves the patch of a device show's cues to its second device, and waits until that device
-/// plays: it opens on a thread of its own, and a voice moves to it only once it has.
-fn move_to_fake_2(s: &mut show::device::DeviceShow) {
-    let rid = s.request_id();
-    s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 2".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    s.wait_output("Fake 2");
-}
-
 /// Flow: a Video cue plays → its movie is exported again under the same name → its patch is
 /// moved to another device: the sound of the movie it started with goes on there, in step with
 /// its picture. So it does once metadata was written into the movie, or it was deleted.
@@ -7060,7 +7042,7 @@ fn a_device_move_of_a_playing_movie_exported_again_stays_in_the_movie_it_started
                 }
                 s.wait_until(|c| c.probes_pending() == 0);
             }
-            move_to_fake_2(&mut s);
+            s.move_patch(patch_id(), "Fake 2");
             s.run(samples(1.5));
             let running = s.control().engine().state(id(1));
             assert_eq!(running, CueState::Running, "{what}");
@@ -7093,7 +7075,7 @@ fn a_device_move_of_a_movie_exported_again_in_its_place_is_in_step_on_the_new_de
                 s.run(samples(0.2));
             }
             export_over(&new, &movie, true);
-            move_to_fake_2(&mut s);
+            s.move_patch(patch_id(), "Fake 2");
             if paused {
                 s.run(samples(0.2));
                 s.transport(TransportAction::Resume { cue: id(1) });
@@ -11648,25 +11630,7 @@ fn a_video_cues_sound_follows_its_patch_to_another_device() {
     });
     s.run(samples(1.0));
     assert!(first_nonzero(&s.device_channel("fake:2", 1)).is_none());
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 2".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    let accepted = |m: &ServerMessage| {
-        let ServerMessage::Result { outcome, .. } = m else {
-            return false;
-        };
-        matches!(outcome, Outcome::Ok(_))
-    };
-    assert!(replies.iter().any(accepted), "{replies:?}");
+    s.move_patch(patch_id(), "Fake 2");
     let swapped = s.device_channel("fake:1", 1).len();
     s.run(samples(1.0));
     assert_eq!(state(&s), CueState::Running);
@@ -11879,28 +11843,7 @@ fn a_paced_movies_sound_moved_to_another_device_stays_with_its_picture() {
     };
     until(&mut s, 5.0);
     let was = with_picture(&mut s, "Fake 2", "fake:2", "5 s, on the second device");
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 1".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    assert!(
-        replies.iter().any(|m| matches!(
-            m,
-            ServerMessage::Result {
-                outcome: Outcome::Ok(_),
-                ..
-            }
-        )),
-        "{replies:?}"
-    );
+    s.move_patch(patch_id(), "Fake 1");
     for t in [6.5, 10.0, 15.0] {
         until(&mut s, t);
         let off = with_picture(
@@ -12131,28 +12074,7 @@ fn a_picture_that_followed_a_fast_device_stays_with_its_sound_moved_to_the_prima
         25.0,
         "30.5 s, on the fast device",
     );
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 1".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    assert!(
-        replies.iter().any(|m| matches!(
-            m,
-            ServerMessage::Result {
-                outcome: Outcome::Ok(_),
-                ..
-            }
-        )),
-        "{replies:?}"
-    );
+    s.move_patch(patch_id(), "Fake 1");
     for t in [31.5, 33.5, 36.5] {
         until(&mut s, t);
         device_in_step(
@@ -12205,28 +12127,7 @@ fn a_video_cues_sound_moved_after_an_underrun_stays_with_its_picture() {
         .underrun_frames();
     assert!(missed > samples(0.2), "the sound underran {missed} frames");
     device_in_step(&mut s, "Fake 2", "fake:2", 25.0, "3.5 s, before the move");
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 1".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    assert!(
-        replies.iter().any(|m| matches!(
-            m,
-            ServerMessage::Result {
-                outcome: Outcome::Ok(_),
-                ..
-            }
-        )),
-        "{replies:?}"
-    );
+    s.move_patch(patch_id(), "Fake 1");
     for t in [4.5, 6.5, 9.5] {
         until(&mut s, t);
         device_in_step(&mut s, "Fake 1", "fake:1", 25.0, &format!("{t} s, moved"));
