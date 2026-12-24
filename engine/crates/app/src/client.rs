@@ -1446,6 +1446,8 @@ mod tests {
     /// open again: the operator is told. One it had listed is opened again.
     #[test]
     fn a_copy_no_window_came_for_is_told_of_or_opened_again() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
         let dir = tempfile::tempdir().unwrap();
         let mut client = client(dir.path());
         run(&mut client, "one", Vec::new());
@@ -1476,5 +1478,6 @@ mod tests {
         run(&mut client, "three", Vec::new());
         assert!(client.unshown.contains(&listed));
         assert!(client.lost.is_empty());
+        client.end(false);
     }
 }
