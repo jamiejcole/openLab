@@ -5144,6 +5144,80 @@ final class PlayheadFlowTests: XCTestCase {
         await assertEventually { self.wc.cueList.selectedIDs() == [other.cue] }
     }
 
+    /// A cue clicked, another list chosen and the first one again, all before the click is answered: each
+    /// list comes up with its playhead's cue selected, and Down and GO go on from there. The list used to
+    /// come back with nothing selected for good, so Down went to its first cue.
+    func testGoingToAnotherListAndBackWithinARoundTripOfAClickSelectsThePlayheadsCue() async throws {
+        try await threeCues()
+        let main = list
+        let other = try await addOtherList(playheadOn: true)
+        wire.holdResults = true
+        click(cues[1])
+        wc.cueList.showList(other.list)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [other.cue], "another list's click holds nothing back here")
+        // Chosen with the mouse: the press holds the selection until it ends.
+        wc.cueList.setFollowHold(.press, true)
+        wc.cueList.showList(main)
+        wc.cueList.setFollowHold(.press, false)
+        await assertEventually("selected before the click is answered") {
+            self.wc.cueList.selectedIDs() == [self.cues[1]]
+        }
+        XCTAssertEqual(wc.inspector.cueForEdit?.id, cues[1])
+        wire.holdResults = false
+        wire.releaseResults()
+        await sync()
+        try await assertAllOn(cues[1])
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(wc.cueList.outlineView))
+        try pressKey(try downArrow)
+        try await assertAllOn(cues[2])
+        try await space()
+        await assertEventually("GO fired the cue the display stood by") { running(cues[2]) }
+        XCTAssertFalse(running(cues[0]))
+    }
+
+    /// A Warnings row's cue is shown in its list while a click in the first list is unanswered: the answer
+    /// leaves it selected, so the inspector goes on editing that cue.
+    func testACueRevealedInAnotherListStaysSelectedWhenAnEarlierClickIsAnswered() async throws {
+        try await threeCues()
+        let main = list
+        let other = try await addOtherList(playheadOn: false)
+        wire.holdResults = true
+        click(cues[1])
+        wc.reveal(cue: other.cue)
+        XCTAssertEqual(wc.cueList.selectedIDs(), [other.cue])
+        wire.holdResults = false
+        wire.releaseResults()
+        await sync()
+        await settle()
+        XCTAssertEqual(wc.cueList.selectedIDs(), [other.cue])
+        XCTAssertEqual(wc.inspector.cueForEdit?.id, other.cue)
+        XCTAssertEqual(store.playheads[main], cues[1])
+    }
+
+    /// Lock playhead to selection off, a list chosen with the mouse: its playhead's cue is selected once the
+    /// press ends, and a cue chosen in the list during the press is left alone.
+    func testAListChosenWithTheMouseSelectsItsPlayheadsCueWithTheLockOff() async throws {
+        try await threeCues()
+        let main = list
+        let other = try await addOtherList(playheadOn: true)
+        guard case .success = await store.send(command: .setSwitch(.lockPlayhead, false)) else {
+            return XCTFail("setting")
+        }
+        await assertEventually("the lock is off") { self.store.isOn(.lockPlayhead) == false }
+        wc.cueList.setFollowHold(.press, true)
+        wc.cueList.showList(other.list)
+        wc.cueList.setFollowHold(.press, false)
+        await assertEventually { self.wc.cueList.selectedIDs() == [other.cue] }
+        XCTAssertEqual(wc.inspector.cueForEdit?.id, other.cue)
+        wc.cueList.setFollowHold(.press, true)
+        wc.cueList.showList(main)
+        click(cues[2])
+        wc.cueList.setFollowHold(.press, false)
+        await settle()
+        XCTAssertEqual(wc.cueList.selectedIDs(), [cues[2]])
+        XCTAssertEqual(store.playheads[main], cues[0])
+    }
+
     /// The toolbar adds after what was highlighted when it was used.
     func testToolbarAddAfterThePlayheadMoves() async throws {
         try await threeCues()
