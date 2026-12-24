@@ -23,6 +23,8 @@ use proptest::prelude::*;
 const LEVEL: f32 = 0.5;
 /// The panic fade of [`workspace`].
 const PANIC: u64 = RATE as u64 / 10;
+/// The fade-out of a pause: the mixer's 5 ms.
+const PAUSE_FADE: u64 = RATE as u64 / 200;
 /// The blocks after an edit tried: the swap is 0.1 s after it (800 samples, 12.5 blocks).
 const SWAP: std::ops::Range<u64> = 9..16;
 
@@ -408,35 +410,65 @@ fn take(s: &mut OfflineShow, step: &Step) {
     s.transport(action);
 }
 
+/// Whether the last pause has nothing after it but steps of its own block: its fade-out still
+/// sounds, or is still to come.
+fn pauses_now(steps: &[(Step, u64)]) -> bool {
+    for (step, wait) in steps.iter().rev() {
+        match step {
+            _ if *wait > 0 => return false,
+            Step::Pause => return true,
+            Step::Resume => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Does `steps` to a show and stops it hard: it is silent within one block, and stays so. A stop in
+/// the block of a pause leaves the pause its fade-out, which any stop ends with and none cuts (it is
+/// what keeps the pause from clicking). The pause is dated up to a block ahead, where a voice sent
+/// earlier starts, so that is over a block and the fade after the stop.
+fn hard_stop_silences(steps: &[(Step, u64)], twice: bool) {
+    let echoing = with_effects(looping(2, 1), &[echo(1, 300, 50.0)]);
+    let cues = vec![looping(1, 0), echoing, rate_fade(3, 1.5, 0.1, false)];
+    let mut s = show(workspace(cues));
+    for n in [1, 2] {
+        start(&mut s, n);
+    }
+    s.run(640);
+    for (step, wait) in steps {
+        take(&mut s, step);
+        s.run(wait * BLOCK);
+    }
+    if twice {
+        double_panic(&mut s);
+    } else {
+        hard_stop_all(&mut s);
+    }
+    let fades = if pauses_now(steps) { PAUSE_FADE } else { 0 };
+    let from = s.now() + BLOCK + fades;
+    s.run(2400);
+    silent_from(&s, from, "hard stop all");
+    none_lost(&mut s, "hard stop all");
+    for n in 1..=3 {
+        assert_eq!(s.control().engine().state(id(n)), CueState::Idle);
+    }
+}
+
+/// The block of a pause that waits for another cue's new voice.
+#[test]
+fn a_hard_stop_in_the_block_of_a_pause_is_silent_once_the_pause_has_faded() {
+    for twice in [false, true] {
+        hard_stop_silences(&[(Step::Edit(2), 12), (Step::Pause, 0)], twice);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 96, ..ProptestConfig::default() })]
 
-    /// Whatever was done to a show and whenever, Hard Stop All silences it within one block, and
-    /// it stays silent.
+    /// Whatever was done to a show and whenever, Hard Stop All silences it as soon as it may.
     #[test]
     fn hard_stop_all_silences_whatever_went_before(steps in steps(), twice in any::<bool>()) {
-        let echoing = with_effects(looping(2, 1), &[echo(1, 300, 50.0)]);
-        let cues = vec![looping(1, 0), echoing, rate_fade(3, 1.5, 0.1, false)];
-        let mut s = show(workspace(cues));
-        for n in [1, 2] {
-            start(&mut s, n);
-        }
-        s.run(640);
-        for (step, wait) in &steps {
-            take(&mut s, step);
-            s.run(wait * BLOCK);
-        }
-        if twice {
-            double_panic(&mut s);
-        } else {
-            hard_stop_all(&mut s);
-        }
-        let from = s.now() + BLOCK;
-        s.run(2400);
-        silent_from(&s, from, "hard stop all");
-        none_lost(&mut s, "hard stop all");
-        for n in 1..=3 {
-            prop_assert_eq!(s.control().engine().state(id(n)), CueState::Idle);
-        }
+        hard_stop_silences(&steps, twice);
     }
 }
