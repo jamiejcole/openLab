@@ -3074,7 +3074,8 @@ fn a_stages_missing_mask_is_found_in_a_folder_and_relinked() {
         let mask = s.store().workspace().stages[0].mask.as_ref();
         mask.is_some_and(|m| m.as_str().ends_with("found/mask.png"))
     });
-    assert!(s.shows(&words::relinked(1, 0)));
+    // Said when the edit's answer comes, which can be after the change.
+    s.until("what was done", |s| s.shows(&words::relinked(1, 0)));
 }
 
 #[test]
