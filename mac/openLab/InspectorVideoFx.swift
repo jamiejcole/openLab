@@ -266,7 +266,7 @@ extension InspectorViewController {
             // As a Text cue's colours: the steps of the colour panel are one undo step.
             effectEdits.set(
                 values, of: shown, in: .picture, cue: cue.id,
-                gesture: "effect.colour:\(cue.raw):\(shown.entry.id):\(Self.launchToken)")
+                gesture: "effect.colour:\(cue.id.raw):\(shown.entry.id):\(Self.launchToken)")
         }
         p.controls.settings.onInvalid = { [weak self] in self?.showRefusal($0) }
         p.controls.onReset = { [weak self, weak p] in

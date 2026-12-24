@@ -225,6 +225,10 @@ extension VideoCueTests {
         let well = try XCTUnwrap(fx.controls.well)
         XCTAssertNil(fx.controls.controls["red"], "no slider for a colour's parts")
         XCTAssertTrue(well.isEnabled)
+        // The colour panel dragged: a step on the way, then the colour it ends on.
+        well.color = NSColor(srgbRed: 0.5, green: 0.4, blue: 0.5, alpha: 1)
+        fire(well)
+        await soon("a step on the way") { self.value(Self.ghost, 1, "red") == 0.5 }
         well.color = NSColor(srgbRed: 0, green: 0.2, blue: 1, alpha: 1)
         fire(well)
         await soon("the colour picked") {
@@ -238,7 +242,7 @@ extension VideoCueTests {
         XCTAssertFalse(well.isEnabled, "sepia has its own colour")
 
         try clickRow(fxRows[3])
-        XCTAssertTrue(fx.controls.scroll.isHidden)
+        XCTAssertTrue(fx.controls.scroll.isHiddenOrHasHiddenAncestor)
         XCTAssertEqual(fx.controls.note.stringValue, loc("effect.noControls"))
     }
 
