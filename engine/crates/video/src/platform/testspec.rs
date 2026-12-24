@@ -236,6 +236,13 @@ pub fn still_pixels(kind: &str) -> (usize, usize, Vec<u8>) {
                 .flatten()
                 .collect(),
         ),
+        // A band of each of `GREYS`' colours, left to right.
+        #[cfg(test)]
+        "greys-png" => {
+            let row = (GREYS.iter()).flat_map(|([r, g, b], _)| [[*r, *g, *b, 255]; 10]);
+            let row: Vec<u8> = row.flatten().collect();
+            (row.len() / 4, 10, row.repeat(10))
+        }
         // Two pixels: red, blue.
         "tiny-png" => (2, 1, [card::RED, card::BLUE].concat()),
         _ => (card::WIDTH, card::HEIGHT, card::pixels(0)),
@@ -256,6 +263,45 @@ pub fn bands(width: usize, height: usize, down: bool) -> (usize, usize, Vec<u8>)
         .flatten()
         .collect();
     (width, height, px)
+}
+
+/// Colours, and the grey Core Graphics makes of each in a stage's mask, measured on a Mac. A mask
+/// looks the same on both systems.
+#[cfg(test)]
+pub const GREYS: [([u8; 3], u8); 11] = [
+    ([255, 0, 0], 130),
+    ([0, 255, 0], 220),
+    ([0, 0, 255], 70),
+    ([255, 255, 0], 248),
+    ([200, 100, 50], 130),
+    ([0, 0, 0], 0),
+    ([1, 1, 1], 1),
+    ([16, 16, 16], 16),
+    ([64, 64, 64], 64),
+    ([128, 128, 128], 128),
+    ([255, 255, 255], 255),
+];
+
+/// Holds what `read` makes of a mask of [`GREYS`]' colours (`greys-png`, at `path`) to them:
+/// colours within 8, greys within 1.
+#[cfg(test)]
+pub fn check_greys(path: &str, read: impl Fn(&str, (u32, u32)) -> Result<Vec<u8>, String>) {
+    let width = GREYS.len() * 10;
+    let px = read(path, (width as u32, 10)).unwrap();
+    let got: Vec<u8> = (0..GREYS.len())
+        .map(|band| px[5 * width + band * 10 + 5])
+        .collect();
+    for ((colour, want), got) in GREYS.iter().zip(&got) {
+        let within = if colour.iter().all(|v| *v == colour[0]) {
+            1
+        } else {
+            8
+        };
+        assert!(
+            got.abs_diff(*want) <= within,
+            "{colour:?}: {got}, not {want}"
+        );
+    }
 }
 
 /// The sound tracks `sounds` of a movie of `frames` at `fps`, run on as `tail` says.
