@@ -17490,6 +17490,10 @@ fn checklist_11_a_blended_cue_across_two_regions_is_as_a_plain_one_on_each_and_t
     let mut s = routed_show(ws, "V1:1920x1080,V2:1920x1080", &[(1, "V1"), (2, "V2")]);
     set_monitor(&mut s, stage_id(), true);
     effects_are_drawn(&mut s, &inverted);
+    start(&mut s, 90);
+    s.run(samples(0.1));
+    let bare = display_shows(&mut s, "V1", &[[0.1, 0.5]]).1[0][2];
+    stop_at_once(&mut s, 90);
     let value = Some(MediaRef::new(mask.to_str().unwrap()));
     let property = openlab_core::StageProperty::Mask { value };
     let id = stage_id();
@@ -17509,8 +17513,9 @@ fn checklist_11_a_blended_cue_across_two_regions_is_as_a_plain_one_on_each_and_t
     };
     start(&mut s, 90);
     s.run(samples(0.1));
-    // The mask's first band is red, so dark: seen once its file is read.
-    let dimmed = |s: &mut OfflineShow| display_shows(s, "V1", &[[0.1, 0.5]]).1[0][2] < 100;
+    // The mask's first band is red, about half as light: seen once its file is read.
+    let first = |s: &mut OfflineShow| display_shows(s, "V1", &[[0.1, 0.5]]).1[0][2];
+    let dimmed = |s: &mut OfflineShow| first(s) < bare - 50;
     let masked = (0..3_000).any(|_| {
         s.wait_step();
         dimmed(&mut s)

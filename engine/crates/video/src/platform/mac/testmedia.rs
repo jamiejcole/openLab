@@ -479,7 +479,7 @@ pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
         Some((format, tag.parse::<i64>().ok()?))
     });
     let uti = match tagged.map_or(kind, |(format, _)| format) {
-        "png" | "wide-png" | "tall-png" | "alpha-png" | "tiny-png" => "public.png",
+        "png" | "wide-png" | "tall-png" | "alpha-png" | "tiny-png" | "greys-png" => "public.png",
         "jpeg" => "public.jpeg",
         "tiff" => "public.tiff",
         _ => return Err(format!("unknown still format {kind}")),

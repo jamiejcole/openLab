@@ -168,16 +168,56 @@ impl Image {
             scaler
         };
         let px = self.copy((&scaler).into(), stored)?;
-        let grey = px
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|&[b, g, r, _]| {
-                let light = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
-                u8::try_from((light + 500) / 1000).unwrap_or(u8::MAX)
-            })
+        let greys = Greys::new();
+        let grey = (px.as_chunks::<4>().0.iter())
+            .map(|&[b, g, r, _]| greys.of(r, g, b))
             .collect();
         Ok(turned::<1>(grey, stored, self.orientation))
+    }
+}
+
+/// Colour turned grey as Core Graphics turns a mask's on the Mac: the light it gives (BT.709's
+/// shares of linear light), stored back by the sRGB curve. Tables, so a large mask is quick.
+struct Greys {
+    /// The light of each value of red, green and blue, of 2^24 in all.
+    light: [[u32; 3]; 256],
+    /// The grey for each step of light, [`Self::STEPS`] of them.
+    stored: Vec<u8>,
+}
+
+impl Greys {
+    /// Fine enough that every grey comes back as itself.
+    const STEPS: u32 = 1 << 14;
+    const PER_STEP: u32 = (1 << 24) / Self::STEPS;
+
+    fn new() -> Self {
+        let light = std::array::from_fn(|v| {
+            let v = v as f64 / 255.0;
+            let linear = if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            };
+            [0.2126, 0.7152, 0.0722].map(|share| (linear * share * f64::from(1 << 24)) as u32)
+        });
+        let stored = (0..Self::STEPS)
+            .map(|step| {
+                let linear = (f64::from(step) + 0.5) / f64::from(Self::STEPS);
+                let v = if linear <= 0.003_130_8 {
+                    linear * 12.92
+                } else {
+                    1.055 * linear.powf(1.0 / 2.4) - 0.055
+                };
+                (v * 255.0).round() as u8
+            })
+            .collect();
+        Self { light, stored }
+    }
+
+    fn of(&self, r: u8, g: u8, b: u8) -> u8 {
+        let [[r, ..], [_, g, _], [.., b]] = [r, g, b].map(|v| self.light[usize::from(v)]);
+        let step = ((r + g + b) / Self::PER_STEP) as usize;
+        self.stored.get(step).copied().unwrap_or(u8::MAX)
     }
 }
 
@@ -298,6 +338,17 @@ mod tests {
             blue < red && red < green && green < yellow,
             "{red} {green} {blue} {yellow}"
         );
+    }
+
+    /// A mask's colours are turned to the greys the same mask has on a Mac.
+    #[test]
+    fn a_masks_colours_are_read_as_the_same_greys_on_both_systems() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("greys.png");
+        testmedia::still("greys-png", &file).unwrap();
+        crate::platform::testspec::check_greys(file.to_str().unwrap(), mask);
+        let greys = Greys::new();
+        assert!((0..=255).all(|v| greys.of(v, v, v) == v));
     }
 
     /// A still cut short in its header is damaged, not a file of another kind.
