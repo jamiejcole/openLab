@@ -4904,11 +4904,16 @@ async fn a_stop_is_not_what_a_flooded_port_drops() {
         f.wait_stats("the flood held", |s| s.held_inputs == held)
             .await;
     }
-    for _ in 0..300 {
+    // The listener's queue takes half as many as can be held, and what it drops is counted. All of the
+    // flood is read before a stop is sent: a start read later is not old yet, and takes the stop's room.
+    let (flood, queue) = (300, MAX_HELD_INPUTS / 2);
+    for _ in 0..flood {
         f.udp_send(&msg("/cue/1/start", vec![])).await;
     }
-    f.wait_stats("the queue to overflow", |s| s.udp_dropped > 0)
-        .await;
+    f.wait_stats("the flood to be read", |s| {
+        s.udp_dropped == (flood - queue) as u64
+    })
+    .await;
     f.udp_send(&msg("/desk/panic", vec![])).await;
     f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
     f.control.release();
