@@ -67,6 +67,10 @@ pub struct Effects {
     /// frames; negative: earlier), the disk having starved them or their device's clock having
     /// drifted from the master's: a Video cue's picture follows its sound.
     pub late: Vec<(RunId, SampleTime, i64)>,
+    /// Voices of Video cues that go on from a point of their picture's plan (a seek), from the
+    /// sample they start on, so many frames into the action's own time: whatever put that start
+    /// off (a stream slow to fill, a pause), the picture goes on from there with them.
+    pub began: Vec<(RunId, SampleTime, SampleTime)>,
     /// What a Video cue's picture tells of its run's length, end and devamp: handed on at once
     /// (`None`) or once that sample has passed. Kept apart from what the voices report, so
     /// those reports of a Video cue's voice can be dropped wherever they were made: the

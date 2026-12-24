@@ -1475,3 +1475,129 @@ fn a_pause_in_a_movies_first_block_holds_picture_and_sound_on_one_sample() {
         assert_eq!(heard[from..from + 400], unpaused[was..was + 400]);
     }
 }
+
+/// What the operator does, in the sweep below.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Did {
+    Seek,
+    Pause,
+    Resume,
+    Block,
+}
+
+/// Every order of up to `most` things done, each of them doing something: no pause of a paused
+/// show, no resume of a playing one.
+fn orders(most: usize) -> Vec<Vec<Did>> {
+    let mut all = vec![vec![]];
+    let mut from = 0;
+    for _ in 0..most {
+        let to = all.len();
+        for i in from..to {
+            let paused = (all[i].iter().rev())
+                .find(|d| matches!(d, Did::Pause | Did::Resume))
+                .is_some_and(|d| *d == Did::Pause);
+            let turn = if paused { Did::Resume } else { Did::Pause };
+            for did in [Did::Seek, turn, Did::Block] {
+                let next = [&all[i][..], &[did]].concat();
+                all.push(next);
+            }
+        }
+        from = to;
+    }
+    all
+}
+
+/// Starts both movies, does as `order` says and lets them play on: the frames their pictures are on
+/// and those their sounds are, if they differ.
+fn drift(s: &mut OfflineShow, gate: &WriterGate, order: &[Did]) -> Option<String> {
+    let told = gate.written().len();
+    gate.pause();
+    start(s, 1);
+    s.run(BLOCK);
+    gate.resume();
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0));
+    for did in order {
+        match did {
+            // Of the second alone: the first is held or goes on beside it.
+            Did::Seek => {
+                s.transport(TransportAction::Seek {
+                    cue: id(2),
+                    position: 0.25,
+                });
+            }
+            Did::Pause => {
+                s.transport(TransportAction::PauseAll);
+            }
+            Did::Resume => {
+                s.transport(TransportAction::ResumeAll);
+            }
+            Did::Block => s.run(BLOCK),
+        }
+    }
+    s.transport(TransportAction::ResumeAll);
+    // Past the crossfade of the last seek, which waits for that of the one before.
+    s.run(30 * BLOCK);
+    // The last sample heard, and the frame of each movie its picture is on then.
+    let last = s.rendered() - 1;
+    s.transport(TransportAction::HardStopAll);
+    s.run(BLOCK);
+    let mark = (1 << 52) + told as u64;
+    (s.control()).send_stage_picture(ToStage::Unload { picture: mark });
+    let mark = encode(&ToStage::Unload { picture: mark }).unwrap();
+    assert!(s.wait_for(|_| gate.written().iter().rev().any(|l| l == mark.trim_end())));
+    let mut plays: BTreeMap<u64, i64> = BTreeMap::new();
+    for line in &gate.written()[told..] {
+        let line = openlab_core::stage_link::decode_to_stage(line.as_bytes());
+        if let ToStage::Play {
+            picture, at, into, ..
+        } = line.unwrap()
+        {
+            let into = (into * f64::from(RATE)).round() as i64;
+            plays.insert(picture, into + last as i64 - at as i64);
+        }
+    }
+    let shown: Vec<i64> = plays.into_values().collect();
+    let heard: Vec<i64> = (0..2)
+        .map(|out| (s.audio()[last as usize * 2 + out] * 32768.0).round() as i64 - 1)
+        .collect();
+    (shown != heard).then(|| format!("{order:?}: {shown:?}, {heard:?}"))
+}
+
+/// Two movies started together, the second a part of a block after the first, both as soon as a
+/// slow stage host has opened them; then every order of seeks, pauses, resumes and blocks. Once all
+/// play again, each picture is on the very frame its sound is.
+#[test]
+fn a_movies_picture_is_where_its_sound_is_after_any_seeks_pauses_and_resumes() {
+    let path = file(
+        "m4a",
+        include_bytes!("../../../audio/tests/fixtures/ramp.m4a"),
+    );
+    let mut first = video_cue(1, &path, json!([]));
+    first.continue_mode = ContinueMode::AutoContinue;
+    first.post_wait = secs(40);
+    let mut second = video_cue(2, &path, json!([]));
+    second.kind.levels_mut().unwrap().crosspoints[0].output = 1;
+    let cues = vec![first, second];
+
+    let mut apart = Vec::new();
+    let orders = orders(5);
+    // A new show now and then: all that is told to a stage host is read again after each order.
+    for batch in orders.chunks(12) {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, clock) = (WriterGate::default(), HandClock::new());
+        let built = status(None, EffectsState::Drawn, None);
+        let (ws, mut c) = staged(cues.clone(), dir.path(), true, &built, &gate, &clock);
+        // Nothing stands by open, so each start waits for the stage host.
+        c.prime_cues = 0;
+        let mut s = show_with(ws, c);
+        assert!(s.wait_for(|c| c.stage_host_pid().is_some()));
+        s.wait_for_pictures(false);
+        apart.extend(batch.iter().filter_map(|order| drift(&mut s, &gate, order)));
+    }
+    let (n, of) = (apart.len(), orders.len());
+    apart.truncate(12);
+    assert!(
+        n == 0,
+        "{n} of {of} apart (order, shown, heard): {apart:#?}"
+    );
+}

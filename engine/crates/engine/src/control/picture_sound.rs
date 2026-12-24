@@ -252,6 +252,7 @@ impl DocCx<'_> {
         fx.reprobe.append(&mut own.reprobe);
         fx.warnings.append(&mut own.warnings);
         fx.late.append(&mut own.late);
+        fx.began.append(&mut own.began);
         fx.hand_overs.append(&mut own.hand_overs);
     }
 

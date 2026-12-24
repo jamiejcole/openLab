@@ -4275,6 +4275,32 @@ impl DocCx<'_> {
         }
     }
 
+    /// The run's sound goes on from sample `at`, `own` frames into the action's own time, wherever
+    /// the plan has its picture by then: it goes on from there with it. What a picture on the
+    /// video clock was moved by its display since is its own; its sound is slipped to it.
+    pub(super) fn picture_began(
+        &mut self,
+        run: RunId,
+        at: SampleTime,
+        own: SampleTime,
+        feedback: &mut Vec<Input>,
+    ) {
+        let id = self.eng.pictures.find(self.doc.id, run);
+        let Some(l) = id.and_then(|id| self.eng.pictures.live.get(&id)) else {
+            return;
+        };
+        let (Some(plan), Some((Some(_), _))) = (&l.plan, l.motion) else {
+            return;
+        };
+        let pictured = l.paced.as_ref().map_or(0, |p| p.pictured);
+        let ahead = signed(plan.into, own)
+            .saturating_add(signed(at, plan.at))
+            .saturating_add(pictured);
+        if ahead != 0 {
+            self.picture_late(run, at, ahead, feedback);
+        }
+    }
+
     /// Each of this doc's playing pictures follows its sound's clock (the sound is the clock): a
     /// voice on a device other than the primary plays as much more (or less) than the master
     /// clock counts as that device's clock drifts from the master's, so once the drift its

@@ -1147,12 +1147,11 @@ impl Voices {
                 // A moved voice's delay starts at the difference between the core's count and
                 // its own (`relocate`); a start held up adds the hold.
                 r.delay = r.delay.saturating_add(signed_diff(at, start));
-                // A Video cue's sound moved by a seek swaps in after the sample its picture
-                // moved on (its stream was slow to fill): the sound is the clock, so the
-                // picture is put back by as much and the two go on together.
-                if r.moved && !r.relocated && r.rest.is_some() && at > start {
-                    let late = i64::try_from(at - start).unwrap_or(i64::MAX);
-                    fx.late.push((run, at, late));
+                // A Video cue's sound moved by a seek may start long after the sample its
+                // picture moved on (its stream was slow to fill, or a pause came between): the
+                // sound is the clock, so the picture is put where the sound starts.
+                if r.moved && !r.relocated && !handed_over && r.rest.is_some() {
+                    fx.began.push((run, at, r.offset));
                 }
                 // A hand-over swaps in on its own sample (`at == start`): its picture takes the
                 // edited plan there.

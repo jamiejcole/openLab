@@ -31,4 +31,6 @@ ffmpeg -v error -y -f lavfi -i "$onset" -c:a aac -b:a 128k -use_editlist 0 tone-
 # the seek index's checkpoints in the silence verify at any alignment (L-R7).
 silence="aevalsrc='if(lt(n,132300),0,0.5*sin(2*PI*440*(n-132300)/44100))|if(lt(n,132300),0,0.25*sin(2*PI*1000*(n-132300)/44100))':s=44100:d=4"
 ffmpeg -v error -y -f lavfi -i "$silence" -c:a flac silence-lead.flac
+# Each sample says which frame it is (frame n is (n + 1) / 32768), 2 s at 8 kHz, lossless.
+ffmpeg -v error -y -f lavfi -i "aevalsrc='(n+1)/32768':s=8000:d=2" -sample_fmt s16p -c:a alac ramp.m4a
 rm -f "$tmp" "$src"
