@@ -415,6 +415,10 @@ impl Platform for Mac {
         self.media.remove(&picture);
     }
 
+    fn graphics_memory(&self) -> Option<u64> {
+        self.gpu.as_ref().ok()?.device().memory()
+    }
+
     fn draws_effects(&self) -> bool {
         self.gpu.is_ok()
     }

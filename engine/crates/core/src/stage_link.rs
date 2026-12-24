@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 29;
+pub const LINK_VERSION: u32 = 30;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -625,6 +625,11 @@ pub enum FromStage {
         /// Absent: no; it is then sent none.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         effects: bool,
+        /// How many bytes of graphics memory the system lets it use without a loss of speed.
+        /// Absent: it cannot tell, or it draws without a graphics card. The engine then opens no
+        /// picture ahead for auditions.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<u64>,
     },
     /// The connected displays, sent right after `hello` (an empty list too) and again on every
     /// change.
@@ -1811,6 +1816,7 @@ mod tests {
                 pid: 42,
                 video: true,
                 effects: true,
+                memory: Some(4 << 30),
             },
             FromStage::Displays {
                 displays: vec![Display {

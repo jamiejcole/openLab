@@ -46,6 +46,12 @@ impl Device {
         ))
     }
 
+    /// How many bytes this process may keep on the device before it slows down, as Metal
+    /// recommends.
+    pub fn memory(&self) -> Option<u64> {
+        Some(self.0.recommendedMaxWorkingSetSize()).filter(|bytes| *bytes > 0)
+    }
+
     /// Writes the whole of `texture` (`width` x `height`) from `bytes`, rows of `stride` bytes.
     ///
     /// # Safety

@@ -1009,6 +1009,7 @@ impl DocCx<'_> {
                 Request::SetAlwaysAudition { on } => {
                     if self.doc.always_audition != on {
                         self.doc.always_audition = on;
+                        self.eng.audition_ahead_due();
                         self.doc.warnings_dirty = true;
                         self.document();
                     }

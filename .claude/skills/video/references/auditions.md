@@ -17,7 +17,15 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - A step added to the show's pictures (tick, edits, closing, a stop of everything) needs its counterpart through `each_audition_place`, or auditions miss it.
 - Ids of pictures and sequences are numbered from the table (`Pictures::numbered`): the show's stage host names a picture, and its id says whose it is; a sound waiting with a sequence is found by the table that began it.
 - `Outputs` shares the clock told with the show's table, so the one stage host's clock never goes back.
-- Nothing is opened ahead for auditions, and none takes a picture opened ahead for the show.
+- No audition takes a picture opened ahead for the show; theirs are in a table of their own (below).
+
+## Opened ahead (always audition)
+- While a doc's always audition is on and pictures are auditioned in windows, the next cue with a picture near the active list's playhead (`next_pictures`) is open on the auditions' stage host, which is started for it; no window opens. One a doc, by the show's prime code turned to `Windows` (`open_ahead_for_audition`).
+- **The show comes first** (`open_ahead_for_auditions`, once a wake after every doc): one stands by only while the show rests (`show_at_rest`: its stage host up, no picture of it opening, waiting for a probe or on trial, no doc left to prime). Else it is let go on that wake, and opened again after.
+- Graphics memory: only while it and all that the show and the auditions have open or ahead take at most a quarter (`AHEAD_PART`) of what the show's stage host may use (`hello`'s `memory`: Metal's recommended working set, Direct3D's budget). Not told, or a software renderer: none. `picture_bytes` is an estimate.
+- Let go with always audition off, the row changed, its cue deleted, or another cue next. Never on the show's stage host (row `unchanged` or a stage): it would take the show's decoders and room.
+- Its sound is not primed: only the picture is there at once.
+- The stage host stopping takes it. One that was opening then is not opened ahead again, and a crash counts for its file as an audition's does; its Audition GO opens it.
 
 ## The auditions' stage host
 - Same program and settings as the show's (`ControlConfig::stage_host`; `audition_host` in tests), started by the first audition in a window or by `set_audition_windows`; starts wait until it is up, with the sounds of their sequence.

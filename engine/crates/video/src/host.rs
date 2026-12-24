@@ -1060,6 +1060,11 @@ pub trait Platform {
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         Vec::new()
     }
+    /// How many bytes of graphics memory this process may use without a loss of speed, as the
+    /// system says; `None` if it does not, or if no graphics card draws here.
+    fn graphics_memory(&self) -> Option<u64> {
+        None
+    }
     /// Whether this computer can draw effects and blend modes, once what draws them is built.
     fn draws_effects(&self) -> bool {
         false
@@ -2272,6 +2277,7 @@ impl<P: Platform> Host<P> {
                     video: self.platform.video(),
                     // Without, the engine sends none, and says that they are not drawn.
                     effects,
+                    memory: self.platform.graphics_memory(),
                 });
                 if version != LINK_VERSION {
                     return Flow::Quit;
@@ -3425,6 +3431,9 @@ pub(crate) mod tests {
     }
 
     impl Platform for Fake {
+        fn graphics_memory(&self) -> Option<u64> {
+            Some(1 << 30)
+        }
         fn draws_effects(&self) -> bool {
             !self.no_effects
         }
@@ -5778,7 +5787,14 @@ pub(crate) mod tests {
             },
             &mut out,
         );
-        assert!(matches!(out[0], FromStage::Hello { video: true, .. }));
+        assert!(matches!(
+            out[0],
+            FromStage::Hello {
+                video: true,
+                memory: Some(0x4000_0000),
+                ..
+            }
+        ));
         // The only display is the main one.
         assert_eq!(
             out[1],
