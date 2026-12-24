@@ -724,12 +724,12 @@ impl Show {
             let since = Instant::now();
             let ended = match self.linked(&mut peer).await {
                 Over::Left(asked) => {
-                    self.left(&asked);
+                    self.left(&asked).await;
                     let _ = timeout(LEAVE_WAIT, peer.leave()).await;
                     return;
                 }
-                Over::Ended(end) => return self.ended(end),
-                Over::Dropped(Ended::Bye(why)) => return self.ended(end_of(why)),
+                Over::Ended(end) => return self.ended(end).await,
+                Over::Dropped(Ended::Bye(why)) => return self.ended(end_of(why)).await,
                 Over::Dropped(Ended::Lost(why)) => why.to_string(),
                 Over::Dropped(Ended::Silent) => "nothing was heard from it".to_owned(),
             };
@@ -747,9 +747,9 @@ impl Show {
             self.log(format!("the link to {} dropped: {ended}", self.listed.host));
             peer = match self.link_again().await {
                 Ok(peer) => peer,
-                Err(Over::Left(asked)) => return self.left(&asked),
-                Err(Over::Ended(end)) => return self.ended(end),
-                Err(Over::Dropped(_)) => return self.ended(RemoteEnd::Unreachable),
+                Err(Over::Left(asked)) => return self.left(&asked).await,
+                Err(Over::Ended(end)) => return self.ended(end).await,
+                Err(Over::Dropped(_)) => return self.ended(RemoteEnd::Unreachable).await,
             };
             self.log(format!("the link to {} is back", self.listed.host));
         }
@@ -1074,29 +1074,36 @@ impl Show {
     }
 
     /// The show computer ended it, or it could not be got back.
-    fn ended(mut self, reason: RemoteEnd) {
+    async fn ended(mut self, reason: RemoteEnd) {
         self.log(format!(
             "the show on {} is over: {reason:?}",
             self.listed.host
         ));
         self.listed
             .deliver(self.state(RemoteLink::Ended { reason }));
-        self.settle();
+        self.settle().await;
     }
 
-    fn left(mut self, asked: &Asked) {
-        self.settle();
+    async fn left(mut self, asked: &Asked) {
+        self.settle().await;
         asked.answer(Outcome::Ok(OkBody::default()));
         self.log(format!("left the show on {}", self.listed.host));
     }
 
     /// Answers everything that was asked for. Dropping the show then closes its windows.
-    fn settle(&mut self) {
+    async fn settle(&mut self) {
         self.outbox.fail();
-        self.from_app.close();
-        while let Ok(message) = self.from_app.try_recv() {
-            message.too_late();
-        }
+        turn_away(&mut self.from_app).await;
+    }
+}
+
+/// Takes no more from the windows, and answers everything they had sent. A message that has its
+/// place in the queue but is not in it yet is waited for, where `try_recv` would find it empty;
+/// a window's handle that lives on holds nothing up, as the closed queue gives out no more places.
+async fn turn_away(from_app: &mut mpsc::UnboundedReceiver<FromApp>) {
+    from_app.close();
+    while let Some(message) = from_app.recv().await {
+        message.too_late();
     }
 }
 
