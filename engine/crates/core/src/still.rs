@@ -164,6 +164,11 @@ impl StillParts {
         }
     }
 
+    /// Bytes of the picture that have come.
+    pub fn arrived(&self) -> usize {
+        self.pixels.len()
+    }
+
     /// Takes in the answer to [`Self::request`].
     pub fn take(&mut self, piece: &StillPiece) -> StillTaken {
         let Some(bytes) = piece.bytes() else {

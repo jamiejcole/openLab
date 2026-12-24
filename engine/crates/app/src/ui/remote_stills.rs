@@ -42,7 +42,8 @@ struct Place {
 struct Shown {
     place: Place,
     probe: ProbeReport,
-    /// Nothing can come of asking: the file is missing, or the link is down.
+    /// Nothing can come of asking: the file is missing, its disk does not answer, or the link is
+    /// down.
     held: bool,
     /// The show is in Show Mode, in which no new picture is made.
     show_mode: bool,
@@ -88,14 +89,15 @@ fn shared(ctx: &egui::Context) -> Shared {
 }
 
 /// The picture of `cue`'s file `media`, which the show computer read to be `probe`, once it is
-/// here; what is to be asked goes to `out`. `missing`: the show computer reports the file missing
-/// or its disk not answering, so nothing is drawn.
+/// here; what is to be asked goes to `out`. `missing`: the show computer reports the file missing,
+/// so nothing is drawn. `stalled`: it reports a disk not answering, so nothing is asked, and what
+/// is here is drawn.
 pub fn picture(
     ctx: &egui::Context,
     doc: &Doc,
     cue: CueId,
     (media, probe): (&str, &ProbeReport),
-    missing: bool,
+    (missing, stalled): (bool, bool),
     out: &mut Vec<Do>,
 ) -> Option<TextureHandle> {
     let stills = shared(ctx);
@@ -107,7 +109,7 @@ pub fn picture(
             media: media.to_owned(),
         },
         probe: probe.clone(),
-        held: missing || doc.link_down(),
+        held: missing || stalled || doc.link_down(),
         show_mode: doc.show_mode_there(),
     };
     let place = now.place.clone();
@@ -234,10 +236,12 @@ impl Stills {
     }
 }
 
-/// How many pictures are kept, and how many requests are unanswered (tests).
+/// How many pictures are kept, how many requests are unanswered, and the bytes that have come of
+/// pictures on their way (tests).
 #[doc(hidden)]
-pub fn counts(ctx: &egui::Context) -> (usize, usize) {
+pub fn counts(ctx: &egui::Context) -> (usize, usize, usize) {
     let stills = shared(ctx);
     let stills = stills.lock().unwrap_or_else(PoisonError::into_inner);
-    (stills.kept.len(), stills.unanswered.values().sum())
+    let coming = stills.previews.values().map(|p| p.parts.arrived()).sum();
+    (stills.kept.len(), stills.unanswered.values().sum(), coming)
 }

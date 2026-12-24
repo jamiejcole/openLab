@@ -634,8 +634,8 @@ pub fn inside<'a>(
     // Another computer's file is not here, and a file of the same path would be another.
     if doc.is_remote() {
         let picture = file.zip(probe).and_then(|file| {
-            let held = missing || stalled;
-            remote_stills::picture(painter.ctx(), doc, cue.id, file, held, out)
+            let kept_back = (missing, stalled);
+            remote_stills::picture(painter.ctx(), doc, cue.id, file, kept_back, out)
         });
         return picture.map_or(Inside::Nothing, Inside::Frame);
     }

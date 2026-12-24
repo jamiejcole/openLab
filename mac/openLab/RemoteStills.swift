@@ -112,6 +112,8 @@ final class RemoteStills {
     /// The one used longest ago first.
     private var kept: [(place: Place, still: String, image: NSImage)] = []
     private(set) var unanswered = 0
+    /// Bytes that have come of the picture on its way (tests).
+    private(set) var arrived = 0
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
     var count: Int { kept.count }
@@ -129,6 +131,7 @@ final class RemoteStills {
     func fetch(_ place: Place, _ ask: Ask) async -> Found {
         var parts = StillParts(have: kept.first { $0.place == place }?.still)
         var refused = 0
+        arrived = 0
         while true {
             while unanswered >= Self.mostUnanswered, !Task.isCancelled {
                 await withCheckedContinuation { waiting.append($0) }
@@ -142,7 +145,9 @@ final class RemoteStills {
             guard !Task.isCancelled else { return .unchanged }
             switch answer {
             case .success(let piece):
-                switch parts.take(piece) {
+                let taken = parts.take(piece)
+                arrived = parts.from
+                switch taken {
                 case .more: continue
                 case .same: return .unchanged
                 case .nothing: return drop(place)

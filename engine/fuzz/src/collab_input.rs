@@ -2,11 +2,15 @@
 
 //! The collaboration link's fuzz body: arbitrary bytes as what a stranger may send inside the
 //! TLS session, either way round, as what the network says of shared shows, as the pieces of a
-//! cue's picture, and what a damaged key file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
-//! back to itself. Shared with the engine's `fuzz_protocol` test.
+//! cue's picture, and what a damaged key file may hold. Never a panic, never more held than a frame
+//! and one read, and what decodes encodes back to itself. Shared with the engine's `fuzz_protocol` test.
 
-use openlab_core::protocol::{Outcome, ResultData, ServerMessage, decode_server};
-use openlab_core::{MAX_STILL_SIDE, StillParts, StillPiece, StillTaken, guest_message};
+use openlab_core::first_frame::FirstFrame;
+use openlab_core::protocol::{Outcome, Request, ResultData, ServerMessage, decode_server};
+use openlab_core::{
+    CueId, MAX_STILL_SIDE, STILL_PIECE_BYTES, Still, StillParts, StillPiece, StillTaken,
+    guest_message,
+};
 use openlab_engine::net::collab::{
     Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES, MAX_PART_FRAME_BYTES, Packet,
     read_announcement, write_announcement,
@@ -22,6 +26,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     decode(data)?;
     announced(data)?;
     picture(data)?;
+    fetched(data)?;
     let _ = Identity::from_pkcs8(data.to_vec());
     Ok(())
 }
@@ -63,7 +68,7 @@ fn picture(data: &[u8]) -> Result<(), String> {
         let told = std::str::from_utf8(line).ok().and_then(told_piece);
         let piece = told.unwrap_or_else(|| made_piece(line));
         if let Some(bytes) = piece.bytes()
-            && bytes.len() > openlab_core::STILL_PIECE_BYTES
+            && bytes.len() > STILL_PIECE_BYTES
         {
             return Err(format!("a piece of {} bytes", bytes.len()));
         }
@@ -77,6 +82,73 @@ fn picture(data: &[u8]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What became of the pictures [`fetched`] had put together.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Fetched {
+    /// Whole pictures of more than one piece.
+    pub joined: usize,
+    /// Pictures begun again as the file changed on the way.
+    pub begun_again: usize,
+}
+
+/// A computer asks another for a picture of several pieces, and the bytes say what it answers each
+/// time: the piece asked for, of this picture or of the one that took its place, or that piece
+/// moved or damaged. A whole picture is one of the two, unless a byte of it was changed on the way.
+pub fn fetched(data: &[u8]) -> Result<Fetched, String> {
+    let at = |i: usize| data.get(i).copied().unwrap_or(0);
+    // From one piece to five.
+    let picture = |digit: &str, height: u8| {
+        let height = u32::from(height % 48) + 1;
+        let pixels = (0..MAX_STILL_SIDE * height * 4).map(|i| (i % 251) as u8 ^ at(0));
+        let frame = FirstFrame::new(MAX_STILL_SIDE, height, pixels.collect())?;
+        Some((Still::new(digit.repeat(32), &frame)?, frame))
+    };
+    let (Some(first), Some(second)) = (picture("a", at(1)), picture("b", at(2))) else {
+        return Err("the pictures could not be made".into());
+    };
+    let mut parts = StillParts::default();
+    let mut done = Fetched::default();
+    let mut damaged = false;
+    for step in data.iter().skip(3).take(64) {
+        let before = parts.arrived();
+        let Request::CueStill { have, from, .. } = parts.request(CueId(Default::default())) else {
+            return Err("it asks for something else".into());
+        };
+        let (host, _) = if step & 1 == 0 { &first } else { &second };
+        let mut piece = host.piece(have.as_deref(), from);
+        match step >> 4 {
+            1 => piece.from = piece.from.wrapping_add(STILL_PIECE_BYTES as u32),
+            2 => piece.from = piece.from.wrapping_add(u32::from(*step)),
+            3 => drop(piece.pixels.pop()),
+            4 => piece.pixels.clear(),
+            5 => piece.height = piece.height.wrapping_add(1),
+            6 if !piece.pixels.is_empty() => {
+                piece.pixels.replace_range(..1, "A");
+                damaged = true;
+            }
+            _ => {}
+        }
+        match parts.take(&piece) {
+            StillTaken::Whole(id, frame) => {
+                let known = [&first, &second].into_iter().find(|(s, _)| s.id() == id);
+                let same = known.is_some_and(|(_, whole)| *whole == frame);
+                if !same && !damaged {
+                    return Err(format!("another picture was made of {id}"));
+                }
+                done.joined += usize::from(before > 0);
+                (parts, damaged) = (StillParts::new(Some(id)), false);
+            }
+            StillTaken::More => {
+                let now = parts.arrived();
+                done.begun_again += usize::from(before > 0 && now <= before);
+            }
+            StillTaken::Same => {}
+            StillTaken::Nothing => (parts, damaged) = (StillParts::default(), false),
+        }
+    }
+    Ok(done)
 }
 
 /// The piece a computer's answer holds, once it has passed the filter for guests.

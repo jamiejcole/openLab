@@ -13,6 +13,7 @@ use eframe::egui::{Rect, Shape, TextureId, Vec2, vec2};
 use openlab_app::geometry::geometry_mut;
 use openlab_app::ui::remote_stills;
 use openlab_core::first_frame::FirstFrame;
+use openlab_core::protocol::WireWarning;
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{Cue, PlayCount};
 use openlab_engine::control::still_reader::to_send;
@@ -148,13 +149,13 @@ impl Pair {
             .map_or(0, |starts| starts.lines().count())
     }
 
-    /// Until some of a picture of 35 pieces is at Laptop: at most one is asked for in each frame.
+    /// Until some of a picture of 35 pieces has come to Laptop, and not all.
     fn until_on_its_way(&mut self) {
-        let mut frames = 0;
-        self.until("some of it is there", |b, _| {
-            frames += usize::from(b.dir.path().join("starts").exists());
-            frames >= 8
+        self.until("some of it is there", |_, l| {
+            remote_stills::counts(&l.h.ctx).2 > 0
         });
+        let (kept, _, arrived) = remote_stills::counts(&self.laptop.h.ctx);
+        assert!(kept == 0 && arrived < 320 * 320 * 4, "{arrived} bytes");
     }
 
     fn until_drawn(&mut self, picture: &FirstFrame) {
@@ -367,6 +368,40 @@ fn flow_6_a_missing_file_is_an_outline_until_it_is_put_back() {
     pair.until_drawn(&picture);
 }
 
+/// A disk on the host stops answering, as its warning says: the picture that is here stays, nothing
+/// is asked for, and what is not here comes once the disk answers.
+#[test]
+fn a_picture_stays_while_the_hosts_disk_does_not_answer() {
+    let mut pair = Pair::with_pictures();
+    let (seen, new) = (colour_of(61), colour_of(62));
+    pair.file("seen.png", &png(640), &seen);
+    pair.file("new.png", &png(640), &new);
+    pair.add_video(10, "seen.png");
+    pair.add_video(11, "new.png");
+    pair.until_read(10..=11);
+    pair.geometry(10);
+    pair.until_drawn(&seen);
+    let warn = |s: &mut Screen, codes: &[&str]| {
+        let notice = |code: &&str| WireWarning::notice(code, "it does not answer".into(), None);
+        let warnings = codes.iter().map(notice).collect();
+        let app = s.h.state_mut();
+        let key = app.windows()[0].key;
+        let doc = app.client.doc_mut(key).unwrap();
+        doc.receive(ServerMessage::Warnings { warnings });
+        s.settle();
+    };
+    warn(&mut pair.laptop, &["media_volume_not_responding"]);
+    assert_eq!(drawn_still(&pair.laptop).unwrap().0, name_of(&seen));
+    pair.geometry(11);
+    assert!(outlined(&pair.laptop, "new.png"));
+    pair.geometry(10);
+    assert_eq!(drawn_still(&pair.laptop).unwrap().0, name_of(&seen));
+    assert_eq!(remote_stills::counts(&pair.laptop.h.ctx).1, 0, "not asked");
+    pair.geometry(11);
+    warn(&mut pair.laptop, &[]);
+    pair.until_drawn(&new);
+}
+
 /// Flow 7: The file is replaced under its name: selecting another cue and coming back shows the new
 /// picture.
 #[test]
@@ -491,8 +526,9 @@ fn flow_8_a_link_dropped_on_the_way_leaves_no_half_picture() {
     assert_eq!(pair.made(), 1);
 }
 
-/// Flow 9: Show Mode on the host, the inspector in a window of its own as it is hidden otherwise: a cue seen before keeps its picture, one never seen shows its
-/// outline and nothing is read for it; leaving Show Mode brings it.
+/// Flow 9: Show Mode on the host, the inspector in a window of its own as it is hidden otherwise: a
+/// cue seen before keeps its picture, one never seen shows its outline and nothing is read for it;
+/// leaving Show Mode brings it.
 #[test]
 fn flow_9_in_show_mode_only_pictures_already_there_are_shown() {
     let mut pair = Pair::with_pictures();

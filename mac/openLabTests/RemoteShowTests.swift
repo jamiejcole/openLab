@@ -2229,6 +2229,8 @@ extension RemoteShowTests {
         let (_, remote, _) = try await joinedVideo()
         await geometry(Self.still, remote)
         let preview = remote.inspector.geometry.thumbnail
+        await assertEventually("some of it is there") { remote.inspector.remoteStills.arrived > 0 }
+        XCTAssertNil(preview.image, "and not all")
         try link(remote, up: false)
         await assertEventually("the banner") { remote.store.isLinkDown && remote.inspector.mediaFrameTask == nil }
         XCTAssertNil(preview.image)
@@ -2265,7 +2267,8 @@ extension RemoteShowTests {
     func testStills10GoAndStopActWithAPictureOnItsWay() async throws {
         let (host, remote, _) = try await joinedVideo(control: true)
         await geometry(Self.still, remote)
-        XCTAssertNotNil(remote.inspector.mediaFrameTask, "it is on its way")
+        await assertEventually("some of it is there") { remote.inspector.remoteStills.arrived > 0 }
+        XCTAssertNil(remote.inspector.geometry.thumbnail.image, "and not all")
         try laptop.pressSpace()
         await assertEventually("GO") { host.store.cueStates.values.contains { $0.state == .running } }
         try laptop.pressEscape()

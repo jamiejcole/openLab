@@ -3741,7 +3741,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 76);
+    assert_eq!(all_requests().len(), 77);
 }
 
 #[test]
