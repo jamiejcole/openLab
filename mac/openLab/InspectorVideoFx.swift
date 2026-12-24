@@ -45,7 +45,8 @@ class PictureEffectsPanel: NSObject {
             v.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
         }
         let share = side.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 1 / 6)
-        share.priority = NSLayoutConstraint.Priority(700)
+        // Under what keeps the window its size: at the column's least width, a sixth would ask for a wider tab.
+        share.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
         NSLayoutConstraint.activate([
             side.widthAnchor.constraint(greaterThanOrEqualToConstant: LevelsPanel.sideWidth), share,
         ])
