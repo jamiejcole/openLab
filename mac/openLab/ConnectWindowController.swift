@@ -281,13 +281,6 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         foundLabel.textColor = .secondaryLabelColor
         foundLabel.setAX("\(Self.id)-found-state")
         foundLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        foundLabel.translatesAutoresizingMaskIntoConstraints = false
-        foundScroll.addSubview(foundLabel)
-        NSLayoutConstraint.activate([
-            foundLabel.centerXAnchor.constraint(equalTo: foundScroll.centerXAnchor),
-            foundLabel.centerYAnchor.constraint(equalTo: foundScroll.centerYAnchor),
-            foundLabel.widthAnchor.constraint(lessThanOrEqualTo: foundScroll.widthAnchor, constant: -26),
-        ])
 
         hostsTable.doubleAction = #selector(hostActivated)
         let scroll = list(hostsTable, id: "recent")
@@ -295,12 +288,6 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         emptyLabel.textColor = .secondaryLabelColor
         emptyLabel.setAX("\(Self.id)-recent-none")
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(emptyLabel)
-        NSLayoutConstraint.activate([
-            emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-            emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-        ])
 
         let stack = NSStackView(views: [
             lead, heading("found"), foundScroll, form, messageLabel, buttons, heading("recent"), scroll, forgetButton,
@@ -312,6 +299,16 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
         for v in [lead, foundScroll, form, messageLabel, buttons, scroll] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true
+        }
+        // Over the lists, not in them: a scroll view gives a subview of its own no place by constraints.
+        for (label, list) in [(foundLabel, foundScroll), (emptyLabel, scroll)] {
+            label.translatesAutoresizingMaskIntoConstraints = false
+            stack.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.centerXAnchor.constraint(equalTo: list.centerXAnchor),
+                label.centerYAnchor.constraint(equalTo: list.centerYAnchor),
+                label.widthAnchor.constraint(lessThanOrEqualTo: list.widthAnchor, constant: -26),
+            ])
         }
         return stack
     }

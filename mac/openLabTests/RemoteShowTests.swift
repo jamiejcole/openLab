@@ -663,7 +663,23 @@ final class RemoteShowTests: XCTestCase {
             XCTAssertEqual(connect.foundLabel.stringValue, loc(words))
             XCTAssertEqual(addressFrame(), before)
             XCTAssertLessThanOrEqual(connect.foundLabel.frame.height, ConnectWindowController.foundHeight)
+            try assertWhole(connect.foundLabel, over: connect.foundTable)
         }
+        // The other list's line, with no computer joined before.
+        XCTAssertFalse(connect.emptyLabel.isHidden)
+        try assertWhole(connect.emptyLabel, over: connect.hostsTable)
+    }
+
+    /// `label` stands in the middle of `table`'s list, as wide as its words need, inside it.
+    private func assertWhole(_ label: NSTextField, over table: NSTableView, line: UInt = #line) throws {
+        let list = try XCTUnwrap(table.enclosingScrollView, line: line)
+        let (words, box) = (label.convert(label.bounds, to: nil), list.convert(list.bounds, to: nil))
+        XCTAssertTrue(box.contains(words), "\(words) in \(box)", line: line)
+        XCTAssertEqual(words.midX, box.midX, accuracy: 1, line: line)
+        XCTAssertEqual(words.midY, box.midY, accuracy: 1, line: line)
+        let needed = label.sizeThatFits(NSSize(width: words.width, height: .greatestFiniteMagnitude))
+        XCTAssertGreaterThan(words.width, 60, line: line)
+        XCTAssertGreaterThanOrEqual(words.height, needed.height - 1, line: line)
     }
 
     func testTheAppSaysWhatItLooksForOnTheNetwork() {
