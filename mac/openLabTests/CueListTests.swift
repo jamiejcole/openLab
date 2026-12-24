@@ -5977,6 +5977,239 @@ final class PlayheadFlowTests: XCTestCase {
     }
 }
 
+// MARK: Cues aimed at a cue list or cart (issue #1010), each test by the flows it covers
+
+/// Main holds the acting cues and a Wait after them; the list Effects (number E) holds the Waits Rain, Thunder and
+/// Wind and is open in the sidebar's tree, whose marks say what plays there while Main stays on screen.
+extension PlayheadFlowTests {
+    private static let effects: ModelID = "00001010-0000-4000-8000-0000000000e1"
+    private static let rain: ModelID = "00001010-0000-4000-8000-000000000011"
+    private static let thunder: ModelID = "00001010-0000-4000-8000-000000000012"
+    private static let wind: ModelID = "00001010-0000-4000-8000-000000000013"
+    private static let after: ModelID = "00001010-0000-4000-8000-000000000020"
+    private static func act(_ n: Int) -> ModelID { ModelID("00001010-0000-4000-8000-00000000000\(n)") }
+
+    private func order(_ commands: Command..., line: UInt = #line) async {
+        for command in commands {
+            if case .failure(let error) = await store.send(command: command) {
+                XCTFail("\(command): \(error)", line: line)
+            }
+        }
+    }
+
+    private func put(
+        _ kind: NewCueKind, _ name: String, as id: ModelID, in list: ModelID, at index: Int, target: ModelID? = nil,
+        tile: Int64? = nil
+    ) async throws {
+        var cue = try XCTUnwrap(kind.cueJSON(id: id, patch: nil, target: target))
+        cue.set("name", .string(name))
+        if let tile { cue.set("cart_position", .object(["row": .int(1), "column": .int(tile)])) }
+        await order(.addCue(cue, list: list, parent: nil, index: index))
+        if kind == .wait { await order(.setProperty(id, .duration(60))) }
+    }
+
+    /// The show, `acts` aimed at Effects, with Main's first cue clicked.
+    private func showWithEffects(_ acts: [(kind: NewCueKind, name: String)]) async throws {
+        wc.cueList.isLeftButtonDown = { false }
+        let main = list
+        await order(
+            .addCueList(id: Self.effects, name: "Effects", index: 1),
+            .setCueListNumber(id: Self.effects, number: "E"))
+        for (index, cue) in [(Self.rain, "Rain"), (Self.thunder, "Thunder"), (Self.wind, "Wind")].enumerated() {
+            try await put(.wait, cue.1, as: cue.0, in: Self.effects, at: index)
+        }
+        for (index, act) in acts.enumerated() {
+            try await put(act.kind, act.name, as: Self.act(index), in: main, at: index, target: Self.effects)
+        }
+        try await put(.wait, "After", as: Self.after, in: main, at: acts.count)
+        await assertEventually("the cues are listed") { self.wc.cueList.roots.count == acts.count + 1 }
+        await assertEventually { self.store.model?.cue(Self.wind) != nil }
+        await assertEventually { self.store.engineHeads[Self.effects] == Self.rain }
+        wc.sidebar.setOpen(true, list: Self.effects)
+        try await standBy(Self.act(0))
+    }
+
+    /// A click on a row of Main, which then stands by.
+    private func standBy(_ id: ModelID) async throws {
+        click(id)
+        await assertEventually { self.store.engineHeads[self.list] == id && self.store.playheads[self.list] == id }
+        await sync()
+    }
+
+    /// The state mark on the row of a cue of Effects in the sidebar's tree; nil for none.
+    private func treeMark(_ id: ModelID) -> String? {
+        let side = wc.sidebar
+        let row = side.listRows.firstIndex {
+            if case .cue(_, let cue, _) = $0 { return cue == id } else { return false }
+        }
+        guard let row,
+            let cell = side.listTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? CueListNameCell,
+            !cell.stateMark.isHidden
+        else { return nil }
+        return cell.stateMark.accessibilityLabel()
+    }
+
+    private func assertMarks(_ wanted: [(id: ModelID, key: String?)], line: UInt = #line) async {
+        for (id, key) in wanted {
+            await assertEventually("\(id): \(key ?? "no mark")", line: line) {
+                self.treeMark(id) == key.map { loc($0) }
+            }
+        }
+    }
+
+    private func targetWords(_ id: ModelID) -> String? {
+        let outline = wc.cueList.outlineView
+        guard let node = wc.cueList.node(id) else { return nil }
+        let column = outline.column(withIdentifier: NSUserInterfaceItemIdentifier("target"))
+        let cell = outline.view(atColumn: column, row: outline.row(forItem: node), makeIfNecessary: true)
+        return (cell as? CueCell)?.label.stringValue
+    }
+
+    /// S1, S2, P7: a Start is a GO on the list while Main stays on screen and GO on Main; a GoTo takes GO to the
+    /// list, which the GO area then names with its cue, and the next GO fires that.
+    func testS1S2P7AStartIsAGoOnTheListAndAGoToTakesGoThere() async throws {
+        try await showWithEffects([(.start, "Storm"), (.start, "More"), (.goto, "Over")])
+        let main = list
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, nil)])
+        XCTAssertEqual(list, main, "Main stays on screen")
+        XCTAssertNil(wc.masthead.goList, "and GO on it")
+        await assertEventually { self.wc.masthead.standbyField.stringValue.contains("More") }
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, "cue.state.running"), (Self.wind, nil)])
+        try await space()
+        await assertEventually("GO is on Effects") { self.wc.masthead.goList == "Effects" }
+        XCTAssertEqual(list, main)
+        await assertMarks([(Self.wind, nil)])
+        XCTAssertTrue(wc.masthead.standbyField.stringValue.contains("Wind"), wc.masthead.standbyField.stringValue)
+        XCTAssertEqual(wc.sidebar.goElsewhere, Self.effects, "its row has the pointer")
+        try await space()
+        await assertMarks([(Self.wind, "cue.state.running")])
+        XCTAssertFalse(running(Self.after))
+    }
+
+    /// S10: a Start aimed at a cart loads its tiles and starts none.
+    func testS10AStartAimedAtACartLoadsItsTiles() async throws {
+        try await showWithEffects([(.start, "Ready")])
+        let spots: ModelID = "00001010-0000-4000-8000-0000000000e2"
+        let tiles: [ModelID] = [
+            "00001010-0000-4000-8000-000000000041", "00001010-0000-4000-8000-000000000042",
+        ]
+        await order(.addCart(id: spots, name: "Spots", index: 2, grid: CartGrid(rows: 4, columns: 4)))
+        for (index, tile) in tiles.enumerated() {
+            try await put(.wait, "Tile", as: tile, in: spots, at: index, tile: Int64(index + 1))
+        }
+        await order(.setProperty(Self.act(0), .target(spots)))
+        await assertEventually { self.targetWords(Self.act(0)) == "Spots" }
+        try await space()
+        wc.cueList.showList(spots)
+        for tile in tiles {
+            await assertEventually("the tile says it is loaded") {
+                guard let node = self.wc.cueList.node(tile) else { return false }
+                return self.wc.cueList.spokenRow(node, asTile: true).contains(loc("spoken.state.loaded"))
+            }
+        }
+    }
+
+    /// T9, T10: the list is put above Main and then deleted while its cue plays. Moved, it plays on and the cues aimed
+    /// at it read as before; gone, its cue stops and they are broken, in Warnings too, until Undo.
+    func testT9T10TheListMovedAndThenDeletedWhileItPlays() async throws {
+        try await showWithEffects([(.start, "Storm"), (.fade, "Down")])
+        let (main, storm, down) = (list, Self.act(0), Self.act(1))
+        await setFade(down, master: -20, outputs: [])
+        func warned(_ cue: ModelID) -> Bool { WarningRows.make(store: store).contains { $0.cue == cue && $0.broken } }
+        await assertEventually { !warned(storm) && !warned(down) }
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running")])
+        await order(.moveCueList(id: Self.effects, index: 0))
+        await assertEventually { self.store.model?.cueLists.first?.id == Self.effects }
+        await assertMarks([(Self.rain, "cue.state.running"), (Self.thunder, nil)])
+        XCTAssertEqual(list, main)
+        XCTAssertEqual(targetWords(storm), "E")
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.thunder)
+        XCTAssertEqual(store.engineHeads[main], down)
+
+        await wc.sidebar.delete(list: Self.effects)
+        for cue in [storm, down] {
+            await assertEventually { self.targetWords(cue) == "?" && self.status(cue, 1) == loc("cue.state.broken") }
+            await assertEventually("in Warnings") { warned(cue) }
+        }
+        await assertEventually("Rain stopped") { self.store.cueStates[Self.rain]?.state.isActive != true }
+        await wc.editor.undo()
+        for cue in [storm, down] {
+            await assertEventually { self.targetWords(cue) == "E" && self.status(cue, 1) == nil }
+            await assertEventually { !warned(cue) }
+        }
+    }
+
+    /// P1, P3, P4: Pause aimed at the list marks what plays there as paused, Resume All as playing again, and Stop
+    /// takes the marks away, while the cue after the Stop starts.
+    func testP1P3P4TheMarksOfCuesPausedAndStoppedThroughTheirList() async throws {
+        try await showWithEffects([(.start, "Storm"), (.pause, "Hold"), (.stop, "Quiet")])
+        await order(.setProperty(Self.act(2), .continueMode("auto_continue")))
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running")])
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.paused"), (Self.thunder, nil)])
+        XCTAssertNil(app.handleKeyDown(try key("]", code: 30)), "Resume All")
+        await assertMarks([(Self.rain, "cue.state.running")])
+        try await space()
+        await assertMarks([(Self.rain, nil), (Self.thunder, nil)])
+        await assertEventually("the Stop's continue") { self.running(Self.after) }
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.thunder, "no playhead moved")
+    }
+
+    /// P8: Disarm clears the Armed box of the list shown in the inspector and a Start then does nothing; Arm ticks it.
+    func testP8TheListsArmedBoxFollowsDisarmAndArm() async throws {
+        try await showWithEffects([(.disarm, "Safe"), (.start, "Storm"), (.arm, "Live")])
+        let main = list
+        func armedBox() -> NSControl.StateValue {
+            wc.sidebar.onChooseList?(Self.effects)
+            return wc.inspector.cueListView.armedCheck.state
+        }
+        try await space()
+        await assertEventually { armedBox() == .off }
+        wc.sidebar.onChooseList?(main)
+        try await standBy(Self.act(1))
+        try await space()
+        await assertMarks([(Self.rain, nil)])
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.rain)
+        try await space()
+        await assertEventually { armedBox() == .on }
+    }
+
+    /// D3: a Fade aimed at the list leaves what it fades marked as playing until it ends and stops it; the
+    /// cue after it starts then.
+    func testD3AFadeThatStopsTheListAndItsFollow() async throws {
+        try await showWithEffects([(.start, "Storm"), (.fade, "Down")])
+        let down = Self.act(1)
+        await setFade(down, master: -60, outputs: [])
+        await order(
+            .setProperty(down, .duration(1)), .setProperty(down, .continueMode("auto_follow")),
+            .setProperty(down, .kindFields(["stop_target_when_done": .bool(true)])))
+        try await space()
+        try await space()
+        await assertEventually { self.running(down) }
+        await assertMarks([(Self.rain, "cue.state.running")])
+        XCTAssertFalse(running(Self.after))
+        try await play(1.2)
+        await assertMarks([(Self.rain, nil)])
+        await assertEventually("the follow") { self.running(Self.after) && !self.running(down) }
+        XCTAssertEqual(store.engineHeads[Self.effects], Self.thunder)
+    }
+
+    /// X1: in Show Mode GO on a Start aimed at the list runs as in Edit Mode and Main stays on screen.
+    func testX1InShowModeGoOnAStartStillStartsTheListsCue() async throws {
+        try await showWithEffects([(.start, "Storm")])
+        let main = list
+        wc.setShowMode(true)
+        await assertEventually { self.store.showMode }
+        try await space()
+        await assertMarks([(Self.rain, "cue.state.running")])
+        XCTAssertEqual(list, main)
+    }
+}
+
 /// What the cue list draws, on the real engine: the status, cue-type and Duration cells are rendered
 /// and their pixels read, so what a test sees is what is on screen.
 @MainActor
