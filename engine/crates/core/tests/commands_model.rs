@@ -6067,3 +6067,406 @@ fn a_cue_template_may_target_a_cue_of_the_workspace() {
         ws.settings.cue_templates
     );
 }
+
+// ---- Every command's footprint ----
+
+/// Every command kind there is, as the decoder names them, so a new one cannot be left out.
+fn command_kinds() -> std::collections::BTreeSet<String> {
+    let error = serde_json::from_str::<Command>(r#"{"type":"no_such_command"}"#)
+        .unwrap_err()
+        .to_string();
+    let (_, kinds) = error.split_once("expected one of").unwrap();
+    let kinds = kinds.split('`').skip(1).step_by(2);
+    kinds.map(str::to_owned).collect()
+}
+
+fn midi_n(n: u128) -> MidiPatch {
+    MidiPatch {
+        id: MidiPatchId(uuid::Uuid::from_u128(0x8000 + n)),
+        name: format!("MIDI {n}"),
+        device: None,
+    }
+}
+
+fn input_n(n: u128) -> InputPatch {
+    InputPatch {
+        id: input_id(n),
+        ..input_patch()
+    }
+}
+
+/// Two of everything a command names. Cue 1 fades cue 2, which is on patch 1; Group 3 holds memos 4
+/// and 5; list 2 holds cue 6; cart 3 holds cues 7 and 8. Auditions go to the second of each patch
+/// and to stage 2, so removing one changes a setting too.
+fn footprint_ws() -> Workspace {
+    let memo = |n| cue(n, CueKind::Memo);
+    let mut ws = workspace(vec![
+        cue(1, fade(2)),
+        audio_on(2, 1),
+        cue(3, group(vec![memo(4), memo(5)])),
+    ]);
+    ws.patches.push(patch(2, 2));
+    ws.network_patches.push(net(2));
+    ws.midi_patches = vec![midi_n(1), midi_n(2)];
+    ws.input_patches = vec![input_n(1), input_n(2)];
+    ws.routes = vec![route_n(1), route_n(2)];
+    fill_guide_colours(&mut ws.routes);
+    ws.stages = vec![stage_n(1), stage_n(2)];
+    ws.stages[0].regions = vec![region_n(1, Some(1), 0, 960)];
+    let mut history = History::new();
+    for command in [
+        Command::AddCueList {
+            index: 1,
+            id: list_id(2),
+            name: "Second".into(),
+        },
+        Command::AddCart {
+            index: 2,
+            id: list_id(3),
+            name: "Cart".into(),
+            grid: Default::default(),
+        },
+        Command::Paste {
+            at: at(2, None, 0),
+            cues: vec![memo(6)],
+        },
+        Command::Paste {
+            at: at(3, None, 0),
+            cues: vec![memo(7), memo(8)],
+        },
+        add_pass(0, "4821", rights(true, true, false)),
+        set_template("memo", Some(template_of(CueKind::Memo, 90))),
+        audition(AuditionRow::Audio {
+            value: AuditionOutput::Patch(patch_id(2)),
+        }),
+        audition(AuditionRow::Network {
+            value: AuditionOutput::Patch(net_id(2)),
+        }),
+        audition(AuditionRow::Midi {
+            value: AuditionOutput::Patch(midi_n(2).id),
+        }),
+        audition(AuditionRow::Video {
+            value: AuditionVideo::Stage(stage_n(2).id),
+        }),
+    ] {
+        assert!(history.execute(&mut ws, command).unwrap());
+    }
+    ws
+}
+
+fn at(list: u128, parent: Option<u128>, index: usize) -> Position {
+    Position {
+        list: list_id(list),
+        parent: parent.map(cue_id),
+        index,
+    }
+}
+
+/// At least one of each command kind, each of which changes [`footprint_ws`].
+fn footprint_commands() -> Vec<Command> {
+    let memo = |n| cue(n, CueKind::Memo);
+    let named = || CueProperty::Name {
+        value: "New".into(),
+    };
+    let tile = |row, column| CartPosition { row, column };
+    vec![
+        Command::AddCue {
+            at: at(1, Some(3), 1),
+            cue: cue(20, group(vec![memo(21)])),
+            auto_number: true,
+        },
+        Command::Paste {
+            at: at(1, None, 0),
+            cues: vec![memo(20), memo(21)],
+        },
+        // What the Fade is aimed at, and a Group with its cues.
+        Command::RemoveCue { id: cue_id(2) },
+        Command::RemoveCue { id: cue_id(3) },
+        Command::MoveCue {
+            id: cue_id(3),
+            index: 0,
+        },
+        // Into a Group, to another list, and onto a cart, which gives the cue a tile.
+        Command::ReparentCue {
+            id: cue_id(2),
+            to: at(1, Some(3), 0),
+        },
+        Command::ReparentCue {
+            id: cue_id(3),
+            to: at(2, None, 0),
+        },
+        Command::ReparentCue {
+            id: cue_id(2),
+            to: at(3, None, 0),
+        },
+        Command::SetCueProperty {
+            id: cue_id(2),
+            property: CueProperty::Kind {
+                value: CueKind::Memo,
+            },
+        },
+        Command::BatchSet {
+            ids: vec![cue_id(1), cue_id(5)],
+            property: named(),
+        },
+        Command::SetCueNumbers {
+            numbers: vec![NumberAssignment {
+                id: cue_id(4),
+                number: Some("44".into()),
+            }],
+        },
+        Command::Renumber {
+            ids: vec![cue_id(1), cue_id(3), cue_id(4)],
+            start: 100.0,
+            increment: 1.0,
+            prefix: String::new(),
+            suffix: String::new(),
+        },
+        // Cues grouped as the apps do it, then the Group they came from removed.
+        Command::Transaction {
+            commands: vec![
+                Command::AddCue {
+                    at: at(1, None, 0),
+                    cue: cue(20, group(vec![])),
+                    auto_number: false,
+                },
+                Command::ReparentCue {
+                    id: cue_id(2),
+                    to: at(1, Some(20), 0),
+                },
+                Command::ReparentCue {
+                    id: cue_id(4),
+                    to: at(1, Some(20), 1),
+                },
+                Command::RemoveCue { id: cue_id(3) },
+            ],
+        },
+        Command::MoveCartCue {
+            id: cue_id(7),
+            to: tile(4, 4),
+        },
+        Command::SwapCartCues {
+            a: cue_id(7),
+            b: cue_id(8),
+        },
+        minimum_limit(-3.0),
+        // Prepared as the engine does: the levels above it are lowered with it.
+        prepared(
+            &footprint_ws(),
+            setting(WorkspaceSetting::OutputMaxDb { value: -6.0 }),
+        ),
+        set_template("memo", None),
+        template_prop("memo", named()),
+        Command::RenameWorkspace { name: "New".into() },
+        add_pass(1, "99", rights(true, false, false)),
+        remove_pass("4821"),
+        Command::SetOscRights {
+            target: OscRightsTarget::Passcode {
+                passcode: "4821".into(),
+            },
+            rights: rights(true, false, true),
+        },
+        Command::AddPatch {
+            index: 0,
+            patch: patch(3, 2),
+        },
+        // One a cue plays on, one an audition goes to.
+        Command::RemovePatch {
+            id: patch_id(1),
+            even_if_used: true,
+        },
+        Command::RemovePatch {
+            id: patch_id(2),
+            even_if_used: false,
+        },
+        Command::MovePatch {
+            id: patch_id(1),
+            index: 1,
+        },
+        patch_prop(1, PatchProperty::ChannelCount { value: 1 }),
+        Command::AddNetworkPatch {
+            index: 0,
+            patch: net(3),
+        },
+        Command::RemoveNetworkPatch {
+            id: net_id(2),
+            even_if_used: false,
+        },
+        Command::MoveNetworkPatch {
+            id: net_id(1),
+            index: 1,
+        },
+        Command::SetNetworkPatchProperty {
+            id: net_id(1),
+            property: NetworkPatchProperty::Port { value: 1 },
+        },
+        Command::AddMidiPatch {
+            index: 0,
+            patch: midi_n(3),
+        },
+        Command::RemoveMidiPatch {
+            id: midi_n(2).id,
+            even_if_used: false,
+        },
+        Command::MoveMidiPatch {
+            id: midi_n(1).id,
+            index: 1,
+        },
+        Command::SetMidiPatchProperty {
+            id: midi_n(1).id,
+            property: MidiPatchProperty::Name {
+                value: "New".into(),
+            },
+        },
+        Command::AddInputPatch {
+            index: 0,
+            patch: input_n(3),
+        },
+        Command::RemoveInputPatch {
+            id: input_id(2),
+            even_if_used: false,
+        },
+        Command::MoveInputPatch {
+            id: input_id(1),
+            index: 1,
+        },
+        Command::SetInputPatchProperty {
+            id: input_id(1),
+            property: InputPatchProperty::Name {
+                value: "New".into(),
+            },
+        },
+        Command::AddStage {
+            index: 0,
+            stage: stage_n(3),
+        },
+        Command::RemoveStage { id: stage_n(2).id },
+        Command::MoveStage {
+            id: stage_n(1).id,
+            index: 1,
+        },
+        stage_prop(1, StageProperty::Layer { value: 7 }),
+        Command::AddRoute {
+            index: 0,
+            route: route_n(3),
+            regions: vec![],
+        },
+        // The one a region is on.
+        Command::RemoveRoute { id: route_n(1).id },
+        Command::MoveRoute {
+            id: route_n(1).id,
+            index: 1,
+        },
+        route_prop(1, RouteProperty::Rotation { value: 90 }),
+        Command::AddRegion {
+            stage: stage_n(1).id,
+            index: 1,
+            region: region_n(2, Some(2), 960, 960),
+        },
+        Command::RemoveRegion {
+            stage: stage_n(1).id,
+            id: region_n(1, None, 0, 1).id,
+        },
+        region_prop(1, 1, RegionProperty::Route { value: None }),
+        Command::AddCueList {
+            index: 0,
+            id: list_id(4),
+            name: "New".into(),
+        },
+        // With their cues.
+        Command::RemoveCueList { id: list_id(1) },
+        Command::RemoveCueList { id: list_id(3) },
+        Command::MoveCueList {
+            id: list_id(1),
+            index: 1,
+        },
+        Command::RenameCueList {
+            id: list_id(1),
+            name: "New".into(),
+        },
+        Command::SetCueListNumber {
+            id: list_id(1),
+            number: Some("9".into()),
+        },
+        Command::SetCueListTimecode {
+            id: list_id(1),
+            timecode: TimecodeSync {
+                sync: true,
+                ..Default::default()
+            },
+        },
+        Command::SetCueListProperty {
+            id: list_id(1),
+            property: CueProperty::Armed { value: false },
+        },
+        Command::AddCart {
+            index: 0,
+            id: list_id(4),
+            name: "New".into(),
+            grid: Default::default(),
+        },
+        Command::SetCartGrid {
+            id: list_id(3),
+            grid: CartGrid {
+                rows: 2,
+                columns: 2,
+            },
+        },
+    ]
+}
+
+/// Whatever a command, its undo or its redo changes is in that step's footprint: a client sent only
+/// what it names holds the workspace, and a cue engine told only of it, as the control loop tells it,
+/// has missed nothing. A command added later fails here until it is in [`footprint_commands`].
+#[test]
+fn the_footprint_of_every_command_and_its_undo_and_redo_names_all_it_changed() {
+    let mut left = command_kinds();
+    // Never applied: `prepare` makes it a `Paste`.
+    assert!(left.remove("paste_clipboard"));
+    let base = footprint_ws();
+    for command in footprint_commands() {
+        let kind = serde_json::to_value(&command).unwrap()["type"].clone();
+        left.remove(kind.as_str().unwrap());
+        let (mut ws, mut mirror, mut history) = (base.clone(), base.clone(), History::new());
+        let mut engine = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
+        engine.set_edit_cross_check(true);
+        engine.model_changed();
+        engine.handle(&ws, Input::Tick, 0);
+        for step in ["done", "undone", "redone", "undone again"] {
+            let before = ws.clone();
+            let (footprint, changed) = match step {
+                "done" => (
+                    command.footprint(),
+                    history.execute(&mut ws, command.clone()),
+                ),
+                "redone" => (
+                    history.peek_redo().unwrap().footprint(),
+                    history.redo(&mut ws),
+                ),
+                _ => (
+                    history.peek_undo().unwrap().footprint(),
+                    history.undo(&mut ws),
+                ),
+            };
+            assert_eq!(changed, Ok(true), "{command:?} {step}");
+            assert_ne!(ws, before, "{command:?} {step}");
+            let (upserts, deletes) = model_changes(&ws, &footprint);
+            mirror.apply_changes(&upserts, &deletes).unwrap();
+            assert_eq!(mirror, ws, "{command:?} {step}: a client's copy");
+            if footprint.is_model_wide() {
+                engine.model_changed();
+            } else {
+                engine.model_changed_cues(&footprint);
+            }
+            engine.handle(&ws, Input::Tick, 0);
+            let missed = engine.unsignalled_model_changes();
+            assert_eq!(missed, 0, "{command:?} {step}: the cue engine");
+            assert_eq!(
+                engine.verify_problem_cache(&ws),
+                Ok(()),
+                "{command:?} {step}"
+            );
+        }
+    }
+    assert!(left.is_empty(), "no command here of kind {left:?}");
+}
