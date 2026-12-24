@@ -279,6 +279,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         let foundScroll = list(foundTable, id: "found")
         foundScroll.heightAnchor.constraint(equalToConstant: Self.foundHeight).isActive = true
         foundLabel.textColor = .secondaryLabelColor
+        foundLabel.isSelectable = false
         foundLabel.setAX("\(Self.id)-found-state")
         foundLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
