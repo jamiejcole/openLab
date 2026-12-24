@@ -520,6 +520,10 @@ pub(crate) enum AnyCommand {
     /// Kept apart from [`CommandKind`]: only who gives voices effects has to know these.
     Effects(EffectCommand),
     Outputs(OutputCommand),
+    /// See [`crate::MixerController::fit_tails`].
+    FitTails {
+        guest: bool,
+    },
 }
 
 impl AnyCommand {
@@ -544,7 +548,7 @@ impl AnyCommand {
                 CommandKind::Ramp { .. } | CommandKind::RampSet { .. } | CommandKind::ShapedRamp(_)
             ),
             AnyCommand::Effects(cmd) => !matches!(cmd, EffectCommand::Release { .. }),
-            AnyCommand::Outputs(_) => true,
+            AnyCommand::Outputs(_) | AnyCommand::FitTails { .. } => true,
         }
     }
 }
@@ -1123,6 +1127,7 @@ impl Mixer {
                         AnyCommand::Mixer(kind) => self.apply(kind, t),
                         AnyCommand::Effects(cmd) => self.apply_effects(cmd, t),
                         AnyCommand::Outputs(cmd) => self.apply_outputs(cmd, t),
+                        AnyCommand::FitTails { guest } => self.make_way_in(guest, 0, t),
                     }
                     self.stage.now = Stage::Idle;
                 }

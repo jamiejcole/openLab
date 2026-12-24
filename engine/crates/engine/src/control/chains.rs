@@ -78,6 +78,7 @@ impl Control {
     /// An output that plays shorter blocks than when its cues started may have no room for the
     /// effects it has. One rule for all of them: the cues started last lose theirs, until the rest
     /// fit; then those on outputs, which every cue is heard through, the last put in first. A
+    /// Echoes past the budget go too, the oldest first, where those that then remain do not fit. A
     /// device opened again is looked at as it opens ([`Self::refit`]); this finds one whose blocks
     /// are not as long as it said.
     pub(super) fn fit_effects(&mut self) {
@@ -91,7 +92,6 @@ impl Control {
 
     /// `at_once`: the size of its blocks is known to have changed.
     pub(super) fn fit_effects_on(&mut self, key: OutputKey, audition: bool, at_once: bool) {
-        let side = (key, audition);
         let Some(output) = self.eng.outputs.get(key) else {
             return;
         };
@@ -103,7 +103,9 @@ impl Control {
             ),
         };
         if held <= budget {
-            self.eng.over_budget.remove(&side);
+            for tails in [false, true] {
+                self.eng.over_budget.remove(&(key, audition, tails));
+            }
             return;
         }
         let rendered = output.mixer.samples_rendered();
@@ -123,10 +125,14 @@ impl Control {
         // The show needs the room: no matter of one short callback.
         let shows = output.mixer.effects_playing();
         let needed = audition && shows.saturating_add(cost) > output.mixer.effects_budget();
-        if cost <= budget {
-            self.eng.over_budget.remove(&side);
+        // Only what rings is past it: counted apart, as its looks say nothing of what plays.
+        let tails = cost <= budget;
+        self.eng.over_budget.remove(&(key, audition, !tails));
+        // An audition's echoes give way to auditions alone, not to a show that needs the room.
+        if tails && audition && !at_once {
             return;
         }
+        let side = (key, audition, tails);
         let (looks, last) = self.eng.over_budget.entry(side).or_insert((0, rendered));
         if *last != rendered {
             (*looks, *last) = (*looks + 1, rendered);
@@ -145,6 +151,10 @@ impl Control {
         }
         if cost > budget {
             self.shed_outputs(key, budget);
+        }
+        // After what was just taken out, in the same mixer: what rings may fit then.
+        if let Some(output) = self.eng.outputs.get_mut(key) {
+            output.mixer.fit_tails(audition);
         }
     }
 

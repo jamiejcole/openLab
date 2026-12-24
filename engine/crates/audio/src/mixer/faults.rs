@@ -130,6 +130,7 @@ impl Stage {
             AnyCommand::Mixer(kind) => kind,
             AnyCommand::Effects(cmd) => return on(cmd.voice(), cmd.voice(), false),
             AnyCommand::Outputs(cmd) => return Stage::Patch(usize::from(cmd.output().patch)),
+            AnyCommand::FitTails { .. } => return Stage::Idle,
         };
         match kind {
             CommandKind::StartVoice(s) => on(s.voice, s.voice, true),
