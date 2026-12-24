@@ -351,6 +351,44 @@ fn a_listed_device_no_open_finds_is_tried_at_once_only_once() {
     assert!(at.len() <= 14, "{at:?}");
 }
 
+/// The one try at once is had again in the next outage, and in the same one once a list has lacked
+/// the device.
+#[test]
+fn a_device_no_open_finds_has_its_try_at_once_again_after_it_opened_or_was_away() {
+    let mut s = device_show(workspace(vec![]));
+    // How many opens in the next `ms`.
+    let opens = |s: &mut DeviceShow, ms: u32| {
+        let before = s.fake.opens();
+        s.wait_wall(Duration::from_millis(ms.into()), ms / 50);
+        s.fake.opens() - before
+    };
+    for outage in 1..=3 {
+        s.fake.unplug(DEV, true);
+        s.fake.plug(listed(DEV, DEV_NAME, 2));
+        s.fake
+            .refuse_opens_as(Some(DEV), openlab_audio::OpenErrorKind::NotFound);
+        s.settle_devices();
+        // By the backoff alone, at 0.25, 0.75, 1.75 and 3.75 s.
+        let first = opens(&mut s, 1_500);
+        assert_eq!(first, 3, "outage {outage}: two, and one at the next list");
+        opens(&mut s, 10_000);
+        for away in 1..=2 {
+            s.fake.unplug(DEV, false);
+            opens(&mut s, 5_000);
+            s.fake.plug(listed(DEV, DEV_NAME, 2));
+            // Back at the next list, looked for again at the one after, then 4 s and more.
+            let back = opens(&mut s, 2_500);
+            assert!(back >= 2, "outage {outage}, away {away}: {back} opens");
+            opens(&mut s, 10_000);
+        }
+        s.fake.refuse_opens(None);
+        opens(&mut s, 5_000);
+        assert!(!s.control().device_down());
+        // Up long enough for the backoff to start over.
+        opens(&mut s, 6_000);
+    }
+}
+
 /// Any other failure of a device that stays listed is retried with the backoff alone, whatever the
 /// lists say meanwhile.
 #[test]

@@ -1233,7 +1233,8 @@ impl Device {
         }
         let present = self.listed.iter().any(|d| d.id == self.info.device_id);
         self.listed_while_opening |= present;
-        self.at_once_used = present && (self.at_once_used || was_missing);
+        // One seen to be away and back is tried for that, which leaves the one try for its open.
+        self.at_once_used = present && (self.at_once_used || (was_present && was_missing));
         match &mut self.outage {
             None if matches!(self.stream, Stream::Up) => {
                 let callbacks = self.info.monitor.callbacks();
