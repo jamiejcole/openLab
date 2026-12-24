@@ -1042,6 +1042,11 @@ impl Screen {
             openlab_app::processes::read_info(&self.dir.path().join("openLab").join("engine.json"))
                 .unwrap();
         assert!(hold(info.pid, true), "the engine could not be stopped");
+        // It goes on for a moment, on a busy computer for longer than a request needs.
+        assert!(
+            (0..PAUSE_LOOKS).any(|_| at_rest(info.pid)),
+            "the engine did not stop"
+        );
         PausedEngine(info.pid)
     }
 
@@ -1245,6 +1250,36 @@ impl Drop for PausedEngine {
         // Not checked: a panic here, while a failed test unwinds, would abort the run.
         let _ = hold(self.0, false);
     }
+}
+
+/// How often a pause looks whether the engine has stopped.
+const PAUSE_LOOKS: usize = 100_000;
+
+/// Whether every thread of the stopped process `pid` is at rest: `kill` does not wait for that, and
+/// each thread stops only as it gets the processor next.
+#[cfg(target_os = "linux")]
+fn at_rest(pid: u32) -> bool {
+    std::thread::yield_now();
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    let stopped = |stat: String| (stat.rsplit_once(") ")).is_some_and(|(_, s)| s.starts_with('T'));
+    // A thread that ended meanwhile has no file any more.
+    let mut stats =
+        threads.filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("stat")).ok());
+    stats.all(stopped)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn at_rest(pid: u32) -> bool {
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .output();
+    ps.is_ok_and(|out| out.stdout.trim_ascii_start().starts_with(b"T"))
+}
+
+/// Not looked at: no failure of this kind was seen with `NtSuspendProcess`.
+#[cfg(windows)]
+fn at_rest(_: u32) -> bool {
+    true
 }
 
 /// Stops every thread of process `pid`, or lets them go on. Whether it could.
