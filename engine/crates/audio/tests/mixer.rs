@@ -2548,6 +2548,44 @@ fn effects_past_the_budget_are_refused_and_tails_make_way() {
     }
 }
 
+/// A device opened again with shorter blocks: the effects that only ring are held to what those
+/// blocks have room for when the control thread asks, the oldest fading out over the de-zipper, and
+/// do not wait for the next start, which would have to make do with a block too full for it.
+#[test]
+fn tails_past_the_budget_of_shorter_blocks_fade_out() {
+    let (mut ctl, mut r) = setup(config(1));
+    let hall = [EffectSpec::new(EffectKind::Reverb); 8];
+    let cost = admit(&mut ctl, 1, &hall).unwrap().cost();
+    let fit = EFFECTS_BUDGET / cost;
+    for id in 0..fit {
+        let v = wet_voice(&mut ctl, id, &vec![0.5; 1000 + id as usize], &hall);
+        send_start(&mut ctl, 0, v);
+    }
+    r.render(2048, &[512]);
+    assert_eq!(ctl.ringing_voices().count() as u64, fit);
+    ctl.expect_blocks(16);
+    ctl.fit_tails(false);
+    let mut out = vec![0.0; D as usize + 16];
+    no_alloc(|| r.render_into(&mut out, &[16]));
+    let gone = effect_events(&mut ctl);
+    ctl.collect_returns();
+    assert!(ctl.effects_cost() <= ctl.effects_budget());
+    let left = ctl.effects_budget() / cost;
+    assert_eq!(
+        ctl.ringing_voices().count() as u64,
+        left,
+        "no more than need be"
+    );
+    for id in 0..fit - left {
+        let ended = gone.iter().find_map(tail_ended(id));
+        assert_eq!(ended, Some(2048 + D), "the oldest, {id}: {gone:?}");
+    }
+    // Longer blocks again: those left ring on.
+    ctl.expect_blocks(512);
+    r.render(1024, &[512]);
+    assert_eq!(ctl.ringing_voices().count() as u64, left);
+}
+
 /// Effects made for other channels or another mixer never reach the sound.
 #[test]
 fn effects_made_for_another_voice_are_taken_out_and_reported() {

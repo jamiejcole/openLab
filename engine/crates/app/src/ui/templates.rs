@@ -26,6 +26,7 @@ use super::controls::{self, Button, Size};
 use super::files::{self, Wanted};
 use super::keys::Press;
 use super::questions::{self, Kind, Question, Reply};
+use super::stand_back::Asks;
 use super::theme::Look;
 use super::tool_window::{self, Doing, Frames, Front, Tool, Which};
 use super::{App, Purpose};
@@ -263,6 +264,10 @@ enum Mode {
 }
 
 impl State {
+    pub(super) fn asks_to_delete(&self) -> bool {
+        self.deleting.is_some()
+    }
+
     /// Whether a Return pressed in the launcher is for the template window standing over it.
     pub(super) fn takes_return(&self) -> bool {
         self.chooser.is_some() || self.manager.is_some()
@@ -815,7 +820,7 @@ impl App {
                     });
                     if let Some(name) = &deleting {
                         let kind = Kind::DeleteTemplate { name: name.clone() };
-                        answer = questions::sheet(ui.ctx(), whole, &kind);
+                        answer = questions::sheet(ui.ctx(), Asks::DeleteTemplate, whole, &kind);
                     }
                 },
             );
@@ -1276,7 +1281,12 @@ pub(super) fn save_sheet(
     if let Some(name) = asking {
         let kind = Kind::ReplaceTemplate { name: name.clone() };
         // Its Esc is its own Cancel: the sheet stays.
-        return match questions::sheet(ui.ctx(), inner.expand2(vec2(20.0, 16.0)), &kind)? {
+        return match questions::sheet(
+            ui.ctx(),
+            Asks::Question,
+            inner.expand2(vec2(20.0, 16.0)),
+            &kind,
+        )? {
             Reply::Yes => {
                 saver.replacing = None;
                 saver.storing = Some((name, true));

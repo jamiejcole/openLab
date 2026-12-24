@@ -693,7 +693,13 @@ impl Control {
             | StageEvent::Crowded(_)
             | StageEvent::MaskStatus { .. } => {}
             #[cfg(feature = "test-support")]
-            StageEvent::MonitorWindows { .. } | StageEvent::Probed { .. } => {}
+            StageEvent::Probed { frame, .. } => {
+                let shown = frame.map_or("none".to_owned(), |f| f.to_string());
+                let text = format!("audition window shows frame {shown}");
+                self.eng.log(LogLevel::Info, text);
+            }
+            #[cfg(feature = "test-support")]
+            StageEvent::MonitorWindows { .. } => {}
         }
     }
 

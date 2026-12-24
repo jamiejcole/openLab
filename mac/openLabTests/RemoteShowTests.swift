@@ -836,6 +836,30 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(booth.app.allWindows.count, 1)
     }
 
+    /// The answer to an edit is on its way as the operator closes the window: the edit fails with the
+    /// link, after the window has gone. Nobody is asked anything, and the stage stays where it is.
+    func testAnEditThatFailsAfterItsRemoteWindowClosedAsksNothingAndLeavesTheStage() async throws {
+        let (_, remote) = try await joined(edit: true)
+        let window = try XCTUnwrap(remote.window)
+        laptop.wire.holdResults = true
+        let edit = Task { await remote.sidebar.rename(list: list, to: "Late") }
+        await assertEventually("its answer is held back") {
+            self.laptop.wire.heldResults { if case .command = $0 { return true } else { return false } } == 1
+        }
+        laptop.wire.holdResults = false  // what the close asks is answered
+        laptop.wire.forgetSent()
+        let left = await laptop.app.closeWorkspace(remote.store)
+        XCTAssertTrue(left)
+        await edit.value
+        laptop.wire.releaseResults()
+        XCTAssertEqual(StandBack.shared.questions, 0)
+        XCTAssertEqual(laptop.wire.requestCount { $0 == .setStandBack(on: true) }, 0, "the stage never stood back")
+        XCTAssertFalse(laptop.app.backstop.asking)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertFalse(window.isVisible)
+        XCTAssertTrue(laptop.app.allWindows.isEmpty)
+    }
+
     // MARK: Files
 
     func testChoosingOrDroppingAFileInARemoteWindowIsRefusedAndItsFileIsNamed() async throws {

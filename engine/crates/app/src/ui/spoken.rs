@@ -19,6 +19,7 @@ use openlab_core::protocol::WireCueState;
 use openlab_core::{ContinueMode, Cue, CueId, CueKind};
 
 use super::cue_list::{held_back, resting_shown, state_detail};
+use super::stand_back::Asks;
 use crate::store::Store;
 use crate::strings::spoken as words;
 use crate::{cues, strings};
@@ -212,9 +213,9 @@ pub fn list_moved(ctx: &Context) {
 }
 
 /// Lies over what was drawn in `whole` before it, which is under a dialog or sheet: neither the mouse
-/// nor a screen reader presses any of it. The only way to draw a blocker.
-pub fn blocker(ui: &Ui, name: &str, whole: egui::Rect) -> Response {
-    let id = ui.make_persistent_id(name);
+/// nor a screen reader presses any of it. The only way to draw a blocker. `asks`: what lies over it.
+pub fn blocker(ui: &Ui, asks: Asks, whole: egui::Rect) -> Response {
+    let id = ui.make_persistent_id(("blocker", asks));
     let cover = ui.interact(whole, id, egui::Sense::click_and_drag());
     let window = ui.ctx().viewport_id();
     ui.ctx()

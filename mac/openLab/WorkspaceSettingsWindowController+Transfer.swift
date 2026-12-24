@@ -187,7 +187,7 @@ extension WorkspaceSettingsWindowController {
         if let presentImportSheet {
             presentImportSheet(sheet.window)
         } else if let window {
-            StandBack.beginSheet(sheet.window, on: window)
+            StandBack.beginSheet(sheet.window, on: window) { [weak self] in self?.endImportSheet() }
         }
     }
 

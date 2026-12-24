@@ -606,8 +606,9 @@ struct Engine {
     /// The voices the mixers list as only ringing, as of this wake.
     ringing: std::collections::HashSet<VoiceId>,
     /// Looks in a row, while it played on, that found an output's effects over what its blocks
-    /// leave room for, and where its clock was.
-    over_budget: std::collections::BTreeMap<(OutputKey, bool), (u32, SampleTime)>,
+    /// leave room for, and where its clock was: by output, for auditions or the show, and for what
+    /// only rings or what plays.
+    over_budget: std::collections::BTreeMap<(OutputKey, bool, bool), (u32, SampleTime)>,
     /// The stage host and what it last said (video output).
     stages: stages::Stages,
     /// The fonts Text cues name, and which this machine lacks (the stage host's word).

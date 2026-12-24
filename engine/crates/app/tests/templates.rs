@@ -471,8 +471,10 @@ fn flow_6_rename_and_delete() {
 
     press(&mut s, delete);
     assert!(s.shows(words::DELETE_TITLE), "Delete asks first");
+    s.until_stages(true);
     press(&mut s, strings::CANCEL);
     assert!(!s.shows(words::DELETE_TITLE));
+    s.until_stages(false);
     assert!(file(&s, "Studio").exists(), "Cancel keeps it");
     press(&mut s, delete);
     press(&mut s, delete);

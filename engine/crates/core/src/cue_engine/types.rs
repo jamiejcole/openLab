@@ -1170,13 +1170,13 @@ pub enum GoIgnoredReason {
 /// Why a preview did not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PreviewIgnoredReason {
-    /// Only audio cues can be previewed.
+    /// Only Audio, Video and Text cues and groups can be previewed.
     NotAudio,
     /// The cue is being previewed already.
     AlreadyPreviewing,
     /// The cue is disarmed: a disarmed cue cannot be previewed (QLab check V2).
     Disarmed,
-    /// A group with no audio cue that can be previewed (armed, without problems, not being
+    /// A group with no such cue that can be previewed (armed, without problems, not being
     /// previewed already) inside it.
     NothingToPreview,
 }

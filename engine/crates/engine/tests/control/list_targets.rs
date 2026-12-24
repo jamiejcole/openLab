@@ -622,6 +622,55 @@ fn a_start_that_waits_is_heard_though_the_cues_preview_is_stopped() {
     assert_level(&out[out.len() - 800..], 0.2, 0.001, "the cue in the show");
 }
 
+/// In the middle of long work: a Stop cue is started and then the group it is in stopped, which does not
+/// call its stop off; and a cue paused is silent at once, and goes on with the resume.
+#[test]
+fn a_stop_asked_for_before_another_is_not_lost() {
+    let endless_with_sound = || {
+        let mut ws = endless();
+        let stop = cue(
+            41,
+            CueKind::Stop {
+                target: Some(id(32)),
+            },
+        );
+        ws.cue_lists[0].cues.extend([
+            audio(32, &wav(&dc(200_000, 0.2)), 1),
+            group(40, GroupMode::Timeline, vec![stop]),
+        ]);
+        let mut s = show(ws);
+        start(&mut s, 32);
+        s.run(1600);
+        go(&mut s);
+        assert!(s.control().is_behind());
+        s
+    };
+    let mut s = endless_with_sound();
+    let begin = |cue| TransportAction::Start {
+        cue,
+        audition: false,
+    };
+    s.transport(begin(id(41)));
+    s.transport(TransportAction::HardStop { cue: id(40) });
+    s.run(8_000);
+    assert_eq!(state(&s, 32), IDLE);
+    let out = s.channel(1);
+    assert!(out[out.len() - 4000..].iter().all(|v| *v == 0.0));
+
+    let mut s = endless_with_sound();
+    s.transport(TransportAction::Pause { cue: id(32) });
+    let from = s.channel(1).len();
+    s.run(8_000);
+    assert_eq!(state(&s, 32), CueState::Paused);
+    let out = s.channel(1);
+    assert!(out[from + 2 * BLOCK as usize..].iter().all(|v| *v == 0.0));
+    s.transport(TransportAction::Resume { cue: id(32) });
+    s.run(8_000);
+    assert_eq!(state(&s, 32), RUNS);
+    let out = s.channel(1);
+    assert_level(&out[out.len() - 800..], 0.2, 0.001, "goes on");
+}
+
 /// What one GO does falls on one sample though the work takes many calls while the device plays on: the
 /// sounds it starts first and last start together, just where the one it pauses stops.
 #[test]

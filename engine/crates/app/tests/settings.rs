@@ -1289,6 +1289,7 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.type_text("960");
     assert_eq!(shown_in(&s, words::WIDTH_PIXELS), "960");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "540");
+    s.until_stages(true);
     s.key(NONE, Key::Tab);
     s.type_text("0");
     assert_eq!(shown_in(&s, words::HEIGHT_PIXELS), "0");
@@ -1304,6 +1305,7 @@ fn a_stages_size_is_changed_in_its_dialog() {
     s.key(NONE, Key::Enter);
     s.settle();
     assert!(!s.shows(words::RESIZE_TITLE));
+    s.until_stages(false);
     let region = stage(&s).regions[0].clone();
     assert_eq!((stage(&s).width, stage(&s).height), (960, 540));
     assert_eq!((region.width, region.height), (960, 540));
@@ -1439,8 +1441,10 @@ fn a_stage_with_cues_on_it_asks_before_it_is_deleted() {
     s.settle();
     assert_eq!(s.store().workspace().stages.len(), 1);
     assert!(s.shows(&title) && s.window().settings_open);
+    s.until_stages(true);
     s.click(strings::CANCEL);
     s.settle();
+    s.until_stages(false);
     assert!(!s.shows(&title));
     assert_eq!(s.store().workspace().stages.len(), 1);
     s.click(&words::remove_named(&stage));
@@ -1532,9 +1536,11 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.click(words::IMPORT_GO);
     s.settle();
     assert!(s.shows(words::IMPORT_KEYS));
+    s.until_stages(true);
     s.click(words::group(Group::OscControls));
     s.click(words::IMPORT_GO);
     s.settle();
+    s.until_stages(false);
     let go = |s: &Screen| {
         let controls = &s.store().workspace().settings.osc_controls;
         controls
@@ -3074,7 +3080,8 @@ fn a_stages_missing_mask_is_found_in_a_folder_and_relinked() {
         let mask = s.store().workspace().stages[0].mask.as_ref();
         mask.is_some_and(|m| m.as_str().ends_with("found/mask.png"))
     });
-    assert!(s.shows(&words::relinked(1, 0)));
+    // Said when the edit's answer comes, which can be after the change.
+    s.until("what was done", |s| s.shows(&words::relinked(1, 0)));
 }
 
 #[test]
@@ -4059,6 +4066,25 @@ fn the_logs_page_searches_and_empties() {
     assert!(!s.store().log.is_empty());
 }
 
+/// What the tests that send OSC stand on: a port another program holds is passed over for one the
+/// workspace does listen on, and nothing warns of it any more.
+#[test]
+fn a_port_for_osc_that_is_taken_is_passed_over_for_one_the_workspace_listens_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    s.click("New Workspace");
+    s.until("a workspace", |s| !s.h.state().windows().is_empty());
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let held = taken.local_addr().unwrap().port();
+    let port = s.osc_port_from(held);
+    assert_ne!(port, held);
+    assert_eq!(s.store().workspace().settings.osc_port, port);
+    let warned = format!("{:?}", s.store().runtime_warnings);
+    assert!(!warned.contains("could not listen"), "{warned}");
+}
+
 /// The Logs page is on its newest record in every picture drawn while OSC floods in, more of it
 /// than a page holds; a list scrolled up stays there, and opening the page again goes to the end.
 #[test]
@@ -4070,19 +4096,10 @@ fn the_logs_page_shows_the_newest_record_while_messages_flood_in() {
     s.click("New Workspace");
     s.until("a workspace", |s| !s.h.state().windows().is_empty());
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = {
-        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
-    for setting in [
-        openlab_core::WorkspaceSetting::OscPort { value: port },
-        openlab_core::WorkspaceSetting::LogOscIn { value: true },
-    ] {
-        s.edit(Command::SetWorkspaceSetting { setting });
-    }
-    let key = s.window().key;
-    s.h.state_mut().client.tell(key, Request::OscState);
-    s.settle();
+    let port = s.osc_port();
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LogOscIn { value: true },
+    });
     s.key(CTRL_SHIFT, Key::W);
     s.click(strings::STATUS_LOGS);
     s.settle();
@@ -4782,4 +4799,71 @@ fn a_route_name_keeps_its_room_at_the_least_window() {
     let field = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
     // "Screen left" and the like: the words' box inside a field of the column less the icon's 20.
     assert!(field.width() >= 52.0, "{field:?}");
+}
+
+/// Two things asked at once, a dialog over the settings window and a question over the workspace:
+/// the stages cover again only once both are answered. Runs with the stage host where it is built
+/// (the video job), which says in the show log what its window does.
+#[test]
+fn the_stages_stand_back_until_the_last_of_two_questions_is_answered() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    let host = common::stage_host().is_some();
+    if host {
+        // The star: V1 is the main display.
+        let displays = ["--virtual-displays", "V1:1920x1080*"];
+        launch.arguments.extend(displays.map(String::from));
+    }
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    let said = |s: &mut Screen, text: &str| {
+        !host || {
+            let body = s.request(Request::LogTail { max: Some(100) }).unwrap();
+            matches!(body.data, Some(ResultData::LogTail { entries, .. })
+                if entries.iter().any(|e| e.message.contains(text)))
+        }
+    };
+    if host {
+        s.until("the stage host lists V1", |s| {
+            let body = s.request(Request::ListDisplays).unwrap();
+            matches!(body.data, Some(ResultData::Displays { displays, .. })
+                if displays.iter().any(|d| d.id == "V1"))
+        });
+    }
+    s.click(strings::LAUNCH_NEW);
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.until_stages(false);
+    s.key(CTRL, Key::Comma);
+    go_to(&mut s, words::PAGE_VIDEO_OUTPUTS);
+    s.click(words::NEW_ROUTE);
+    s.settle();
+    s.click(words::ADD_ROUTE_NONE);
+    s.until("the route", |s| !s.store().workspace().routes.is_empty());
+    let route = s.store().workspace().routes.last().unwrap().name.clone();
+    s.click(&words::edit_named(&route));
+    s.until_stages(true);
+    s.until("the stage's window goes under", |s| {
+        said(s, "stands back for the app's question")
+    });
+    let dialogs = common::all_at(&s, words::CANCEL);
+    s.key(CTRL, Key::Q);
+    s.until("the question", |s| s.shows(strings::QUIT_PLAYING));
+    let own = common::all_at(&s, strings::CANCEL);
+    let own = own.iter().find(|at| !dialogs.contains(at)).unwrap();
+    s.click_at(own.center(), NONE);
+    s.until("one is answered", |s| !s.shows(strings::QUIT_PLAYING));
+    assert!(s.shows(words::ROUTE_TITLE));
+    s.settle();
+    assert_eq!(
+        s.h.state().stages_stand_back(),
+        Some(true),
+        "one is still up"
+    );
+    assert!(!host || !said(&mut s, "covers its display again"));
+    s.click(strings::CANCEL);
+    s.until_stages(false);
+    s.until("the stage's window covers", |s| {
+        said(s, "covers its display again")
+    });
 }

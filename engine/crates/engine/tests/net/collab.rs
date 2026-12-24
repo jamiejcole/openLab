@@ -138,7 +138,10 @@ struct Net {
 
 /// [`two`], with the network between them in the test's hands.
 async fn two_wired() -> (Computer, Computer, Ws, DocId, Net) {
-    let (mut booth, mut laptop) = tokio::join!(Computer::start("Booth"), Computer::start("Laptop"));
+    // One after the other: starting an engine holds this thread, and so would keep a connection the
+    // other had begun from saying hello within the 5 s its engine gives it, on a slow computer.
+    let mut booth = Computer::start("Booth").await;
+    let mut laptop = Computer::start("Laptop").await;
     let (port, code) = booth.share().await;
     let (port, state, carried) = cable(port).await;
     let net = Net {

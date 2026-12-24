@@ -466,6 +466,8 @@ impl Window {
         self.grid_refusal
             .take_if(|r| store.list(r.list).and_then(|l| l.cart) != r.grid);
 
+        // Its answer is given once the move is in the store: until then an older move's news, still on
+        // its way, would take the selection from the cue just chosen.
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = store.playhead(self.list);

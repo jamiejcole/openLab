@@ -1601,3 +1601,35 @@ fn a_movies_picture_is_where_its_sound_is_after_any_seeks_pauses_and_resumes() {
         "{n} of {of} apart (order, shown, heard): {apart:#?}"
     );
 }
+
+/// The preview of a playlist with two Text cues shows both on their stage at once, starts neither in
+/// the show, and takes both off as it is stopped.
+#[test]
+fn a_playlists_preview_shows_its_text_cues_on_their_stage() {
+    let kind = CueKind::Group {
+        mode: openlab_core::GroupMode::Playlist {
+            loop_: false,
+            shuffle: false,
+        },
+        children: [1, 2]
+            .map(|n| text_cue(n, look(BlendMode::Normal, json!([]))))
+            .to_vec(),
+    };
+    let mut rig = Rig::new(vec![cue(10, kind)], true);
+    rig.s.transport(TransportAction::Preview {
+        cue: id(10),
+        audition: false,
+    });
+    rig.s.run(RATE.into());
+    let played = rig.plays_and_pauses();
+    assert_eq!(played.len(), 2, "{played:?}");
+    assert_eq!(played[0], played[1], "on one sample");
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Idle, CueState::Idle)
+    );
+    rig.s
+        .transport(TransportAction::StopPreview { cue: Some(id(10)) });
+    rig.s.run(RATE.into());
+    assert_eq!(rig.s.control().pictures_live(), 0);
+}

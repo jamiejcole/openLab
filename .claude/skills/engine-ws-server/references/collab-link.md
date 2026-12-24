@@ -34,6 +34,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - Connections are taken from the system 32 at a time with 5 ms between, from a queue of 1024 (a Mac allows 128). Measured on Linux with 600 sockets of one address connecting without end: a known computer joins in 0.13 s at most and the thread takes 7 % of a core (85 % with no pause). With a queue of 128 a join there took up to about 1 s, as a connection that finds it full is tried again a second later.
 - Wrong codes: OSC's `Lockouts` (an instance of its own): 5 per address lock it out for 30 s, 25 a minute from one IPv6 /64 stop that network, 50 a minute in all stop every try. A locked-out try is refused unread.
   The last two hold only for an address that guessed wrongly in the last minute, so nobody's guesses keep out a computer that typed the right code: what bounds the guesses of ever new addresses is the handshakes, some 18 000 while a code lives, of its 2^50. Known computers are not affected.
+- A computer joins at most 4 shows (`MAX_REMOTE_SHOWS`), 4 joins under way at once (`MAX_JOINS`).
 - 16 links. A computer that joins again replaces its own link (`Bye::Replaced`), at most once a second.
 - A show message is JSON in parts of 16 KiB, 1 MiB (guest's) or 32 MiB in all; pings and a guest's stops go between the parts. After the hello a frame is at most a part.
 - **Each guest's broadcasts:** 4096 or 64 MB waiting, meters and the like 64; past that it is cut off, never waited for, and takes the show anew when it joins again.
@@ -64,6 +65,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - **An edit is read here and written again for the show computer**, so what reading notes beside a value is lost there. Effects that could not be read whole are refused before they are sent, in the host's words (core `Command::damaged_effects`); a new lenient reader whose mark is not written needs the same.
 - What is asked is dated on the host's clock from its pings (`HostTime`), never ahead of it: on a slow link a GO looks older than it is and is refused, never made late.
 - A window's connection reads on past 64 unanswered requests (`MAX_INFLIGHT_REMOTE`), so a stalled link never keeps an Esc out.
+- Everything asked is answered, also as the show ends (`turn_away`): the queue is closed, then read with `recv` until it says that no more can come. `try_recv` finds it empty while a message has its place but is not in it yet, and that one is lost. Never empty a closed tokio queue with `try_recv`.
 
 ## Known limits of the design
 - A flood that comes from a hundred new addresses every ten seconds (or from one IPv6 network, for IPv6) can use up the strangers' handshakes, the newcomers' too: it delays new computers, and known ones at an address they have not joined from since the listener was made. It never ends a link that is up.

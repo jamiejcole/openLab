@@ -14,6 +14,24 @@ pub mod qlab_archive;
 use openlab_core::*;
 use uuid::Uuid;
 
+/// Runs `check` on each of `cases`, shared out over the processors: for thousands of cases that are
+/// slow one after the other in a debug build. A check that fails fails the test.
+pub fn on_every_processor<T: Sync>(cases: &[T], check: impl Fn(&T) + Sync) {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(case) =
+                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    check(case);
+                }
+            });
+        }
+    });
+}
+
 pub fn cue_id(n: u128) -> CueId {
     CueId(Uuid::from_u128(n))
 }

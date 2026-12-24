@@ -697,13 +697,13 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             match reason {
                 WirePreviewIgnored::AlreadyPreviewing => format!("{c} is already being previewed."),
                 WirePreviewIgnored::NotAudio => {
-                    format!("{c} is not an audio cue or a group, so it cannot be previewed.")
+                    format!("{c} is not an audio, video or text cue or a group, so it cannot be previewed.")
                 }
                 WirePreviewIgnored::Disarmed => {
                     format!("{c} is disarmed, so it cannot be previewed. Arm it to preview it.")
                 }
                 WirePreviewIgnored::NothingToPreview => {
-                    format!("{c} has no armed audio cue to preview.")
+                    format!("{c} has no armed audio, video or text cue to preview.")
                 }
             }
         }

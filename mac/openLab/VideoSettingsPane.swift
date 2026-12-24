@@ -1414,7 +1414,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// Shows `alert` and answers what was pressed: the settings window's sheet; tests and the
     /// scenario runner answer it themselves.
     lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
-        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        guard let window = self?.view.window else { return .cancel }
         return await withCheckedContinuation {
             (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
             StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
