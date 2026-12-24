@@ -42,7 +42,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `useSystemDevice`, `deviceDescription` {`deviceUID`, `name`, `outputChannels`} | report only (`system`, `device_uid`, `device_name`, `device_outputs`); the mapping is the operator's | cue-types |
 | `levels` (matrix; rows are the patch's inputs, columns the device's outputs: QLab manual pp. 429-430): row 0 column 0 master; row i column 0 cue output i; row 0 column j device output j; row i column j cue output i to device output j | `master_db`, `outputs[i-1].level_db`, `device_outputs` (only where not 0 dB) | cue-types |
 | The same matrix's crosspoints | `crosspoints`: none when the matrix is QLab's default (output n to device output n at 0 dB), else every pair listed, one QLab does not store as silence | cue-types (default only; a changed matrix is assumed from the dictionary) |
-| `patchOutputEffects`, `cueOutputEffects` with effects | dropped | |
+| `patchOutputEffects`, `cueOutputEffects` with effects | dropped, each named in a note for its side ("Effects and blend modes", below) | built-in test |
 | `cueOutputNames`, `muteChannels`, `soloChannels` | not read | |
 | No patches | the new workspace's one stereo patch | |
 
@@ -141,7 +141,8 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `trimLevel` on the same knobs (QLab's Trim tab) | row 0 column 0 `trim_db`, row 0 column n `output_trim_db[n-1]` (trailing 0 dB left out); on an input or crosspoint it multiplies that cell's level (noted) | audio-levels 1 (0.5 on out 4); `an_audio_cues_trims_and_input_levels_import_as_its_own` |
 | `gang` on row 0 knobs (also listed in the matrix's `gangs`) | `gangs` of cue outputs; gangs of the master or crosspoints dropped | audio-levels 1 (outputs 1 and 3) |
 | `rate`, `doPitchShift` | `rate` (out of 0.03 to 33: clamped, noted), `preserve_pitch` (none: off) | audio-levels 3; built-in test `a_playback_rate_preserve_pitch_and_a_rate_fade_import` |
-| `effects`, `doFade` (integrated fade), `audioMapID`, `audioObjects`, `muteChannels`, `soloChannels` | dropped | |
+| `effects` | dropped, each named ("Effects and blend modes", below) | built-in test |
+| `doFade` (integrated fade), `audioMapID`, `audioObjects`, `muteChannels`, `soloChannels` | dropped | |
 | `track`, `waveformVisibleChannel`, `lockFadeToCue`, `fade` (the integrated envelope) | not read | |
 
 ## Mic cue (manual pp. 186-187)
@@ -170,6 +171,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `doOpacity`/`opacity`, `doTranslation`/`translationX`/`translationY`, `doScale`/`scaleX`/`scaleY`, `preserveAspectRatio`, `doRotation`/`rotation` | `geometry` | fades F20 |
 | `rotationType` (OSC rotationType: 0 3D orientation, 1 X, 2 Y, 3 Z) with `quaternion` | 1 and 2: `rotation_type` x or y with `rotation`; 0 with no `quaternion`: `orientation` (upright); 0 with a `quaternion` set (its stored form is not known, none seen), 3, or none (a file without rotation types): z with `rotation`, a set `quaternion` noted | fades F20 (0, no quaternion); synthetic |
 | `fadeType` 2 on the cue or its `fade` (OSC fadeType: 1 curve, 2 path; the `fade` object's `path` is a `NetworkPath` with `easeInFraction`, `points`, `smoothPath`, and `loop` beside it; no point seen, so their form is not known) | noted, `path` left off: the Fade fades along its curve | synthetic |
+| `effects`, `videoEffects.effectEntries`, any other field with "effect" in its name that holds a filled list | dropped: the first two named as another cue's, the last noted by its field name | built-in test; whether QLab uses any of them on a Fade is not known |
 | `doRate`, `rate` | `rate { on, to }` (`to` clamped as a cue's rate, noted) | |
 
 What `v` means was settled in QLab's Curve tab: fades F11 (custom: rising (0.5, 0.8); falling (0.25, 0.3), (0.6, 0.1)) and F9 (linear: rising (0.3, 0.6); falling (0.7, 0.6)) draw each point at that time and height in both graphs, so `v` is the height in the graph, not the progress of the fade.
@@ -187,4 +189,41 @@ QLab draws a custom curve as a smooth curve near its points, not through them (a
 | `startTime`, `endTime`, `slices`, `lastSlice`, `playCount`, `infiniteLoop`, `holdLastFrame` | `timing` as an Audio cue's, `hold_at_end` | cue-types 16 |
 | `audioCue` (an embedded `AudioCue`): `audioOutputPatchID`, `levels` | `sound.patch`, `sound.levels` | cue-types 16 |
 | `rate`, `doPitchShift` (on the cue, else on its `audioCue`) | `timing.rate`, `timing.preserve_pitch`, as an Audio cue's | |
-| `quaternion` (set), `blendMode.index` not 0, `videoEffects.effectEntries` | dropped | |
+| `quaternion` (set) | dropped | |
+| `blendMode.index` | 0 (or no `blendMode`): Normal; any other number, or none to read: Normal, noted with the number | built-in test |
+| `videoEffects.effectEntries` | dropped, each named ("Effects and blend modes", below) | built-in test |
+
+## Effects and blend modes
+Known: where a cue's and a patch's effects stand (`effects`, `videoEffects.effectEntries`, a patch's two lists of objects with `effects`), and that `blendMode.index` 0 is Normal. **Not known:** what one entry looks like (its name, switch and parameter fields, their units), which mode each index is, where a Fade keeps its effect values, how a pair of patch outputs is marked. No fixture has any of it, and QLab documents only its scripting names.
+So nothing of them is converted: every effect is named in a note with its cue or patch, in order, by the first two short texts found in its entry, else its class (`effect_name` in `convert.rs`; built-in test `checklist_18_*`). A Text cue is a placeholder as a whole.
+
+To finish it, save these in QLab 5 with a video licence and an audio one (off-default, all different numbers, so each can be told apart in the file), then run the script below:
+1. Blend mode: 24 Video cues, one for each mode in menu order, the mode's name as the cue's name.
+2. One Video cue for each video effect openLab has an equal of (colour controls, exposure, gamma, sepia and one-colour tint, invert, min and max, temperature, green and blue key, shutter as rectangle and ellipse, the three blurs, both sharpenings, bloom, drop shadow): first as added, then a copy with every parameter changed, and choices on each of their values. Note the numbers typed: the file may keep another unit (radians, 0 to 255).
+3. One Video cue with three effects, the middle one switched off; one with an effect openLab lacks.
+4. A Fade of the cue in 3: one parameter ticked in one effect, another set but not ticked; the same Fade made relative, by a negative amount. Then one with nothing of effects, to see what every Fade has.
+5. An Audio, a Mic and a Video cue with two audio effects (one of macOS's own equalisers with one band changed, one plug-in of another maker), the second bypassed; a Fade of the first.
+6. An audio patch with an effect on cue output 2, one on device output 3, and one on a pair: does each list have an entry for every output, and where is the pair.
+macOS's own audio effects have no equal in openLab (their settings are the system's own data), so they are expected to stay notes.
+```python
+import plistlib, sys
+KEYS = ("blendmode", "effect")
+def show(ar, v, pad, left=12):
+    if isinstance(v, plistlib.UID): v = ar["$objects"][v.data]
+    if isinstance(v, bytes): return print(pad + f"<{len(v)} bytes>")
+    if not isinstance(v, (dict, list)) or not left: return print(pad + repr(v)[:200])
+    for k, x in v.items() if isinstance(v, dict) else enumerate(v):
+        if k == "$class": print(pad + "class", ar["$objects"][x.data]["$classname"])
+        else: print(pad + str(k)); show(ar, x, pad + "  ", left - 1)
+def archive(data):
+    ar = plistlib.loads(data)
+    for o in ar["$objects"]:
+        if isinstance(o, bytes) and o[:6] == b"bplist": archive(o)
+        if isinstance(o, dict):
+            name = o.get("name")
+            for k, v in o.items():
+                if any(w in k.lower() for w in KEYS):
+                    print("==", ar["$objects"][name.data] if name else "", k); show(ar, v, "  ")
+archive(open(sys.argv[1], "rb").read())
+```
+It prints only what stands under a blend mode or effect field; its output stays off the public repo, as the files do.

@@ -40,6 +40,11 @@ impl<'a> Fields<'a> {
             .find(|(k, _)| *k == key.as_bytes())
             .map(|(_, v)| *v)
     }
+
+    /// Every field in the file's order, but the archiver's own (`$class`).
+    pub(super) fn own(&self) -> impl Iterator<Item = (&'a [u8], Value<'a>)> {
+        (self.0.iter().copied()).filter(|(key, _)| !key.starts_with(b"$"))
+    }
 }
 
 impl<'a> Archive<'a> {
