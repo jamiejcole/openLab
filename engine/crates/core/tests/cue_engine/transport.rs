@@ -2521,3 +2521,31 @@ fn stops_given_together_do_what_they_do_one_by_one() {
         assert_eq!(together, one_by_one, "round {round}: {stops:?}");
     }
 }
+
+/// A Panic given again, as the same press, for what has started since: that ends with the fade under
+/// way, which goes on as it was, a preview's too. With no fade under way it begins one.
+#[test]
+fn a_panic_given_again_joins_the_fade_under_way() {
+    let mut rig = Rig::panicking(vec![sound(1), sound(2), sound(3)]);
+    rig.start(100, 1);
+    rig.preview(100, 3);
+    rig.at(200, Input::Panic);
+    assert_eq!(rig.engine.panic_end(), Some(1200));
+    rig.start(500, 2);
+    let out = rig.at(600, Input::PanicAgain);
+    let stops: Vec<_> = (out.iter())
+        .filter_map(|a| match a {
+            Action::StopVoice { cue, fade, .. } => Some((*cue, fade.map(|f| f.frames))),
+            Action::PreviewStop { cue, .. } => Some((*cue, None)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(stops, [(id(2), Some(600))]);
+    assert_eq!(rig.engine.panic_end(), Some(1200));
+    rig.tick(1200);
+    assert_eq!([1, 2].map(|n| rig.state(n)), [CueState::Idle; 2]);
+
+    rig.start(1300, 1);
+    rig.at(1400, Input::PanicAgain);
+    assert_eq!(rig.engine.panic_end(), Some(2400));
+}

@@ -588,6 +588,8 @@ struct Engine {
     inputs: inputs::Inputs,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
+    /// What the panics of the message under way did as it arrived.
+    early: std::collections::VecDeque<(DocId, transport::Early)>,
     /// Where workers answer (each new doc's network output gets a clone).
     inbox: Sender<Inbox>,
     /// Builds the effect chains of voices, on a thread of its own.
@@ -1030,6 +1032,7 @@ impl Control {
             output_chains: Default::default(),
             over_budget: std::collections::BTreeMap::new(),
             inbox,
+            early: std::collections::VecDeque::new(),
             stages: stages::Stages::default(),
             fonts: fonts::FontChecks::default(),
             pictures: pictures::Pictures::default(),

@@ -12,13 +12,28 @@
 //! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
 //! the deadlines of any doc. The rest waits for the next wake, which comes at once.
 //!
+//! A stop of the whole show is carried out twice: as it arrives, on what runs then, so that no backlog
+//! keeps the show sounding; and at its place in the order, where it is answered, on what the messages
+//! before it have started by then ([`Control::stop_early`]).
+//!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use super::{Control, Flow, Inbox, MAX_WAIT};
+use super::transport::Early;
+use super::{Control, DocId, Flow, Inbox, MAX_WAIT};
+
+impl Control {
+    fn reads_the_inbox(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.eng.config.virtual_device.is_some();
+        #[cfg(not(feature = "test-support"))]
+        false
+    }
+}
 
 /// One wake of the loop, as [`run_observed`] reports it.
 #[derive(Clone, Copy, Debug)]
@@ -58,17 +73,24 @@ pub fn run_clocked(
     mut clock: impl FnMut() -> Duration,
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
+    let mut line = Line::new();
     loop {
-        let wanted = control.wait_hint();
-        let began = Instant::now();
-        // At once if a message waits, also one left from the last wake.
-        let first = match inbox.recv_timeout(wanted) {
-            Ok(msg) => Some(msg),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => break,
+        // Not at all if messages are left from the last wake.
+        let wanted = if line.is_empty() {
+            control.wait_hint()
+        } else {
+            Duration::ZERO
         };
-        let timed_out = first.is_none();
-        if handle_arrived(first, &mut control, inbox, &mut clock) == Flow::Shutdown {
+        let began = Instant::now();
+        if line.is_empty() {
+            match inbox.recv_timeout(wanted) {
+                Ok(msg) => queue(&mut line, &mut control, msg),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let timed_out = line.is_empty();
+        if handle_arrived(&mut line, &mut control, inbox, &mut clock) == Flow::Shutdown {
             break;
         }
         let wake = Wake {
@@ -82,24 +104,52 @@ pub fn run_clocked(
     control.shutdown();
 }
 
-/// Handles `first` and what comes after it, in order, until nothing is left or [`MAX_WAIT`] has gone
-/// by.
+/// The messages that have arrived, each with what its panics did as it did.
+type Line = VecDeque<(Inbox, VecDeque<(DocId, Early)>)>;
+
+/// Handles what is in line and what arrives meanwhile, in order, until nothing is left or
+/// [`MAX_WAIT`] has gone by.
 fn handle_arrived(
-    first: Option<Inbox>,
+    line: &mut Line,
     control: &mut Control,
     inbox: &Receiver<Inbox>,
     clock: &mut impl FnMut() -> Duration,
 ) -> Flow {
     let began = clock();
-    let mut next = first;
-    while let Some(msg) = next {
-        if control.handle(msg) == Flow::Shutdown {
+    take_in(line, control, inbox);
+    while let Some((msg, early)) = line.pop_front() {
+        if control.handle_after(msg, early) == Flow::Shutdown {
             return Flow::Shutdown;
         }
+        take_in(line, control, inbox);
         if clock().saturating_sub(began) >= MAX_WAIT {
             break;
         }
-        next = inbox.try_recv().ok();
     }
     Flow::Continue
+}
+
+/// Puts what is in the inbox now in line, and carries out at once the stops of the whole show in it.
+fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
+    // A stepped virtual device reads the inbox itself while it waits for a worker's answer: what
+    // it finds there must not have older messages in line behind it.
+    let most = if control.reads_the_inbox() {
+        usize::from(line.is_empty())
+    } else {
+        inbox.len()
+    };
+    for msg in inbox.try_iter().take(most) {
+        queue(line, control, msg);
+    }
+}
+
+/// Every stop has its early pass, also with none before it: which of two panics is the second goes by
+/// all that have come.
+fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
+    let early = if control.reads_the_inbox() {
+        VecDeque::new()
+    } else {
+        control.stop_early(&msg)
+    };
+    line.push_back((msg, early));
 }

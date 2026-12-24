@@ -24,6 +24,7 @@ use openlab_core::{
 
 use super::fire::Fired;
 use super::inbox::Inbox;
+use super::transport::early;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
@@ -226,6 +227,42 @@ impl Control {
             self.each_doc(|cx| cx.midi_event(&packet.device, event));
         }
         self.eng.outputs.pump();
+    }
+
+    /// The stops of a whole show among received messages: the workspace's controls and MSC's.
+    pub(super) fn midi_stops_in(&self, packet: &Packet) -> Vec<(super::DocId, TransportAction)> {
+        let off = self.eng.midi.overrides;
+        let mut stops = Vec::new();
+        for event in &packet.events {
+            // A capture takes the message.
+            for doc in self.docs.iter().filter(|d| d.midi_capture.is_none()) {
+                let controls = &doc.model.ws().settings.midi_controls;
+                let actions = match event {
+                    MidiEvent::Voice(message) if !off.voice_input_disabled => {
+                        controls.actions_for(message)
+                    }
+                    MidiEvent::Msc(m) if !off.msc_input_disabled && controls.hears_msc(m) => {
+                        match (m.command, &m.number) {
+                            (MscCommand::AllOff, _) => vec![OscControlAction::PanicAll],
+                            (MscCommand::Stop, None) => vec![OscControlAction::PauseAll],
+                            (MscCommand::Reset, None) => vec![OscControlAction::ResetAll],
+                            _ => Vec::new(),
+                        }
+                    }
+                    _ => continue,
+                };
+                stops.extend(actions.iter().filter_map(|action| {
+                    let action = match action {
+                        OscControlAction::PanicAll => TransportAction::Panic,
+                        OscControlAction::PauseAll => TransportAction::PauseAll,
+                        OscControlAction::ResetAll => TransportAction::ResetAll,
+                        _ => return None,
+                    };
+                    Some((doc.id, early(&action)?))
+                }));
+            }
+        }
+        stops
     }
 
     /// Logs how many received messages were dropped, each tick.

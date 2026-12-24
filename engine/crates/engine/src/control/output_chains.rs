@@ -597,7 +597,7 @@ impl DocCx<'_> {
 /// Whether `input` leaves nothing ringing: `Some(true)` for one that may do it with a fade.
 pub(super) fn silences(input: &Input) -> Option<bool> {
     match input {
-        Input::Panic => Some(true),
+        Input::Panic | Input::PanicAgain => Some(true),
         Input::HardStopAll | Input::ResetAll => Some(false),
         _ => None,
     }

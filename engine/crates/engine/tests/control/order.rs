@@ -8,7 +8,8 @@
 
 //! Messages that arrive together leave the show as the same messages do one at a time, each with its
 //! ticks before the next, at the same time: through the device loop, from the app, OSC and MIDI, with
-//! edits and undo among them.
+//! edits and undo among them. A stop of everything is besides carried out as it arrives, which
+//! changes nothing of what is left.
 
 use std::time::Duration;
 
@@ -157,12 +158,24 @@ type Left = (Vec<(CueId, CueState)>, Option<CueId>);
 /// The show after `script`, sent `together` or each message once those before it have had two ticks.
 /// The mixer stands still, so time does.
 fn after(script: &[Msg], together: bool) -> Left {
+    play(&[], script, together, false).0
+}
+
+/// The states and the end of a panic's fade at a tick.
+type Seen = (Vec<(CueId, CueState)>, Option<u64>);
+
+/// [`after`], with `first` having had its turn before; and what is seen at each tick from `script` on.
+/// `moves`: time goes on by a block each tick.
+fn play(first: &[Msg], script: &[Msg], together: bool, moves: bool) -> (Left, Vec<Seen>) {
+    let ahead = first.len();
+    let script = &[first, script].concat();
     let file = wav(&dc(48_000, 0.5));
     let ws = the_show(&file);
     let midi = VirtualMidi::with(&["Keys"], &[]);
     let mut config = config(&ws);
     config.midi = MidiConfig::Virtual(midi.clone());
-    let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+    let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+    let mut block = vec![0.0; BLOCK as usize * 2];
     let (inbox_tx, inbox) = crossbeam_channel::unbounded();
     let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
     let offline = Backend::Offline;
@@ -203,6 +216,7 @@ fn after(script: &[Msg], together: bool) -> Left {
     };
     let (mut sent, mut answered, mut quiet) = (None, 0, 0);
     let mut left = None;
+    let mut seen = Vec::new();
     runner::run_clocked(control, &inbox, clock, |c, _| {
         while let Ok(m) = replies.try_recv() {
             answered += usize::from(matches!(m, ServerMessage::Result { .. }));
@@ -211,6 +225,16 @@ fn after(script: &[Msg], together: bool) -> Left {
             && c.midi_listed().is_some()
             && c.probes_pending() == 0
             && c.preloads_pending() == 0;
+        let ws = c.workspace();
+        let there = |n: &u128| ws.find_cue(id(*n)).is_some();
+        let state = |n: u128| (id(n), c.engine().state(id(n)));
+        let cues: Vec<_> = CUES.into_iter().filter(there).map(state).collect();
+        if sent > Some(ahead) || (ahead == 0 && sent.is_some()) {
+            seen.push((cues.clone(), c.engine().panic_end()));
+        }
+        if moves {
+            mixer.process(&mut block, BLOCK as usize);
+        }
         let Some(done) = sent else {
             sent = ready.then_some(0);
             return;
@@ -223,19 +247,18 @@ fn after(script: &[Msg], together: bool) -> Left {
         }
         quiet = 0;
         if done == script.len() {
-            let ws = c.workspace();
-            let there = |n: &u128| ws.find_cue(id(*n)).is_some();
-            let state = |n: u128| (id(n), c.engine().state(id(n)));
-            let cues = CUES.into_iter().filter(there).map(state).collect();
             left = Some((cues, c.engine().playhead(list_id())));
             inbox_tx.send(Inbox::Shutdown).unwrap();
             return;
         }
-        let end = if together { script.len() } else { done + 1 };
+        let end = match together {
+            true if done >= ahead => script.len(),
+            _ => done + 1,
+        };
         script[done..end].iter().for_each(send);
         sent = Some(end);
     });
-    left.unwrap()
+    (left.unwrap(), seen)
 }
 
 #[track_caller]
@@ -275,8 +298,62 @@ fn what_comes_together_is_done_one_after_another() {
     assert_eq!((state(&left, 4), state(&left, 5)), (None, idle));
     let left = assert_same(&[start(1), Delete(1), Undo]);
     assert_eq!(state(&left, 1), idle);
+    // The second Escape cuts, whatever started between the two.
+    let left = assert_same(&[Note(PANIC), go(), Do(TransportAction::Panic)]);
+    assert_eq!(state(&left, 1), idle);
     let left = assert_same(&[Note(4), Note(PANIC), start(5)]);
     assert_eq!((state(&left, 4), state(&left, 5)), (idle, runs));
+}
+
+/// More messages than a wake carries out, and then `last`.
+fn behind(last: &[Msg]) -> Vec<Msg> {
+    [&vec![next(); 50][..], last].concat()
+}
+
+/// A stop of everything stops what runs as it arrives, whatever waits before it, and at its place
+/// what those before it have started; what comes after it plays.
+#[test]
+fn a_stop_of_everything_is_carried_out_as_it_arrives_and_at_its_place() {
+    let state = |cues: &[(CueId, CueState)], n| cues.iter().find(|c| c.0 == id(n)).unwrap().1;
+    for stop in [
+        Do(TransportAction::Panic),
+        Do(TransportAction::StopAll),
+        Do(TransportAction::HardStopAll),
+        Do(TransportAction::ResetAll),
+        Do(TransportAction::PauseAll),
+        Note(PANIC),
+    ] {
+        let script = behind(&[start(5), stop.clone(), start(11)]);
+        let ((cues, playhead), seen) = play(&[start(4)], &script, true, true);
+        assert_ne!(
+            state(&seen[0].0, 4),
+            CueState::Running,
+            "{stop:?} as it arrives"
+        );
+        assert_ne!(state(&cues, 5), CueState::Running, "{stop:?} at its place");
+        assert_eq!(state(&cues, 11), CueState::Running, "{stop:?}");
+        // A reset moves the playheads at its place alone, as the messages before it go by them.
+        let first = matches!(&stop, Do(TransportAction::ResetAll)).then(|| id(1));
+        assert_eq!(playhead, first, "{stop:?}");
+    }
+}
+
+/// One Escape behind a backlog is one press: its fade is neither cut nor made longer by its second
+/// time. Two are two, and cut it as they arrive.
+#[test]
+fn an_escape_carried_out_twice_is_one_press() {
+    let one = |cues: &[(CueId, CueState)]| cues.iter().find(|c| c.0 == id(1)).unwrap().1;
+    let esc = || Do(TransportAction::Panic);
+    let first = [start(1)];
+    let (left, seen) = play(&first, &behind(&[esc()]), true, true);
+    assert_eq!(one(&seen[0].0), CueState::Stopping);
+    assert_eq!(one(&left.0), CueState::Stopping);
+    let end = seen[0].1;
+    assert!(end.is_some() && seen.iter().all(|s| s.1 == end), "{seen:?}");
+    let (left, seen) = play(&first, &behind(&[esc(), esc()]), true, true);
+    assert_eq!(one(&seen[0].0), CueState::Idle);
+    assert!(left.0.iter().all(|c| c.1 == CueState::Idle));
+    assert_eq!(seen.last().unwrap().1, None);
 }
 
 fn messages() -> impl Strategy<Value = Msg> {

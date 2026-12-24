@@ -2,6 +2,7 @@
 
 ## Panic (PB-03)
 `Input::Panic` stops everything: every cue of every list at every depth.
+- `Input::PanicAgain` is the same press a second time, for what has started since (skill `engine-control`): those voices end on the `E` of the fade under way, which is left as it is; with none under way it is a first Panic.
 - Fade: every playing voice (audio cue in its action, not paused) gets `StopVoice { at, fade: { frames: E - at, curve: PANIC_CURVE } }`, `E = now + panic_duration`, `at` as for any stop (no earlier than `now`, voice start or a committed command). Every voice reaches silence and stops on the same sample `E`; the cue is `stopping` and goes `idle` on `E` without waiting for feedback.
 - `PANIC_CURVE` is linear in gain (`transport.rs`; the setting has only a duration, and a gain-linear fade matches QLab's measured sound). The stop gain multiplies the voice's other gains, so the fade starts from wherever the voice is.
 - Takeover: a Fade cue moving levels is stopped (holds its ramps), then the panic fades the voice from there. A cue already fading out with a stop ending after `E` gets the panic's `StopVoice` (the mixer restarts the stop gain from its current value, ending on `E`); one ending on or before `E` keeps its stop.

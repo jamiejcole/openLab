@@ -3,15 +3,16 @@
 //! Transport actions (GO, stop, pause, panic, hotkeys): what each feeds the cue engine, and the
 //! orphaned voices a stop or panic must silence itself.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::TransportAction;
+use openlab_core::protocol::{ClientMessage, TransportAction};
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
+use super::midi::MidiNews;
 use super::voices::Effects;
-use super::{Control, DocCx, voices};
+use super::{Control, DocCx, DocId, Flow, Inbox, voices};
 
 /// Whose press a transport action is.
 #[derive(Clone, Copy, PartialEq)]
@@ -19,6 +20,8 @@ enum Press {
     Operator,
     /// Incoming timecode's: it moves the show, never a cue being auditioned.
     Timecode,
+    /// The operator's, ahead of its turn: a stop of everything that runs now (`runner`).
+    Early,
 }
 
 impl DocCx<'_> {
@@ -103,7 +106,9 @@ impl DocCx<'_> {
             action,
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
-        self.observe_transport(&action);
+        if press != Press::Early {
+            self.observe_transport(&action);
+        }
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
@@ -115,6 +120,13 @@ impl DocCx<'_> {
                     room: self.eng.cart_room(),
                 },
                 input if press == Press::Timecode => Input::InShow(Box::new(input)),
+                Input::Panic if press == Press::Operator => {
+                    match self.eng.take_early(self.doc.id) {
+                        None => Input::Panic,
+                        Some(Early::Fades) => Input::PanicAgain,
+                        Some(Early::Cut) => Input::HardStopAll,
+                    }
+                }
                 input => input,
             };
             self.feed(input, now);
@@ -207,7 +219,90 @@ impl DocCx<'_> {
     }
 }
 
+/// What a panic did as it arrived, for its turn: the same press, not a second one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Early {
+    Fades,
+    /// It came in the fade of another.
+    Cut,
+}
+
+/// What a stop, pause or reset of the whole show does as it arrives: a reset only its stop, as the
+/// messages before it still go by the playheads. `None` for any other action.
+pub(super) fn early(action: &TransportAction) -> Option<TransportAction> {
+    match action {
+        TransportAction::Panic
+        | TransportAction::StopAll
+        | TransportAction::HardStopAll
+        | TransportAction::PauseAll => Some(action.clone()),
+        TransportAction::ResetAll => Some(TransportAction::HardStopAll),
+        _ => None,
+    }
+}
+
+impl super::Engine {
+    fn take_early(&mut self, doc: DocId) -> Option<Early> {
+        let at = self.early.iter().position(|(d, _)| *d == doc)?;
+        self.early.remove(at).map(|(_, early)| early)
+    }
+}
+
 impl Control {
+    /// Handles a message whose stop was carried out as it arrived ([`Self::stop_early`]).
+    pub(super) fn handle_after(&mut self, msg: Inbox, early: VecDeque<(DocId, Early)>) -> Flow {
+        self.eng.early = early;
+        let flow = self.handle(msg);
+        self.eng.early.clear();
+        flow
+    }
+
+    /// Carries out a stop of the whole show in `msg` on what runs now, ahead of its turn, at which it
+    /// is carried out again for what the messages before it have started by then. Returns what its
+    /// panics did.
+    pub(super) fn stop_early(&mut self, msg: &Inbox) -> VecDeque<(DocId, Early)> {
+        let mut did = VecDeque::new();
+        for (doc, action) in self.stops_in(msg) {
+            let Some(mut cx) = self.cx_of(doc) else {
+                continue;
+            };
+            let now = cx.now();
+            let panic = action == TransportAction::Panic;
+            cx.transport_one(action, now, Press::Early);
+            if panic {
+                let fades = cx.doc.model.engine().panic_end().is_some();
+                did.push_back((doc, if fades { Early::Fades } else { Early::Cut }));
+            }
+            self.eng.outputs.pump();
+        }
+        did
+    }
+
+    /// The stops of a whole show that `msg` asks for, in order.
+    fn stops_in(&mut self, msg: &Inbox) -> Vec<(DocId, TransportAction)> {
+        let (doc, message) = match msg {
+            Inbox::Conn { doc, message, .. } => (*doc, message),
+            Inbox::Client { message, .. } => (self.docs.first().map(|d| d.id), message),
+            Inbox::BesideRemote { message, .. } => (None, message),
+            Inbox::Guest(mail) => return self.guest_stop_in(mail).into_iter().collect(),
+            Inbox::Midi(MidiNews::Input(packet)) => return self.midi_stops_in(packet),
+            _ => return Vec::new(),
+        };
+        let action = match message {
+            ClientMessage::Panic { .. } => TransportAction::Panic,
+            ClientMessage::Transport { action, .. } => match early(action) {
+                Some(action) => match doc {
+                    Some(doc) => return vec![(doc, action)],
+                    // On the app connection only a panic is one of every show.
+                    None if action == TransportAction::Panic => action,
+                    None => return Vec::new(),
+                },
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        (self.docs.iter()).map(|d| (d.id, action.clone())).collect()
+    }
+
     /// App-scope Panic (Esc): every open doc panics, as a `panic` transport in
     /// each would (twice within the fade is a hard stop in each).
     pub fn panic_all(&mut self) {

@@ -27,7 +27,7 @@ mod show;
 
 use std::time::{Duration, Instant};
 
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, encode_server};
+use openlab_core::protocol::{ClientMessage, Outcome, RequestId, ServerMessage, encode_server};
 use openlab_core::{
     Command, Cue, CueKind, CueProperty, FadeCurve, FadeLevels, FadeSpec, GroupMode,
     MAX_SHOW_FILE_BYTES, Position, load_show, save_show,
@@ -625,57 +625,150 @@ fn performance_budgets() {
     backlog_budget();
 }
 
-/// How long Esc and Stop All take behind notes that came before them, all carried out in order, in a
-/// show of 4,006 cues of which 1,000 run.
+/// How soon Esc stops a show of 4,000 cues of which 1,000 run while the loop is at a console's
+/// messages, and how long until its own turn behind them, where it is answered. Through the device
+/// loop, by the real clock, the Escape sent from another thread; the worst of three.
 fn backlog_budget() {
-    use openlab_core::protocol::{RequestId, TransportAction};
-    use openlab_core::{ByteMatch, MidiCommand};
-    use openlab_engine::control::midi::{MidiConfig, VirtualMidi};
+    use openlab_core::protocol::TransportAction;
+    use openlab_core::{Command, CueProperty};
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     let mut ws = scaled_workspace(1);
-    let lasting = |n: u128| cue(700_000 + n, CueKind::Wait { duration: 9999.0 });
-    ws.cue_lists[0].cues = (0..4006).map(lasting).collect();
-    let key = &mut ws.cue_lists[0].cues[0].triggers.midi;
-    key.enabled = true;
-    key.command = MidiCommand::NoteOn;
-    (key.byte1, key.byte2) = (ByteMatch::Is(1), ByteMatch::Any);
-    let midi = VirtualMidi::with(&["Keys"], &[]);
-    let mut c = config(&ws);
-    c.midi = MidiConfig::Virtual(midi.clone());
-    let mut s = show_with(ws, c);
-    assert!(s.wait_for(|_| midi.input_open("Keys")));
+    let file = std::path::Path::new("none.wav");
+    ws.cue_lists[0].cues = (0..4000)
+        .map(|n| match n {
+            0..1000 => cue(700_000 + n, CueKind::Wait { duration: 9999.0 }),
+            _ => audio(700_000 + n, file, 0),
+        })
+        .collect();
+    let mut quieter = ws.cue_lists[0].cues[1000].kind.clone();
+    if let CueKind::Audio { levels, .. } = &mut quieter {
+        levels.master_db = -6.0;
+    }
     let start = |n: u128| TransportAction::Start {
         cue: id(700_000 + n),
         audition: false,
     };
-    let actions: Vec<_> = (0..1000).map(start).collect();
-    for notes in [0, 512, 5000] {
-        for esc in [true, false] {
-            let took = best(3, || {
-                s.transport(TransportAction::HardStopAll);
-                s.step();
-                let actions = actions.clone();
-                s.transport(TransportAction::Batch { actions });
-                s.step();
-                for _ in 0..notes {
-                    midi.receive("Keys", &[0x90, 1, 127]);
-                }
-                let id = RequestId(1);
-                let began = Instant::now();
-                if esc {
-                    s.send_app(ClientMessage::Panic { id });
-                } else {
-                    s.transport(TransportAction::StopAll);
-                }
-                let took = began.elapsed();
-                assert!(!s.control().engine().state(self::id(700_001)).is_active());
-                took
+    let edit = |n: u128, property| ClientMessage::Command {
+        id: RequestId(1),
+        command: Box::new(Command::SetCueProperty {
+            id: id(701_000 + n),
+            property,
+        }),
+        coalesce: None,
+    };
+    type Make<'a> = &'a dyn Fn(u128) -> ClientMessage;
+    let rows: [(&str, u128, Make); 4] = [
+        ("edits of one wildcard", 1024, &|n| {
+            edit(n, CueProperty::Flagged { value: true })
+        }),
+        ("renames", 2048, &|n| {
+            edit(
+                n,
+                CueProperty::Name {
+                    value: format!("n{n}"),
+                },
+            )
+        }),
+        ("level edits", 2048, &|n| {
+            edit(
+                n,
+                CueProperty::Kind {
+                    value: quieter.clone(),
+                },
+            )
+        }),
+        ("starts", 2048, &|n| ClientMessage::Transport {
+            id: RequestId(1),
+            action: start(n % 1000),
+        }),
+    ];
+    for (what, count, make) in rows {
+        let (mut stopped, mut turn) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..3 {
+            let c = config(&ws);
+            let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+            let (tx, inbox) = crossbeam_channel::unbounded();
+            let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+            let offline = Backend::Offline;
+            let control = Control::new(ws.clone(), ctl, offline, c, tx.clone(), out_tx).unwrap();
+            let doc = control.doc_ids()[0];
+            let (reply, mut replies) = reply_channel();
+            let post = |message| {
+                let (doc, reply) = (Some(doc), reply.clone());
+                tx.send(Inbox::Conn {
+                    doc,
+                    message,
+                    reply,
+                })
+                .unwrap();
+            };
+            let actions = (0..1000).map(start).collect();
+            post(ClientMessage::Transport {
+                id: RequestId(1),
+                action: TransportAction::Batch { actions },
             });
-            let what = if esc { "Esc" } else { "Stop All" };
-            eprintln!("{what} behind {notes} notes: {took:?}");
-            // 14 ms on a 4-core Linux machine.
-            assert!(notes != 512 || took < Duration::from_millis(40), "{took:?}");
+            let under_way = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&under_way);
+            let (escape, answer) = (tx.clone(), reply.clone());
+            let presser = std::thread::spawn(move || {
+                while !seen.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+                let pressed = Instant::now();
+                while pressed.elapsed() < Duration::from_millis(1) {
+                    std::hint::spin_loop();
+                }
+                let sent = Instant::now();
+                let message = ClientMessage::Panic { id: RequestId(2) };
+                let (doc, reply) = (None, answer);
+                escape
+                    .send(Inbox::Conn {
+                        doc,
+                        message,
+                        reply,
+                    })
+                    .unwrap();
+                sent
+            });
+            let mut presser = Some(presser);
+            let (mut ticks, mut flood, mut sent) = (0, None, None);
+            let mut silent = None;
+            runner::run_observed(control, &inbox, |c, _| {
+                ticks += 1;
+                let runs = c.engine().state(id(700_001)).is_active();
+                if flood.is_none() && runs && c.probes_pending() == 0 {
+                    (0..count).for_each(|n| post(make(n)));
+                    flood = Some(ticks);
+                } else if flood == Some(ticks - 2) {
+                    under_way.store(true, Ordering::Release);
+                }
+                if flood.is_some() && !runs && silent.is_none() {
+                    silent = Some(Instant::now());
+                }
+                while let Ok(m) = replies.try_recv() {
+                    if matches!(
+                        m,
+                        ServerMessage::Result {
+                            id: RequestId(2),
+                            ..
+                        }
+                    ) {
+                        sent = Some(Instant::now());
+                        tx.send(Inbox::Shutdown).unwrap();
+                    }
+                }
+            });
+            let pressed = presser.take().unwrap().join().unwrap();
+            stopped = stopped.max(silent.unwrap() - pressed);
+            turn = turn.max(sent.unwrap() - pressed);
         }
+        eprintln!("Esc behind {count} {what}: silent after {stopped:?}, its turn after {turn:?}");
+        assert!(stopped < Duration::from_millis(20), "{what}: {stopped:?}");
     }
 }
 

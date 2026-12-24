@@ -42,3 +42,22 @@ impl DerefMut for Slots {
         &mut self.all
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reading keeps what the last look found; a runtime that may have been touched does not.
+    #[test]
+    fn what_was_found_is_forgotten_once_a_runtime_is_borrowed_to_change() {
+        let mut slots = Slots {
+            quiet_until: Some(5),
+            groups_settled: true,
+            ..Slots::default()
+        };
+        assert!(slots.is_empty() && slots.values().next().is_none());
+        assert_eq!((slots.quiet_until, slots.groups_settled), (Some(5), true));
+        assert!(slots.values_mut().next().is_none());
+        assert_eq!((slots.quiet_until, slots.groups_settled), (None, false));
+    }
+}
