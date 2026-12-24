@@ -4060,6 +4060,25 @@ fn the_logs_page_searches_and_empties() {
     assert!(!s.store().log.is_empty());
 }
 
+/// What the tests that send OSC stand on: a port another program holds is passed over for one the
+/// workspace does listen on, and nothing warns of it any more.
+#[test]
+fn a_port_for_osc_that_is_taken_is_passed_over_for_one_the_workspace_listens_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    s.click("New Workspace");
+    s.until("a workspace", |s| !s.h.state().windows().is_empty());
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let held = taken.local_addr().unwrap().port();
+    let port = s.osc_port_from(held);
+    assert_ne!(port, held);
+    assert_eq!(s.store().workspace().settings.osc_port, port);
+    let warned = format!("{:?}", s.store().runtime_warnings);
+    assert!(!warned.contains("could not listen"), "{warned}");
+}
+
 /// The Logs page is on its newest record in every picture drawn while OSC floods in, more of it
 /// than a page holds; a list scrolled up stays there, and opening the page again goes to the end.
 #[test]
@@ -4071,19 +4090,10 @@ fn the_logs_page_shows_the_newest_record_while_messages_flood_in() {
     s.click("New Workspace");
     s.until("a workspace", |s| !s.h.state().windows().is_empty());
     let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = {
-        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        free.local_addr().unwrap().port()
-    };
-    for setting in [
-        openlab_core::WorkspaceSetting::OscPort { value: port },
-        openlab_core::WorkspaceSetting::LogOscIn { value: true },
-    ] {
-        s.edit(Command::SetWorkspaceSetting { setting });
-    }
-    let key = s.window().key;
-    s.h.state_mut().client.tell(key, Request::OscState);
-    s.settle();
+    let port = s.osc_port();
+    s.edit(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::LogOscIn { value: true },
+    });
     s.key(CTRL_SHIFT, Key::W);
     s.click(strings::STATUS_LOGS);
     s.settle();
