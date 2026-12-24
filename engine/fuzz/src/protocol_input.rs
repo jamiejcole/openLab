@@ -168,7 +168,7 @@ fn check_server(m: &ServerMessage) -> Result<(), String> {
 
 /// `message` as text, without the mark that some of its effects could not be read, which is lost
 /// when it is encoded. That loses nothing: an edit with the mark is refused where it is applied,
-/// and before it is passed on to another computer (`Command::damaged_effects`).
+/// and before it is passed on to another computer (`Command::damaged_values`).
 fn undamaged(message: &ClientMessage) -> String {
     format!("{message:?}").replace("damaged: true", "damaged: false")
 }

@@ -8,9 +8,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::command_model::PatchProperty;
-use crate::cue::{Cue, CueKind};
+use crate::cue::{Cue, CueKind, OscArg};
 use crate::effects::{Effect, EffectIssue, Effects, ParamValue};
 use crate::model::{CueId, DeviceOutputLevel, EffectId, PatchId, PatchOutput};
+use crate::network::MessageIssue;
 use crate::validate::{IssueKind, Severity, ValidationIssue, visit};
 
 use super::{Command, CommandError, CueProperty};
@@ -108,11 +109,12 @@ pub(crate) fn edited(effects: &Effects, edit: &EffectEdit) -> Result<Effects, Co
 }
 
 impl Command {
-    /// The refusal of a command that holds effects which could not be read whole: what applying
-    /// it says of them. That they could not is known only where the message was read, and is lost
-    /// when it is written again, so one that is passed on instead of applied is asked this first;
-    /// whoever got it would take what was left of them for all there is.
-    pub fn damaged_effects(&self) -> Option<CommandError> {
+    /// The refusal of a command that holds effects which could not be read whole, or an OSC
+    /// argument whose number is not finite: what applying it says of them. What was wrong with
+    /// effects is known only where the message was read, and is lost when it is written again, so
+    /// one that is passed on instead of applied is asked this first; whoever got it would take
+    /// what was left of them for all there is.
+    pub fn damaged_values(&self) -> Option<CommandError> {
         let mut issues = Vec::new();
         match self {
             Self::AddCue { cue, .. } => in_cues(std::slice::from_ref(cue), &mut issues),
@@ -124,17 +126,17 @@ impl Command {
                     in_cues(std::slice::from_ref(cue), &mut issues);
                 }
             }
-            Self::SetCueProperty { id, property } => in_property(Some(*id), property, &mut issues),
+            Self::SetCueProperty { id, property } => return in_property(Some(*id), property),
             Self::BatchSet { ids, property } => {
-                in_property(ids.first().copied(), property, &mut issues);
+                let error = in_property(ids.first().copied(), property)?;
                 // Applying it is refused at the first cue, as the first command of a transaction.
-                return (!issues.is_empty()).then(|| CommandError::InTransaction {
+                return Some(CommandError::InTransaction {
                     index: 0,
-                    source: Box::new(CommandError::InvalidCue(issues)),
+                    source: Box::new(error),
                 });
             }
             Self::SetCueTemplateProperty { property, .. }
-            | Self::SetCueListProperty { property, .. } => in_property(None, property, &mut issues),
+            | Self::SetCueListProperty { property, .. } => return in_property(None, property),
             Self::AddPatch { patch, .. } => {
                 in_outputs(patch.id, &patch.outputs, &mut issues);
                 in_device_outputs(patch.id, &patch.device_outputs, &mut issues);
@@ -169,7 +171,7 @@ impl Command {
                     if matches!(command, Self::Transaction { .. }) {
                         return None;
                     }
-                    let source = Box::new(command.damaged_effects()?);
+                    let source = Box::new(command.damaged_values()?);
                     Some(CommandError::InTransaction { index, source })
                 });
             }
@@ -249,8 +251,19 @@ fn in_kind(id: Option<CueId>, kind: &CueKind, issues: &mut Vec<ValidationIssue>)
             .flatten()
             .filter_map(|l| issue(id, None, l)),
     );
-    if let CueKind::Group { children, .. } = kind {
-        in_cues(children, issues);
+    match kind {
+        CueKind::Group { children, .. } => in_cues(children, issues),
+        CueKind::Network { args, .. } => {
+            let damaged = args.iter().filter(|a| a.is_damaged());
+            issues.extend(damaged.map(|_| ValidationIssue {
+                severity: Severity::Warning,
+                cue_id: id,
+                kind: IssueKind::InvalidValue {
+                    field: "args.value",
+                },
+            }));
+        }
+        _ => {}
     }
 }
 
@@ -263,9 +276,14 @@ fn in_cues(cues: &[Cue], issues: &mut Vec<ValidationIssue>) {
     });
 }
 
-fn in_property(id: Option<CueId>, property: &CueProperty, issues: &mut Vec<ValidationIssue>) {
+fn in_property(id: Option<CueId>, property: &CueProperty) -> Option<CommandError> {
+    let mut issues = Vec::new();
     match property {
-        CueProperty::Kind { value } => in_kind(id, value, issues),
+        CueProperty::Args { value } => {
+            let damaged = value.iter().any(OscArg::is_damaged);
+            return damaged.then_some(CommandError::InvalidMessage(MessageIssue::FloatNotFinite));
+        }
+        CueProperty::Kind { value } => in_kind(id, value, &mut issues),
         CueProperty::Effects { value, .. } => issues.extend(issue(id, None, value)),
         // Passed on as it was written.
         CueProperty::KindFields { .. }
@@ -294,10 +312,10 @@ fn in_property(id: Option<CueId>, property: &CueProperty, issues: &mut Vec<Valid
         | CueProperty::BlendMode { .. }
         | CueProperty::Destination { .. }
         | CueProperty::Address { .. }
-        | CueProperty::Args { .. }
         | CueProperty::Duration { .. }
         | CueProperty::LoadToTime { .. } => {}
     }
+    (!issues.is_empty()).then_some(CommandError::InvalidCue(issues))
 }
 
 fn in_outputs(id: PatchId, outputs: &[PatchOutput], issues: &mut Vec<ValidationIssue>) {

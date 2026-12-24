@@ -95,7 +95,7 @@ cue, and the cue shows as broken where it cannot run.
 | A level above the workspace's `output_max_db` | Warning; set to it (a Fade cue aimed at a Group holds changes in dB and is not limited; every other Fade cue is) |
 | A level between `-120` and the workspace's `output_min_db`, or at it | Set to `-120` (it was silent anyway); one warning for the whole file (`LevelsBelowMinimum`, no cue). Not for a Fade cue aimed at a Group |
 | `output_max_db` or `output_min_db` outside its range | Warning; clamped into it |
-| An OSC `float` argument too large for 32 bits | Warning; set to `0` |
+| An OSC `float` argument too large for 32 bits, or `null` | Warning; set to `0` |
 | A Network cue's `address` is not a valid OSC address, or its arguments are too many or too large (skill `osc`), or its fade's message lacks its `#v#` (or `#x#` and `#y#`) | Kept; the cue shows as broken until it is edited |
 | An Audio or Video cue's `end_time` not after its `start_time` | Warning; `end_time` cleared (play to end) |
 | An Audio or Video cue's `end_time` less than 50 ms after its `start_time` (`MIN_SLICE_SECONDS`) | Warning; `end_time` moved to `start_time` + 50 ms (QLab 5's shortest trim) |

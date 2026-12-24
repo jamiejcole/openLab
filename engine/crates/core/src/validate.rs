@@ -2270,11 +2270,8 @@ impl Checker {
                     .unwrap_or(0);
                 self.too_large(id, "args.value", longest, MAX_NETWORK_STRING_BYTES);
                 for arg in args {
-                    // An f32 read from a larger JSON number becomes infinite.
-                    if let OscArg::Float { value } = arg
-                        && !value.is_finite()
-                    {
-                        *value = 0.0;
+                    if arg.is_damaged() {
+                        *arg = OscArg::Float { value: 0.0 };
                         self.warn(
                             id,
                             IssueKind::InvalidValue {

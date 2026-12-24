@@ -675,7 +675,7 @@ fn damaged_effects_are_known_before_a_command_is_passed_on() {
     };
     let bad = commands(&damaged);
     for command in commands(&Effects::default) {
-        assert_eq!(command.damaged_effects(), None, "{command:?}");
+        assert_eq!(command.damaged_values(), None, "{command:?}");
     }
     for command in bad {
         let batch = Command::Transaction {
@@ -685,7 +685,7 @@ fn damaged_effects_are_known_before_a_command_is_passed_on() {
             ],
         };
         for command in [command, batch] {
-            let said = command.damaged_effects().expect("known").to_string();
+            let said = command.damaged_values().expect("known").to_string();
             assert!(said.contains("its effects are not valid"), "{said}");
             let refusal = ws.clone().apply(command.clone()).unwrap_err().to_string();
             assert_eq!(said, refusal, "{command:?}");
@@ -716,7 +716,7 @@ fn damaged_effects_are_known_before_a_command_is_passed_on() {
             property: property(),
         },
     ] {
-        assert!(command.damaged_effects().is_some_and(|e| refused(&e)));
+        assert!(command.damaged_values().is_some_and(|e| refused(&e)));
     }
 }
 

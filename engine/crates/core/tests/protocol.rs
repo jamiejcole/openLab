@@ -3579,6 +3579,45 @@ fn every_fixture_decodes_and_re_encodes_byte_for_byte() {
     }
 }
 
+/// The largest `f32` comes through as it is; a number past it, which JSON can only write as
+/// `null`, is read, written and read again as the same mark instead of ending in an error.
+#[test]
+fn a_float_argument_reads_back_from_what_it_is_written_as() {
+    let read = |number: &str| {
+        let text = format!(
+            r#"{{"type":"command","id":3,"command":{{"type":"set_cue_property","id":"{}","property":{{"type":"args","value":[{{"type":"float","value":{number}}}]}}}}}}"#,
+            cue_id(1).0
+        );
+        decode_client(&text).unwrap()
+    };
+    let largest = client_args(vec![
+        OscArg::Float { value: f32::MAX },
+        OscArg::Float { value: f32::MIN },
+    ]);
+    assert_eq!(
+        decode_client(&encode_client(&largest).unwrap()).unwrap(),
+        largest
+    );
+    for number in ["1e39", "-1e39", "null"] {
+        let message = read(number);
+        let wire = encode_client(&message).unwrap();
+        assert!(wire.contains(r#""value":null"#), "{wire}");
+        let back = decode_client(&wire).unwrap();
+        assert_eq!(format!("{back:?}"), format!("{message:?}"));
+    }
+}
+
+fn client_args(value: Vec<OscArg>) -> ClientMessage {
+    ClientMessage::Command {
+        id: rid(3),
+        command: Box::new(Command::SetCueProperty {
+            id: cue_id(1),
+            property: CueProperty::Args { value },
+        }),
+        coalesce: None,
+    }
+}
+
 #[test]
 fn every_message_type_and_variant_has_a_fixture() {
     let mut client_types = BTreeSet::new();
