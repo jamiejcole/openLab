@@ -121,6 +121,16 @@ extension CueListViewController {
     }
 }
 
+extension NSView {
+    /// A sheet is on the view's window or a modal window is up elsewhere. AppKit keeps the mouse from the view
+    /// then, but not a screen reader's press: whatever takes one asks this first.
+    var isUnderQuestion: Bool {
+        if window?.attachedSheet != nil { return true }
+        guard let modal = NSApp.modalWindow else { return false }
+        return modal !== window
+    }
+}
+
 /// The few notices VoiceOver is told, each once: a cue that breaks, Show Mode on and off, and the engine
 /// lost and back. Nothing is worked out while it does not run, and nothing takes the focus.
 @MainActor

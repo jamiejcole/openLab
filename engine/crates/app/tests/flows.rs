@@ -12802,6 +12802,113 @@ fn a_tile_says_its_cue_and_state_and_starts_by_a_readers_press() {
     assert_eq!(s.selected(), [one]);
 }
 
+/// A question is open over the list, then over a cart: a reader's press on a row, on GO, on the
+/// sidebar's Reset and on a tile's start button does nothing, as a mouse's does; the question's own
+/// button works, and then the row is chosen.
+#[test]
+fn a_readers_press_under_a_question_does_nothing() {
+    use openlab_app::ui::actions::Action;
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    s.click(strings::action(Action::ToggleSidebar));
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(1)).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    assert_eq!(s.standby(), Some(row(2)));
+    let ask = |s: &mut Screen| {
+        s.menu(strings::menu::HELP, strings::HELP_ITEM);
+        s.until("the question", |s| s.h.state().question().is_some());
+    };
+    ask(&mut s);
+    spoken_row(&s, &row(3)).click_accesskit();
+    s.settle();
+    s.go_button().click_accesskit();
+    s.settle();
+    let reset = strings::action(Action::ResetAll);
+    let press = |s: &mut Screen, name: &str| {
+        s.h.get_by_role_and_label(Role::Button, name)
+            .click_accesskit();
+        s.settle();
+    };
+    press(&mut s, reset);
+    assert_eq!(s.standby(), Some(row(2)), "GO fires what it did");
+    assert_eq!(
+        s.store().active().count(),
+        1,
+        "nothing fired, nothing reset"
+    );
+    press(&mut s, strings::OK);
+    assert!(
+        s.h.state().question().is_none(),
+        "the question's own button"
+    );
+    spoken_row(&s, &row(3)).click_accesskit();
+    s.settle();
+    assert_eq!(s.standby(), Some(row(3)));
+    press(&mut s, reset);
+
+    s.click(strings::NEW_CART);
+    s.settle();
+    s.until("the cart is shown", |s| shown_is_cart(s));
+    drop_sound(&mut s, "one", 10.0, 1, 1);
+    let start = strings::start_tile(&tile_title(&s, 1, 1));
+    ask(&mut s);
+    press(&mut s, &start);
+    s.advance(0.5);
+    assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
+}
+
+/// The reader's focus is on a sound's row and the mouse rests in the Target column: Return is the row's,
+/// and no file is asked for or replaced.
+#[test]
+fn return_on_a_row_the_reader_is_on_asks_for_no_file() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "other"], 3.0);
+    s.drop_files(&files[..2]);
+    let rows = s.row_names();
+    let media = |s: &Screen| {
+        let cue = s.window().rows.all()[1].cue;
+        s.store().cue(cue).unwrap().kind.media().cloned()
+    };
+    let before = media(&s);
+    s.click_at(s.row(&rows[0]).center(), NONE);
+    s.settle();
+    s.picks.borrow_mut().push_back(files[2].clone());
+    s.point(s.cell(&rows[1], Field::Target));
+    spoken_row(&s, &rows[1]).focus();
+    s.settle();
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.picks.borrow().len(), 1, "no file was asked for");
+    assert_eq!(media(&s), before);
+    assert_eq!(s.selected(), [rows[1].clone()], "the row is chosen");
+}
+
+/// The reader's focus is on GO: Down goes to the next cue and takes the reader to its row, never to a
+/// button beside GO, so Return after it makes and fires nothing.
+#[test]
+fn down_with_the_reader_on_go_takes_it_to_the_row_and_to_no_button() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let row = |n: u32| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&row(1)).center(), NONE);
+    s.settle();
+    s.go_button().focus();
+    s.settle();
+    assert!(spoken_focus(&s).starts_with("GO: "));
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(s.standby(), Some(row(2)));
+    assert!(
+        spoken_focus(&s).starts_with(&row(2)),
+        "{}",
+        spoken_focus(&s)
+    );
+    let rows = s.row_names();
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.row_names(), rows, "no group is made");
+    assert_eq!(s.store().active().count(), 0);
+}
+
 /// Everything in a workspace window that can be pressed has a name.
 #[test]
 fn whatever_can_be_pressed_has_a_name() {

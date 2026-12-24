@@ -1530,6 +1530,27 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     assert!(!s.shows(words::IMPORT_KEYS));
 }
 
+/// Under the Import sheet a screen reader presses nothing of the window behind it, as the mouse does
+/// not; the sheet's own boxes it does.
+#[test]
+fn a_readers_press_is_the_import_sheets_alone_while_it_is_up() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    import(&mut s, words::FROM_DEFAULTS);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    let page = s.window().settings_page;
+    let midi = Page::MidiOutputs.category().name();
+    s.h.get_by_role_and_label(Role::ListItem, midi)
+        .click_accesskit();
+    s.settle();
+    assert_eq!(s.window().settings_page, page);
+    let keys = words::group(Group::Keys);
+    s.h.get_by_role_and_label(Role::CheckBox, keys)
+        .click_accesskit();
+    s.settle();
+    let import = s.window().settings.import.as_ref().unwrap();
+    assert_eq!(import.ticked.len(), 1);
+}
+
 /// The sheet's list takes the keys (SettingsImportSheet.swift:15-32): Up and Down move the row,
 /// Space ticks it, A ticks all and N none, Return imports and Esc leaves. A cue's hotkey plays
 /// nothing under it, and the window does not close.

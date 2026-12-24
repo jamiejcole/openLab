@@ -11,8 +11,10 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use eframe::egui::accesskit::{Action, Live, Rect, Role};
-use eframe::egui::{self, Context, EventFilter, FullOutput, Id, Plugin, Response, Ui, ViewportId};
+use eframe::egui::accesskit::{Action, Live, NodeId, Rect, Role};
+use eframe::egui::{
+    self, Context, Event, FullOutput, Id, LayerId, Plugin, Response, Ui, ViewportId,
+};
 use openlab_core::protocol::WireCueState;
 use openlab_core::{ContinueMode, Cue, CueId, CueKind};
 
@@ -176,9 +178,11 @@ pub fn unspoken(response: &Response) {
     ctx.accesskit_node_builder(response.id, |node| node.set_hidden());
 }
 
-/// A screen reader pressed this: a click with no pointer, wherever that rests meanwhile.
+/// This was pressed by a screen reader, or by Return with the toolkit's focus on it: a press with no
+/// pointer, which is of the thing itself and never of the part of it the mouse rests over. What a
+/// question covers is never pressed ([`Speech`]).
 pub fn pressed(ui: &Ui, response: &Response) -> bool {
-    ui.input(|i| i.has_accesskit_action_request(response.id, Action::Click))
+    response.clicked() && !ui.input(|i| i.pointer.any_released())
 }
 
 /// A screen reader asked for a group to be opened or closed.
@@ -189,22 +193,73 @@ pub fn folded(ui: &Ui, response: &Response) -> Option<bool> {
     })
 }
 
-/// A row or tile a screen reader put the toolkit's focus on: the arrows stay the list's, and when
-/// they choose another cue (`moved`) the reader is let go to follow it there.
-pub fn hold(ui: &Ui, response: &Response, moved: bool) {
-    if !response.has_focus() {
-        return;
-    }
-    if moved {
+/// A row or tile a screen reader put the toolkit's focus on lets the reader go when another cue is
+/// chosen (`moved`), to follow it there.
+pub fn hold(response: &Response, moved: bool) {
+    if moved && response.has_focus() {
         response.surrender_focus();
+    }
+}
+
+/// The list took an arrow: the toolkit does not also step its focus to the next button with it, and
+/// a reader that was on a button is let go to follow the row.
+pub fn list_moved(ctx: &Context) {
+    ctx.memory_mut(|m| {
+        if let Some(on) = m.focused() {
+            m.surrender_focus(on);
+        }
+    });
+}
+
+/// What was drawn before `cover` and lies under it is under a sheet drawn in the same window: a
+/// reader presses none of it.
+pub fn covers(ui: &Ui, cover: &Response) {
+    let window = ui.ctx().viewport_id();
+    ui.ctx()
+        .with_plugin(|s: &mut Speech| s.covers.entry(window).or_default().push(cover.id));
+}
+
+/// Takes a reader's requests for things under a question or sheet out of the input, as a mouse's
+/// press never reaches them. The toolkit does not look, so it is done here once for every control
+/// there is.
+fn drop_covered(ctx: &Context, covers: &[Id]) {
+    let asked: Vec<NodeId> = ctx.input(|i| {
+        let events = i.events.iter().filter_map(|e| match e {
+            Event::AccessKitActionRequest(r) => Some(r.target_node),
+            _ => None,
+        });
+        events.collect()
+    });
+    if asked.is_empty() {
         return;
     }
-    let arrows = EventFilter {
-        horizontal_arrows: true,
-        vertical_arrows: true,
-        ..EventFilter::default()
-    };
-    ui.memory_mut(|m| m.set_focus_lock_filter(response.id, arrows));
+    // As the window was last drawn: each thing asked for, its layer, and whether a cover came after.
+    let found: Vec<(NodeId, LayerId, bool)> = ctx.viewport(|v| {
+        let mut found = Vec::new();
+        for (layer, widgets) in v.prev_pass.widgets.layers() {
+            for (at, widget) in widgets.iter().enumerate() {
+                let node = widget.id.accesskit_id();
+                if asked.contains(&node) {
+                    let mut later = widgets.iter().skip(at + 1);
+                    let under =
+                        later.any(|w| covers.contains(&w.id) && w.rect.intersects(widget.rect));
+                    found.push((node, *layer, under));
+                }
+            }
+        }
+        found
+    });
+    let covered: Vec<NodeId> = found
+        .into_iter()
+        .filter(|(_, layer, under)| *under || !ctx.memory(|m| m.allows_interaction(*layer)))
+        .map(|(node, ..)| node)
+        .collect();
+    ctx.input_mut(|i| {
+        i.events.retain(|e| match e {
+            Event::AccessKitActionRequest(r) => !covered.contains(&r.target_node),
+            _ => true,
+        });
+    });
 }
 
 /// Whether another row or tile was chosen last than when the list was last drawn.
@@ -226,11 +281,18 @@ pub fn moved(ui: &Ui, lead: Option<Id>) -> bool {
 pub struct Speech {
     here: HashMap<ViewportId, Vec<Id>>,
     ending: Vec<Id>,
+    covers: HashMap<ViewportId, Vec<Id>>,
 }
 
 impl Plugin for Speech {
     fn debug_name(&self) -> &'static str {
         "speech"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut Ui) {
+        let window = ui.ctx().viewport_id();
+        let covers = self.covers.remove(&window).unwrap_or_default();
+        drop_covered(ui.ctx(), &covers);
     }
 
     fn on_end_pass(&mut self, ui: &mut Ui) {

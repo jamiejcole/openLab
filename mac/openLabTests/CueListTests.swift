@@ -9401,6 +9401,34 @@ final class ScreenReaderTests: XCTestCase {
         XCTAssertFalse(go.isEnabled)
     }
 
+    /// With a sheet on the window a screen reader's press on GO or on a tile does nothing, as the mouse's
+    /// does; once it is answered GO is GO again.
+    func testAPressUnderASheetDoesNothing() async throws {
+        let wc = WorkspaceWindowController(store: try Rig.offline(H.demoSnapshot()).store)
+        let window = try XCTUnwrap(wc.window)
+        defer { window.close() }
+        var goes = 0
+        wc.onGo = { goes += 1 }
+        let start = CartStartButton()
+        var starts = 0
+        start.onPress = { starts += 1 }
+        wc.masthead.addSubview(start)
+        let sheet = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        sheet.isReleasedWhenClosed = false
+        window.beginSheet(sheet)
+        await assertEventually { window.attachedSheet === sheet }
+        wc.masthead.goButton.performClick(nil)
+        XCTAssertFalse(start.accessibilityPerformPress())
+        XCTAssertEqual([goes, starts], [0, 0])
+        window.endSheet(sheet)
+        await assertEventually { window.attachedSheet == nil }
+        wc.masthead.goButton.performClick(nil)
+        XCTAssertTrue(start.accessibilityPerformPress())
+        XCTAssertEqual([goes, starts], [1, 1])
+    }
+
     /// A cue that breaks is told once with the reason; those that break in the next two seconds are one
     /// notice; one mended by then is none; what a playing cue does is never told.
     func testACueThatBreaksIsToldOnceAndAPlayingCueNever() async throws {

@@ -214,7 +214,7 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     // On the press, not the release: GO is when the finger goes down.
     if on && response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
         view.act(Action::Go);
-    } else if on && response.clicked() && !ui.input(|i| i.pointer.any_released()) {
+    } else if on && super::spoken::pressed(ui, &response) {
         // A screen reader's press has no pointer.
         view.act(Action::Go);
     }

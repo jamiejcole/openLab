@@ -503,7 +503,7 @@ final class EffectRowView: NSView {
     private var isChosen: Bool { list?.chooses == true && list?.chosen == row.id }
 
     override func accessibilityPerformPress() -> Bool {
-        guard list?.chooses == true else { return false }
+        guard list?.chooses == true, !isUnderQuestion else { return false }
         list?.choose(self)
         return true
     }

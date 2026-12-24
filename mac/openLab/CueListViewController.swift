@@ -45,6 +45,11 @@ final class CueRowView: NSTableRowView {
 
     override func accessibilityLabel() -> String? { spoken?() ?? super.accessibilityLabel() }
 
+    /// Only a screen reader chooses a row this way: not under a question, where a click could not.
+    override func setAccessibilitySelected(_ selected: Bool) {
+        if !isUnderQuestion { super.setAccessibilitySelected(selected) }
+    }
+
     /// The grey of a related cue: apart from the selection's accent and a cue colour's tint.
     static let relatedColour = NSColor.systemGray.withAlphaComponent(0.4)
     /// The yellow of a Find match: apart from the related grey and the selection's accent.
@@ -240,6 +245,11 @@ final class CueOutlineView: NSOutlineView {
             return
         }
         super.mouseDown(with: event)
+    }
+
+    /// As a row's own `setAccessibilitySelected`.
+    override func setAccessibilitySelectedRows(_ rows: [Any]?) {
+        if !isUnderQuestion { super.setAccessibilitySelectedRows(rows) }
     }
 
     /// Empty rows always left below the last cue (QLab keeps blank rows to click on), so the list never

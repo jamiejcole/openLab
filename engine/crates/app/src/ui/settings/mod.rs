@@ -745,6 +745,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
         // Under what stands over the window: a press on it brings the dialog to the front.
         let id = ui.make_persistent_id("settings blocker");
         let behind = ui.interact(whole, id, Sense::click_and_drag());
+        crate::ui::spoken::covers(ui, &behind);
         if behind.is_pointer_button_down_on() {
             to_front(ui.ctx(), view.win.key.0, Which::of(Tool::RouteEditor));
         }

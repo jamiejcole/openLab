@@ -228,7 +228,7 @@ fn draw_tile(
     let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
     let id = tile_id(ui, list, tile, cue.as_ref().map(|c| c.id));
     let response = ui.interact(rect, id, Sense::click_and_drag());
-    spoken::hold(ui, &response, moved);
+    spoken::hold(&response, moved);
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
@@ -423,7 +423,7 @@ fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: 
     if down && ui.input(|i| i.pointer.primary_pressed()) {
         view.out.push(Do::Transport(vec![start]));
         view.win.tile_held = Some(cue.id);
-    } else if response.clicked() && !ui.input(|i| i.pointer.any_released()) {
+    } else if spoken::pressed(ui, &response) {
         // A screen reader's press has no pointer: a start and its release, one after the other as a
         // button's (no batch may carry a release).
         let up = TransportAction::TriggerReleased { cue: cue.id };

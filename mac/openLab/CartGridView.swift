@@ -382,6 +382,7 @@ final class CartTileView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? { grid?.menuFor?(position) }
 
     override func accessibilityPerformPress() -> Bool {
+        guard !isUnderQuestion else { return false }
         grid?.onPress?(position, [])
         return true
     }
@@ -511,6 +512,7 @@ final class CartStartButton: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard !isUnderQuestion else { return false }
         onPress?()
         onRelease?()
         return true

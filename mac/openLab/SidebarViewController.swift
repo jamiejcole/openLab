@@ -1399,7 +1399,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     }
 
     @objc private func pauseResumeClicked(_ sender: ActiveCueButton) {
-        guard let cue = sender.actionCue else { return }
+        guard !sender.isUnderQuestion, let cue = sender.actionCue else { return }
         onCueAction?(store.cueStates[cue]?.state == .paused ? .resume(cue: cue) : .pause(cue: cue))
     }
 

@@ -1033,7 +1033,7 @@ fn draw_row(
     spoken::item(response, selected, parts.at, open, || {
         spoken::row(store, cue, &place)
     });
-    spoken::hold(ui, response, parts.moved);
+    spoken::hold(response, parts.moved);
 
     // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
     let painter = ui.painter_at(rect);
