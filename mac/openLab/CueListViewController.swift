@@ -1130,7 +1130,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         if let typed = takeCellEdit() { send(typed) }
         chosenList = id
         rebuild()
-        followAfterLoad()
+        followAfterLoad(sameList: false)
         onModelApplied?()
     }
 
@@ -1238,6 +1238,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func outlineViewSelectionDidChange(_ notification: Notification) {
         refreshRelated()
         if showsCart { syncCart() }
+        // A cue chosen after the list was shown stays chosen when what held the selection ends.
+        if !rebuilding, !batching, !followingPlayhead { shownListHeld = false }
         // Programmatic restores (select, rebuild, batches) are not the user's choice.
         if !restoringSelection && !batching { onSelectionChange?(selectedIDs()) }
         let selected = selectedIDs()
@@ -1328,8 +1330,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         store.goTo(list: list)
         guard sentPlayhead != id else { return }
         sentPlayhead = id
-        lastSentHead = id
-        playheadSends += 1
+        headMoves[list, default: HeadMoves(last: id)].open += 1
+        headMoves[list]?.last = id
         store.showPlayheadAhead(list: list, cue: id)
         // The store, not this controller, is held while the engine answers: a window closed meanwhile
         // is not kept alive by its answer.
@@ -1350,18 +1352,27 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// The selection is being moved to the playhead: the inspector follows, nothing is sent.
     private(set) var followingPlayhead = false
-    /// `set_playhead`s sent for the selection and not yet answered. Until they are, the engine may
-    /// still echo an earlier one, so the selection does not follow the playhead meanwhile.
-    private var playheadSends = 0
-    /// The cue the last of those was for.
-    private var lastSentHead: ModelID?
-    /// The list's playhead moved while sends were unanswered.
-    private var headMovedWhileSending = false
+    /// One list's `set_playhead`s sent for the selection and not yet answered. Until they are, the engine
+    /// may still echo an earlier one, so the selection does not follow that list's playhead meanwhile.
+    private struct HeadMoves {
+        var open = 0
+        /// The cue the last of them was for.
+        var last: ModelID
+        /// The list's playhead moved meanwhile.
+        var headMoved = false
+        /// The tree was replaced meanwhile, with the same list shown.
+        var reloaded = false
+    }
+    /// By list: a move unanswered in one list holds back no other list shown meanwhile.
+    private var headMoves: [ModelID: HeadMoves] = [:]
     /// The list's playhead as last seen here: the selection follows only a change of this list's
     /// own playhead (another list's, or a runtime batch that leaves it, must not reopen groups).
     private var seenHead: ModelID?
     /// The selection did not follow a playhead move because of `isTextEditing` or a `FollowHold`.
     private(set) var followHeld = false
+    /// What was held is the selection of a list just shown or loaded anew, which goes to its playhead
+    /// unlocked too.
+    private var shownListHeld = false
     private var followHolds = Set<FollowHold>()
     /// Whether the left mouse button is down as a key arrives (tests: the mouse they stand in for).
     var isLeftButtonDown: () -> Bool = { NSEvent.pressedMouseButtons & 1 != 0 }
@@ -1392,30 +1403,41 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func playheadSendAnswered(list: ModelID) {
-        playheadSends = max(0, playheadSends - 1)
-        guard playheadSends == 0 else { return }
+        guard var moves = headMoves[list] else { return }
+        moves.open -= 1
+        headMoves[list] = moves.open > 0 ? moves : nil
         // The last send is answered, so a repeat click may send again. A send that failed, or that the
         // engine only warned about (a cue deleted meanwhile), leaves no echo, so it must be allowed to.
-        sentPlayhead = nil
-        let moved = headMovedWhileSending
-        headMovedWhileSending = false
-        // The list changed meanwhile: its follow waited for this answer.
-        guard list == listID else { return followPlayhead(force: true) }
-        // On the cue sent last: its echo is in and the selection is already there. Elsewhere, it
-        // moved on by itself after the click (a GO straight after it, another client): follow.
-        if moved, store.playheads[list] != lastSentHead { followPlayhead() }
+        if headMoves.isEmpty { sentPlayhead = nil }
+        // Another list is shown by now: its selection went to its own playhead as it was shown, and what
+        // was chosen in it since stays.
+        guard moves.open <= 0, list == listID else { return }
+        if moves.reloaded {
+            followPlayhead(force: true)
+        } else if moves.headMoved, store.playheads[list] != moves.last {
+            // On the cue sent last: its echo is in and the selection is already there. Elsewhere, it
+            // moved on by itself after the click (a GO straight after it, another client): follow.
+            followPlayhead()
+        }
     }
 
     /// The tree was replaced (a show loaded, a reconnect's or a resync's snapshot, another list shown):
     /// the selection goes to the list's playhead, as for any other move, and the inspector is told
     /// even if that moves nothing, as a rebuild's own restore of the selection does not tell it.
-    private func followAfterLoad() {
-        if playheadSends > 0 { headMovedWhileSending = true } else { followPlayhead(force: true) }
+    /// With the same list shown again (`sameList`) and a move of its playhead unanswered, the restored
+    /// selection is that move's cue and waits for the answer. Another list's rows come up with nothing
+    /// selected, so they never wait: the store's playhead already holds the operator's last move there.
+    private func followAfterLoad(sameList: Bool) {
+        if sameList, let list = listID, headMoves[list] != nil {
+            headMoves[list]?.reloaded = true
+        } else {
+            followPlayhead(force: true)
+        }
         onSelectionChange?(selectedIDs())
     }
 
     /// A window opened on a store that already holds the workspace: the selection goes to the playhead's cue.
-    func followPlayheadAtOpen() { followAfterLoad() }
+    func followPlayheadAtOpen() { followAfterLoad(sameList: false) }
 
     /// This list's playhead may have moved (a runtime change): follow it if it did.
     private func playheadChanged() {
@@ -1427,8 +1449,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             headRemovedWhileSelected = false
             return
         }
-        if playheadSends > 0 {
-            headMovedWhileSending = true
+        if headMoves[list] != nil {
+            headMoves[list]?.headMoved = true
         } else {
             followPlayhead()
         }
@@ -1472,7 +1494,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func followHeldNow() {
         guard followHeld, !isTextEditing, followHolds.isEmpty else { return }
         followHeld = false
-        followPlayhead()
+        followPlayhead(force: shownListHeld)
     }
 
     /// The playhead and the selection stay together (QLab 5's default, its workspace setting that
@@ -1483,12 +1505,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// is being typed in the window, or a `FollowHold` lasts, the selection stays, and follows once
     /// that ends.
     private func followPlayhead(force: Bool = false) {
-        guard playheadSends == 0, force || locksPlayhead, let list = listID, !showsCart else { return }
+        guard force || locksPlayhead, let list = listID, !showsCart else { return }
         if isTextEditing || !followHolds.isEmpty {
             followHeld = true
+            if force { shownListHeld = true }
             return
         }
         followHeld = false
+        shownListHeld = false
         let selected = selectedIDs()
         let head = store.playheads[list]
         if let head {
@@ -1515,8 +1539,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         switch change {
         case .reset:
             applyRowSize()
+            let shown = listID
             rebuild()
-            followAfterLoad()
+            followAfterLoad(sameList: shown == listID)
             onModelApplied?()
         case .model(let upserts, let deletes):
             applyRowSize()
@@ -1610,7 +1635,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             // the inspector is told as for a list chosen in the sidebar.
             let hadList = listID != nil
             rebuild()
-            if hadList { followAfterLoad() }
+            if hadList { followAfterLoad(sameList: false) }
             return
         }
         guard let listID else { return }
