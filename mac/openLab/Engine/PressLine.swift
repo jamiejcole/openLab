@@ -12,8 +12,8 @@ import Foundation
 ///
 /// What stops everything (Esc, Stop All, Reset All) never waits. It calls off what was pressed before it and
 /// is not sent yet: sent after the stop, a GO would play in a stopped show. Playhead moves are still made.
-/// What is pressed after an Esc waits until the engine has answered it (`hold`): the panic goes on a connection
-/// of its own, and a GO read before it would be stopped by it.
+/// What is pressed after an Esc waits until it is settled what that Esc stopped (`isHeld`, `PressOrder`): the
+/// panic goes on a connection of its own, and a GO read before it would be stopped by it.
 @MainActor
 final class PressLine {
     private final class Press {
@@ -36,8 +36,10 @@ final class PressLine {
     }
 
     private var waiting: [Press] = []
-    /// How many panics are out and not answered.
-    private var holds = 0
+    /// An Esc is out and it is not settled what it stopped: what is pressed from now on waits.
+    var isHeld = false {
+        didSet { if !isHeld { sendDue() } }
+    }
 
     /// Puts a press at the end of the line. `end(true)` sends it, called once those before it are sent;
     /// `end(false)`: it was called off, or `text` (what it needs taken by the engine first) was refused.
@@ -59,16 +61,8 @@ final class PressLine {
         }
     }
 
-    /// A panic was sent: what is pressed from now on waits for as many `letGo`.
-    func hold() { holds += 1 }
-
-    func letGo() {
-        holds -= 1
-        sendDue()
-    }
-
     private func sendDue() {
-        while holds == 0, let first = waiting.first, first.isDue { send(first) }
+        while !isHeld, let first = waiting.first, first.isDue { send(first) }
     }
 
     /// Everything in `store` (nil: in every workspace) is about to be stopped by a message sent as this

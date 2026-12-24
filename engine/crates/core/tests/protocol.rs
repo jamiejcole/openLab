@@ -2839,6 +2839,27 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_acted",
+        server(ServerMessage::Result {
+            id: rid(66),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Acted {
+                    docs: vec![
+                        DocSeq {
+                            doc: DocId(0),
+                            seq: 42,
+                        },
+                        DocSeq {
+                            doc: DocId(2),
+                            seq: 7,
+                        },
+                    ],
+                }),
+            }),
+        }),
+    );
+    add(
         "result_sequence_span_unknown",
         server(ServerMessage::Result {
             id: rid(64),

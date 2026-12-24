@@ -5,12 +5,13 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, Outcome, Request, RequestId, ResultData, RuntimeChange,
+    ClientMessage, ErrorCode, HotkeyPhase, Outcome, Request, RequestId, ResultData, RuntimeChange,
     ServerMessage, TransportAction,
 };
 use openlab_core::{Command, CueKind, CueProperty, Position};
 use openlab_engine::control::{
-    Control, Inbox, OUTBOUND_CAPACITY, REPORT_HZ, outbound_channel, reply_channel, runner,
+    Control, DocSource, Inbox, OUTBOUND_CAPACITY, REPORT_HZ, outbound_channel, reply_channel,
+    runner,
 };
 
 #[allow(clippy::panic)]
@@ -292,6 +293,66 @@ fn a_transport_answer_names_the_runtime_seq_of_every_change_it_made() {
         "{after:?} after {unknown}"
     );
     assert!(unknown >= moved);
+}
+
+/// The answers to a panic and a hotkey name the `seq` of every open doc, so a client knows which of a start
+/// and a panic the engine carried out later, whatever connections they came on.
+#[test]
+#[allow(clippy::panic)]
+fn a_panic_and_a_hotkey_name_their_place_in_every_docs_order_of_events() {
+    let path = wav(&dc(4800, 0.5));
+    let key = openlab_core::Hotkey {
+        key: "k".into(),
+        modifiers: Default::default(),
+    };
+    let mut keyed = audio(1, &path, 0);
+    keyed.triggers.hotkey = Some(key.clone());
+    keyed.triggers.hotkey_enabled = true;
+    let mut s = show(workspace(vec![keyed, audio(2, &path, 0)]));
+    let mut other = workspace(vec![audio(1, &path, 0)]);
+    other.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(77));
+    let one = s.control().doc_ids()[0];
+    let two = s.open_doc(DocSource::Workspace(Box::new(other))).unwrap();
+    s.settle_media();
+    let rid = RequestId;
+    let seqs = |replies: &[ServerMessage]| match result(replies) {
+        Outcome::Ok(ok) => match &ok.data {
+            Some(ResultData::Acted { docs }) => {
+                assert_eq!(docs.iter().map(|d| d.doc).collect::<Vec<_>>(), [one, two]);
+                [docs[0].seq, docs[1].seq]
+            }
+            Some(ResultData::Transport { seq }) => [*seq; 2],
+            other => panic!("no seq: {other:?}"),
+        },
+        Outcome::Error(e) => panic!("{e:?}"),
+    };
+    let panic = ClientMessage::Panic { id: rid(1) };
+    let hotkey = |phase| ClientMessage::Hotkey {
+        id: rid(2),
+        key: key.key.clone(),
+        modifiers: key.modifiers,
+        phase,
+    };
+    // Nothing plays: the panic changes nothing, and the start after it is the later one.
+    let idle = seqs(&s.send_app(panic.clone()));
+    let started = seqs(&s.send_app(hotkey(HotkeyPhase::Down)));
+    assert!(started[0] > idle[0] && started[1] == idle[1], "{started:?}");
+    let stopped = seqs(&s.send_doc(two, panic));
+    assert!(stopped[0] > started[0] && stopped[1] == started[1]);
+    let go = TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    };
+    let gone = seqs(&s.send_doc(
+        one,
+        ClientMessage::Transport {
+            id: rid(3),
+            action: go,
+        },
+    ));
+    assert!(gone[0] > stopped[0]);
+    let up = seqs(&s.send_app(hotkey(HotkeyPhase::Up)));
+    assert!(up[0] >= gone[0]);
 }
 
 /// The second colour shows after a cue's first start until Reset All: the engine tells every

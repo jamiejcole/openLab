@@ -201,6 +201,14 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(seq, 42)
     }
 
+    /// A panic's or a hotkey's answer names the runtime `seq` of every open workspace.
+    func testActedResultCarriesTheSeqOfEveryWorkspace() throws {
+        guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_acted")),
+            case .acted(let docs)? = ok.data
+        else { return XCTFail("result_acted") }
+        XCTAssertEqual(docs, [DocSeq(doc: "0", seq: 42), DocSeq(doc: "2", seq: 7)])
+    }
+
     /// A cue loaded to a time: how far into its action it stands, and a voice's file point beside it.
     func testLoadedProgressCarriesTheTimeIntoTheAction() throws {
         guard case .progress(let items, _, _) = try ServerMessage.decode(try Fixtures.text("server", "progress_loaded"))

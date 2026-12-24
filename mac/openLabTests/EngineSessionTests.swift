@@ -750,3 +750,66 @@ private final class SilentPort {
 
     func stop() { close(fd) }
 }
+
+/// Which starts an Esc has to go again for, by the engine's numbers alone.
+final class PressOrderTests: XCTestCase {
+    private func at(_ seq: UInt64, _ doc: ModelID = "0") -> [DocSeq] { [DocSeq(doc: doc, seq: seq)] }
+
+    /// A GO and an Esc behind it, answered in either order.
+    func testAStartCarriedOutAfterTheEscBehindItIsStoppedWhicheverAnswerComesFirst() {
+        for (start, esc, again) in [(4, 5, false), (6, 5, true), (5, 5, true)] as [(UInt64, UInt64, Bool)] {
+            for answers in [[(1, start), (2, esc)], [(2, esc), (1, start)]] {
+                var order = PressOrder<Int>()
+                order.pressed(1, isEsc: false)
+                order.pressed(2, isEsc: true)
+                XCTAssertFalse(order.isSettled)
+                XCTAssertEqual(order.acted(answers[0].0, at(answers[0].1)), [])
+                XCTAssertFalse(order.isSettled)
+                XCTAssertEqual(order.acted(answers[1].0, at(answers[1].1)), again ? ["0"] : [], "\(answers)")
+                XCTAssertTrue(order.isSettled && order.isEmpty)
+            }
+        }
+    }
+
+    /// Esc twice: each that was carried out before the start goes again, so two still cut at once; one carried
+    /// out after it has stopped it, and hides nothing of the other.
+    func testEachEscCarriedOutBeforeTheStartGoesAgain() {
+        for (start, times) in [(4, 0), (6, 1), (9, 2)] as [(UInt64, Int)] {
+            for answers in [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1]] {
+                var order = PressOrder<Int>()
+                order.pressed(1, isEsc: false)
+                order.pressed(2, isEsc: true)
+                order.pressed(3, isEsc: true)
+                let stopped = answers.flatMap { order.acted($0, at([start, 5, 7][$0 - 1])) }
+                XCTAssertEqual(stopped, Array(repeating: "0", count: times), "\(start) \(answers)")
+                XCTAssertTrue(order.isEmpty)
+            }
+        }
+    }
+
+    /// A hotkey acts in every workspace, each with numbers of its own; a start pressed after the Esc is no
+    /// business of that Esc's; one refused or overdue holds nothing up.
+    func testWorkspacesAreComparedApartAndALaterStartNever() {
+        var order = PressOrder<Int>()
+        order.pressed(1, isEsc: false)
+        order.pressed(2, isEsc: true)
+        order.pressed(3, isEsc: false)
+        XCTAssertEqual(order.acted(3, at(99)), [])
+        XCTAssertEqual(order.acted(2, at(5) + at(50, "1")), [])
+        XCTAssertEqual(order.acted(1, at(4) + at(51, "1")), ["1"])
+        XCTAssertTrue(order.isEmpty)
+
+        order.pressed(1, isEsc: false)
+        order.pressed(2, isEsc: true)
+        XCTAssertEqual(order.acted(2, at(5)), [])
+        order.overdue(1)
+        XCTAssertTrue(order.isSettled, "nothing waits for it")
+        XCTAssertEqual(order.acted(1, at(6)), ["0"], "but it is stopped")
+
+        order.pressed(1, isEsc: false)
+        order.pressed(2, isEsc: true)
+        XCTAssertEqual(order.acted(2, at(5)), [])
+        order.gone { $0 == 1 }
+        XCTAssertTrue(order.isEmpty)
+    }
+}

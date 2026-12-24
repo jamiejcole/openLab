@@ -1214,6 +1214,9 @@ enum ResultData: Sendable, Equatable, Decodable {
     /// A transport action's answer: the workspace's runtime `seq` once it was handled; a client
     /// that has applied that `seq` has seen every change the action made.
     case transport(seq: UInt64)
+    /// The same for a `panic` or a `hotkey`, of every open workspace. Of two actions in one, the one with the
+    /// higher `seq` was carried out later, in whatever order the answers come.
+    case acted([DocSeq])
     /// NET-06: who may join the workspace from another computer.
     case collaboration(CollaborationState)
     /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
@@ -1297,6 +1300,7 @@ enum ResultData: Sendable, Equatable, Decodable {
                 routes: try c.decode([RouteEntry].self, forKey: "routes"),
                 stages: try c.decode([StageEntry].self, forKey: "stages"))
         case "sequence_span": self = .sequenceSpan(try c.decodeIfPresent(Double.self, forKey: "span"))
+        case "acted": self = .acted(try c.decode([DocSeq].self, forKey: "docs"))
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
         case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
         case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))

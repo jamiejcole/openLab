@@ -28,6 +28,20 @@ enum JoinAnswer: Equatable, Sendable {
     case choose([SharedShow])
 }
 
+/// A message the operator fired, by the connection it went on.
+private struct SentPress: Hashable {
+    let client: ObjectIdentifier
+    let id: UInt64
+    /// It starts cues in every workspace. (No part of which one it is.)
+    var isHotkey = false
+
+    static func == (a: Self, b: Self) -> Bool { a.client == b.client && a.id == b.id }
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(client)
+        hasher.combine(id)
+    }
+}
+
 /// The app-level engine session: the unbound app connection, the list of open workspaces, and one
 /// `EngineClient` + `WorkspaceStore` per workspace, in open order. No UI. Protocol 2 only: an
 /// engine of another version refuses the `hello`.
@@ -52,6 +66,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     let appClient: EngineClient
     /// What the operator fires, in every workspace of this Mac and in all of them at once, in the order pressed.
     private let line = PressLine()
+    /// The starts and Escs whose order in the engine is not known yet.
+    private var presses = PressOrder<SentPress>()
+    /// The panics sent again behind a start, not answered yet.
+    private var panicsAgain = 0
     /// The workspace of the key window, if one is.
     var frontStore: () -> WorkspaceStore? = { nil }
     private let transport: EngineTransport
@@ -79,6 +97,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             transport: transport, infoProvider: infoProvider, scheduler: scheduler,
             handshakeScheduler: handshakeScheduler, clientName: clientName)
         appClient.delegate = self
+        watch(appClient)
         stateSub = appClient.$state.sink { [weak self] in self?.connectionState = $0 }
     }
 
@@ -281,50 +300,112 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     ///
     /// It goes on the app's own connection: the engine stops reading one with many messages unanswered, so on
     /// a workspace's it would wait behind the edits of a drag. There it can overtake a start sent before it,
-    /// which would then play on: each workspace with such a start gets a panic of its own behind it. That is
-    /// decided once the engine has answered this one, as a second panic during the fade stops everything hard;
-    /// `now` (an alert holds the main queue, where no answer is seen before it is closed): at once.
+    /// which would then play on. The engine's answers say so (`PressOrder`), and that start's workspace gets
+    /// the panic again; never on a guess, as a second panic during the fade stops everything hard. `now` (an
+    /// alert holds the main queue, where no answer is seen before it is closed): behind every unanswered start
+    /// at once.
     func panicAll(now: Bool = false, answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
         line.stop(in: nil)
-        let started = ownClients.map { (client: $0, starts: $0.unansweredStarts) }.filter { !$0.starts.isEmpty }
-        line.hold()
-        sendPanic { [line] result in
-            if !now { Self.stopOvertaken(started) }
-            line.letGo()
-            answered(result)
+        let starts = presses.unansweredStarts
+        sendPanic(on: appClient, answered: answered)
+        guard now, !starts.isEmpty else { return }
+        for client in ownClients {
+            let here = starts.filter { $0.client == ObjectIdentifier(client) }
+            guard !here.isEmpty else { continue }
+            let everywhere = here.contains(where: \.isHotkey)
+            sendAgain(on: client) { everywhere ? .panic(id: $0) : .transport(id: $0, .panic) }
         }
-        if now { Self.stopOvertaken(started) }
+        presses.sentAgain(to: Array(stores.keys))
     }
 
-    /// Sends the panic on the app's connection; if that is down, or ends before the answer, on a workspace's.
-    /// A second panic only cuts the fade short; a lost one leaves the show playing.
-    private func sendPanic(answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void) {
-        appClient.sendNow(
-            { .panic(id: $0) },
+    /// Sends the panic on `client`; if that is down, or ends before the answer, once more on a workspace's
+    /// (`lost`: the one that went). A second panic only cuts the fade short; a lost one leaves the show playing.
+    private func sendPanic(
+        on client: EngineClient, for lost: SentPress? = nil, isSecond: Bool = false,
+        answered: @escaping @MainActor (Result<OkBody, EngineError>) -> Void
+    ) {
+        var sent: SentPress?
+        client.sendNow(
+            { [self] id in
+                let press = SentPress(client: ObjectIdentifier(client), id: id)
+                sent = press
+                if let lost { presses.resent(lost, as: press) } else { presses.pressed(press, isEsc: true) }
+                line.isHeld = true
+                return .panic(id: id)
+            },
             completion: { [weak self] result in
+                guard let self else { return answered(result) }
                 switch result {
                 case .failure(.disconnected), .failure(.notConnected):
-                    guard let client = self?.pressClient, client !== self?.appClient else { return answered(result) }
-                    client.sendNow({ .panic(id: $0) }, completion: answered)
-                default: answered(result)
+                    let other = pressClient
+                    if !isSecond, other !== appClient {
+                        return sendPanic(on: other, for: sent, isSecond: true, answered: answered)
+                    }
+                default: break
                 }
+                answered(result)
+                settle()
             })
     }
 
-    /// A panic on each connection that still has one of these starts unanswered, behind it: for its workspace,
-    /// or for every one if a hotkey is among them.
-    private static func stopOvertaken(_ started: [(client: EngineClient, starts: [SentStart])]) {
-        for (client, starts) in started {
-            let left = starts.filter { !$0.isAnswered }
-            guard !left.isEmpty else { continue }
-            let everywhere = left.contains(where: \.isInEveryWorkspace)
-            client.sendNow(
-                { everywhere ? .panic(id: $0) : .transport(id: $0, .panic) },
-                completion: { result in
-                    guard case .failure(let error) = result else { return }
-                    engineLog.error("panic behind an unanswered start failed: \("\(error)", privacy: .public)")
-                })
+    /// Follows what is fired on `client`, a connection to our engine, to know what an Esc has overtaken.
+    private func watch(_ client: EngineClient) {
+        let key = ObjectIdentifier(client)
+        client.onPress = { [weak self, weak client] id, event in
+            guard let self, let client else { return }
+            let press = SentPress(client: key, id: id)
+            switch event {
+            case .sent(.transport(_, let action)) where action.starts: return presses.pressed(press, isEsc: false)
+            case .sent(.hotkey(_, _, _, up: false)):
+                return presses.pressed(SentPress(client: key, id: id, isHotkey: true), isEsc: false)
+            case .sent: return
+            case .answered(.ok(let body)):
+                switch body.data {
+                case .acted(let docs)?: stopOvertaken(presses.acted(press, docs))
+                case .transport(let seq)?:
+                    let doc = stores.first { $0.value.client === client }?.key
+                    stopOvertaken(presses.acted(press, doc.map { [DocSeq(doc: $0, seq: seq)] } ?? []))
+                default: return
+                }
+            case .answered(.error): presses.gone { $0 == press }
+            case .unreadable:
+                // As late as can be, so that no start is left playing.
+                let seq: UInt64 = presses.unansweredStarts.contains(press) ? .max : 0
+                stopOvertaken(presses.acted(press, stores.keys.map { DocSeq(doc: $0, seq: seq) }))
+            case .overdue: presses.overdue(press)
+            }
+            settle()
         }
+        client.onLost = { [weak self] in
+            self?.presses.gone { $0.client == key }
+            self?.settle()
+        }
+    }
+
+    /// The panic again in each of these workspaces, behind the start that was carried out after it.
+    private func stopOvertaken(_ docs: [ModelID]) {
+        for doc in docs {
+            if let client = stores[doc]?.client { sendAgain(on: client) { .transport(id: $0, .panic) } }
+        }
+    }
+
+    private func sendAgain(on client: EngineClient, _ make: (UInt64) -> ClientMessage) {
+        panicsAgain += 1
+        client.sendNow(
+            make,
+            completion: { [weak self] result in
+                self?.panicsAgain -= 1
+                if case .failure(let error) = result {
+                    engineLog.error("a panic behind an overtaken start failed: \("\(error)", privacy: .public)")
+                }
+                self?.settle()
+            })
+    }
+
+    /// Lets what was pressed after an Esc go, once it is known what that Esc stopped.
+    private func settle() {
+        let held = panicsAgain > 0 || !presses.isSettled
+        if line.isHeld != held { line.isHeld = held }
     }
 
     /// Engine-wide: with `networkDisabled`, Network cues run but send nothing (PB-10); `midi` the MIDI
@@ -491,7 +572,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         // A line of its own for another computer's show: a slow link or our own engine's panic holds up only
         // what is pressed in the shows they concern, and Esc here calls off nothing pressed there.
         let store = remote ? WorkspaceStore(client: client) : WorkspaceStore(client: client, line: line)
-        if remote { store.markJoined() }
+        if remote { store.markJoined() } else { watch(client) }
         if let cover = pendingCovers.removeValue(forKey: doc) { store.autosaveCover.merge(cover) }
         attach(store, as: doc)
         client.start()

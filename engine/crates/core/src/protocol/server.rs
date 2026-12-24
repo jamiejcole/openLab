@@ -370,6 +370,13 @@ pub struct WorkspaceInfo {
     pub host: Option<String>,
 }
 
+/// A doc's runtime `seq` once an action was handled there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSeq {
+    pub doc: DocId,
+    pub seq: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResultData {
@@ -439,6 +446,10 @@ pub enum ResultData {
     /// `runtime` change the action made has a `seq` up to this one, so a client that has applied
     /// `seq` sees everything the action did (the broadcast can reach it after this result).
     Transport { seq: u64 },
+    /// Answer to `panic` and `hotkey`: as [`Self::Transport`], for every open doc. Of two actions in a doc,
+    /// the one with the higher `seq` was carried out later, whatever connections they came on and in
+    /// whatever order their answers arrive; with the same one, the later changed nothing.
+    Acted { docs: Vec<DocSeq> },
     /// Answer to `preferences` and `set_preferences`: the app preferences.
     Preferences {
         autosave_interval: u32,

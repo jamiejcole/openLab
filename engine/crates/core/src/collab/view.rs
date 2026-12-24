@@ -161,6 +161,7 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
                 | ResultData::RecoveryEntries { .. }
                 | ResultData::LogTail { .. }
                 | ResultData::PreshowCheck(_)
+                | ResultData::Acted { .. }
                 | ResultData::Preferences { .. }
                 | ResultData::Osc { .. }
                 | ResultData::PatchMappings { .. }

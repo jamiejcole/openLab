@@ -2051,8 +2051,33 @@ final class PlayheadFlowTests: XCTestCase {
         await assertEventually("the hotkey's cue does not play on") {
             self.store.cueStates[self.cues[1]]?.state.isActive != true
         }
-        XCTAssertEqual(fired().filter { $0 != "edit" }, ["hotkey", "panic", "panic"])
-        XCTAssertEqual(wire.sentOn.last?.doc, doc, "the second behind the hotkey, on its connection")
+        XCTAssertEqual(fired().filter { $0 != "edit" }, ["hotkey", "panic", "panic behind"])
+        XCTAssertEqual(wire.sentOn.last?.doc, doc, "the second in the workspace the hotkey started cues in")
+    }
+
+    /// GO, or a hotkey, then Esc once or twice before the engine has read any of them. They come on two
+    /// connections, so which it carries out first is chance: nothing plays on either way.
+    func testEscStopsWhatWasFiredBeforeItWhicheverTheEngineReadsFirst() async throws {
+        try await readyToFire()
+        for (start, cue) in [(" ", cues[0]), ("j", cues[1])] {
+            for escs in [1, 2, 1, 2, 1, 2, 1, 2] {
+                guard case .success = await store.transport(.setPlayhead(list: list, cue: cues[0])) else {
+                    return XCTFail("playhead")
+                }
+                await sync()
+                wire.forgetSent()
+                XCTAssertEqual(kill(engine.pid, SIGSTOP), 0)
+                try press(start, code: start == "j" ? 38 : 49)
+                await assertEventually { self.goes() == 1 || self.fired().contains("hotkey") }
+                for _ in 0..<escs { try press("\u{1B}", code: 53) }
+                XCTAssertEqual(kill(engine.pid, SIGCONT), 0)
+                await sync()
+                await settle()
+                try await play(1.5)
+                await assertEventually { self.store.played.contains(cue) }
+                await assertEventually("\(start), Esc \(escs) times: nothing plays on") { !self.store.anyActive() }
+            }
+        }
     }
 
     /// With an alert up no answer is seen until it is closed: the panic behind the GO goes out in the press.

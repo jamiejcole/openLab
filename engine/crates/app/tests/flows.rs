@@ -7186,11 +7186,13 @@ fn go_and_panic_work_with_an_effect_window_open() {
 
 // The order of GO, the hotkeys and the stops (`press.rs`).
 
-/// More edits than the engine reads ahead on one connection, as a drag leaves behind when the engine is
-/// busy: what is pressed after them waits there with them.
-fn many_edits(s: &mut Screen) {
+/// `start`, then `stop`, before the engine has read either, and behind `edits` edits: nothing plays, now or
+/// later. The app sends the two on connections of their own, so which the engine carries out first is
+/// chance, and differs with what is before them: past 64 messages unanswered it reads no more of one.
+fn stopped_unread(s: &mut Screen, edits: usize, start: Key, stop: impl FnOnce(&mut Screen)) {
+    let paused = s.pause_engine();
     let (key, id) = (s.window().key, cue_id(1));
-    for n in 0..100 {
+    for n in 0..edits {
         let property = openlab_core::CueProperty::Notes {
             value: format!("{n}"),
             runs: Vec::new(),
@@ -7198,53 +7200,57 @@ fn many_edits(s: &mut Screen) {
         let command = Command::SetCueProperty { id, property };
         s.h.state_mut().client.edit(key, command, None);
     }
-}
-
-/// `start`, then `stop`, before the engine has read either: nothing plays, now or later.
-fn stopped_behind_many_edits(s: &mut Screen, start: Key, stop: impl FnOnce(&mut Screen)) {
-    let paused = s.pause_engine();
-    many_edits(s);
     s.key_unanswered(NONE, start);
     stop(s);
     drop(paused);
     s.settle();
     s.advance(6.0);
-    assert_eq!(s.store().cue(cue_id(1)).unwrap().notes, "99");
-    assert!(!s.store().is_playing(), "{start:?}");
+    assert!(!s.store().is_playing(), "{start:?} behind {edits} edits");
+}
+
+/// Esc once and twice, with nothing before the start and behind many edits, as often as chance needs.
+fn esc_stops_what_was_started_before_it(s: &mut Screen, start: Key) {
+    for escs in [1, 2] {
+        for edits in [0, 0, 0, 0, 0, 0, 100] {
+            stopped_unread(s, edits, start, |s| {
+                for _ in 0..escs {
+                    s.key_unanswered(NONE, Key::Escape);
+                }
+            });
+        }
+    }
 }
 
 #[test]
 #[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
-fn esc_right_after_go_leaves_nothing_playing_though_the_go_waited_behind_many_edits() {
+fn esc_right_after_go_leaves_nothing_playing_whichever_the_engine_reads_first() {
     let mut s = Screen::workspace();
-    s.add_waits(&[60.0, 60.0, 60.0]);
+    s.add_waits(&[60.0; 20]);
     let names = s.row_names();
-    stopped_behind_many_edits(&mut s, Key::Space, |s| s.key_unanswered(NONE, Key::Escape));
-    assert_eq!(
-        s.standby().as_ref(),
-        names.get(1),
-        "the GO was made, then stopped"
-    );
+    esc_stops_what_was_started_before_it(&mut s, Key::Space);
+    assert_eq!(s.standby().as_ref(), names.get(14), "every GO was made");
     // The show is not left dead: the next GO plays.
     s.key(NONE, Key::Space);
     s.advance(0.1);
-    assert!(playing(&s, cue_id(2)));
+    assert!(playing(&s, cue_id(15)));
 }
 
 #[test]
 #[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
-fn a_stop_right_after_a_hotkey_leaves_nothing_playing_though_it_waited_behind_many_edits() {
+fn a_stop_right_after_a_hotkey_leaves_nothing_playing_whichever_the_engine_reads_first() {
     let mut s = Screen::workspace();
     s.add_waits(&[60.0, 60.0]);
     choose(&mut s, 0);
     tab(&mut s, "Triggers");
     record_hotkey(&mut s, Key::F5);
-    stopped_behind_many_edits(&mut s, Key::F5, |s| s.key_unanswered(NONE, Key::Escape));
-    stopped_behind_many_edits(&mut s, Key::F5, |s| {
-        let key = s.window().key;
-        let stop = openlab_core::protocol::TransportAction::StopAll;
-        s.h.state_mut().client.transport(key, stop);
-    });
+    esc_stops_what_was_started_before_it(&mut s, Key::F5);
+    for edits in [0, 100] {
+        stopped_unread(&mut s, edits, Key::F5, |s| {
+            let key = s.window().key;
+            let stop = openlab_core::protocol::TransportAction::StopAll;
+            s.h.state_mut().client.transport(key, stop);
+        });
+    }
 }
 
 /// Esc waits behind what the app asked of the engine before it, and the GO pressed after it has a connection

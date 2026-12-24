@@ -125,10 +125,11 @@ final class EngineClient: ObservableObject {
     private var endWaiters: [CheckedContinuation<Void, Never>] = []
     private typealias Completion = @MainActor (Result<OkBody, EngineError>) -> Void
     private var pending: [UInt64: Completion] = [:]
-    /// The starts sent on this connection that the engine has not answered, by request. One whose deadline
-    /// passed stays: the engine may still have to read it.
-    private var starts: [UInt64: SentStart] = [:]
-    var unansweredStarts: [SentStart] { Array(starts.values) }
+    /// Told of what the operator fires here (a transport action, a hotkey, the panic) as it is sent, and of the
+    /// answer to every request, before its completion; one that comes after its deadline too.
+    var onPress: ((UInt64, PressEvent) -> Void)?
+    /// The connection ended, after its requests have failed: what the engine had not read is gone.
+    var onLost: (() -> Void)?
     /// The last thing the operator fired on this connection (a transport action, a hotkey, the panic).
     private var lastPress: UInt64?
     /// The engine has not answered it yet, so it may still have to read it.
@@ -283,10 +284,11 @@ final class EngineClient: ObservableObject {
         pending[id] = completion
         partials[id] = partial
         switch message {
-        case .transport, .hotkey, .panic: lastPress = id
+        case .transport, .hotkey, .panic:
+            lastPress = id
+            onPress?(id, .sent(message))
         default: break
         }
-        if let start = SentStart(message) { starts[id] = start }
         if answersWithSnapshot { snapshotRequest = id }
         if message.hasDeadline, !waitsForAnotherComputer {
             deadlines[id] = Task { [weak self, requestScheduler, timeout = policy.requestTimeout] in
@@ -306,6 +308,7 @@ final class EngineClient: ObservableObject {
         guard connection === conn, let completion = pending.removeValue(forKey: id) else { return }
         if snapshotRequest == id { snapshotRequest = nil }
         timeoutsInARow += 1
+        onPress?(id, .overdue)
         engineLog.error("request \(id) got no result in \(self.policy.requestTimeout) s")
         completion(.failure(.timeout))
         if timeoutsInARow >= policy.deadAfterTimeouts {
@@ -320,11 +323,10 @@ final class EngineClient: ObservableObject {
         pending = [:]
         partials = [:]
         snapshotRequest = nil
-        for start in starts.values { start.isAnswered = true }
-        starts = [:]
         for (_, timer) in deadlines { timer.cancel() }
         deadlines = [:]
         for (_, completion) in all { completion(.failure(error)) }
+        onLost?()
     }
 
     // MARK: Connection loop
@@ -450,7 +452,7 @@ final class EngineClient: ObservableObject {
         guard let stub = try? JSONDecoder().decode(ResultStub.self, from: Data(text.utf8)), stub.type == "result"
         else { return }
         if snapshotRequest == stub.id { snapshotRequest = nil }
-        starts.removeValue(forKey: stub.id)?.isAnswered = true
+        onPress?(stub.id, .unreadable)
         deadlines.removeValue(forKey: stub.id)?.cancel()
         partials[stub.id] = nil
         pending.removeValue(forKey: stub.id)?(.failure(.encoding("undecodable result")))
@@ -461,7 +463,7 @@ final class EngineClient: ObservableObject {
     private func handle(_ message: ServerMessage) {
         switch message {
         case .result(let id, let outcome):
-            starts.removeValue(forKey: id)?.isAnswered = true
+            onPress?(id, .answered(outcome))
             if snapshotRequest == id { snapshotRequest = nil }
             timeoutsInARow = 0
             deadlines.removeValue(forKey: id)?.cancel()
@@ -503,21 +505,14 @@ final class EngineClient: ObservableObject {
     }
 }
 
-/// A message that can set cues going (a GO, a start, a cue hotkey), from its sending to the engine's answer or
-/// the end of its connection.
-@MainActor
-final class SentStart {
-    /// A hotkey: it starts cues in every workspace, whichever connection it went on.
-    let isInEveryWorkspace: Bool
-    fileprivate(set) var isAnswered = false
-
-    fileprivate init?(_ message: ClientMessage) {
-        switch message {
-        case .transport(_, let action) where action.starts: isInEveryWorkspace = false
-        case .hotkey(_, _, _, up: false): isInEveryWorkspace = true
-        default: return nil
-        }
-    }
+/// What became of a message the operator fired.
+enum PressEvent {
+    case sent(ClientMessage)
+    case answered(Outcome)
+    /// Its answer cannot be read.
+    case unreadable
+    /// Its deadline passed; the engine may still have to read it.
+    case overdue
 }
 
 extension ClientMessage {

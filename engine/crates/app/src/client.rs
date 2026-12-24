@@ -720,7 +720,7 @@ impl Client {
         } else {
             None
         };
-        self.presses.sent(conn, id, &message);
+        self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(
             (conn, id),
             Pending {
@@ -820,6 +820,7 @@ impl Client {
             Event::Link { conn, epoch, link } => self.linked(conn, epoch, link),
             Event::Message { conn, message } => self.received(conn, *message),
             Event::Failed { conn, id, why } => {
+                self.press_unreadable((conn, id));
                 self.answer(conn, id, Err(Failure::Unreadable(why)));
             }
             Event::Ended { conn, why } => {
@@ -931,6 +932,7 @@ impl Client {
                 if let Some(state) = self.conns.get_mut(&conn) {
                     state.timeouts = 0;
                 }
+                self.press_answered((conn, id), &outcome);
                 let answer = match outcome {
                     Outcome::Ok(body) => Ok(body),
                     Outcome::Error(body) => Err(Failure::Engine(body)),
@@ -1128,9 +1130,6 @@ impl Client {
     }
 
     fn answer(&mut self, conn: ConnId, id: RequestId, answer: Answer) {
-        if !matches!(answer, Err(Failure::Timeout)) {
-            self.presses.answered(conn, id);
-        }
         let Some(pending) = self.pending.remove(&(conn, id)) else {
             return;
         };
@@ -1194,6 +1193,7 @@ impl Client {
             .map(|(key, _)| *key)
             .collect();
         for (conn, id) in late {
+            self.presses.overdue((conn, id));
             self.answer(conn, id, Err(Failure::Timeout));
             if let Some(state) = self.conns.get_mut(&conn) {
                 state.timeouts += 1;
