@@ -6,6 +6,8 @@ format may change between releases, and openLab is not yet meant for production 
 
 ## Unreleased
 
+- VoiceOver and Narrator read the cue list, carts and transport buttons: a row says its cue, state, target and times,
+  GO names the cue it fires, and a cue that breaks, Show Mode and a lost engine are told once each.
 - Cue lists and carts can be put in another order: drag one up or down in the sidebar.
 - Templates for whole workspaces: save a workspace as a template, open a new copy of one, choose the
   default, rename and delete (File menu and the launcher's Templates tab). A right click on a template also shows its

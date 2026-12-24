@@ -144,6 +144,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var goProtectionSub: AnyCancellable?
     private var alwaysAuditionSub: AnyCancellable?
     private var goBlockedSub: AnyCancellable?
+    /// What VoiceOver is told of this workspace.
+    private(set) lazy var spokenNotices = SpokenNotices(store: store)
     private var effectRefusedSub: AnyCancellable?
     private var mediaCopySub: AnyCancellable?
     private var statusController: StatusWindowController?
@@ -489,6 +491,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         showModeSub = store.$showMode.sink { [weak self] on in
             MainActor.assumeIsolated { self?.applyShowMode(on) }
         }
+        _ = spokenNotices
         goProtectionSub = store.$goProtected.sink { [weak self] on in
             MainActor.assumeIsolated { self?.masthead.setGoProtection(on) }
         }
@@ -1080,11 +1083,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         button?.action = action
     }
 
-    @objc private func goClicked() { onGo?() }
-    @objc private func pauseAllClicked() { onPauseAll?() }
-    @objc private func resumeAllClicked() { onResumeAll?() }
+    /// The mouse reaches none of these under a sheet; a screen reader's press does, and is no GO there. Panic
+    /// All stops the show whatever is up.
+    private var isAsking: Bool { masthead.isUnderQuestion }
+    @objc private func goClicked() { if !isAsking { onGo?() } }
+    @objc private func pauseAllClicked() { if !isAsking { onPauseAll?() } }
+    @objc private func resumeAllClicked() { if !isAsking { onResumeAll?() } }
     @objc private func panicClicked() { onPanic?() }
-    @objc private func resetAllClicked() { onResetAll?() }
+    @objc private func resetAllClicked() { if !isAsking { onResetAll?() } }
 
     /// Commits what is typed in the inspector, in the cell being edited in the cue list or in a list window,
     /// and in the masthead notes, and waits for the engine's answers; false when an edit was invalid or

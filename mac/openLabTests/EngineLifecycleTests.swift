@@ -1046,10 +1046,20 @@ final class EngineCrashFlowTests: XCTestCase {
         try await openShows()
         let windows = app.allWindows.map(ObjectIdentifier.init)
         guard case .success(let oldInfo) = processes.readInfo() else { return XCTFail() }
+        // What VoiceOver is told: the engine lost, then back, once each.
+        let (listening, announce) = (SpokenNotices.isListening, SpokenNotices.announce)
+        defer { (SpokenNotices.isListening, SpokenNotices.announce) = (listening, announce) }
+        var told: [String] = []
+        SpokenNotices.isListening = { true }
+        SpokenNotices.announce = { text, _ in told.append(text) }
         try await crash()
 
         let back = await pump { self.presenter.detail.contains(loc("engine.alarm.back")) }
         XCTAssertTrue(back, "alarm, new engine and reattach")
+        let (lost, again) = (loc("engine.alarm.crashed"), loc("engine.alarm.restarted"))
+        let engine = told.filter { $0.hasPrefix(lost) || $0.hasPrefix(again) }
+        XCTAssertEqual(engine.count, 2, "\(told)")
+        XCTAssertTrue(engine.first?.hasPrefix(lost) == true, "\(told)")
         XCTAssertEqual(presenter.shown.first?.title, loc("engine.alarm.crashed"))
         XCTAssertEqual(presenter.shown.first?.message, loc("engine.alarm.restarting"))
         guard case .success(let newInfo) = processes.readInfo() else { return XCTFail() }

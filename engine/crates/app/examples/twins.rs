@@ -966,17 +966,7 @@ impl<'a> Run<'a> {
     /// Where a tile of the cart shown is drawn, empty or holding a cue.
     fn tile(&self, row: u16, column: u16) -> Option<egui::Rect> {
         match self.tile_title(row, column) {
-            Some(title) => {
-                let state = format!("{title}, ");
-                (self.s.h)
-                    .query_all_by_role(Role::ListItem)
-                    .find(|n| {
-                        n.accesskit_node()
-                            .label()
-                            .is_some_and(|l| l == title || l.starts_with(&state))
-                    })
-                    .map(|n| n.rect())
-            }
+            Some(title) => self.s.row_drawn(&title),
             None => (self.s.h)
                 .query_by_label(&strings::empty_tile(row, column))
                 .map(|n| n.rect()),
@@ -1031,25 +1021,9 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Whether a row with this title is drawn now (a row scrolled out of view is not).
-    fn row_drawn(&self, title: &str) -> Option<egui::Rect> {
-        let state = format!("{title}, ");
-        self.s
-            .h
-            .query_all_by_label_contains(title)
-            .find(|n| {
-                let node = n.accesskit_node();
-                node.role() == egui::Role::ListItem
-                    && node
-                        .label()
-                        .is_some_and(|l| l == title || l.starts_with(&state))
-            })
-            .map(|n| n.rect())
-    }
-
     /// Whether `title`'s row is drawn above the inspector's tabs, where a click reaches it.
     fn row_in_view(&self, title: &str) -> bool {
-        let Some(row) = self.row_drawn(title) else {
+        let Some(row) = self.s.row_drawn(title) else {
             return false;
         };
         let tabs = self
@@ -1115,7 +1089,7 @@ impl<'a> Run<'a> {
             if i > 0 && !self.row_in_view(&title) {
                 self.scroll_list_to(&title);
             }
-            let Some(at) = self.row_drawn(&title) else {
+            let Some(at) = self.s.row_drawn(&title) else {
                 // Out of view: chosen by its number, as View > Select Cue does.
                 self.act(Action::SelectCue);
                 self.s.type_text(want);
@@ -1566,7 +1540,8 @@ impl<'a> Run<'a> {
                 }
             }
             "go-button" => {
-                self.click_first("GO");
+                self.s.click("GO");
+                self.s.settle();
                 self.note("click GO".into());
             }
             "new-list-button" => {

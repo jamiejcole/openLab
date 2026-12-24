@@ -50,6 +50,7 @@ pub mod sent;
 pub mod settings;
 mod show_tools;
 mod sidebar;
+mod spoken;
 pub mod status;
 pub mod svg;
 pub mod templates;
@@ -154,6 +155,8 @@ pub struct App {
     /// Asked one at a time per window; with no window, over the first.
     questions: VecDeque<(Option<DocKey>, Question)>,
     alarm: Option<alarm::Shown>,
+    /// The alarm shown that a screen reader has been told of.
+    alarm_told: Option<alarm::Shown>,
     /// Notes that could not be stored, until the operator puts each away.
     notes_notices: Vec<notes_notice::Notice>,
     /// Those of them that are in no file either.
@@ -258,6 +261,7 @@ impl App {
             dialog: None,
             questions: VecDeque::new(),
             alarm: None,
+            alarm_told: None,
             notes_notices: Vec::new(),
             notes_unkept: Vec::new(),
             leaving: None,
@@ -981,6 +985,21 @@ impl App {
                 .collect();
             let alarm = self.alarm.as_ref().or(self.remote_ended.as_ref());
             window::show(ui, &mut view, alarm);
+            // The card is over every window; the one in front tells of it, once.
+            if alarm.is_none() {
+                self.alarm_told = None;
+            }
+            let news = match alarm {
+                None => spoken::Alarm::None,
+                Some(a)
+                    if focused && self.alarm_told.as_ref() != Some(a) && spoken::listens(ui) =>
+                {
+                    self.alarm_told = Some(a.clone());
+                    spoken::Alarm::New(format!("{}. {}", a.headline, a.text))
+                }
+                Some(_) => spoken::Alarm::Told,
+            };
+            spoken::notices(ui, &doc.store, &mut view.win.spoken, view.bound, news);
             if hosts_preferences {
                 self.preferences.own = preferences::Own {
                     launch: self.prefs.launch(),

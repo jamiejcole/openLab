@@ -146,27 +146,32 @@ final class EngineAlarmController {
         notRespondingShown = false
         switch alarm {
         case .engineStopped(let crashed):
-            presenter.show(
+            show(
                 title: loc(crashed ? "engine.alarm.crashed" : "engine.alarm.stopped"),
                 message: loc("engine.alarm.restarting"))
         case .cannotStart(let reason):
-            presenter.show(title: loc("engine.alarm.cannotStart"), message: reason)
+            show(title: loc("engine.alarm.cannotStart"), message: reason)
         case .notResponding:
             notRespondingShown = true
-            presenter.show(title: loc("engine.alarm.notResponding"), message: loc("engine.alarm.notRespondingMessage"))
+            show(title: loc("engine.alarm.notResponding"), message: loc("engine.alarm.notRespondingMessage"))
         case .newEngineNotAnswering:
             notRespondingShown = true
-            presenter.show(title: loc("engine.alarm.notResponding"), message: loc("engine.alarm.newEngineNotAnswering"))
+            show(title: loc("engine.alarm.notResponding"), message: loc("engine.alarm.newEngineNotAnswering"))
         case .startTimedOut:
             notRespondingShown = true
-            presenter.show(title: loc("engine.alarm.cannotStart"), message: loc("engine.alarm.startTimeout"))
+            show(title: loc("engine.alarm.cannotStart"), message: loc("engine.alarm.startTimeout"))
         case .stillStopping:
             notRespondingShown = true
-            presenter.show(title: loc("engine.alarm.stillStopping"), message: loc("engine.alarm.stillStoppingMessage"))
+            show(title: loc("engine.alarm.stillStopping"), message: loc("engine.alarm.stillStoppingMessage"))
         }
         presenter.setRestoreAction(nil)
         summary = ""
         reattach = nil
+    }
+
+    private func show(title: String, message: String) {
+        presenter.show(title: title, message: message)
+        SpokenNotices.tell("\(title). \(message)", urgent: true)
     }
 
     /// A reattach is reported when it ends; with nothing to reattach the offer comes now.
@@ -182,6 +187,11 @@ final class EngineAlarmController {
         guard case .reattached(let failures, let restored, let editsLost, let editsLostIDs) = event else { return }
         // Another computer's show that could not be joined again is told later than the shows of this Mac.
         let told = isShown ? reattach : nil
+        // Once for each engine that comes back, also where the alarm that it was gone is still up.
+        if reattach == nil {
+            let words = "\(loc("engine.alarm.restarted")). \(loc("engine.alarm.restartedMessage"))"
+            SpokenNotices.tell(words, urgent: true)
+        }
         reattach = (
             (told?.failures ?? []) + failures, (told?.restored ?? []) + restored,
             (told?.editsLost ?? []) + editsLost, (told?.ids ?? []) + editsLostIDs

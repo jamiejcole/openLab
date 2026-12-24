@@ -19,11 +19,13 @@ use openlab_core::{
 
 use super::carry::{self, Cargo};
 use super::icons::{self, Icon};
+use super::spoken;
 use super::theme::{self, Look};
 use super::window::{Do, View};
 use crate::cues::{self, Field};
 use crate::rows::Row;
 use crate::store::{Store, is_active};
+use crate::strings::spoken as words;
 use crate::{strings, times};
 
 /// The header's height, and how far in each level of a group's cues is.
@@ -397,6 +399,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             &look,
         );
         let drawn = range.clone();
+        let store = &view.doc.store;
+        spoken::items(ui, count, || {
+            words::cues_of(store.list(view.win.list).map_or("", |l| l.name.as_str()))
+        });
+        let lead = view.win.selection.lead();
+        let lead = lead.map(|cue| ui.scope_id().with(("cue-row", cue.0)));
+        let moved = spoken::moved(ui, lead);
+        if view.win.lists_speak(ui.ctx()) {
+            spoken::here(ui, lead);
+        }
         for at in range {
             let Some(row) = view.win.rows.all().get(at).copied() else {
                 break;
@@ -410,6 +422,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 columns: Columns::new(rect, size, widths.target, least),
                 at,
                 emphasised,
+                moved,
             };
             if let Some(found) = draw_row(ui, view, &row, &parts, rect, &response) {
                 drop_at = Some(found);
@@ -430,6 +443,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         if bottom - top > 1.0 {
             let rest = Rect::from_x_y_ranges(view_rect.x_range(), top..=bottom);
             let response = ui.interact(rest, ui.scope_id().with("below-rows"), Sense::click());
+            spoken::unspoken(&response);
             if response.clicked() {
                 view.win.selection.clear();
             }
@@ -669,11 +683,13 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect, columns: &Columns) 
         {
             *shown = !*shown;
         }
-        response.on_hover_text(if gone {
+        let does = if gone {
             strings::SHOW_LEFT
         } else {
             strings::SHOW_GONE
-        });
+        };
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, words::header(name, does)));
+        response.on_hover_text(does);
     }
     let mode = Rect::from_center_size(
         pos2((columns.mode.0 + columns.mode.1) / 2.0, y),
@@ -778,25 +794,6 @@ fn row_marks(store: &Store, cue: CueId, look: &Look, still: bool) -> (Option<Mar
     }
 }
 
-/// What a cue's row or tile is read out as.
-pub(super) fn row_said(
-    store: &Store,
-    cue: &Cue,
-    title: &str,
-    playhead: bool,
-    held: bool,
-) -> String {
-    let mut said = strings::row(title, store.state(cue.id).state, playhead, held);
-    if store.is_ringing(cue.id) {
-        said.push_str(", ");
-        said.push_str(strings::effects::RINGING);
-    }
-    if store.auditioning.contains(&cue.id) {
-        said.push_str(strings::ROW_AUDITIONING);
-    }
-    said
-}
-
 /// The colour of a cue's progress: green running, yellow held or loaded, and while its effects
 /// ring on.
 pub(super) fn progress_colour(store: &Store, cue: CueId, look: &Look) -> Color32 {
@@ -843,7 +840,7 @@ fn shown_state(store: &Store, cue: CueId) -> WireCueState {
 /// The Duration a cue at rest reads: its own, or zero for one that stays up until stopped (a
 /// Text cue, a Timecode cue, a Mic cue with no duration, a Video cue showing a still), as the Mac's
 /// (CueListViewController.swift:2524); none for a file not yet read.
-fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
+pub(super) fn resting_shown(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     let still = match cue.kind {
         CueKind::Text { .. } | CueKind::Timecode { .. } | CueKind::Mic { .. } => true,
         CueKind::Video { .. } => media
@@ -983,6 +980,8 @@ struct Parts {
     columns: Columns,
     at: usize,
     emphasised: bool,
+    /// Another cue was chosen last than in the last frame, for a screen reader.
+    moved: bool,
 }
 
 /// The colours a row's text and marks are drawn in.
@@ -1023,10 +1022,18 @@ fn draw_row(
     let playhead = store.playhead(view.win.list) == Some(cue.id);
     let name = cues::name(store, cue);
 
-    let title = cues::title(store, cue);
     let held_back = held_back(store, cue);
-    let said = row_said(store, cue, &title, playhead, held_back);
-    response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
+    let open = row.is_group.then_some(row.open);
+    let place = spoken::Place {
+        playhead,
+        depth: row.depth,
+        open,
+        tile: false,
+    };
+    spoken::item(response, selected, parts.at, open, || {
+        spoken::row(store, cue, &place)
+    });
+    spoken::hold(response, parts.moved);
 
     // The band, the cue's colour over it, Find's yellow over that; the selection over them all.
     let painter = ui.painter_at(rect);
@@ -1298,16 +1305,19 @@ fn flag_mark(cue: &Cue, row: &Row) -> Option<&'static str> {
     if cue.flagged {
         return Some("flagged");
     }
-    if row.is_group && !row.open {
-        let mut stack: Vec<&Cue> = cue.children().iter().collect();
-        while let Some(c) = stack.pop() {
-            if c.flagged {
-                return Some("flagged-inside");
-            }
-            stack.extend(c.children());
+    (row.is_group && !row.open && flagged_inside(cue)).then_some("flagged-inside")
+}
+
+/// Whether a cue inside a group is flagged.
+pub(super) fn flagged_inside(group: &Cue) -> bool {
+    let mut stack: Vec<&Cue> = group.children().iter().collect();
+    while let Some(c) = stack.pop() {
+        if c.flagged {
+            return true;
         }
+        stack.extend(c.children());
     }
-    None
+    false
 }
 
 /// A group's disclosure mark: a chevron pointing down while it is open, right while closed.
@@ -1772,6 +1782,19 @@ fn press(
     disclosure: Rect,
     response: &Response,
 ) {
+    if let Some(open) = spoken::folded(ui, response) {
+        view.win.rows.set_open(cue.id, open && row.is_group);
+        return;
+    }
+    // A plain click on the row, wherever the pointer rests: never on its file or its mark.
+    if spoken::pressed(ui, response) {
+        if !view.win.in_list_window {
+            view.win.leave_list();
+        }
+        view.win.selection.set(cue.id);
+        view.out.push(Do::Choose);
+        return;
+    }
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let modifiers = ui.input(|i| i.modifiers);
     let editable = !view.doc.edit_locked();

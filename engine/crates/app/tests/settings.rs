@@ -1248,6 +1248,30 @@ fn a_regions_corner_is_dragged_with_the_points_linked_to_it() {
     assert!(warp(&s, 0).is_none());
 }
 
+/// With Change Size open over the stage editor a screen reader's press on a tab of the editor does
+/// nothing, as a click does not; with the dialog gone it goes there.
+#[test]
+fn a_readers_press_under_the_size_dialog_leaves_the_editors_tab() {
+    let mut s = stage_editor();
+    let warping = |s: &Screen| {
+        let tab = s.h.get_by_role_and_label(Role::Tab, words::TAB_WARPING);
+        tab.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let press = |s: &mut Screen| {
+        s.h.get_by_role_and_label(Role::Tab, words::TAB_WARPING)
+            .click_accesskit();
+        s.settle();
+    };
+    s.click(words::RESIZE);
+    s.settle();
+    press(&mut s);
+    assert!(s.shows(words::RESIZE_TITLE) && !warping(&s));
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(words::RESIZE_TITLE));
+    press(&mut s);
+    assert!(warping(&s));
+}
+
 #[test]
 fn a_stages_size_is_changed_in_its_dialog() {
     let mut s = stage_editor();
@@ -1528,6 +1552,27 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     import(&mut s, words::FROM_FILE);
     s.until("the refusal", |s| s.shows(words::FILE_DAMAGED));
     assert!(!s.shows(words::IMPORT_KEYS));
+}
+
+/// Under the Import sheet a screen reader presses nothing of the window behind it, as the mouse does
+/// not; the sheet's own boxes it does.
+#[test]
+fn a_readers_press_is_the_import_sheets_alone_while_it_is_up() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    import(&mut s, words::FROM_DEFAULTS);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    let page = s.window().settings_page;
+    let midi = Page::MidiOutputs.category().name();
+    s.h.get_by_role_and_label(Role::ListItem, midi)
+        .click_accesskit();
+    s.settle();
+    assert_eq!(s.window().settings_page, page);
+    let keys = words::group(Group::Keys);
+    s.h.get_by_role_and_label(Role::CheckBox, keys)
+        .click_accesskit();
+    s.settle();
+    let import = s.window().settings.import.as_ref().unwrap();
+    assert_eq!(import.ticked.len(), 1);
 }
 
 /// The sheet's list takes the keys (SettingsImportSheet.swift:15-32): Up and Down move the row,
@@ -4265,8 +4310,7 @@ fn closing_keeps_what_is_still_typed_in_a_list_windows_cell() {
     let before = names(&s);
     let title = openlab_app::cues::title(s.store(), s.store().cue(cue_id(2)).unwrap());
     // The list window's row is the lower of the two drawn.
-    let mut at: Vec<_> = (s.h.query_all_by_label(&title)).map(|n| n.rect()).collect();
-    at.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let at = common::all_at(&s, &title);
     s.click_at(at.last().unwrap().center(), NONE);
     s.settle();
     s.key(NONE, Key::Q);
