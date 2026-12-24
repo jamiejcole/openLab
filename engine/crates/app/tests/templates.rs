@@ -251,7 +251,7 @@ fn flow_1_save_and_reuse() {
     assert_eq!(s.store().document.path, None);
 
     let copy = new_from(&mut s, "House");
-    assert!(!s.shows(words::NEW_TITLE), "the chooser closed");
+    s.until("the chooser closes", |s| !s.shows(words::NEW_TITLE));
     let made = store(&s, copy);
     assert_eq!(made.document.path, None);
     assert!(!made.document.dirty);
