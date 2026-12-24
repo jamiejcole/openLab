@@ -142,6 +142,8 @@ pub(crate) struct Presses {
     waiting: VecDeque<Waiting>,
     /// The last thing fired on each connection.
     last: HashMap<ConnId, RequestId>,
+    /// The cue hotkeys pressed so far.
+    hotkeys: u64,
 }
 
 struct Waiting {
@@ -160,6 +162,8 @@ enum Fired {
         hotkey: Hotkey,
         phase: HotkeyPhase,
         front: Option<DocKey>,
+        /// Its number in every workspace's store, counted as it was pressed.
+        nr: u64,
     },
 }
 
@@ -200,15 +204,12 @@ impl Client {
     /// A transport action of the operator's, in the order pressed. A refusal goes to the window's
     /// footer. A stop of the whole workspace goes at once and calls off what waits to act there.
     pub fn transport(&mut self, doc: DocKey, action: TransportAction) -> Call {
-        if let Some(d) = self.doc_mut(doc) {
-            d.store.playhead_pressed(&action);
-        }
         if stops_everything(&action) {
             self.call_off(Some(doc));
         } else if !self.presses.is_settled()
             && let Some(d) = self.doc_mut(doc).filter(|d| !d.is_remote())
         {
-            let sent = Some(d.store.go_list.sent());
+            let sent = Some(d.store.transport_sent(&action));
             return self.wait(Fired::Transport { doc, action, sent });
         }
         self.send_transport(doc, action, Given::default())
@@ -217,10 +218,16 @@ impl Client {
     /// A cue hotkey went down or up, for every workspace's cues. `front`: the workspace the keys are
     /// in, whose connection the next GO goes on too.
     pub fn hotkey(&mut self, hotkey: &Hotkey, phase: HotkeyPhase, front: Option<DocKey>) {
+        self.presses.hotkeys += 1;
+        let nr = self.presses.hotkeys;
+        for doc in self.own_docs_mut() {
+            doc.store.hotkey_sent(nr);
+        }
         let fired = Fired::Hotkey {
             hotkey: hotkey.clone(),
             phase,
             front,
+            nr,
         };
         if self.presses.is_settled() {
             let call = Call::default();
@@ -261,15 +268,26 @@ impl Client {
     fn send_fired(&mut self, Waiting { fired, call }: Waiting) {
         match fired {
             Fired::Transport { doc, action, sent } => {
-                self.send_transport(doc, action, Given { call, sent });
+                let given = Given {
+                    call,
+                    sent,
+                    hotkey: None,
+                };
+                self.send_transport(doc, action, given);
             }
             Fired::Hotkey {
                 hotkey: Hotkey { key, modifiers },
                 phase,
                 front,
+                nr,
             } => {
                 let conn = self.press_conn(front);
-                self.ask(conn, Report::All, |id| ClientMessage::Hotkey {
+                let given = Given {
+                    call,
+                    sent: None,
+                    hotkey: Some(nr),
+                };
+                self.ask_given(conn, Report::All, given, |id| ClientMessage::Hotkey {
                     id,
                     key,
                     modifiers,
@@ -304,7 +322,10 @@ impl Client {
             } = one.fired
                 && let Some(d) = self.doc_mut(doc)
             {
-                d.store.go_list.answered(sent, None);
+                d.store.transport_answered(sent, None);
+            }
+            if let Fired::Hotkey { nr, .. } = one.fired {
+                self.hotkey_answered(Some(nr), &Err(Failure::CalledOff));
             }
             one.call.answer(Err(Failure::CalledOff));
         }
@@ -436,10 +457,11 @@ fn moves_playhead(action: &TransportAction) -> bool {
 
 /// Can set a cue going that nothing had going before: read by the engine after a stop of everything,
 /// it would play on.
-fn starts(action: &TransportAction) -> bool {
+pub(crate) fn starts(action: &TransportAction) -> bool {
     match action {
         TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
+        | TransportAction::GoSeen { .. }
         | TransportAction::Start { .. }
         | TransportAction::StartList { .. }
         | TransportAction::Preview { .. } => true,

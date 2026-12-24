@@ -75,8 +75,14 @@ pub fn launch(app_support: &Path) -> EngineLaunch {
 /// As [`launch`], for an engine that may share its shows and join others' as the computer `name`:
 /// over the loopback alone, on a port the system picks.
 pub fn launch_as(name: &str, app_support: &Path) -> EngineLaunch {
+    launch_on(name, app_support, 0)
+}
+
+/// As [`launch_as`] on this port, which one started again after a crash has too.
+pub fn launch_on(name: &str, app_support: &Path, port: u16) -> EngineLaunch {
     let mut launch = launch(app_support);
-    let more = ["--collaboration", name, "--collaboration-port", "0"];
+    let port = port.to_string();
+    let more = ["--collaboration", name, "--collaboration-port", &port];
     launch.arguments.extend(more.map(String::from));
     launch
 }

@@ -331,6 +331,7 @@ fn transport_class(action: &TransportAction) -> GuestClass {
         | TransportAction::StopPreview { .. } => GuestClass::Stop,
         TransportAction::Go { .. }
         | TransportAction::GoFrom { .. }
+        | TransportAction::GoSeen { .. }
         | TransportAction::ResumeAll
         // A reset also moves the playhead or unloads the cue: late, the next GO is another one.
         | TransportAction::ResetAll

@@ -8,7 +8,7 @@ use crate::model::{CueId, CueListId, Workspace};
 
 use super::audition::Route;
 use super::playhead::{self, Playhead};
-use super::types::{Action, EngineWarning, GoIgnoredReason};
+use super::types::{Action, EngineWarning, GoIgnoredReason, HeadPut, HeadSeen};
 use super::{Ctx, CueEngine, PlayheadMove};
 
 impl CueEngine {
@@ -90,6 +90,86 @@ impl CueEngine {
         self.go(list, route, cx);
     }
 
+    /// The playhead of `list` was put somewhere, if only where it stood, or a GO was made there: the
+    /// change has a number of its own, higher than any before it in the workspace.
+    pub(super) fn playhead_changed(&mut self, list: CueListId, cx: &mut Ctx) {
+        self.head_rev = self.head_rev.saturating_add(1);
+        let rev = self.head_rev;
+        if let Some(playhead) = self.playheads.get_mut(&list) {
+            playhead.rev = rev;
+            let cue = playhead.cue;
+            cx.out.push(Action::PlayheadChanged { list, cue, rev });
+        }
+    }
+
+    /// A GO on `list` was for `cue`; `before`: the last change of a playhead before it.
+    pub(super) fn note_go(
+        &mut self,
+        list: CueListId,
+        cue: CueId,
+        route: Route,
+        before: u64,
+        cx: &mut Ctx,
+    ) {
+        // Everybody has to hear of a GO, or the next they press would be older than it.
+        if self.head_rev == before {
+            self.playhead_changed(list, cx);
+        }
+        let rev = self.head_rev;
+        if let Some(playhead) = self.playheads.get_mut(&list) {
+            playhead.gone.add(rev, cue, route != Route::Show);
+        }
+    }
+
+    /// Where the playhead of `list` stands, and the number of the change that put it there.
+    pub fn head(&self, list: CueListId) -> Option<(Option<CueId>, u64)> {
+        self.playheads.get(&list).map(|p| (p.cue, p.rev))
+    }
+
+    /// The number of the last change of a playhead.
+    pub fn head_rev(&self) -> u64 {
+        self.head_rev
+    }
+
+    /// The playheads that were put somewhere after change `rev`, by whatever chain of cues.
+    pub fn heads_put_since(&self, rev: u64) -> impl Iterator<Item = HeadPut> + '_ {
+        (self.playheads.iter())
+            .filter(move |(_, p)| p.rev > rev)
+            .map(move |(list, p)| HeadPut {
+                list: *list,
+                cue: p.cue,
+                rev: p.rev,
+                went: p.gone.last().is_some_and(|went| went > rev),
+            })
+    }
+
+    /// What becomes of a GO on `list` by somebody who saw `cue` stand by since change `rev`: they
+    /// may not know what others did since. `audition`: one of those, which are for themselves.
+    pub fn head_seen(
+        &self,
+        ws: &Workspace,
+        list: CueListId,
+        cue: Option<CueId>,
+        rev: u64,
+        audition: bool,
+    ) -> HeadSeen {
+        let Some(playhead) = self.playheads.get(&list).filter(|_| rev <= self.head_rev) else {
+            return HeadSeen::Outdated;
+        };
+        let Some(cue) = cue else {
+            return match playhead.cue {
+                None => HeadSeen::StandsBy,
+                Some(_) => HeadSeen::Outdated,
+            };
+        };
+        match playhead.gone.after(rev, cue, audition) {
+            Some(true) => HeadSeen::Started,
+            Some(false) if playhead.cue == Some(cue) => HeadSeen::StandsBy,
+            Some(false) if in_list(ws, list, cue) => HeadSeen::Elsewhere(cue),
+            Some(false) | None => HeadSeen::Outdated,
+        }
+    }
+
     pub(super) fn navigate(
         &mut self,
         list: CueListId,
@@ -109,10 +189,7 @@ impl CueEngine {
             && step(playhead, cues)
         {
             self.moved_by.insert(list, PlayheadMove::Operator);
-            cx.out.push(Action::PlayheadChanged {
-                list,
-                cue: playhead.cue,
-            });
+            self.playhead_changed(list, cx);
             self.forget_continues(cx.ws, list, None);
         }
     }
@@ -188,6 +265,10 @@ impl CueEngine {
     }
 
     pub(super) fn move_playhead(&mut self, list: CueListId, cue: Option<CueId>, cx: &mut Ctx) {
+        if self.playheads.get(&list).is_some_and(|p| p.cue == cue) {
+            // Others may have moved it there, unseen by who puts it there now: that is said.
+            return self.playhead_changed(list, cx);
+        }
         self.move_playhead_after(list, cue, None, cx);
     }
 
@@ -204,7 +285,7 @@ impl CueEngine {
         if let Some(playhead) = self.playheads.get_mut(&list)
             && playhead.set(cue)
         {
-            cx.out.push(Action::PlayheadChanged { list, cue });
+            self.playhead_changed(list, cx);
             self.forget_continues(cx.ws, list, gone);
         }
     }
@@ -250,4 +331,10 @@ impl CueEngine {
             }
         }
     }
+}
+
+/// Whether the playhead of `list` can stand on `cue`.
+fn in_list(ws: &Workspace, list: CueListId, cue: CueId) -> bool {
+    let list = ws.cue_lists.iter().find(|l| l.id == list);
+    list.is_some_and(|l| playhead::positions(&l.cues).contains(&cue))
 }

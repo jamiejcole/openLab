@@ -20,7 +20,7 @@ use crate::press::Presses;
 use crate::processes::EngineInfo;
 use crate::reattach::{Reattach, Reattached, Rejoin};
 use crate::session::{APP, ConnId, Event, Session, request_id};
-use crate::store::{Applied, Store};
+use crate::store::{Applied, Press, Store};
 use crate::strings;
 use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 
@@ -212,6 +212,17 @@ impl Doc {
         self.refused_count += 1;
     }
 
+    /// Says that something was not done, as nobody knew what it was for: a press of the
+    /// operator's own before it is on its way.
+    pub(crate) fn not_known(&mut self) {
+        let text = crate::strings::collab::NOT_KNOWN;
+        if self.is_remote() {
+            self.refuse(text, None);
+        } else {
+            self.notice(text);
+        }
+    }
+
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         applog::log(&text);
@@ -280,12 +291,14 @@ pub(crate) enum Report {
     Edit,
 }
 
-/// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
-/// workspace's [`crate::lists::GoList`], counted as it was asked for.
+/// What a message kept back brings with it: the [`Call`] its caller has, and its number, counted as
+/// it was asked for: a transport message's in the workspace's [`crate::lists::GoList`], a cue
+/// hotkey's among those.
 #[derive(Default)]
 pub(crate) struct Given {
     pub call: Call,
     pub sent: Option<u64>,
+    pub hotkey: Option<u64>,
 }
 
 struct Pending {
@@ -297,6 +310,8 @@ struct Pending {
     snapshot: bool,
     /// A transport message, by its number in the workspace's [`crate::lists::GoList`].
     transport: Option<u64>,
+    /// A cue hotkey, by its number in every workspace's store.
+    hotkey: Option<u64>,
 }
 
 #[derive(Default)]
@@ -387,6 +402,11 @@ impl Client {
 
     pub fn doc(&self, key: DocKey) -> Option<&Doc> {
         self.docs.iter().find(|d| d.key == key)
+    }
+
+    /// The shows open on this computer.
+    pub(crate) fn own_docs_mut(&mut self) -> impl Iterator<Item = &mut Doc> {
+        self.docs.iter_mut().filter(|d| !d.is_remote())
     }
 
     pub fn doc_mut(&mut self, key: DocKey) -> Option<&mut Doc> {
@@ -724,6 +744,17 @@ impl Client {
         call
     }
 
+    /// As [`Client::ask`], for one that was counted as it was pressed.
+    pub(crate) fn ask_given(
+        &mut self,
+        conn: ConnId,
+        report: Report,
+        given: Given,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) {
+        self.ask_if(conn, report, given, message, |_, _| true);
+    }
+
     /// As [`Client::ask`], unless `may` (given the connection's workspace and the message) says
     /// no: then nothing is sent, and `false`. Otherwise `given`'s call gets the answer.
     fn ask_if(
@@ -756,8 +787,9 @@ impl Client {
                 self.report(conn, report, &failure);
                 let doc = self.docs.iter_mut().find(|d| d.conn == conn);
                 if let (Some(sent), Some(doc)) = (given.sent, doc) {
-                    doc.store.go_list.answered(sent, None);
+                    doc.store.transport_answered(sent, None);
                 }
+                self.hotkey_answered(given.hotkey, &Err(failure.clone()));
                 given.call.answer(Err(failure));
                 return true;
             }
@@ -765,9 +797,9 @@ impl Client {
         let prompt = has_deadline(&message);
         let transport = if given.sent.is_some() {
             given.sent
-        } else if matches!(message, ClientMessage::Transport { .. }) {
+        } else if let ClientMessage::Transport { action, .. } = &message {
             let doc = self.docs.iter_mut().find(|d| d.conn == conn);
-            doc.map(|d| d.store.go_list.sent())
+            doc.map(|d| d.store.transport_sent(action))
         } else {
             None
         };
@@ -784,6 +816,7 @@ impl Client {
                 report,
                 snapshot,
                 transport,
+                hotkey: given.hotkey,
             },
         );
         // A message built without the id it was given could never be matched to its answer, and
@@ -1265,8 +1298,9 @@ impl Client {
                 }) => Some(*seq),
                 _ => None,
             };
-            doc.store.go_list.answered(sent, seq);
+            doc.store.transport_answered(sent, seq);
         }
+        self.hotkey_answered(pending.hotkey, &answer);
         match &answer {
             Ok(body) => {
                 if let Some(ResultData::Collaboration(state)) = &body.data
@@ -1287,6 +1321,23 @@ impl Client {
             Err(failure) => self.report(conn, pending.report, failure),
         }
         pending.call.answer(answer);
+    }
+
+    /// A cue hotkey was answered: what it did in each workspace here is in that one's runtime
+    /// message of the number told.
+    pub(crate) fn hotkey_answered(&mut self, hotkey: Option<u64>, answer: &Answer) {
+        let Some(nr) = hotkey else { return };
+        let acted = match answer {
+            Ok(OkBody {
+                data: Some(ResultData::Acted { docs }),
+                ..
+            }) => docs.as_slice(),
+            _ => &[],
+        };
+        for doc in &mut self.docs {
+            let own = acted.iter().find(|a| a.doc == doc.id);
+            (doc.store).head_answered(Press::Hotkey(nr), own.map(|a| a.seq));
+        }
     }
 
     fn fail_all(&mut self, conn: ConnId) {

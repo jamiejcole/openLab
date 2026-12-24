@@ -9,9 +9,8 @@ use crate::cue::CueKind;
 use crate::cue_index::CueContainer;
 use crate::model::{CueId, Workspace};
 
-use super::playhead::{self, Playhead};
+use super::playhead::{self, Gone, Playhead};
 use super::run::{Exit, Phase, Slot};
-use super::types::Action;
 use super::{Ctx, CueEngine, collect_ids, release};
 
 impl CueEngine {
@@ -204,15 +203,14 @@ impl CueEngine {
                 }
                 None => {
                     self.whole_show_passes = self.whole_show_passes.saturating_add(1);
-                    self.playheads.insert(list.id, Playhead::new(&list.cues));
+                    let mut playhead = Playhead::new(&list.cues);
+                    playhead.gone = Gone::since(self.head_rev.saturating_add(1));
+                    self.playheads.insert(list.id, playhead);
                     (true, None)
                 }
             };
             if moved {
-                cx.out.push(Action::PlayheadChanged {
-                    list: list.id,
-                    cue: self.playhead(list.id),
-                });
+                self.playhead_changed(list.id, cx);
             }
             if let Some(around) = around {
                 self.enter_groups(list.id, around, None);

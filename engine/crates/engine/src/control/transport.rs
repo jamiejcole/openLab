@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::{ClientMessage, TransportAction};
+use openlab_core::protocol::{ClientMessage, Mover, TransportAction};
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
@@ -104,8 +104,10 @@ impl DocCx<'_> {
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
         self.observe_transport(&action);
-        // The apps are told whose move of a playhead it is.
-        self.doc.guest_moves = self.doc.guest_acts.is_some() && moves_playhead(&action);
+        // The apps are told whose move of a playhead it is; a guest's own link says it is theirs.
+        let guest = self.doc.guest_acts;
+        self.doc.mover = (press == Press::Operator)
+            .then(|| guest.map_or(Mover::You, |guest| Mover::Person(guest.0)));
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
@@ -121,7 +123,7 @@ impl DocCx<'_> {
             };
             self.feed(input, now);
         }
-        self.doc.guest_moves = false;
+        self.doc.mover = None;
         if let Some(list) = started {
             self.observe_cart_load(list);
         }
@@ -210,19 +212,6 @@ impl DocCx<'_> {
     }
 }
 
-/// Whether `action` moves a list's playhead and does nothing else to it.
-fn moves_playhead(action: &TransportAction) -> bool {
-    matches!(
-        action,
-        TransportAction::SetPlayhead { .. }
-            | TransportAction::SetPlayheadByNumber { .. }
-            | TransportAction::PlayheadNext { .. }
-            | TransportAction::PlayheadPrevious { .. }
-            | TransportAction::PlayheadNextSequence { .. }
-            | TransportAction::PlayheadPreviousSequence { .. }
-    )
-}
-
 /// What a message stops everything in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stopped {
@@ -304,6 +293,8 @@ impl Control {
             let now = cx.now();
             let ws = cx.doc.model.ws();
             let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            // Whoever pressed it is here.
+            cx.doc.mover = Some(Mover::You);
             cx.fire(
                 Fired {
                     lists,
@@ -312,6 +303,7 @@ impl Control {
                 },
                 now,
             );
+            cx.doc.mover = None;
         });
         self.eng.outputs.pump();
     }
@@ -323,6 +315,8 @@ impl Control {
             let now = cx.now();
             let ws = cx.doc.model.ws();
             let (lists, cues) = (ws.lists_with_hotkey(hotkey), ws.cues_with_hotkey(hotkey));
+            // Whoever pressed it is here.
+            cx.doc.mover = Some(Mover::You);
             cx.fire(
                 Fired {
                     released_lists: lists,
@@ -331,6 +325,7 @@ impl Control {
                 },
                 now,
             );
+            cx.doc.mover = None;
         });
         self.eng.outputs.pump();
     }
@@ -340,7 +335,8 @@ impl Control {
 /// for a `batch`, which is one input per item.
 pub fn transport_input(action: TransportAction) -> Option<Input> {
     Some(match action {
-        TransportAction::Batch { .. } => return None,
+        // What becomes of a GO on what was seen is settled before (`seen.rs`).
+        TransportAction::Batch { .. } | TransportAction::GoSeen { .. } => return None,
         TransportAction::Go { list, audition } if audition => Input::AuditionGo { list },
         TransportAction::GoFrom {
             list,

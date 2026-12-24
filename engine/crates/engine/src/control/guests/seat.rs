@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{
-    ClientMessage, ErrorBody, ErrorCode, RemoteEnd, Request, RequestId, ServerMessage, SharedShow,
-    TransportAction,
+    ClientMessage, ErrorBody, ErrorCode, Mover, RemoteEnd, Request, RequestId, RuntimeChange,
+    ServerMessage, SharedShow, TransportAction,
 };
 use openlab_core::{
     CollabKey, GuestId, GuestRights, StepName, WorkspaceId, guest_message, may_only_stop,
@@ -569,6 +569,18 @@ impl GuestFeed {
         }
         if let ServerMessage::Selections { people } = &mut message {
             people.retain(|p| p.person != self.id.0);
+        }
+        if let ServerMessage::Runtime { changes, .. } = &mut message {
+            for change in changes {
+                if let RuntimeChange::Playhead { by: Some(by), .. } = change {
+                    *by = match *by {
+                        // The show computer's own.
+                        Mover::You => Mover::Person(0),
+                        Mover::Person(id) if id == self.id.0 => Mover::You,
+                        other => other,
+                    };
+                }
+            }
         }
         guest_message(message)
     }

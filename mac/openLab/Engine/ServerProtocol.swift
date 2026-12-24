@@ -54,7 +54,8 @@ enum RuntimeChange: Sendable, Decodable {
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
-    case playhead(list: ModelID, cue: ModelID?, active: Bool = false, guest: Bool = false)
+    /// `rev`: the number of the change, higher than any before it; a GO has one also where it leaves the playhead.
+    case playhead(list: ModelID, cue: ModelID?, rev: UInt64, active: Bool = false, by: HeadMover? = nil)
     /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
     case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
@@ -92,8 +93,9 @@ enum RuntimeChange: Sendable, Decodable {
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
                 cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                rev: try c.decodeIfPresent(UInt64.self, forKey: "rev") ?? 0,
                 active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false,
-                guest: try c.decodeIfPresent(Bool.self, forKey: "guest") ?? false)
+                by: try c.decodeIfPresent(HeadMover.self, forKey: "by"))
         case "preview":
             self = .preview(
                 cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
@@ -242,6 +244,8 @@ struct PlaylistNextEntry: Sendable, Decodable {
 struct PlayheadEntry: Sendable, Decodable {
     let list: ModelID
     let cue: ModelID?
+    /// The number of the change that put it there.
+    let rev: UInt64
 }
 
 struct Snapshot: Sendable, Decodable {
@@ -417,6 +421,9 @@ extension ErrorCode {
     static let notLetIn: ErrorCode = "not_let_in"
     /// or did not answer in time.
     static let nobodyAnswered: ErrorCode = "nobody_answered"
+    static let alreadyStarted: ErrorCode = "already_started"
+    /// The cue seen to stand by cannot be gone to any more, or it is not known what came since.
+    static let goOutdated: ErrorCode = "go_outdated"
     /// `cancelJoin` gave it up.
     static let cancelled: ErrorCode = "cancelled"
     /// Too many wrong codes: wait and try again.

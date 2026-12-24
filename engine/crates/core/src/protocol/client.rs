@@ -145,6 +145,24 @@ pub enum TransportAction {
         #[serde(default, skip_serializing_if = "is_false")]
         audition: bool,
     },
+    /// An operator's GO on what they saw standing by, which other people may have changed since:
+    /// that cue starts wherever the playhead is by now, and nothing does if a GO was for it since
+    /// (`already_started`) or nobody can say what was meant (`go_outdated`).
+    GoSeen {
+        list: CueListId,
+        /// The cue their screen showed; `null`: none.
+        cue: Option<CueId>,
+        /// The number of the playhead change that put it there.
+        rev: u64,
+        /// How many of the transport actions and cue hotkeys they sent this workspace just before
+        /// are not answered yet, or not on their screen: the GO is for what those left standing
+        /// by. Absent: 0.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        pending: u32,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
+    },
     /// Stops every cue and preview at once (`Input::StopAll`).
     StopAll,
     /// The same as `stop_all` today: there are no stop fade-outs yet, so a stop is already at
@@ -287,6 +305,7 @@ impl TransportAction {
             Self::Go { .. }
             | Self::Panic
             | Self::GoFrom { .. }
+            | Self::GoSeen { .. }
             | Self::StopAll
             | Self::HardStopAll
             | Self::PauseAll
@@ -313,6 +332,7 @@ impl TransportAction {
         match self {
             Self::Go { audition, .. }
             | Self::GoFrom { audition, .. }
+            | Self::GoSeen { audition, .. }
             | Self::Start { audition, .. }
             | Self::Preview { audition, .. } => *audition,
             // A batch in a batch is refused by `validate`, so this goes one deep.
@@ -994,6 +1014,10 @@ pub const MAX_DROP_OUTS: u32 = 10_000;
 
 /// Most buckets one `waveform` request may ask for: more than any screen is wide.
 pub const MAX_WAVEFORM_BUCKETS: u32 = 8192;
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
 
 fn is_false(value: &bool) -> bool {
     !*value

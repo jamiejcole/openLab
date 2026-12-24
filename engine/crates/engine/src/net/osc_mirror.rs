@@ -1049,6 +1049,7 @@ mod tests {
             playheads: vec![PlayheadEntry {
                 list: list_id(),
                 cue: Some(cue_id(1)),
+                rev: 1,
             }],
             active_list: Some(list_id()),
             previewing: vec![],
@@ -1224,8 +1225,9 @@ mod tests {
         let head = |cue| RuntimeChange::Playhead {
             list: list_id(),
             cue,
+            rev: 1,
             active: true,
-            guest: false,
+            by: None,
         };
         let moved = |cue| {
             Applied::Updates(vec![
@@ -1294,8 +1296,9 @@ mod tests {
         let head = RuntimeChange::Playhead {
             list: list_id(),
             cue: Some(cue_id(2)),
+            rev: 1,
             active: true,
-            guest: false,
+            by: None,
         };
         assert_eq!(
             m.runtime(
@@ -1402,8 +1405,9 @@ mod tests {
             &[RuntimeChange::Playhead {
                 list: second,
                 cue: Some(cue_id(20)),
+                rev: 1,
                 active: true,
-                guest: false,
+                by: None,
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
@@ -1437,8 +1441,9 @@ mod tests {
         let head = |list, cue, active| RuntimeChange::Playhead {
             list,
             cue,
+            rev: 1,
             active,
-            guest: false,
+            by: None,
         };
         m.runtime(1, &[head(new, None, false)]);
         m.runtime(2, &[head(second, Some(cue_id(20)), false)]);

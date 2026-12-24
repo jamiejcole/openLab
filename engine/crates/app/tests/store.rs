@@ -307,11 +307,13 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     let playhead = |cue| RuntimeChange::Playhead {
         list,
         cue: Some(cue_id(cue)),
+        rev: 1,
         active: true,
-        guest: false,
+        by: None,
     };
     runtime(&mut held, vec![playhead(1)]);
-    let by = |held: &Store, next| transport::playhead_by_sequence(held, list, next);
+    let by =
+        |held: &Store, next| transport::playhead_by_sequence(held, list, held.playhead(list), next);
     assert_eq!(by(&held, true), Some(cue_id(5)));
     runtime(&mut held, vec![playhead(5)]);
     assert_eq!(by(&held, true), None);
@@ -321,7 +323,9 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
     let mut rows = Rows::default();
     rows.update(&held, list);
     runtime(&mut held, vec![playhead(2)]);
-    let down = |held: &Store, rows: &Rows| transport::playhead_by_row(held, list, rows, true);
+    let down = |held: &Store, rows: &Rows| {
+        transport::playhead_by_row(held, held.playhead(list), rows, true)
+    };
     assert_eq!(down(&held, &rows), Some(cue_id(3)));
     rows.set_open(cue_id(2), false);
     rows.update(&held, list);

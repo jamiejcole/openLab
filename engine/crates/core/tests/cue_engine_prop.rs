@@ -1957,7 +1957,7 @@ impl Run {
             .collect();
         for action in &actions {
             match action {
-                Action::PlayheadChanged { list, cue } if *list == self.list => {
+                Action::PlayheadChanged { list, cue, .. } if *list == self.list => {
                     moves += 1;
                     let cues = &self.ws.cue_lists[0].cues;
                     let new = cue.map(|n| groups_around(cues, n)).unwrap_or_default();
@@ -4300,7 +4300,8 @@ fn quieten(cues: &mut [Cue]) {
 
 /// What a binary does for the show of `actions`: its voices, messages, states and playheads. A
 /// preview and a tail are told of a cue whichever side has them, so they are left out, as is what
-/// only an audition says.
+/// only an audition says. An audition's GO counts among the changes of the playhead, so their
+/// numbers are not compared.
 fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
     (actions.into_iter())
         .filter(|a| {
@@ -4314,6 +4315,13 @@ fn done_for_the_show(actions: Vec<Action>) -> Vec<Action> {
                     | Action::PreviewFading { .. }
                     | Action::Warning(_)
             )
+        })
+        .map(|a| match a {
+            Action::PlayheadChanged { list, cue, .. } => {
+                let rev = 0;
+                Action::PlayheadChanged { list, cue, rev }
+            }
+            a => a,
         })
         .collect()
 }

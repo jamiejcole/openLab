@@ -1224,6 +1224,11 @@ pub enum ErrorCode {
     ShowModeViewOnly,
     /// A start or a playhead move that took over a second to arrive.
     TooLate,
+    /// `go_seen`: a GO was for that cue since it was seen to stand by; nothing starts.
+    AlreadyStarted,
+    /// `go_seen`: the cue seen to stand by cannot be gone to any more, or it is not known what
+    /// came since; nothing starts.
+    GoOutdated,
     /// The edit names a file that is not inside the show folder.
     FileOutsideShow,
     /// `join_show`: nothing at that address answers as a computer sharing a show. Of a joined
@@ -1450,6 +1455,8 @@ pub struct PlaylistNextEntry {
 pub struct PlayheadEntry {
     pub list: CueListId,
     pub cue: Option<CueId>,
+    /// The number of the change that put it there.
+    pub rev: u64,
 }
 
 /// Seconds. `remaining` is `null` when there is no end (an infinite loop, a cue waiting for a

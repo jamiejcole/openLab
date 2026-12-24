@@ -27,6 +27,7 @@ pub struct EngineConfig {
     pub(super) sample_rate: NonZeroU32,
     pub(super) lookahead: SampleTime,
     pub(super) seed: u64,
+    pub(super) heads_from: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -70,7 +71,18 @@ impl EngineConfig {
             sample_rate: rate,
             lookahead,
             seed,
+            heads_from: 0,
         })
+    }
+
+    /// Changes of playheads are numbered from above `rev` on. An engine made later is given a
+    /// higher one than any before it came to, so that what somebody saw of an earlier one says
+    /// nothing to it.
+    pub fn with_heads_from(self, rev: u64) -> Self {
+        Self {
+            heads_from: rev,
+            ..self
+        }
     }
 
     pub fn sample_rate(&self) -> NonZeroU32 {
@@ -952,10 +964,12 @@ pub enum Action {
         tailing: bool,
         at: SampleTime,
     },
-    /// The list's standing-by cue (CL-06) changed; `None` = past the end or an empty list.
+    /// The list's standing-by cue (CL-06) changed, or a GO was made that left it; `None` = past
+    /// the end or an empty list. `rev` counts these, over all lists of the workspace.
     PlayheadChanged {
         list: CueListId,
         cue: Option<CueId>,
+        rev: u64,
     },
     GoIgnored {
         list: CueListId,
@@ -1146,6 +1160,30 @@ pub enum Action {
         next: Option<CueId>,
     },
     Warning(EngineWarning),
+}
+
+/// A playhead that was put somewhere (`CueEngine::heads_put_since`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeadPut {
+    pub list: CueListId,
+    pub cue: Option<CueId>,
+    /// The number of its last change.
+    pub rev: u64,
+    /// A GO was made on it.
+    pub went: bool,
+}
+
+/// What becomes of a GO by somebody who says what they saw stand by (`CueEngine::head_seen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeadSeen {
+    /// It stands by, or nothing does and they saw that: a plain GO.
+    StandsBy,
+    /// Somebody moved the playhead: a GO from that cue.
+    Elsewhere(CueId),
+    /// A GO was for that cue since: nothing starts.
+    Started,
+    /// It cannot be gone to, or too much came since: nothing starts.
+    Outdated,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
