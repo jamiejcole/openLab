@@ -99,6 +99,9 @@ final class CuePromptSheet {
     @objc private func closePressed() { finish(nil, false) }
     @objc private func playheadPressed() { finish(nil, true) }
 
+    /// Closes it without an answer, if it has none yet.
+    func cancel() { if onDone != nil { finish(nil, false) } }
+
     private func finish(_ number: String?, _ usePlayhead: Bool) {
         let done = onDone
         onDone = nil
