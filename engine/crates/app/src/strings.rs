@@ -1378,7 +1378,7 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::FadeCurve => "Curve shape",
         Prop::FadeMode => "Absolute or relative",
         Prop::FadeStopTarget => "Stop target when done",
-        Prop::BuiltInFades => "Fade in and out",
+        Prop::BuiltInFades => "Fade in and out shape",
         Prop::GroupMode => "Mode, loop and shuffle",
         Prop::LoadTime => "Time to load to",
         Prop::DevampMode => "What it leaves",

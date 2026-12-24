@@ -2443,6 +2443,74 @@ fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_st
     assert_eq!(pasted(&s), (0.0, 1.0));
 }
 
+/// The fade in and out shape goes between a sound cue and a Fade, either way: a Fade's onto the
+/// built-in fades, unlocked and their lengths kept, and theirs onto a Fade, its scale kept.
+#[test]
+fn a_fade_shape_is_pasted_from_a_fade_onto_a_sound_and_from_a_sound_onto_a_fade() {
+    use openlab_core::{AudioDomain, CurvePoint, CurveShape, CurveType, FadeCueCurve};
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    let sound = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    let drawn = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    let plain = cue(&s).id;
+    let side = |kind, v| CurveShape {
+        kind,
+        points: vec![CurvePoint { t: 0.5, v }],
+        ..CurveShape::default()
+    };
+    let shapes = (side(CurveType::Custom, 0.2), side(CurveType::Linear, 0.7));
+    let curve = FadeCueCurve {
+        audio_domain: AudioDomain::Decibel,
+        rising: shapes.0.clone(),
+        falling: shapes.1.clone(),
+    };
+    let fields = |name: &str, value| [(name.to_owned(), value)].into_iter().collect();
+    s.edit(Command::SetCueProperty {
+        id: drawn,
+        property: CueProperty::KindFields {
+            value: fields("curve", serde_json::to_value(&curve).unwrap()),
+        },
+    });
+    let paste = |s: &mut Screen, from: usize, to: usize| {
+        select(s, &[from]);
+        s.copy();
+        select(s, &[to]);
+        s.menu("Edit", "Paste Properties\u{2026}");
+        s.paste();
+        tick_to_paste(s, "Fade in and out shape");
+        press(s, Role::Button, "Paste");
+        s.settle();
+    };
+    let built_in = |s: &Screen| match &s.store().cue(sound).unwrap().kind {
+        CueKind::Audio {
+            fade_shape,
+            fade_in,
+            ..
+        } => (fade_shape.clone(), fade_in.duration),
+        _ => panic!("not a sound"),
+    };
+    let length = built_in(&s).1;
+    paste(&mut s, 1, 0);
+    let (shape, now) = built_in(&s);
+    let shape = shape.expect("a shape of its own");
+    assert_eq!((&shape.rising, &shape.falling), (&shapes.0, &shapes.1));
+    assert!(!shape.lock);
+    assert_eq!(now, length);
+
+    let of_plain = |s: &Screen| match &s.store().cue(plain).unwrap().kind {
+        CueKind::Fade { curve, .. } => curve.clone(),
+        _ => panic!("not a fade"),
+    };
+    let domain = of_plain(&s).audio_domain;
+    assert_ne!(domain, AudioDomain::Decibel);
+    paste(&mut s, 0, 2);
+    let now = of_plain(&s);
+    assert_eq!((&now.rising, &now.falling), (&shapes.0, &shapes.1));
+    assert_eq!(now.audio_domain, domain);
+}
+
 #[test]
 fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
     let mut s = Screen::workspace();
