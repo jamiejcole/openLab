@@ -1317,6 +1317,61 @@ fn an_input_that_is_listed_and_does_not_open_is_tried_with_the_backoff() {
     }
 }
 
+/// The one more try at the next list is had again once a list has lacked the device.
+#[test]
+fn an_input_no_open_finds_is_tried_at_once_again_after_it_was_away() {
+    let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, inputs| {
+        inputs.fail_opens(DEVICE, Some(openlab_audio::OpenErrorKind::NotFound));
+    });
+    // How many opens in the next `ms`; the virtual inputs are listed at each step.
+    let opens = |r: &mut Rig, ms: u32| {
+        let before = r.inputs.opens();
+        for _ in 0..ms / 50 {
+            r.inputs.advance(Duration::from_millis(50));
+            r.settle();
+        }
+        r.inputs.opens() - before
+    };
+    opens(&mut r, 10_000);
+    for away in 1..=3 {
+        r.unplug(DEVICE);
+        assert_eq!(opens(&mut r, 1_000), 0, "away {away}");
+        let before = r.inputs.opens();
+        r.plug(DEVICE, 4);
+        opens(&mut r, 200);
+        let tries = r.inputs.opens() - before;
+        assert_eq!(tries, 2, "back {away}: at once, and at the next list");
+        opens(&mut r, 10_000);
+    }
+}
+
+/// However long it was away, an input that comes back and is busy at its first open, as real
+/// interfaces are for a moment, is tried again as quickly as one just lost.
+#[test]
+fn an_input_back_and_busy_at_first_is_open_a_moment_later_however_long_it_was_away() {
+    for away in [1, 3, 10, 60] {
+        let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, _| {});
+        r.inputs.advance(Duration::from_secs(1));
+        r.unplug(DEVICE);
+        for _ in 0..away * 20 {
+            r.inputs.advance(Duration::from_millis(50));
+            r.settle();
+        }
+        r.inputs
+            .fail_opens(DEVICE, Some(openlab_audio::OpenErrorKind::Busy));
+        r.plug(DEVICE, 4);
+        assert!(!r.inputs.is_open(DEVICE));
+        r.inputs.fail_opens(DEVICE, None);
+        let mut silent = 0;
+        while !r.inputs.is_open(DEVICE) {
+            r.inputs.advance(Duration::from_millis(50));
+            r.settle();
+            silent += 50;
+        }
+        assert!(silent <= 300, "{away} s away: silent for {silent} ms more");
+    }
+}
+
 /// Different input and output devices: the output device comes back with buffers four times
 /// the input's: the Mic cue started after plays without gaps (its ring holds enough for the
 /// output's larger blocks).

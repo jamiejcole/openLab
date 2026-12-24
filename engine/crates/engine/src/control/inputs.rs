@@ -294,6 +294,8 @@ enum DevState {
         attempt: u32,
         /// It was not there: it is tried as soon as a list read later than this one names it.
         back_after: Option<u64>,
+        /// The last list read lacked it.
+        was_away: bool,
         at_once_used: bool,
     },
 }
@@ -457,14 +459,18 @@ impl Inputs {
         let Ok(devices) = &survey.devices else { return };
         self.surveys += 1;
         for (name, state) in &mut self.states {
+            // Away: once it is back it is a new start, and its first tries come quickly.
             if let DevState::Down {
+                attempt,
                 back_after,
+                was_away,
                 at_once_used,
                 ..
             } = state
                 && !devices.iter().any(|d| &d.name == name)
             {
-                (*back_after, *at_once_used) = (Some(self.surveys), false);
+                (*attempt, *back_after) = (0, Some(self.surveys));
+                (*was_away, *at_once_used) = (true, false);
             }
             let DevState::Open {
                 listed_callbacks,
@@ -685,12 +691,15 @@ impl Control {
                     retry_at,
                     attempt,
                     back_after,
+                    was_away,
                     at_once_used,
                     ..
                 }) => {
                     let back = back_after.is_some_and(|n| inputs.surveys > n)
                         && inputs.listed(&name).is_some();
-                    (now >= *retry_at || back, *attempt, back || *at_once_used)
+                    // One a list lacked is tried because it is back, which uses nothing up.
+                    let used = *at_once_used || (back && !*was_away);
+                    (now >= *retry_at || back, *attempt, used)
                 }
                 Some(_) => (false, 0, false),
             };
@@ -698,10 +707,12 @@ impl Control {
                 continue;
             }
             let survey = inputs.surveys;
-            let down = |why, back_after| DevState::Down {
+            // Looked at again, not opened: that counts as no try.
+            let down = |why, back_after: Option<u64>| DevState::Down {
                 why,
-                retry_at: now + backoff(attempt),
-                attempt: attempt.saturating_add(1),
+                retry_at: now + backoff(0),
+                attempt: 0,
+                was_away: back_after.is_some(),
                 back_after,
                 at_once_used: false,
             };
@@ -795,6 +806,7 @@ impl Control {
                 why: down,
                 retry_at: now + backoff(attempt),
                 attempt: attempt.saturating_add(1),
+                was_away: back_after.is_some(),
                 back_after,
                 at_once_used: false,
             },
@@ -917,6 +929,7 @@ impl Control {
                                 retry_at: now + backoff(attempt),
                                 attempt: attempt.saturating_add(1),
                                 back_after: look_again.then_some(survey),
+                                was_away: false,
                                 at_once_used,
                             },
                         );
