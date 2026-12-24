@@ -90,7 +90,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
             },
         )
     });
-    scrub::number(ui, view, chosen, &response, |kind, up| {
+    scrub::number(ui, view, chosen, (&response, &name), |kind, up| {
         let mut kind = kind.clone();
         if let CueKind::Fade { geometry, .. } = &mut kind {
             **geometry = geometry::fade_dragged(f, geometry, up);
@@ -127,9 +127,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             if along_path {
                 return ui.min_rect().bottom();
             }
-            let has = !chosen.many() && target(&view.doc.store, chosen.first()).is_some();
+            // With no picture to take from it does nothing, as the Mac's.
             let take = ui
-                .add_enabled_ui(free && has, |ui| {
+                .add_enabled_ui(free, |ui| {
                     ctl::Button::new(strings::TAKE_GEOMETRY)
                         .size(Size::Small)
                         .show(ui)
@@ -219,12 +219,8 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                         let locked = now.scale_locked;
                         let icon = if locked { Icon::Locked } else { Icon::Unlocked };
                         if picture::glyph(ui, icon, strings::SCALE_LOCK, locked).clicked() {
-                            edit(view, chosen, None, move |f| {
-                                f.scale_locked = !locked;
-                                if !locked {
-                                    f.scale.y = f.scale.x;
-                                }
-                            });
+                            // The lock alone: the scale the Fade moves to stays as it is.
+                            edit(view, chosen, None, move |f| f.scale_locked = !locked);
                         }
                         field(ui, view, chosen, Field::ScaleY, BOX, ticked);
                     }
@@ -279,7 +275,10 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
         return;
     };
     painter.rect_filled(rect, 0, picture::SURROUND);
-    let stage = picture::stage_size(store, target).unwrap_or((1920, 1080));
+    let Some(stage) = picture::stage_size(store, target) else {
+        picture::no_stage(&painter, rect);
+        return;
+    };
     let (area, fit) = picture::stage_area(rect, stage);
     let from = geometry::geometry(&target.kind)
         .cloned()

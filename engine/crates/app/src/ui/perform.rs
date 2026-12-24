@@ -92,7 +92,7 @@ impl App {
                         .client
                         .edit_call(key, Command::SetCartGrid { id: list, grid });
                     if let Some(window) = self.window_mut(key) {
-                        window.grid_asked = Some((call, list));
+                        window.grid_asked = Some((call, list, grid));
                     }
                 }
                 Do::Settings(command) => {
@@ -130,6 +130,7 @@ impl App {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
+                Do::With(then) => then(self, key),
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
                     refused = true;

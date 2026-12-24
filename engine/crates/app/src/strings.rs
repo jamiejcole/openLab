@@ -634,6 +634,7 @@ pub const SHOW_TARGET: &str = "Show this cue in the list";
 pub const FORMAT: &str = "Format";
 pub const OUTPUT_PATCH: &str = "Output patch";
 pub const PATCH_GONE: &str = "Deleted patch";
+pub const DESTINATION_GONE: &str = "Deleted destination";
 pub const START_TIME: &str = "Start time";
 pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
@@ -1084,6 +1085,7 @@ pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
 // I/O of Video and Text cues
 pub const STAGE: &str = "Stage";
 pub const VIDEO_CLOCK: &str = "Clock";
+pub const VIDEO_CLOCK_TIP: &str = "The clock this cue plays by: the display's, for the smoothest picture, or the audio device of its patch, to stay in step with the other cues there";
 pub const CLOCK_VIDEO: &str = "Video clock";
 pub const CLOCK_AUDIO: &str = "Audio clock";
 pub const STAGE_MONITOR: &str = "Monitor";
@@ -1458,8 +1460,12 @@ pub fn network_shape(shape: CurveType) -> &'static str {
     }
 }
 
-pub fn network_readout(value: f64, at: &str) -> String {
-    format!("{value:.3} at {at}")
+/// A curve point's value, and when it is sent where the cues share a duration.
+pub fn network_readout(value: f64, at: Option<&str>) -> String {
+    match at {
+        Some(at) => format!("{value:.3} at {at}"),
+        None => format!("{value:.3}"),
+    }
 }
 
 pub fn network_fade(fade: NetworkFadeType, timed: bool) -> &'static str {

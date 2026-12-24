@@ -79,6 +79,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .add_enabled_ui(free, |ui| add_button.show(ui))
         .inner
         .clicked()
+        || free && super::new_pressed(ui)
     {
         add(view, &patches);
     }

@@ -5773,6 +5773,55 @@ fn second_trigger_on_release() {
     assert_eq!(tile_state(&s, 1, 1), WireCueState::Idle);
 }
 
+/// Two steps of a cart's stepper before a slow engine answers are two (Mac: the stepper counts on),
+/// and the tab key commands stop at the strip's ends, a list's tabs and a cue's
+/// (CueListInspectorView.swift:124-129, NSTabView's next and previous item).
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_carts_steps_add_up_and_the_inspectors_tabs_stop_at_their_ends() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    // The strip draws the chosen tab's name and the rest's alike: which it is, its node says.
+    let shown = |s: &Screen| {
+        let mut tabs = s.h.query_all_by_role(Role::Tab);
+        // The footer's two modes are tabs too.
+        let modes = ["Edit Mode", "Show Mode"];
+        let on = tabs.find(|n| {
+            let n = n.accesskit_node();
+            n.toggled() == Some(egui::accesskit::Toggled::True)
+                && !n.label().is_some_and(|l| modes.contains(&l.as_str()))
+        });
+        on.and_then(|n| n.accesskit_node().label())
+    };
+    let tab = |s: &mut Screen, key| {
+        s.key(CTRL, key);
+        shown(s)
+    };
+    let first = shown(&s);
+    assert!(first.is_some());
+    assert_eq!(tab(&mut s, Key::ArrowLeft), first);
+    let second = tab(&mut s, Key::ArrowRight);
+    assert_ne!(second, first);
+    assert_eq!(tab(&mut s, Key::ArrowRight), second, "a Wait cue has two");
+
+    s.key(CTRL, Key::L);
+    s.click(strings::NEW_CART);
+    s.settle();
+    for _ in 0..4 {
+        s.key(CTRL, Key::ArrowRight);
+    }
+    assert!(s.shows(strings::GRID_SIZE), "the last tab");
+    let size = |s: &Screen| s.store().workspace().cue_lists[1].cart.unwrap();
+    let before = size(&s);
+    let step = s.at(&format!("{} +", strings::GRID_ROWS)).center();
+    let paused = s.pause_engine();
+    s.click_at(step, NONE);
+    s.click_at(step, NONE);
+    drop(paused);
+    s.settle();
+    assert_eq!(size(&s).rows, before.rows + 2);
+}
+
 /// A Memo cue on an empty tile, made from the Cues menu with that tile chosen.
 fn memo_at(s: &mut Screen, row: u16, column: u16) {
     s.click_at(tile(s, row, column).center(), NONE);

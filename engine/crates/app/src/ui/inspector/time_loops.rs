@@ -548,7 +548,7 @@ fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         );
         // Dragged up and down too (QLab 5, manual p. 179), for one cue; a still's is off.
         if chosen.all().len() == 1 {
-            super::scrub::number(ui, view, chosen, &field, rate_dragged);
+            super::scrub::number(ui, view, chosen, (&field, strings::RATE), rate_dragged);
         }
         ui.add_space(6.0 - 4.0);
         let keeps = |c: &Cue| seen(c).is_some_and(|s| s.keep_pitch);
