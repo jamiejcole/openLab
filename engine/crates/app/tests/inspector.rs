@@ -577,6 +577,75 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     assert_eq!(level_box(&s, "File channel 2 to output 1"), "");
 }
 
+/// A fader under the pointer, as AppKit's slider: a press on the track brings the knob there with
+/// the button still down, a knob taken off its middle does not jump, a modifier makes it no finer
+/// and a double click is only two presses (0 dB is typed); each press is one step of undo.
+#[test]
+fn a_level_fader_follows_the_pointer_from_the_press_and_is_one_undo_step() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Levels");
+    type_level(&mut s, "Output 1 level", "-20");
+    let fader = widget(&s, Role::Slider, "Output 1 level fader");
+    let db = |s: &Screen| levels(s).outputs[0].db;
+    let x = fader.center().x;
+    let at = |y: f32| egui::pos2(x, y);
+
+    // The track near its foot: the level comes down at the press, and follows from there.
+    let foot = fader.bottom() - 12.0;
+    s.button(at(foot), true);
+    s.settle();
+    let pressed = db(&s);
+    assert!(pressed < -40.0, "at the press: {pressed}");
+    let chosen =
+        s.h.get_by_role_and_label(Role::SpinButton, "Output 1 level");
+    assert_eq!(
+        chosen.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    s.point(at(foot - 30.0));
+    s.settle();
+    let dragged = db(&s);
+    assert!(dragged > pressed + 5.0, "{pressed} to {dragged}");
+    s.button(at(foot - 30.0), false);
+    s.settle();
+    assert_eq!(db(&s), dragged);
+    undo(&mut s);
+    assert_eq!(db(&s), -20.0, "one step");
+    s.key(CONTROL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(db(&s), dragged);
+
+    // The knob taken 5 points off its middle: nothing moves until the pointer does, and then by
+    // as much as the pointer, whatever key is held.
+    let knob = foot - 30.0;
+    s.button(at(knob + 5.0), true);
+    s.settle();
+    assert_eq!(db(&s), dragged, "a knob taken stays");
+    s.point(at(knob - 5.0));
+    s.settle();
+    let up = db(&s) - dragged;
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    s.point(at(knob - 15.0));
+    s.settle();
+    s.h.event(egui::Event::ModifiersChanged(PLAIN));
+    let more = db(&s) - dragged - up;
+    assert!(up > 0.0 && (more - up).abs() < 0.3, "{up} then {more}");
+    s.button(at(knob - 15.0), false);
+    s.settle();
+    undo(&mut s);
+    assert_eq!(db(&s), dragged);
+
+    // Two clicks near the foot leave the level there; 0 dB is typed in its box.
+    s.double_click_at(at(foot));
+    s.settle();
+    assert_eq!(db(&s), pressed);
+    type_level(&mut s, "Output 1 level", "0");
+    assert_eq!(db(&s), 0.0);
+    undo(&mut s);
+    assert_eq!(db(&s), pressed);
+}
+
 /// The operator's typing: a double-click, the level, Return. The engine has the level typed, not
 /// the old one with it after.
 #[test]
