@@ -111,19 +111,18 @@ fn every_truncation_and_corruption_of_a_workspace_archive_is_read_or_refused() {
     let import = read(SEED).unwrap();
     assert_eq!(import.workspace.cues().count(), 5);
     assert_eq!(import.report.unsupported.len(), 1);
-    for len in 0..SEED.len() {
-        assert!(read(&SEED[..len]).is_err(), "truncated at {len}");
-    }
-    for i in 0..SEED.len() {
+    let places: Vec<_> = (0..SEED.len()).collect();
+    on_every_processor(&places, |&at| {
+        assert!(read(&SEED[..at]).is_err(), "truncated at {at}");
         for flip in [0x01, 0xff] {
             let mut bad = SEED.to_vec();
-            bad[i] ^= flip;
+            bad[at] ^= flip;
             if let Ok(import) = read(&bad) {
                 let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
                 load_show(&save_show(&ws).unwrap()).unwrap();
             }
         }
-    }
+    });
 }
 
 #[test]
