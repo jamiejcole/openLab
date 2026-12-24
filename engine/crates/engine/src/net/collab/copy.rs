@@ -56,6 +56,7 @@ pub(super) struct Copy {
     playheads: BTreeMap<CueListId, Option<CueId>>,
     active_list: Option<CueListId>,
     previewing: BTreeSet<CueId>,
+    previews_fading: BTreeSet<CueId>,
     auditioning: BTreeSet<CueId>,
     played: BTreeSet<CueId>,
     playlist_next: BTreeMap<CueId, CueId>,
@@ -82,6 +83,7 @@ impl Copy {
             playheads,
             active_list,
             previewing,
+            previews_fading,
             auditioning,
             played,
             playlist_next,
@@ -111,6 +113,7 @@ impl Copy {
             playheads: playheads.into_iter().map(|p| (p.list, p.cue)).collect(),
             active_list,
             previewing: previewing.into_iter().collect(),
+            previews_fading: previews_fading.into_iter().collect(),
             auditioning: auditioning.into_iter().collect(),
             played: played.into_iter().collect(),
             playlist_next: playlist_next
@@ -161,6 +164,7 @@ impl Copy {
             active_list: (self.active_list)
                 .filter(|list| self.workspace.cue_lists.iter().any(|l| l.id == *list)),
             previewing: self.previewing.iter().copied().collect(),
+            previews_fading: self.previews_fading.iter().copied().collect(),
             auditioning: self.auditioning.iter().copied().collect(),
             played: self.played.iter().copied().collect(),
             playlist_next: (self.playlist_next.iter())
@@ -323,7 +327,14 @@ impl Copy {
                     self.active_list = Some(*list);
                 }
             }
-            RuntimeChange::Preview { cue, active } => set(&mut self.previewing, *cue, *active),
+            RuntimeChange::Preview {
+                cue,
+                active,
+                fading,
+            } => {
+                set(&mut self.previewing, *cue, *active);
+                set(&mut self.previews_fading, *cue, *active && *fading);
+            }
             RuntimeChange::Auditioning { cue, active } => {
                 set(&mut self.auditioning, *cue, *active);
             }

@@ -1336,6 +1336,9 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_list: Option<CueListId>,
     pub previewing: Vec<CueId>,
+    /// Those of `previewing` a panic is fading out (`preview` with `fading`). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews_fading: Vec<CueId>,
     /// Cues started since they were last reset (their rows show a second colour if they have
     /// one); later changes come as `played` runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

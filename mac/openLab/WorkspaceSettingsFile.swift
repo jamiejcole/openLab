@@ -163,14 +163,18 @@ struct SettingsFile: Equatable {
         return file
     }
 
-    /// `hotkeys` with every key present: a key the map does not say has its default.
+    /// `hotkeys` with every key present: a key the map does not say has its default, or none where the map
+    /// gives that key to another action.
     static func wholeKeyMap(_ hotkeys: JSONValue?) -> JSONValue {
         var out: [String: JSONValue] = [:]
+        let taken = Set(
+            WorkspaceKey.allCases.compactMap { key in hotkeys?[key.rawValue].flatMap(KeyChord.init(hotkey:)) })
         for key in WorkspaceKey.allCases {
             if let value = hotkeys?[key.rawValue] {
                 out[key.rawValue] = value
             } else {
-                out[key.rawValue] = key.defaultChord?.hotkeyJSON ?? .null
+                let chord = key.defaultChord.flatMap { taken.contains($0) ? nil : $0 }
+                out[key.rawValue] = chord?.hotkeyJSON ?? .null
             }
         }
         return .object(out)
@@ -388,17 +392,17 @@ struct SettingsFile: Equatable {
 
     private mutating func keepKeys(_ value: JSONValue) {
         guard let object = value.objectValue else { return drop("hotkeys") }
-        var whole = Self.wholeKeyMap(nil)
+        var said: [String: JSONValue] = [:]
         for key in WorkspaceKey.allCases {
             guard let entry = object[key.rawValue] else { continue }
             if entry == .null || KeyChord(hotkey: entry) != nil {
-                whole.set(key.rawValue, entry)
+                said[key.rawValue] = entry
             } else {
                 drop("hotkeys.\(key.rawValue)")
             }
         }
         for extra in object.keys where WorkspaceKey(rawValue: extra) == nil { drop("hotkeys.\(extra)") }
-        settings["hotkeys"] = whole
+        settings["hotkeys"] = Self.wholeKeyMap(.object(said))
     }
 
     private static func rights(_ value: JSONValue?) -> OscRights? {

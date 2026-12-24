@@ -63,6 +63,10 @@ enum ProblemText {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
             if isOutputEffects(w), let text = text(for: "warning.notice.\(code).output") { return text }
+            // A notice that names a patch has words with it and words without.
+            if (w.json["patch"] ?? .null) == .null, let text = text(for: "warning.notice.\(code).noPatch") {
+                return text
+            }
             // A notice of a cue's trigger with no cue is about a list or cart that starts itself.
             if w.json["cue"] == nil, let text = text(for: "warning.notice.\(code).list") {
                 return fill(text, w.json, label)
@@ -182,7 +186,8 @@ enum ProblemText {
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
-        "effects_failed", "effect_fault", "template_unavailable",
+        "effects_failed", "effect_fault", "template_unavailable", "audition_failed", "always_audition",
+        "audition_output_missing",
     ]
 
     /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that

@@ -28,6 +28,8 @@ pub const PAGE_VIDEO_OUTPUTS: &str = "Output Routing";
 pub const PAGE_NETWORK: &str = "Network Outputs";
 pub const PAGE_OSC: &str = "OSC Access";
 pub const GROUP_MIDI: &str = "MIDI";
+pub const GROUP_AUDITION: &str = "Audition";
+pub const PAGE_AUDITION: &str = "Audition";
 pub const PAGE_MIDI_CONTROLS: &str = "MIDI";
 pub const PAGE_MIDI_OUTPUTS: &str = "MIDI Outputs";
 
@@ -1301,3 +1303,50 @@ pub const CART_TILE_SIZE: &str = "Cart tile size";
 pub const NEWEST_ON_TOP: &str = "Show the newest active cue at the top of Active Cues";
 pub const WAITING: &str = "Waiting\u{2026}";
 pub const ESC: &str = "Esc";
+
+// Audition
+pub const AUDITION_INTRO: &str =
+    "Where cues play when you audition them, so that they can be tried beside a running show.";
+pub const AUDITION_NOTE: &str = "A chosen output that is missing or disconnected is never replaced by the show\u{2019}s: its cues are skipped, and Warnings says so.";
+pub const AUDITION_AUDIO: &str = "Audio:";
+pub const AUDITION_VIDEO: &str = "Video:";
+pub const AUDITION_MIDI: &str = "MIDI:";
+pub const AUDITION_TIMECODE: &str = "Timecode:";
+pub const AUDITION_NETWORK: &str = "Network:";
+pub const AUDITION_PATCH_CUES: &str = "Cues that target a patch:";
+pub const AUDITION_EDIT: &str = "Edit\u{2026}";
+pub const AUDITION_OWN_PATCH: &str = "Each cue\u{2019}s own patch";
+pub const AUDITION_OWN_STAGE: &str = "Each cue\u{2019}s own stage";
+pub const AUDITION_OWN_DESTINATION: &str = "Each cue\u{2019}s own destination";
+pub const AUDITION_NONE: &str = "No output";
+pub const AUDITION_WINDOW: &str = "A window for each stage";
+pub const AUDITION_WINDOWS: &str = "Show Audition Windows";
+pub const AUDITION_WINDOWS_TIP: &str = "Open the window of each stage auditioned since the workspace was opened, or of every stage if none was. A video cue auditioned in a window opens its stage\u{2019}s by itself.";
+pub const AUDITION_PATCHES: &str = "Audio Patches";
+pub const AUDITION_STAGES: &str = "Stages";
+pub const AUDITION_MIDI_PATCHES: &str = "MIDI Patches";
+pub const AUDITION_DESTINATIONS: &str = "Network Destinations";
+pub const AUDITION_PATCH_NOTHING: &str = "Change nothing";
+pub const AUDITION_PATCH_ACT: &str = "Change the patch, in the show too";
+
+/// The Edit button of a row of the Audition page, as it is read out.
+pub fn audition_edit(row: &str) -> String {
+    format!("{AUDITION_EDIT} {row}")
+}
+
+/// What Edit opens, or why it is off.
+pub fn audition_edit_tip(stage: bool, on: bool) -> &'static str {
+    match (stage, on) {
+        (true, true) => "Edit the chosen stage",
+        (true, false) => "Choose a stage first",
+        (false, true) => "Edit the chosen patch",
+        (false, false) => "Choose a patch first",
+    }
+}
+
+/// Said after a key map came in that left actions without a key.
+pub fn keys_left(count: usize) -> String {
+    format!(
+        "Actions whose usual key is a cue\u{2019}s hotkey here were left without a key ({count})."
+    )
+}

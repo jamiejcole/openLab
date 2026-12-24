@@ -175,7 +175,7 @@ impl CueEngine {
     /// started there.
     pub fn is_auditioning(&self, cue: CueId) -> bool {
         self.awake()
-            .is_some_and(|a| a.state(cue).is_active() || a.own_preview(cue))
+            .is_some_and(|a| a.state(cue).is_active() || a.shows_preview(cue))
     }
 
     /// Every cue that runs or is previewed as an audition, in id order.
@@ -187,7 +187,7 @@ impl CueEngine {
         let running = (self.slots.iter())
             .filter(|(_, slot)| slot.state().is_active())
             .map(|(cue, _)| *cue);
-        running.chain(self.own_previews()).collect()
+        running.chain(self.shown_previews()).collect()
     }
 
     /// Every run and preview of the auditions with the outputs it plays on, waiting, loaded and
@@ -723,10 +723,18 @@ impl CueEngine {
             return shown;
         };
         let mut out = Vec::with_capacity(shown.len().saturating_add(heard.len()));
-        out.extend(shown.into_iter().filter(|action| match action {
-            Action::PreviewChanged { cue, .. } => !side.own_preview(*cue),
-            Action::TailChanged { cue, .. } => !side.own_tailing(*cue),
-            _ => true,
+        // One engine's preview of a cue is over and the other's still shows: nothing is told while that
+        // one plays, and that it fades out when only a panic's fade is left of it.
+        let left =
+            |cue, at| (!self.is_previewing(cue)).then_some(Action::PreviewFading { cue, at });
+        out.extend(shown.into_iter().filter_map(|action| match action {
+            Action::PreviewChanged {
+                cue,
+                active: false,
+                at,
+            } if side.shows_preview(cue) => left(cue, at),
+            Action::TailChanged { cue, .. } if side.own_tailing(cue) => None,
+            _ => Some(action),
         }));
         let auditioning = side.own_auditioning();
         let changed = |cues: Vec<CueId>, active| {
@@ -745,7 +753,11 @@ impl CueEngine {
                 Action::StateChanged { cue, state, at } => {
                     out.push(Action::AuditionStateChanged { cue, state, at });
                 }
-                Action::PreviewChanged { cue, .. } if self.own_preview(cue) => {}
+                Action::PreviewChanged {
+                    cue,
+                    active: false,
+                    at,
+                } if self.shows_preview(cue) => out.extend(left(cue, at)),
                 Action::TailChanged { cue, .. } if self.own_tailing(cue) => {}
                 Action::LoadVoice { cue, run, .. }
                 | Action::LoadVoiceAt { cue, run, .. }
@@ -774,6 +786,7 @@ impl CueEngine {
                 | Action::PatchRamp { .. }
                 | Action::SetArmed { .. }
                 | Action::PreviewChanged { .. }
+                | Action::PreviewFading { .. }
                 | Action::TailChanged { .. }
                 | Action::Warning(_) => out.push(action),
                 Action::PlayheadChanged { .. }

@@ -1111,6 +1111,12 @@ pub enum Action {
         active: bool,
         at: SampleTime,
     },
+    /// A panic began to fade the cue's preview out: it can be previewed afresh, and is told as over
+    /// (`PreviewChanged`) once it is silent.
+    PreviewFading {
+        cue: CueId,
+        at: SampleTime,
+    },
     /// The cue's static problems changed (CUE-06): `problems` is the full new list, empty when
     /// it is no longer broken. A cue that has problems and no runtime reports `broken`.
     ProblemsChanged {

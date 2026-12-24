@@ -113,7 +113,7 @@ enum HotkeyRules {
 
     /// Key equivalents of the menu bar except the playhead's next and previous sequence (the unmodified
     /// `=` and `-`, which the list takes only with itself focused and no text being typed; a cue hotkey
-    /// on one still fires).
+    /// on one still fires) and the audition items, whose keys are the workspace key map's own.
     @MainActor
     static func currentMenuChords() -> Set<KeyChord> { NSApp?.mainMenu.map(menuChords(in:)) ?? [] }
 
@@ -123,7 +123,9 @@ enum HotkeyRules {
         func walk(_ menu: NSMenu) {
             for item in menu.items {
                 if let sub = item.submenu { walk(sub) }
-                guard !item.keyEquivalent.isEmpty, !AppDelegate.isSequenceItem(item) else { continue }
+                guard !item.keyEquivalent.isEmpty, !AppDelegate.isSequenceItem(item),
+                    !AppDelegate.isKeyMapItem(item)
+                else { continue }
                 // macOS adds items of its own that need the fn key (Enter Full Screen is fn-F). A chord has
                 // no fn, so such an item would otherwise read as the plain key and take it from cues.
                 if item.keyEquivalentModifierMask.contains(.function) { continue }

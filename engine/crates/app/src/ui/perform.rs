@@ -316,29 +316,31 @@ impl App {
                 }
             }
             Press::Act(action) => self.act(ctx, Some(key), action),
-            Press::GoKey => {
+            Press::GoKey(by) | Press::AuditionGoKey(by) => {
                 let wait = self
                     .doc(key)
                     .is_some_and(|d| d.store.workspace().settings.go_needs_key_up);
-                if !(wait && self.go_down) {
-                    self.go_down = true;
-                    self.act(ctx, Some(key), Action::Go);
+                if self.held.go(by) || !wait {
+                    let go = match press {
+                        Press::AuditionGoKey(_) => Action::AuditionGo,
+                        _ => Action::Go,
+                    };
+                    self.act(ctx, Some(key), go);
                 }
             }
-            Press::GoKeyUp => self.go_down = false,
             // The engine fires it in every show open here, whichever window has the keys; a cue of
             // another computer's show is fired there.
-            Press::HotkeyDown(hotkey)
+            Press::HotkeyDown(_, hotkey)
                 if self.doc(key).is_some_and(Doc::is_remote) && !self.fires_here(&hotkey) =>
             {
                 self.refuse_remote(key, strings::collab::HOTKEY.to_owned(), None);
             }
-            Press::HotkeyDown(hotkey) => {
+            Press::HotkeyDown(by, hotkey) => {
                 self.client.hotkey(&hotkey, HotkeyPhase::Down, Some(key));
-                self.held.down(hotkey);
+                self.held.down(by, hotkey);
             }
-            Press::HotkeyUp(hotkey) => {
-                for hotkey in self.held.up(&hotkey) {
+            Press::KeyUp(by) => {
+                for hotkey in self.held.up(by) {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up, Some(key));
                 }
             }
@@ -1348,11 +1350,14 @@ impl App {
     fn in_window(&mut self, key: DocKey, action: Action) -> bool {
         let mut jump = None;
         let mut live = None;
+        let mut audition = None;
         let mut file_of = None;
         let done =
             self.with(key, |doc, window| {
                 match action {
                     Action::LiveFadePreview => live = Some(!doc.store.document.live_fade_preview),
+                    // Of the workspace, off when it is opened.
+                    Action::AlwaysAudition => audition = Some(!doc.store.always_audition()),
                     // The points of a Fade's path while its canvas has the keys, else the cues.
                     Action::SelectAll if window.inspector.select_points() => {}
                     Action::SelectAll => {
@@ -1431,6 +1436,14 @@ impl App {
         }
         if let Some(on) = live {
             self.client.tell(key, Request::SetLiveFadePreview { on });
+        }
+        if let Some(on) = audition {
+            let call = self.client.set_always_audition(key, on);
+            self.then(call, move |app, answer| {
+                if let Some(doc) = app.client.doc_mut(key) {
+                    doc.store.always_audition_answered(answer.is_ok());
+                }
+            });
         }
         done.is_some() || matches!(action, Action::Edit(_) | Action::JumpToTargets)
     }

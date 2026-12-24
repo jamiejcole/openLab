@@ -725,7 +725,7 @@ final class MidiTests: XCTestCase {
         window.layoutIfNeeded()
         let pane = sc.midiControlsPane
         let page = pane.view.convert(pane.view.bounds, to: nil)
-        for action in OscControlAction.listed {
+        for action in OscControlAction.allCases {
             let views: [NSView] = [
                 pane.commandPopups[action], pane.byte1Fields[action], pane.byte2Fields[action],
                 pane.captureButtons[action],

@@ -195,15 +195,9 @@ fn capture_button(title: &str, on: bool) -> Button<'_> {
         .on(on)
 }
 
-/// The actions with a row here and on the MIDI page, in core's order. The audition ones have none
-/// until this app acts on them (#692); an address or message set for one is kept.
+/// The actions with a row here and on the MIDI page, in core's order.
 pub(super) fn listed() -> impl Iterator<Item = OscControlAction> {
-    OscControlAction::ALL.into_iter().filter(|action| {
-        !matches!(
-            action,
-            OscControlAction::AuditionGo | OscControlAction::AuditionPreview
-        )
-    })
+    OscControlAction::ALL.into_iter()
 }
 
 /// The note at the top of a group: the selected cue's actions, then the workspace's.

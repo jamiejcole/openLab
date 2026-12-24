@@ -1,0 +1,28 @@
+{
+  "about": "Light: Workspace Settings > Audition, as audition-settings.",
+  "show": "Audition",
+  "media": {
+    "media/a.wav": 30,
+    "media/b.wav": 0.5,
+    "media/c.wav": 0.5,
+    "media/d.wav": 30
+  },
+  "appearance": "light",
+  "steps": [
+    {"device": "restore", "output": 2},
+    {"advance": 2},
+    {"focus": "settings"},
+    {"tab": "audition"},
+    {"shot": "first-look"},
+    {"open_menu": "settings-audition-audio"},
+    {"shot": "audio-choices"},
+    {"choose": "settings-audition-audio", "item": "Headphones"},
+    {"shot": "headphones-chosen"},
+    {"open_menu": "settings-audition-video"},
+    {"shot": "video-choices"},
+    {"open_menu": "settings-audition-patch_cues"},
+    {"shot": "patch-cue-choices"},
+    {"resize": [100, 100]},
+    {"shot": "least"}
+  ]
+}

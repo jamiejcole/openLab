@@ -287,6 +287,9 @@ pub struct Look {
     /// The GO button's face and its words.
     pub go: Color32,
     pub on_go: Color32,
+    /// Its face and edge while always audition is on.
+    pub go_audition: Color32,
+    pub go_audition_edge: Color32,
 }
 
 /// AppKit's white or black at an alpha, as it gives its label and separator colours.
@@ -332,6 +335,8 @@ impl Look {
                 caution: rgb(255, 214, 0),
                 go,
                 on_go: Color32::WHITE,
+                go_audition: rgb(13, 102, 222),
+                go_audition_edge: rgb(115, 184, 255),
             }
         } else {
             Self {
@@ -361,6 +366,8 @@ impl Look {
                 caution: rgb(184, 135, 0),
                 go,
                 on_go: Color32::WHITE,
+                go_audition: rgb(13, 102, 222),
+                go_audition_edge: rgb(115, 184, 255),
             }
         }
     }

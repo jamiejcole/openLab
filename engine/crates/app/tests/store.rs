@@ -53,6 +53,7 @@ fn snapshot(workspace: &Workspace) -> Snapshot {
         playheads: Vec::new(),
         active_list: None,
         previewing: Vec::new(),
+        previews_fading: Vec::new(),
         played: Vec::new(),
         playlist_next: Vec::new(),
         warnings: Vec::new(),
@@ -769,5 +770,39 @@ mod timecode_rules {
             )],
         };
         assert_eq!(shared.monitor_text(&sending).0, "4 · Sender");
+    }
+}
+
+/// Always audition shows as the operator switched it before the engine answers, whatever an earlier
+/// `document` or whole state says, and a refused switch goes back to what the engine holds.
+#[test]
+fn always_audition_is_shown_as_switched_and_put_back_when_refused() {
+    let told = |on| ServerMessage::Document {
+        document: DocumentState {
+            always_audition: on,
+            ..DocumentState::default()
+        },
+    };
+    for on in [true, false] {
+        let mut s = store(&workspace());
+        s.apply(told(!on));
+        s.switch_always_audition(on);
+        assert_eq!(s.always_audition(), on);
+        s.apply(told(!on));
+        assert_eq!(s.always_audition(), on, "sent before the switch came");
+        let snapshot = Box::new(Snapshot {
+            document: s.document.clone(),
+            ..snapshot(&workspace())
+        });
+        s.apply(ServerMessage::Snapshot { snapshot });
+        assert_eq!(s.always_audition(), on, "a whole state too");
+        s.always_audition_answered(false);
+        assert_eq!(s.always_audition(), !on, "refused");
+
+        s.switch_always_audition(on);
+        s.always_audition_answered(true);
+        assert_eq!(s.always_audition(), on, "taken");
+        s.apply(told(!on));
+        assert_eq!(s.always_audition(), !on, "the engine's word again");
     }
 }

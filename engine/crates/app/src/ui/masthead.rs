@@ -136,12 +136,26 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     let response = ui.interact(rect, ui.scope_id().with("go"), Sense::click());
     view.win.go_button = rect;
     let on = view.bound && view.doc.control_refusal().is_none();
+    // Blue, and with a word of its own, while it auditions: what it plays is a try. A cart's Preview
+    // is one either way.
+    let auditions = view.doc.store.always_audition();
     let title = if cart {
         strings::PREVIEW
+    } else if auditions {
+        strings::GO_TRY
     } else {
         strings::action(Action::Go)
     };
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, title));
+    let said = if cart {
+        title
+    } else {
+        strings::action(Action::Go)
+    };
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::Button, on, said);
+        info.current_text_value = auditions.then(|| strings::AUDITIONING.to_owned());
+        info
+    });
     let blocked = view.win.flash_until > view.now;
     let protected = view.doc.store.go_protected;
     let painter = ui.painter();
@@ -153,13 +167,16 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
         (look.dim, 3.0)
     } else if protected {
         (look.red, 4.0)
+    } else if auditions {
+        (look.go_audition_edge, 3.0)
     } else {
         (look.green, 3.0)
     };
+    let face = if auditions { look.go_audition } else { look.go };
     let fill = if response.is_pointer_button_down_on() {
-        look.go.gamma_multiply(0.7)
+        face.gamma_multiply(0.7)
     } else {
-        look.go
+        face
     };
     painter.rect(
         rect,
@@ -194,6 +211,9 @@ fn go(ui: &mut Ui, view: &mut View<'_>, rect: egui::Rect, font: f32, cart: bool)
     } else if on && response.clicked() && !ui.input(|i| i.pointer.any_released()) {
         // A screen reader's press has no pointer.
         view.act(Action::Go);
+    }
+    if auditions {
+        response.on_hover_text(strings::GO_AUDITIONS);
     }
 }
 

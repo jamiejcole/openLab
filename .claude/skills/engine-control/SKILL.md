@@ -159,6 +159,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 - **Lost device, or its patch's device cleared**: its runs end (`ActionFailed { device_lost }`; the core starts nothing after them and leaves no paused mark). Clearing a show cue's patch pauses it in the show only.
 - **Pictures** have tables of their own too; the 16 count pictures and sounds together, a cue once. A movie's sound is a voice of `Doc::auditions` on the outlet of its run (`sound_outlet`), started with its picture.
 - **Always audition** (`Doc::always_audition`) is a switch the engine keeps and shows (`document`, an `always_audition` notice, so the pre-show check too) and never acts on: the app sends its GO and Preview with `audition` while it is on (Q1774). Off with every new `Doc`, never saved; a panic leaves it on.
+  - Its notice's message names the kinds that go out in the show; `audition_output_warnings` adds one for each patch a row names that cannot play, so what changes a patch's or MIDI device's state marks the warnings dirty.
 - The MIDI and custom OSC rows Audition GO and Audition Preview are GO and Preview Selected with `audition` set.
 - Whatever drives the show asks `state` and `cue_states` (the show's alone). For display only: `cue_state` and the snapshot use `shown_state`, and progress and cue meters show an audition's where the show has none of the cue.
 

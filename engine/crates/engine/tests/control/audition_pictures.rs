@@ -579,13 +579,20 @@ fn entry(rig: &mut Rig, stage: StageId) -> StageEntry {
 }
 
 /// #692 flow 13: the operator closes the window mid-cue: the cue runs on, its picture kept; the next
-/// audition on that stage opens it again. `set_audition_windows` hides and shows the windows of
-/// the stages auditioned, and clients are told which are open.
+/// audition on that stage opens it again. `set_audition_windows` shows the windows of the
+/// stages auditioned, or of every stage before the first audition, and hides those open; clients
+/// are told which are open.
 #[test]
 fn a_closed_window_stops_nothing_and_opens_again() {
     let mut rig = Rig::window(vec![text(1), text(2)]);
+    assert!(matches!(rig.windows(false), Outcome::Ok(_)));
+    assert!(rig.trial.pids().is_empty(), "none is open");
     assert!(matches!(rig.windows(true), Outcome::Ok(_)));
-    assert!(rig.trial.pids().is_empty(), "nothing to show yet");
+    assert!(rig.s.wait_for(|c| c.audition_host_pid().is_some()));
+    assert!(entry(&mut rig, stage_id()).audition_window);
+    assert!(entry(&mut rig, stage_b()).audition_window);
+    assert!(matches!(rig.windows(false), Outcome::Ok(_)));
+    assert!(!entry(&mut rig, stage_b()).audition_window);
     rig.audition_in_window(1);
     assert!(entry(&mut rig, stage_id()).audition_window);
     assert!(!entry(&mut rig, stage_b()).audition_window);
@@ -663,6 +670,26 @@ fn each_choice_sends_the_picture_where_it_says() {
             assert_eq!(rig.s.control().audition_pictures(), 0);
         }
     }
+}
+
+/// In a new show a Video cue tried while another plays there never reaches the show's stage: its
+/// picture is in a window, though nobody chose one.
+#[test]
+fn an_audition_with_nothing_set_never_reaches_the_shows_stage() {
+    let mut rig = Rig::new(vec![text(1), film(2)], AuditionOutputs::default().video);
+    start(&mut rig.s, 1);
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    let (loads, plays) = (rig.show.loads(), rig.show.plays());
+    rig.audition_in_window(2);
+    assert_eq!((rig.show.loads(), rig.show.plays()), (loads, plays.clone()));
+    assert_eq!(rig.trial.plays().len(), 1);
+    assert_eq!(rig.trial.windows(), ["Front"]);
+    // Started in the show it does come on the stage.
+    start(&mut rig.s, 2);
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.show.plays().len(), plays.len() + 1);
 }
 
 /// A cue whose stage is gone is skipped with a notice, shown nowhere, and the next cue of its

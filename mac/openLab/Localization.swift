@@ -147,6 +147,8 @@ enum AX {
     static let preferencesLogLevel = "preferences-log-level"
     static let preferencesDuplicateField = "preferences-duplicate-field"
     static let footerOverride = "footer-override"
+    static let footerAudition = "footer-audition"
+    static let listWindowAudition = "list-window-audition"
     static let footerNotice = "footer-notice"
     static let footerCount = "footer-count"
     static let warningsButton = "footer-warnings"

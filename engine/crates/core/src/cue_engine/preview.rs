@@ -46,8 +46,9 @@ pub(super) struct Preview {
     pub rings: bool,
 }
 
-/// The voice of a preview fading out in a Panic: no longer a preview (it is reported ended), but
-/// a second Panic during the fade still cuts it at once (QLab check V6).
+/// The voice of a preview fading out in a Panic: no longer a preview (its cue can be previewed
+/// afresh), but told as one until it is silent, and a second Panic during the fade still cuts it at
+/// once (QLab check V6).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct PanickedPreview {
     pub cue: CueId,
@@ -57,6 +58,8 @@ pub(super) struct PanickedPreview {
     pub ends: SampleTime,
     /// As [`Preview::rings`].
     pub rings: bool,
+    /// Its end is not told yet: the cue still shows its mark.
+    pub shown: bool,
 }
 
 impl CueEngine {
@@ -74,12 +77,25 @@ impl CueEngine {
         self.previews.contains_key(&cue) || self.group_previews.contains_key(&cue)
     }
 
-    /// Every cue being previewed, groups included, in id order.
+    /// Whether the cue shows a preview of this engine's: one, or its voice fading out in a panic.
+    pub(super) fn shows_preview(&self, cue: CueId) -> bool {
+        self.own_preview(cue)
+            || self.panicked_groups.contains_key(&cue)
+            || (self.panicked_previews.iter()).any(|p| p.shown && p.cue == cue)
+    }
+
+    /// Every cue that shows a preview, groups included, in id order: one that a panic is fading out
+    /// too, until it is silent.
     pub fn previewing(&self) -> impl Iterator<Item = CueId> + '_ {
-        let auditions = self.awake().map(Self::own_previews).unwrap_or_default();
-        let mut all = self.own_previews();
+        let auditions = self.awake().map(Self::shown_previews).unwrap_or_default();
+        let mut all = self.shown_previews();
         all.extend(auditions);
         all.into_iter()
+    }
+
+    /// Those of [`Self::previewing`] that only fade out in a panic: they can be previewed afresh.
+    pub fn previews_fading(&self) -> impl Iterator<Item = CueId> + '_ {
+        self.previewing().filter(|cue| !self.is_previewing(*cue))
     }
 
     pub(super) fn own_previews(&self) -> BTreeSet<CueId> {
@@ -87,6 +103,18 @@ impl CueEngine {
             .chain(self.group_previews.keys())
             .copied()
             .collect()
+    }
+
+    /// The cues of [`Self::shows_preview`].
+    pub(super) fn shown_previews(&self) -> BTreeSet<CueId> {
+        let mut all = self.own_previews();
+        all.extend(self.panicked_groups.keys());
+        all.extend(
+            (self.panicked_previews.iter())
+                .filter(|p| p.shown)
+                .map(|p| p.cue),
+        );
+        all
     }
 
     /// The voice id of the cue's preview on the show's outputs, if it is being previewed (an audio
@@ -269,7 +297,8 @@ impl CueEngine {
 
     /// Ends the cue's preview (all of them for `None`; for a group, every audio cue its preview
     /// plays): fading out briefly, or at once when `hard` or paused (a paused voice is silent).
-    /// The preview is over as of now; the fade is the mixer's.
+    /// The preview is over as of now; the fade is the mixer's. One already fading out in a panic
+    /// ends so too, or with the panic if that is sooner.
     pub(super) fn stop_previews(&mut self, cue: Option<CueId>, hard: bool, cx: &mut Ctx) {
         let cues: Vec<CueId> = match cue {
             Some(cue) => match self.group_previews.get(&cue) {
@@ -278,7 +307,14 @@ impl CueEngine {
             },
             None => self.previews.keys().copied().collect(),
         };
+        let fading = cue.and_then(|c| self.panicked_groups.get(&c).cloned());
+        let fading = fading.unwrap_or_default();
         let frames = seconds_to_samples(PREVIEW_STOP_FADE_SECONDS, self.config.sample_rate());
+        self.cut_panicked_previews(
+            |p| cue.is_none_or(|c| p.cue == c || fading.contains(&p.cue)),
+            if hard { 0 } else { frames },
+            cx,
+        );
         // What previews that ended by themselves still sound goes the same way.
         let end = (!hard && frames > 0).then(|| cx.now.saturating_add(frames));
         // A group's are its cues', which its preview lets go of as they end.
@@ -324,12 +360,15 @@ impl CueEngine {
         }
     }
 
-    /// The earliest sample a timed preview ends on.
+    /// The earliest sample a timed preview ends on, or one a panic is fading out is silent on.
     pub(super) fn next_preview_end(&self) -> Option<SampleTime> {
-        (self.previews.values())
+        let timed = (self.previews.values())
             .filter(|p| p.paused_at.is_none())
-            .filter_map(|p| p.ends)
-            .min()
+            .filter_map(|p| p.ends);
+        let fading = (self.panicked_previews.iter())
+            .filter(|p| p.shown)
+            .map(|p| p.ends);
+        timed.chain(fading).min()
     }
 
     /// The binary tells a preview's length: a timed one ends that long after its (re)start.
@@ -362,11 +401,7 @@ impl CueEngine {
             at,
             fade,
         });
-        cx.out.push(Action::PreviewChanged {
-            cue,
-            active: false,
-            at,
-        });
+        self.tell_over(cue, at, cx);
         self.preview_gone(cue, at, cx);
     }
 
@@ -380,11 +415,85 @@ impl CueEngine {
         }
         for group in ended {
             self.group_previews.remove(&group);
-            cx.out.push(Action::PreviewChanged {
-                cue: group,
-                active: false,
+            self.tell_over(group, at, cx);
+        }
+    }
+
+    /// Tells that a preview of `cue` ended on `at`: it is over, unless a panic still fades out the voice
+    /// of one before it, which the cue shows until that is silent.
+    fn tell_over(&self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+        cx.out.push(if self.shows_preview(cue) {
+            Action::PreviewFading { cue, at }
+        } else {
+            let active = false;
+            Action::PreviewChanged { cue, active, at }
+        });
+    }
+
+    /// The voice of `cue`'s preview that a panic was fading out is silent on `at`: its mark goes, and
+    /// with the last of a group's the group's, unless they are previewed afresh.
+    fn panicked_gone(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
+        let mut ended = vec![cue];
+        self.panicked_groups.retain(|group, children| {
+            let last = children.remove(&cue) && children.is_empty();
+            if last {
+                ended.push(*group);
+            }
+            !last
+        });
+        for cue in ended {
+            if !self.own_preview(cue) {
+                let active = false;
+                cx.out.push(Action::PreviewChanged { cue, active, at });
+            }
+        }
+    }
+
+    /// Tells the end of the previews a panic was fading out that are silent by the end of this call's
+    /// window, or with `over` all of them.
+    pub(super) fn end_panicked_previews(&mut self, over: bool, cx: &mut Ctx) {
+        let mut due = Vec::new();
+        for p in &mut self.panicked_previews {
+            if p.shown && (over || p.ends <= cx.horizon) {
+                p.shown = false;
+                due.push((p.cue, if over { cx.now } else { p.ends }));
+            }
+        }
+        for (cue, at) in due {
+            self.panicked_gone(cue, at, cx);
+        }
+        if over {
+            self.panicked_previews.clear();
+        }
+    }
+
+    /// Ends the voices a panic is fading out of the previews that `of` picks: over `frames`, or by the
+    /// panic's end if that is sooner (0: cut).
+    pub(super) fn cut_panicked_previews(
+        &mut self,
+        of: impl Fn(&PanickedPreview) -> bool,
+        frames: SampleTime,
+        cx: &mut Ctx,
+    ) {
+        let (cut, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.panicked_previews)
+            .into_iter()
+            .partition(of);
+        self.panicked_previews = kept;
+        for p in cut {
+            let at = cx.now.max(p.started);
+            let frames = frames.min(p.ends.saturating_sub(at));
+            cx.out.push(Action::PreviewStop {
+                cue: p.cue,
+                run: p.run,
                 at,
+                fade: (frames > 0).then_some(StopFade {
+                    frames,
+                    curve: FadeCurve::Linear,
+                }),
             });
+            if p.shown {
+                self.panicked_gone(p.cue, at, cx);
+            }
         }
     }
 
@@ -449,19 +558,12 @@ impl CueEngine {
     }
 
     /// Panic (QLab checks V4 and V6): a playing preview fades out with the show, ending on
-    /// `end`, and is over as of now; a paused one stops at once. With `end` `None` (a second
-    /// Panic during the fade, or a panic time of 0) every preview stops at once, and so do the
-    /// voices still fading out from the first Panic.
+    /// `end`, and keeps its mark until then; a paused one stops at once. With `end` `None` (a
+    /// second Panic during the fade, or a panic time of 0) every preview stops at once, and so do
+    /// the voices still fading out from the first Panic.
     pub(super) fn panic_previews(&mut self, end: Option<SampleTime>, cx: &mut Ctx) {
         let now = cx.now;
-        for p in std::mem::take(&mut self.panicked_previews) {
-            cx.out.push(Action::PreviewStop {
-                cue: p.cue,
-                run: p.run,
-                at: now.max(p.started),
-                fade: None,
-            });
-        }
+        self.cut_panicked_previews(|_| true, 0, cx);
         let Some(end) = end else {
             return self.stop_previews(None, true, cx);
         };
@@ -479,14 +581,25 @@ impl CueEngine {
                 frames: end - at,
                 curve: PANIC_CURVE,
             };
-            self.end_preview(cue, preview, Some(fade), cx);
+            cx.out.push(Action::PreviewStop {
+                cue,
+                run: preview.run,
+                at,
+                fade: Some(fade),
+            });
             self.panicked_previews.push(PanickedPreview {
                 cue,
                 run: preview.run,
                 started: preview.started,
                 ends: end,
                 rings: preview.rings,
+                shown: true,
             });
+        }
+        // What is left of the groups' previews fades out with them.
+        self.panicked_groups = std::mem::take(&mut self.group_previews);
+        for cue in self.shown_previews() {
+            cx.out.push(Action::PreviewFading { cue, at: now });
         }
     }
 
@@ -500,7 +613,7 @@ impl CueEngine {
         at: SampleTime,
         cx: &mut Ctx,
     ) -> bool {
-        if self.forget_panicked_preview(cue, run, at) {
+        if self.forget_panicked_preview(cue, run, at, cx) {
             return true;
         }
         let Some(preview) = self.previews.get(&cue).copied() else {
@@ -517,11 +630,7 @@ impl CueEngine {
         if preview.rings {
             self.leave_tail(cue, run, at, preview.started).preview = true;
         }
-        cx.out.push(Action::PreviewChanged {
-            cue,
-            active: false,
-            at,
-        });
+        self.tell_over(cue, at, cx);
         self.preview_gone(cue, at, cx);
         true
     }
@@ -534,7 +643,7 @@ impl CueEngine {
         reason: BrokenReason,
         cx: &mut Ctx,
     ) -> bool {
-        if self.forget_panicked_preview(cue, run, cx.now) {
+        if self.forget_panicked_preview(cue, run, cx.now, cx) {
             return true;
         }
         if !matches!(self.previews.get(&cue), Some(p) if p.run == run) {
@@ -551,7 +660,13 @@ impl CueEngine {
     /// Whether `run` was the voice of a preview fading out in a Panic, now forgotten: its own
     /// sound ended on `at`. What its effects still sound fades on with the panic, as a tail that a
     /// second Panic cuts.
-    fn forget_panicked_preview(&mut self, cue: CueId, run: RunId, at: SampleTime) -> bool {
+    fn forget_panicked_preview(
+        &mut self,
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        cx: &mut Ctx,
+    ) -> bool {
         let found = (self.panicked_previews.iter()).position(|p| p.cue == cue && p.run == run);
         if let Some(i) = found {
             let p = self.panicked_previews.swap_remove(i);
@@ -560,6 +675,9 @@ impl CueEngine {
                 tail.preview = true;
                 tail.fading = true;
                 tail.ends = p.ends;
+            }
+            if p.shown {
+                self.panicked_gone(cue, at.max(p.started), cx);
             }
         }
         found.is_some()
@@ -601,5 +719,7 @@ impl CueEngine {
         for cue in gone {
             self.stop_previews(Some(cue), true, cx);
         }
+        // One fading out in a panic goes with its cue.
+        self.cut_panicked_previews(|p| ws.find_cue(p.cue).is_none(), 0, cx);
     }
 }

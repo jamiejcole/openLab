@@ -39,6 +39,9 @@ final class FooterBar: NSView {
     /// Red words while an output override (network or timecode) is on, so nobody runs a show with
     /// output silently held back. Hidden otherwise.
     let overrideLabel = NSTextField(labelWithString: loc("footer.override"))
+    /// Blue words while always audition is on (PB-09): GO is not heard in the house, and where its sound goes.
+    /// They take the cue count's place, so both words stand whole in a narrow window.
+    let auditionLabel = NSTextField(labelWithString: "")
     /// What may be done in another computer's show, as its rights and link are now; hidden over a show of ours.
     let rightsLabel = NSTextField(labelWithString: "")
     /// Names the list GO fires while the window shows another and the GO area, which says it, is put away.
@@ -94,6 +97,13 @@ final class FooterBar: NSView {
         overrideLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         overrideLabel.isHidden = true
         overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
+        auditionLabel.setAX(AX.footerAudition)
+        auditionLabel.textColor = MarkColour.audition
+        auditionLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        auditionLabel.lineBreakMode = .byTruncatingTail
+        auditionLabel.isHidden = true
+        // Whole before the alarm's device name, the override's words and a notice are; never wider than the room.
+        auditionLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(3), for: .horizontal)
         rightsLabel.setAX("footer-rights")
         rightsLabel.font = .systemFont(ofSize: 12, weight: .semibold)
         rightsLabel.lineBreakMode = .byTruncatingTail
@@ -135,7 +145,9 @@ final class FooterBar: NSView {
         let left = NSStackView(views: [modeSwitch] + [.toolbox, .masthead].compactMap { toggles[$0] })
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
-        let centre = NSStackView(views: [countLabel, rightsLabel, alarmButton, overrideLabel, goListLabel, noticeLabel])
+        let centre = NSStackView(views: [
+            countLabel, auditionLabel, rightsLabel, alarmButton, overrideLabel, goListLabel, noticeLabel,
+        ])
         let bar = NSStackView(views: [left, centre, right])
         bar.distribution = .equalCentering
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -175,6 +187,50 @@ final class FooterBar: NSView {
 
     func showCount(cues: Int, lists: Int, carts: Int = 0) {
         countLabel.stringValue = Self.countText(cues: cues, lists: lists, carts: carts)
+    }
+
+    /// Always audition's words, `nil` while it is off.
+    func showAudition(_ text: String?) {
+        auditionLabel.stringValue = text ?? ""
+        auditionLabel.toolTip = text.map { $0 + "\n" + loc("footer.audition.tooltip") }
+        auditionLabel.isHidden = text == nil
+        countLabel.isHidden = text != nil
+    }
+
+    /// The most of a patch's name the words show, alone and beside the kinds that go out in the show: at the
+    /// least window they stand whole.
+    static let auditionNameLength = 24
+    static let auditionNameLengthBesideKinds = 12
+
+    /// The footer's words while always audition is on in `model`'s workspace: that it is, which kinds of cue go
+    /// out in the show all the same, and where the sound of an audition goes, with what the engine says of that
+    /// patch (`warnings`).
+    static func auditionText(_ model: WorkspaceModel?, warnings: [WireWarning]) -> String {
+        let outputs = model?.audition ?? AuditionOutputs(json: nil)
+        let kinds = outputs.inShow
+        let inShow = kinds.map { loc("footer.audition.kind.\($0.rawValue)") }.joined(separator: ", ")
+        // Sound alone in the show is the first choice of a new workspace: said as where it goes.
+        let others = kinds.contains { $0 != .audio }
+        let place: String
+        switch outputs[.audio] {
+        case .patch(let id):
+            let name = model?.patches.first { $0.id == id }?.raw["name"]?.stringValue ?? ""
+            let cut = WorkspaceSettingsModel.middleCut(
+                name.isEmpty ? loc("settings.audio.untitledPatch") : name,
+                limit: others ? auditionNameLengthBesideKinds : auditionNameLength)
+            let away = warnings.contains {
+                $0.type == "notice" && $0.json["code"]?.stringValue == "audition_output_missing"
+                    && $0.json["patch"]?.stringValue == id.raw
+            }
+            place = away ? String(format: loc("footer.audition.unavailable"), cut) : cut
+        case .none: place = loc("footer.audition.noOutput")
+        case .unchanged, .window, .stage:
+            if others { return String(format: loc("footer.audition.allInShow"), inShow) }
+            place = loc("footer.audition.showOutputs")
+        }
+        return others
+            ? String(format: loc("footer.audition.inShow"), inShow, place)
+            : String(format: loc("footer.audition"), place)
     }
 
     /// Says GO is on the list `name`; nil: nothing to say.

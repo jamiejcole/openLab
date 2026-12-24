@@ -436,9 +436,9 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
     assert!(tried > 12, "auditions were heard in {tried} runs of 24");
 }
 
-/// Nothing chosen: an audition plays through the cue's own patch, as a start does.
+/// Nothing chosen: an audition's sound plays through the cue's own patch, as a start does.
 #[test]
-fn an_audition_with_nothing_set_plays_on_the_shows_outputs() {
+fn an_audition_with_nothing_set_plays_its_sound_on_the_shows_outputs() {
     let a = tone(2000);
     let run = |audition| {
         let mut s = rig_with(vec![audio(1, &a, 0)], AuditionOutputs::default(), (64, 256));
@@ -505,6 +505,57 @@ fn an_audition_whose_patch_plays_nowhere_never_falls_back_to_the_house() {
     start(&mut alone, 1);
     alone.run(8000);
     assert!(same(&s.channel(0), &alone.channel(0)[..s.channel(0).len()]));
+}
+
+/// While always audition is on, a patch auditions are sent to that plays nowhere is named in the
+/// warnings, once for all that goes there and with its id, until it plays again. The notice of
+/// always audition itself says which kinds go out in the show.
+#[test]
+fn always_audition_warns_of_an_audition_patch_that_cannot_play() {
+    let mut s = rig(vec![]);
+    let told = |s: &OfflineShow| -> Vec<(String, Option<PatchId>)> {
+        let of = |w: &WireWarning| match w {
+            WireWarning::Notice {
+                code,
+                message,
+                patch,
+                ..
+            } if code.contains("audition") => Some((message.clone(), *patch)),
+            _ => None,
+        };
+        s.control()
+            .snapshot()
+            .warnings
+            .iter()
+            .filter_map(of)
+            .collect()
+    };
+    map(&mut s, patch_b(), None);
+    s.run(100);
+    assert_eq!(told(&s), vec![], "nothing is auditioned");
+    request(&mut s, Request::SetAlwaysAudition { on: true });
+    s.run(100);
+    let phones = "audio goes to \"Phones\"; timecode goes to \"Phones\"";
+    let away = "audio and timecode go to \"Phones\": it has no device on this computer";
+    let on = (phones.to_owned(), None);
+    assert_eq!(told(&s), vec![on.clone(), (away.into(), Some(patch_b()))]);
+    map(&mut s, patch_b(), mapping([2, 3]));
+    s.run(100);
+    assert_eq!(told(&s), vec![on]);
+    for row in [
+        AuditionRow::Midi {
+            value: AuditionOutput::Unchanged,
+        },
+        AuditionRow::Network {
+            value: AuditionOutput::Unchanged,
+        },
+    ] {
+        let setting = WorkspaceSetting::Audition { row };
+        command(&mut s, Command::SetWorkspaceSetting { setting });
+    }
+    s.run(100);
+    let some = format!("still going out in the show: MIDI, network; {phones}");
+    assert_eq!(told(&s), vec![(some, None)]);
 }
 
 /// Its cue's own patch mapped elsewhere and cleared, a seek, its slices, levels and end edited:
@@ -1273,11 +1324,12 @@ fn a_timecode_cue_auditions_on_the_patch_of_its_own_row() {
         };
         vec![cue(1, kind)]
     };
-    for (timecode, sounds) in [(to_phones().timecode, true), (AuditionOutput::None, false)] {
-        let outputs = AuditionOutputs {
-            timecode,
-            ..AuditionOutputs::default()
-        };
+    // In a new show the row is on nothing, while the same cue sounds in the show.
+    for (outputs, sounds) in [(to_phones(), true), (AuditionOutputs::default(), false)] {
+        let mut shown = rig_with(ltc(), outputs, (64, 256));
+        start(&mut shown, 1);
+        shown.run(1600);
+        assert!(heard(&shown, HOUSE));
         let mut s = rig_with(ltc(), outputs, (64, 256));
         audition(&mut s, 1);
         s.run(1600);

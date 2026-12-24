@@ -471,12 +471,13 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         await assertEventually("Space fired the list on screen") { self.store.played.contains(self.intro) }
     }
 
-    /// Flow: Space, K (the second list's key) and Esc pressed before any is sent: Esc calls both off; K pressed
+    /// Flow: Space, Audition GO, K (the second list's key) and Esc pressed before any is sent: Esc calls all off; K pressed
     /// again after it starts the list.
     func testEscCallsOffAListsKeyPressedJustBeforeItAndNotTheNext() async throws {
         try await giveSecondTheKeyK()
         let before = await hotkeyMessages()
         XCTAssertNil(app.handleKeyDown(try event(" ", code: 49)))
+        app.perform(.auditionGo)
         XCTAssertNil(app.handleKeyDown(try event("k", code: 40)))
         _ = app.handleKeyDown(try event("\u{1B}", code: 53))
         app.handleKeyUp(try event("k", code: 40, type: .keyUp))
@@ -485,6 +486,7 @@ final class CueListTriggerFlowTests: ListWindowHarness {
         await settle()
         XCTAssertFalse(running(wait))
         XCTAssertFalse(store.played.contains(intro))
+        XCTAssertFalse(store.anyActive(), "nor the audition")
         XCTAssertNil(app.handleKeyDown(try event("k", code: 40)))
         await assertEventually("the list starts") {
             try? await self.real.advance(seconds: 0.05)

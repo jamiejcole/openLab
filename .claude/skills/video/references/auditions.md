@@ -7,7 +7,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - The auditions' stage host stopping ends its auditions and nothing else, and none is sent to the next one.
 - A missing stage or stage host never puts an audition on the show's outputs.
 - An audition never uses up the restarts of the show's stage host, and a file found to have crashed a stage host twice is opened by neither side ("Crashes", below).
-- Only the window protects the show's picture. By default (`unchanged`), and on a stage, an audition is drawn by the show's stage host: a file that crashes it takes every stage down until it is up again (about 150 ms), as any cue's would. Never write that auditions cannot touch the show's pictures.
+- Only the window, the default, protects the show's picture. On the cue's own stage (`unchanged`) or a chosen one an audition is drawn by the show's stage host: a file that crashes it takes every stage down until it is up again (about 150 ms), as any cue's would. Never write that auditions cannot touch the show's pictures.
 
 ## One code, a table for each place
 - `Place`: `Show`, `Outputs` (row `unchanged` or a stage: the show's stage host), `Windows` (the auditions' stage host), `Nowhere` (row `none`: no stage host, so a start plays at once and only its times run).
@@ -20,7 +20,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - Nothing is opened ahead for auditions, and none takes a picture opened ahead for the show.
 
 ## The auditions' stage host
-- Same program and settings as the show's (`ControlConfig::stage_host`; `audition_host` in tests), started by the first audition in a window; starts wait until it is up, with the sounds of their sequence.
+- Same program and settings as the show's (`ControlConfig::stage_host`; `audition_host` in tests), started by the first audition in a window or by `set_audition_windows`; starts wait until it is up, with the sounds of their sequence.
 - Its stages are copies (`sync_audition_stages`, each doc's part from its own workspace) with no regions, no black and no routes, so no display is ever covered; the window is the stage's `monitor`.
 - It ends `UNUSED_LIMIT` (5 minutes) after the last picture with no window open, with the last doc that used it, and with the engine. Events carry the number of the supervisor that sent them, so a late one of a host already ended is dropped.
 - Its `StageHost` supervisor is its own: restarts, pauses, effects off and log budget. Off stays off over a new one (`StageHostConfig::effects`). While it is paused, or with no video output (none configured, or its `hello` says so: `Link::no_video`), an audition in a window is refused (`AuditionLimit::Window`; `may_open` for one that waited for its probe); those that started one with no video end with a notice and their windows close.
@@ -57,7 +57,7 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - They never make a picture of the show smaller (`rooms`, `guests_crowd`): layers there for auditions alone are fitted into what the show's leave of `MAX_WARP_DRAW_PIXELS`, however little, and blend there; on a layer of the show's they are blended as Normal, told once, where their blending would.
 
 ## Windows
-- Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened. The last app connection ending closes all.
+- Open: `AuditionPictures::open`, by doc and stage (a copy of a show has the same stage ids: one window, there while either has it open). An audition's start opens its stage's; the operator closing it (`MonitorClosed`) or `set_audition_windows` off leaves the cue running unseen. On opens those of the stages auditioned since the doc was opened, or every stage's before the first. The last app connection ending closes all.
 - Where a window was is not remembered; it opens as a new monitor does.
 - An edit of a cue's stage leaves its audition where it is; the stage deleted ends it (`follow_audition_looks`).
 

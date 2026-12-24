@@ -903,7 +903,7 @@ impl Screen {
         self.frame();
     }
 
-    fn key_up(&mut self, modifiers: Modifiers, key: Key) {
+    pub fn key_up(&mut self, modifiers: Modifiers, key: Key) {
         let event = Event::Key {
             key,
             physical_key: None,

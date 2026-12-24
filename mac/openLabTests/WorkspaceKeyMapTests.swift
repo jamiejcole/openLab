@@ -274,13 +274,12 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
-    /// the edit keys, the target-type key and the rest: all of the engine's 19 but the two
-    /// audition keys) has a row that can be given a key.
+    /// the edit keys, the target-type key, the audition keys and the rest: all of the engine's) has a row that
+    /// can be given a key.
     func testEveryActionHasARowThatTakesAKey() async throws {
-        let free = Array("1234567890abghijk")
+        let free = Array("1234567890abghijkmu")
         XCTAssertEqual(free.count, WorkspaceKey.listed.count)
-        XCTAssertEqual(
-            Set(WorkspaceKey.allCases).subtracting(WorkspaceKey.listed), [.auditionGo, .auditionPreview])
+        XCTAssertEqual(Set(WorkspaceKey.listed), Set(WorkspaceKey.allCases))
         for (action, ch) in zip(WorkspaceKey.listed, free) {
             let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
             XCTAssertNotNil(sc.keyClearButtons[action])

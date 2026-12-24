@@ -13,6 +13,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
     let editor: CueEditor
     let picker = NSPopUpButton(frame: .zero, pullsDown: false)
     let showModeLabel = NSTextField(labelWithString: loc("listWindow.showMode"))
+    /// The workspace footer's words while always audition is on: this window's GO key auditions too.
+    let auditionLabel = NSTextField(labelWithString: "")
     /// Names the list GO fires while that is not the one shown here; hidden while it is.
     let goLabel = NSTextField(labelWithString: "")
     /// The window has the keys now: its list is where the operator is.
@@ -91,6 +93,12 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         showModeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
         showModeLabel.setAX(AX.listWindowShowMode)
         showModeLabel.isHidden = true
+        auditionLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        auditionLabel.textColor = MarkColour.audition
+        auditionLabel.lineBreakMode = .byTruncatingTail
+        auditionLabel.setAX(AX.listWindowAudition)
+        auditionLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(3), for: .horizontal)
+        auditionLabel.isHidden = true
         refusalLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         refusalLabel.textColor = .systemRed
         refusalLabel.lineBreakMode = .byTruncatingTail
@@ -103,7 +111,7 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         goLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         goLabel.setAX("list-window-go-list")
         goLabel.isHidden = true
-        let footer = NSStackView(views: [picker, goLabel, NSView(), refusalLabel, showModeLabel])
+        let footer = NSStackView(views: [picker, goLabel, NSView(), refusalLabel, auditionLabel, showModeLabel])
         footer.orientation = .horizontal
         footer.spacing = 8
         footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
@@ -145,6 +153,13 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         guard let raw = picker.selectedItem?.representedObject as? String else { return }
         cueList.showList(ModelID(raw))
         refresh()
+    }
+
+    /// Always audition's words, nil while it is off.
+    func showAudition(_ text: String?) {
+        auditionLabel.stringValue = text ?? ""
+        auditionLabel.toolTip = text
+        auditionLabel.isHidden = text == nil
     }
 
     /// The words that say where GO goes while it is not this window's list; none over a cart, whose GO starts

@@ -18,7 +18,7 @@ use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, Ro
 use super::actions::Action;
 use super::carry;
 use super::cue_list::{
-    cue_mark, duration_shown, held_back, kind_icon, progress_colour, said as cue_said, state_detail,
+    cue_mark, duration_shown, held_back, kind_icon, progress_colour, row_said, state_detail,
 };
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
@@ -237,7 +237,7 @@ fn draw_tile(
     let run = store.state(cue.id);
     let title = cues::title(store, &cue);
     let held = held_back(store, &cue);
-    let said = cue_said(store, cue.id, &title, false, held);
+    let said = row_said(store, &cue, &title, false, held);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &said));
 
     painter.rect_filled(body, 5.0, ink(&look, if selected { 0.24 } else { 0.13 }));

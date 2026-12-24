@@ -159,7 +159,16 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         &times::running(elapsed),
         remaining.map(times::running).as_deref(),
     );
-    let times = if held {
+    let stopping = run.state == WireCueState::Stopping;
+    let times = if store.runs_as_audition(cue.id) && !stopping {
+        // It leads with the word, as a held cue does: it is not heard in the house. On its way
+        // out it says that, as any cue does.
+        let word = match run.state {
+            WireCueState::Paused => strings::AUDITIONING_PAUSED,
+            _ => strings::AUDITIONING,
+        };
+        format!("{word}  {times}")
+    } else if held {
         format!("{}  {times}", strings::state_title(run.state))
     } else {
         times

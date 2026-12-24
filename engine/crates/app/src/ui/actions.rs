@@ -77,6 +77,11 @@ pub enum Action {
     PanicSelected,
     LoadSelected,
     PreviewSelected,
+    /// GO and Preview Selected on the audition outputs, always audition on or off.
+    AuditionGo,
+    AuditionPreview,
+    /// The app's own GO and Preview audition, until switched off again.
+    AlwaysAudition,
 
     LoadToTime,
     Renumber,
@@ -309,6 +314,7 @@ pub fn is_host_only(action: Action) -> bool {
             | Action::CopyMedia
             | Action::FindMissing
             | Action::LiveFadePreview
+            | Action::AlwaysAudition
             | Action::Overrides
     )
 }

@@ -23,7 +23,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::audition::{AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionVideo};
+use crate::audition::{
+    AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionRow, AuditionVideo,
+};
 use crate::changes::Footprint;
 use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
@@ -728,6 +730,37 @@ impl CueEngine {
             };
         }
         None
+    }
+
+    /// The rows of `outputs` that name a patch nothing can be heard or sent through now, with why:
+    /// auditions sent there are skipped.
+    pub fn audition_output_problems(
+        &self,
+        outputs: &AuditionOutputs,
+    ) -> Vec<(AuditionRow, CueProblem)> {
+        let p = &self.problems;
+        let why = |row: AuditionRow| match row {
+            AuditionRow::Audio { value } | AuditionRow::Timecode { value } => {
+                p.patch_problem(value.patch()?)
+            }
+            AuditionRow::Midi { value } => {
+                let patch = value.patch()?;
+                let on = p.model.midi_patches.iter().find(|m| m.id == patch);
+                match midi_patch_device(Some(patch), on) {
+                    Ok((_, device)) => p.midi_device_problem(patch, &device),
+                    Err(problem) => Some(problem),
+                }
+            }
+            AuditionRow::Network { value } => {
+                let patch = value.patch()?;
+                let on = p.model.network_patches.iter().find(|n| n.id == patch);
+                network_patch_problem(patch, on)
+            }
+            AuditionRow::Video { .. } | AuditionRow::PatchCues { .. } => None,
+        };
+        (outputs.rows().into_iter())
+            .filter_map(|row| Some((row, why(row)?)))
+            .collect()
     }
 
     /// Start of a call: bring the model's part up to date if the model changed.

@@ -8,6 +8,7 @@
 //! [`Do::Settings`]: super::window::Do::Settings
 
 mod audio;
+mod audition;
 mod collaboration;
 mod drafts;
 mod general;
@@ -74,11 +75,12 @@ pub enum Page {
     Network,
     Osc,
     Collaboration,
+    Audition,
 }
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
@@ -94,6 +96,7 @@ impl Page {
         Self::Network,
         Self::Osc,
         Self::Collaboration,
+        Self::Audition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -113,6 +116,7 @@ impl Page {
             Self::Collaboration => strings::collab::PAGE,
             Self::MidiControls => words::PAGE_MIDI_CONTROLS,
             Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
+            Self::Audition => words::PAGE_AUDITION,
         }
     }
 
@@ -127,6 +131,7 @@ impl Page {
             Self::MidiOutputs => Category::Midi,
             Self::Network | Self::Osc => Category::Network,
             Self::Collaboration => Category::Collaboration,
+            Self::Audition => Category::Audition,
         }
     }
 }
@@ -143,10 +148,11 @@ pub enum Category {
     Midi,
     Network,
     Collaboration,
+    Audition,
 }
 
 impl Category {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Controls,
         Self::Templates,
@@ -155,6 +161,7 @@ impl Category {
         Self::Midi,
         Self::Network,
         Self::Collaboration,
+        Self::Audition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -167,6 +174,7 @@ impl Category {
             Self::Midi => words::GROUP_MIDI,
             Self::Network => words::GROUP_NETWORK,
             Self::Collaboration => strings::collab::PAGE,
+            Self::Audition => words::GROUP_AUDITION,
         }
     }
 
@@ -432,6 +440,12 @@ impl State {
         self.end_asked = None;
     }
 
+    /// What was said on the page goes, as it is asked for anew.
+    fn clear_line(&mut self) {
+        self.problem = None;
+        self.key_refusal = None;
+    }
+
     /// The page's answers are asked for again when it is next drawn.
     pub fn refresh(&mut self) {
         self.asked = None;
@@ -691,8 +705,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     }
     if view.win.settings.asked != Some(view.win.settings_page) {
         view.win.settings.asked = Some(view.win.settings_page);
-        view.win.settings.problem = None;
-        view.win.settings.key_refusal = None;
+        view.win.settings.clear_line();
         ask_for(view, view.win.settings_page);
     }
     let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);
@@ -819,6 +832,7 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
         Page::Collaboration => collaboration::show(ui, view),
+        Page::Audition => audition::show(ui, view),
         // Show Mode locks MIDI controls and patches, as the Mac does.
         Page::MidiControls => {
             ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi_controls::show(ui, view));

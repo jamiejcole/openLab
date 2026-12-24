@@ -1254,6 +1254,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let name = cue.flatMap { store.model?.listName($0) } ?? ""
         cell.title.stringValue = [cue?.number, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
         let paused = state == .paused
+        // An audition leads with the word, as a paused cue does: it is not heard in the house.
+        let auditions = store.auditioning.contains(id) && !store.previewing.contains(id)
+        let label = (auditions ? CueStateStyle.auditioning(state) : CueStateStyle.style(for: state)).label
         cell.pauseButton.cue = id
         cell.panicButton.cue = id
         let pauseName = loc(paused ? "activeCue.resume" : "activeCue.pause")
@@ -1271,13 +1274,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let remaining = pass.map { $0.length - $0.gone } ?? p.remaining
             let times = Self.timesText(elapsed: elapsed, remaining: remaining)
             cell.times.stringValue =
-                state == .paused || state == .stopping ? "\(CueStateStyle.style(for: state).label)  \(times)" : times
+                state == .paused || state == .stopping || auditions ? "\(label)  \(times)" : times
             let barGone = pass?.gone ?? elapsed
             let total = barGone + (remaining ?? 0)
             cell.bar.doubleValue = remaining != nil && total > 0 ? min(1, barGone / total) : 0
             cell.bar.fill = store.isLinkDown ? .secondaryLabelColor : paused ? MarkColour.caution : .systemGreen
         } else {
-            cell.times.stringValue = CueStateStyle.style(for: state).label
+            cell.times.stringValue = label
             cell.bar.doubleValue = 0
         }
         cell.stripe.layer?.backgroundColor =

@@ -303,6 +303,20 @@ fn state_words(state: WireCueState) -> &'static str {
     }
 }
 
+/// A cue skipped because the patch its audition goes to cannot play.
+pub fn audition_patch_unusable(patch: &str) -> String {
+    format!(
+        "Not auditioned, and not played in the show instead: the audition output \u{201c}{patch}\u{201d} cannot be used. Check that its device is connected, or choose another in Workspace Settings > Audition."
+    )
+}
+
+/// While always audition is on: a patch auditions go to cannot play.
+fn audition_patch_away(patch: &str) -> String {
+    format!(
+        "The audition output \u{201c}{patch}\u{201d} cannot be used now, so what is auditioned there is skipped. Check that its device is connected, or choose another in Workspace Settings > Audition."
+    )
+}
+
 /// The text for a notice about a cue list or cart that starts itself, which names no cue.
 fn list_notice(code: &str) -> Option<&'static str> {
     Some(match code {
@@ -328,6 +342,17 @@ fn notice_text(code: &str) -> Option<&'static str> {
         "disk_behind" => {
             "Disk reads are falling behind: cues playing from disk may drop out or play late."
         }
+        "always_audition" => {
+            "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show."
+        }
+        "audition_in_show" => "It is playing in the show, so the audition left it as it is.",
+        "audition_output_unusable" => {
+            "Not auditioned, and not played in the show instead: its audition output cannot be used. Check Workspace Settings > Audition."
+        }
+        "audition_output_missing" => {
+            "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition."
+        }
+        "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
         "wall_clock_missed" => {
             "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
         }
@@ -442,7 +467,7 @@ pub fn output_effects(code: &str) -> Option<&'static str> {
 
 /// Notice codes whose engine text names what ours cannot (a file, a drive, a patch, a
 /// destination and the system's reason): shown as a second line under ours.
-const DETAIL_NOTICES: [&str; 13] = [
+const DETAIL_NOTICES: [&str; 16] = [
     "effect_fault",
     "effects_over_budget",
     "effects_failed",
@@ -456,6 +481,9 @@ const DETAIL_NOTICES: [&str; 13] = [
     "mixer_patches_exhausted",
     "network_send_failed",
     "template_unavailable",
+    "audition_failed",
+    "always_audition",
+    "audition_output_missing",
 ];
 
 /// Straight double quotes made curly, in pairs.
@@ -713,6 +741,12 @@ fn words(warning: &WireWarning, label: Label, detail: bool) -> String {
             patch,
             ..
         } => {
+            if let ("audition_output_unusable", Some(patch)) = (code.as_str(), patch) {
+                return audition_patch_unusable(&label(Item::Patch(*patch)));
+            }
+            if let ("audition_output_missing", Some(patch)) = (code.as_str(), patch) {
+                return audition_patch_away(&label(Item::Patch(*patch)));
+            }
             if let (None, Some(_), Some(text)) = (id, patch, output_effects(code)) {
                 return text.to_owned();
             }

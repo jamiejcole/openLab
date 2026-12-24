@@ -232,7 +232,7 @@ extension InspectorViewController {
         // The click ends the typing, as Return does, so Space fires GO next (the field would keep
         // the focus and take the space as text otherwise).
         view.window?.makeFirstResponder(nil)
-        onSend?(.preview(cue: id)) { [weak self] in
+        onSend?(.preview(cue: id, audition: store.alwaysAudition)) { [weak self] in
             guard let self, await commitPendingEdits() else { return false }
             return !isLocked
         }

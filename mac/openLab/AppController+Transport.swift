@@ -96,11 +96,12 @@ extension AppController {
     /// Runs `command` on `target`, else the key window's workspace (Panic: every workspace), sent in the order
     /// pressed (`PressLine`) and for what the operator saw at the press: the list, its selection and the cues'
     /// states as of now. A held key is ignored after its first press: a repeating GO would fire cue after cue.
-    /// The task ends with the answers.
+    /// The task ends with the answers. `audition`: whether GO and Preview audition (PB-09; nil: as the GO
+    /// button shows now). It changes nothing else: a cart tile's start and a cue hotkey play in the show.
     @discardableResult
     func perform(
         _ command: TransportCommand, isRepeat: Bool = false, on target: WorkspaceWindowController? = nil,
-        cues: [ModelID]? = nil, list shown: CueListViewController? = nil
+        cues: [ModelID]? = nil, list shown: CueListViewController? = nil, audition: Bool? = nil
     ) -> Task<Void, Never> {
         guard !isRepeat else { return Task {} }
         if command == .panic {
@@ -112,8 +113,9 @@ extension AppController {
         // The list the keys or the menu were used in: a list window's own when that one is key.
         let cueList = shown ?? wc.keyList
         let selected = cues ?? cueList.selectedIDs()
+        let audition = command.isAudition || (audition ?? store.alwaysAudition)
         switch command {
-        case .go: return go(store, list: cueList)
+        case .go, .auditionGo: return go(store, list: cueList, audition: audition)
         case .pauseAll: return runAll([.pauseAll], on: store)
         case .resumeAll: return runAll([.resumeAll], on: store)
         // QLab's sidebar reset: no confirmation, as for the other workspace transport buttons.
@@ -132,7 +134,7 @@ extension AppController {
         case .panicSelected:
             let roots = CueEditor.topLevel(selected.compactMap { cueList.node($0) })
             return runAll(roots.map { .panicCue(cue: $0.id) }, alongside: previewStops(of: selected, in: wc), on: store)
-        case .previewSelected:
+        case .previewSelected, .auditionPreview:
             // QLab starts a preview of every selected audio cue and group; a press on one already being
             // previewed does nothing (checks V1, V3), so it is left out rather than sent for the engine to
             // refuse. A Network cue's preview sends its message once (the inspector's Send) and holds no
@@ -143,13 +145,17 @@ extension AppController {
                 // A Fade's preview runs the Fade on its target now, the playhead left where it is.
                 case "network", "fade": return true
                 case "audio", "video", "group":
-                    return !store.previewing.contains(node.id)
-                        && !coveredByGroupPreview(node, nodes, previewing: store.previewing)
+                    return !store.isPreviewing(node.id)
+                        && !coveredByGroupPreview(
+                            node, nodes, previewing: store.previewing.subtracting(store.previewsFading))
                 default: return false
                 }
             }
             return runAll(
-                previewable.map { $0.cue.kindType == "fade" ? .start(cue: $0.id) : .preview(cue: $0.id) }, on: store)
+                previewable.map {
+                    $0.cue.kindType == "fade"
+                        ? .start(cue: $0.id, audition: audition) : .preview(cue: $0.id, audition: audition)
+                }, on: store)
         case .pauseResumeSelected:
             let actions: [TransportAction] = selected.compactMap { id in
                 switch store.cueStates[id]?.state {
@@ -329,18 +335,23 @@ extension AppController {
 
     /// GO from the window `shown` is in (nil: from the key window): on the list GO is on
     /// (`WorkspaceWindowController.goTarget`), which the GO area names when it is not the one shown. `target`:
-    /// that list, where the caller knows it. The task ends with the answer.
+    /// that list, where the caller knows it. `audition`: on the audition outputs (nil: while always audition is
+    /// on, as the GO button shows). The task ends with the answer.
     @discardableResult
     func go(
-        _ store: WorkspaceStore, list shown: CueListViewController? = nil, target: ModelID? = nil
+        _ store: WorkspaceStore, list shown: CueListViewController? = nil, target: ModelID? = nil,
+        audition: Bool? = nil
     ) -> Task<Void, Never> {
+        let audition = audition ?? store.alwaysAudition
         guard let wc = controllers[ObjectIdentifier(store)] else { return Task {} }
         let cueList = shown ?? wc.keyList
         guard cueList.listID != nil else { return Task {} }
         // A cart has no playhead: its GO (the Preview button, Space) starts the selected tiles, and moves
         // nothing (QLab 5, manual p. 136).
-        if cueList.showsCart { return runAll(cueList.selectedIDs().map { .start(cue: $0) }, on: store) }
+        if cueList.showsCart {
+            return runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
+        }
         guard let list = target ?? wc.goTarget(from: cueList) else { return Task {} }
-        return runAll([.go(list: list)], on: store)
+        return runAll([.go(list: list, audition: audition)], on: store)
     }
 }

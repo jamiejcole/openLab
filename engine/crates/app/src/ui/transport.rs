@@ -24,21 +24,21 @@ pub fn messages(
             .filter(|id| store.previewing.contains(id))
             .map(|id| TransportAction::StopPreview { cue: Some(*id) })
     };
-    let each = |make: fn(CueId) -> TransportAction| selected.iter().copied().map(make);
+    // As the GO button shows it: always audition turns the app's own GO and Preview into auditions.
+    let audition =
+        matches!(action, Action::AuditionGo | Action::AuditionPreview) || store.always_audition();
     match action {
         // A cart has no playhead: its GO (Space, the GO area's Preview button) starts the selected
         // tiles and moves nothing (QLab 5, manual p. 136).
-        Action::Go if store.list(list).is_some_and(|l| l.is_cart()) => {
-            each(|cue| TransportAction::Start {
-                cue,
-                audition: false,
-            })
-            .collect()
+        Action::Go | Action::AuditionGo if store.list(list).is_some_and(|l| l.is_cart()) => {
+            (selected.iter())
+                .map(|cue| TransportAction::Start {
+                    cue: *cue,
+                    audition,
+                })
+                .collect()
         }
-        Action::Go => vec![TransportAction::Go {
-            list,
-            audition: false,
-        }],
+        Action::Go | Action::AuditionGo => vec![TransportAction::Go { list, audition }],
         Action::PauseAll => vec![TransportAction::PauseAll],
         Action::ResumeAll => vec![TransportAction::ResumeAll],
         Action::ResetAll => vec![TransportAction::ResetAll],
@@ -58,31 +58,29 @@ pub fn messages(
             )
             .collect(),
         Action::PauseResumeSelected => super::cue_list::pause_resume(store, selected),
-        Action::PreviewSelected => selected
+        Action::PreviewSelected | Action::AuditionPreview => selected
             .iter()
-            .filter_map(|id| preview(store, *id, selected))
+            .filter_map(|id| preview(store, *id, selected, audition))
             .collect(),
         _ => Vec::new(),
     }
 }
 
-fn preview(store: &Store, id: CueId, selected: &[CueId]) -> Option<TransportAction> {
+fn preview(
+    store: &Store,
+    id: CueId,
+    selected: &[CueId],
+    audition: bool,
+) -> Option<TransportAction> {
     match store.cue(id)?.kind {
-        CueKind::Network { .. } | CueKind::Midi { .. } => Some(TransportAction::Preview {
-            cue: id,
-            audition: false,
-        }),
+        CueKind::Network { .. } | CueKind::Midi { .. } => {
+            Some(TransportAction::Preview { cue: id, audition })
+        }
         // Run on its target now, the playhead left where it is.
-        CueKind::Fade { .. } => Some(TransportAction::Start {
-            cue: id,
-            audition: false,
-        }),
+        CueKind::Fade { .. } => Some(TransportAction::Start { cue: id, audition }),
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Group { .. } => {
-            let already = store.previewing.contains(&id) || in_previewed_group(store, id, selected);
-            (!already).then_some(TransportAction::Preview {
-                cue: id,
-                audition: false,
-            })
+            let already = store.is_previewing(id) || in_previewed_group(store, id, selected);
+            (!already).then_some(TransportAction::Preview { cue: id, audition })
         }
         _ => None,
     }
@@ -93,7 +91,7 @@ fn in_previewed_group(store: &Store, id: CueId, selected: &[CueId]) -> bool {
     let mut armed = store.cue(id).is_some_and(|c| c.armed);
     for group in store.index().ancestors(id) {
         let group_armed = store.cue(group).is_some_and(|c| c.armed);
-        if armed && group_armed && selected.contains(&group) && !store.previewing.contains(&group) {
+        if armed && group_armed && selected.contains(&group) && !store.is_previewing(group) {
             return true;
         }
         armed &= group_armed;

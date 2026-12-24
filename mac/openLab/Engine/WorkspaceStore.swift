@@ -80,6 +80,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The last active list reported while those messages were unanswered.
     private var heldActive: (list: ModelID, seq: UInt64)?
     @Published private(set) var previewing: Set<ModelID> = []
+    /// Those of `previewing` a panic is fading out: still heard, and can be previewed afresh.
+    private(set) var previewsFading: Set<ModelID> = []
+    /// The cues running or previewing on the audition outputs (PB-09). Their state comes as any cue's.
+    @Published private(set) var auditioning: Set<ModelID> = []
     /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
     /// every level at the patch's saved value). Runtime only: the patch in the model is unchanged.
     @Published private(set) var livePatchLevels: [ModelID: [PatchLiveLevel]] = [:]
@@ -182,6 +186,11 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var showMode = false
     /// The workspace's live fade preview (QLab 5 Tools menu): the engine keeps it, so a reconnect or relaunch takes its word.
     @Published private(set) var liveFadePreview = false
+    /// Always audition (PB-09): the app's own GO and Preview go to the audition outputs. What the GO button
+    /// shows, so what is sent goes by it. The engine keeps it: off when a show is opened, never saved.
+    @Published private(set) var alwaysAudition = false
+    /// Switches of `alwaysAudition` not answered yet: until then an earlier `document` does not move it.
+    private var alwaysAuditionUnanswered = 0
     /// `showMode` is not known to have reached the engine (a send failed or is under way): the
     /// next snapshot is told it rather than taken from it.
     private var showModeUnsent = false
@@ -258,6 +267,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         rateGauges = next
     }
 
+    /// The cue is being previewed: a press does not preview it again. One a panic is fading out can be.
+    func isPreviewing(_ id: ModelID) -> Bool { previewing.contains(id) && !previewsFading.contains(id) }
+
     /// A dropped connection leaves nothing known to be previewing (the next snapshot says what is).
     private func clearPreviewing() {
         let ticking = Set(previews.keys)
@@ -266,6 +278,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard !previewing.isEmpty else { return }
         let old = previewing
         previewing = []
+        previewsFading = []
+        // An audition's preview goes with it; an auditioned run keeps its state, and its mark, as a run does.
+        auditioning = auditioning.filter { !old.contains($0) || cueStates[$0]?.state.isActive == true }
         changes.send(.runtime(cues: old, playheads: []))
     }
 
@@ -281,6 +296,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         let waiting = Set(waits.keys)
         cueStates = cueStates.filter { !$0.value.state.isActive }
         previewing = []
+        previewsFading = []
+        auditioning = []
         progress = [:]
         previews = [:]
         rateGauges = [:]
@@ -640,6 +657,26 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// Turns always audition on or off. The button and the footer follow at once, and so does what GO sends;
+    /// a switch the engine did not take goes back to what the engine holds.
+    @discardableResult
+    func setAlwaysAudition(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        alwaysAudition = on
+        alwaysAuditionUnanswered += 1
+        return Task { [client] in
+            let result = await client.send { .request(id: $0, .setAlwaysAudition(on: on)) }
+            self.alwaysAuditionUnanswered -= 1
+            if case .failure(let e) = result {
+                engineLog.error(
+                    "Always audition was not told to the engine: \(String(describing: e), privacy: .public)")
+                if self.alwaysAuditionUnanswered == 0 {
+                    self.alwaysAudition = self.document?.alwaysAudition ?? false
+                }
+            }
+            return result
+        }
+    }
+
     /// Starts (or ends) a wait for the next OSC message that reaches the workspace: its address
     /// comes in `oscCaptured`, and the wait ends there.
     @discardableResult
@@ -817,6 +854,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             let engineChanged = d.showMode != (document?.showMode ?? false)
             document = d
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
+            if alwaysAuditionUnanswered == 0, d.alwaysAudition != alwaysAudition { alwaysAudition = d.alwaysAudition }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
             if engineChanged, isRemote { rightsChanged.send() }
@@ -938,6 +976,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         chosenAtSeq = 0
         heldActive = nil
         previewing = Set(s.previewing)
+        previewsFading = Set(s.previewsFading ?? [])
+        auditioning = Set(s.auditioning ?? [])
         played = Set(s.played ?? [])
         playlistNext = Dictionary((s.playlistNext ?? []).map { ($0.group, $0.cue) }, uniquingKeysWith: { $1 })
         mediaDurations = Dictionary((s.mediaDurations ?? []).map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
@@ -960,6 +1000,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         status = nil
         reconcileShowMode(engine: s.document.showMode)
         liveFadePreview = s.document.liveFadePreview
+        if alwaysAuditionUnanswered == 0 { alwaysAudition = s.document.alwaysAudition }
         changes.send(.reset)
         if isRemote { rightsChanged.send() }
     }
@@ -1144,7 +1185,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                     if let cue { heads.insert(cue) }
                     playheads[list] = cue
                 }
-            case .preview(let cue, let active):
+            case .preview(let cue, let active, let fading):
+                if active, fading { previewsFading.insert(cue) } else { previewsFading.remove(cue) }
                 if active { previewing.insert(cue) } else { previewing.remove(cue) }
                 cues.insert(cue)
                 // The preview's line and count go with it (its fading voice may still be reported).
@@ -1160,8 +1202,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 cues.insert(group)
             case .goProtection(let active):
                 goProtected = active
-            // Nothing auditions from this app yet (#692), so no row shows it.
-            case .auditioning: continue
+            case .auditioning(let cue, let active):
+                if active { auditioning.insert(cue) } else { auditioning.remove(cue) }
+                cues.insert(cue)
             case .warning(let w):
                 // A GO inside the protection time is the protection working, not a fault: the GO
                 // button flashes instead of a warning being listed.

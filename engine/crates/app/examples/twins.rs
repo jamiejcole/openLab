@@ -268,6 +268,7 @@ impl<'a> Run<'a> {
             "focus" => self.focus(step, value.as_str().unwrap_or("")),
             "tool" if value == "load_to_time" => self.act(Action::LoadToTime),
             "tool" if value == "find" => self.act(Action::Find),
+            "tool" if value == "always_audition" => self.act(Action::AlwaysAudition),
             "type" if value == "find-field" => {
                 self.s.type_text(step["text"].as_str().unwrap_or(""));
                 self.s.settle();
@@ -935,6 +936,9 @@ impl<'a> Run<'a> {
                     }
                     Action::FindMissing => (strings::menu::TOOLS, strings::menu::FIND_MISSING),
                     Action::Overrides => (strings::menu::WINDOW, strings::menu::OVERRIDES),
+                    Action::AlwaysAudition => {
+                        (strings::menu::TOOLS, strings::menu::ALWAYS_AUDITION)
+                    }
                     _ => (strings::menu::VIEW, strings::action(action)),
                 };
                 self.menu(menu, item);
@@ -1158,6 +1162,7 @@ impl<'a> Run<'a> {
                 "network" => words::PAGE_NETWORK,
                 "osc" => words::PAGE_OSC,
                 "collaboration" => strings::collab::PAGE,
+                "audition" => words::PAGE_AUDITION,
                 "routing" => words::TAB_ROUTING,
                 "cueOutputs" => words::TAB_CUE_OUTPUTS,
                 "deviceOutputs" => words::TAB_DEVICE_OUTPUTS,
@@ -2301,6 +2306,7 @@ mod tool_shots {
                 "videoDevices" => Page::VideoDevices,
                 "network" => Page::Network,
                 "osc" => Page::Osc,
+                "audition" => Page::Audition,
                 _ => return false,
             };
             let category = page.category();

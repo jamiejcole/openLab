@@ -230,7 +230,7 @@
           },
           "video": "window",
           "midi": "none",
-          "timecode": "unchanged",
+          "timecode": "none",
           "network": "unchanged",
           "patch_cues": "none"
         }
@@ -463,6 +463,9 @@
     ],
     "active_list": "00000000-0000-0000-0000-000000000001",
     "previewing": [
+      "00000000-0000-0000-0000-00000000000a"
+    ],
+    "previews_fading": [
       "00000000-0000-0000-0000-00000000000a"
     ],
     "played": [

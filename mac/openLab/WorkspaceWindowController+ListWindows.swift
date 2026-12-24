@@ -83,6 +83,7 @@ extension WorkspaceWindowController {
         place(made)
         made.workspaceName = titledName
         made.setLocks(showMode: isShowMode, edits: isEditLocked, notes: isNotesLocked, stale: store.isLinkDown)
+        showAlwaysAudition(store.alwaysAudition)
         if present { made.window?.makeKeyAndOrderFront(nil) }
         return made
     }

@@ -404,8 +404,9 @@ fn a_show_without_the_target_type_key_gets_option_t() {
     assert_eq!(loaded.workspace.settings.hotkeys.cycle_target_type, None);
 }
 
-/// A show saved before audition existed loads with the show's own outputs and no effect for cues
-/// aimed at a patch, and with the default keys, but never takes a key a cue starts by.
+/// A show saved before audition existed loads as a new one: sound on the cues' own patches, pictures
+/// in windows, nothing sent and no effect for cues aimed at a patch. It gets the default keys, but
+/// never takes a key a cue starts by.
 #[test]
 fn a_show_from_before_audition_loads_with_its_defaults_and_keeps_a_cues_key() {
     let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
@@ -416,10 +417,29 @@ fn a_show_from_before_audition_loads_with_its_defaults_and_keeps_a_cues_key() {
     keys.remove("audition_preview");
     let loaded = load_show(&doc.to_string()).unwrap();
     let settings = &loaded.workspace.settings;
-    assert_eq!(settings.audition, AuditionOutputs::default());
-    assert_eq!(settings.audition.audio, AuditionOutput::Unchanged);
-    assert_eq!(settings.audition.video, AuditionVideo::Unchanged);
-    assert_eq!(settings.audition.patch_cues, AuditionPatchCues::None);
+    let first = AuditionOutputs {
+        audio: AuditionOutput::Unchanged,
+        video: AuditionVideo::Window,
+        midi: AuditionOutput::None,
+        timecode: AuditionOutput::None,
+        network: AuditionOutput::None,
+        patch_cues: AuditionPatchCues::None,
+    };
+    assert_eq!(settings.audition, first);
+    let new = uuid::Uuid::from_u128;
+    let new = openlab_core::Workspace::new_empty(
+        openlab_core::WorkspaceId(new(1)),
+        openlab_core::CueListId(new(2)),
+        openlab_core::PatchId(new(3)),
+        openlab_core::NetworkPatchId(new(4)),
+    );
+    assert_eq!(new.settings.audition, first);
+    // A file that says one row has the others at their defaults too.
+    let mut one: serde_json::Value = doc.clone();
+    one["workspace"]["settings"]["audition"] = serde_json::json!({ "audio": "none" });
+    let one = load_show(&one.to_string()).unwrap().workspace;
+    let audio = AuditionOutput::None;
+    assert_eq!(one.settings.audition, AuditionOutputs { audio, ..first });
     let default = TransportHotkeys::default();
     assert_eq!(settings.hotkeys.audition_go, default.audition_go);
     assert_eq!(settings.hotkeys.audition_preview, default.audition_preview);

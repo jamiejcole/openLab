@@ -11,6 +11,7 @@ enum SettingsPage: String, CaseIterable {
     case midi, network
     case osc
     case collaboration
+    case audition
 
     var titleKey: String {
         switch self {
@@ -29,6 +30,7 @@ enum SettingsPage: String, CaseIterable {
         case .network: return "settings.page.network"
         case .osc: return "settings.page.osc"
         case .collaboration: return "settings.page.collaboration"
+        case .audition: return "settings.page.audition"
         }
     }
 
@@ -42,12 +44,13 @@ enum SettingsPage: String, CaseIterable {
         case .video, .videoRouting, .videoDevices: return .video
         case .network, .osc: return .network
         case .collaboration: return .collaboration
+        case .audition: return .audition
         }
     }
 }
 
 enum SettingsCategory: String, CaseIterable {
-    case general, controls, templates, audio, video, midi, network, collaboration
+    case general, controls, templates, audio, video, midi, network, collaboration, audition
 
     var titleKey: String { "settings.category.\(rawValue)" }
 

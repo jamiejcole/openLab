@@ -33,16 +33,16 @@ extension WorkspaceSettingsWindowController {
         let grid = NSGridView()
         grid.rowSpacing = 4
         grid.columnSpacing = 6
-        let selected = OscControlAction.listed.filter { !$0.isWorkspaceWide }
-        let wide = OscControlAction.listed.filter(\.isWorkspaceWide)
-        for action in OscControlAction.listed {
+        let selected = OscControlAction.allCases.filter { !$0.isWorkspaceWide }
+        let wide = OscControlAction.allCases.filter(\.isWorkspaceWide)
+        for action in OscControlAction.allCases {
             grid.addRow(with: oscControlRow(action))
         }
         // The notes beside each group, after a thin line, at the top of the group.
         for (actions, key) in [
             (selected, "settings.oscControls.note.selected"), (wide, "settings.oscControls.note.all"),
         ] {
-            guard let first = OscControlAction.listed.firstIndex(of: actions[0]) else { continue }
+            guard let first = OscControlAction.allCases.firstIndex(of: actions[0]) else { continue }
             let rows = NSRange(location: first, length: actions.count)
             let line = NSBox()
             line.boxType = .separator

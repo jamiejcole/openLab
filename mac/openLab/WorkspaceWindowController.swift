@@ -142,6 +142,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var statusSub: AnyCancellable?
     private var showModeSub: AnyCancellable?
     private var goProtectionSub: AnyCancellable?
+    private var alwaysAuditionSub: AnyCancellable?
     private var goBlockedSub: AnyCancellable?
     private var mediaCopySub: AnyCancellable?
     private var statusController: StatusWindowController?
@@ -432,6 +433,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 case .notices:
                     self?.syncMasthead()
                     self?.syncFooterWarnings()
+                    // An audition patch's device came or went.
+                    if let self { self.showAlwaysAudition(self.store.alwaysAudition) }
                 case .progress, .waits: self?.syncMasthead()
                 }
             }
@@ -481,6 +484,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         }
         goProtectionSub = store.$goProtected.sink { [weak self] on in
             MainActor.assumeIsolated { self?.masthead.setGoProtection(on) }
+        }
+        // The button, the footer and what GO sends move together.
+        alwaysAuditionSub = store.$alwaysAudition.sink { [weak self] on in
+            MainActor.assumeIsolated { self?.showAlwaysAudition(on) }
         }
         goBlockedSub = store.$goBlockedCount.dropFirst().sink { [weak self] _ in
             MainActor.assumeIsolated { self?.masthead.flashGo() }
@@ -958,10 +965,21 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         refreshFind()
     }
 
+    /// Always audition is on or off (PB-09): the GO button's colour and word and the footer's words, here and in
+    /// the workspace's list windows.
+    func showAlwaysAudition(_ on: Bool) {
+        masthead.alwaysAudition = on
+        let text = on ? FooterBar.auditionText(store.model, warnings: store.warnings) : nil
+        footer.showAudition(text)
+        for open in listWindows { open.showAudition(text) }
+    }
+
     func syncFooterCount() {
         let model = store.model
         let carts = model?.cueLists.filter(\.isCart).count ?? 0
         footer.showCount(cues: model?.cueCount ?? 0, lists: (model?.cueLists.count ?? 0) - carts, carts: carts)
+        // Where the sound of an audition goes, or that patch's name, may have changed.
+        showAlwaysAudition(store.alwaysAudition)
         syncFooterWarnings()
     }
 

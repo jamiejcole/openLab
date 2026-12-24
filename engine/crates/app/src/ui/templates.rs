@@ -1575,10 +1575,10 @@ mod tests {
     #[test]
     fn keys_pressed_in_a_template_window_are_the_shows() {
         let press = |k| vec![key(k, Modifiers::NONE)];
-        assert_eq!(taken(press(Key::Space), false), [Press::GoKey]);
+        assert_eq!(taken(press(Key::Space), false), [Press::GoKey(Key::Space)]);
         assert!(matches!(
             taken(press(Key::F5), false)[..],
-            [Press::HotkeyDown(_)]
+            [Press::HotkeyDown(..)]
         ));
         assert!(taken(press(Key::Space), true).is_empty());
         let back = Press::Act(Action::TemplateReturn);

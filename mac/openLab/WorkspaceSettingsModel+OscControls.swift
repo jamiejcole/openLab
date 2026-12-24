@@ -21,10 +21,6 @@ enum OscControlAction: String, CaseIterable, Sendable {
     case resumeAll = "resume_all"
     case resetAll = "reset_all"
 
-    /// The actions with a row on the OSC and MIDI pages. The audition ones have none until the engine
-    /// can audition (#692); an address or message set for one is kept.
-    static let listed = allCases.filter { $0 != .auditionGo && $0 != .auditionPreview }
-
     var titleKey: String { "settings.oscControls.action.\(rawValue)" }
 
     /// Acts on every cue of the workspace, not on the selected cue or the main list's playhead.

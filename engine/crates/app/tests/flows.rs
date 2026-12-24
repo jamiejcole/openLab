@@ -7189,9 +7189,14 @@ fn go_and_panic_work_with_an_effect_window_open() {
 /// `start`, then `stop`, before the engine has read either, and behind `edits` edits: nothing plays, now or
 /// later. The app sends the two on connections of their own, so which the engine carries out first is
 /// chance, and differs with what is before them: past 64 messages unanswered it reads no more of one.
-fn stopped_unread(s: &mut Screen, edits: usize, start: Key, stop: impl FnOnce(&mut Screen)) {
+fn stopped_unread(
+    s: &mut Screen,
+    edits: usize,
+    start: (Modifiers, Key),
+    stop: impl FnOnce(&mut Screen),
+) {
     let paused = s.pause_engine();
-    let (key, id) = (s.window().key, cue_id(1));
+    let (key, id) = (s.window().key, s.window().rows.all()[0].cue);
     for n in 0..edits {
         let property = openlab_core::CueProperty::Notes {
             value: format!("{n}"),
@@ -7200,7 +7205,7 @@ fn stopped_unread(s: &mut Screen, edits: usize, start: Key, stop: impl FnOnce(&m
         let command = Command::SetCueProperty { id, property };
         s.h.state_mut().client.edit(key, command, None);
     }
-    s.key_unanswered(NONE, start);
+    s.key_unanswered(start.0, start.1);
     stop(s);
     drop(paused);
     s.settle();
@@ -7209,7 +7214,7 @@ fn stopped_unread(s: &mut Screen, edits: usize, start: Key, stop: impl FnOnce(&m
 }
 
 /// Esc once and twice, with nothing before the start and behind many edits, as often as chance needs.
-fn esc_stops_what_was_started_before_it(s: &mut Screen, start: Key) {
+fn esc_stops_what_was_started_before_it(s: &mut Screen, start: (Modifiers, Key)) {
     for escs in [1, 2] {
         for edits in [0, 0, 0, 0, 0, 0, 100] {
             stopped_unread(s, edits, start, |s| {
@@ -7227,7 +7232,7 @@ fn esc_right_after_go_leaves_nothing_playing_whichever_the_engine_reads_first() 
     let mut s = Screen::workspace();
     s.add_waits(&[60.0; 20]);
     let names = s.row_names();
-    esc_stops_what_was_started_before_it(&mut s, Key::Space);
+    esc_stops_what_was_started_before_it(&mut s, (NONE, Key::Space));
     assert_eq!(s.standby().as_ref(), names.get(14), "every GO was made");
     // The show is not left dead: the next GO plays.
     s.key(NONE, Key::Space);
@@ -7243,13 +7248,41 @@ fn a_stop_right_after_a_hotkey_leaves_nothing_playing_whichever_the_engine_reads
     choose(&mut s, 0);
     tab(&mut s, "Triggers");
     record_hotkey(&mut s, Key::F5);
-    esc_stops_what_was_started_before_it(&mut s, Key::F5);
+    esc_stops_what_was_started_before_it(&mut s, (NONE, Key::F5));
     for edits in [0, 100] {
-        stopped_unread(&mut s, edits, Key::F5, |s| {
+        stopped_unread(&mut s, edits, (NONE, Key::F5), |s| {
             let key = s.window().key;
             let stop = openlab_core::protocol::TransportAction::StopAll;
             s.h.state_mut().client.transport(key, stop);
         });
+    }
+}
+
+/// The audition keys and Preview start cues as GO does: pressed before Esc, they do not play on after it.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn esc_right_after_an_audition_or_a_preview_leaves_nothing_playing() {
+    let mut s = with_effects(&["a", "b"], 60.0);
+    for start in [
+        (Modifiers::ALT, Key::Space),
+        (Modifiers::ALT, Key::V),
+        (NONE, Key::V),
+    ] {
+        for (escs, edits) in [(1, 0), (2, 0), (1, 0), (2, 0), (1, 100), (2, 100)] {
+            choose(&mut s, 0);
+            stopped_unread(&mut s, edits, start, |s| {
+                for _ in 0..escs {
+                    s.key_unanswered(NONE, Key::Escape);
+                }
+            });
+        }
+        // It does start one when nothing stops it.
+        choose(&mut s, 0);
+        s.key(start.0, start.1);
+        s.advance(0.1);
+        assert!(s.store().is_playing(), "{start:?}");
+        s.key(NONE, Key::Escape);
+        s.advance(6.0);
     }
 }
 

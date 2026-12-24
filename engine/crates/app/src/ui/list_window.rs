@@ -385,7 +385,12 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
                 let words = strings::go_elsewhere(list);
                 let show_mode = if view.doc.show_mode() { 90.0 } else { 0.0 };
                 let mut room = (ui.available_width() - show_mode).max(0.0);
-                if super::remote_strip::refusal(view).is_some() {
+                // What else the footer says has its share.
+                let others = [
+                    super::remote_strip::refusal(view).is_some(),
+                    view.doc.store.always_audition(),
+                ];
+                for _ in others.into_iter().filter(|on| *on) {
                     room /= 2.0;
                 }
                 let mut job = egui::text::LayoutJob::simple_singleline(
@@ -415,6 +420,26 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
         );
         free.max.x = cell.left() - 12.0;
         ui.put(cell, egui::Label::new(words).selectable(false));
+    }
+    // This window's GO key auditions too while always audition is on.
+    if let Some(text) = super::footer::audition_text(&view.doc.store) {
+        let font = super::theme::semibold(11.0);
+        let width = (ui.painter())
+            .layout_no_wrap(text.clone(), font.clone(), look.blue)
+            .size()
+            .x;
+        // A refusal beside it keeps half the room.
+        let room = if super::remote_strip::refusal(view).is_some() {
+            free.width() / 2.0
+        } else {
+            free.width()
+        };
+        let left = free.right() - width.ceil().min(room.max(0.0));
+        let cell = Rect::from_x_y_ranges(left..=free.right(), rect.y_range());
+        free.max.x = (left - 12.0).max(free.left());
+        let response = ui.allocate_rect(cell, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        super::cue_list::clipped(ui.painter(), cell, 0.0, &text, &font, look.blue);
     }
     super::remote_strip::foot(ui, view, free);
 }

@@ -670,7 +670,10 @@ mod tests {
     #[test]
     fn go_and_the_hotkeys_pressed_in_the_status_window_or_its_monitor_reach_the_workspace() {
         let f5 = super::super::keys::hotkey(Key::F5, Modifiers::NONE).unwrap();
-        let want = vec![Press::GoKey, Press::HotkeyDown(f5.clone())];
+        let want = vec![
+            Press::GoKey(Key::Space),
+            Press::HotkeyDown(Key::F5, f5.clone()),
+        ];
         let mut shared = status_open();
         let main = Some((MAIN, Doing::default()));
         assert_eq!(pressed_in(&mut shared, main), want, "the status window");
@@ -688,7 +691,7 @@ mod tests {
         let settings = Some((Front::Settings { typing: false }, Doing::default()));
         assert_eq!(
             pressed_in(&mut shared, settings),
-            vec![Press::HotkeyDown(f5)]
+            vec![Press::HotkeyDown(Key::F5, f5)]
         );
     }
 
@@ -727,7 +730,7 @@ mod tests {
         let mut shared = status_open();
         let got = pressed_in(&mut shared, Some((typing, Doing::default())));
         assert!(
-            !got.contains(&Press::GoKey),
+            !got.contains(&Press::GoKey(Key::Space)),
             "a field being typed in: {got:?}"
         );
         let recording = Doing {
@@ -742,7 +745,7 @@ mod tests {
             Some(&Press::Record(space)),
             "a hotkey being set"
         );
-        assert!(!got.contains(&Press::GoKey));
+        assert!(!got.contains(&Press::GoKey(Key::Space)));
     }
 
     /// A long list name is cut before its workspace is, so the row still says which workspace.

@@ -1328,6 +1328,23 @@ final class AppControllerTests: XCTestCase {
         XCTAssertNil(udp.receiveMessage(), "one message per press")
     }
 
+    /// V on a cue whose preview a panic is fading out previews it afresh.
+    func testPreviewPressedDuringAPanicsFadePreviewsAfresh() async throws {
+        let store = try XCTUnwrap(app.session.stores["1"])
+        try XCTUnwrap(app.windows["1"]).cueList.select([intro])
+        XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
+        await assertEventually { !transports(.preview(cue: intro)).isEmpty }
+        try await advance()
+        await assertEventually("the engine previews it") { store.isPreviewing(intro) }
+        _ = await store.transport(.panic)
+        await assertEventually("it fades, still marked") { store.previewsFading.contains(intro) }
+        XCTAssertTrue(store.previewing.contains(intro))
+        XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
+        await assertEventually("a second preview") { transports(.preview(cue: intro)).count == 2 }
+        try await advance()
+        await assertEventually { store.isPreviewing(intro) }
+    }
+
     func testPreviewSelectedStartsAudioCuesOfTheKeyWindowOnlyAndNeverStopsThem() async throws {
         let audio = intro
         let wc = try XCTUnwrap(app.windows["1"])

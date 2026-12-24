@@ -173,6 +173,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let inputsPane: AudioInputsPane
     /// The Collaboration page: who may join this show from another computer.
     let collaborationPane: CollaborationPane
+    /// The Audition page: where auditioned cues play (PB-09).
+    let auditionPane: AuditionPane
     /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
     let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
@@ -238,6 +240,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         midiControlsPane = MidiSettingsPane(store: store, section: .controls)
         inputsPane = AudioInputsPane(store: store)
         collaborationPane = CollaborationPane(store: store)
+        auditionPane = AuditionPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -253,6 +256,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         window.center()
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
         videoPane.onEditStage = { [weak self] stage in self?.openStageEditor(stage) }
+        auditionPane.onEdit = { [weak self] row, value in self?.editAuditionOutput(row, value) }
         templatesPane.inspector.onEditPatch = { [weak self] id in self?.openPatchEditor(id) }
         templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
         templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
@@ -484,6 +488,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, videoDevicesPane, "videoDevices"),
             (loc(SettingsPage.midi.titleKey), midiPane.view, midiPane, "midi"),
             (loc(SettingsPage.collaboration.titleKey), collaborationPane.view, collaborationPane, "collaboration"),
+            (loc(SettingsPage.audition.titleKey), auditionPane.view, auditionPane, "audition"),
         ]
         for (label, view, pane, id) in contents {
             if let pane { panes.append(pane) }
@@ -508,7 +513,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
             if id == "keys" || id == "oscControls" || id.hasPrefix("audio") || id == "network" || id == "cueTemplates"
-                || id.hasPrefix("video") || id.hasPrefix("midi") || id == "collaboration"
+                || id.hasPrefix("video") || id.hasPrefix("midi") || id == "collaboration" || id == "audition"
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }

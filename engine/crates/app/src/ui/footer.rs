@@ -9,7 +9,10 @@ use crate::ui::theme::semibold;
 use std::time::Duration;
 
 use eframe::egui::{self, Align, Color32, FontId, Layout, Rect, Ui, UiBuilder, pos2, vec2};
-use openlab_core::protocol::{DeviceState, MediaCopyReport, OutputState, SystemStatus};
+use openlab_core::protocol::{
+    DeviceState, MediaCopyReport, OutputState, SystemStatus, WireWarning,
+};
+use openlab_core::{AuditionOutput, AuditionRow};
 
 use super::actions::Action;
 use super::controls::{self, Bezel, Button, Segment, Size};
@@ -288,8 +291,13 @@ fn middle(view: &View<'_>) -> Vec<Part> {
     let look = view.look;
     let store = &view.doc.store;
     let workspace = store.workspace();
+    // Always audition's words take the cue count's place, so that they stand whole in a narrow
+    // window.
+    let audition = audition_text(store);
     let mut parts = vec![Part {
-        text: {
+        text: if let Some(words) = &audition {
+            words.clone()
+        } else {
             let carts = workspace.cue_lists.iter().filter(|l| l.is_cart()).count();
             strings::cue_count(
                 store.index().len(),
@@ -298,10 +306,18 @@ fn middle(view: &View<'_>) -> Vec<Part> {
             )
         },
         // A secondary label's words, as the Mac's (FooterBar.swift:85).
-        colour: look.label_dim,
+        colour: if audition.is_some() {
+            look.blue
+        } else {
+            look.label_dim
+        },
         icon: None,
-        font: FontId::proportional(SMALL),
-        tip: None,
+        font: if audition.is_some() {
+            semibold(SMALL)
+        } else {
+            FontId::proportional(SMALL)
+        },
+        tip: audition.map(|words| format!("{words}\n{}", strings::FOOTER_AUDITION_TIP)),
         opens_warnings: false,
     }];
     if view.doc.is_remote() {
@@ -367,6 +383,68 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         });
     }
     parts
+}
+
+/// The most of a patch's name the words show, alone and beside the kinds that go out in the show:
+/// at the least window they stand whole.
+const AUDITION_NAME: usize = 24;
+const AUDITION_NAME_BESIDE_KINDS: usize = 12;
+
+/// While always audition is on: that it is, which kinds of cue go out in the show all the same, and
+/// where the sound of an audition goes, with what the engine says of that patch.
+pub(super) fn audition_text(store: &crate::store::Store) -> Option<String> {
+    if !store.always_audition() {
+        return None;
+    }
+    let workspace = store.workspace();
+    let outputs = workspace.settings.audition;
+    let kinds: Vec<AuditionRow> = (outputs.rows().into_iter())
+        .filter(|row| row.in_show())
+        .collect();
+    // Sound alone in the show is the first choice of a new workspace: said as where it goes.
+    let others = kinds
+        .iter()
+        .any(|r| !matches!(r, AuditionRow::Audio { .. }));
+    let in_show = || {
+        let words: Vec<&str> = kinds.iter().map(|r| strings::audition_kind(*r)).collect();
+        words.join(", ")
+    };
+    let place = match outputs.audio {
+        AuditionOutput::Unchanged if others => {
+            return Some(strings::footer_audition_in_show(&in_show(), None));
+        }
+        AuditionOutput::Unchanged => strings::FOOTER_AUDITION_SHOW.to_owned(),
+        AuditionOutput::None => strings::FOOTER_AUDITION_NONE.to_owned(),
+        AuditionOutput::Patch(id) => {
+            let patch = workspace.patches.iter().find(|p| p.id == id);
+            let name = patch.map_or("", |p| p.name.as_str());
+            let name = if name.is_empty() {
+                strings::settings::UNTITLED_PATCH
+            } else {
+                name
+            };
+            let most = if others {
+                AUDITION_NAME_BESIDE_KINDS
+            } else {
+                AUDITION_NAME
+            };
+            let name = super::warnings::middle_cut(name, most);
+            let away = store.warnings.iter().any(|w| {
+                matches!(w, WireWarning::Notice { code, patch, .. }
+                    if code == "audition_output_missing" && *patch == Some(id))
+            });
+            if away {
+                strings::footer_audition_away(&name)
+            } else {
+                name
+            }
+        }
+    };
+    Some(if others {
+        strings::footer_audition_in_show(&in_show(), Some(&place))
+    } else {
+        strings::footer_audition(&place)
+    })
 }
 
 /// The newest notice still up: the workspace's own or the window's, whichever came last.

@@ -179,7 +179,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             .iter()
             .map(|c| TransportAction::Preview {
                 cue: c.id,
-                audition: false,
+                audition: view.doc.store.always_audition(),
             })
             .collect();
         view.out.push(Do::Transport(actions));

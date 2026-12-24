@@ -162,10 +162,8 @@ pub struct App {
     bring_forward: Option<DocKey>,
     /// Workspaces being opened.
     opening: usize,
-    /// Cue hotkeys held down.
+    /// The keys held down and what each started.
     held: keys::Held,
-    /// The GO key is down.
-    go_down: bool,
     /// Cues were copied by this app since it started. The empty tile's Paste is greyed until
     /// then: the system's clipboard is not read every frame to know whether it holds cues.
     copied: bool,
@@ -257,7 +255,6 @@ impl App {
             bring_forward: None,
             opening: 0,
             held: keys::Held::default(),
-            go_down: false,
             copied: false,
             started: Instant::now(),
             launcher_open: false,
@@ -1131,12 +1128,9 @@ impl App {
 
     /// Lets go of every held key once no workspace window has the keys, so none hears its key-up.
     fn let_go(&mut self) {
-        if let Some(up) = self.held.end_frame() {
-            self.go_down = false;
-            for hotkey in up {
-                self.client
-                    .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up, None);
-            }
+        for hotkey in self.held.end_frame() {
+            self.client
+                .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up, None);
         }
     }
 
