@@ -135,7 +135,7 @@ impl SlotIndex {
         if old.parent != new.parent {
             if let Some(group) = old.parent {
                 self.children.remove(&(group, id));
-                left = self.busy_child(group, None).is_none().then_some(group);
+                left = self.busy_child(group).is_none().then_some(group);
             }
             if let Some(group) = new.parent {
                 self.children.insert((group, id));
@@ -168,10 +168,9 @@ impl SlotIndex {
             .map(|(_, id)| *id)
     }
 
-    /// One of them that is neither the group itself nor `but`.
-    pub fn busy_child(&self, group: CueId, but: Option<CueId>) -> Option<CueId> {
-        self.children(group)
-            .find(|id| *id != group && Some(*id) != but)
+    /// One of them that is not the group itself.
+    pub fn busy_child(&self, group: CueId) -> Option<CueId> {
+        self.children(group).find(|id| *id != group)
     }
 
     pub fn groups(&self) -> impl Iterator<Item = CueId> + '_ {

@@ -111,7 +111,7 @@ impl CueEngine {
     /// id (a duplicate id in an invalid workspace) does not count, or the group would keep
     /// itself running.
     pub(super) fn any_busy_child(&self, group: CueId) -> bool {
-        !self.runs_no_children(group) && self.slots.has_child(group)
+        !self.runs_no_children(group) && self.slots.has_child(group, &[])
     }
 
     /// The run of `cue` is no group's, so no run started in it. Told without looking at the other

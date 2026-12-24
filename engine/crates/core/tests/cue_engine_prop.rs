@@ -2853,7 +2853,10 @@ impl Run {
                 )
             });
             let mut previewed = self.engine.previewing();
-            let fading = previewed.any(|cue| !self.engine.is_previewing(cue));
+            // A cue previewed afresh since counts as previewing: that one's fade shows by its voice.
+            let mut voices = self.sim.voices.values();
+            let fading = previewed.any(|cue| !self.engine.is_previewing(cue))
+                || voices.any(|v| v.preview && (v.has_pending_stop() || v.stop_end.is_some()));
             prop_assert!(
                 owner || fading || self.lets_ring(false) || self.lets_ring(true),
                 "a deadline with no cue to own it"
@@ -6094,4 +6097,32 @@ fn a_playlist_loaded_again_before_its_span_marks_its_child() {
     if let Err(e) = invariants(&case) {
         panic!("{e}");
     }
+}
+/// The operator previews a cue, panics, and previews the cue again while its first preview fades out:
+/// the end of that fade is a deadline of the engine's though the cue counts as previewing.
+#[test]
+fn a_cue_previewed_again_while_a_panic_fades_its_first_preview_out() {
+    let step = |op, a| Step { dt: 0, op, a, b: 0 };
+    let sound = Spec {
+        kind: 27,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    invariants(&Case {
+        specs: vec![sound],
+        steps: vec![step(25, 84), step(20, 0), step(25, 0)],
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    })
+    .unwrap();
 }
