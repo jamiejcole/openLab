@@ -14718,6 +14718,7 @@ fn a_saved_workspace_reopens_with_its_routes_regions_and_each_routes_display() {
     s.open_doc(openlab_engine::control::DocSource::Open {
         path: path.clone(),
         recovery: None,
+        standby: None,
     })
     .unwrap();
     s.settle_stages();
@@ -14816,6 +14817,7 @@ fn a_damaged_routes_and_regions_show_file_opens_repaired_and_plays() {
     s.open_doc(openlab_engine::control::DocSource::Open {
         path,
         recovery: None,
+        standby: None,
     })
     .unwrap();
     s.settle_stages();
