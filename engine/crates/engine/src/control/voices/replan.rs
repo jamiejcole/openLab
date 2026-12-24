@@ -401,6 +401,39 @@ pub(super) fn clear_of_seams(
     }
 }
 
+/// Whether playing voice `o`, with an edited plan of its cue to follow, plays the same frames by
+/// that plan as by its own for `frames` (master clock) after `at`: followed so much later, the
+/// edit is heard as if followed at `at`. Never while a Fade cue has its rate.
+pub(super) fn is_clear(o: &VoiceRec, at: SampleTime, frames: u64, env: &Env<'_>) -> bool {
+    if o.line.is_some() || o.wish.is_some() {
+        return false;
+    }
+    let frames = o.scale.local(frames);
+    match (replan_plan(o, at, env), move_plan(o, at)) {
+        (Some(new), Some(own)) => stretches(&new.table, frames) == stretches(&own.table, frames),
+        _ => false,
+    }
+}
+
+/// The stretches of the file (start and length) the first `frames` of `table` play.
+fn stretches(table: &[Slice], frames: u64) -> Vec<(u64, u64)> {
+    let mut left = frames;
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for s in table.iter().filter(|s| s.frames > 0) {
+        let mut plays = plays_of(s);
+        while left > 0 && plays != Some(0) {
+            let len = s.frames.min(left);
+            match out.last_mut() {
+                Some((start, n)) if *start + *n == s.start => *n += len,
+                _ => out.push((s.start, len)),
+            }
+            left -= len;
+            plays = plays.map(|n| n - 1);
+        }
+    }
+    out
+}
+
 /// The plan of a move of voice `o` on sample `swap`: its cue's edited plan when there is one
 /// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]); at the rate a
 /// Fade cue has its run at by then.

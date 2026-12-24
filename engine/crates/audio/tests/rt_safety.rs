@@ -78,6 +78,7 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
             ];
             v.fade_out = Fade::new(700, curves[id as usize % 5]);
         }
+        v.show = u64::from(id >= 48);
         send_start(&mut ctl, id * 7, v);
         // A slip each way, taken by varispeed over the segments that follow.
         ctl.send(
@@ -93,14 +94,6 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 voice: VoiceId(id),
                 fade: Fade::new(300, Curve::Linear),
                 ring: id % 2 == 0,
-            },
-        );
-        // The sweep of a show, late among them.
-        ctl.send(
-            2_000 + id,
-            CommandKind::StopShow {
-                show: id,
-                guest: false,
             },
         );
         // An end moved: ignored without a table to cut, a glide with one.
@@ -169,6 +162,15 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
             );
         }
     }
+    // The sweep of a whole show, sent after its starts: it cuts the last 16 voices while they
+    // play, some in their own fade-out, but for the 4 stopped before.
+    ctl.send(
+        2_050,
+        CommandKind::StopShow {
+            show: 1,
+            guest: false,
+        },
+    );
     let (_keep_open, starving) = open_source(1000, &[0.1; 200]);
     start(&mut ctl, 0, 100, starving, 1);
     ctl.send(
@@ -187,6 +189,7 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
 
     assert!(out.iter().all(|s| s.is_finite()));
     assert!(out.iter().any(|s| *s != 0.0));
+    assert_eq!(ctl.stray_voices(), 12, "the sweep reached the voices");
     let ev = events(&mut ctl);
     let finished = ev
         .iter()
