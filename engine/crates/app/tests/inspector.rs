@@ -4471,6 +4471,285 @@ fn t5_esc_ends_the_drag_of_a_list() {
     assert_eq!(aimed_at(&s, 0), None);
 }
 
+/// The lists' and carts' names in the workspace's order, as the sidebar's rows are read down it.
+fn list_order(s: &Screen) -> Vec<String> {
+    let lists = &s.store().workspace().cue_lists;
+    let names: Vec<_> = lists.iter().map(|l| l.name.clone()).collect();
+    let tops: Vec<_> = names.iter().map(|n| list_row(s, n).y).collect();
+    assert!(tops.is_sorted(), "drawn in that order: {tops:?}");
+    names
+}
+
+/// The height of the line that shows where a carried list goes; `None` with none drawn.
+fn place_line(s: &Screen) -> Option<f32> {
+    let left = s.at(strings::NEW_LIST).left() - 1.0;
+    s.h.output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, stroke } => (stroke.width == 2.0
+                && points[0].x > left
+                && points[0].y == points[1].y
+                && points[1].x - points[0].x > 100.0)
+                .then_some(points[0].y),
+            _ => None,
+        })
+}
+
+/// Picks a sidebar list up and holds it at `to`.
+fn hold_list(s: &mut Screen, name: &str, to: egui::Pos2) {
+    let from = list_row(s, name);
+    s.point(from);
+    s.button(from, true);
+    for part in [0.3, 0.6, 1.0] {
+        s.point(from + (to - from) * part);
+    }
+    s.frame();
+}
+
+/// A list or cart is dragged up or down the sidebar to where the line shows, the ends too: one
+/// undo step. The list on screen, the playheads, GO's list and what plays stay.
+#[test]
+fn a_list_is_dragged_to_another_place_in_the_sidebar() {
+    let mut s = with_lists(&["Wait", "Memo"]);
+    let waiting = row(&s, 0).id;
+    s.edit(Command::SetCueProperty {
+        id: waiting,
+        property: CueProperty::Duration { value: 60.0 },
+    });
+    let main = s.window().list;
+    let first = s.store().list(main).unwrap().name.clone();
+    select(&mut s, &[0]);
+    s.key(PLAIN, Key::Space);
+    s.advance(1.0);
+    assert_eq!(s.store().state(waiting).state, WireCueState::Running);
+    let kept = |s: &Screen| {
+        let store = s.store();
+        assert_eq!(store.state(waiting).state, WireCueState::Running);
+        let heads = [main, EFFECTS, SPOTS].map(|l| store.playhead(l));
+        (s.window().list, store.go_from(main), heads, s.selected())
+    };
+    let before = kept(&s);
+    let half = egui::vec2(0.0, 9.0);
+
+    // Up to the top.
+    let top = list_row(&s, &first) - half;
+    hold_list(&mut s, "Spots", top);
+    let line = place_line(&s).expect("a line shows where");
+    assert!((line - top.y).abs() < 4.0, "{line} for {top:?}");
+    s.button(top, false);
+    s.settle();
+    assert_eq!(list_order(&s), ["Spots", first.as_str(), "Effects"]);
+    assert_eq!(kept(&s), before);
+    assert_eq!(place_line(&s), None);
+
+    // Down one, and to the end, in the empty room under the last.
+    let below = list_row(&s, &first) + half;
+    carry_list(&mut s, "Spots", below);
+    assert_eq!(list_order(&s), [first.as_str(), "Spots", "Effects"]);
+    let end = list_row(&s, "Effects") + egui::vec2(0.0, 60.0);
+    carry_list(&mut s, &first, end);
+    assert_eq!(list_order(&s), ["Spots", "Effects", first.as_str()]);
+    assert_eq!(kept(&s), before);
+
+    // Each was one step.
+    undo(&mut s);
+    s.settle();
+    assert_eq!(list_order(&s), [first.as_str(), "Spots", "Effects"]);
+    undo(&mut s);
+    undo(&mut s);
+    s.settle();
+    assert_eq!(list_order(&s), [first.as_str(), "Effects", "Spots"]);
+    s.key(CONTROL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(list_order(&s), ["Spots", first.as_str(), "Effects"]);
+    assert_eq!(kept(&s), before);
+}
+
+/// Let go where it stands, outside the lists, after Esc, or with the other button, a list stays;
+/// nothing is an edit. In Show Mode it is not picked up, and one held as Show Mode comes on is
+/// let go.
+#[test]
+fn a_carried_list_that_lands_nowhere_changes_nothing() {
+    use openlab_app::ui::actions::Action;
+    let mut s = with_lists(&["Memo"]);
+    let before = s.store().workspace().clone();
+    let revision = s.store().revision();
+    let same = |s: &Screen, what: &str| {
+        assert_eq!(*s.store().workspace(), before, "{what}");
+        assert_eq!(s.store().revision(), revision, "{what}");
+        assert!(s.window().new_drag.is_none(), "{what}");
+        assert_eq!(place_line(s), None, "{what}");
+    };
+    let effects = list_row(&s, "Effects");
+    let up = list_row(&s, "Spots") + egui::vec2(0.0, 8.0);
+    for dy in [-9.0, 9.0] {
+        let at = effects + egui::vec2(0.0, dy);
+        carry_list(&mut s, "Effects", at);
+        same(&s, "where it stands");
+    }
+    let tabs = s.at(strings::NEW_LIST).center();
+    for at in [tabs, cell_at(&s, 0, Field::Name)] {
+        hold_list(&mut s, "Effects", at);
+        assert_eq!(place_line(&s), None, "{at:?}");
+        s.button(at, false);
+        s.settle();
+        same(&s, "outside the lists");
+    }
+
+    hold_list(&mut s, "Effects", up);
+    assert!(place_line(&s).is_some());
+    s.key(PLAIN, Key::Escape);
+    assert_eq!(place_line(&s), None);
+    s.button(up, false);
+    s.settle();
+    same(&s, "Esc");
+
+    hold_list(&mut s, "Effects", up);
+    for pressed in [true, false] {
+        s.h.event(egui::Event::PointerButton {
+            pos: up,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: PLAIN,
+        });
+        s.frame();
+    }
+    assert!(!s.shows(strings::RENAME), "no menu while it is carried");
+    assert!(place_line(&s).is_some(), "still held");
+    s.key(PLAIN, Key::Escape);
+    s.button(up, false);
+    s.settle();
+    same(&s, "the other button");
+
+    // Show Mode comes on under the drag, from elsewhere.
+    hold_list(&mut s, "Effects", up);
+    let on = openlab_core::protocol::Request::SetShowMode { on: true };
+    let key = s.window().key;
+    s.h.state_mut().client.tell(key, on);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.frame();
+    assert_eq!(place_line(&s), None);
+    s.button(up, false);
+    s.settle();
+    same(&s, "Show Mode came on");
+    hold_list(&mut s, "Effects", up);
+    assert_eq!(place_line(&s), None);
+    s.button(up, false);
+    s.settle();
+    same(&s, "in Show Mode");
+    s.click(strings::action(Action::EditMode));
+    s.settle();
+    carry_list(&mut s, "Effects", up);
+    assert_eq!(list_order(&s)[2], "Effects", "and in Edit Mode it moves");
+}
+
+/// An open list goes with the cues shown under it: a place is above it or below its last cue,
+/// never between them. A cue dragged from the list or a type over the lists moves none.
+#[test]
+fn a_list_is_put_above_or_below_an_open_list_never_in_it() {
+    let mut s = with_lists(&["Memo", "Memo", "Memo", "Memo"]);
+    let main = s.window().list;
+    let first = s.store().list(main).unwrap().name.clone();
+    s.click(&strings::sidebar_open_list(&first));
+    s.settle();
+    let head = list_row(&s, &first);
+    let cue_row = |n: f32| head + egui::vec2(0.0, 20.0 * n);
+    assert!((list_row(&s, "Effects").y - cue_row(5.0).y).abs() < 1.0);
+    for (at, line) in [(1.0, -10.0), (4.0, 90.0)] {
+        hold_list(&mut s, "Spots", cue_row(at));
+        let shown = place_line(&s).unwrap();
+        assert!((shown - (head.y + line)).abs() < 2.0, "{shown} at {at}");
+        s.key(PLAIN, Key::Escape);
+        s.button(cue_row(at), false);
+        s.settle();
+    }
+    carry_list(&mut s, "Spots", cue_row(1.0));
+    assert_eq!(list_order(&s), ["Spots", first.as_str(), "Effects"]);
+    // The open one itself, with its cues.
+    let end = list_row(&s, "Effects") + egui::vec2(0.0, 8.0);
+    carry_list(&mut s, &first, end);
+    assert_eq!(list_order(&s), ["Spots", "Effects", first.as_str()]);
+    assert_eq!(s.store().list(main).unwrap().cues.len(), 4);
+    assert!(s.window().sidebar_open.contains(&main));
+
+    let before = s.store().workspace().clone();
+    let to = list_row(&s, "Effects");
+    s.drag(cell_at(&s, 1, Field::Name), to);
+    assert_eq!(*s.store().workspace(), before, "a cue is no list");
+    assert_eq!(place_line(&s), None);
+}
+
+/// Another person's edits to the lists while one is carried: it goes where the line is among the
+/// lists there are now, and one deleted meanwhile goes nowhere.
+#[test]
+fn the_lists_change_while_one_is_carried() {
+    let mut s = with_lists(&["Memo"]);
+    let first = s.store().workspace().cue_lists[0].name.clone();
+    let at = list_row(&s, "Effects") - egui::vec2(0.0, 9.0);
+    hold_list(&mut s, "Spots", at);
+    let new = CueListId(uuid::Uuid::from_u128(77));
+    s.edit(Command::AddCueList {
+        index: 0,
+        id: new,
+        name: "Preset".into(),
+    });
+    s.frame();
+    let line = place_line(&s).expect("still carried");
+    let (above, below) = (list_row(&s, "Preset"), list_row(&s, &first));
+    assert!(above.y < line && line < below.y, "{line}");
+    s.button(at, false);
+    s.settle();
+    let order = ["Preset", "Spots", first.as_str(), "Effects"];
+    assert_eq!(list_order(&s), order);
+
+    let top = list_row(&s, "Preset") - egui::vec2(0.0, 9.0);
+    hold_list(&mut s, "Spots", top);
+    s.edit(Command::RemoveCueList { id: SPOTS });
+    s.frame();
+    assert_eq!(place_line(&s), None);
+    let before = s.store().workspace().clone();
+    s.button(top, false);
+    s.settle();
+    assert_eq!(*s.store().workspace(), before);
+}
+
+/// More lists than the sidebar shows, in the least window: held at the foot the lists scroll until
+/// the last, held at the top until the first, and a list goes to either end.
+#[test]
+fn the_sidebar_scrolls_while_a_list_is_carried_in_the_least_window() {
+    let mut s = with_lists(&["Memo"]);
+    for n in 0..30u128 {
+        s.edit(Command::AddCueList {
+            index: 3,
+            id: CueListId(uuid::Uuid::from_u128(500 + n)),
+            name: format!("Extra {n}"),
+        });
+    }
+    s.h.set_size(MIN_SIZE);
+    s.frame();
+    s.settle();
+    let first = s.store().workspace().cue_lists[0].name.clone();
+    let foot = s.at(strings::NEW_LIST).top() - 8.0;
+    let top = s.at(&strings::lists_tab(32, 1)).bottom() + 8.0;
+    let x = list_row(&s, "Effects").x;
+    for (name, y, last) in [("Effects", foot - 6.0, true), ("Effects", top + 6.0, false)] {
+        let to = egui::pos2(x, y);
+        hold_list(&mut s, name, to);
+        for _ in 0..240 {
+            s.frame();
+        }
+        let line = place_line(&s).expect("the end's line");
+        assert!((top - 1.0..=foot + 1.0).contains(&line), "{line}");
+        s.button(to, false);
+        s.settle();
+        let lists = &s.store().workspace().cue_lists;
+        let end = if last { lists.last() } else { lists.first() };
+        assert_eq!(end.unwrap().name, name);
+    }
+    assert_eq!(s.store().workspace().cue_lists[1].name, first);
+}
+
 #[test]
 fn t6_a_devamp_and_a_target_cue_refuse_a_list() {
     let mut s = with_lists(&["Devamp", "Target"]);

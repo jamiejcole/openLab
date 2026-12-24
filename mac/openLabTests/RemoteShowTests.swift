@@ -453,6 +453,28 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
     }
 
+    /// A list of another computer's show: with View only it is not picked up, with Edit its new place is in both.
+    func testARemoteShowsListsArePutInOrderOnlyWithEdit() async throws {
+        let (host, remote) = try await joined()
+        let second = ModelID(UUID().uuidString.lowercased())
+        guard case .success = await host.store.send(command: .addCueList(id: second, name: "Second", index: 1)) else {
+            return XCTFail("add list")
+        }
+        let side = remote.sidebar
+        remote.setVisible(.sidebar, true)
+        remote.window?.layoutIfNeeded()
+        await assertEventually { side.listTable.numberOfRows == 2 }
+        XCTAssertNil(side.tableView(side.listTable, pasteboardWriterForRow: 1))
+        try await give(host, edit: true, control: false, seenBy: remote)
+        await assertEventually { !side.listEditLocked }
+        let item = side.tableView(side.listTable, pasteboardWriterForRow: 1) as? NSPasteboardItem
+        let drag = ToolbarDrag(
+            try XCTUnwrap(item), from: side.listTable, at: side.listTable.convert(NSPoint(x: 40, y: 2), to: nil))
+        XCTAssertTrue(side.tableView(side.listTable, acceptDrop: drag, row: 0, dropOperation: .above))
+        await assertEventually { host.store.model?.cueLists.first?.id == second }
+        await assertEventually { side.lists.first?.id == second }
+    }
+
     func testWithControlSpaceStartsTheCueOnTheHostAndEscapeStopsIt() async throws {
         let (host, remote) = try await joined(control: true)
         XCTAssertTrue(remote.masthead.goButton.isEnabled)

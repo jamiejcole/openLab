@@ -30,7 +30,7 @@ use openlab_core::protocol::{
     ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
     WireCueState,
 };
-use openlab_core::{CollabRights, Command, CueProperty, MediaRef};
+use openlab_core::{CollabRights, Command, CueListId, CueProperty, MediaRef};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -1000,6 +1000,45 @@ fn a_remote_lists_own_triggers_are_read_with_view_only_edited_with_edit_and_its_
     assert_eq!(pair.laptop.strip(), words::HOTKEY);
     pair.booth.settle();
     assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
+}
+
+/// A list dragged in the sidebar of another computer's show: with View only it is not picked up,
+/// with Edit it is in its new place on both.
+#[test]
+fn a_remote_shows_lists_are_put_in_order_only_with_edit() {
+    let mut pair = Pair::joined(false, false);
+    let first = pair.booth.window().list;
+    let second = CueListId(uuid::Uuid::from_u128(900));
+    pair.booth.edit(Command::AddCueList {
+        index: 1,
+        id: second,
+        name: "Effects".into(),
+    });
+    let order = |s: &Screen| -> Vec<_> {
+        let lists = &s.store().workspace().cue_lists;
+        lists.iter().map(|l| l.id).collect()
+    };
+    pair.until("the list in both", |_, l| order(l) == [first, second]);
+    pair.laptop.key(CTRL, Key::L);
+    pair.laptop.settle();
+    let name = pair.laptop.store().list(first).unwrap().name.clone();
+    let from = pair.laptop.by_role(Role::ListItem, "Effects").unwrap();
+    let to = pair.laptop.by_role(Role::ListItem, &name).unwrap() - egui::vec2(0.0, 8.0);
+    pair.laptop.drag(from, to);
+    pair.booth.settle();
+    assert_eq!(order(&pair.laptop), [first, second]);
+    assert_eq!(order(&pair.booth), [first, second]);
+
+    pair.booth.key(CTRL, Key::Comma);
+    pair.booth.settle();
+    let edit = words::of_computer(words::EDIT, "Laptop");
+    let at = pair.booth.by_role(Role::CheckBox, &edit).unwrap();
+    pair.booth.click_at(at, NONE);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
+    pair.laptop.drag(from, to);
+    pair.until("the new order in both", |b, l| {
+        order(l) == [second, first] && order(b) == [second, first]
+    });
 }
 
 /// With the link down the sidebar's pointer on the list GO is on is an outline, as the cue list's.

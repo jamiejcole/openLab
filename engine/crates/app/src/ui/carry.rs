@@ -12,12 +12,13 @@ use openlab_core::CueListId;
 
 use super::window::Window;
 
-/// What is carried to a cue list from outside it.
+/// What is carried to a cue list from outside it, or up and down the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cargo {
     /// The type of a new cue, from the toolbar or the toolbox.
     Kind(&'static str),
-    /// A cue list or cart, from the sidebar: a target for the cue it is let go on.
+    /// A cue list or cart, from the sidebar: a target for the cue it is let go on, or put in another
+    /// place among the lists.
     List(CueListId),
 }
 

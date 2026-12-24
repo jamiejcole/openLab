@@ -518,7 +518,7 @@ fn band_colour(at: usize, look: &Look) -> Color32 {
     }
 }
 
-fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
+pub(super) fn scroll_while_dragging(ui: &mut Ui, view: &View<'_>, area: Rect) {
     if view.win.drag.is_none() && view.win.new_drag.is_none() {
         return;
     }
@@ -599,14 +599,21 @@ fn drop_line(ui: &Ui, view: &View<'_>, area: Rect, drop: Option<&Drop>) {
         line: Some((x, y)), ..
     }) = drop
     {
-        let painter = ui.painter_at(area);
-        let accent = view.look.accent;
-        painter.circle_stroke(pos2(*x + 3.0, *y), 3.0, Stroke::new(2.0, accent));
-        painter.line_segment(
-            [pos2(*x + 6.0, *y), pos2(area.right(), *y)],
-            Stroke::new(2.0, accent),
-        );
+        insertion_line(&ui.painter_at(area), pos2(*x, *y), &view.look);
     }
+}
+
+/// The line itself, from `from` to the right edge of what `painter` draws in.
+pub(super) fn insertion_line(painter: &Painter, from: Pos2, look: &Look) {
+    let stroke = Stroke::new(2.0, look.accent);
+    painter.circle_stroke(from + vec2(3.0, 0.0), 3.0, stroke);
+    painter.line_segment(
+        [
+            from + vec2(6.0, 0.0),
+            pos2(painter.clip_rect().right(), from.y),
+        ],
+        stroke,
+    );
 }
 
 /// The header: each column's title in its own cell, a short line between columns, a mark after
@@ -1901,7 +1908,7 @@ fn drop_on(
         painter.rect_stroke(frame, 5.0, Stroke::new(2.0, accent), StrokeKind::Middle);
     };
     if let Some(Cargo::List(list)) = view.win.new_drag {
-        // A list is only ever a target (Q1901): anywhere but on such a cell nothing would happen.
+        // Here a list is only ever a target (Q1901): anywhere but on such a cell nothing would happen.
         let list = Target::List(store.list(list)?);
         let on_cell = p.x >= columns.target.0 && p.x < columns.target.1;
         if !on_cell || cues::target_problem(cue, list).is_some() {

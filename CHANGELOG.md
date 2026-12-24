@@ -6,6 +6,7 @@ format may change between releases, and openLab is not yet meant for production 
 
 ## Unreleased
 
+- Cue lists and carts can be put in another order: drag one up or down in the sidebar.
 - Templates for whole workspaces: save a workspace as a template, open a new copy of one, choose the
   default, rename and delete (File menu and the launcher's Templates tab). A right click on a template also shows its
   file in Finder or Explorer and exports a copy. An untouched copy survives an engine crash.
