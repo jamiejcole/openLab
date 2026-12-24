@@ -4335,7 +4335,13 @@ fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
         now += step.dt;
         let all = all_ids(&ws);
         let Some(cue) = all.get(usize::from(*a) % all.len().max(1)).copied() else {
-            history.undo(&mut ws).unwrap();
+            // No cue left: a delete is taken back. Told as any undo is, for the next edit names only
+            // its own cues.
+            if let Some(undone) = history.peek_undo().map(|c| c.footprint()) {
+                history.undo(&mut ws).unwrap();
+                engine.model_changed_cues(&undone);
+                last = Some(ws.clone());
+            }
             continue;
         };
         let seconds = f64::from(*b % 40) * 0.05;
@@ -4399,6 +4405,42 @@ fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
         }
     }
     Ok(())
+}
+
+/// The last cue deleted, the delete undone, and one of the cues it brought back deleted, with no call
+/// of the engine between the last two: it follows both edits.
+#[test]
+fn an_undo_of_the_last_delete_is_told_before_the_next_edit() {
+    let spec = |kind, level| Spec {
+        kind,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let step = Step {
+        dt: 0,
+        op: 1,
+        a: 0,
+        b: 0,
+    };
+    // A Group with a memo in it.
+    let case = Case {
+        specs: vec![spec(4, 0), spec(0, 1)],
+        steps: vec![step; 3],
+        lookahead: 0,
+        min_go: 0,
+        panic: 0,
+    };
+    // Delete the Group; nothing is left, so undo; delete the memo.
+    deadlines_in_order(&case, &[(5, 0, 0), (0, 0, 0), (5, 1, 0)]).unwrap();
 }
 
 fn fade_of(duration: f64) -> FadeSpec {
