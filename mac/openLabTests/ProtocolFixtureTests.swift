@@ -490,11 +490,11 @@ final class ProtocolFixtureTests: XCTestCase {
             effects.kinds.map(\.kind),
             [
                 "eq", "compressor", "delay", "reverb", "colour", "exposure", "gamma", "tint", "invert",
-                "temperature", "key", "shutter",
+                "temperature", "key", "shutter", "blur", "sharpen", "bloom", "shadow",
             ])
         XCTAssertEqual(
             effects.kinds.map(\.medium),
-            Array(repeating: "sound", count: 4) + Array(repeating: "picture", count: 8))
+            Array(repeating: "sound", count: 4) + Array(repeating: "picture", count: 12))
         let tint = try XCTUnwrap(effects.kinds.first { $0.kind == "tint" }).params
         XCTAssertEqual(tint.filter { $0.group == "colour" }.map(\.key), ["red", "green", "blue"])
         let eq = try XCTUnwrap(effects.kinds.first).params

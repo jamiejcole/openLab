@@ -12,7 +12,11 @@ enum EffectMedium: String, CaseIterable, Sendable {
     var named: [String] {
         switch self {
         case .sound: return ["eq", "compressor", "delay", "reverb"]
-        case .picture: return ["colour", "exposure", "gamma", "tint", "invert", "temperature", "key", "shutter"]
+        case .picture:
+            return [
+                "colour", "exposure", "gamma", "tint", "invert", "temperature", "key", "shutter", "blur", "sharpen",
+                "bloom", "shadow",
+            ]
         }
     }
 }

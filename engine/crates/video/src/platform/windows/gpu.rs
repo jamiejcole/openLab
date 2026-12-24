@@ -42,7 +42,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
 };
 use windows::core::{BOOL, PCSTR, s};
 
-use crate::effects::{self, ChainBytes};
+use crate::effects::{self, AreaBytes, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
 use crate::platform::building::Building;
 use crate::platform::paint::{
@@ -621,26 +621,45 @@ fn runs_look_shaders(d3d: &ID3D11Device) -> bool {
     level.0 >= D3D_FEATURE_LEVEL_11_0.0
 }
 
-/// The shaders drawing a picture with its effects and blend mode.
-struct LookShaders {
+/// A vertex and a pixel shader made together.
+struct Shaders {
     vertex: ID3D11VertexShader,
     fragment: ID3D11PixelShader,
 }
 
+/// The shaders drawing pictures with effects and blend modes.
+struct LookShaders {
+    /// A picture with the effects of its single pixels and its blend mode.
+    look: Shaders,
+    /// A pass of an effect that reads a pixel's surroundings.
+    area: Shaders,
+}
+
 impl LookShaders {
-    /// From the Direct3D text `source`, on `d3d`.
-    fn build(d3d: &ID3D11Device, source: &str) -> Result<Self, String> {
+    /// From the Direct3D texts of the two, on `d3d`.
+    fn build(d3d: &ID3D11Device, look: &str, area: &str) -> Result<Self, String> {
         // Asked again: this may be the card that came in another's place.
         if !runs_look_shaders(d3d) {
             return Err("this computer's graphics card is too old for them (Direct3D 11)".into());
         }
+        Ok(Self {
+            look: Shaders::build(d3d, look, [s!("effects_vertex"), s!("effects_fragment")])?,
+            area: Shaders::build(d3d, area, [s!("area_vertex"), s!("area_fragment")])?,
+        })
+    }
+}
+
+impl Shaders {
+    /// From the Direct3D text `source` with its entry points for vertices and pixels.
+    fn build(d3d: &ID3D11Device, source: &str, entries: [PCSTR; 2]) -> Result<Self, String> {
         let failed = |e: windows::core::Error| format!("could not make the effects shader: {e}");
+        let [vertices, pixels] = entries;
         let (mut vertex, mut fragment) = (None, None);
-        let code = compile(source, s!("effects_vertex"), s!("vs_5_0"))?;
+        let code = compile(source, vertices, s!("vs_5_0"))?;
         // SAFETY: bytecode the compiler just made for a vertex shader; the device may be used
         // from any thread (it was not made single-threaded).
         unsafe { d3d.CreateVertexShader(&code, None, Some(&mut vertex)) }.map_err(failed)?;
-        let code = compile(source, s!("effects_fragment"), s!("ps_5_0"))?;
+        let code = compile(source, pixels, s!("ps_5_0"))?;
         // SAFETY: as above, for a pixel shader.
         unsafe { d3d.CreatePixelShader(&code, None, Some(&mut fragment)) }.map_err(failed)?;
         Ok(Self {
@@ -662,6 +681,7 @@ pub struct Gpu {
     quad_data: ID3D11Buffer,
     blend_data: ID3D11Buffer,
     look_data: ID3D11Buffer,
+    area_data: ID3D11Buffer,
     /// Draws pictures with effects or a blend mode; `None`: not asked for.
     look_shaders: Option<Building<LookShaders>>,
     /// Smooth, then nearest-neighbour.
@@ -770,6 +790,7 @@ impl Gpu {
             quad_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[quad], true)?,
             blend_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[blend], true)?,
             look_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[ChainBytes::default()], true)?,
+            area_data: device.buffer(D3D11_BIND_CONSTANT_BUFFER, &[AreaBytes::default()], true)?,
             look_shaders: None,
             samplers,
             over: made(over, "a blend state")?,
@@ -795,7 +816,9 @@ impl Gpu {
 
     pub fn build_effects_from(&mut self, source: &'static str) {
         let d3d = self.device().d3d.clone();
-        self.look_shaders = Some(Building::start(move || LookShaders::build(&d3d, source)));
+        self.look_shaders = Some(Building::start(move || {
+            LookShaders::build(&d3d, source, effects::AREA_HLSL)
+        }));
     }
 
     pub fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
@@ -883,6 +906,11 @@ impl Gpu {
                 Item::Quad(_, texture, clip)
                 | Item::Mesh { texture, clip, .. }
                 | Item::Look { texture, clip, .. } => (texture, clip),
+                Item::Area {
+                    textures: [source, _],
+                    clip,
+                    ..
+                } => (source, clip),
                 Item::Copy { from, to } => {
                     let source = drawn.ok_or("a copy from a target that cannot be read")?;
                     copy(context, source, from, to);
@@ -918,7 +946,9 @@ impl Gpu {
                     quad, chain, below, ..
                 } => {
                     let built = self.look_shaders.as_ref().and_then(Building::built);
-                    let Some(look) = built else { continue };
+                    let Some(LookShaders { look, .. }) = built else {
+                        continue;
+                    };
                     device.fill(&self.quad_data, &covered(quad, texture))?;
                     device.fill(&self.look_data, &**chain)?;
                     // SAFETY: as a plain quad's. Constant buffer 1 and texture 1 are bound for
@@ -936,6 +966,34 @@ impl Gpu {
                             Some(&[Some(texture.view.clone()), Some(below.view.clone())]),
                         );
                         context.Draw(4, 0);
+                    }
+                }
+                Item::Area {
+                    bytes,
+                    textures: [_, own],
+                    ..
+                } => {
+                    let built = self.look_shaders.as_ref().and_then(Building::built);
+                    let Some(LookShaders { area, .. }) = built else {
+                        continue;
+                    };
+                    device.fill(&self.area_data, bytes)?;
+                    // SAFETY: as a plain quad's; the vertex shader makes its corners from their
+                    // numbers alone. Neither texture is the target (`Work::new`). Constant buffer
+                    // 0 is the quads' own again after the draw.
+                    unsafe {
+                        context.RSSetScissorRects(Some(&[scissor]));
+                        context.IASetInputLayout(None);
+                        context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+                        context.VSSetShader(&area.vertex, None);
+                        context.PSSetShader(&area.fragment, None);
+                        context.PSSetConstantBuffers(0, Some(&[Some(self.area_data.clone())]));
+                        context.PSSetShaderResources(
+                            0,
+                            Some(&[Some(texture.view.clone()), Some(own.view.clone())]),
+                        );
+                        context.Draw(4, 0);
+                        context.PSSetConstantBuffers(0, Some(&[Some(self.quad_data.clone())]));
                     }
                 }
                 Item::Copy { .. } => {}

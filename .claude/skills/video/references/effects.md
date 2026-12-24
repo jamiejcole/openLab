@@ -3,9 +3,9 @@
 The model, maths, ranges, packing, shader and drawing of video effects and blend modes. Every stage host that can draw them (`Platform::draws_effects`: a graphics device, on Windows feature level 11.0) says so in its `hello`; the others play every cue plain, with a notice. Tests hold up or fail the building with `--effects held|broken` (test-support).
 - Model: `picture_effects` and `blend_mode` on Video and Text cues (core `picture.rs`), `picture_effects` on a Fade with a tick per number (`Effect::ticked`). One catalogue, core's `effects/catalogue.rs`; `effects/catalogue_tests.rs` here holds its names, order and ranges to `effects::ranges`. Modes and choices are mapped by name in `effects/look.rs`, never by place; `every_stored_choice_is_drawn_as_itself_alone` holds all of them both ways.
 - A list holds one medium's effects: `Effects::repair` removes the others. The stage host gets `Effects::drawable` alone.
-- One source for the shader: `shaders/effects.wgsl`; the same maths in Rust is the reference the tests trust (`Chain::apply`, `BlendMode::composite`). Change both together.
+- One source for each shader: `shaders/effects.wgsl` (and `area.wgsl`, below); the same maths in Rust is the reference the tests trust (`Chain::apply`, `BlendMode::composite`). Change both together.
 - `shaders/generated/` holds `naga`'s Metal and Direct3D (shader model 5.0) texts; a test fails when they are stale (`OPENLAB_WRITE_SHADERS=1` rewrites them). `naga` is a dev-dependency only.
-- Parameters are fitted to `effects::ranges` in `Effect::op` alone. An effect at its neutral values becomes no operation; `Chain::is_plain` means the plain draw is to be used, which is what keeps it bit for bit.
+- Parameters are fitted to `effects::ranges` in `Effect::op` and `Effect::area` alone. An effect at its neutral values becomes no operation; `Chain::is_plain` means the plain draw is to be used, which is what keeps it bit for bit.
 - At most 8 operations: affine colour (colour, exposure, tint, invert, temperature), power (gamma), key, shutter. Arithmetic is on stored values, on straight colour, clamped after each.
 - A mode other than Normal is blended in the shader with a copy of what is below, then drawn with the usual premultiplied "over": `below + (B - below) x alpha x opacity`. The backdrop is taken as opaque, so what draws it must be too.
 - The shader reads single texels and filters them itself (`naga`'s Direct3D samplers need more than shader model 5.0).
@@ -14,7 +14,7 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - A building that takes over `BUILD_LATE` (10 s) is told once of each picture it keeps plain (`effects_status` with `picture`): nothing else would say why. No start waits for it.
 - `effects_status` goes out when the building ends (`drawn`, `unavailable` with the reason; the stages are then drawn again) and once for a picture blended as Normal for want of room.
 - A plan of cues that are all plain (`Chain::is_plain`) is the same with and without `effects`: no pass, texture or item more.
-- Effects alone: `Item::Look` in place of the cue's quad, where the layer is drawn anyway. Metal takes its 128 bytes (`CoveredQuad`) and the 528 of `ChainBytes` inline.
+- Effects alone: `Item::Look` in place of the cue's quad, where the layer is drawn anyway. Metal takes its 128 bytes (`CoveredQuad`) and the 544 of `ChainBytes` inline.
 - A blend mode: the layer is drawn into a texture of its own, as it lands on the target pixel for pixel, then put there by one plain quad; a warped, masked or edge-blended layer has such a texture already. Its opaque black (or card) comes first, so a mode over nothing meets black, and never a stage below.
 - Before each cue that blends, `Item::Copy` copies the part it can reach to the top left of a second texture of that size (`ChainBytes::origin` says where from). Metal ends its encoder for that and goes on with a load. Both textures count in the draw's pixel bounds.
 - Pictures of one layer lie in the order their cues were started, whichever file opened first (Q1756): each start gets a `Place` as it is asked (`Pictures::place`: the sample it is dated, then its number), and every `play` carries it. A wait, a pause, a seek, a relaunch and a trial after crashes leave it alone; a pre-wait dates the start later.
@@ -30,6 +30,18 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - Tests: `platform/effect_tests.rs` (plans on a device that only counts; pixels read back against the Rust maths, on Metal here and WARP in CI), `video_cues.rs` `a_video_cues_effects_and_blend_mode_are_drawn_on_its_stage` and `pictures_are_shown_plain_while_effects_are_not_built_or_cannot_be`.
 - Ramps (`Pic::effect_ramps`, `chain_at`): by effect id and number, kept, bounded (`MAX_RAMPS` a number) and read by the clock with the geometry's own code (`take_ramp`, `ramped`), so a pause, a resume and a seek leave them alone. One for an effect the picture lacks, of another kind, or for a choice is ignored. `Pic::set_look` drops them all when the list is not the same (`PictureLook::same_effects`, the engine's test too).
 - End to end: `video_cues.rs`, its last section: every effect and mode at GO against the maths, a Fade, a live edit, crashes, a damaged show, and a plain show the same to the pixel.
+## Effects of a pixel's surroundings: blur, sharpen, bloom, shadow (Q1906 to Q1915)
+- Pure part: `effects/area.rs` (runs and is tested on any system). `Layout::new` gives a picture's textures from its size, where it lands and the kinds in its list; `Work::new` the passes, the texture they end in, where the picture is in it, how far it spills, and `rest`: the operations and blend mode after the last pass, drawn with the picture as ever. Shader: `shaders/area.wgsl`, its two texts built with the other's and in one `Building`: both are there or neither.
+- `Chain` holds them beside the operations, each with how many come before, so the list's order holds; operations between two of them are a pass of the look shader (`ChainBytes::place` tells a shutter where the picture is in its texture). `has_areas`: there is something to run now. `needs_room`: such an effect is switched on, at 0 too.
+- Worked at the picture's own pixels, or the nearest halving no smaller than where it lands on the largest output, so scale comes after, as in QLab. Radii are the picture's pixels.
+- A wide kernel is run on a halved copy brought back by a cubic: at most 12 texels to each side whatever the radius. What the halvings spread is taken off the kernel, so the width is right at every level (within 4/255 of the exact kernel; `area_tests.rs`). Change a threshold in `Kernel::new` only with `a_radius_moved_slowly_never_steps` run.
+- The textures depend on size and kinds, never on values: a Fade or drag makes none (test). A spill that has no room in them has the picture drawn at a further halving inside the same textures; only a far shadow or a wide bloom shows it (Q1915).
+- Room: each picture's are one entry of the blends' order (`Blend` by `picture_key`), the show's before its blend modes, with the same bound, giving way and telling. `Kept::of` keeps them for that picture. All or none of a picture's; without, `Chain::without_areas`.
+- Once a frame for all outputs: `Painter::made`, emptied by `prepare`. A plan's passes count as run only once its draw is `sent`; the next output's plan has them again otherwise.
+- Drawn: the picture's quad turned to the texture (`QuadBytes::of_worked`), grown by the spill in its own plane; not grown when any side is cropped.
+- 8-bit textures: each pass rounds, and the Rust passes (`effects::reference`, tests only) round alike, so pixels are held to 2/255 of them.
+- Tests: `effects/area_tests.rs`, `platform/effect_tests/area.rs`, `video_cues.rs` (`checklist_19_*`, `sharpen_on_*`, `bloom_on_*`, `a_drop_shadow_*`).
+
 ## The engine side (`engine/src/stage.rs`, `control/pictures/effects.rs`, `control/pictures.rs`)
 - A picture's `look` is part of its `load`: `Effects::drawable` and the blend mode (`drawn_look`). `follow_picture_geometry` compares and sends it with the geometry after every edit, for loaded, playing, held-back and preview pictures; a picture opened ahead is put right as its run takes it. The cue engine's `SetEffects` and `SwitchEffect` of a picture therefore send nothing.
 - Whether they go out is decided in the supervisor alone (`Supervisor::picture`), as only it knows which stage host a line is written to: one whose `hello` lacks `effects` gets the same messages with no look and no `effect_ramp`. The control thread always sends all.
@@ -47,4 +59,5 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - Tests: engine `tests/control/video_effects.rs` (a shell stand-in for the stage host, its link read back; runs on Linux).
 
 ## Not proven
+- The passes of blur, sharpen, bloom and shadow on Metal, and what they cost on old graphics (counted: at most 90 texels read for each pixel of the texture, whatever the radius; far fewer at wide ones).
 - On a real Windows graphics card: CI draws with WARP only.

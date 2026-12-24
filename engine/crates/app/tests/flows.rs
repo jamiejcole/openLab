@@ -10480,6 +10480,10 @@ fn video_flow_1_adding_the_colour_effect_shows_a_ticked_chosen_row_and_its_contr
         "Invert",
         "Temperature",
         "Shutter",
+        "Blur",
+        "Sharpen",
+        "Bloom",
+        "Drop Shadow",
     ] {
         assert!(s.shows(kind), "{kind}");
     }

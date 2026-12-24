@@ -16,6 +16,8 @@ use super::pictures::{self, Shown, given};
 use crate::effects::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 use crate::host::{CuePicture, Layer, LayerBlend, Picture, PictureEvent, Placement};
 
+mod area;
+
 /// Premultiplied RGBA.
 type Px = [u8; 4];
 
@@ -280,6 +282,7 @@ fn words(items: &[Item<Rc<u32>>]) -> Vec<&'static str> {
             Item::Look { chain, .. } if chain.blends() => "blend",
             Item::Look { .. } => "effects",
             Item::Mesh { .. } => "mesh",
+            Item::Area { .. } => "area",
         })
         .collect()
 }
@@ -421,6 +424,7 @@ fn quads(painter: &Painter<Counting>, plan: &Plan<Rc<u32>>) -> Vec<String> {
             Item::Look { quad, clip, .. } => format!("effects {quad:?} {clip:?}"),
             Item::Mesh { corners, clip, .. } => format!("{corners:?} {clip:?}"),
             Item::Copy { from, .. } => format!("copy {from:?}"),
+            Item::Area { bytes, clip, .. } => format!("{bytes:?} {clip:?}"),
         })
         .chain([format!("{sizes:?}")])
         .collect()
@@ -2433,5 +2437,6 @@ fn without_what_draws_effects_pictures_are_drawn_plain() {
 #[test]
 fn the_bytes_of_a_picture_with_effects_are_the_shaders() {
     assert_eq!(size_of::<super::paint::CoveredQuad>(), 128);
-    assert_eq!(size_of::<crate::effects::ChainBytes>(), 528);
+    assert_eq!(size_of::<crate::effects::ChainBytes>(), 544);
+    assert_eq!(size_of::<crate::effects::AreaBytes>(), 48);
 }

@@ -1126,6 +1126,113 @@
             "unit": "none"
           }
         ]
+      },
+      {
+        "kind": "blur",
+        "medium": "picture",
+        "params": [
+          {
+            "key": "shape",
+            "type": "choice",
+            "values": [
+              0.0,
+              1.0,
+              2.0
+            ],
+            "default": 2.0,
+            "unit": "none"
+          },
+          {
+            "key": "radius",
+            "type": "number",
+            "min": 0.0,
+            "max": 400.0,
+            "default": 10.0,
+            "unit": "none"
+          }
+        ]
+      },
+      {
+        "kind": "sharpen",
+        "medium": "picture",
+        "params": [
+          {
+            "key": "amount",
+            "type": "number",
+            "min": 0.0,
+            "max": 2.0,
+            "default": 0.4,
+            "unit": "none"
+          },
+          {
+            "key": "radius",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 2.5,
+            "unit": "none"
+          }
+        ]
+      },
+      {
+        "kind": "bloom",
+        "medium": "picture",
+        "params": [
+          {
+            "key": "intensity",
+            "type": "number",
+            "min": 0.0,
+            "max": 1.0,
+            "default": 0.5,
+            "unit": "none"
+          },
+          {
+            "key": "radius",
+            "type": "number",
+            "min": 0.0,
+            "max": 100.0,
+            "default": 10.0,
+            "unit": "none"
+          }
+        ]
+      },
+      {
+        "kind": "shadow",
+        "medium": "picture",
+        "params": [
+          {
+            "key": "distance",
+            "type": "number",
+            "min": 0.0,
+            "max": 400.0,
+            "default": 10.0,
+            "unit": "none"
+          },
+          {
+            "key": "angle",
+            "type": "number",
+            "min": -360.0,
+            "max": 360.0,
+            "default": -45.0,
+            "unit": "degrees"
+          },
+          {
+            "key": "blur",
+            "type": "number",
+            "min": 0.0,
+            "max": 400.0,
+            "default": 10.0,
+            "unit": "none"
+          },
+          {
+            "key": "opacity",
+            "type": "number",
+            "min": 0.0,
+            "max": 1.0,
+            "default": 0.5,
+            "unit": "none"
+          }
+        ]
       }
     ]
   }

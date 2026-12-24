@@ -211,6 +211,9 @@ pub fn choice(kind: EffectKind, key: &str, value: f64) -> Option<&'static str> {
         (EffectKind::Key, "screen") => "Blue",
         (EffectKind::Shutter, "shape") if first => "Rectangle",
         (EffectKind::Shutter, "shape") => "Ellipse",
+        (EffectKind::Blur, "shape") if first => "Box",
+        (EffectKind::Blur, "shape") if value == 1.0 => "Disc",
+        (EffectKind::Blur, "shape") => "Gaussian",
         _ => return None,
     })
 }
@@ -237,6 +240,10 @@ pub fn kind(kind: EffectKind) -> &'static str {
         EffectKind::Temperature => "Temperature",
         EffectKind::Key => "Green or Blue Key",
         EffectKind::Shutter => "Shutter",
+        EffectKind::Blur => "Blur",
+        EffectKind::Sharpen => "Sharpen",
+        EffectKind::Bloom => "Bloom",
+        EffectKind::Shadow => "Drop Shadow",
     }
 }
 
@@ -285,8 +292,8 @@ pub fn filter(filter: &str) -> (&'static str, &'static str) {
 /// A parameter's name, as a screen reader says it and as its row shows it.
 pub fn param(kind: EffectKind, key: &str) -> String {
     use EffectKind::{
-        Colour, Compressor, Delay, Eq, Exposure, Gamma, Invert, Key, Reverb, Shutter, Temperature,
-        Tint,
+        Bloom, Blur, Colour, Compressor, Delay, Eq, Exposure, Gamma, Invert, Key, Reverb, Shadow,
+        Sharpen, Shutter, Temperature, Tint,
     };
     if let (Eq, Some((name, part))) = (kind, key.split_once('.')) {
         let part = match part {
@@ -339,11 +346,18 @@ pub fn param(kind: EffectKind, key: &str) -> String {
         (Key, "threshold") => "Reach",
         (Key | Shutter, "softness") => "Edge softness",
         (Key, "spill") => "Spill removal",
-        (Shutter, "shape") => "Shape",
+        (Shutter | Blur, "shape") => "Shape",
         (Shutter, "left") => "Left",
         (Shutter, "right") => "Right",
         (Shutter, "top") => "Top",
         (Shutter, "bottom") => "Bottom",
+        (Blur | Sharpen | Bloom, "radius") => "Radius",
+        (Sharpen, "amount") => "Amount",
+        (Bloom, "intensity") => "Strength",
+        (Shadow, "distance") => "Distance",
+        (Shadow, "angle") => "Angle",
+        (Shadow, "blur") => "Blur",
+        (Shadow, "opacity") => "Opacity",
         _ => return key.to_owned(),
     }
     .to_owned()

@@ -730,6 +730,10 @@ impl<G: Graphics, H: Holds<G>> Pictures<G::Texture> for Shown<'_, G, H> {
         }
     }
 
+    fn size(&mut self, cue: &CuePicture) -> Option<(u32, u32)> {
+        self.media.get_mut(&cue.picture)?.picture().size()
+    }
+
     fn is_up(&self, picture: u64) -> bool {
         self.media.contains_key(&picture)
     }
@@ -756,6 +760,9 @@ pub fn given<T, F: FnMut(&CuePicture, bool) -> Asked<T>>(drawn: F) -> impl Pictu
     impl<T, F: FnMut(&CuePicture, bool) -> Asked<T>> Pictures<T> for Given<F> {
         fn drawn(&mut self, cue: &CuePicture, last: bool) -> Asked<T> {
             self.0(cue, last)
+        }
+        fn size(&mut self, cue: &CuePicture) -> Option<(u32, u32)> {
+            Some(self.0(cue, false).ok()??.1)
         }
         fn is_up(&self, _: u64) -> bool {
             true
