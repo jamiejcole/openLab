@@ -67,9 +67,9 @@ pub struct Output {
     pub starved: Option<Duration>,
 }
 
-/// How much of a cue's look is left out for the card's sake, each with those before it. The rule:
-/// what goes never leaves a colour brighter, or shows what was hidden. So the effects of single
-/// pixels never do (a brightness turned down, a key, a shutter): they are one draw, whatever they are.
+/// How much of a cue's look is left out for the card's sake, each with those before it. The effects
+/// of single pixels never are (a brightness turned down, a key and a shutter hide things): they
+/// are one draw, whatever they are. Nor is a blend mode that may darken.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Shed {
     #[default]
@@ -166,8 +166,9 @@ pub struct Load {
     seen: HashMap<u64, Seen>,
     /// Where the card's clock was at the end of the last draw.
     ended: f64,
-    /// Since when it needs too much.
-    over: Option<Duration>,
+    /// It needs too much: from when the first such draw was sent to where the last one ended, had
+    /// it not waited. Not as time passes: nothing may have been drawn, or been heard of.
+    over: Option<(Duration, Duration)>,
     /// When something last went: draws from before it tell nothing.
     shed: Option<Duration>,
     /// A display has shown nothing new for [`STARVED`].
@@ -186,12 +187,19 @@ impl Load {
         self.starved = on.iter().any(|o| starved(&o));
         self.stuck = on.iter().filter(starved).any(|o| waits(o.key, STARVED));
         // Old times go: of an output that is gone, that sleeps (it takes no frame though the card
-        // is done with its last), or that nothing was drawn on for a while.
+        // is done with its last), or that nothing was drawn on for a while. That is from when its
+        // last draw was heard of to when the next was sent, not heard of: a slow draw is no pause.
         self.seen.retain(|key, seen| {
-            let quiet = now.saturating_sub(seen.heard);
+            let done = times.done.iter().map(|d| (d.target, d.age));
+            let next = done
+                .chain(times.waiting.iter().copied())
+                .filter(|(target, _)| target == key)
+                .map(|(_, age)| now.saturating_sub(age))
+                .min();
+            let quiet = next.unwrap_or(now).saturating_sub(seen.heard);
             on.iter().find(|o| o.key == *key).is_some_and(|o| {
                 let most = if o.starved.is_some() { STUCK } else { LASTS };
-                quiet < most || waits(*key, Duration::ZERO)
+                quiet < most
             })
         });
         if self.share(Seen::last) <= MOST {
@@ -219,12 +227,14 @@ impl Load {
                 if let Some(newest) = seen.shares.first_mut() {
                     *newest = Some((draw.end - from) / output.period);
                 }
+                let sent = now.saturating_sub(draw.age);
+                let ended = Duration::try_from_secs_f64(draw.end - from)
+                    .map_or(Duration::MAX, |took| sent.saturating_add(took));
+                self.over = (self.share(Seen::last) > MOST).then(|| match self.over {
+                    Some((first, last)) => (first, last.max(ended)),
+                    None => (sent, ended),
+                });
             }
-        }
-        if self.share(Seen::last) > MOST {
-            self.over.get_or_insert(now);
-        } else {
-            self.over = None;
         }
     }
 
@@ -235,10 +245,11 @@ impl Load {
     /// Whether effects are to go now, and how many. A display may show nothing new for another
     /// reason (asleep, going away): effects are why only if the card still has a draw of its own,
     /// or needs too much, draw after draw.
-    pub fn step(&self, now: Duration) -> Option<Step> {
+    pub fn step(&self) -> Option<Step> {
         let steady = self.share(Seen::steady);
-        let over =
-            |by: Duration| steady > MOST && self.over.is_some_and(|t| now.saturating_sub(t) >= by);
+        let over = |by: Duration| {
+            steady > MOST && (self.over).is_some_and(|(from, to)| to.saturating_sub(from) >= by)
+        };
         if self.starved && (self.stuck || over(STUCK)) {
             return Some(Step::All);
         }
@@ -319,7 +330,7 @@ mod tests {
             let on: Vec<_> = self.outputs.iter().map(|o| output(*o)).collect();
             let waiting = Vec::new();
             self.load.take(self.now(), CardTimes { done, waiting }, &on);
-            self.load.step(self.now())
+            self.load.step()
         }
 
         /// Frames alike for at most `seconds`: when something is to go, and how much.
@@ -400,7 +411,7 @@ mod tests {
             }];
             let waiting = Vec::new();
             card.load.take(card.now(), CardTimes { done, waiting }, &on);
-            assert_eq!(card.load.step(card.now()), None);
+            assert_eq!(card.load.step(), None);
         }
         assert_eq!(card.run(&[0.28 * FRAME; 3], 1.0), None);
         let (_, step) = card.run(&[0.4 * FRAME; 3], 3.0).unwrap();
@@ -460,7 +471,7 @@ mod tests {
             };
             let done = Vec::new();
             load.take(now, CardTimes { done, waiting }, &[first, output(2)]);
-            load.step(now)
+            load.step()
         };
         assert_eq!(step(vec![], 2900), None);
         assert_eq!(step(vec![(1, ms(20))], 2900), None);
@@ -471,7 +482,7 @@ mod tests {
         assert!(STARVED * 2 < crate::host::SKIP_LIMIT);
     }
 
-    /// Old times are none: not of a display that sleeps now, nor after nothing was drawn.
+    /// Old times are none once nothing was drawn for a while.
     #[test]
     fn old_times_are_forgotten() {
         let mut card = Card::new(&[1]);
@@ -480,26 +491,6 @@ mod tests {
         card.at += 10.0;
         assert_eq!(card.run(&[1.2 * FRAME], 0.2), None);
         assert!(card.run(&[1.2 * FRAME], 0.2).is_some());
-        // Asleep after slow frames, the card idle; then one still busy with its last.
-        for (busy, goes) in [(false, None), (true, Some(Step::One))] {
-            let mut card = Card::new(&[1]);
-            assert_eq!(card.run(&[1.2 * FRAME], 0.2), None);
-            card.at += 0.15;
-            let on = Output {
-                starved: Some(Duration::from_millis(150)),
-                ..output(1)
-            };
-            let times = CardTimes {
-                done: Vec::new(),
-                waiting: if busy {
-                    vec![(1, Duration::from_millis(150))]
-                } else {
-                    Vec::new()
-                },
-            };
-            card.load.take(card.now(), times, &[on]);
-            assert_eq!(card.load.step(card.now()), goes);
-        }
     }
 
     #[test]
@@ -537,5 +528,248 @@ mod tests {
         // A blend mode goes only with everything.
         assert_eq!(choose(Step::All, &shown), [(2, blend), (4, blend)]);
         assert_eq!(shown[2].look, Chain::new(&[colour], BlendMode::Multiply));
+    }
+
+    /// How a platform gives the card its draws and hears of them.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Way {
+        /// Up to three draws of a display under way; the next waits for one of them, a second at
+        /// most, and everything with it.
+        Metal,
+        /// One; the next is asked for at each frame, without waiting. Told so many frames late.
+        Direct3D(u32),
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Display {
+        Awake,
+        /// It takes no frame.
+        Asleep,
+        Gone,
+    }
+
+    /// A display's draws under way: when each was sent, begins and ends.
+    #[derive(Default)]
+    struct Drawn {
+        draws: Vec<(f64, f64, f64)>,
+        /// Since when it has had no room, and since when it has been skipping.
+        owed: Option<f64>,
+        skips: Option<f64>,
+        /// When it was last tried in vain once given up.
+        tried: f64,
+    }
+
+    /// Plays `seconds` of a show on `count` displays, each draw of which needs `needs` (display,
+    /// time) frames of the card: when something is to go, if ever.
+    fn plays(
+        way: Way,
+        count: u64,
+        seconds: f64,
+        needs: &dyn Fn(u64, f64) -> f64,
+        is: &dyn Fn(u64, f64) -> Display,
+    ) -> Option<f64> {
+        let mut load = Load::default();
+        let mut displays: Vec<Drawn> = (0..count).map(|_| Drawn::default()).collect();
+        let (mut at, mut free) = (0.0f64, 0.0f64);
+        let since = |from: f64, to: f64| Duration::from_secs_f64((to - from).max(0.0));
+        while at < seconds {
+            let late = match way {
+                Way::Metal => 0.0,
+                Way::Direct3D(frames) => f64::from(frames) * FRAME,
+            };
+            let (mut times, mut on) = (CardTimes::default(), Vec::new());
+            for (key, d) in (0..).zip(&mut displays) {
+                d.draws.retain(|&(sent, start, end)| {
+                    let done = end + late <= at;
+                    if done {
+                        times.done.push(DrawTime {
+                            target: key,
+                            age: since(sent, at),
+                            start: start + 1.0,
+                            end: end + 1.0,
+                        });
+                    } else {
+                        times.waiting.push((key, since(sent, at)));
+                    }
+                    !done
+                });
+                // The host gives a display up after three seconds.
+                let up = d.skips.is_none_or(|t| at - t < 3.0);
+                if is(key, at) != Display::Gone && up {
+                    on.push(Output {
+                        starved: d.skips.map(|t| since(t, at)),
+                        ..output(key)
+                    });
+                }
+            }
+            times.done.sort_by(|a, b| a.start.total_cmp(&b.start));
+            load.take(since(0.0, at), times, &on);
+            if load.step().is_some() {
+                return Some(at);
+            }
+            let mut now = at;
+            for (key, d) in (0..).zip(&mut displays) {
+                let state = is(key, at);
+                if state == Display::Gone {
+                    (d.owed, d.skips) = (None, None);
+                    continue;
+                }
+                // Given up, it is tried again every three seconds.
+                if d.skips.is_some_and(|t| at - t >= 3.0) {
+                    if at - d.tried < 3.0 {
+                        continue;
+                    }
+                    d.tried = at;
+                }
+                let mut busy: Vec<f64> = (d.draws.iter().map(|d| d.2))
+                    .filter(|end| *end > now)
+                    .collect();
+                busy.sort_by(f64::total_cmp);
+                let room = match way {
+                    _ if state == Display::Asleep => None,
+                    Way::Metal if busy.len() < 3 => Some(now),
+                    Way::Metal => busy.first().copied().filter(|end| end - now < 1.0),
+                    Way::Direct3D(_) => busy.is_empty().then_some(now),
+                };
+                if let Some(room) = room {
+                    now = room;
+                    let start = now.max(free);
+                    free = start + needs(key, at) * FRAME;
+                    d.draws.push((now, start, free));
+                    (d.owed, d.skips) = (None, None);
+                } else if way == Way::Metal {
+                    now += 1.0;
+                    d.skips.get_or_insert(now);
+                } else if now - *d.owed.get_or_insert(now) >= 0.1 {
+                    d.skips.get_or_insert(now);
+                }
+            }
+            at = (at + FRAME).max(now);
+        }
+        None
+    }
+
+    const WAYS: [Way; 4] = [
+        Way::Metal,
+        Way::Direct3D(0),
+        Way::Direct3D(1),
+        Way::Direct3D(2),
+    ];
+
+    /// What the card needs for all displays together, in frames: from half of one to sixty.
+    fn all_needs() -> impl Iterator<Item = f64> {
+        (0..=69).map(|n| 0.5 * 120f64.powf(f64::from(n) / 69.0))
+    }
+
+    /// For how long too much is needed at most before something goes: a quarter of a second and
+    /// four rounds of draws of every display, and what they are told late.
+    fn soon(all: f64) -> f64 {
+        0.25 + (4.0 * all + 8.0) * FRAME
+    }
+
+    /// Whatever a draw takes, on one display and several, and whatever another display does
+    /// beside them: too much always takes something, soon, and enough never does.
+    #[test]
+    fn too_much_always_goes_soon_and_enough_never_does() {
+        for way in WAYS {
+            for all in all_needs() {
+                for count in 1..=3u64 {
+                    let needs = |_, _| all / count as f64;
+                    let when = plays(way, count, 20.0, &needs, &|_, _| Display::Awake);
+                    let what = format!("{way:?}, {count} displays, {all} frames");
+                    if all > MOST + 0.01 {
+                        let when = when.unwrap_or(f64::INFINITY);
+                        assert!(when <= soon(all), "{what}: {when}");
+                    } else if all < MOST {
+                        assert_eq!(when, None, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One display takes no frames or is gone from two seconds on, for as long as `away`: with the
+    /// other alone needing too much something goes, with little nothing, asleep or awake again.
+    #[test]
+    fn a_display_that_sleeps_or_goes_hides_no_load_and_is_none() {
+        for way in WAYS {
+            for (gone, away) in [
+                (Display::Asleep, 0.5),
+                (Display::Asleep, 2.5),
+                (Display::Asleep, 90.0),
+                (Display::Gone, 1.0),
+                (Display::Gone, 90.0),
+            ] {
+                let is = |key, at: f64| {
+                    if key == 1 && (2.0..2.0 + away).contains(&at) {
+                        gone
+                    } else {
+                        Display::Awake
+                    }
+                };
+                for all in all_needs() {
+                    let what = format!("{way:?}, {gone:?} for {away} s, {all} frames");
+                    // Light, but its last frames before it went were not.
+                    let late = |key, at: f64| match key {
+                        1 if (1.95..2.0).contains(&at) => all.min(8.0),
+                        _ => 0.3,
+                    };
+                    assert_eq!(plays(way, 2, 10.0, &late, &is), None, "{what}");
+                    // The other's load begins as it goes.
+                    let heavy = |key, at: f64| match key {
+                        0 if at >= 2.0 => all,
+                        _ => 0.02,
+                    };
+                    let when = plays(way, 2, 30.0, &heavy, &is);
+                    if all > MOST + 0.01 {
+                        // Metal waits a second for a display that takes nothing, at each round.
+                        let waits = if way == Way::Metal {
+                            4.0 * away.min(1.0)
+                        } else {
+                            0.0
+                        };
+                        let took = when.unwrap_or(f64::INFINITY) - 2.0;
+                        assert!(took <= soon(all) + waits, "{what}: {took}");
+                    } else if all + 0.02 < MOST {
+                        assert_eq!(when, None, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// One slow frame, however slow and on whichever display, takes nothing, nor does one every
+    /// second; nor one beside a display that sleeps.
+    #[test]
+    fn one_slow_frame_never_takes_anything() {
+        for way in WAYS {
+            for slow in all_needs() {
+                for (count, asleep) in [(1, 9), (2, 9), (3, 9), (2, 1)] {
+                    for every in [90.0, 3.0] {
+                        let last = std::cell::Cell::new(-1.0);
+                        let needs = |key, at: f64| {
+                            let turn = (at / every).floor();
+                            if key == 0 && at >= 1.0 && turn > last.get() {
+                                last.set(turn);
+                                return slow;
+                            }
+                            0.2
+                        };
+                        let is = |key, at| {
+                            if key == asleep && at >= 0.5 {
+                                Display::Asleep
+                            } else {
+                                Display::Awake
+                            }
+                        };
+                        let when = plays(way, count, 10.0, &needs, &is);
+                        assert_eq!(
+                            when, None,
+                            "{way:?}, {slow} frames every {every} s, {count} displays, {asleep}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

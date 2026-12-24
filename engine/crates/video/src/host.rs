@@ -2597,7 +2597,7 @@ impl<P: Platform> Host<P> {
         if self.effects_told != Some(EffectsState::Drawn) {
             return;
         }
-        let Some(step) = self.load.step(since) else {
+        let Some(step) = self.load.step() else {
             return;
         };
         let shed = load::choose(step, &self.shown(clock));

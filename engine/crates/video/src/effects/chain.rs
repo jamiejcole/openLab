@@ -978,7 +978,7 @@ mod tests {
         assert_eq!(blue.apply([0.0, 1.0, 0.0, 1.0], MID), [0.0, 1.0, 0.0, 1.0]);
     }
 
-    /// Whatever goes for the graphics card's sake, no colour is brighter or less see-through than it
+    /// Of effects of single pixels and blend modes, nothing goes that leaves a colour brighter than it
     /// was, over whatever is below.
     #[test]
     fn what_is_shed_never_makes_a_picture_brighter() {
