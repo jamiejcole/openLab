@@ -16,6 +16,9 @@
 //!   or a request (which can decide whether the stop is allowed, how long a panic takes or what a MIDI
 //!   message means), and nothing passes a stop;
 //! - all connections of the app are one sender, and so are all OSC peers;
+//! - where the playheads are, which the OSC task asks before a message for the selected cue (it can be
+//!   a stop), is answered ahead of the edits that a stop of one cue may pass, whoever sent them: none
+//!   moves a playhead. Every stop passes the question, which changes nothing;
 //! - a reset keeps its place: it also puts the playhead on the list's first cue, which an edit before
 //!   it can change, and with it what the next GO fires.
 //!
@@ -53,7 +56,8 @@ enum Reach {
 }
 
 impl Control {
-    /// Takes the message to carry out next from `line`: the first, or a stop that may go ahead of it.
+    /// Takes the message to carry out next from `line`: the first, or a stop or a question that may
+    /// go ahead of it.
     pub(super) fn take_next(&self, line: &mut Line) -> Option<(Inbox, Hushed)> {
         let at = self.stop_ahead(line).unwrap_or(0);
         line.remove(at)
@@ -78,6 +82,12 @@ impl Control {
                 }
                 inert &= is_inert(command);
                 notes = None;
+                continue;
+            }
+            if matches!(msg, Inbox::OscPlaces { .. }) {
+                if inert {
+                    return Some(at);
+                }
                 continue;
             }
             // Nothing to pass.

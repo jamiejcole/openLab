@@ -682,9 +682,13 @@ impl OscShow for MirrorShow<'_> {
     /// The list whose playhead moved last, else the main list (the first that is not a cart).
     fn active_list(&self) -> Option<CueListId> {
         let ws = &self.0.workspace;
-        let told = self.0.place.as_ref().map_or(self.0.active, |p| p.active);
-        told.filter(|id| ws.has_playhead(*id))
-            .or_else(|| ws.main_list())
+        match &self.0.place {
+            // The engine's word, of a list made a moment ago too.
+            Some(place) => place.active,
+            None => (self.0.active)
+                .filter(|id| ws.has_playhead(*id))
+                .or_else(|| ws.main_list()),
+        }
     }
 
     fn cue_by_number(&self, number: &str) -> Option<CueId> {
@@ -692,7 +696,9 @@ impl OscShow for MirrorShow<'_> {
     }
 
     fn cue_exists(&self, id: CueId) -> bool {
-        self.0.workspace.find_cue(id).is_some()
+        // At a playhead by the engine's word, it is there though the copy lacks it.
+        let mut standing = self.0.place.iter().flat_map(|p| &p.playheads);
+        self.0.workspace.find_cue(id).is_some() || standing.any(|(_, cue)| *cue == Some(id))
     }
 
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value> {

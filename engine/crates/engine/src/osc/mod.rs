@@ -245,19 +245,22 @@ fn on_place(address: &Address, args: &[rosc::OscType], custom: impl Fn(&str) -> 
 /// resets of the dictionary, or one of `custom`, the addresses workspaces gave theirs.
 pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
     let messages = decode_packet(packet).unwrap_or_default();
-    messages.iter().any(
-        |message| match parse_address(&message.addr).map(|parsed| parsed.address) {
-            Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
-            Some(Address::Cue { verb, .. }) => {
-                matches!(
-                    verb,
-                    Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
-                )
-            }
-            Some(Address::Other(path)) => custom.contains(&path),
-            _ => false,
-        },
-    )
+    messages.iter().any(|message| is_a_stop(message, custom))
+}
+
+/// As [`holds_a_stop`], of one message.
+pub fn is_a_stop(message: &OscMessage, custom: &[String]) -> bool {
+    match parse_address(&message.addr).map(|parsed| parsed.address) {
+        Some(Address::Stop | Address::HardStop | Address::Panic | Address::ResetAll) => true,
+        Some(Address::Cue { verb, .. }) => {
+            matches!(
+                verb,
+                Verb::Stop | Verb::HardStop | Verb::Panic | Verb::Reset
+            )
+        }
+        Some(Address::Other(path)) => custom.contains(&path),
+        _ => false,
+    }
 }
 
 /// Most (peer, name) pairs remembered as warned about an ambiguous name.
@@ -706,13 +709,9 @@ impl Osc {
         out
     }
 
-    /// Whether `peer` has the right in one of `docs` to do what the first message of `packet` does.
-    pub fn may_do(&self, peer: Peer, packet: &[u8], docs: &[DocShow<'_>]) -> bool {
-        let messages = decode_packet(packet).unwrap_or_default();
-        let first = messages.first();
-        let Some((message, address)) =
-            first.and_then(|m| Some((m, parse_address(&m.addr)?.address)))
-        else {
+    /// Whether `peer` has the right in one of `docs` to do what `message` does.
+    pub fn may_do(&self, peer: Peer, message: &OscMessage, docs: &[DocShow<'_>]) -> bool {
+        let Some(address) = parse_address(&message.addr).map(|parsed| parsed.address) else {
             return false;
         };
         docs.iter().any(|d| {

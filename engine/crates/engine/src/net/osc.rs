@@ -9,8 +9,9 @@
 //! own socket and never delays another peer, the actor or the control thread. The actor reaches
 //! the control thread only through the control inbox (an unbounded send, never blocking) and
 //! hears back on its own reply channel and the hub's broadcasts ([`super::hub::Tap`]). Before a
-//! message that acts on a playhead or the active list it asks where they are and takes no other
-//! input until the answer is in ([`Actor::run_steps`]): the broadcasts can be behind.
+//! message that acts on a playhead or the active list it asks where they are, and what comes behind
+//! waits for the answer ([`Actor::run_steps`]): the broadcasts can be behind. A stop does not
+//! ([`Actor::let_stops_by`]).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -37,8 +38,9 @@ use super::refusals::Refusals;
 use crate::control::{Inbox, OscLogTicket, OscPlace, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
     DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
-    OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
-    holds_a_stop, named_workspaces, parse_text, slip_encode, split_by_place, upper,
+    OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, decode_packet,
+    encode_message, holds_a_stop, is_a_stop, named_workspaces, parse_text, slip_encode,
+    split_by_place, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -73,6 +75,9 @@ pub const TAP_QUEUE: usize = 1024;
 /// Public so a test can fill it whatever its size.
 pub const MAX_HELD_INPUTS: usize = UDP_QUEUE + EVENT_QUEUE;
 const MAX_HELD_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// How long a stop waits for the messages before it that wait for the playheads: far longer than an
+/// idle engine takes to answer, so a GO and a stop sent together both count.
+const STOP_BEHIND_WAIT: Duration = Duration::from_millis(5);
 /// Bytes of frames (each with its [`HELD_FRAME_COST`]) the actor holds for one TCP connection while a copy is not ready, not
 /// counting its largest frame (which may be a whole 1 MiB message); the frames past it are
 /// dropped, counted as `inputs_dropped`, and the connection closed. Held input is handled in
@@ -478,8 +483,6 @@ pub fn start(
         held_tap: VecDeque::new(),
         release_due: false,
         steps: VecDeque::new(),
-        place: None,
-        place_docs: Vec::new(),
         inflight: HashSet::new(),
         overrides_waiting: Vec::new(),
         fail_udp_sends: config.fail_udp_sends,
@@ -1253,6 +1256,21 @@ enum Reach {
 }
 
 impl Reach {
+    /// The docs both reach together.
+    fn and(self, other: Reach) -> Reach {
+        match (self, other) {
+            (Reach::Docs(mut docs), Reach::Docs(more)) => {
+                for doc in more {
+                    if !docs.contains(&doc) {
+                        docs.push(doc);
+                    }
+                }
+                Reach::Docs(docs)
+            }
+            _ => Reach::All,
+        }
+    }
+
     fn overlaps(&self, other: &Reach) -> bool {
         match (self, other) {
             (Reach::Docs(a), Reach::Docs(b)) => a.iter().any(|d| b.contains(d)),
@@ -1300,13 +1318,36 @@ struct HeldInput {
     bytes: usize,
 }
 
+/// The packets of an input, a datagram's or a read's.
+fn packets_of(event: &Event) -> &[Vec<u8>] {
+    match event {
+        Event::Datagram { bytes, .. } => std::slice::from_ref(bytes),
+        Event::TcpFrames { frames, .. } => frames,
+        _ => &[],
+    }
+}
+
 /// Input on its way to be handled, in order.
 struct Step {
     event: Event,
     /// It came too long ago; the wait for the playheads does not count.
     stale: bool,
-    /// The playheads are to be asked for first.
-    ask: bool,
+    /// When it was taken.
+    at: Instant,
+    /// It stops cues, and the peer may.
+    stops: bool,
+    ask: Ask,
+}
+
+/// Where the playheads are, for one step.
+enum Ask {
+    /// Not needed, or known.
+    No,
+    /// To be asked for first.
+    Due,
+    Out(oneshot::Receiver<Vec<OscPlace>>),
+    /// Known, and the copies that lack the cue are being fetched anew.
+    Fetching,
 }
 
 /// A request of the actor's own whose answer it waits for.
@@ -1316,14 +1357,17 @@ enum Wait {
     List,
     /// A doc's snapshot.
     Snapshot(DocId),
+    /// The same for a copy that is not wrong but lacks the cue at the playhead: only the step that
+    /// acts on it waits.
+    Newer(DocId),
 }
 
-/// The answer about the playheads, once there is one to wait for; empty if the control loop dropped
-/// the question.
-async fn answered(place: &mut Option<oneshot::Receiver<Vec<OscPlace>>>) -> Vec<OscPlace> {
-    match place {
-        Some(answer) => answer.await.unwrap_or_default(),
-        None => std::future::pending().await,
+/// The answer about the playheads that the first step waits for; empty if the control loop dropped the
+/// question.
+async fn answered(steps: &mut VecDeque<Step>) -> Vec<OscPlace> {
+    match steps.front_mut().map(|step| &mut step.ask) {
+        Some(Ask::Out(answer)) => answer.await.unwrap_or_default(),
+        _ => std::future::pending().await,
     }
 }
 
@@ -1371,12 +1415,8 @@ struct Actor {
     held_tap: VecDeque<Outgoing>,
     /// A request of ours was answered since held work was last looked at.
     release_due: bool,
-    /// Input that waits for `place`, and what came with it or behind it. No other input is taken
-    /// meanwhile: the control loop would come to it after the question anyway.
+    /// Input that waits to know where the playheads are ([`Inbox::OscPlaces`]), and what came behind it.
     steps: VecDeque<Step>,
-    /// The answer to [`Inbox::OscPlaces`] that the first step waits for, and the docs asked about.
-    place: Option<oneshot::Receiver<Vec<OscPlace>>>,
-    place_docs: Vec<DocId>,
     inflight: HashSet<RequestId>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
@@ -1436,7 +1476,9 @@ impl Actor {
             while self.osc.query_overdue(self.now()) {
                 self.answer_query();
             }
-            let room = self.steps.is_empty()
+            // Behind a step that waits too: a stop does not wait for it.
+            let let_by = self.first_stop_waiting().map(|at| at + STOP_BEHIND_WAIT);
+            let room = self.steps.len() < MAX_HELD_INPUTS
                 && self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
             tokio::select! {
@@ -1449,10 +1491,13 @@ impl Actor {
                     }
                     None => return,
                 },
-                places = answered(&mut self.place) => {
+                places = answered(&mut self.steps) => {
                     if !self.placed(places) {
                         return;
                     }
+                }
+                () = sleep_until(let_by.unwrap_or_else(Instant::now)), if let_by.is_some() => {
+                    self.let_stops_by();
                 }
                 // Only wakes the loop; the lag is handled at the top of the next turn.
                 () = wake.notified() => {}
@@ -1519,7 +1564,7 @@ impl Actor {
         self.waits.insert(id, wait);
         let doc = match wait {
             Wait::List => None,
-            Wait::Snapshot(doc) => Some(doc),
+            Wait::Snapshot(doc) | Wait::Newer(doc) => Some(doc),
         };
         self.post(Inbox::Conn {
             doc,
@@ -1576,7 +1621,7 @@ impl Actor {
                         // still tell which docs open.
                         self.listed = true;
                     }
-                    Some(Wait::Snapshot(doc)) => match (ok, held) {
+                    Some(Wait::Snapshot(doc) | Wait::Newer(doc)) => match (ok, held) {
                         (true, Some(ServerMessage::Snapshot { snapshot })) => {
                             self.install(doc, Mirror::from_snapshot(*snapshot));
                         }
@@ -1798,7 +1843,9 @@ impl Actor {
     }
 
     fn any_pending(&self) -> bool {
-        self.list_out() || !self.waits.is_empty() || self.docs.iter().any(|d| d.mirror.is_none())
+        self.list_out()
+            || (self.waits.values()).any(|w| !matches!(w, Wait::Newer(_)))
+            || self.docs.iter().any(|d| d.mirror.is_none())
     }
 
     /// The copies that are ready, in open order.
@@ -1857,6 +1904,20 @@ impl Actor {
         Reach::Docs(docs)
     }
 
+    /// Whether a doc in `reach` has no copy that is ready.
+    fn not_ready(&self, reach: &Reach) -> bool {
+        match reach {
+            Reach::All => self.any_pending(),
+            Reach::Docs(docs) => docs.iter().any(|d| self.doc_pending(*d)),
+        }
+    }
+
+    fn reach_of_all(&self, packets: &[Vec<u8>]) -> Reach {
+        (packets.iter()).fold(Reach::Docs(Vec::new()), |reach, packet| {
+            reach.and(self.reach_of(packet))
+        })
+    }
+
     /// Whether input from `peer` that reaches `reach` must wait: a doc it reaches is not ready,
     /// or input before it (`earlier`) waits that came from the same peer or reaches a doc it
     /// reaches. A peer's input stays in order (its session, its stream decoder and its replies
@@ -1867,11 +1928,7 @@ impl Actor {
         reach: &Reach,
         mut earlier: impl Iterator<Item = &'a HeldInput>,
     ) -> bool {
-        let waits = match reach {
-            Reach::All => self.any_pending(),
-            Reach::Docs(docs) => docs.iter().any(|d| self.doc_pending(*d)),
-        };
-        waits || earlier.any(|h| h.peer == peer || h.reach.overlaps(reach))
+        self.not_ready(reach) || earlier.any(|h| h.peer == peer || h.reach.overlaps(reach))
     }
 
     /// Input from the queues: handled now, or held while it may reach a doc whose copy is not
@@ -1921,26 +1978,11 @@ impl Actor {
                     return;
                 };
                 let frames = self.osc.read_frames(&mut connection.decoder, &bytes, true);
-                let mut reach = if early {
-                    Reach::Docs(Vec::new())
+                let reach = if early {
+                    self.reach_of_all(&frames)
                 } else {
                     Reach::All
                 };
-                for frame in &frames {
-                    match (self.reach_of(frame), &mut reach) {
-                        (_, Reach::All) | (Reach::All, _) => {
-                            reach = Reach::All;
-                            break;
-                        }
-                        (Reach::Docs(more), Reach::Docs(docs)) => {
-                            for doc in more {
-                                if !docs.contains(&doc) {
-                                    docs.push(doc);
-                                }
-                            }
-                        }
-                    }
-                }
                 (peer, reach, Event::TcpFrames { conn, frames, at })
             }
         };
@@ -2029,7 +2071,9 @@ impl Actor {
     fn tap_waits(&self, doc: Option<DocId>) -> bool {
         match doc {
             None => self.list_out(),
-            Some(doc) => self.doc_pending(doc),
+            Some(doc) => {
+                self.doc_pending(doc) || self.waits.values().any(|w| *w == Wait::Newer(doc))
+            }
         }
     }
 
@@ -2147,7 +2191,24 @@ impl Actor {
             | Event::TcpFrames { at, .. } => at.elapsed() >= self.config.max_input_age,
             Event::TcpOpen { .. } | Event::TcpClosed { .. } => false,
         };
-        let step = |event, ask| Step { event, stale, ask };
+        let peer = self.peer_of(&event);
+        let ready = self.ready_shows();
+        let shows = doc_shows(&ready);
+        let custom_stops = crate::lock(&self.shared.custom_stops).clone();
+        let may_stop = |packet: &[u8]| {
+            let messages = decode_packet(packet).unwrap_or_default();
+            peer.is_some_and(|peer| {
+                (messages.iter())
+                    .any(|m| is_a_stop(m, &custom_stops) && self.osc.may_do(peer, m, &shows))
+            })
+        };
+        let step = |event: Event, ask| Step {
+            stops: packets_of(&event).iter().any(|packet| may_stop(packet)),
+            event,
+            stale,
+            at: Instant::now(),
+            ask: if ask { Ask::Due } else { Ask::No },
+        };
         let custom = |path: &str| {
             let mut mirrors = self.docs.iter().filter_map(|d| d.mirror.as_ref());
             mirrors.any(|m| {
@@ -2187,17 +2248,16 @@ impl Actor {
                     .collect()
             }
             Event::TcpFrames { conn, frames, at } => {
-                let mut parts = vec![(false, Vec::new())];
+                let mut parts: Vec<(bool, Vec<Vec<u8>>)> = Vec::new();
                 for frame in frames {
                     for (ask, frame) in split(&frame).unwrap_or_else(|| vec![(false, frame)]) {
                         match parts.last_mut() {
-                            Some((_, part)) if !ask => part.push(frame),
-                            _ => parts.push((true, vec![frame])),
+                            Some((false, part)) if !ask => part.push(frame),
+                            _ => parts.push((ask, vec![frame])),
                         }
                     }
                 }
                 (parts.into_iter())
-                    .filter(|(_, frames)| !frames.is_empty())
                     .map(|(ask, frames)| step(Event::TcpFrames { conn, frames, at }, ask))
                     .collect()
             }
@@ -2205,62 +2265,144 @@ impl Actor {
         }
     }
 
-    /// Handles the steps in order, up to one the playheads are to be asked for: the answer comes
-    /// back to [`Actor::placed`]. A step also waits if a copy asked about was found wrong meanwhile.
+    /// Handles the steps in order, up to one that waits to know where the playheads are: the answer
+    /// comes back to [`Actor::placed`].
     fn run_steps(&mut self) {
-        while self.place.is_none()
-            && !self.place_docs.iter().any(|doc| self.doc_pending(*doc))
-            && let Some(mut step) = self.steps.pop_front()
-        {
-            if std::mem::take(&mut step.ask) && self.may_do(&step.event) {
-                let ready = self.ready_shows().into_iter().map(|(doc, _)| doc).collect();
-                self.place_docs = ready;
-                let (reply, answer) = oneshot::channel();
-                let docs = self.place_docs.clone();
-                if !docs.is_empty() && self.post(Inbox::OscPlaces { docs, reply }).is_ok() {
-                    self.place = Some(answer);
-                }
+        while let Some(mut step) = self.steps.pop_front() {
+            match step.ask {
+                Ask::Due if self.may_do(&step.event) => step.ask = self.ask_places(),
+                Ask::Fetching if self.waits.values().any(|w| matches!(w, Wait::Newer(_))) => {}
+                Ask::Out(_) => {}
+                _ => step.ask = Ask::No,
+            }
+            // A copy asked about can have been found wrong meanwhile.
+            let reach = self.reach_of_all(packets_of(&step.event));
+            if !matches!(step.ask, Ask::No) || !step.stops && self.not_ready(&reach) {
                 self.steps.push_front(step);
-                continue;
+                return;
             }
             self.event(step.event, step.stale);
         }
-        if self.steps.is_empty() {
-            self.place_docs.clear();
+    }
+
+    /// Asks the control loop where the playheads of every ready doc are.
+    fn ask_places(&self) -> Ask {
+        let docs = self.ready_shows().iter().map(|(doc, _)| *doc).collect();
+        let (reply, answer) = oneshot::channel();
+        match self.post(Inbox::OscPlaces { docs, reply }) {
+            Ok(()) => Ask::Out(answer),
+            Err(()) => Ask::No,
+        }
+    }
+
+    /// When the first stop that waits for a step before it was taken.
+    fn first_stop_waiting(&self) -> Option<Instant> {
+        let mut waiting = self.steps.iter().skip(1);
+        waiting
+            .find(|s| s.stops && !matches!(s.ask, Ask::Out(_)))
+            .map(|s| s.at)
+    }
+
+    /// Lets the stops that have waited [`STOP_BEHIND_WAIT`] go ahead. A message before one that waits to
+    /// know where a playhead is, for a doc the stop reaches, is dropped and said: guessed, a GO could
+    /// be of the wrong cue, and after the stop it would start what was just stopped. A stop of the
+    /// selected cue among them still waits, with a question of its own in its place. What waits for
+    /// nothing is handled in its turn.
+    fn let_stops_by(&mut self) {
+        let due = |s: &Step| {
+            s.stops && !matches!(s.ask, Ask::Out(_)) && s.at.elapsed() >= STOP_BEHIND_WAIT
+        };
+        let Some(last) = self.steps.iter().rposition(due) else {
+            return;
+        };
+        let rest = self.steps.split_off(last + 1);
+        // Back from the stop, what it or a step already counted shares a doc with.
+        let mut reach = Reach::Docs(Vec::new());
+        let mut ahead = VecDeque::new();
+        for step in std::mem::take(&mut self.steps).into_iter().rev() {
+            let own = self.reach_of_all(packets_of(&step.event));
+            let shares = due(&step) || reach.overlaps(&own);
+            if shares {
+                reach = reach.and(own);
+            }
+            ahead.push_front((step, shares));
+        }
+        let mut dropped = 0u64;
+        for (mut step, shares) in ahead {
+            if shares && matches!(step.ask, Ask::Due) {
+                step.ask = match self.may_do(&step.event) {
+                    true if step.stops => self.ask_places(),
+                    true => Ask::Due,
+                    false => Ask::No,
+                };
+            }
+            match step.ask {
+                Ask::No
+                    if shares
+                        && (step.stops
+                            || !self.not_ready(&self.reach_of_all(packets_of(&step.event)))) =>
+                {
+                    self.event(step.event, step.stale)
+                }
+                _ if shares && !step.stops => dropped += 1,
+                _ => self.steps.push_back(step),
+            }
+        }
+        self.steps.extend(rest);
+        if dropped > 0 {
+            self.listener.inputs_dropped += dropped;
+            let _ = self.post(Inbox::Log {
+                level: LogLevel::Warn,
+                message: format!(
+                    "{dropped} OSC messages for GO, the playhead or the selected cue were dropped: a stop came while the engine was too busy to say where the playhead is"
+                ),
+            });
+            self.publish();
+        }
+        self.run_steps();
+    }
+
+    fn peer_of(&self, event: &Event) -> Option<Peer> {
+        match event {
+            Event::Datagram { ip, .. } => Some(Peer::Udp(*ip)),
+            Event::TcpFrames { conn, .. } => {
+                let ip = self.tcp.get(conn)?.ip;
+                Some(Peer::Tcp { conn: *conn, ip })
+            }
+            _ => None,
         }
     }
 
     /// Whether the peer may do what the first message of `event` does: a refused one asks nothing.
     fn may_do(&self, event: &Event) -> bool {
-        let (peer, packet) = match event {
-            Event::Datagram { ip, bytes, .. } => (Peer::Udp(*ip), Some(bytes)),
-            Event::TcpFrames { conn, frames, .. } => {
-                let Some(ip) = self.tcp.get(conn).map(|c| c.ip) else {
-                    return false;
-                };
-                (Peer::Tcp { conn: *conn, ip }, frames.first())
-            }
-            _ => return false,
-        };
         let ready = self.ready_shows();
-        packet.is_some_and(|packet| self.osc.may_do(peer, packet, &doc_shows(&ready)))
+        let packet = packets_of(event).first();
+        let messages = packet.and_then(|packet| decode_packet(packet).ok());
+        let message = messages.as_ref().and_then(|m| m.first());
+        (self.peer_of(event).zip(message))
+            .is_some_and(|(peer, m)| self.osc.may_do(peer, m, &doc_shows(&ready)))
     }
 
-    /// The answer the first step waited for. A playhead on a cue the copy has not heard of needs a
-    /// new copy first. `false`: the control loop is gone.
+    /// The answer the first step waited for. With the playhead on a cue the copy has not heard of,
+    /// all but a stop needs a newer copy first. `false`: the control loop is gone.
     fn placed(&mut self, places: Vec<OscPlace>) -> bool {
-        self.place = None;
+        let mut unknown = Vec::new();
         for place in places {
             let doc = place.doc;
             let mirror = self.copy_mut(doc).and_then(|d| d.mirror.as_mut());
-            if mirror.is_some_and(|m| !m.set_place(place))
-                && !self.doc_pending(doc)
-                && !self.ask(Wait::Snapshot(doc))
-            {
-                return false;
+            if mirror.is_some_and(|m| !m.set_place(place)) && !self.tap_waits(Some(doc)) {
+                unknown.push(doc);
             }
         }
-        true
+        let Some(first) = self.steps.front_mut() else {
+            return true;
+        };
+        first.ask = Ask::No;
+        if first.stops || unknown.is_empty() {
+            return true;
+        }
+        first.ask = Ask::Fetching;
+        unknown.into_iter().all(|doc| self.ask(Wait::Newer(doc)))
     }
 
     fn event(&mut self, event: Event, stale: bool) {

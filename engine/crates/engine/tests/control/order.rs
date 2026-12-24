@@ -805,6 +805,79 @@ fn a_stop_goes_ahead_of_others_edits() {
     assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
 }
 
+/// Where the playheads are is told ahead of the edits that move none, as a stop of the selected cue
+/// waits for it, and not of one that can. A stop of everything passes the question.
+#[test]
+fn where_the_playheads_are_is_told_ahead_of_edits_that_move_none() {
+    const EDITS: u64 = 500;
+    let rename = Command::SetCueProperty {
+        id: id(2),
+        property: CueProperty::Name { value: "x".into() },
+    };
+    let remove = Command::RemoveCue { id: id(2) };
+    for (last, passes) in [(&rename, true), (&remove, false)] {
+        let ws = workspace(vec![cue(1, CueKind::Memo), cue(2, CueKind::Memo)]);
+        let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+        let (tx, inbox) = crossbeam_channel::unbounded();
+        let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+        let config = config(&ws);
+        let offline = Backend::Offline;
+        let control = Control::new(ws, ctl, offline, config, tx.clone(), out_tx).unwrap();
+        let doc = control.doc_ids()[0];
+        let (reply, mut replies) = reply_channel();
+        for n in 1..=EDITS {
+            let command = if n == EDITS { last } else { &rename };
+            let edit = Inbox::Conn {
+                doc: Some(doc),
+                message: ClientMessage::Command {
+                    id: RequestId(n),
+                    command: Box::new(command.clone()),
+                    coalesce: None,
+                },
+                reply: reply.clone(),
+            };
+            tx.send(edit).unwrap();
+        }
+        let (ask, mut places) = tokio::sync::oneshot::channel();
+        let docs = vec![doc];
+        tx.send(Inbox::OscPlaces { docs, reply: ask }).unwrap();
+        let stop = Inbox::Osc {
+            doc,
+            message: ClientMessage::Transport {
+                id: RequestId(0),
+                action: TransportAction::StopAll,
+            },
+            reply,
+        };
+        tx.send(stop).unwrap();
+        // Five messages a wake.
+        let mut ms = 0;
+        let clock = || {
+            ms += 1;
+            Duration::from_millis(ms)
+        };
+        let (mut edited, mut told, mut stopped) = (0, None, None);
+        runner::run_clocked(control, &inbox, clock, |_, _| {
+            while let Ok(m) = replies.try_recv() {
+                match m {
+                    ServerMessage::Result { id, .. } if id.0 == 0 => stopped = Some(edited),
+                    ServerMessage::Result { .. } => edited += 1,
+                    _ => {}
+                }
+            }
+            if told.is_none() && places.try_recv().is_ok() {
+                told = Some(edited);
+            }
+            if edited == EDITS && told.is_some() && stopped.is_some() {
+                let _ = tx.send(Inbox::Shutdown);
+            }
+        });
+        assert!(stopped.unwrap() < 10, "{stopped:?}");
+        assert_eq!(told.unwrap() < 10, passes, "{told:?}");
+        assert!(passes || told == Some(EDITS), "{told:?}");
+    }
+}
+
 fn stop_of(kind: u8, cue: CueId) -> TransportAction {
     match kind {
         0 | 1 => TransportAction::HardStop { cue },
