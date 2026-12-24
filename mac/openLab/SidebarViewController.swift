@@ -800,7 +800,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     var onWarnings: (() -> Void)?
     /// Shows `alert` and answers what was pressed. The window's sheet; tests answer it themselves.
     lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
-        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        guard let window = self?.view.window else { return .cancel }
         return await withCheckedContinuation {
             (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
             StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }

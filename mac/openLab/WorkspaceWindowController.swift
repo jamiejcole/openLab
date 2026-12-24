@@ -854,7 +854,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             // A footer notice in Edit Mode too: a modal alert here would swallow Space while it is up.
             quietNotice(problem, error: false)
         }
-        if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
+        if let presentSheet { return presentSheet(sheet.window) }
+        StandBack.beginSheet(sheet.window, on: window) { sheet.cancel() }
     }
 
     /// The dialog's answer for Select Cue / Move Playhead to Cue in `list` (this window's when nil). Nil:

@@ -10,6 +10,7 @@ import XCTest
 @MainActor
 final class StandBackTests: XCTestCase {
     private var told: [Bool] = []
+    private var lateAnswer: NSApplication.ModalResponse?
     private var before: (@MainActor (Bool) -> Void)?
 
     override func setUp() async throws {
@@ -99,6 +100,93 @@ final class StandBackTests: XCTestCase {
         XCTAssertFalse(StandBack.shared.isAsking, "ended with its window")
         window.endSheet(alert.window)
         XCTAssertEqual(StandBack.shared.questions, 0, "not ended twice")
+        XCTAssertEqual(told, [true, false])
+    }
+
+    private func makeWindow() -> NSWindow {
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    private func question() -> NSAlert {
+        let alert = NSAlert()
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        return alert
+    }
+
+    /// Asked over a window that has closed (an answer that came late), in every form: nothing goes up,
+    /// nothing is counted, and who asked is told it was cancelled, which is none of an alert's buttons.
+    func testAQuestionOverAClosedWindowIsCancelledAndNeverUp() {
+        let window = makeWindow()
+        window.close()
+        var answers: [NSApplication.ModalResponse] = []
+        var cancelled = 0
+        StandBack.beginSheet(question(), for: window) { answers.append($0) }
+        StandBack.beginSheet(NSOpenPanel(), for: window) { answers.append($0) }
+        StandBack.beginSheet(makeWindow(), on: window) { cancelled += 1 }
+        XCTAssertEqual(answers, [.cancel, .cancel])
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertEqual(StandBack.shared.questions, 0)
+        XCTAssertEqual(told, [], "the stage never stood back")
+    }
+
+    /// Asked while the window closes, when AppKit still has it on the screen.
+    func testAQuestionAskedAsItsWindowClosesIsCancelled() {
+        let window = makeWindow()
+        window.orderFront(nil)
+        let asks = NotificationCenter.default.addObserver(
+            forName: NSWindow.willCloseNotification, object: window, queue: .main
+        ) { [self] _ in
+            MainActor.assumeIsolated { StandBack.beginSheet(question(), for: window) { self.lateAnswer = $0 } }
+        }
+        defer { NotificationCenter.default.removeObserver(asks) }
+        window.close()
+        XCTAssertEqual(lateAnswer, .cancel)
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertEqual(StandBack.shared.questions, 0)
+    }
+
+    /// A window shown again after a close is open, also once it is no longer visible (in the Dock).
+    func testAWindowShownAgainAfterACloseGetsItsSheet() async {
+        let window = makeWindow()
+        window.orderFront(nil)
+        window.close()
+        // The close is over once the main queue has turned.
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        window.orderFront(nil)
+        NotificationCenter.default.post(name: NSWindow.willMiniaturizeNotification, object: window)
+        window.orderOut(nil)
+        var answer: NSApplication.ModalResponse?
+        let alert = question()
+        StandBack.beginSheet(alert, for: window) { answer = $0 }
+        XCTAssertTrue(StandBack.shared.isAsking)
+        XCTAssertNil(answer)
+        window.endSheet(alert.window, returnCode: .alertSecondButtonReturn)
+        XCTAssertEqual(answer, .alertSecondButtonReturn)
+        XCTAssertFalse(StandBack.shared.isAsking)
+        window.close()
+    }
+
+    /// A sheet up and one waiting behind it as their window closes: both are cancelled, once each, and
+    /// the one that waited is not put up on the closed window.
+    func testASheetWaitingBehindAnotherIsCancelledWithItsWindow() {
+        let window = makeWindow()
+        let (first, second) = (question(), question())
+        var answers: [String] = []
+        StandBack.beginSheet(first, for: window) { answers.append("first \($0.rawValue)") }
+        StandBack.beginSheet(second, for: window) { answers.append("second \($0.rawValue)") }
+        XCTAssertEqual(StandBack.shared.questions, 2)
+        window.close()
+        let cancel = NSApplication.ModalResponse.cancel.rawValue
+        XCTAssertEqual(answers.sorted(), ["first \(cancel)", "second \(cancel)"])
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertFalse(second.window.isVisible)
+        XCTAssertEqual(StandBack.shared.questions, 0)
         XCTAssertEqual(told, [true, false])
     }
 
