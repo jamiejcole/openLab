@@ -541,7 +541,7 @@ impl Effects {
     }
 
     /// Something in what was read is not in the list, or not as it was written. Not told when the
-    /// list is written again ([`Command::damaged_effects`](crate::Command::damaged_effects)).
+    /// list is written again ([`Command::damaged_values`](crate::Command::damaged_values)).
     pub(crate) fn is_damaged(&self) -> bool {
         self.damaged
     }

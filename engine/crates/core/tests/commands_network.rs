@@ -154,6 +154,84 @@ fn an_oversize_value_is_refused_and_changes_nothing() {
     }
 }
 
+/// A float argument that does not fit an `f32`, or the `null` such a one is written as, is
+/// refused on every path that takes arguments, and known before the command is passed on.
+#[test]
+fn a_number_no_float_argument_holds_is_refused_on_every_path() {
+    let w = ws();
+    let at = || serde_json::json!({ "list": w.cue_lists[0].id, "parent": null, "index": 0 });
+    for number in ["1e39", "-1e39", "null"] {
+        let number: serde_json::Value = serde_json::from_str(number).unwrap();
+        let args = serde_json::json!([{ "type": "float", "value": number }]);
+        let mut cue = serde_json::to_value(network_cue(3)).unwrap();
+        cue["kind"]["args"] = args.clone();
+        let kind = cue["kind"].clone();
+        let property = serde_json::json!({ "type": "args", "value": args });
+        let set = serde_json::json!({ "type": "set_cue_property", "id": cue_id(1), "property": property });
+        let mut group = cue.clone();
+        group["id"] = serde_json::json!(cue_id(4));
+        group["kind"] = serde_json::json!({
+            "type": "group", "mode": { "type": "timeline" }, "children": [cue],
+        });
+        let mut template = cue.clone();
+        template["number"] = serde_json::Value::Null;
+        template["triggers"]["hotkey_enabled"] = false.into();
+        for (command, known) in [
+            (set.clone(), true),
+            (
+                serde_json::json!({ "type": "transaction", "commands": [set] }),
+                true,
+            ),
+            (
+                serde_json::json!({ "type": "batch_set", "ids": [cue_id(1)], "property": property }),
+                true,
+            ),
+            (
+                serde_json::json!({ "type": "set_cue_property", "id": cue_id(1),
+                "property": { "type": "kind", "value": kind } }),
+                true,
+            ),
+            // Passed on as it was written, so whoever applies it refuses it.
+            (
+                serde_json::json!({ "type": "set_cue_property", "id": cue_id(1),
+                "property": { "type": "kind_fields", "value": { "args": args } } }),
+                false,
+            ),
+            (
+                serde_json::json!({ "type": "add_cue", "at": at(), "cue": cue }),
+                true,
+            ),
+            (
+                serde_json::json!({ "type": "paste", "at": at(), "cues": [group] }),
+                true,
+            ),
+            (
+                serde_json::json!({ "type": "set_cue_template", "kind": "network",
+                "template": template }),
+                true,
+            ),
+        ] {
+            let command: Command = serde_json::from_value(command).unwrap();
+            let mut after = w.clone();
+            let refusal = after.apply(command.clone()).unwrap_err();
+            let mut why = &refusal;
+            while let CommandError::InTransaction { source, .. } = why {
+                why = source;
+            }
+            assert!(
+                matches!(
+                    why,
+                    CommandError::InvalidMessage(MessageIssue::FloatNotFinite)
+                        | CommandError::InvalidCue(_)
+                ),
+                "{command:?}: {refusal}"
+            );
+            assert_eq!(after, w);
+            assert_eq!(command.damaged_values(), known.then_some(refusal));
+        }
+    }
+}
+
 #[test]
 fn a_malformed_message_is_accepted_and_undoes() {
     let mut w = ws();
