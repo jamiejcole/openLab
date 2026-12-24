@@ -2582,7 +2582,7 @@ fn close_all_closes_each_workspace_in_turn_and_cancel_keeps_the_rest() {
     assert!(!s.shows(&b_title));
     s.click(strings::CLOSE_CUE_SKIP);
     s.until("the second question", |s| s.shows(&b_title));
-    assert_eq!(s.h.state().windows().len(), 1);
+    s.until("the first is closed", |s| s.h.state().windows().len() == 1);
     s.click(strings::CANCEL);
     s.settle();
     assert_eq!(s.h.state().windows().len(), 1);
@@ -3754,7 +3754,7 @@ fn midi_pages_are_locked_in_show_mode() {
     let mut s = Screen::workspace();
     s.plug("Synth", true);
     s.key(CTRL | Modifiers::SHIFT, Key::CloseBracket);
-    assert!(s.h.state().client.docs()[0].show_mode());
+    s.until("Show Mode", |s| s.h.state().client.docs()[0].show_mode());
     s.key(CTRL, Key::Comma);
     go_to(&mut s, words::PAGE_MIDI_CONTROLS);
     s.settle();

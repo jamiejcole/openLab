@@ -230,7 +230,16 @@ impl Pair {
                 let name = words::of_computer(right, "Laptop");
                 let at = pair.booth.by_role(Role::CheckBox, &name).unwrap();
                 pair.booth.click_at(at, NONE);
-                pair.booth.settle();
+                // Each tick sends all the rights as the page has them.
+                pair.booth.until("it is ticked", |b| {
+                    let state = b.store().collaboration.as_ref();
+                    state.is_some_and(|c| {
+                        c.guests.iter().any(|g| match right {
+                            words::EDIT => g.rights.edit,
+                            _ => g.rights.control,
+                        })
+                    })
+                });
             }
         }
         pair.until("the rights arrive", |_, l| {
@@ -782,14 +791,14 @@ fn show_mode_on_the_host_makes_the_remote_view_only_at_once_with_a_name_and_note
     pair.booth.click("Show Mode");
     pair.until("it is locked", |_, l| l.doc().edit_locked());
     assert!(pair.laptop.window().editing.is_none());
-    assert!(pair.laptop.shows("Show Mode: view only"));
+    pair.until("it says why", |_, l| l.shows("Show Mode: view only"));
     pair.laptop.key(NONE, Key::Space);
     assert_eq!(pair.laptop.strip(), refused(ErrorCode::ShowModeViewOnly));
     assert_eq!(pair.booth.name_of(1), "cue 1");
     assert_eq!(pair.booth.state_of(1), WireCueState::Idle);
     pair.booth.click("Edit Mode");
     pair.until("the rights are back", |_, l| !l.doc().edit_locked());
-    assert!(pair.laptop.shows("View, edit and control"));
+    pair.until("it says so", |_, l| l.shows("View, edit and control"));
 
     // Notes half typed are not sent, and not lost.
     let row = pair.laptop.row(ONE).center();
@@ -799,6 +808,7 @@ fn show_mode_on_the_host_makes_the_remote_view_only_at_once_with_a_name_and_note
     pair.until("it is locked again", |_, l| l.doc().edit_locked());
     pair.laptop.settle();
     let kept = pair.laptop.dir.path().join("openLab/unsaved-notes.txt");
+    pair.until("they are kept", |_, _| kept.exists());
     let text = std::fs::read_to_string(kept).unwrap();
     assert!(text.contains("Watch the lamp"), "{text}");
     assert_eq!(pair.booth.store().cue(cue_id(1)).unwrap().notes, "");

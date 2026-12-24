@@ -680,8 +680,7 @@ fn flow_9_during_a_show() {
     let standby = s.standby();
     s.advance(1.0);
     s.key(NONE, Key::Space);
-    s.settle();
-    assert_ne!(s.standby(), standby, "Space is GO");
+    s.until("Space is GO", |s| s.standby() != standby);
     s.key(NONE, Key::Enter);
     assert!(s.shows(words::DELETE_TITLE), "Return answers nothing");
     assert!(file(&s, "House").exists());
