@@ -89,6 +89,7 @@ impl Control {
         if let Some(gone) = self.eng.watch.take_gone() {
             self.eng.docs.discard(gone);
         }
+        self.eng.docs.hand_over_discarded();
         self.eng.watch.end_wake();
         self.eng.outputs.pump();
     }
@@ -129,6 +130,7 @@ impl Control {
     /// that watch their files, its watchdog, log entries and notices.
     fn watch_tick(&mut self) {
         // What a doc opening or closing left waiting, within this wake's share.
+        self.send_probes();
         self.eng.watch.pump();
         self.follow_key_changes();
         for batch in std::mem::take(&mut self.eng.watch_batches) {
@@ -165,6 +167,13 @@ impl Control {
         }
         if changed {
             self.mark_warnings_dirty();
+        }
+    }
+
+    /// The next probes of the docs opened or saved into another folder just now, a wake's share.
+    pub(super) fn send_probes(&mut self) {
+        for doc in &mut self.docs {
+            doc.media.send_probes();
         }
     }
 

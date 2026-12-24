@@ -2,7 +2,7 @@
 
 use crate::lock;
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeSet, HashMap, HashSet, hash_map};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque, hash_map};
 use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -277,12 +277,20 @@ pub struct Indexed {
 /// hashing and copying every key.
 struct Prepared {
     entries: Entries,
-    /// Each file's probe job but its doc, in workspace order: key, path, ticket, picture.
-    probes: Vec<(String, PathBuf, u64, bool)>,
-    key_changes: Vec<KeyChange>,
+    /// Each file's probe job, in workspace order.
+    probes: Vec<PreparedProbe>,
+    key_changes: VecDeque<KeyChange>,
     unresolved: Vec<(MediaRef, MediaStatus)>,
     next_ticket: u64,
 }
+
+/// A probe job but its doc: key, path, ticket, picture.
+type PreparedProbe = (String, PathBuf, u64, bool);
+
+/// Probe jobs of a prepared index sent in one control wake: a show of 2,000 files has them sent
+/// over eight, in order. A file near a playhead is not kept waiting ([`MediaCatalog::prioritize`]
+/// sends a job of its own).
+pub const PROBES_PER_WAKE: usize = 256;
 
 impl Indexed {
     /// Builds the entries a fresh catalog in the folder this was read against takes
@@ -292,7 +300,8 @@ impl Indexed {
         let mut prepared = Prepared {
             entries: Entries::default(),
             probes: Vec::with_capacity(order.len()),
-            key_changes: Vec::with_capacity(order.len()),
+            // Room for the reset in front of them too.
+            key_changes: VecDeque::with_capacity(order.len() + 1),
             unresolved: Vec::new(),
             next_ticket: 0,
         };
@@ -308,7 +317,7 @@ impl Indexed {
             match file.path.clone() {
                 Some(path) => {
                     if watched.is_none() {
-                        prepared.key_changes.push(KeyChange::Watch {
+                        prepared.key_changes.push_back(KeyChange::Watch {
                             key: file.key.clone(),
                             hashes: KeyHashes::of(&file.key, &path),
                             path: path.clone(),
@@ -420,11 +429,13 @@ pub struct MediaCatalog {
     /// What changed for the slice-plan checks since they last looked.
     plan_changes: PlanChanges,
     /// Files to start or stop watching (drained by the control loop into watch jobs).
-    key_changes: Vec<KeyChange>,
+    key_changes: VecDeque<KeyChange>,
     /// What the cue engine is still to be told of files with no probe answer: references with no
     /// place on disk (relative, and no show folder; no probe will ever answer for them), and
     /// files a second kind of cue now uses.
     unresolved: Vec<(MediaRef, MediaStatus)>,
+    /// Probes asked for with a prepared index and not sent yet ([`PROBES_PER_WAKE`]).
+    unsent: std::vec::IntoIter<PreparedProbe>,
 }
 
 /// What may have changed a cue's slice-plan check (`checks.rs`) since the checks last looked:
@@ -517,7 +528,7 @@ pub(super) struct Use {
 /// What a probe that read `file` came to, for the watch: `failed` is its error. A file that was
 /// not there has nothing to compare with.
 fn tell_watch(
-    changes: &mut Vec<KeyChange>,
+    changes: &mut VecDeque<KeyChange>,
     key: &str,
     id: u64,
     failed: Option<&MediaError>,
@@ -526,11 +537,11 @@ fn tell_watch(
     let missing = matches!(failed, Some(MediaError::NotFound(_)));
     if failed.is_some() {
         let key = key.to_owned();
-        changes.push(KeyChange::ProbeFailed { key, id, missing });
+        changes.push_back(KeyChange::ProbeFailed { key, id, missing });
     }
     if !missing {
         let key = key.to_owned();
-        changes.push(KeyChange::Probed { key, id, fp });
+        changes.push_back(KeyChange::Probed { key, id, fp });
     }
 }
 
@@ -587,8 +598,9 @@ impl MediaCatalog {
             uses: HashMap::new(),
             cues_read: 0,
             plan_changes: PlanChanges::default(),
-            key_changes: Vec::new(),
+            key_changes: VecDeque::new(),
             unresolved: Vec::new(),
+            unsent: Vec::new().into_iter(),
         }
     }
 
@@ -663,7 +675,8 @@ impl MediaCatalog {
             std::mem::take(&mut self.unresolved),
             std::mem::take(&mut self.uses),
             std::mem::take(&mut self.index),
-            std::mem::replace(&mut self.key_changes, vec![KeyChange::Reset]),
+            std::mem::replace(&mut self.key_changes, [KeyChange::Reset].into()),
+            std::mem::take(&mut self.unsent),
         );
         let claims = lock(&self.pool.gate).reset_doc(self.pool.doc, show_dir.clone());
         let all = self.reserved;
@@ -711,8 +724,8 @@ impl MediaCatalog {
             && resolved
         {
             self.uses = uses;
-            let unsent = self.adopt(prepared);
-            return Box::new((order, unsent));
+            self.adopt(prepared);
+            return Box::new(order);
         }
         if !fresh {
             let counts: HashMap<(&str, bool), (usize, usize)> = order
@@ -774,12 +787,11 @@ impl MediaCatalog {
         Box::new(())
     }
 
-    /// A fresh catalog takes the entries [`Indexed::prepare`] built and sends their probes, in
-    /// workspace order. Their tickets (numbered from 1 there) follow the catalog's last one, as
+    /// A fresh catalog takes the entries [`Indexed::prepare`] built and sends the first of their
+    /// probes, in workspace order ([`Self::send_probes`] the rest). Their tickets (numbered from 1 there) follow the catalog's last one, as
     /// [`Self::request_at`] would have numbered them, so an answer or watch event of a reset
-    /// catalog's earlier job is never taken for a new one's. Returns the keys whose job no pool
-    /// took (to be dropped by the caller).
-    fn adopt(&mut self, prepared: Prepared) -> Vec<String> {
+    /// catalog's earlier job is never taken for a new one's.
+    fn adopt(&mut self, prepared: Prepared) {
         let Prepared {
             mut entries,
             mut probes,
@@ -804,10 +816,20 @@ impl MediaCatalog {
         }
         self.entries = entries;
         self.next_ticket = base.saturating_add(next_ticket);
-        self.key_changes.extend(key_changes);
+        // Taken as they were built, with what waits here (a reset at most) in front: thousands of
+        // them copied into a list of the control thread's own cost it most of what else it does here.
+        for change in std::mem::take(&mut self.key_changes).into_iter().rev() {
+            key_changes.push_front(change);
+        }
+        self.key_changes = key_changes;
         self.unresolved.extend(unresolved);
-        let mut unsent = Vec::new();
-        for (key, path, ticket, picture) in probes {
+        self.unsent = probes.into_iter();
+        self.send_probes();
+    }
+
+    /// Sends the next [`PROBES_PER_WAKE`] of a prepared index's probes, once a wake.
+    pub fn send_probes(&mut self) {
+        for (key, path, ticket, picture) in self.unsent.by_ref().take(PROBES_PER_WAKE) {
             let job = Job::Probe {
                 doc: self.pool.doc,
                 key,
@@ -818,15 +840,12 @@ impl MediaCatalog {
             // Only a pool that is gone refuses a job.
             if let Err(crossbeam_channel::SendError(Job::Probe { key, .. })) =
                 self.pool.low.send(job)
+                && let Some(e) = self.entries.of_mut(picture).get_mut(&key)
             {
-                if let Some(e) = self.entries.of_mut(picture).get_mut(&key) {
-                    e.asking = false;
-                    e.probe = Probe::Failed;
-                }
-                unsent.push(key);
+                e.asking = false;
+                e.probe = Probe::Failed;
             }
         }
-        unsent
     }
 
     /// Follows an edit from its footprint: the same result as [`Self::sync`], at the cost of the
@@ -951,7 +970,7 @@ impl MediaCatalog {
     /// uses it.
     fn unwatch(&mut self, key: String) {
         if self.entries.watch(&key).is_none() {
-            self.key_changes.push(KeyChange::Unwatch { key });
+            self.key_changes.push_back(KeyChange::Unwatch { key });
         }
     }
 
@@ -1171,7 +1190,7 @@ impl MediaCatalog {
             hash_map::Entry::Vacant(e) => {
                 // Watched from its first use; a reference with no place on disk cannot be.
                 if let Some(path) = path.filter(|_| watched.is_none()) {
-                    self.key_changes.push(KeyChange::Watch {
+                    self.key_changes.push_back(KeyChange::Watch {
                         key: e.key().clone(),
                         hashes: KeyHashes::of(e.key(), &path),
                         path,
@@ -1418,7 +1437,7 @@ impl MediaCatalog {
     }
 
     /// Files to start or stop watching since this was last called, in order.
-    pub fn take_key_changes(&mut self) -> Vec<KeyChange> {
+    pub fn take_key_changes(&mut self) -> VecDeque<KeyChange> {
         std::mem::take(&mut self.key_changes)
     }
 

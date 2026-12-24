@@ -2,6 +2,8 @@
 
 //! Engine -> client messages.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::wire::{
@@ -1350,9 +1352,10 @@ pub struct Snapshot {
     /// As in `warnings`.
     pub warnings: Vec<WireWarning>,
     /// The media lengths of the audio cues whose file is probed and playable, by cue id;
-    /// later changes come as `media_duration` runtime changes. Absent: none.
+    /// later changes come as `media_duration` runtime changes. Absent: none. Shared with who
+    /// keeps them, so a snapshot of thousands of cues copies none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub media_durations: Vec<CueMediaDuration>,
+    pub media_durations: Vec<Arc<CueMediaDuration>>,
     /// Cues running or previewing on the audition outputs; later changes come as `auditioning`
     /// runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

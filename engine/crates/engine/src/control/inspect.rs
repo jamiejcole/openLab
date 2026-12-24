@@ -160,6 +160,21 @@ impl Control {
         self.first().map_or(0, |d| d.checks.walks())
     }
 
+    /// Cues looked up through the first doc's cue index so far (a cost measure).
+    pub fn cue_lookups(&self) -> u64 {
+        (self.first()).map_or(0, |d| d.media.index().lookup_steps())
+    }
+
+    /// Times the docs' Mic cues were read from their workspaces (a cost measure: once an edit).
+    pub fn mic_reads(&self) -> u64 {
+        self.docs.iter().map(|d| d.mic_patches.reads).sum()
+    }
+
+    /// Times the document worker was handed what wakes let go of (a cost measure: once a wake).
+    pub fn discards_handed(&self) -> u64 {
+        self.eng.docs.discards_handed()
+    }
+
     /// Edits whose `model_changed` walked the workspace instead of reading the cue index (a
     /// cost measure; none for a valid workspace), in the first doc.
     pub fn model_change_walks(&self) -> u64 {

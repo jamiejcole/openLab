@@ -6,6 +6,8 @@
 //! cases the random one cannot make (duplicate ids, other cue lists).
 
 mod common;
+#[path = "common/heap.rs"]
+mod heap;
 
 use std::collections::BTreeSet;
 
@@ -503,4 +505,13 @@ fn the_tree_walk_is_depth_first_in_order_and_finds_nested_cues() {
         deep = cue(n, group(vec![deep]));
     }
     assert_eq!(descendants(std::slice::from_ref(&deep)).count(), 1_001);
+}
+
+/// A stop of thousands of cues looks each up a few times, and most cues are in no group.
+#[test]
+fn finding_a_cue_in_no_group_allocates_nothing() {
+    let ws = sample();
+    let index = CueIndex::build(&ws);
+    let (found, blocks, _) = heap::allocated(|| index.locate(&ws, cue_id(6)).map(|c| c.id));
+    assert_eq!((found, blocks), (Some(cue_id(6)), 0));
 }

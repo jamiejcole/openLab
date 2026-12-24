@@ -429,8 +429,11 @@ fn an_idle_loop_sleeps_instead_of_spinning() {
     s.take_outbound_settled();
     assert!(s.control().is_idle());
     let builds = s.control().plan_builds();
+    let reads = s.control().mic_reads();
     let seconds = 20;
     let (wakes, longest, shortest) = idle_loop(&mut s, seconds);
+    // Nor does a wake look through the show for the inputs its Mic cues need.
+    assert_eq!(s.control().mic_reads(), reads);
     // Nothing is due, so the loop waits the full bound: never zero (a spin), never longer.
     assert_eq!(shortest, MAX_WAIT);
     assert_eq!(longest, MAX_WAIT);

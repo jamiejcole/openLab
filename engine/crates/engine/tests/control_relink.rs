@@ -765,7 +765,10 @@ fn a_relinked_cue_gets_its_new_files_lengths() {
         audio_track: None,
     };
     assert_eq!(told, vec![expected.clone()]);
-    assert_eq!(r.s.control().snapshot().media_durations, vec![expected]);
+    assert_eq!(
+        r.s.control().snapshot().media_durations,
+        vec![expected.into()]
+    );
 }
 
 #[test]

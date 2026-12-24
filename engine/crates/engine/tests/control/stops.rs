@@ -440,3 +440,29 @@ proptest! {
         }
     }
 }
+
+/// A pause or resume of everything is one message for thousands of cues: it does not look each one
+/// up for a log line that is written for its start and its stop only.
+#[test]
+fn pausing_everything_looks_no_cue_up_for_the_log() {
+    let waits: Vec<Cue> = (1..=300)
+        .map(|n| cue(n, CueKind::Wait { duration: 100.0 }))
+        .collect();
+    let ids: Vec<_> = waits.iter().map(|c| c.id).collect();
+    let mut s = show(workspace(waits));
+    let actions = (ids.iter())
+        .map(|&cue| TransportAction::Start {
+            cue,
+            audition: false,
+        })
+        .collect();
+    s.transport(TransportAction::Batch { actions });
+    s.run(BLOCK * 4);
+    assert_eq!(s.control().engine().runs(), 300);
+    for action in [TransportAction::PauseAll, TransportAction::ResumeAll] {
+        let before = s.control().cue_lookups();
+        s.transport(action);
+        let looked = s.control().cue_lookups() - before;
+        assert!(looked < 100, "{looked} cues looked up");
+    }
+}

@@ -129,7 +129,7 @@ impl CueEngine {
         // A playlist moved on by its trigger takes no other on that sample (`skip_ends`): what is
         // around it looks again once that has passed.
         let moved = |id: &CueId| {
-            matches!(self.slots.get(id), Some(Slot::Active(Run { group: Some(g), .. }))
+            matches!(self.slots.run(id), Some(Run { group: Some(g), .. })
                 if g.skipped.is_some())
         };
         let moved: Vec<CueId> = look.iter().copied().filter(moved).collect();

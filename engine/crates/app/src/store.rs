@@ -5,6 +5,7 @@
 //! here as a change.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use crate::lists::GoList;
 use openlab_core::protocol::{
@@ -299,7 +300,7 @@ impl Store {
         store.durations = snapshot
             .media_durations
             .into_iter()
-            .map(|d| (d.cue, d))
+            .map(|d| (d.cue, Arc::unwrap_or_clone(d)))
             .collect();
         store
     }
