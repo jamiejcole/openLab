@@ -106,7 +106,10 @@ final class TemplateTests: XCTestCase {
         templates.showNew()
         let chooser = try XCTUnwrap(templates.chooser)
         try click(try await tile(title, in: chooser))
-        return try await opening { chooser.acceptButton?.performClick(nil) }
+        let copy = try await opening { chooser.acceptButton?.performClick(nil) }
+        // Its window can come before the answer that closes the chooser, which takes no press until then.
+        await assertEventually("the chooser closed") { self.templates.chooser == nil }
+        return copy
     }
 
     private func manager() throws -> TemplateWindowController {
@@ -186,7 +189,6 @@ final class TemplateTests: XCTestCase {
         XCTAssertNil(original.window?.attachedSheet)
 
         let copy = try await newFromChooser("House")
-        XCTAssertNil(templates.chooser, "the chooser closed")
         XCTAssertNil(copy.store.document?.path)
         XCTAssertEqual(copy.store.document?.dirty, false)
         XCTAssertEqual(listNames(copy), listNames(original))
@@ -434,7 +436,7 @@ final class TemplateTests: XCTestCase {
         XCTAssertTrue(launcher.primaryButton.isEnabled)
         let copy = try await opening { launcher.primaryButton.performClick(nil) }
         XCTAssertEqual(listNames(copy), ["Main"])
-        XCTAssertFalse(window.isVisible, "the launcher closed")
+        await assertEventually("the launcher closed") { !window.isVisible }
     }
 
     private func find(_ id: String, in view: NSView) -> NSView? {

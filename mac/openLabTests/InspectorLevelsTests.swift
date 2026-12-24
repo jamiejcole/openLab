@@ -4671,6 +4671,8 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertTrue(panic.isEnabled)
         XCTAssertTrue(NSApp.sendAction(try XCTUnwrap(panic.action), to: panic.target, from: panic))
         await settle()
+        // The clock moves on another connection: not before the engine has the panic.
+        await assertEventually("the panic is answered") { !front.store.client.awaitsPress }
         try await rig.advance(5)
         await assertEventually("silent") { !front.store.isRingingOut(Self.short) }
     }

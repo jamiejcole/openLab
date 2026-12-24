@@ -2030,7 +2030,8 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertTrue(store.client.awaitsPress)
         try press("\u{1B}", code: 53)
         await assertEventually { edits.count == 400 }
-        await sync()
+        await assertEventually("one more panic") { self.fired().contains("panic behind") }
+        await sync()  // answered after that panic: the clock, on another connection, does not overtake it
         try await play(1.5)
         await assertEventually { self.store.played.contains(self.cues[0]) }
         await assertEventually("the GO's cue does not play on") {
@@ -2047,7 +2048,8 @@ final class PlayheadFlowTests: XCTestCase {
         await assertEventually { self.fired().contains("hotkey") }
         try press("\u{1B}", code: 53)
         await assertEventually { edits.count == 400 }
-        await sync()
+        await assertEventually("one more panic") { self.fired().contains("panic behind") }
+        await sync()  // answered after that panic: the clock, on another connection, does not overtake it
         try await play(1.5)
         await assertEventually { self.store.played.contains(self.cues[1]) }
         await assertEventually("the hotkey's cue does not play on") {
@@ -2075,6 +2077,9 @@ final class PlayheadFlowTests: XCTestCase {
                 XCTAssertEqual(kill(engine.pid, SIGCONT), 0)
                 await sync()
                 await settle()
+                await assertEventually("every press is answered, a panic behind one too") {
+                    !self.app.session.appClient.awaitsPress && !self.store.client.awaitsPress
+                }
                 try await play(1.5)
                 await assertEventually { self.store.played.contains(cue) }
                 await assertEventually("\(start), Esc \(escs) times: nothing plays on") { !self.store.anyActive() }

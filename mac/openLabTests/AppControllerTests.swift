@@ -753,6 +753,8 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { panics().count == 1 }
         XCTAssertEqual(panics(), [nil], "on the app's own connection")
         XCTAssertTrue(transports(.panic).isEmpty)
+        // The clock moves on another connection: not before the engine has the panic.
+        await assertEventually("the panic is answered") { !app.session.appClient.awaitsPress }
         try await real.advance(seconds: 1)
         await assertEventually("the other workspace stops too") {
             store.cueStates[self.intro]?.state ?? .idle == .idle
@@ -6020,6 +6022,7 @@ final class AppControllerTests: XCTestCase {
         deadline.invalidate()
         XCTAssertTrue(seen.pressed, "the alert was up")
         XCTAssertEqual(seen.panics, 1, "the panic was sent by the press, with the alert still up")
+        await assertEventually("the panic is answered") { !app.session.appClient.awaitsPress }
         try await real.advance(seconds: 1)  // past the show's 0.5 s panic time
         await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
     }
@@ -6058,6 +6061,9 @@ final class AppControllerTests: XCTestCase {
         try pressEsc(in: window)
         await assertEventually { left == 0 }
         for wc in [first, other] { _ = await wc.store.client.send { .request(id: $0, .listPatchMappings) } }
+        await assertEventually("every press is answered, a panic behind one too") {
+            !([self.app.session.appClient, first.store.client, other.store.client].contains { $0.awaitsPress })
+        }
         try await advance(1.5)
         await settle()
         for (wc, cue) in [(first, intro), (other, memo)] {
