@@ -83,6 +83,28 @@ struct PersonSelection: Hashable, Sendable, Decodable {
     let cues: [ModelID]
 }
 
+/// Whose action moved a playhead, a GO included.
+enum HeadMover: Hashable, Sendable, Decodable {
+    /// Somebody at this computer; at the show computer its consoles too.
+    case you
+    /// Another person, by their number (`PersonSelection.person`).
+    case person(UInt64)
+
+    private enum CodingKeys: String, CodingKey { case person }
+
+    init(from decoder: Decoder) throws {
+        if let c = try? decoder.container(keyedBy: CodingKeys.self) {
+            self = .person(try c.decode(UInt64.self, forKey: .person))
+            return
+        }
+        let word = try decoder.singleValueContainer().decode(String.self)
+        guard word == "you" else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "by \(word)"))
+        }
+        self = .you
+    }
+}
+
 /// A computer whose show this one has joined.
 struct CollabHost: Hashable, Sendable, Decodable {
     let key: String

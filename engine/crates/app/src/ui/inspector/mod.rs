@@ -1849,7 +1849,7 @@ mod window_tests {
                 list,
                 cue: Some(cue),
                 active: true,
-                guest: false,
+                by: None,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };

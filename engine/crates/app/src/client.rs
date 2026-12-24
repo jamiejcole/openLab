@@ -756,7 +756,7 @@ impl Client {
                 self.report(conn, report, &failure);
                 let doc = self.docs.iter_mut().find(|d| d.conn == conn);
                 if let (Some(sent), Some(doc)) = (given.sent, doc) {
-                    doc.store.go_list.answered(sent, None);
+                    doc.store.transport_answered(sent, None);
                 }
                 given.call.answer(Err(failure));
                 return true;
@@ -765,9 +765,9 @@ impl Client {
         let prompt = has_deadline(&message);
         let transport = if given.sent.is_some() {
             given.sent
-        } else if matches!(message, ClientMessage::Transport { .. }) {
+        } else if let ClientMessage::Transport { action, .. } = &message {
             let doc = self.docs.iter_mut().find(|d| d.conn == conn);
-            doc.map(|d| d.store.go_list.sent())
+            doc.map(|d| d.store.transport_sent(action))
         } else {
             None
         };
@@ -1265,7 +1265,7 @@ impl Client {
                 }) => Some(*seq),
                 _ => None,
             };
-            doc.store.go_list.answered(sent, seq);
+            doc.store.transport_answered(sent, seq);
         }
         match &answer {
             Ok(body) => {

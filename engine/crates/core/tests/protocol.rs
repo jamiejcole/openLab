@@ -2282,13 +2282,13 @@ fn fixtures() -> Vec<(String, Sample)> {
                     list: list(),
                     cue: None,
                     active: true,
-                    guest: false,
+                    by: Some(Mover::You),
                 },
                 RuntimeChange::Playhead {
                     list: list_id(2),
                     cue: Some(cue_id(10)),
                     active: false,
-                    guest: false,
+                    by: Some(Mover::Person(3)),
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
@@ -4603,7 +4603,7 @@ fn engine_actions_map_to_runtime_changes() {
             list: list(),
             cue: None,
             active: false,
-            guest: false,
+            by: None,
         })
     );
     assert_eq!(

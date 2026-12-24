@@ -1135,12 +1135,30 @@ final class RemoteShowTests: XCTestCase {
         try receive(
             remote.store,
             #"{"type": "runtime", "seq": \#(remote.store.runtimeSeq + 1), "changes": [{"type": "playhead", "#
-                + #""list": "\#(list.raw)", "cue": "\#(intro.raw)", "guest": true}]}"#)
+                + #""list": "\#(list.raw)", "cue": "\#(intro.raw)", "by": {"person": 9}}]}"#)
         XCTAssertEqual(remote.store.seenHead(list)?.from, act, "somebody else's is not, until it was seen")
         laptop.wire.forgetSent()
         try laptop.pressSpace()
         await assertEventually { self.laptop.transports == [.goFrom(list: self.list, cue: self.act)] }
         XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
+    }
+
+    func testLock5GoAfterQuickChoicesInARemoteWindowNamesNoCue() async throws {
+        let (host, remote) = try await joined(control: true)
+        _ = try chooseFollow(laptop)
+        laptop.wire.forgetSent()
+        for cue in [act, intro, act] { remote.cueList.selectAsUser([cue]) }
+        // Another person's move comes before any of them is answered.
+        try receive(
+            remote.store,
+            #"{"type": "runtime", "seq": \#(remote.store.runtimeSeq + 1), "changes": [{"type": "playhead", "#
+                + #""list": "\#(list.raw)", "cue": "\#(intro.raw)", "by": {"person": 9}}]}"#)
+        XCTAssertNil(remote.store.seenHead(list), "one's own choice is on its way")
+        try laptop.pressSpace()
+        await assertEventually { self.laptop.transports.last == .go(list: self.list) }
+        await assertEventually("the last choice stood by") {
+            host.store.engineHeads[self.list] != self.act && host.store.engineHeads[self.list] != self.intro
+        }
     }
 
     // MARK: Losing and ending

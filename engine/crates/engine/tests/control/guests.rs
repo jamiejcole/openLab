@@ -3314,3 +3314,52 @@ fn a_cue_moved_to_another_list_does_not_take_the_playhead_along() {
     r.s.transport(go_on_list());
     assert_eq!(r.plays(1..=5), [4, 5]);
 }
+
+/// Each is told whose move of the playhead it is: their own as theirs, the show computer's as
+/// person 0's, a GO like a move, and an edit's as nobody's.
+#[test]
+fn everybody_is_told_whose_move_of_the_playhead_it_is() {
+    use openlab_core::protocol::{Mover, RuntimeChange};
+    let mut r = rig((1..=6).map(long).collect());
+    let guests = [r.join(1, CONTROL), r.join(2, CONTROL)];
+    let [mut a, b] = guests;
+    let told = |r: &mut Rig, a: &Guest, b: &Guest| {
+        let all = r.s.take_outbound_tagged();
+        let by = |message: Option<ServerMessage>| match message {
+            Some(ServerMessage::Runtime { changes, .. }) => {
+                changes.into_iter().rev().find_map(|c| match c {
+                    RuntimeChange::Playhead { by, .. } => Some(by),
+                    _ => None,
+                })
+            }
+            _ => None,
+        };
+        let last = |feed: Option<&GuestFeed>| {
+            let mut all = all.iter().rev();
+            all.find_map(|out| {
+                by(feed.map_or_else(|| Some(out.message.clone()), |f| f.broadcast(out)))
+            })
+        };
+        [last(None), last(Some(&a.feed)), last(Some(&b.feed))]
+    };
+    told(&mut r, &a, &b);
+    for action in [head_to(3), go_on_list()] {
+        r.late(&mut a, action, 0);
+        let [host, own, other] = told(&mut r, &a, &b);
+        assert_eq!(own, Some(Some(Mover::You)));
+        assert!(matches!(host, Some(Some(Mover::Person(id))) if id > 0));
+        assert_eq!(other, host);
+    }
+    for action in [head_to(2), go_on_list()] {
+        r.s.transport(action);
+        let theirs = Some(Some(Mover::Person(0)));
+        assert_eq!(
+            told(&mut r, &a, &b),
+            [Some(Some(Mover::You)), theirs, theirs]
+        );
+    }
+    r.s.transport(head_to(5));
+    told(&mut r, &a, &b);
+    r.host_edit(Command::RemoveCue { id: id(5) });
+    assert_eq!(told(&mut r, &a, &b), [Some(None); 3]);
+}

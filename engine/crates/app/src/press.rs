@@ -200,15 +200,12 @@ impl Client {
     /// A transport action of the operator's, in the order pressed. A refusal goes to the window's
     /// footer. A stop of the whole workspace goes at once and calls off what waits to act there.
     pub fn transport(&mut self, doc: DocKey, action: TransportAction) -> Call {
-        if let Some(d) = self.doc_mut(doc) {
-            d.store.playhead_pressed(&action);
-        }
         if stops_everything(&action) {
             self.call_off(Some(doc));
         } else if !self.presses.is_settled()
             && let Some(d) = self.doc_mut(doc).filter(|d| !d.is_remote())
         {
-            let sent = Some(d.store.go_list.sent());
+            let sent = Some(d.store.transport_sent(&action));
             return self.wait(Fired::Transport { doc, action, sent });
         }
         self.send_transport(doc, action, Given::default())
@@ -304,7 +301,7 @@ impl Client {
             } = one.fired
                 && let Some(d) = self.doc_mut(doc)
             {
-                d.store.go_list.answered(sent, None);
+                d.store.transport_answered(sent, None);
             }
             one.call.answer(Err(Failure::CalledOff));
         }

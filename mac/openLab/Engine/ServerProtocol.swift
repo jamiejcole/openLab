@@ -54,7 +54,7 @@ enum RuntimeChange: Sendable, Decodable {
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
-    case playhead(list: ModelID, cue: ModelID?, active: Bool = false, guest: Bool = false)
+    case playhead(list: ModelID, cue: ModelID?, active: Bool = false, by: HeadMover? = nil)
     /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
     case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
@@ -93,7 +93,7 @@ enum RuntimeChange: Sendable, Decodable {
                 list: try c.decode(ModelID.self, forKey: "list"),
                 cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
                 active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false,
-                guest: try c.decodeIfPresent(Bool.self, forKey: "guest") ?? false)
+                by: try c.decodeIfPresent(HeadMover.self, forKey: "by"))
         case "preview":
             self = .preview(
                 cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),

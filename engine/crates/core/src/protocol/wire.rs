@@ -705,6 +705,16 @@ fn millis(samples: SampleTime, rate: NonZeroU32) -> u64 {
     u64::try_from(u128::from(samples) * 1000 / u128::from(rate.get())).unwrap_or(u64::MAX)
 }
 
+/// Whose action moved a playhead, as the computer that is told knows them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mover {
+    /// Somebody at this computer; at the show computer its consoles too.
+    You,
+    /// Another person, by their number in [`PersonSelection::person`](super::PersonSelection).
+    Person(u64),
+}
+
 /// One change to what the operator sees of the running show, event-driven. Carried by
 /// `runtime { seq, changes }`; applied in order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -743,10 +753,10 @@ pub enum RuntimeChange {
         /// stays the one it was.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         active: bool,
-        /// Another computer moved it (NET-06), so the operator may not have seen it go. Absent:
-        /// `false`.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        guest: bool,
+        /// Whose action moved it, a GO included (NET-06): an operator may not have seen another
+        /// person's move. Absent: nobody's (an edit, a GoTo cue or timecode in its own time).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<Mover>,
     },
     /// The cue started or stopped being previewed. `fading` (absent: false): a panic is fading it
     /// out, so it still sounds and can be previewed afresh.
@@ -943,7 +953,7 @@ impl RuntimeChange {
                 list: *list,
                 cue: *cue,
                 active: false,
-                guest: false,
+                by: None,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {

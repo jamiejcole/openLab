@@ -1225,7 +1225,7 @@ mod tests {
             list: list_id(),
             cue,
             active: true,
-            guest: false,
+            by: None,
         };
         let moved = |cue| {
             Applied::Updates(vec![
@@ -1295,7 +1295,7 @@ mod tests {
             list: list_id(),
             cue: Some(cue_id(2)),
             active: true,
-            guest: false,
+            by: None,
         };
         assert_eq!(
             m.runtime(
@@ -1403,7 +1403,7 @@ mod tests {
                 list: second,
                 cue: Some(cue_id(20)),
                 active: true,
-                guest: false,
+                by: None,
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
@@ -1438,7 +1438,7 @@ mod tests {
             list,
             cue,
             active,
-            guest: false,
+            by: None,
         };
         m.runtime(1, &[head(new, None, false)]);
         m.runtime(2, &[head(second, Some(cue_id(20)), false)]);

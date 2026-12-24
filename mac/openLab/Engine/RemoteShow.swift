@@ -116,7 +116,18 @@ struct UnseenHead: Equatable {
     static let seenAfter: TimeInterval = 0.3
     /// The cue that stood by before; nil: none did.
     let from: ModelID?
-    let until: TimeInterval
+    var until: TimeInterval
+    var nr = 0
+}
+
+/// A move of a playhead, or a GO, that this app sent and is not known to be carried out.
+struct HeadAsked {
+    let sent: Int
+    let list: ModelID
+    /// A move: the operator who made it needs to be told of no unseen one up to this.
+    let knows: Int?
+    /// The runtime message that holds what it did.
+    var answered: UInt64?
 }
 
 /// The words of collaboration.

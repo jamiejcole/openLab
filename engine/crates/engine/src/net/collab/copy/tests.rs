@@ -165,7 +165,7 @@ fn the_copy_follows_the_active_list_and_the_auditions() {
         list: list(),
         cue: Some(id(2)),
         active,
-        guest: false,
+        by: None,
     };
     let audition = |active| RuntimeChange::Auditioning { cue: id(1), active };
     let told = |it: &mut Copy, change| {

@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::lists::GoList;
 use openlab_core::protocol::{
     CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
-    MediaCopyReport, OutputMeter, PatchLiveLevel, PersonSelection, ProgressItem, RemoteShowState,
-    RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus,
+    MediaCopyReport, Mover, OutputMeter, PatchLiveLevel, PersonSelection, ProgressItem,
+    RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus,
     TimecodeInputState, TimecodeInputStatus, TransportAction, Upsert, WaitProgress,
     WireBrokenReason, WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
@@ -74,8 +74,6 @@ pub struct Copying {
 /// How long after it was drawn a moved playhead counts as not seen, seconds: a hand on its way
 /// down to GO still comes down.
 const HEAD_SEEN_AFTER: f64 = 0.3;
-/// Moves of our own of one list remembered until they come back.
-const MOST_OWN_MOVES: usize = 32;
 
 /// Somebody else on the show who has a cue selected.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,9 +85,21 @@ pub struct Other {
 
 #[derive(Clone, Copy, Debug)]
 struct UnseenHead {
+    nr: u64,
     from: Option<CueId>,
     /// Once it was drawn where it is now: seen from then.
     until: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeadAsked {
+    /// Its number in the [`GoList`].
+    sent: u64,
+    list: CueListId,
+    /// A move: the operator who made it needs to be told of no unseen one up to this.
+    knows: Option<u64>,
+    /// The runtime message that holds what it did.
+    answered: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -191,9 +201,10 @@ pub struct Store {
     pub others_at: HashMap<CueId, Vec<Other>>,
     /// Playheads another computer moved and the operator may not have seen move.
     unseen_heads: HashMap<CueListId, Vec<UnseenHead>>,
-    /// In another computer's show, where this one's own moves on their way there put a playhead
-    /// (`None`: a step, wherever that is): they come back as another computer's.
-    own_moves: HashMap<CueListId, Vec<Option<CueId>>>,
+    /// The last of their numbers.
+    head_nr: u64,
+    /// What this app sent about a playhead and is not known to be carried out.
+    heads_asked: Vec<HeadAsked>,
     /// Counts what the engine said of that: a join code's time counts from the saying.
     pub collaboration_said: u64,
 }
@@ -288,7 +299,8 @@ impl Store {
             collaboration: None,
             others_at: HashMap::new(),
             unseen_heads: HashMap::new(),
-            own_moves: HashMap::new(),
+            head_nr: 0,
+            heads_asked: Vec::new(),
             collaboration_said: 0,
         };
         store.tailing = snapshot
@@ -342,6 +354,11 @@ impl Store {
             new.always_audition_unanswered = self.always_audition_unanswered;
         }
         let before = std::mem::take(&mut self.go_list);
+        // One answered is in the snapshot.
+        let mut asked = std::mem::take(&mut self.heads_asked);
+        asked.retain(|a| a.answered.is_none());
+        new.heads_asked = asked;
+        new.head_nr = self.head_nr;
         new.go_list.take_snapshot(before, &new.workspace);
         new.effects = self.effects.take();
         new.tail_stands = std::mem::take(&mut self.tail_stands);
@@ -671,7 +688,7 @@ impl Store {
     pub fn clear_runtime(&mut self) {
         self.others_at.clear();
         self.unseen_heads.clear();
-        self.own_moves.clear();
+        self.heads_asked.clear();
         self.tailing.clear();
         self.tail_stands.clear();
         self.states.retain(|_, run| !is_active(run.state));
@@ -714,57 +731,88 @@ impl Store {
         }
     }
 
-    /// The playhead of `list` is about to go to `to`; `guest`: another computer moved it, which
-    /// in another computer's show may be this one.
-    fn head_moves(&mut self, list: CueListId, to: Option<CueId>, guest: bool) {
-        let own = self.own_moves.get_mut(&list).filter(|_| guest);
-        let own = own.is_some_and(|own| {
-            let at = own.iter().position(|cue| cue.is_none() || *cue == to);
-            at.map(|at| own.drain(..=at)).is_some()
-        });
-        if !guest || own {
+    /// The playhead of `list` is about to go elsewhere, by whose action.
+    fn head_moves(&mut self, list: CueListId, by: Option<Mover>) {
+        if !matches!(by, Some(Mover::Person(_))) {
             self.unseen_heads.remove(&list);
             return;
         }
         let from = self.playheads.get(&list).copied();
+        let asked = self.asks_head(list);
         let moves = self.unseen_heads.entry(list).or_default();
         // Two moves with nothing drawn between them are one.
-        if moves.last().is_none_or(|last| last.until.is_some()) {
-            moves.push(UnseenHead { from, until: None });
+        if asked || moves.last().is_none_or(|last| last.until.is_some()) {
+            self.head_nr += 1;
+            moves.push(UnseenHead {
+                nr: self.head_nr,
+                from,
+                until: None,
+            });
         }
     }
 
-    /// The operator moves a playhead, or goes, themselves: the next GO is not meant for what stood
-    /// by before that.
-    pub(crate) fn playhead_pressed(&mut self, action: &TransportAction) {
-        if let TransportAction::Go { list, .. }
-        | TransportAction::GoFrom { list, .. }
-        | TransportAction::StartList { list }
-        | TransportAction::SetPlayhead { list, .. }
-        | TransportAction::SetPlayheadByNumber { list, .. }
-        | TransportAction::PlayheadNext { list }
-        | TransportAction::PlayheadPrevious { list }
-        | TransportAction::PlayheadNextSequence { list }
-        | TransportAction::PlayheadPreviousSequence { list } = action
-        {
-            self.unseen_heads.remove(list);
-            let target = match action {
-                TransportAction::Go { .. }
-                | TransportAction::GoFrom { .. }
-                | TransportAction::StartList { .. } => return,
-                TransportAction::SetPlayhead { cue, .. } => *cue,
-                _ => None,
-            };
-            // One to where it stands already does not come back.
-            let stays = target.is_some() && target == self.playheads.get(list).copied();
-            if self.host.is_some() && !stays {
-                let own = self.own_moves.entry(*list).or_default();
-                if own.len() >= MOST_OWN_MOVES {
-                    own.remove(0);
+    /// An action of this app's that the engine has not carried out yet, as far as is known here,
+    /// is about the playhead of `list`.
+    fn asks_head(&self, list: CueListId) -> bool {
+        self.heads_asked.iter().any(|asked| asked.list == list)
+    }
+
+    /// A transport action goes to the engine; the number [`Store::transport_answered`] names it by.
+    pub(crate) fn transport_sent(&mut self, action: &TransportAction) -> u64 {
+        let sent = self.go_list.sent();
+        let (list, moves) = match action {
+            TransportAction::Go { list, .. }
+            | TransportAction::GoFrom { list, .. }
+            | TransportAction::StartList { list } => (*list, false),
+            TransportAction::SetPlayhead { list, .. }
+            | TransportAction::SetPlayheadByNumber { list, .. }
+            | TransportAction::PlayheadNext { list }
+            | TransportAction::PlayheadPrevious { list }
+            | TransportAction::PlayheadNextSequence { list }
+            | TransportAction::PlayheadPreviousSequence { list } => (*list, true),
+            _ => return sent,
+        };
+        self.heads_asked.push(HeadAsked {
+            sent,
+            list,
+            knows: moves.then_some(self.head_nr),
+            answered: None,
+        });
+        sent
+    }
+
+    /// The engine answered: `seq` names the runtime message that holds what the action did,
+    /// `None`: it was refused or never got there.
+    pub(crate) fn transport_answered(&mut self, sent: u64, seq: Option<u64>) {
+        self.go_list.answered(sent, seq);
+        match seq {
+            Some(seq) => {
+                for asked in self.heads_asked.iter_mut().filter(|a| a.sent == sent) {
+                    asked.answered = Some(seq);
                 }
-                own.push(target);
+                self.settle_heads();
             }
+            None => self.heads_asked.retain(|a| a.sent != sent),
         }
+    }
+
+    /// Lets go of what was carried out and is applied here.
+    fn settle_heads(&mut self) {
+        let applied = self.runtime_seq;
+        let unseen = &mut self.unseen_heads;
+        self.heads_asked.retain(|asked| {
+            let done = asked.answered.is_some_and(|seq| seq <= applied);
+            // The operator put the playhead where they want it, wherever it had gone before.
+            if let (true, Some(knows)) = (done, asked.knows)
+                && let Some(moves) = unseen.get_mut(&asked.list)
+            {
+                moves.retain(|head| head.nr > knows);
+                if moves.is_empty() {
+                    unseen.remove(&asked.list);
+                }
+            }
+            !done
+        });
     }
 
     /// The operator chose the cue `list` stands on, wherever another computer put the playhead.
@@ -790,6 +838,10 @@ impl Store {
     /// The cue the operator last saw standing by in `list`, when another computer moved the
     /// playhead last: a GO names it, which alone decides. `Some(None)`: none stood by.
     pub fn seen_head(&self, list: CueListId, now: f64) -> Option<Option<CueId>> {
+        // What this app has asked for comes first, and nobody here knows yet where it leads.
+        if self.asks_head(list) {
+            return None;
+        }
         let mut moves = self.unseen_heads.get(&list)?.iter();
         let unseen = moves.find(|head| head.until.is_none_or(|until| now < until));
         Some(unseen.map_or_else(|| self.playhead(list), |head| head.from))
@@ -873,6 +925,7 @@ impl Store {
         for change in changes {
             self.change(change);
         }
+        self.settle_heads();
         Applied::Yes
     }
 
@@ -924,9 +977,9 @@ impl Store {
                 list,
                 cue,
                 active,
-                guest,
+                by,
             } => {
-                self.head_moves(list, cue, guest);
+                self.head_moves(list, by);
                 match cue {
                     Some(cue) => {
                         self.playheads.insert(list, cue);

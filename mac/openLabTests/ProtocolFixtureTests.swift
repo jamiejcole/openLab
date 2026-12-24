@@ -799,6 +799,12 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(people.map(\.name), [nil, "Front of house"])
         XCTAssertEqual(people.map(\.colour), [0, 1])
         XCTAssertEqual(people.map(\.cues.count), [1, 2])
+        guard case .runtime(_, let changes) = try ServerMessage.decode(try Fixtures.text("server", "runtime"))
+        else { return XCTFail("runtime") }
+        let movers = changes.compactMap { change -> HeadMover?? in
+            if case .playhead(_, _, _, let by) = change { return .some(by) } else { return nil }
+        }
+        XCTAssertEqual(movers, [.you, .person(3)])
         guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
         else { return XCTFail("remote_show") }
         XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))

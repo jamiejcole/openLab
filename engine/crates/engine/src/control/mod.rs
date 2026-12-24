@@ -798,8 +798,8 @@ struct Doc {
     active_list: Option<openlab_core::CueListId>,
     /// The guest that sent what is being carried out.
     guest_acts: Option<openlab_core::GuestId>,
-    /// What is being carried out is a guest's move of a playhead: the apps are told so.
-    guest_moves: bool,
+    /// Whose action is being carried out, for the playheads it moves.
+    mover: Option<openlab_core::protocol::Mover>,
     /// What the show computer's window has selected, and what the others were told (NET-06).
     selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
@@ -1598,7 +1598,7 @@ impl Doc {
             midi_capture_serial: 0,
             active_list: main_list,
             guest_acts: None,
-            guest_moves: false,
+            mover: None,
             selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),

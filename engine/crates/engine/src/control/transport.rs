@@ -6,7 +6,7 @@
 use std::collections::HashSet;
 
 use openlab_audio::CommandKind;
-use openlab_core::protocol::{ClientMessage, TransportAction};
+use openlab_core::protocol::{ClientMessage, Mover, TransportAction};
 use openlab_core::{CueId, CueIndex, CueState, Input, SampleTime, Workspace, descendants};
 
 use super::fire::Fired;
@@ -104,8 +104,10 @@ impl DocCx<'_> {
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
         self.observe_transport(&action);
-        // The apps are told whose move of a playhead it is.
-        self.doc.guest_moves = self.doc.guest_acts.is_some() && moves_playhead(&action);
+        // The apps are told whose move of a playhead it is; a guest's own link says it is theirs.
+        let guest = self.doc.guest_acts;
+        self.doc.mover = (press == Press::Operator)
+            .then(|| guest.map_or(Mover::You, |guest| Mover::Person(guest.0)));
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
@@ -121,7 +123,7 @@ impl DocCx<'_> {
             };
             self.feed(input, now);
         }
-        self.doc.guest_moves = false;
+        self.doc.mover = None;
         if let Some(list) = started {
             self.observe_cart_load(list);
         }
@@ -208,19 +210,6 @@ impl DocCx<'_> {
             _ => openlab_audio::Fade::NONE,
         }
     }
-}
-
-/// Whether `action` moves a list's playhead and does nothing else to it.
-fn moves_playhead(action: &TransportAction) -> bool {
-    matches!(
-        action,
-        TransportAction::SetPlayhead { .. }
-            | TransportAction::SetPlayheadByNumber { .. }
-            | TransportAction::PlayheadNext { .. }
-            | TransportAction::PlayheadPrevious { .. }
-            | TransportAction::PlayheadNextSequence { .. }
-            | TransportAction::PlayheadPreviousSequence { .. }
-    )
 }
 
 /// What a message stops everything in.

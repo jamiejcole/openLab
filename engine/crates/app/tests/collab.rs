@@ -2824,7 +2824,7 @@ fn lock_5_go_starts_the_cue_the_operator_clicked_or_has_seen() {
 }
 
 /// In a remote window: its own operator's moves are known to them, GO starts the cue they chose
-/// at once; one the show computer's guest beside it made is not until it was seen.
+/// at once; one somebody else made is not until it was seen.
 #[test]
 fn lock_6_go_in_a_remote_window_starts_the_cue_seen_there() {
     let mut pair = Pair::following();
@@ -2845,9 +2845,82 @@ fn lock_6_go_in_a_remote_window_starts_the_cue_seen_there() {
             list,
             cue: Some(cue_id(1)),
             active: false,
-            guest: true,
+            by: Some(openlab_core::protocol::Mover::Person(9)),
         }],
     });
     pair.laptop.key_unanswered(NONE, Key::Space);
     pair.until_plays(&[3, 4]);
+}
+
+/// A remote window's operator chooses 3, 4 and 3 again and presses GO, all while the show computer
+/// is slow to answer → 3 is selected, and 3 plays.
+#[test]
+fn lock_7_go_after_quick_choices_in_a_remote_window_starts_the_last() {
+    let mut pair = Pair::following();
+    let held = pair.booth.pause_engine();
+    for n in [3, 4, 3] {
+        let row = pair.laptop.row(&format!("{n} \u{b7} cue {n}")).center();
+        pair.laptop.click_at(row, NONE);
+    }
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until_plays(&[3]);
+    // The same with every move back before GO.
+    for n in [4, 5, 4] {
+        let row = pair.laptop.row(&format!("{n} \u{b7} cue {n}")).center();
+        pair.laptop.click_at(row, NONE);
+    }
+    pair.until("they are back", |b, l| {
+        head(b) == Some(cue_id(4)) && head(l) == Some(cue_id(4))
+    });
+    pair.laptop.settle();
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[3, 4]);
+}
+
+/// The show computer's operator chooses 3 while the choice of 4 in a remote window is on its way
+/// → GO there starts 4. A move of theirs that is not seen there yet: the cue that was.
+#[test]
+fn lock_8_go_in_a_remote_window_beside_the_show_computers_moves() {
+    let mut pair = Pair::following();
+    let held = pair.laptop.pause_engine();
+    let row = pair.laptop.row("4 \u{b7} cue 4").center();
+    pair.laptop.click_at(row, NONE);
+    let row = pair.booth.row("3 \u{b7} cue 3").center();
+    pair.booth.click_at(row, NONE);
+    pair.booth
+        .until("Booth's move", |b| head(b) == Some(cue_id(3)));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until_plays(&[4]);
+    pair.until("the playhead went on", |b, l| {
+        head(b) == Some(cue_id(5)) && head(l) == Some(cue_id(5))
+    });
+    pair.laptop.settle();
+    pair.laptop.h.run_steps(30);
+    let row = pair.booth.row(TWO).center();
+    pair.booth.click_at(row, NONE);
+    pair.laptop
+        .until("the news", |l| head(l) == Some(cue_id(2)));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[4, 5]);
+}
+
+/// Both press GO for the cue that stands by, one a moment after the other → it plays, and the
+/// next one does not start under the second press.
+#[test]
+fn lock_9_two_who_press_go_for_one_cue_start_one() {
+    let mut pair = Pair::following();
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.laptop
+        .until("the news", |l| head(l) == Some(cue_id(2)));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.until("it is done", |b, l| {
+        l.h.state().client.waiting() == 0 && head(b) == Some(cue_id(2))
+    });
+    pair.until_plays(&[1]);
+    // Whoever pressed goes on at once.
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[1, 2, 3]);
 }
