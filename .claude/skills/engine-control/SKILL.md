@@ -311,6 +311,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 
 ## Performance budgets
 Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show built in the test); the CI performance gate runs the timed ones on an Intel runner. NFR-24/25 stay unticked (minimum-spec hardware is not measured).
+Every timed gate (these, the soak's and `cpu_budget.rs`'s) goes through `engine/crates/audio/tests/common/gate.rs`: a fixed number of samples, then one line with best, median, worst, limit, what the requirement asks where the limit is tighter, and what is left. It goes by the best sample, as noise only adds time; Esc behind a backlog goes by the worst, as each is an Escape somebody waits for.
 
 | Budget | Limit |
 |---|---|
