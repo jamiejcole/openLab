@@ -126,8 +126,8 @@ struct State {
     hide_once: Option<String>,
     /// The next stream opens but does not call back (until `unstall`).
     silent_next_open: bool,
-    /// Every open of this device fails, as a device another program holds does.
-    refuse_opens: Option<String>,
+    /// Every open of this device fails so, though it is listed.
+    refuse_opens: Option<(String, OpenErrorKind)>,
     /// The primary's callbacks carry timestamps: the host clock read at each, and how long
     /// after it their first frame reaches the output (nanoseconds).
     output_time: Option<(HostClock, u64)>,
@@ -319,7 +319,12 @@ impl Fake {
 
     /// Every open of device `id` fails (busy) until `refuse_opens(None)`.
     pub fn refuse_opens(&self, id: Option<&str>) {
-        self.state.lock().unwrap().refuse_opens = id.map(str::to_owned);
+        self.refuse_opens_as(id, OpenErrorKind::Busy);
+    }
+
+    /// [`Fake::refuse_opens`], the opens failing with `kind`.
+    pub fn refuse_opens_as(&self, id: Option<&str>, kind: OpenErrorKind) {
+        self.state.lock().unwrap().refuse_opens = id.map(|id| (id.to_owned(), kind));
     }
 
     pub fn hide_once(&self, id: &str) {
@@ -444,11 +449,11 @@ impl DeviceLayer for FakeLayer {
             .find(|d| request.device_id.as_deref().is_none_or(|id| id == d.id))
             .cloned();
         if let Some(device) = &found
-            && s.refuse_opens.as_ref() == Some(&device.id)
+            && let Some((_, kind)) = s.refuse_opens.as_ref().filter(|(id, _)| *id == device.id)
         {
             return Err(OpenFailure {
                 error: DeviceError {
-                    kind: OpenErrorKind::Busy,
+                    kind: *kind,
                     message: "the device is in use by another program".into(),
                 },
                 mixer: MixerBack::Mixer(Box::new(mixer)),

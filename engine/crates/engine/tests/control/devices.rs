@@ -319,6 +319,38 @@ fn a_device_back_before_a_list_read_missed_it_is_opened_at_the_next_read() {
     }
 }
 
+/// The times, in ms from its loss, of the opens of a device that stays listed for 40 s while each of
+/// them fails with `kind`; each is logged once.
+fn opens_of_a_listed_device(kind: openlab_audio::OpenErrorKind) -> Vec<u64> {
+    let mut s = device_show(workspace(vec![]));
+    s.fake.unplug(DEV, true);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.fake.refuse_opens_as(Some(DEV), kind);
+    s.settle_devices();
+    assert!(s.control().device_down());
+    s.take_outbound();
+    let mut at = Vec::new();
+    for step in 1..=800 {
+        let before = s.fake.opens();
+        s.wait_wall(Duration::from_millis(50), 1);
+        at.extend((before..s.fake.opens()).map(|_| step * 50));
+    }
+    let log = logs(&s.take_outbound(), LogLevel::Warn);
+    let tried = log.iter().filter(|l| l.contains("reopen attempt"));
+    assert_eq!(tried.count(), at.len(), "{log:?}");
+    at
+}
+
+/// A device that stays listed and says at each open that it is not there is tried at once at the next
+/// list, once; then with the backoff, as any other.
+#[test]
+fn a_listed_device_no_open_finds_is_tried_at_once_only_once() {
+    let at = opens_of_a_listed_device(openlab_audio::OpenErrorKind::NotFound);
+    let early = |n: &usize| at[*n] - at[*n - 1] < 250 << (*n).min(4);
+    assert_eq!((1..at.len()).filter(early).count(), 1, "{at:?}");
+    assert!(at.len() <= 14, "{at:?}");
+}
+
 #[test]
 fn a_slow_device_open_does_not_hold_up_the_inbox() {
     let path = wav(&dc(400, 0.5));
