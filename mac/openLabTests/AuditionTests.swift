@@ -18,7 +18,7 @@ final class AuditionTests: XCTestCase {
     private var typing = false
     /// The menu bar last made: an item loses its menu once nothing holds the bar.
     private var menuBar: NSMenu?
-    private var wc: WorkspaceWindowController { app.windows[doc]! }
+    private var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     private var store: WorkspaceStore { wc.store }
 
     private nonisolated static func id(_ n: Int) -> ModelID {

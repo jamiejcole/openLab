@@ -99,7 +99,7 @@ final class MidiTests: XCTestCase {
     var app: AppController!
     var engine: TestEngine!
     var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
 
     override func setUp() async throws {

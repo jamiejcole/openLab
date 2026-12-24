@@ -4833,7 +4833,7 @@ final class AppControllerTests: XCTestCase {
         }
     }
 
-    private var demo: WorkspaceWindowController { app.windows["1"]! }
+    private var demo: WorkspaceWindowController { openWindow(app?.windows["1"]) }
 
     /// Door slam and Rain lose their files too (Radio's is missing in the test show): three cues
     /// broken by a missing file.

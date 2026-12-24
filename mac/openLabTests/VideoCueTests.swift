@@ -14,7 +14,7 @@ final class VideoCueTests: XCTestCase {
     var engine: TestEngine!
     var doc: ModelID = "none"
     var folder: URL!
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
 
     // The Video test show (mac/TestShows/Video): stages and cues.

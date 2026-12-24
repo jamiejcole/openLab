@@ -65,7 +65,7 @@ class ListWindowHarness: XCTestCase {
         for window in NSApp.windows where window.isVisible { window.close() }
     }
 
-    var wc: WorkspaceWindowController { app.windows.values.first! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows.values.first) }
     var store: WorkspaceStore { wc.store }
 
     /// A new list named `name` holding one Memo cue, and the list's id.

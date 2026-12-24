@@ -877,10 +877,10 @@ final class NetworkInspectorTests: XCTestCase {
     private let wire = WireTap()
     private let sessionScheduler = ManualScheduler()
     private var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
     var inspector: InspectorViewController { wc.inspector }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
     var one: UDPListener!
     private var two: UDPListener!
     var net: ModelID = "none"
@@ -907,7 +907,9 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually {
             self.app.windows[new]?.store.model != nil && self.app.windows[new]?.cueList.listID != nil
         }
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isTextEditing = { [unowned self] in
+            (app.windows[doc]?.window?.firstResponder as? NSText)?.isEditable == true
+        }
         wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 900), display: false)
         wc.window?.makeKeyAndOrderFront(nil)
         // The workspace has the patches "Network 1" and "Network 2", each to one of the test's sockets.

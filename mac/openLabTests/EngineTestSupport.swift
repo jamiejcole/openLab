@@ -96,6 +96,35 @@ func assertUndoNames(
     XCTAssertEqual(store.document?.undoName, step, file: file, line: line)
 }
 
+/// The window a test reads through, or, when there is none, the test's failure and a stand-in: unwrapped by
+/// force, a missing window ends the test process and every test after this one. The stand-in shows no
+/// workspace. One failure and one stand-in serve the whole test, as a wait may ask thousands of times.
+@MainActor
+func openWindow(
+    _ window: WorkspaceWindowController?, file: StaticString = #filePath, line: UInt = #line
+) -> WorkspaceWindowController {
+    if let window { return window }
+    if let made = standInWindow { return made }
+    XCTFail("the app has no window for the workspace the test reads", file: file, line: line)
+    let nowhere = EngineClient(transport: WebSocketTransport(), infoProvider: { .failure(.missing) })
+    let made = WorkspaceWindowController(store: WorkspaceStore(client: nowhere))
+    standInWindow = made
+    return made
+}
+
+/// The running test's stand-in (`openWindow`); the test observer lets it go when the test ends.
+@MainActor private var standInWindow: WorkspaceWindowController?
+
+/// The cue list `window` shows; none fails the test, as `openWindow` does.
+@MainActor
+func shownList(
+    of window: WorkspaceWindowController, file: StaticString = #filePath, line: UInt = #line
+) -> ModelID {
+    if let list = window.cueList.listID { return list }
+    if window !== standInWindow { XCTFail("the window shows no cue list", file: file, line: line) }
+    return "none"
+}
+
 /// Lets queued work run; for asserting that something did NOT happen.
 @MainActor
 func settle() async {
@@ -580,6 +609,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
                 done.fulfill()
             }
             _ = XCTWaiter().wait(for: [done], timeout: 20)
+            standInWindow = nil
             checkWindows(after: name)
         }
     }

@@ -34,6 +34,26 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(ok)
     }
 
+    /// A test that reads a window that is not there fails, once however often it asks, and the run goes on:
+    /// it reads a stand-in that shows no workspace.
+    func testAMissingWindowFailsTheTestOnceInsteadOfEndingTheRun() {
+        var failures = 0
+        let options = XCTExpectedFailure.Options()
+        options.issueMatcher = {
+            guard $0.compactDescription.contains("no window for the workspace") else { return false }
+            failures += 1
+            return true
+        }
+        XCTExpectFailure("no window", options: options) {
+            for _ in 0..<3 {
+                let wc = openWindow(nil)
+                XCTAssertNil(wc.store.model)
+                XCTAssertEqual(shownList(of: wc), "none")
+            }
+        }
+        XCTAssertEqual(failures, 1)
+    }
+
     private func msg(_ json: String) throws -> ServerMessage { try ServerMessage.decode(json) }
 
     private func cueUpsert(

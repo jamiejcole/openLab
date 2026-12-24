@@ -1643,9 +1643,9 @@ final class PlayheadFlowTests: XCTestCase {
     let wire = WireTap()
     private let sessionScheduler = ManualScheduler()
     var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
 
     override func setUp() async throws {
         engine = try await TestEngine.start()
@@ -1663,7 +1663,9 @@ final class PlayheadFlowTests: XCTestCase {
             self.app.windows[new]?.store.model != nil && self.app.windows[new]?.cueList.listID != nil
         }
         // The operator's own typing is what the key window's first responder says.
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isTextEditing = { [unowned self] in
+            (app.windows[doc]?.window?.firstResponder as? NSText)?.isEditable == true
+        }
         wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 900), display: false)
     }
 
@@ -3615,7 +3617,8 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertTrue(popped.makeFirstResponder(field))
         let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
         editor.insertText("half typed", replacementRange: editor.selectedRange())
-        wc.keyWindow = { self.wc.window }
+        let main = try XCTUnwrap(wc.window)
+        wc.keyWindow = { [weak main] in main }
         try await moveElsewhere(to: cues[2])
         await assertEventually { self.store.playheads[self.list] == self.cues[2] }
         await assertEventually { self.wc.cueList.selectedIDs() == [self.cues[2]] }
