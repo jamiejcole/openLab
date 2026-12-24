@@ -26,7 +26,7 @@ const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 [--app-support DIR] [--watch-stdin] [--relaunch-app APP] [--collaboration NAME] \
 [--collaboration-port PORT] [--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
-[--virtual-osc]";
+[--virtual-osc] [--virtual-news FILE]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
 /// failed run).
@@ -90,6 +90,13 @@ fn mode(args: &[String]) -> Mode {
             "--virtual-osc" => options.virtual_osc = true,
             #[cfg(feature = "test-support")]
             "--virtual-unplugged" => options.virtual_unplugged = true,
+            #[cfg(feature = "test-support")]
+            "--virtual-news" => match rest.next() {
+                Some(file) if !file.is_empty() && !file.starts_with('-') => {
+                    options.virtual_news = Some(file.into())
+                }
+                _ => return Mode::Usage,
+            },
             #[cfg(feature = "test-support")]
             "--virtual-displays" => match rest.next() {
                 Some(list) if !list.is_empty() && !list.starts_with('-') => {
@@ -213,11 +220,16 @@ mod tests {
             panic!("--virtual-unplugged: not run")
         };
         assert!(o.virtual_unplugged);
+        let Mode::Run(o) = mode_of(&["--virtual-news", "/tmp/news"]) else {
+            panic!("--virtual-news: not run")
+        };
+        assert_eq!(o.virtual_news, Some("/tmp/news".into()));
         for bad in [
             &["--virtual-device"][..],
             &["--virtual-device", "fast"],
             &["--virtual-displays"],
             &["--virtual-displays", ""],
+            &["--virtual-news"],
         ] {
             assert!(matches!(mode_of(bad), Mode::Usage), "{bad:?}");
         }

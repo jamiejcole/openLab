@@ -5754,6 +5754,69 @@ fn a_timecode_trigger_and_the_lists_sync_survive_save_and_reopen() {
     assert_eq!(field_text(&s, tc::TRIGGER_TIME), "0:00:00:00");
 }
 
+/// Two cues are clicked, and both answers are in before the news of either playhead move. As the
+/// first one's comes the second stays selected, in the workspace window and in a list window: Cut
+/// and Delete take it and no other.
+#[test]
+fn cut_and_delete_take_the_cue_clicked_last_while_the_playheads_news_is_late() {
+    use openlab_app::ui::actions::Action;
+    for (cut, in_list_window) in [(true, false), (false, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let news = dir.path().join("news");
+        let mut launch = common::launch(dir.path());
+        launch.arguments.push("--virtual-news".into());
+        launch.arguments.push(news.to_str().unwrap().into());
+        let mut s = Screen::starting(launch, Look::default(), dir);
+        s.click(strings::LAUNCH_NEW);
+        s.until("the workspace", |s| !s.h.state().windows().is_empty());
+        s.add_waits(&[1.0, 2.0, 3.0, 4.0]);
+        if in_list_window {
+            s.click(strings::action(Action::ToggleSidebar));
+            s.click(strings::OPEN_IN_WINDOW);
+            s.settle();
+        }
+        let names = s.row_names();
+        let which = usize::from(in_list_window);
+        let [second, third] = [1, 2].map(|i| all_at(&s, &names[i])[which].center());
+        let list = s.window().list;
+        let head = |s: &Screen| s.store().playhead(list);
+        assert_eq!(head(&s), Some(cue_id(1)));
+
+        let seq = s.store().runtime_seq();
+        std::fs::write(&news, seq.to_string()).unwrap();
+        s.click_at(second, NONE);
+        s.click_at(third, NONE);
+        s.settle();
+        assert_eq!(head(&s), Some(cue_id(1)), "the answers came first");
+        std::fs::write(&news, (seq + 1).to_string()).unwrap();
+        s.until("the first move", |s| head(s) == Some(cue_id(2)));
+        let chosen = |s: &Screen| {
+            let w = s.window();
+            let of = if in_list_window {
+                w.list_windows[0].selection()
+            } else {
+                &w.selection
+            };
+            of.in_order(s.store())
+        };
+        assert_eq!(chosen(&s), [cue_id(3)]);
+        if cut {
+            s.h.event(egui::Event::Cut);
+        } else {
+            s.key_down(NONE, Key::Delete, false);
+        }
+        s.frame();
+        std::fs::remove_file(&news).unwrap();
+        s.until("a cue goes", |s| {
+            s.store().workspace().cue_lists[0].cues.len() < 4
+        });
+        s.settle();
+        let left = s.store().workspace().cue_lists[0].cues.iter();
+        let left: Vec<_> = left.map(|c| c.id).collect();
+        assert_eq!(left, [cue_id(1), cue_id(2), cue_id(4)]);
+    }
+}
+
 /// Cut, Paste moves a cue and it keeps its timecode trigger; a second Paste, a Copy's Paste, and
 /// a Paste after the Cut was Undone are copies whose trigger is off, so no frame has two cues.
 #[test]

@@ -127,6 +127,11 @@ pub struct Options {
     /// the engine starts with no output device, and `restore_device` plugs it in.
     #[cfg(feature = "test-support")]
     pub virtual_unplugged: bool,
+    /// News waits (`--virtual-news FILE`; test-support builds only): a `runtime` message whose `seq` is
+    /// above the number in FILE is held until the number reaches it, and every broadcast behind it.
+    /// None is held while there is no such file.
+    #[cfg(feature = "test-support")]
+    pub virtual_news: Option<PathBuf>,
 }
 
 /// This run's `engine.json` once written: shared by the run, the thread that marks it stopping
@@ -644,6 +649,8 @@ fn run_with(
         relaunch,
         joins: collaboration.as_ref().map(Collaboration::relay),
         stopping: stopping.clone(),
+        #[cfg(feature = "test-support")]
+        news_up_to: options.virtual_news.clone(),
         ..ServerConfig::default()
     };
     let server = WsServer::start(inbox_tx.clone(), outbound, net_config)?;

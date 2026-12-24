@@ -55,6 +55,7 @@ Each client has a bounded queue (`CLIENT_QUEUE`, 1024). The fan-out task encodes
 - Dead peers: `ping` every `ping_interval` (10 s); a connection that leaves the pings of `dead_after` (30 s: 3 pings) unanswered is closed at the next one, with a `warn` log line. Anything it sends answers them (a `pong` counts).
 - Silence is counted in pings sent (`liveness.rs`), never on the clock: a ping timer that comes late (the engine starved, suspended, or the machine asleep) sends one ping and counts one, so the engine's own lateness cannot drop a healthy client. Pings sent while the connection is not being read (64 requests in flight) are not counted.
 - A test that must not depend on the machine's speed sends each ping itself (`ServerConfig::ping_on`, `test-support` builds only).
+- An engine started with `--virtual-news FILE` (`test-support` builds only, `hub::hold_news`) holds each `runtime` message whose `seq` is above the number in the file, and every broadcast behind it, until the number is raised or the file goes: a test then sees answers overtake the news in the order it chooses.
 
 ## Tap for OSC
 The fan-out task also offers every doc's `model_changed`, `runtime`, `document`, `video_outputs`, `snapshot` and `closed`, tagged by doc, plus the `workspaces` list, to the OSC task through a bounded **tap** (`hub::Tap`). A full tap marks the OSC task lagged; it then rebuilds every copy as a lagged client would. A bind failure for the OSC ports leaves OSC off and the WebSocket server starting normally.
