@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Key, Rect, RichText, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use openlab_core::protocol::{ErrorCode, Request, ResultData};
-use openlab_core::{CueId, CueProperty, MediaRef, ShowFileKind, ShowFiles};
+use openlab_core::{CueId, CueProperty, MediaRef, ShowFileKind, ShowFiles, normalize_nfc};
 
 use super::controls::{self, Button, Size};
 use super::missing_files::{BUTTON, GAP, INSET, ROW, cell_text, table_ground};
@@ -23,9 +23,11 @@ use crate::store::Store;
 use crate::strings::{self, collab as words};
 use crate::{cues, times};
 
-/// One file of the list: its path as the show file spells it, cut into what the table shows.
+/// One file of the list: its path as it was listed, which is what opens it, and composed, cut
+/// into what the table shows.
 struct Row {
     path: String,
+    shown: String,
     /// Where its name begins.
     name: usize,
     /// The path as it is searched.
@@ -34,19 +36,21 @@ struct Row {
 
 impl Row {
     fn new(path: String) -> Self {
+        let shown = normalize_nfc(&path);
         Self {
-            name: path.rfind('/').map_or(0, |at| at + 1),
-            folded: path.to_lowercase(),
+            name: shown.rfind('/').map_or(0, |at| at + 1),
+            folded: shown.to_lowercase(),
             path,
+            shown,
         }
     }
 
     fn name(&self) -> &str {
-        self.path.get(self.name..).unwrap_or(&self.path)
+        self.shown.get(self.name..).unwrap_or(&self.shown)
     }
 
     fn folder(&self) -> &str {
-        let folder = self.path.get(..self.name).unwrap_or_default();
+        let folder = self.shown.get(..self.name).unwrap_or_default();
         folder.trim_end_matches('/')
     }
 }
@@ -125,7 +129,7 @@ impl State {
     }
 
     fn search(&mut self) {
-        let wanted = self.query.trim().to_lowercase();
+        let wanted = normalize_nfc(self.query.trim()).to_lowercase();
         let rows = self.rows.iter().flatten().enumerate();
         self.shown = rows
             .filter(|(_, r)| r.folded.contains(&wanted))
@@ -163,6 +167,9 @@ impl State {
     /// The one line in a table with nothing in it.
     fn empty(&self) -> Option<&'static str> {
         let rows = self.rows.as_ref()?;
+        if rows.is_empty() && self.cut {
+            return Some(words::FILES_NONE_YET);
+        }
         match (rows.is_empty(), self.kind) {
             (true, ShowFileKind::Audio) => Some(words::FILES_NONE_AUDIO),
             (true, ShowFileKind::Video) => Some(words::FILES_NONE_VIDEO),
@@ -589,11 +596,28 @@ mod tests {
         assert_eq!(state.chosen_at(), None);
     }
 
+    /// However an accent is stored it is shown and searched composed, and sent as it was listed.
+    #[test]
+    fn a_decomposed_name_is_shown_composed_and_kept_as_listed() {
+        let mut state = listed(&["Cafe\u{301}.wav", "Caf\u{e9}.wav"], false);
+        assert_eq!(shown(&state), [("", "Caf\u{e9}.wav"); 2]);
+        state.query = "caf\u{e9}".to_owned();
+        state.search();
+        assert_eq!(state.shown.len(), 2);
+        state.chosen = Some("Cafe\u{301}.wav".to_owned());
+        let at = state.chosen_at().unwrap();
+        assert_eq!(state.row(at).unwrap().path, "Cafe\u{301}.wav");
+    }
+
     #[test]
     fn an_empty_list_and_a_cut_one_say_so() {
         let none = listed(&[], false);
         assert_eq!(none.empty(), Some(words::FILES_NONE_AUDIO));
         assert_eq!(none.line(None), (String::new(), false));
+        let nothing_yet = listed(&[], true);
+        assert_eq!(nothing_yet.empty(), Some(words::FILES_NONE_YET));
+        assert_eq!(nothing_yet.line(None), (words::files_cut(0), false));
+        assert!(!words::files_cut(0).contains('0'));
         let cut = listed(&["a.wav"], true);
         assert_eq!(cut.empty(), None);
         assert_eq!(cut.line(None), (words::files_cut(1), false));

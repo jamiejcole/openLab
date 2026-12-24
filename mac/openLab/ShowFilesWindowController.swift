@@ -12,7 +12,9 @@ import Combine
 final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource,
     NSTableViewDelegate, NSSearchFieldDelegate
 {
-    /// One file: its path as the show file spells it, cut into what the table shows.
+    /// One file: its path as it was listed, which is what opens it, and composed, cut into what the table shows.
+    /// Two files can have names that differ only in how an accent is stored, which are equal strings here: `is`
+    /// tells them apart.
     struct Row: Equatable {
         let path: String
         let name: String
@@ -20,10 +22,13 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
 
         init(_ path: String) {
             self.path = path
-            let cut = path.lastIndex(of: "/")
-            name = cut.map { String(path[path.index(after: $0)...]) } ?? path
-            folder = cut.map { String(path[..<$0]) } ?? ""
+            let shown = path.precomposedStringWithCanonicalMapping
+            let cut = shown.lastIndex(of: "/")
+            name = cut.map { String(shown[shown.index(after: $0)...]) } ?? shown
+            folder = cut.map { String(shown[..<$0]) } ?? ""
         }
+
+        func `is`(_ file: String?) -> Bool { file.map { path.utf8.elementsEqual($0.utf8) } ?? false }
     }
 
     private enum Waiting { case nothing, list, choice }
@@ -54,7 +59,7 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
     private var isFilling = false
     private var subs: [AnyCancellable] = []
     /// How long files are: known of those a cue of the show has, which the show computer has read.
-    private var lengths: [String: Double] = [:]
+    private var lengths: [[UInt8]: Double] = [:]
     /// The latest list and the latest choice (tests wait for them).
     private(set) var listing: Task<Void, Never>?
     private(set) var choosing: Task<Void, Never>?
@@ -121,11 +126,11 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
         guard let shown = model.cue(cue), shown.kindType == kind else { return close() }
         window?.title = String(
             format: loc("showFiles.title"), WarningRows.cueTitle(shown, name: model.listName(shown)))
-        var known: [String: Double] = [:]
+        var known: [[UInt8]: Double] = [:]
         for d in store.mediaDurations.values {
             guard let seconds = d.file, let file = model.cue(d.cue)?.raw["kind"]?["media"]?.stringValue
             else { continue }
-            known[file] = seconds
+            known[Array(file.utf8)] = seconds
         }
         if known != lengths {
             lengths = known
@@ -182,7 +187,7 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
         isFilling = true
         defer { isFilling = false }
         table.reloadData()
-        guard let at = rows.firstIndex(where: { $0.path == chosen }) else { return table.deselectAll(nil) }
+        guard let at = rows.firstIndex(where: { $0.is(chosen) }) else { return table.deselectAll(nil) }
         table.selectRowIndexes(IndexSet(integer: at), byExtendingSelection: false)
         table.scrollRowToVisible(at)
     }
@@ -232,6 +237,7 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
         if let why = store.filesRefusal ?? failed ?? unread { return (why, true) }
         if waiting == .choice { return (loc("showFiles.choosing"), false) }
         guard let files else { return (loc("showFiles.reading"), false) }
+        if isCut, files.isEmpty { return (loc("showFiles.cut.none"), false) }
         if isCut { return (String(format: loc("showFiles.cut"), files.count), false) }
         switch files.count {
         case 0: return ("", false)  // the table says it
@@ -244,6 +250,7 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
     private var emptyText: String {
         guard let files, rows.isEmpty else { return "" }
         if !files.isEmpty { return loc("showFiles.noMatch") }
+        if isCut { return loc("showFiles.none.yet") }
         return loc(kind == "video" ? "showFiles.none.video" : "showFiles.none.audio")
     }
 
@@ -416,7 +423,7 @@ final class ShowFilesWindowController: NSWindowController, NSWindowDelegate, NST
         switch id {
         case "name": cell.label.stringValue = file.name
         case "folder": cell.label.stringValue = file.folder
-        default: cell.label.stringValue = lengths[file.path].map(CueTime.running) ?? ""
+        default: cell.label.stringValue = lengths[Array(file.path.utf8)].map(CueTime.running) ?? ""
         }
         cell.label.toolTip = cell.label.stringValue.isEmpty ? nil : cell.label.stringValue
         return cell

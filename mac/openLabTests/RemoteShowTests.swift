@@ -945,6 +945,27 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(refusal(remote), loc("showFiles.noFolder"))
     }
 
+    /// A search cut short before it found a file says that, not that there is none. Two files whose names differ
+    /// only in how an accent is stored are shown alike, and the one selected stays the one that is sent.
+    func testAListCutShortSaysSoAndNamesThatLookAlikeAreKeptApart() async throws {
+        let (_, remote) = try await joined(edit: true)
+        let window = try await openList(remote, for: intro)
+        window.take([], cut: true)
+        window.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: window.searchField))
+        XCTAssertEqual(window.emptyLabel.stringValue, loc("showFiles.none.yet"))
+        XCTAssertEqual(window.messageLabel.stringValue, loc("showFiles.cut.none"))
+
+        let names = ["Caf\u{e9}.wav", "Cafe\u{301}.wav"]
+        window.take(names, cut: false)
+        XCTAssertEqual(window.rows.map { Array($0.name.utf8) }, Array(repeating: Array(names[0].utf8), count: 2))
+        for name in names {
+            let row = try XCTUnwrap(window.rows.firstIndex { $0.is(name) })
+            window.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            window.take(names.reversed(), cut: false)
+            XCTAssertTrue(window.rows[window.table.selectedRow].is(name))
+        }
+    }
+
     /// Flow D: the list greys with the reason while the host is in Show Mode, without Edit and while the link is
     /// down, comes back read anew, and goes with the show. Nothing is changed.
     func testFlowDTheOpenListGreysWithTheReasonAndGoesWithTheShow() async throws {

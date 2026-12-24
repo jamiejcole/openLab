@@ -110,10 +110,10 @@ pub fn show_files(
             let (Ok(is), Ok(name)) = (entry.file_type(), entry.file_name().into_string()) else {
                 continue;
             };
-            if name.starts_with('.') || name.eq_ignore_ascii_case("$RECYCLE.BIN") {
+            if is_hidden(&name, attributes(&entry)) {
                 continue;
             }
-            let path = normalize_nfc(&format!("{inside}{name}"));
+            let path = spelled(&root, format!("{inside}{name}"));
             if !is_in_show_folder(&path) {
                 continue;
             }
@@ -135,6 +135,40 @@ pub fn show_files(
     }
     list.files.sort_unstable();
     Some(list)
+}
+
+/// The name in the show folder `root` a file or folder found there as `found` is told by, which
+/// has to open that very one: composed, as shows are written, where the disk takes that name for
+/// it (a Mac's does), else as it is stored. Another file can have the composed name.
+fn spelled(root: &Path, found: String) -> String {
+    let composed = normalize_nfc(&found);
+    let real = |name: &str| root.join(name).canonicalize().ok();
+    let same = || real(&composed).is_some_and(|one| Some(one) == real(&found));
+    if composed == found || same() {
+        composed
+    } else {
+        found
+    }
+}
+
+/// Whether a file is hidden: by a dot before its name, or by Windows' attribute for it or for
+/// the system's own files.
+fn is_hidden(name: &str, attributes: u32) -> bool {
+    const HIDDEN: u32 = 0x2;
+    const SYSTEM: u32 = 0x4;
+    name.starts_with('.') || attributes & (HIDDEN | SYSTEM) != 0
+}
+
+/// Windows' attributes of a file, which came with its name: the disk is not asked again.
+#[cfg(windows)]
+fn attributes(entry: &fs::DirEntry) -> u32 {
+    use std::os::windows::fs::MetadataExt as _;
+    entry.metadata().map_or(0, |m| m.file_attributes())
+}
+
+#[cfg(not(windows))]
+fn attributes(_: &fs::DirEntry) -> u32 {
+    0
 }
 
 fn within(real: &Path, root: &str) -> bool {
@@ -279,7 +313,6 @@ mod tests {
             "show.openlab",
             "._a.wav",
             ".Trash/c.wav",
-            "$RECYCLE.BIN/d.wav",
         ]);
         let outside = root.path().join("outside");
         fs::create_dir(&outside).unwrap();
@@ -314,6 +347,67 @@ mod tests {
             let same = show_files(&link, ShowFileKind::Audio, limits, &stop);
             assert_eq!(same, Some(found));
         }
+    }
+
+    /// A file is listed by a name that opens it and no other: composed where the disk takes that
+    /// for the same file, else as it is stored, also when another file has the composed name.
+    #[test]
+    fn every_name_listed_opens_the_very_file_it_was_listed_for() {
+        let (composed, decomposed) = ("Caf\u{e9}", "Cafe\u{301}");
+        for names in [vec![composed], vec![decomposed], vec![composed, decomposed]] {
+            // A Mac's disk holds one file for both names.
+            if cfg!(target_os = "macos") && names.len() > 1 {
+                continue;
+            }
+            let root = folder(&["a.wav"]);
+            let show = root.path().join("show");
+            fs::remove_file(show.join("a.wav")).unwrap();
+            for name in &names {
+                fs::create_dir(show.join(name)).unwrap();
+                fs::write(show.join(format!("{name}.wav")), name).unwrap();
+                fs::write(show.join(format!("{name}/{name}.wav")), name).unwrap();
+            }
+            let found = list(root.path(), ListLimits::default()).unwrap().files;
+            assert_eq!(found.len(), 2 * names.len());
+            let mut opened: Vec<String> = (found.iter())
+                .map(|file| fs::read_to_string(show.join(file)).unwrap())
+                .collect();
+            opened.sort();
+            let mut all: Vec<&str> = names.iter().flat_map(|n| [*n, *n]).collect();
+            all.sort_unstable();
+            assert_eq!(opened, all, "{found:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_files_are_known_by_a_dot_or_by_windows_attributes() {
+        // Archive, read only, hidden, system; the recycle bin is both of the last.
+        for (name, attributes, hidden) in [
+            ("a.wav", 0x20, false),
+            ("a.wav", 0x21, false),
+            ("a.wav", 0x22, true),
+            ("a.wav", 0x24, true),
+            ("$RECYCLE.BIN", 0x16, true),
+            (".a.wav", 0x20, true),
+        ] {
+            assert_eq!(is_hidden(name, attributes), hidden, "{name} {attributes:x}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_or_folder_with_the_hidden_attribute_is_not_listed() {
+        let root = folder(&["a.wav", "b.wav", "in/c.wav"]);
+        let show = root.path().join("show");
+        for name in ["b.wav", "in"] {
+            let set = std::process::Command::new("attrib")
+                .arg("+h")
+                .arg(show.join(name))
+                .status();
+            assert!(set.unwrap().success());
+        }
+        let found = list(root.path(), ListLimits::default()).unwrap();
+        assert_eq!(found.files, ["a.wav"]);
     }
 
     #[test]

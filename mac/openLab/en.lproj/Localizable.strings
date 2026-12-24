@@ -2498,6 +2498,8 @@
 "showFiles.cut" = "The first %d files: the show’s folder has more than can be listed here. Choose any other on the show computer.";
 "showFiles.none.audio" = "The show’s folder has no sound files.";
 "showFiles.none.video" = "The show’s folder has no movies or pictures.";
+"showFiles.none.yet" = "The search was cut short before it found a file for this cue.";
+"showFiles.cut.none" = "The show’s folder is too large to search whole. Move the file to the top of that folder and choose again, or choose it on the show computer.";
 "showFiles.noMatch" = "No file or folder has that in its name.";
 "showFiles.unreadable" = "The show’s folder could not be read. Check its disk on the show computer.";
 "showFiles.gone" = "Not changed: that file is no longer in the show’s folder.";

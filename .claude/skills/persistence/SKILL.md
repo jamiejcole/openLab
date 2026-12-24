@@ -179,7 +179,7 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - Recent files and open-on-launch (WS-08) are app-side, and so are the open cue and close cue (`settings.open_cue` / `open_cue_on`, `close_cue` / `close_cue_on`: the engine stores the rows and the app starts or offers a ticked one; the engine's `close` and the quit's `goodbye` never run a cue). A workspace's reopen at launch runs its open cue like any open (skill `mac-app`). Per-cue-type defaults are deferred (REQUIREMENTS §21).
 
 ## Media paths (WS-03, NFR-32)
-Stored spelling (forward slashes, NFC, relative only when literally inside the show folder) is `docs/file-format.md` section 4.3. Implementation rules:
+Stored spelling (forward slashes, NFC but for a relative path that came in another form, relative only when literally inside the show folder) is `docs/file-format.md` section 4.3. Implementation rules:
 - `portable_ref(native, show_dir, style)` builds the stored `MediaRef`. Windows backslashes become `/` (relative too); on macOS a backslash is a file-name character and is kept.
 - An absolute path becomes relative only when it is literally under the show folder: same components byte for byte, no case folding, no `.` or `..`. Why: a different case may be another folder on a case-sensitive volume, and `..` may pass through a symlink; deciding either needs the file system, and the control thread that stores the path never touches it. Such a path stays absolute exactly as sent.
 - A path already relative is kept as written (`../Audio/x.wav` stays), so copying a cue never changes how a hand-written path reads. `resolve(media, show_dir)` is the way back.

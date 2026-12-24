@@ -592,6 +592,27 @@ fn a_guest_with_edit_chooses_a_file_from_the_show_folder_and_takes_it_back() {
     assert_eq!(media(&r), "old.wav");
 }
 
+/// Two files whose names differ only in how an accent is stored: each choice is the file it was
+/// listed for, and the cue holds that name.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_file_stored_with_a_decomposed_name_is_chosen_as_itself() {
+    let mut r = rig(vec![audio(1, Path::new("old.wav"), 0)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let dir = r.env.show_dir();
+    let tone = wav(&dc(400, 0.5));
+    for name in ["Caf\u{e9}.wav", "Cafe\u{301}.wav"] {
+        std::fs::copy(&tone, dir.join(name)).unwrap();
+    }
+    let files = r.list(&mut g, ShowFileKind::Audio).unwrap();
+    assert_eq!(files, ["Cafe\u{301}.wav", "Caf\u{e9}.wav"]);
+    for name in files {
+        r.wait(100);
+        assert_eq!(r.edit(&mut g, file(1, &name)), Ok(()));
+        assert_eq!(r.cue(1).kind.media().unwrap().as_str(), name);
+    }
+}
+
 /// A list needs what the choice needs, when it is asked for and when it is there, and a show with
 /// a folder. The show computer's own app has no use for it.
 #[test]

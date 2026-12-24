@@ -191,6 +191,7 @@ pub const FILES_READING: &str = "Reading the show\u{2019}s folder\u{2026}";
 pub const FILES_CHOOSING: &str = "Setting the file\u{2026}";
 pub const FILES_NONE_AUDIO: &str = "The show\u{2019}s folder has no sound files.";
 pub const FILES_NONE_VIDEO: &str = "The show\u{2019}s folder has no movies or pictures.";
+pub const FILES_NONE_YET: &str = "The search was cut short before it found a file for this cue.";
 pub const FILES_NO_MATCH: &str = "No file or folder has that in its name.";
 pub const FILES_UNREADABLE: &str =
     "The show\u{2019}s folder could not be read. Check its disk on the show computer.";
@@ -211,7 +212,11 @@ pub fn files_count(count: usize) -> String {
     }
 }
 
+/// `count`: the files found before the search ended.
 pub fn files_cut(count: usize) -> String {
+    if count == 0 {
+        return "The show\u{2019}s folder is too large to search whole. Move the file to the top of that folder and choose again, or choose it on the show computer.".to_owned();
+    }
     format!(
         "The first {count} files: the show\u{2019}s folder has more than can be listed here. Choose any other on the show computer."
     )

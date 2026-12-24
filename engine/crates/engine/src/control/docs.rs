@@ -1570,7 +1570,7 @@ fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Option<Com
             return (!is_absolute(new.as_str()) && new != *media).then_some(new);
         }
         let file = media_path(media, old_dir)?;
-        let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
+        let new = openlab_core::rebased_ref(file.to_str()?, Some(new_dir), PathStyle::host());
         let changed = new != *media;
         respelled |= changed;
         changed.then_some(new)
