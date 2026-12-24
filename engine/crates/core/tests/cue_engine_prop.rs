@@ -6126,3 +6126,43 @@ fn a_cue_previewed_again_while_a_panic_fades_its_first_preview_out() {
     })
     .unwrap();
 }
+
+/// A cue with effects is previewed twice and played, and stopped with a fade: its panic is pressed as
+/// the show's sound of it dies away in that fade and a preview's still rings. The press is a second one
+/// for the show's, which it cuts, as with no preview.
+#[test]
+fn what_a_preview_still_sounds_does_not_change_what_a_cues_panic_does_to_the_show() {
+    let step = |dt, op, b| Step { dt, op, a: 0, b };
+    let sound = Spec {
+        kind: 14,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: true,
+        dup: false,
+        level: 0,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let steps = [
+        (0, 25, 0),
+        (50, 1, 0),
+        (250, 1, 0),
+        (34, 25, 0),
+        (16, 2, 0),
+        (0, 3, 179),
+        (700, 0, 0),
+        (0, 35, 0),
+    ];
+    invariants(&Case {
+        specs: vec![sound],
+        steps: steps.map(|(dt, op, b)| step(dt, op, b)).to_vec(),
+        lookahead: 0,
+        min_go: 0,
+        panic: 1,
+    })
+    .unwrap();
+}
