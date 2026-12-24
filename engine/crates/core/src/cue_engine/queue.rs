@@ -1,40 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! How much one call does, and what waits for the next. A call does [`CALL_WORK`] and leaves the rest
-//! where it stands: a cue that has started and not acted yet waits in its runtime with the sample it is
-//! due on, as one in its pre-wait does, and goes on in that order when the binary calls again, which it
-//! does at once ([`CueEngine::is_behind`]).
+//! How much one call does, and what waits for the next.
 //!
-//! What starts, loads or moves something waits its turn behind that ([`CueEngine::take`]): a GO taken
-//! ahead of a GoTo that is still due would start the wrong cue, and an older Stop would stop what it
-//! started. A stop, pause, panic or reset acts at once, and what was asked for before it goes with it.
+//! What the engine is given is worked out one **moment** after another: an input with all that is due by
+//! the sample it came on, then what falls due after that, then the next input, each on its own sample
+//! as if it had been worked out there and then. A call does [`CALL_WORK`] of that and leaves the rest:
+//! what is due waits in its runtimes, what was asked for in a line (`waiting`), and the binary calls
+//! again at once ([`CueEngine::is_behind`]). So neither what comes of a show nor its order depends on
+//! how long the work takes.
+//!
+//! What a moment does is handed out when it is worked out (`held`), so all that starts, stops or fades
+//! on one sample does so on one, late or not.
+//!
+//! A stop, pause, panic or reset does not wait: it acts at once, and what was asked for before it goes
+//! with it.
 //!
 //! So that a cycle with no waits never holds a GO for long, the cues that have had [`FEW_TURNS`] are cut
-//! once the work since the engine was last up to date comes to [`CHAIN_WORK`]. Not one that would still
-//! stop or pause something, and nothing in a show that is only big: its cues have a turn or two each.
+//! once a moment's work comes to [`CHAIN_WORK`]. Not one that would still stop or pause something, and
+//! nothing in a show that is only big: its cues have a turn or two each.
 
 use std::collections::BTreeSet;
 
 use crate::cue::Cue;
 use crate::model::{CueId, Workspace};
 
-use super::audition::is_audition_run;
 use super::operations::StopHow;
 use super::time::SampleTime;
-use super::types::{EngineWarning, Input};
+use super::types::{Action, EngineWarning, Input, RunId};
 use super::{Ctx, CueEngine};
 
 /// The work of one call: runtimes touched and actions told, some 20 ms of the control thread's.
 pub const CALL_WORK: usize = 16_000;
-/// The work, some quarter of a second's, after which cues that come round again are cut.
+/// The work of one moment, some quarter of a second's, after which cues that come round again are cut.
 pub const CHAIN_WORK: usize = 200_000;
 /// The work of being told that a sound is over: a cycle may come back call after call by the reports of
 /// sounds that end where they start, and the binary does more for each than the engine.
 const EACH_END: usize = 100;
 /// The turns no cue loses.
 pub const FEW_TURNS: usize = 4;
+/// How much of a moment is held until it is worked out. Past it what is no command (states, marks,
+/// warnings) is told ahead of it, and past as many commands these go out as they are: only a cycle that
+/// is about to be cut has so many, as no mixer plays so many voices.
+pub const HELD_MOST: usize = 16_000;
+/// How far the moments may fall behind the clock, as a part of a second, before deadlines of several are
+/// worked out as one, late: a show that asks for more than the computer does would fall behind for ever.
+const LAG_PART: u32 = 4;
 
-/// An input that waits for its turn.
+/// What waits for its turn, or is being worked out.
 #[derive(Clone, Debug)]
 pub(super) struct Waiting {
     input: Input,
@@ -44,6 +56,20 @@ pub(super) struct Waiting {
     guest: bool,
     /// A stop that has acted already: it acts again where it stands, on what was asked for before it.
     again: bool,
+    /// It answers what was handed out last.
+    answer: bool,
+}
+
+/// How a call goes about an input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum How {
+    /// With all that is due, before and after it.
+    #[default]
+    Moment,
+    /// Not carrying out what is due before it: it is stopped.
+    First,
+    /// Alone, while a moment or more wait.
+    Aside,
 }
 
 /// What an input is to what waits.
@@ -57,6 +83,8 @@ enum Kind {
     News,
     /// Starts, loads or moves something: in its turn.
     Turn,
+    /// Answers what was handed out last: before what was asked for since.
+    Answer,
 }
 
 fn kind(input: &Input) -> Kind {
@@ -94,12 +122,12 @@ fn kind(input: &Input) -> Kind {
         | Input::FontStatus { .. }
         | Input::MidiOutputs { .. }
         | Input::InputStatus { .. } => Kind::News,
+        Input::StartFailed { .. } | Input::AuditionRefused { .. } | Input::DevampIgnored { .. } => {
+            Kind::Answer
+        }
         // The end of a run, too: what follows it must not come before a stop that was due earlier.
         Input::ActionEnded { .. }
         | Input::ActionFailed { .. }
-        | Input::StartFailed { .. }
-        | Input::AuditionRefused { .. }
-        | Input::DevampIgnored { .. }
         | Input::Go { .. }
         | Input::GoFrom { .. }
         | Input::AuditionGo { .. }
@@ -146,6 +174,23 @@ fn outlives_a_stop(input: &Input) -> bool {
     )
 }
 
+/// Whether the input says that a sound is over.
+fn ends_a_sound(input: &Input) -> bool {
+    matches!(
+        input,
+        Input::ActionEnded { .. }
+            | Input::ActionFailed { .. }
+            | Input::StartFailed { .. }
+            | Input::ActionLength { frames: 0, .. }
+    )
+}
+
+fn keep_all(inputs: Vec<Input>, keep: &impl Fn(&Input) -> bool) -> Vec<Input> {
+    (inputs.into_iter())
+        .filter_map(|i| keep_parts(i, keep))
+        .collect()
+}
+
 /// `input` without the parts `keep` says no to.
 fn keep_parts(input: Input, keep: &impl Fn(&Input) -> bool) -> Option<Input> {
     match input {
@@ -159,20 +204,96 @@ fn keep_parts(input: Input, keep: &impl Fn(&Input) -> bool) -> Option<Input> {
     }
 }
 
+/// Whether `action` is a command, which the others of its moment must not come before.
+fn is_command(action: &Action) -> bool {
+    match action {
+        Action::Audition { action, .. } => is_command(action),
+        Action::StateChanged { .. }
+        | Action::TailChanged { .. }
+        | Action::PlayheadChanged { .. }
+        | Action::GoIgnored { .. }
+        | Action::GoProtection { .. }
+        | Action::SetArmed { .. }
+        | Action::SetListArmed { .. }
+        | Action::AuditionChanged { .. }
+        | Action::AuditionStateChanged { .. }
+        | Action::PreviewChanged { .. }
+        | Action::PreviewFading { .. }
+        | Action::ProblemsChanged { .. }
+        | Action::GroupWarningChanged { .. }
+        | Action::PlayedChanged { .. }
+        | Action::PlaylistNextChanged { .. }
+        | Action::Warning(_) => false,
+        _ => true,
+    }
+}
+
+/// The run whose voice `action` ends or holds.
+fn silences(action: &Action) -> Option<RunId> {
+    match action {
+        Action::Audition { action, .. } => silences(action),
+        Action::StopVoice { run, .. }
+        | Action::PauseVoice { run, .. }
+        | Action::PreviewStop { run, .. } => Some(*run),
+        _ => None,
+    }
+}
+
+/// The run whose voice `action` begins, or goes on under a new id.
+fn begins(action: &Action) -> Option<RunId> {
+    match action {
+        Action::Audition { action, .. } => begins(action),
+        Action::StartVoice { run, .. }
+        | Action::PreviewStart { run, .. }
+        | Action::ResumeVoice { run, .. }
+        | Action::SeekVoice { run, .. }
+        | Action::RelocateVoice { run, .. } => Some(*run),
+        _ => None,
+    }
+}
+
+/// Whether `action` starts a voice nothing has been heard of.
+fn is_new_start(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::StartVoice { .. } | Action::PreviewStart { .. }
+    )
+}
+
+/// The run whose voice `action` is a command for.
+fn run_of(action: &Action) -> Option<RunId> {
+    match action {
+        Action::Audition { action, .. } => run_of(action),
+        Action::LoadVoice { run, .. }
+        | Action::LoadVoiceAt { run, .. }
+        | Action::UnloadVoice { run, .. }
+        | Action::Ramp { run, .. }
+        | Action::Picture { run, .. }
+        | Action::DuckVoice { run, .. }
+        | Action::SetEffects { run, .. }
+        | Action::SwitchEffect { run, .. }
+        | Action::DevampVoice { run, .. } => Some(*run),
+        action => begins(action).or_else(|| silences(action)),
+    }
+}
+
 impl CueEngine {
     /// Whether some of what is due, or was asked for, waits for the next call. The binary makes it at
     /// once, once it has read what has come meanwhile.
     pub fn is_behind(&self) -> bool {
         self.behind
-            || self
-                .awake()
-                .is_some_and(|a| a.behind || a.side.as_ref().is_some_and(|s| !s.asks.is_empty()))
+    }
+
+    /// Whether what the last call handed out was worked out late: it is dated on the sample it belongs
+    /// to, before that call's `now`, and the binary carries out all of it together as soon as it can.
+    pub fn is_late(&self) -> bool {
+        self.last_now < self.clock
     }
 
     /// Who the next input is from: a person at another computer moves playheads and not what list GO
     /// acts on. Stays until told again.
     pub fn set_guest(&mut self, guest: bool) {
-        self.guest = guest;
+        self.guest_input = guest;
     }
 
     /// How much a call does before it leaves the rest ([`CALL_WORK`] unless told): less for a computer
@@ -184,64 +305,431 @@ impl CueEngine {
         }
     }
 
-    /// Before a call with `input`: while behind, only a `Tick` goes on with what waits. Any other input
-    /// is taken and no more, so the binary may tell what it knows of a thousand voices, or read a
-    /// flood of messages, in one wake.
-    pub(super) fn begin_input(&mut self, input: &Input) {
-        let only_takes = !matches!(input, Input::Tick);
-        self.only_takes = only_takes;
-        if let Input::ActionEnded { .. }
-        | Input::ActionFailed { .. }
-        | Input::StartFailed { .. }
-        | Input::ActionLength { frames: 0, .. } = input
-        {
-            let of = match &mut self.auditions {
-                Some(auditions) if input.run().is_some_and(is_audition_run) => auditions,
-                _ => &mut *self,
-            };
-            of.chain_work = of.chain_work.saturating_add(EACH_END);
+    /// The work the last call did (a cost measure).
+    pub fn last_work(&self) -> usize {
+        self.spent
+    }
+
+    // ----- one call -----
+
+    pub(super) fn call(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
+        self.spent = 0;
+        self.worked_out = false;
+        if now < self.clock {
+            // Samples on a clock that has gone back since mean nothing.
+            for waiting in &mut self.waiting {
+                waiting.at = waiting.at.min(now);
+            }
+            self.moment_at = self.moment_at.min(now);
         }
-        if let Some(auditions) = &mut self.auditions {
-            auditions.only_takes = only_takes;
+        self.clock = now;
+        let mut out = Vec::new();
+        if !self.behind {
+            self.begin_moment(self.arrived(input), now);
+            self.work_on(ws, How::Moment, &mut out);
+            self.behind = self.in_moment || !self.held.is_empty();
+        } else if matches!(input, Input::Tick) {
+            self.catch_up(ws, &mut out);
+            // The answers to what is handed out late are as late.
+            let answers = !out.is_empty() && self.last_now < now;
+            self.behind = answers || self.is_left();
+        } else {
+            self.come_in(ws, input, &mut out);
+        }
+        out
+    }
+
+    fn arrived(&self, input: Input) -> Waiting {
+        Waiting {
+            input,
+            at: self.clock,
+            guest: self.guest_input,
+            again: false,
+            answer: false,
         }
     }
 
-    /// The work the last call did (a cost measure).
-    pub fn last_work(&self) -> usize {
-        self.last_work
+    /// Begins the moment of `next` on `at`.
+    fn begin_moment(&mut self, next: Waiting, at: SampleTime) {
+        self.moment_at = at;
+        self.in_moment = true;
+        self.fresh = true;
+        self.moved_by.clear();
+        self.list_acts.clear();
+        self.cart_left = None;
+        self.guest = next.guest;
+        // One that came earlier than it is worked out.
+        self.pressed = self.behind.then_some(next.at);
+        self.again = next.again;
+        self.with_auditions = self.needs_auditions(&next.input);
+        self.input = Some(next.input);
+    }
+
+    /// Works on the moment under way for as long as the call has room, and hands it out once done.
+    fn work_on(&mut self, ws: &Workspace, how: How, out: &mut Vec<Action>) {
+        let input = self.input.take().unwrap_or(Input::Tick);
+        let did = self.part(ws, input, self.moment_at, how);
+        self.fresh = false;
+        self.in_moment = self.has_left();
+        if !self.in_moment && self.held.is_empty() {
+            self.worked_out = true;
+            return out.extend(did);
+        }
+        self.held.extend(did);
+        if self.in_moment {
+            self.let_out(out);
+        } else if self.spent.saturating_add(self.held.len()) <= self.call_work.max(HELD_MOST) {
+            self.hand_out(out);
+        }
+    }
+
+    /// One call of the show's engine, and of the auditions' where they are concerned.
+    fn part(&mut self, ws: &Workspace, input: Input, at: SampleTime, how: How) -> Vec<Action> {
+        self.how = how;
+        self.with_auditions |= self.needs_auditions(&input);
+        let did = if self.with_auditions {
+            self.handle_both(ws, input, at)
+        } else {
+            self.run(ws, input, at)
+        };
+        self.how = How::Moment;
+        did
+    }
+
+    /// Whether the moment under way is not worked out yet.
+    fn has_left(&self) -> bool {
+        self.short
+            || self.begun.is_some()
+            || (self.awake()).is_some_and(|a| {
+                a.short
+                    || a.side
+                        .as_ref()
+                        .is_some_and(|s| !s.asks.is_empty() || s.begin.is_some())
+            })
+    }
+
+    fn hand_out(&mut self, out: &mut Vec<Action>) {
+        out.append(&mut self.held);
+        self.worked_out = true;
+    }
+
+    /// Keeps what is held in bounds ([`HELD_MOST`]).
+    fn let_out(&mut self, out: &mut Vec<Action>) {
+        if self.held.len() < HELD_MOST {
+            return;
+        }
+        let (commands, told) = std::mem::take(&mut self.held)
+            .into_iter()
+            .partition(is_command);
+        self.held = commands;
+        out.extend::<Vec<Action>>(told);
+        if self.held.len() >= HELD_MOST {
+            out.append(&mut self.held);
+        }
+    }
+
+    /// Goes on with what waits until the call is full or something is handed out, which the binary is to
+    /// answer first.
+    fn catch_up(&mut self, ws: &Workspace, out: &mut Vec<Action>) {
+        while out.is_empty() && self.spent < self.call_work {
+            if !self.in_moment {
+                if !self.held.is_empty() {
+                    return self.hand_out(out);
+                }
+                let Some((next, at)) = self.next_moment() else {
+                    return;
+                };
+                self.begin_moment(next, at);
+            }
+            self.work_on(ws, How::Moment, out);
+        }
+    }
+
+    /// Whether anything is left to do up to the clock.
+    fn is_left(&self) -> bool {
+        let due = (self.next_deadline().into_iter()).chain(self.go_protect_until);
+        self.in_moment
+            || !self.held.is_empty()
+            || !self.waiting.is_empty()
+            || (due.min()).is_some_and(|d| {
+                d <= self.config.horizon(self.clock) && self.gone_through.map(|g| g.0) != Some(d)
+            })
+    }
+
+    /// The moment after the last one: what waits, or a deadline that falls due before it, each on its
+    /// own sample. `None`: all is done up to the clock.
+    fn next_moment(&mut self) -> Option<(Waiting, SampleTime)> {
+        let until = self.waiting.front().map_or(self.clock, |w| w.at);
+        let until = until.max(self.last_now);
+        let ahead = self.config.horizon(0);
+        let due = (self.next_deadline().into_iter())
+            .chain(self.go_protect_until)
+            .min()
+            .filter(|d| *d <= self.config.horizon(until));
+        let lag = SampleTime::from(self.config.sample_rate().get() / LAG_PART);
+        let at = due.map(|due| {
+            (due.saturating_sub(ahead))
+                .max(self.clock.saturating_sub(lag))
+                .max(self.last_now)
+        });
+        // One that has been gone through and is still there is not carried out by a tick.
+        let again = due.is_some() && self.gone_through == due.zip(at);
+        self.gone_through = due.zip(at);
+        match at {
+            Some(at) if at < until && !again => Some((self.arrived(Input::Tick), at)),
+            _ => match self.waiting.pop_front() {
+                Some(next) => Some((next, until)),
+                None => (due.is_some() && !again).then(|| (self.arrived(Input::Tick), until)),
+            },
+        }
+    }
+
+    // ----- what comes in while something waits -----
+
+    /// Takes `input`: at once, or in its turn.
+    fn come_in(&mut self, ws: &Workspace, input: Input, out: &mut Vec<Action>) {
+        let mut later = Vec::new();
+        let inputs = match input {
+            Input::Each { inputs } => inputs,
+            input => vec![input],
+        };
+        for input in inputs {
+            match kind(&input) {
+                Kind::Turn => later.push(input),
+                Kind::Answer => {
+                    let answers = self.waiting.iter().take_while(|w| w.answer).count();
+                    let answer = Waiting {
+                        at: self.last_now,
+                        answer: true,
+                        ..self.arrived(input)
+                    };
+                    self.waiting.insert(answers, answer);
+                }
+                Kind::News => {
+                    if matches!(input, Input::StopPreview { .. }) {
+                        self.drop_waiting(&|i: &Input| !matches!(i, Input::Preview { .. }));
+                    }
+                    self.aside(ws, input, out);
+                }
+                Kind::All => {
+                    let reset = matches!(input, Input::ResetAll);
+                    let stays = |i: &Input| outlives_a_stop(i) && !reset;
+                    later = keep_all(later, &stays);
+                    self.drop_waiting(&stays);
+                    self.stop_show(ws, input, out);
+                }
+                Kind::One(cue) => {
+                    let mut inside: BTreeSet<CueId> =
+                        (self.cue_in(ws, cue).map(super::group::descendants))
+                            .unwrap_or_default()
+                            .into_iter()
+                            .collect();
+                    inside.insert(cue);
+                    let stays = |i: &Input| match i {
+                        Input::Start { cue }
+                        | Input::Load { cue, .. }
+                        | Input::Seek { cue, .. }
+                        | Input::Preview { cue } => !inside.contains(cue),
+                        _ => true,
+                    };
+                    self.drop_waiting(&stays);
+                    self.wait(keep_all(std::mem::take(&mut later), &stays));
+                    let marker = Waiting {
+                        again: true,
+                        ..self.arrived(input.clone())
+                    };
+                    self.waiting.push_back(marker);
+                    self.aside(ws, input, out);
+                }
+            }
+        }
+        self.wait(later);
+        self.behind = self.is_left();
+    }
+
+    fn wait(&mut self, mut inputs: Vec<Input>) {
+        let input = match inputs.pop() {
+            None => return,
+            Some(input) if inputs.is_empty() => input,
+            Some(last) => {
+                inputs.push(last);
+                Input::Each { inputs }
+            }
+        };
+        let arrived = self.arrived(input);
+        self.waiting.push_back(arrived);
+    }
+
+    /// Drops what waits, and what of the moment under way has not been applied, but for the parts
+    /// `stays` keeps.
+    fn drop_waiting(&mut self, stays: &impl Fn(&Input) -> bool) {
+        let waiting = std::mem::take(&mut self.waiting);
+        self.waiting = (waiting.into_iter())
+            .filter_map(|w| {
+                let input = keep_parts(w.input, stays)?;
+                Some(Waiting { input, ..w })
+            })
+            .collect();
+        self.todo = self.todo.take().and_then(|i| keep_parts(i, stays));
+        if let Some(auditions) = &mut self.auditions {
+            auditions.todo = (auditions.todo.take()).and_then(|i| keep_parts(i, stays));
+        }
+    }
+
+    /// Carries out `input` on the sample the engine stands at. In the middle of a moment that is alone,
+    /// and only what silences a voice that sounds is told at once: the rest follows what the moment has
+    /// done so far.
+    fn aside(&mut self, ws: &Workspace, input: Input, out: &mut Vec<Action>) {
+        let mut did = Vec::new();
+        if !self.in_moment && self.held.is_empty() {
+            self.begin_moment(self.arrived(input), self.last_now);
+            self.work_on(ws, How::Moment, &mut did);
+            out.append(&mut did);
+            did.append(&mut self.held);
+        } else {
+            did = self.part(ws, input, self.last_now, How::Aside);
+        }
+        // It may have something due by then.
+        self.gone_through = None;
+        let new: BTreeSet<RunId> = (self.held.iter().chain(&did)).filter_map(begins).collect();
+        for action in did {
+            match silences(&action) {
+                Some(run) if !new.contains(&run) => out.push(action),
+                _ => self.held.push(action),
+            }
+        }
+    }
+
+    /// Carries out `input`, which stops, pauses or resets everything: what is due does not begin, and a
+    /// voice nobody has been told of is never heard.
+    fn stop_show(&mut self, ws: &Workspace, input: Input, out: &mut Vec<Action>) {
+        let pause = matches!(input, Input::PauseAll);
+        let todo = self.todo.take();
+        let unheard = |a: &Action| match a {
+            Action::Audition { action, .. } => is_new_start(action),
+            action => is_new_start(action),
+        };
+        let new: BTreeSet<RunId> = match pause {
+            true => BTreeSet::new(),
+            false => (self.held.iter())
+                .filter(|a| unheard(a))
+                .filter_map(begins)
+                .collect(),
+        };
+        self.short = false;
+        self.begun = None;
+        if let Some(auditions) = &mut self.auditions {
+            auditions.short = false;
+            auditions.todo = None;
+            if let Some(side) = &mut auditions.side {
+                side.asks.clear();
+                side.begin = None;
+            }
+        }
+        // What the moment was to do and outlives the stop comes after it.
+        if let Some(input) = todo {
+            let arrived = self.arrived(input);
+            self.waiting.push_front(arrived);
+        }
+        let mut held = std::mem::take(&mut self.held);
+        self.begin_moment(self.arrived(input), self.clock);
+        let mut did = Vec::new();
+        self.work_on(ws, How::First, &mut did);
+        held.extend(did);
+        held.append(&mut self.held);
+        for mut action in held {
+            if run_of(&action).is_some_and(|run| new.contains(&run)) {
+                // One loaded earlier is let go.
+                let start = match &mut action {
+                    Action::Audition { action, .. } => &mut **action,
+                    action => action,
+                };
+                let Action::StartVoice { cue, run, .. } = *start else {
+                    continue;
+                };
+                *start = Action::UnloadVoice { cue, run };
+            }
+            out.push(action);
+        }
+    }
+
+    // ----- in one engine's part of a call -----
+
+    /// Applies `input` where there is room for it, and keeps what there is none for.
+    pub(super) fn take(&mut self, input: Input, cx: &mut Ctx) {
+        let mut inputs = match input {
+            Input::Tick => return,
+            Input::Each { inputs } => inputs.into_iter(),
+            Input::InShow(input) => vec![*input].into_iter(),
+            input => vec![input].into_iter(),
+        };
+        while inputs.len() > 0 {
+            if self.how == How::Moment && self.call_is_full(cx) {
+                self.todo = Some(Input::Each {
+                    inputs: inputs.collect(),
+                });
+                return;
+            }
+            let Some(input) = inputs.next() else { return };
+            if self.again && self.how == How::Moment {
+                self.stop_again(input, cx);
+            } else if !self.done_already(&input) {
+                if ends_a_sound(&input) {
+                    self.chain_work = self.chain_work.saturating_add(EACH_END);
+                }
+                self.apply(input, cx);
+            }
+            self.drain(cx);
+        }
+    }
+
+    /// Whether the event under way has started the cue already: the binary asked for one that waited
+    /// before the event's starts were carried out.
+    fn done_already(&self, input: &Input) -> bool {
+        self.pressed.is_some()
+            && matches!(input, Input::Start { cue } | Input::TriggerReleased { cue }
+                if self.event_touched(*cue))
     }
 
     /// What the call has done so far.
     fn work(&self, cx: &Ctx) -> usize {
+        (self.spent).saturating_add(self.own_work(cx))
+    }
+
+    fn own_work(&self, cx: &Ctx) -> usize {
         self.slots.touched().saturating_add(cx.out.len())
     }
 
     /// Whether the call has done its share: what is still due waits.
     pub(super) fn call_is_full(&mut self, cx: &Ctx) -> bool {
-        self.short |= self.work(cx) >= self.call_work;
+        if self.how == How::Moment {
+            self.short |= self.work(cx) >= self.call_work;
+        }
         self.short
     }
 
-    /// Before a call; `now` is its sample.
-    pub(super) fn begin_call(&mut self, now: SampleTime) {
-        self.short = self.behind && self.only_takes;
-        if !self.behind && now != self.last_now {
+    /// Before a part on `now`. What has been left goes on, or it is a new one.
+    pub(super) fn begin_part(&mut self, now: SampleTime) {
+        if self.short {
+            self.repeats.next_part(self.slots.changes(0));
+        } else {
+            self.repeats.new_call();
+        }
+        self.slots.new_call();
+        if self.how == How::Aside {
+            return;
+        }
+        if !self.short && now != self.last_now {
             self.chain_work = 0;
             self.repeats.new_chain();
         }
+        self.short = false;
     }
 
-    /// The input may have ended all that waited: then the call is like any other.
-    pub(super) fn see_what_is_left(&mut self, cx: &Ctx) {
-        if self.only_takes && self.waiting.is_empty() && self.earliest_due(cx.horizon).is_none() {
-            self.short = false;
-        }
-    }
-
-    pub(super) fn end_call(&mut self, cx: &Ctx) {
-        self.last_work = self.work(cx);
-        self.chain_work = self.chain_work.saturating_add(self.last_work);
-        self.behind = self.short || !self.waiting.is_empty();
+    pub(super) fn end_part(&mut self, cx: &Ctx) {
+        let work = self.own_work(cx);
+        self.spent = self.spent.saturating_add(work);
+        self.chain_work = self.chain_work.saturating_add(work);
     }
 
     /// Whether the start of `cue` is one more lap of a cycle, and is cut; told once for each cue.
@@ -265,148 +753,6 @@ impl CueEngine {
         // What a stop silences was started by a cue that is cut, so it has nothing to do soon. Were
         // that ever not so, twice the work is the end.
         work >= 2 * CHAIN_WORK || (work >= CHAIN_WORK && !self.would_silence(cue, cx.ws))
-    }
-
-    // ----- what comes in -----
-
-    /// Applies `input`, now or in its turn.
-    pub(super) fn take(&mut self, input: Input, cx: &mut Ctx) {
-        let mut later = Vec::new();
-        let inputs = match input {
-            Input::Tick => return,
-            Input::Each { inputs } => inputs,
-            Input::InShow(input) => vec![*input],
-            input => vec![input],
-        };
-        let one = inputs.len() == 1;
-        for input in inputs {
-            match kind(&input) {
-                Kind::Turn => {
-                    let waits = self.short || !later.is_empty() || !self.waiting.is_empty();
-                    if waits || self.call_is_full(cx) {
-                        later.push(input);
-                        continue;
-                    }
-                    self.apply(input, cx);
-                }
-                Kind::News => {
-                    if matches!(input, Input::StopPreview { .. }) {
-                        self.drop_waiting(&|i: &Input| !matches!(i, Input::Preview { .. }));
-                    }
-                    self.apply(input, cx);
-                }
-                Kind::All => {
-                    let reset = matches!(input, Input::ResetAll);
-                    let stays = |i: &Input| outlives_a_stop(i) && !reset;
-                    later = (later.into_iter())
-                        .filter_map(|i| keep_parts(i, &stays))
-                        .collect();
-                    self.drop_waiting(&stays);
-                    self.apply(input, cx);
-                }
-                Kind::One(cue) => {
-                    let mut inside: BTreeSet<CueId> = self.inside(cue, cx).into_iter().collect();
-                    inside.insert(cue);
-                    let stays = |i: &Input| match i {
-                        Input::Start { cue }
-                        | Input::Load { cue, .. }
-                        | Input::Seek { cue, .. }
-                        | Input::Preview { cue } => !inside.contains(cue),
-                        _ => true,
-                    };
-                    later = (later.into_iter())
-                        .filter_map(|i| keep_parts(i, &stays))
-                        .collect();
-                    self.drop_waiting(&stays);
-                    let behind = self.behind || self.short || !self.waiting.is_empty();
-                    if behind || !later.is_empty() {
-                        self.wait(std::mem::take(&mut later), one, cx);
-                        self.waiting.push_back(Waiting {
-                            input: input.clone(),
-                            at: cx.now,
-                            guest: self.guest,
-                            again: true,
-                        });
-                    }
-                    self.apply(input, cx);
-                }
-            }
-            self.drain(cx);
-        }
-        self.wait(later, one, cx);
-    }
-
-    fn wait(&mut self, mut inputs: Vec<Input>, one: bool, cx: &Ctx) {
-        let input = match inputs.pop() {
-            None => return,
-            Some(input) if one => input,
-            Some(last) => {
-                inputs.push(last);
-                Input::Each { inputs }
-            }
-        };
-        self.waiting.push_back(Waiting {
-            input,
-            at: cx.now,
-            guest: self.guest,
-            again: false,
-        });
-    }
-
-    /// Drops what waits but for the parts `stays` keeps.
-    fn drop_waiting(&mut self, stays: &impl Fn(&Input) -> bool) {
-        let waiting = std::mem::take(&mut self.waiting);
-        self.waiting = (waiting.into_iter())
-            .filter_map(|w| {
-                let input = keep_parts(w.input, stays)?;
-                Some(Waiting { input, ..w })
-            })
-            .collect();
-    }
-
-    /// Carries out what waits, one after another with all that is due from each, while the call has
-    /// room. After an audition's GO the auditions have their turn.
-    pub(super) fn take_waiting(&mut self, cx: &mut Ctx) {
-        while !self.short && self.begun.is_none() && !self.waiting.is_empty() {
-            if self.call_is_full(cx) {
-                return;
-            }
-            let Some(next) = self.waiting.pop_front() else {
-                return;
-            };
-            let guest = std::mem::replace(&mut self.guest, next.guest);
-            self.pressed = Some(next.at);
-            if next.again {
-                self.stop_again(next.input, cx);
-            } else {
-                self.apply_in_turn(next, cx);
-            }
-            self.drain(cx);
-            self.pressed = None;
-            self.guest = guest;
-            self.advance(cx);
-        }
-    }
-
-    fn apply_in_turn(&mut self, next: Waiting, cx: &mut Ctx) {
-        let mut inputs = match next.input {
-            Input::Each { inputs } => inputs.into_iter(),
-            input => vec![input].into_iter(),
-        };
-        while let Some(input) = inputs.next() {
-            // The binary asked before the event's starts were carried out.
-            let done = matches!(input, Input::Start { cue } | Input::TriggerReleased { cue }
-                if self.event_touched(cue));
-            if !done {
-                self.apply(input, cx);
-                self.drain(cx);
-            }
-            if inputs.len() > 0 && self.call_is_full(cx) {
-                let inputs = inputs.collect();
-                let input = Input::Each { inputs };
-                return self.waiting.push_front(Waiting { input, ..next });
-            }
-        }
     }
 
     /// A stop that acted as it came, for what has started since of what was asked for before it.
@@ -436,22 +782,6 @@ impl CueEngine {
     /// The sample at which what is carried out was asked for.
     pub(super) fn pressed(&self, cx: &Ctx) -> SampleTime {
         self.pressed.unwrap_or(cx.now)
-    }
-
-    /// Whether an audition's GO waits.
-    pub(super) fn audition_waits(&self) -> bool {
-        let is = |i: &Input| matches!(i, Input::AuditionGo { .. } | Input::AuditionGoFrom { .. });
-        self.waiting.iter().any(|w| match &w.input {
-            Input::Each { inputs } => inputs.iter().any(is),
-            input => is(input),
-        })
-    }
-
-    /// Samples on a clock that has gone back since mean nothing.
-    pub(super) fn waiting_clock_went_back(&mut self, now: SampleTime) {
-        for waiting in &mut self.waiting {
-            waiting.at = waiting.at.min(now);
-        }
     }
 
     /// The cue index and workspace say what a list holds: reading it is work of the call.

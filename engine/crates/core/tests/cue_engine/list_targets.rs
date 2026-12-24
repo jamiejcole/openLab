@@ -114,8 +114,13 @@ fn lists_that_start_each_other_are_cut() {
             assert!(rig.tick(0).is_empty() && rig.tick(1).is_empty());
             rig.at(2, Input::ResetAll);
             assert_eq!(rig.playhead(), Some(id(10)));
-            let go = rig.engine.handle(&rig.ws, Input::Go { list: list() }, 3);
-            assert!(!starts(&go).is_empty() && gos(&rig) > 1);
+            rig.engine.handle(&rig.ws, Input::Go { list: list() }, 3);
+            let mut again = gos(&rig);
+            while rig.engine.is_behind() {
+                rig.engine.handle(&rig.ws, Input::Tick, 3);
+                again += gos(&rig);
+            }
+            assert!(again > 1);
         }
     }
 }
@@ -427,6 +432,118 @@ fn a_go_behind_a_go_to_that_is_due_starts_its_target() {
         (rig.state(20), rig.state(21)),
         (CueState::Idle, CueState::Running)
     );
+}
+
+/// What falls due after a press never comes before it, however long the press waits: the result is that
+/// of doing each on its own sample.
+#[test]
+fn what_falls_due_after_a_press_never_overtakes_it() {
+    let at_15 = |mut c: Cue| {
+        c.pre_wait = 0.025;
+        c
+    };
+    let stop = |n: u128| CueKind::Stop {
+        target: Some(id(n)),
+    };
+    // Due at 25; the work of 10 is done long after.
+    for (late, press, want) in [
+        (
+            cue(2, stop(20)),
+            Input::Start { cue: id(20) },
+            [false, false],
+        ),
+        (
+            start_at(2, id(20)),
+            Input::Stop {
+                cue: id(20),
+                fade_out: None,
+            },
+            [true, false],
+        ),
+        (go_to(2, id(21)), go_two(), [true, false]),
+    ] {
+        let mut rig = long_work(vec![memo(1)], vec![wait(20, 9.0), wait(21, 9.0)]);
+        rig.ws.cue_lists[0].cues.push(at_15(late));
+        rig.engine.model_changed();
+        rig.start(0, 2);
+        rig.engine.handle(&rig.ws, Input::Go { list: list() }, 1);
+        rig.engine.handle(&rig.ws, press.clone(), 10);
+        let mut now = 10;
+        while rig.engine.is_behind() {
+            now += 10;
+            rig.engine.handle(&rig.ws, Input::Tick, now);
+        }
+        assert!(now > 40, "{now}");
+        rig.tick(now + 100);
+        let runs = [20, 21].map(|n| rig.state(n).is_active());
+        assert_eq!(runs, want, "{press:?}");
+    }
+}
+
+/// A timed loop that asks for more than the computer does falls behind no further than a quarter of a
+/// second: a GO beside it has its turn, and its cue starts.
+#[test]
+fn a_timed_loop_that_costs_too_much_holds_no_go_for_long() {
+    let big = Some(id(900));
+    let mut again = start_at(10, id(8));
+    again.pre_wait = 0.001;
+    let lap = vec![
+        go_on(cue(8, CueKind::Pause { target: big })),
+        go_on(start_at(9, id(900))),
+        again,
+    ];
+    let mut rig = long_work(lap, vec![wait(20, 9.0)]);
+    rig.engine.handle(&rig.ws, Input::Go { list: list() }, 10);
+    // Each call takes 20 ms, and a lap more than one.
+    let mut now = 10;
+    for _ in 0..60 {
+        now += 20;
+        rig.engine.handle(&rig.ws, Input::Tick, now);
+    }
+    rig.engine.handle(&rig.ws, go_two(), now);
+    let pressed = now;
+    while !rig.state(20).is_active() {
+        now += 20;
+        rig.engine.handle(&rig.ws, Input::Tick, now);
+        assert!(now - pressed < 1000, "still waiting");
+    }
+}
+
+/// All that one GO starts starts on one sample, and every other sound ducks at once, though the work
+/// takes many calls while the clock goes on; and working out ducks costs no more than the rest.
+#[test]
+fn what_one_go_starts_shares_a_sample_however_many_calls_it_takes() {
+    for count in [64, 150, 1_000] {
+        let sounds = (0..count).map(|i| {
+            let mut c = sound(100 + i);
+            c.duck_others.enabled = true;
+            c
+        });
+        let mut rig = rig(with_second(
+            vec![cue(1, group(sounds.collect()))],
+            vec![wait(20, 9.0)],
+        ));
+        rig.engine.set_call_work(200);
+        let mut out = rig.engine.handle(&rig.ws, Input::Go { list: list() }, 1000);
+        let (mut calls, mut work) = (1, rig.engine.last_work());
+        while rig.engine.is_behind() {
+            let now = 1000 + 10 * calls;
+            out.extend(rig.engine.handle(&rig.ws, Input::Tick, now));
+            calls += 1;
+            work += rig.engine.last_work();
+        }
+        let at: Vec<_> = (out.iter())
+            .filter_map(|a| match a {
+                Action::StartVoice { at, .. } | Action::DuckVoice { at, .. } => Some(*at),
+                _ => None,
+            })
+            .collect();
+        assert!(at.len() as u128 >= 2 * count - 1 && at.iter().all(|at| *at == 1000));
+        assert!(
+            calls > 1 && work < CALL_WORK,
+            "{count}: {calls} calls, {work}"
+        );
+    }
 }
 
 /// An older Stop that is still due does not take what a later GO starts.

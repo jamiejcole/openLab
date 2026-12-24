@@ -5,7 +5,7 @@
 //! what has changed since the last one, so thousands of cues that stop one list cost little more than
 //! the first. And how often each cue has started, by which `queue.rs` tells a cycle.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::cue::{Cue, CueKind, OthersScope, SecondTrigger};
 use crate::model::{CueId, CueList, Target, Workspace};
@@ -80,6 +80,26 @@ impl Repeats {
             told: std::mem::take(&mut self.told),
             ..Self::default()
         };
+    }
+
+    /// The next call of a moment: what it has loaded and not touched since still stands, so it is not
+    /// loaded again. The acts are looked at afresh, as the changes are counted anew.
+    pub(super) fn next_part(&mut self, changes: &[CueId]) {
+        let mut loads = std::mem::take(&mut self.loads);
+        if !loads.is_empty() {
+            let last: HashMap<CueId, usize> = (changes.iter().copied())
+                .enumerate()
+                .map(|(at, cue)| (cue, at))
+                .collect();
+            loads.retain(|_, load| {
+                let changed = |cue: &CueId| last.get(cue).is_some_and(|at| *at >= load.seen);
+                let stands = !load.cues.iter().any(changed);
+                load.seen = 0;
+                stands
+            });
+        }
+        self.new_call();
+        self.loads = loads;
     }
 
     /// The engine is up to date and its clock has moved on.
@@ -248,6 +268,7 @@ impl CueEngine {
             self.repeats.acts.clear();
             self.repeats.loads.clear();
             self.repeats.members.clear();
+            self.note_ducked();
             self.slots.forget_changes();
         }
         let before = self.changed_since(act, target, ws);

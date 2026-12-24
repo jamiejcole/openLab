@@ -567,6 +567,53 @@ fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
     }
 }
 
+/// What one GO does falls on one sample though the work takes many calls while the device plays on: the
+/// sounds it starts first and last start together, just where the one it pauses stops.
+#[test]
+fn a_go_worked_out_over_many_blocks_is_carried_out_on_one_sample() {
+    let big = Some(id(900));
+    let mut main = vec![
+        then(aimed(1, "pause", id(31)), AC),
+        then(audio(2, &tone(0.1), 1), AC),
+    ];
+    for n in 0..12 {
+        main.push(then(cue(500 + 2 * n, CueKind::Pause { target: big }), AC));
+        main.push(then(cue(501 + 2 * n, CueKind::Start { target: big }), AC));
+    }
+    main.push(audio(3, &tone(0.2), 1));
+    let mut ws = with(main, vec![]);
+    let children = (0..5_000).map(|n| long(10_000 + n)).collect();
+    let mode = GroupMode::Timeline;
+    let rest = vec![
+        audio(31, &wav(&dc(200_000, LEVEL)), 0),
+        cue(900, CueKind::Group { mode, children }),
+    ];
+    let third = CueListId(Uuid::from_u128(952));
+    ws.cue_lists.push(new_list(third, "Third", "T", rest));
+    let mut s = show(ws);
+    start(&mut s, 31);
+    start(&mut s, 900);
+    s.run(1600);
+    go(&mut s);
+    let mut calls = 1;
+    while s.control().is_behind() {
+        s.render_only(BLOCK);
+        s.control_mut().tick();
+        calls += 1;
+    }
+    assert!(calls > 3, "{calls}");
+    s.run(1600);
+    let (before, after) = (s.channel(0), s.channel(1));
+    let begins = first_nonzero(&after).unwrap();
+    let sounding = after[begins + 1..].iter().all(|v| (v - 0.3).abs() < 0.001);
+    assert!(sounding, "both from {begins}");
+    let stops = before
+        .iter()
+        .rposition(|v| (v - LEVEL).abs() < 0.001)
+        .unwrap();
+    assert!(stops.abs_diff(begins) <= 1, "{stops} and {begins}");
+}
+
 /// "The same with waits": round and round at the pace of the waits, until Panic ends it and
 /// nothing starts after.
 #[test]

@@ -27,6 +27,7 @@ use super::list_target::{Ask, Begin};
 use super::operations::StopHow;
 use super::others::in_scope;
 use super::preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
+use super::queue::How;
 use super::run::{Slot, Voice};
 use super::time::SampleTime;
 use super::types::{
@@ -265,7 +266,6 @@ impl CueEngine {
     /// Whether `input` concerns the auditions: something auditions, or it asks for one.
     pub(super) fn needs_auditions(&self, input: &Input) -> bool {
         self.awake().is_some()
-            || self.audition_waits()
             || matches!(
                 input,
                 Input::AuditionGo { .. }
@@ -316,10 +316,13 @@ impl CueEngine {
         // Each GO asked for may start a cue that asks for another. They wait while the show has
         // something due before them, or either engine has done its share.
         let mut cx = Ctx::bare(ws, now);
-        let mut work = 0usize;
-        while !self.behind && self.awake().is_some_and(|a| !a.behind) && work < self.call_work {
+        while !self.short
+            && self.how != How::Aside
+            && self.awake().is_some_and(|a| !a.short)
+            && self.spent < self.call_work
+        {
             let Some(ask) = asks.pop_front() else { break };
-            work = work.saturating_add(ASK_WORK);
+            self.spent = self.spent.saturating_add(ASK_WORK);
             if let Some(begin) = self.carry_out(ask, &mut cx) {
                 if let Some(auditions) = self.auditions.as_deref_mut() {
                     auditions.chain_work = auditions.chain_work.saturating_add(ASK_WORK);
@@ -357,7 +360,10 @@ impl CueEngine {
         // The live levels of the output patches and the temporary targets are the show's; an
         // auditioned cue told to act on them acts on those.
         self.share(&mut side);
+        (side.how, side.again, side.spent) = (self.how, self.again, self.spent);
+        (side.pressed, side.guest) = (self.pressed, self.guest);
         heard.extend(side.run(ws, input, now));
+        self.spent = side.spent;
         self.share(&mut side);
         // What it armed or disarmed counts for the GOs it asks for.
         self.armed.clone_from(&side.armed);
@@ -551,7 +557,8 @@ impl CueEngine {
             && self.group_previews.is_empty()
             && self.panicked_previews.is_empty()
             && self.tails.is_empty()
-            && self.waiting.is_empty()
+            && !self.short
+            && self.todo.is_none()
             && self.side.as_ref().is_none_or(|s| s.asks.is_empty());
         if !idle {
             return;
@@ -566,6 +573,8 @@ impl CueEngine {
         self.played.clear();
         self.batch_panicked.clear();
         self.ducks.clear();
+        self.duck_order.clear();
+        self.duck_look.clear();
         self.duck_live = false;
     }
 

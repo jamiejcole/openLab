@@ -378,7 +378,12 @@ impl CueEngine {
 
     /// What cues that start or load lists did to them in the last call, in order.
     pub fn list_acts(&self) -> &[ListAct] {
-        &self.list_acts
+        // Told with the moment they are of.
+        if self.worked_out {
+            &self.list_acts
+        } else {
+            &[]
+        }
     }
 
     pub(super) fn note_act(&mut self, by: CueId, list: CueListId, came: ListActCame) {

@@ -14,6 +14,7 @@ use super::time::SampleTime;
 use super::{Action, Ctx, CueEngine};
 
 /// What an edit not yet followed changed, for the marks: every cue, or these.
+#[derive(Clone, Debug)]
 pub(super) enum MarksEdit {
     All,
     Cues(BTreeSet<CueId>),
@@ -57,15 +58,24 @@ impl CueEngine {
         }
     }
 
-    /// Brings the marks up to date at the end of a call and reports each that changed, in group id
+    /// Notes the cues whose state or arming what the call has done so far changes.
+    pub(super) fn note_reported(&mut self, cx: &Ctx) {
+        self.reported.extend(cx.out.iter().filter_map(|a| match a {
+            Action::StateChanged { cue, .. } | Action::SetArmed { cue, .. } => Some(*cue),
+            _ => None,
+        }));
+    }
+
+    /// Brings the marks up to date at the end of a moment and reports each that changed, in group id
     /// order. Looked at: every group after an edit with no footprint; else the cues an edit touched,
     /// the groups they were and are in, and the groups inside a touched group (an added subtree);
     /// the groups that had a mark (one may be gone); every group with a run; each lost or broken
     /// cue, with its group; the groups around a run whose voice start or a committed command is
-    /// still ahead; each cue loaded in this call; and each cue whose state, arming or length
-    /// changed in this call, with the groups around it. So a call costs what it touched (and how
+    /// still ahead; each cue loaded in this moment; and each cue whose state, arming or length
+    /// changed in this moment, with the groups around it. So a moment costs what it touched (and how
     /// deep it is nested).
     pub(super) fn sync_playlist_marks(&mut self, edit: Option<MarksEdit>, cx: &mut Ctx) {
+        self.note_reported(cx);
         let ws = cx.ws;
         let tree = self.problems.tree();
         let mut look: BTreeSet<CueId> = BTreeSet::new();
@@ -120,11 +130,7 @@ impl CueEngine {
             look.extend(tree.ancestors(cue));
         }
         look.extend(std::mem::take(&mut self.loaded_now));
-        for action in &cx.out {
-            let cue = match action {
-                Action::StateChanged { cue, .. } | Action::SetArmed { cue, .. } => *cue,
-                _ => continue,
-            };
+        for cue in std::mem::take(&mut self.reported) {
             look.insert(cue);
             look.extend(tree.ancestors(cue));
         }

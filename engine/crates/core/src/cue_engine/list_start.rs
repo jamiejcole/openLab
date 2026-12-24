@@ -312,8 +312,7 @@ impl CueEngine {
         cx: &mut Ctx,
     ) {
         let frames = cx.secs(duck.duration, &self.config);
-        self.list_ducks.insert(list, Duck::new(duck.db, frames));
-        self.apply_ducks(at, frames, cx);
+        self.start_list_duck(list, Duck::new(duck.db, frames), at, cx);
     }
 
     /// How many cues stand loaded.
@@ -341,6 +340,6 @@ impl CueEngine {
 
     /// The cart started in the last call that had cues left unloaded for want of room, and how many.
     pub fn cart_cues_not_loaded(&self) -> Option<(CueListId, usize)> {
-        self.cart_left
+        self.cart_left.filter(|_| self.worked_out)
     }
 }

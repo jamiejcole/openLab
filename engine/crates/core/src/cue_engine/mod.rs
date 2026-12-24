@@ -105,6 +105,10 @@ pub struct CueEngine {
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
+    duck_order: others::DuckOrder,
+    /// Whose ducks may have changed in the moment under way: these cues', or every one's (an edit).
+    duck_look: BTreeSet<CueId>,
+    duck_all: bool,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
     /// The cues the incoming event under way has started, or stopped by a list's second trigger
@@ -120,7 +124,7 @@ pub struct CueEngine {
     /// Stops of many cues under way (`with_ducks_held`), and the ducks that ended in them, to be
     /// undone at their end: `(sample, ramp frames)`.
     duck_held: u32,
-    duck_owed: Vec<(SampleTime, SampleTime)>,
+    duck_owed: others::OwedDucks,
     /// Cues whose playing action's end was carried out ahead of its sample (the lookahead), with
     /// that sample, while it is still ahead, and the rate they play at: they are heard to there,
     /// so a Devamp fired meanwhile still finds its loop (`loop_left`). Not one that was being
@@ -191,21 +195,44 @@ pub struct CueEngine {
     whole_show_passes: u64,
     /// What waits for its turn (`queue.rs`).
     waiting: VecDeque<queue::Waiting>,
+    /// The binary's clock as of the last call; the moments worked out may be behind it.
+    clock: SampleTime,
+    /// The moment under way: its sample, its input until that is given to the engines, whether this is
+    /// the first call to work on it, and whether the auditions have a part in it.
+    in_moment: bool,
+    moment_at: SampleTime,
+    input: Option<Input>,
+    fresh: bool,
+    with_auditions: bool,
+    /// What this engine has not applied yet of the moment's input.
+    todo: Option<Input>,
+    /// What the moment has done so far, not handed out yet.
+    held: Vec<Action>,
+    /// The last call handed out what a moment did.
+    worked_out: bool,
+    /// The deadline the last tick went through, and when.
+    gone_through: Option<(SampleTime, SampleTime)>,
+    how: queue::How,
+    /// The input is a stop that has acted already.
+    again: bool,
+    /// The edits playlist marks have still to follow.
+    marks_edit: Option<playlist_mark::MarksEdit>,
+    /// The cues the moment has reported a change of so far.
+    reported: BTreeSet<CueId>,
     /// The last call left something for the next.
     behind: bool,
     /// This one has done its share and leaves the rest.
     short: bool,
-    /// This one has an input: what an earlier one left waits for a `Tick`.
-    only_takes: bool,
-    /// How much a call does, and what the last one did.
+    /// How much a call does, and what the last one has done.
     call_work: usize,
-    last_work: usize,
-    /// The work done since the engine was last up to date.
+    spent: usize,
+    /// The work of the moment under way.
     chain_work: usize,
     /// When what is carried out from what waited was asked for.
     pressed: Option<SampleTime>,
-    /// A person at another computer sent the input.
+    /// A person at another computer sent the input that is carried out, and the one that comes.
     guest: bool,
+    guest_input: bool,
     /// Whose starts come round again at one sample, and what has been done there (`repeats.rs`).
     repeats: repeats::Repeats,
     /// What the starts and loads of whole lists by cues of the last call came to, for the show log.
@@ -284,7 +311,10 @@ impl CueEngine {
             list_ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
-            duck_owed: Vec::new(),
+            duck_owed: others::OwedDucks::default(),
+            duck_order: others::DuckOrder::new(),
+            duck_look: BTreeSet::new(),
+            duck_all: false,
             ended_ahead: BTreeMap::new(),
             continued: BTreeSet::new(),
             armed: BTreeMap::new(),
@@ -319,9 +349,23 @@ impl CueEngine {
             waiting: VecDeque::new(),
             behind: false,
             short: false,
-            only_takes: false,
+            clock: 0,
+            in_moment: false,
+            moment_at: 0,
+            input: None,
+            fresh: false,
+            with_auditions: false,
+            todo: None,
+            held: Vec::new(),
+            worked_out: false,
+            gone_through: None,
+            how: queue::How::Moment,
+            again: false,
+            marks_edit: None,
+            reported: BTreeSet::new(),
+            guest_input: false,
             call_work: CALL_WORK,
-            last_work: 0,
+            spent: 0,
             chain_work: 0,
             pressed: None,
             guest: false,
@@ -420,28 +464,18 @@ impl CueEngine {
     /// Applies one input at scheduling time `now` (the earliest sample a command can still hit).
     /// `ws` is the current workspace; edits since the last call are taken into account first.
     pub fn handle(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
-        self.begin_input(&input);
-        if self.needs_auditions(&input) {
-            self.handle_both(ws, input, now)
-        } else {
-            self.run(ws, input, now)
-        }
+        self.call(ws, input, now)
     }
 
     /// One call of this engine's own runs: the show's, or the auditions'.
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
         self.started.clear();
         self.faded.clear();
-        self.begin_call(now);
-        self.repeats.new_call();
-        self.slots.new_call();
+        self.begin_part(now);
         if now < self.last_now {
             self.clock_went_back(now);
         }
         self.last_now = now;
-        self.moved_by.clear();
-        self.list_acts.clear();
-        self.cart_left = None;
         self.ended_ahead.retain(|_, (end, _)| *end > now);
         // Whole-tree passes (following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
@@ -468,7 +502,8 @@ impl CueEngine {
             vacated: Vec::new(),
         };
         // The auditions' engine is told the show's (`prepare`).
-        if self.side.is_none() {
+        // In the middle of a moment the binary has not been told yet.
+        if self.side.is_none() && (self.fresh || !self.in_moment) {
             self.sync_armed();
         }
         // Over, or the clock went back (a device restart): a panic fade on the old clock is not
@@ -483,14 +518,22 @@ impl CueEngine {
         if self.panic.is_none() {
             self.end_panicked_previews(true, &mut cx);
         }
-        let marks_edit =
-            (follow_edits && self.side.is_none()).then(|| self.marks_edit_before_sync());
+        if follow_edits && self.side.is_none() {
+            // Several edits in one moment: all are looked at.
+            self.marks_edit = Some(match self.marks_edit {
+                None => self.marks_edit_before_sync(),
+                Some(_) => playlist_mark::MarksEdit::All,
+            });
+        }
         // Before the runtimes follow the edits, so a deleted cue loses its problems while its
         // runtime still gives its state, and reports idle once. Only does work after
         // `model_changed`.
         self.sync_problems(&mut cx);
         if follow_edits {
+            self.repeats.forget_loads();
             self.sync_model(&mut cx);
+            self.place_ducks(ws);
+            self.duck_all = true;
             if self.side.is_none() {
                 self.sync_playheads(&mut cx);
             }
@@ -498,7 +541,9 @@ impl CueEngine {
             self.follow_duration_edits(&mut cx);
         }
         self.yield_to_show(&mut cx);
-        self.advance(&mut cx);
+        if self.how == queue::How::Moment {
+            self.advance(&mut cx);
+        }
         // After the deadlines due in this call: a fade ending in it has let go of its levels,
         // so an edit of one is not left to it.
         if follow_edits {
@@ -511,23 +556,24 @@ impl CueEngine {
         if let Some(begin) = self.side.as_mut().and_then(|s| s.begin.take()) {
             self.begin(begin, &mut cx);
         }
+        let input = match self.how {
+            queue::How::Moment => self.todo.take().unwrap_or(input),
+            _ => input,
+        };
         self.take(input, &mut cx);
-        self.see_what_is_left(&cx);
-        self.advance(&mut cx);
-        self.take_waiting(&mut cx);
-        self.settle_groups(&mut cx);
-        self.sync_ducks(&mut cx);
-        if self.side.is_none() {
-            self.sync_playlist_marks(marks_edit, &mut cx);
-        } else {
-            // Marks, and what they go by, are the show's.
-            self.lengths_changed.clear();
-            self.loaded_now.clear();
-            self.forget_failed(ws);
+        if self.how != queue::How::Aside {
+            self.advance(&mut cx);
+            self.settle_groups(&mut cx);
         }
-        // Last: whatever this call went on to do, its protection is judged on the call's horizon.
-        self.end_go_protection(&mut cx);
-        self.end_call(&cx);
+        if self.how != queue::How::Aside && !self.short {
+            self.end_moment(&mut cx);
+        } else {
+            self.note_ducked();
+            if self.side.is_none() {
+                self.note_reported(&cx);
+            }
+        }
+        self.end_part(&cx);
         self.slots.settle();
         let out = cx.out;
         self.cross_check_edits(ws, signalled, counted_at_start);
@@ -551,7 +597,6 @@ impl CueEngine {
                 level.start = level.start.min(now);
             }
         }
-        self.waiting_clock_went_back(now);
         for point in self.preview_points.values_mut() {
             point.next = point.next.min(now);
         }
@@ -561,6 +606,22 @@ impl CueEngine {
             tail.ends = tail.ends.min(limit);
         }
         self.patch_clock_went_back(now);
+    }
+
+    /// What is told of all a moment did, once it is worked out.
+    fn end_moment(&mut self, cx: &mut Ctx) {
+        self.sync_ducks(cx);
+        if self.side.is_none() {
+            let edit = self.marks_edit.take();
+            self.sync_playlist_marks(edit, cx);
+        } else {
+            // Marks, and what they go by, are the show's.
+            self.lengths_changed.clear();
+            self.loaded_now.clear();
+            self.forget_failed(cx.ws);
+        }
+        // Last: whatever this moment went on to do, its protection is judged on its horizon.
+        self.end_go_protection(cx);
     }
 
     /// Safety net: ends groups left running with no busy child (see `sweep_groups`) and carries

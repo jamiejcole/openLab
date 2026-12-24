@@ -672,7 +672,7 @@ fn wakes_within(what: &str, mut run: impl FnMut() -> (Duration, Duration)) {
 /// a cycle with no waits pauses them, pauses and resumes them all or one of them, pauses two idle cues
 /// beside them, or only goes round; then a cycle over groups of a middling size, which costs the most
 /// for each turn. Then 2,000 cues that each stop 10,000 at one moment, none of which may be cut, and a
-/// list disarmed by a cue with the GO after it.
+/// list disarmed by a cue with the GO after it; and 1,000 sounds that duck each other in one GO.
 fn many_cues_budget(limit: Duration) {
     use openlab_core::ContinueMode::AutoContinue;
     const RUNNING: u128 = 10_000;
@@ -782,6 +782,25 @@ fn many_cues_budget(limit: Duration) {
             wakes(&mut s, false)
         });
     }
+
+    // More sounds than the mixer plays, each of which ducks all the others.
+    let mut ws = scaled_workspace(1);
+    let sound = (ws.cues()).find(|c| matches!(c.kind, CueKind::Audio { .. }));
+    let sound = sound.expect("a sound").kind.clone();
+    let sounds = (0..1_000).map(|i| {
+        let mut c = cue(950_000 + i, sound.clone());
+        c.duck_others.enabled = true;
+        c
+    });
+    let (mode, children) = (GroupMode::Timeline, sounds.collect());
+    let all = cue(900_001, CueKind::Group { mode, children });
+    ws.cue_lists[0].cues.insert(0, all);
+    let mut s = show(ws);
+    wakes_within("1,000 sounds that duck the others in one GO", || {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        wakes(&mut s, false)
+    });
 
     let mut ws = scaled_workspace(1);
     let mut second = ws.cue_lists[0].clone();

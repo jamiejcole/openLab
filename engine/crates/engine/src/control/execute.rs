@@ -35,6 +35,21 @@ fn of_audition(input: &Input) -> bool {
     input.run().is_some_and(is_audition_run)
 }
 
+/// `inputs` in turns: what follows each other of the show, or of the auditions, is one, as the cue
+/// engine looks at every sound that plays for each it is given.
+fn in_turns(inputs: Vec<Input>) -> Vec<Vec<Input>> {
+    let mut turns: Vec<Vec<Input>> = Vec::new();
+    for input in inputs {
+        match turns.last_mut() {
+            Some(turn) if turn.first().map(of_audition) == Some(of_audition(&input)) => {
+                turn.push(input);
+            }
+            _ => turns.push(vec![input]),
+        }
+    }
+    turns
+}
+
 impl DocCx<'_> {
     pub(super) fn probe_answer(&mut self, answer: ProbeAnswer) {
         let key = match &answer {
@@ -167,29 +182,35 @@ impl DocCx<'_> {
                 take
             });
         self.doc.deferred = wait;
-        for (_, input) in due {
-            self.feed(input, now);
-        }
+        self.feed_all(due.into_iter().map(|(_, input)| input).collect(), now);
     }
 
     /// Hands `input` to the engine and carries out what it says, then the feedback that causes.
     pub(super) fn feed(&mut self, input: Input, now: SampleTime) {
-        let mut queue = VecDeque::from([input]);
+        self.feed_all(vec![input], now);
+    }
+
+    fn feed_all(&mut self, inputs: Vec<Input>, now: SampleTime) {
+        let mut queue = VecDeque::from(in_turns(inputs));
         let limit = self.eng.config.feedback_limit;
         let (mut show, mut auditions) = (0, 0);
         let mut rest = VecDeque::new();
-        while let Some(input) = queue.pop_front() {
+        while let Some(mut turn) = queue.pop_front() {
             // The auditions' feedback counts for itself: theirs never holds up the show's.
-            let count = if of_audition(&input) {
+            let count = if turn.first().is_some_and(of_audition) {
                 &mut auditions
             } else {
                 &mut show
             };
-            if *count >= limit {
-                rest.push_back(input);
-                continue;
-            }
-            *count += 1;
+            rest.extend(turn.drain(turn.len().min(limit.saturating_sub(*count))..));
+            *count += turn.len();
+            let input = match turn.len() {
+                0 | 1 => match turn.pop() {
+                    Some(input) => input,
+                    None => continue,
+                },
+                _ => Input::Each { inputs: turn },
+            };
             let silences = output_chains::silences(&input);
             let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
             self.doc.model.set_cart_room(room, auditions);
@@ -212,7 +233,13 @@ impl DocCx<'_> {
                 self.doc.seen_temp_targets = retargets;
                 self.doc.primes_dirty = true;
             }
-            queue.extend(self.execute(&actions, now));
+            // What took more than one call is carried out on one sample still ahead, and what it was
+            // late is counted into the lengths, as for a start held up by its file.
+            let now = match self.doc.model.engine().is_late() {
+                true => self.now().max(now),
+                false => now,
+            };
+            queue.extend(in_turns(self.execute(&actions, now)));
             self.silence_with(silences, now);
         }
         if !rest.is_empty() {
@@ -308,6 +335,10 @@ impl DocCx<'_> {
                     (true, _) => {}
                 }
             }
+        }
+        // A sequence of pictures shifts all it holds by the same.
+        if group.is_none() && self.stop_floor().is_none() {
+            fx.not_before(now);
         }
         self.ramp_patches(actions);
         for action in actions {
