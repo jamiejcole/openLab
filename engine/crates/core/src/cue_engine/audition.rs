@@ -28,7 +28,7 @@ use super::list_target::{Ask, Begin};
 use super::operations::StopHow;
 use super::others::in_scope;
 use super::preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
-use super::run::{Slot, Voice};
+use super::run::{Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{
     Action, AuditionLimit, BrokenReason, CueState, EngineConfig, EngineWarning, Input, RunId,
@@ -627,7 +627,8 @@ impl CueEngine {
         });
     }
 
-    /// The binary does not carry out run `run` of an audition: it is skipped, told as `why`.
+    /// The binary does not carry out run `run` of an audition: it is skipped, or ended if `why` is
+    /// the graphics card, told as `why`.
     pub(super) fn audition_refused(
         &mut self,
         cue: CueId,
@@ -639,7 +640,12 @@ impl CueEngine {
             return;
         }
         let from = cx.out.len();
-        self.action_failed(cue, run, BrokenReason::VoiceRejected, true, cx);
+        // One that is over for the show ends as on a lost device: nothing moves on from it.
+        let (reason, unplayed) = match why {
+            AuditionLimit::Window | AuditionLimit::Room => (BrokenReason::VoiceRejected, true),
+            AuditionLimit::Card => (BrokenReason::DeviceLost, false),
+        };
+        self.action_failed(cue, run, reason, unplayed, cx);
         for action in cx.out.iter_mut().skip(from) {
             if let Action::Warning(warning) = action
                 && matches!(warning, EngineWarning::AuditionFailed { cue: of, .. }
@@ -647,6 +653,33 @@ impl CueEngine {
             {
                 *warning = EngineWarning::AuditionRefused { cue, why };
             }
+        }
+        if why == AuditionLimit::Card {
+            self.end_fades_of(cue, cx);
+        }
+    }
+
+    /// The Fades under way of `cue`, whose audition is over, and of nothing that still plays end
+    /// with it.
+    fn end_fades_of(&mut self, cue: CueId, cx: &mut Ctx) {
+        let plays = |&(target, seq): &(CueId, u64)| {
+            matches!(self.slots.get(&target), Some(Slot::Active(run))
+                if run.seq == seq && !run.is_broken())
+        };
+        let over: Vec<CueId> = (self.slots.iter())
+            .filter(|(_, slot)| match slot {
+                Slot::Active(Run {
+                    fade: Some(fade), ..
+                }) => {
+                    fade.targets.iter().any(|(target, _)| *target == cue)
+                        && !fade.targets.iter().any(plays)
+                }
+                _ => false,
+            })
+            .map(|(fade, _)| *fade)
+            .collect();
+        for fade in over {
+            self.stop_one(fade, StopHow::Cut, cx);
         }
     }
 

@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
+use openlab_core::stage_link::Crowd;
+
 use crate::effects::Chain;
 
 /// How many draws of an output in a row are looked at.
@@ -28,6 +30,11 @@ pub const STARVED: Duration = Duration::from_secs(1);
 /// How long the card must need too much for that to be why a display shows nothing new; and how
 /// long after its last draw one that takes no frames, with none under way, is asleep.
 const STUCK: Duration = Duration::from_millis(100);
+/// How long it must need too much, draw after draw, before auditions give way by a step, and how
+/// long in all before they end: after two steps they are gone as soon as the show would lose its
+/// first effects ([`LASTS`]). Long enough for the draws under way at a step to be done.
+const GIVES: Duration = Duration::from_millis(75);
+const ENDS: Duration = Duration::from_millis(200);
 
 /// What a target of drawing is known by from frame to frame.
 pub fn target_key(target: impl Hash) -> u64 {
@@ -169,6 +176,9 @@ pub struct Load {
     /// It needs too much: from when the first such draw was sent to where the last one ended, had
     /// it not waited. Not as time passes: nothing may have been drawn, or been heard of.
     over: Option<(Duration, Duration)>,
+    /// The same without beginning again as something goes: until every output has a draw that needs
+    /// enough again, or nothing was heard of for [`LASTS`].
+    crowded: Option<(Duration, Duration)>,
     /// When something last went: draws from before it tell nothing.
     shed: Option<Duration>,
     /// A display has shown nothing new for [`STARVED`].
@@ -230,9 +240,24 @@ impl Load {
                 let sent = now.saturating_sub(draw.age);
                 let ended = Duration::try_from_secs_f64(draw.end - from)
                     .map_or(Duration::MAX, |took| sent.saturating_add(took));
-                self.over = (self.share(Seen::last) > MOST).then(|| match self.over {
+                if self.share(Seen::last) <= MOST {
+                    self.over = None;
+                    // What an output not heard of since something went needs is not known.
+                    let known = |o: &Output| o.starved.is_some() || self.seen.contains_key(&o.key);
+                    if on.iter().all(known) {
+                        self.crowded = None;
+                    }
+                    continue;
+                }
+                self.over = Some(match self.over {
                     Some((first, last)) => (first, last.max(ended)),
                     None => (sent, ended),
+                });
+                self.crowded = Some(match self.crowded {
+                    Some((first, last)) if sent.saturating_sub(last) < LASTS => {
+                        (first, last.max(ended))
+                    }
+                    _ => (sent, ended),
                 });
             }
         }
@@ -246,28 +271,53 @@ impl Load {
     /// reason (asleep, going away): effects are why only if the card still has a draw of its own,
     /// or needs too much, draw after draw.
     pub fn step(&self) -> Option<Step> {
-        let steady = self.share(Seen::steady);
-        let over = |by: Duration| {
-            steady > MOST && (self.over).is_some_and(|(from, to)| to.saturating_sub(from) >= by)
-        };
-        if self.starved && (self.stuck || over(STUCK)) {
+        if self.starves(STUCK) {
             return Some(Step::All);
         }
-        if !over(LASTS) {
+        if !self.is_over(LASTS) {
             return None;
         }
-        Some(if steady > FAR_OVER {
+        Some(if self.share(Seen::steady) > FAR_OVER {
             Step::Kind
         } else {
             Step::One
         })
     }
 
-    /// Something went: what the card needs is found out afresh, from the draws that follow.
+    /// Whether auditions are to give way now, and how far. The show waits for them, so sooner
+    /// than anything of its own goes.
+    pub fn crowd(&self) -> Option<Crowd> {
+        // Each ask begins the measure again, so no more is waited for than before an ask.
+        if self.starves(GIVES) {
+            return Some(Crowd::Starved);
+        }
+        let long = (self.crowded).is_some_and(|(from, to)| to.saturating_sub(from) >= ENDS);
+        (self.is_over(GIVES)).then_some(if long { Crowd::Long } else { Crowd::Short })
+    }
+
+    /// The card needs too much, draw after draw, for `by`.
+    fn is_over(&self, by: Duration) -> bool {
+        self.share(Seen::steady) > MOST
+            && (self.over).is_some_and(|(from, to)| to.saturating_sub(from) >= by)
+    }
+
+    /// A display shows nothing new for want of the card, which has needed too much for `by`.
+    fn starves(&self, by: Duration) -> bool {
+        self.starved && (self.stuck || self.is_over(by))
+    }
+
+    /// Something went, or was asked to go: what the card needs is found out afresh, from the draws
+    /// that follow.
     pub fn shed(&mut self, now: Duration) {
         self.seen.clear();
         self.over = None;
         self.shed = Some(now);
+    }
+
+    /// Other auditions are drawn, or none: nothing from before is theirs.
+    pub fn afresh(&mut self, now: Duration) {
+        self.shed(now);
+        self.crowded = None;
     }
 }
 
@@ -568,6 +618,20 @@ mod tests {
         needs: &dyn Fn(u64, f64) -> f64,
         is: &dyn Fn(u64, f64) -> Display,
     ) -> Option<f64> {
+        plays_until(way, count, seconds, needs, is, &|load| {
+            load.step().is_some()
+        })
+    }
+
+    /// [`plays`] until `load` says so.
+    fn plays_until(
+        way: Way,
+        count: u64,
+        seconds: f64,
+        needs: &dyn Fn(u64, f64) -> f64,
+        is: &dyn Fn(u64, f64) -> Display,
+        says: &dyn Fn(&Load) -> bool,
+    ) -> Option<f64> {
         let mut load = Load::default();
         let mut displays: Vec<Drawn> = (0..count).map(|_| Drawn::default()).collect();
         let (mut at, mut free) = (0.0f64, 0.0f64);
@@ -604,7 +668,7 @@ mod tests {
             }
             times.done.sort_by(|a, b| a.start.total_cmp(&b.start));
             load.take(since(0.0, at), times, &on);
-            if load.step().is_some() {
+            if says(&load) {
                 return Some(at);
             }
             let mut now = at;
@@ -682,6 +746,80 @@ mod tests {
                         assert!(when <= soon(all), "{what}: {when}");
                     } else if all < MOST {
                         assert_eq!(when, None, "{what}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Auditions are told to give way before the show would, whatever a draw takes, on one display
+    /// and several; never where the card can do it, nor for one slow frame.
+    #[test]
+    fn auditions_give_way_sooner_than_the_show() {
+        let awake = |_, _| Display::Awake;
+        let tells = |load: &Load| load.crowd().is_some();
+        for way in WAYS {
+            for all in all_needs() {
+                for count in 1..=3u64 {
+                    let needs = |_, _| all / count as f64;
+                    let when = |says| plays_until(way, count, 20.0, &needs, &awake, says);
+                    let what = format!("{way:?}, {count} displays, {all} frames");
+                    let told = when(&tells);
+                    if all > MOST + 0.01 {
+                        let told = told.unwrap_or(f64::INFINITY);
+                        assert!(
+                            told <= soon(all) - 0.25 + GIVES.as_secs_f64(),
+                            "{what}: {told}"
+                        );
+                        let show = when(&|load| load.step().is_some());
+                        assert!(told <= show.unwrap(), "{what}: {told}");
+                    } else if all < MOST {
+                        assert_eq!(told, None, "{what}");
+                    }
+                }
+                let slow = |_, at: f64| {
+                    if (1.0..1.0 + FRAME).contains(&at) {
+                        all
+                    } else {
+                        0.2
+                    }
+                };
+                let told = plays_until(way, 1, 10.0, &slow, &awake, &tells);
+                assert_eq!(told, None, "{way:?}, one frame of {all}");
+            }
+        }
+    }
+
+    /// Asked over and over, it says when that has gone on for long; and begins anew after a while
+    /// of enough.
+    #[test]
+    fn auditions_end_only_if_it_goes_on() {
+        let mut card = Card::new(&[1]);
+        for _ in 0..2 {
+            let mut said = Vec::new();
+            for _ in 0..16 {
+                card.frame(&[1.0 * FRAME]);
+                if let Some(crowd) = card.load.crowd() {
+                    said.push(crowd);
+                    card.load.shed(card.now());
+                }
+            }
+            assert_eq!(said, [Crowd::Short, Crowd::Short, Crowd::Long]);
+            card.run(&[0.5 * FRAME], 0.5);
+        }
+    }
+
+    /// Two hiccups with a while of enough between them are none that goes on.
+    #[test]
+    fn hiccups_apart_end_no_audition() {
+        let mut card = Card::new(&[1]);
+        for _ in 0..5 {
+            for (frames, needs) in [(7, 1.0), (12, 0.5)] {
+                for _ in 0..frames {
+                    card.frame(&[needs * FRAME]);
+                    if let Some(crowd) = card.load.crowd() {
+                        assert_eq!(crowd, Crowd::Short);
+                        card.load.shed(card.now());
                     }
                 }
             }

@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, Sender, TrySendError, bounded, never, select};
 use openlab_core::stage_link::{
-    Display, EffectsState, FileId, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput,
+    Crowd, Display, EffectsState, FileId, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput,
     RouteState, StageOutput, ToStage, decode_from_stage, encode, read_line,
 };
 use openlab_core::{PictureLook, StageId};
@@ -237,6 +237,8 @@ pub enum StageEvent {
         state: EffectsState,
         reason: Option<String>,
     },
+    /// The graphics card cannot keep up while auditions are drawn: they are to give way.
+    Crowded(Crowd),
     Displays(Vec<Display>),
     Status {
         route: openlab_core::RouteId,
@@ -1068,6 +1070,7 @@ impl Supervisor {
                     reason,
                 }
             }
+            FromStage::Crowded { crowd } => StageEvent::Crowded(crowd),
             FromStage::Displays { displays } => StageEvent::Displays(displays),
             // Only the routes it was given: an id it made up is dropped, so what it sends cannot
             // grow the engine's memory.

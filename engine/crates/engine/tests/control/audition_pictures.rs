@@ -23,7 +23,8 @@ use openlab_core::protocol::{
     WireWarning,
 };
 use openlab_core::stage_link::{
-    EffectsState, FileId, FromStage, LINK_VERSION, ToStage, decode_to_stage, encode,
+    Crowd, EffectsState, FileId, FromStage, LINK_VERSION, LinkLevel, ToStage, decode_to_stage,
+    encode,
 };
 use openlab_core::{
     AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo, Command, ContinueMode, Cue,
@@ -114,6 +115,7 @@ impl Host {
                         | ToStage::Ping { .. }
                         | ToStage::Clock { .. }
                         | ToStage::App { .. }
+                        | ToStage::Auditions { .. }
                         | ToStage::TestCard { .. }
                 ) && !matches!(m, ToStage::Unload { picture } if *picture >= MARKER)
             })
@@ -2027,6 +2029,225 @@ impl Rig {
         };
         assert!(self.s.wait_for(told));
     }
+}
+
+impl Rig {
+    /// The show's stage host says that the graphics card cannot keep up with auditions drawn; what
+    /// the engine has either stage host do for it.
+    fn crowd(&mut self, crowd: Crowd) {
+        self.markers += 1;
+        let message = format!("said {}", self.markers);
+        let level = LinkLevel::Info;
+        let said = FromStage::Log {
+            level,
+            message: message.clone(),
+        };
+        let text = line(&FromStage::Crowded { crowd }) + &line(&said);
+        std::fs::write(self.show.dir.path().join("say"), text).unwrap();
+        let (stage, frame) = (stage_id(), 1);
+        let say = ToStage::TestCard { stage, frame };
+        self.s.control().send_stage_picture(say);
+        let heard = |c: &Control| {
+            let log = c.show_log().tail(200);
+            log.iter().any(|e| e.message.ends_with(&message))
+        };
+        assert!(self.s.wait_for(heard));
+        self.s.run(2 * BLOCK);
+        self.written();
+    }
+
+    /// What the show's stage host was last told of auditions beside it.
+    fn told_beside(&self) -> Option<bool> {
+        let of = |l: &String| match decode_to_stage(l.as_bytes()).unwrap() {
+            ToStage::Auditions { beside } => Some(beside),
+            _ => None,
+        };
+        self.show.gate.written().iter().rev().find_map(of)
+    }
+}
+
+/// How a stage host was told to draw auditions at less cost, in order: a picture without its costly
+/// effects, or the windows slower or as ever.
+fn eased(host: &Host) -> Vec<String> {
+    (host.sent().iter())
+        .filter_map(|m| match m {
+            ToStage::ShedEffects { picture } => Some(format!("picture {picture}")),
+            ToStage::MonitorRate { slow } => Some(format!("slow {slow}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Too much for the graphics card, an audition in a window gives way step by step: its blur, how
+/// often its window is drawn, and only if that goes on the audition itself, with a notice that
+/// names it. Nothing it would have started comes later, one that only sounds and the show go on,
+/// and what the show's stage host has of the show stays as it was. The next Audition GO is taken
+/// and goes through the same.
+#[test]
+fn an_audition_in_a_window_gives_way_to_the_show_step_by_step() {
+    let tone = wav(&[0.5; 90_000]);
+    let mut waits = text(4);
+    waits.pre_wait = 0.5;
+    waits.continue_mode = ContinueMode::AutoContinue;
+    let mut first = blurred_text(2);
+    first.continue_mode = ContinueMode::AutoContinue;
+    let cues = vec![blurred_text(1), first, waits, text(5), audio(6, &tone, 0)];
+    let mut rig = Rig::window(cues);
+    start(&mut rig.s, 1);
+    rig.s.run(2 * BLOCK);
+    rig.quiet();
+    rig.audition(6);
+    rig.s.run(2 * BLOCK);
+    assert_ne!(rig.told_beside(), Some(true));
+    let before = rig.show.sent();
+    for round in 1..=2 {
+        rig.audition_in_window(2);
+        assert_eq!(rig.told_beside(), Some(true));
+        assert!(rig.auditioning(4), "it waits");
+        rig.notices();
+        let (picture, _) = *rig.trial.plays().last().unwrap();
+        let steps = [format!("picture {picture}"), "slow true".to_owned()];
+        let was = eased(&rig.trial);
+        let new = |rig: &Rig| eased(&rig.trial)[was.len()..].to_vec();
+        rig.crowd(Crowd::Short);
+        assert_eq!(new(&rig), steps[..1]);
+        assert_eq!(rig.notices(), ["video_effects_overloaded"]);
+        rig.crowd(Crowd::Short);
+        assert_eq!(new(&rig), steps);
+        rig.crowd(Crowd::Short);
+        assert_eq!(new(&rig), steps, "nothing left but to end");
+        assert!(rig.auditioning(2) && rig.auditioning(4));
+
+        rig.crowd(Crowd::Long);
+        let told: Vec<_> = warnings(&rig.s.take_outbound())
+            .into_iter()
+            .filter_map(|w| match w {
+                WireWarning::Notice { code, cue, .. } => Some((code, cue)),
+                _ => None,
+            })
+            .collect();
+        let of = |n| ("audition_overloaded".to_owned(), Some(id(n)));
+        assert_eq!(told, [of(2), of(4)], "round {round}");
+        assert_eq!(new(&rig).last().unwrap(), "slow false");
+        assert_eq!(rig.told_beside(), Some(false));
+        assert_eq!(rig.s.control().audition_pictures(), 0);
+        let plays = rig.trial.plays().len();
+        rig.s.run(9000);
+        rig.written();
+        assert_eq!(rig.trial.plays().len(), plays, "started later");
+        assert!(!rig.auditioning(2) && !rig.auditioning(4) && !rig.auditioning(5));
+    }
+    assert!(rig.auditioning(6), "it is only heard");
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.show.sent(), before);
+    // Said once more, late: nothing is left to give way.
+    rig.crowd(Crowd::Long);
+    assert_eq!(rig.notices(), Vec::<String>::new());
+}
+
+/// The same on the show's own stage, and at once for a display that shows nothing new. A cue of
+/// the show there keeps all it has.
+#[test]
+fn an_audition_on_the_shows_stage_gives_way_to_the_show() {
+    for starved in [false, true] {
+        let mut rig = Rig::new(
+            vec![blurred_text(1), blurred_text(2)],
+            AuditionVideo::Unchanged,
+        );
+        start(&mut rig.s, 1);
+        rig.s.run(2 * BLOCK);
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        rig.notices();
+        let [(show, _), (tried, _)] = rig.show.plays()[..] else {
+            panic!("{:?}", rig.show.plays());
+        };
+        if starved {
+            rig.crowd(Crowd::Starved);
+        } else {
+            rig.crowd(Crowd::Long);
+            assert_eq!(eased(&rig.show), [format!("picture {tried}")]);
+            assert_eq!(rig.notices(), ["video_effects_overloaded"]);
+            assert!(rig.auditioning(2));
+            rig.crowd(Crowd::Long);
+        }
+        assert_eq!(rig.notices(), ["audition_overloaded"]);
+        assert!(!rig.auditioning(2));
+        assert_eq!(rig.state(1), CueState::Running);
+        let gone = |m: &ToStage, p| matches!(m, ToStage::Stop { picture, .. } | ToStage::Unload { picture } if *picture == p);
+        let sent = rig.show.sent();
+        assert!(sent.iter().any(|m| gone(m, tried)));
+        assert!(!sent.iter().any(|m| gone(m, show)));
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        assert!(rig.auditioning(2), "it is taken again");
+    }
+}
+
+/// An auditioned cue edited to have no stage is drawn where it was, so it gives way as ever.
+#[test]
+fn an_audition_whose_cue_lost_its_stage_gives_way_to_the_show() {
+    for (video, crowd) in [
+        (AuditionVideo::Window, Crowd::Long),
+        (AuditionVideo::Unchanged, Crowd::Starved),
+    ] {
+        let mut rig = Rig::new(vec![text(1), text(2)], video);
+        start(&mut rig.s, 1);
+        rig.audition(2);
+        rig.s.run(2 * BLOCK);
+        let property = CueProperty::Stage { value: None };
+        rig.command(Command::SetCueProperty {
+            id: id(2),
+            property,
+        });
+        rig.s.run(2 * BLOCK);
+        rig.written();
+        assert!(rig.auditioning(2));
+        rig.notices();
+        for _ in 0..2 {
+            rig.crowd(crowd);
+        }
+        assert!(!rig.auditioning(2), "{video:?}");
+        assert_eq!(rig.notices(), ["audition_overloaded"]);
+        assert_ne!(rig.told_beside(), Some(true));
+        assert_eq!(rig.state(1), CueState::Running);
+    }
+}
+
+/// An audition whose window the operator closed is not drawn: it is no reason, and plays on.
+#[test]
+fn an_audition_nobody_sees_does_not_give_way() {
+    let mut rig = Rig::window(vec![blurred_text(1), blurred_text(2)]);
+    start(&mut rig.s, 1);
+    rig.audition_in_window(2);
+    rig.close_window(stage_id());
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(rig.told_beside(), Some(false));
+    rig.crowd(Crowd::Starved);
+    assert!(rig.auditioning(2));
+    assert_eq!(eased(&rig.trial), Vec::<String>::new());
+}
+
+/// A stage host of the show that starts while an audition is in a window is told so.
+#[test]
+fn the_shows_next_stage_host_knows_of_the_auditions_beside_it() {
+    let mut rig = Rig::window(vec![text(1), text(2)]);
+    start(&mut rig.s, 1);
+    rig.audition_in_window(2);
+    let told = |rig: &Rig| {
+        let written = rig.show.gate.written();
+        written
+            .iter()
+            .filter(|l| l.contains("\"beside\":true"))
+            .count()
+    };
+    assert_eq!(told(&rig), 1);
+    rig.lose_show();
+    rig.s.run(2 * BLOCK);
+    rig.written();
+    assert_eq!(told(&rig), 2);
 }
 
 /// Of each picture loaded, whether it was to go without what a card that cannot keep up costs it.

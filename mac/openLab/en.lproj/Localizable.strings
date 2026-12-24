@@ -2438,6 +2438,7 @@
 "warning.notice.audition_output_missing" = "The audition output “{patch}” cannot be used now, so what is auditioned there is skipped. Check that its device is connected, or choose another in Workspace Settings > Audition.";
 "warning.notice.audition_output_missing.noPatch" = "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition.";
 "warning.notice.audition_failed" = "Its audition did not start or ended early. The show was not touched.";
+"warning.notice.audition_overloaded" = "Its audition was ended: the graphics card cannot keep up with the show and its picture beside it. The show was not touched. You can audition it again.";
 /* Collaboration (NET-06): shows shared with and joined on other computers. */
 "menu.file.connect" = "Connect to Show…";
 "launcher.connect" = "Connect to Show";
