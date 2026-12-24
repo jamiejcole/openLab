@@ -109,6 +109,8 @@ struct State {
     opens: u32,
     /// Opens asked for, counted before the gate holds them.
     asked: u32,
+    /// An open looks for its device before the gate holds it, not after.
+    looks_first: bool,
     /// Frames per callback of the streams opened from now on.
     block: u32,
     /// Frames per callback reported by streams opened on these devices from now on.
@@ -221,6 +223,13 @@ impl Fake {
     /// Opens block until [`Fake::open_gate`] (a host that takes long to open a device).
     pub fn close_gate(&self) {
         *self.gate.lock().unwrap() = false;
+    }
+
+    /// As [`Fake::close_gate`], but an open has looked for its device before it blocks: one that
+    /// did not find it fails so, whatever is plugged in meanwhile.
+    pub fn close_gate_after_look(&self) {
+        self.state.lock().unwrap().looks_first = true;
+        self.close_gate();
     }
 
     pub fn open_gate(&self) {
@@ -408,7 +417,11 @@ impl DeviceLayer for FakeLayer {
         mixer: Mixer,
         request: &OpenRequest,
     ) -> Result<Box<dyn OpenStream>, OpenFailure> {
-        self.0.state.lock().unwrap().asked += 1;
+        let looked = {
+            let mut s = self.0.state.lock().unwrap();
+            s.asked += 1;
+            s.looks_first.then(|| s.devices.clone())
+        };
         {
             let mut open = self.0.gate.lock().unwrap();
             while !*open {
@@ -424,8 +437,9 @@ impl DeviceLayer for FakeLayer {
             drop(s);
             panic!("the stand-in layer panics during open");
         }
-        let found = s
-            .devices
+        let found = looked
+            .as_ref()
+            .unwrap_or(&s.devices)
             .iter()
             .find(|d| request.device_id.as_deref().is_none_or(|id| id == d.id))
             .cloned();

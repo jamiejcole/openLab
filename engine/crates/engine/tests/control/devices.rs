@@ -285,6 +285,40 @@ fn list_devices_answers_from_the_host_list_and_follows_hot_plug() {
     assert_eq!(first_nonzero(&s.channel(0)), Some(at as usize));
 }
 
+/// The device is out and in again between two list reads, so no read ever lacks it, and an open
+/// that looked for it meanwhile fails: the first read that names it brings it back, whether the
+/// open's failure is known before that read or after, and not the end of a longer backoff.
+#[test]
+fn a_device_back_before_a_list_read_missed_it_is_opened_at_the_next_read() {
+    for failure_first in [true, false] {
+        let mut s = device_show(workspace(vec![]));
+        lose(&mut s);
+        s.wait_wall(Duration::from_millis(250), 1);
+        s.fake.close_gate_after_look();
+        let asked = s.fake.opens_asked();
+        s.advance(Duration::from_millis(500));
+        s.tick();
+        while s.fake.opens_asked() == asked {
+            std::thread::yield_now();
+        }
+        s.fake.plug(listed(DEV, DEV_NAME, 2));
+        if failure_first {
+            s.fake.open_gate();
+            s.wait_devices();
+        }
+        assert!(!s.control().device_listing(), "a second has not passed");
+        s.advance(Duration::from_millis(500));
+        s.tick();
+        s.wait_list();
+        s.fake.open_gate();
+        s.settle_devices();
+        assert!(
+            !s.control().device_down(),
+            "failure first {failure_first}: still away"
+        );
+    }
+}
+
 #[test]
 fn a_slow_device_open_does_not_hold_up_the_inbox() {
     let path = wav(&dc(400, 0.5));
