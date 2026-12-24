@@ -919,6 +919,7 @@ impl Control {
                 // sent the pictures opened ahead again, and stands back if the app asks.
                 self.eng.resend_pictures();
                 self.eng.turned(Place::Outputs).resend_pictures();
+                self.eng.show_host_started();
                 self.fonts_host_started();
                 if self.eng.stages.stand_back {
                     self.eng.set_stand_back(true, None);
@@ -926,6 +927,7 @@ impl Control {
                 self.eng.primes_host_started();
                 self.reprime();
             }
+            StageEvent::Crowded(crowd) => self.auditions_give_way(crowd),
             StageEvent::Displays(displays) => {
                 let unplaced = if std::mem::replace(&mut self.eng.stages.listed, true) {
                     Vec::new()

@@ -353,6 +353,9 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition."
         }
         "audition_failed" => "Its audition did not start or ended early. The show was not touched.",
+        "audition_overloaded" => {
+            "Its audition was ended: the graphics card cannot keep up with the show and its picture beside it. The show was not touched. You can audition it again."
+        }
         "wall_clock_missed" => {
             "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late."
         }

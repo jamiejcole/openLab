@@ -19,3 +19,7 @@
 {"type":"effects_status","picture":1,"state":"overloaded"}
 {"type":"effects_status","picture":1,"state":"unavailable","reason":"no memory for a blend texture"}
 {"type":"hello","version":30,"pid":4243,"video":true,"effects":true,"memory":4294967296}
+{"type":"crowded","crowd":"short"}
+{"type":"crowded","crowd":"long"}
+{"type":"crowded","crowd":"starved"}
+{"type":"crowded","crowd":"a little"}

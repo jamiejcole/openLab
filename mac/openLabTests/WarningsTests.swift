@@ -241,12 +241,13 @@ final class WarningsTests: XCTestCase {
         XCTAssertFalse(side.rows.contains { $0.cue == rain || $0.title.contains(why) }, "\(side.rows)")
     }
 
-    /// Effects not drawn for a cue are that cue's entries in our words, one for each reason however often it comes.
+    /// Effects not drawn for a cue, and its audition ended for the graphics card, are that cue's entries in our words, one for each reason however often it comes.
     /// None shows the engine's text.
     func testEffectsNotDrawnForACueAreThatCuesEntries() async throws {
         try await make()
         let own = [
             "video_effects_unavailable", "video_effects_off", "video_effects_failed", "video_effects_overloaded",
+            "audition_overloaded",
         ]
         try runtime(
             (own + ["video_effects_overloaded"]).map {

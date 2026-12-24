@@ -5114,6 +5114,18 @@ fn audition_notices() -> Vec<(EngineWarning, WireWarning)> {
                 None,
             ),
         ),
+        (
+            EngineWarning::AuditionRefused {
+                cue: c,
+                why: AuditionLimit::Card,
+            },
+            notice(
+                "audition_overloaded",
+                "its audition was ended: the graphics card cannot keep up with the show and its \
+                 picture beside it",
+                None,
+            ),
+        ),
     ]
 }
 

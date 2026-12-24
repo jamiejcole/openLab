@@ -611,6 +611,49 @@ impl Pictures {
             .collect()
     }
 
+    /// Those of auditions that are seen on their stage: played, and with `window` there, that
+    /// one open.
+    fn seen<'a>(
+        &'a mut self,
+        window: impl Fn(DocId, StageId) -> bool + 'a,
+    ) -> impl Iterator<Item = (u64, &'a mut Live)> {
+        (self.live.iter_mut()).filter_map(move |(id, l)| {
+            let stage = l.stage()?;
+            (l.motion.is_some() && window(l.doc, stage)).then_some((*id, l))
+        })
+    }
+
+    /// Whether any of [`Self::seen`] is.
+    pub(super) fn any_seen(&mut self, window: impl Fn(DocId, StageId) -> bool) -> bool {
+        self.seen(window).next().is_some()
+    }
+
+    /// Those of [`Self::seen`] with an effect that is costly for the graphics card go without it
+    /// from now on, to the end of their run: which these are.
+    pub(super) fn shed_seen(&mut self, window: impl Fn(DocId, StageId) -> bool) -> Vec<u64> {
+        let mut gone = Vec::new();
+        for (id, l) in self.seen(window) {
+            if let ToStage::Load { look, shed, .. } = &mut l.load
+                && !*shed
+                && look.reads_around()
+            {
+                *shed = true;
+                gone.push(id);
+            }
+        }
+        gone
+    }
+
+    /// Whether run `run` plays with its picture on a stage whose window is not open.
+    pub(super) fn is_unseen(
+        &mut self,
+        run: RunId,
+        window: impl Fn(DocId, StageId) -> bool,
+    ) -> bool {
+        let up = |l: &Live| l.run == run && l.motion.is_some();
+        self.live.values().any(up) && !self.seen(window).any(|(_, l)| l.run == run)
+    }
+
     /// Lets go of every picture up, its stage host gone: their runs, and whether their start still
     /// waited (nothing seen or heard), and what may be why it is gone.
     /// `effects`: it drew blend modes and effects.
@@ -1008,7 +1051,7 @@ fn edited_plans(
 
 impl Engine {
     /// Sends a picture message to the stage host, if one runs.
-    fn picture(&self, message: ToStage) {
+    pub(super) fn picture(&self, message: ToStage) {
         // One of the auditions' that is not known to be up is sent every picture once it is: what
         // reached it between its `hello` and the word of it here would be opened twice.
         if self.place() == Place::Windows && !self.stages.link.up {

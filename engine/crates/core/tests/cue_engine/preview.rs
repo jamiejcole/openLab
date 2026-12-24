@@ -1097,6 +1097,99 @@ fn an_audition_the_binary_refuses_says_why_and_leaves_the_show_alone() {
     assert_eq!(rig.state(3), CueState::Running);
 }
 
+/// An audition ended for the graphics card is over with all it would have started: a continue on
+/// its way, a cue counting its pre-wait, a playlist's next child. No row runs on, the show does,
+/// and it can be auditioned again.
+#[test]
+fn an_audition_ended_for_the_graphics_card_starts_nothing_more() {
+    let why = AuditionLimit::Card;
+    let playlist = GroupMode::Playlist {
+        shuffle: false,
+        loop_: true,
+    };
+    let lasting = |mut fade: Cue, seconds| {
+        if let CueKind::Fade {
+            levels, duration, ..
+        } = &mut fade.kind
+        {
+            (levels.master_db, *duration) = (Some(-6.0), seconds);
+        }
+        fade
+    };
+    let list = |children| {
+        cue(
+            10,
+            CueKind::Group {
+                mode: playlist,
+                children,
+            },
+        )
+    };
+    let all = |children| cue(10, group(children));
+    for (what, cues, tried, over) in [
+        (
+            "a continue",
+            vec![timed(sound(1), 0.0, 1.0, AC), sound(2)],
+            1,
+            vec![1],
+        ),
+        (
+            "a follow",
+            vec![timed(sound(1), 0.0, 0.0, AF), sound(2)],
+            1,
+            vec![1],
+        ),
+        (
+            "a pre-wait",
+            vec![
+                timed(sound(1), 0.0, 0.0, AC),
+                timed(sound(2), 2.0, 0.0, AF),
+                sound(3),
+            ],
+            1,
+            vec![1, 2],
+        ),
+        (
+            "a fade of it",
+            vec![timed(sound(1), 0.0, 0.0, AC), lasting(cue(2, fade(1)), 9.0)],
+            1,
+            vec![1],
+        ),
+        (
+            "a playlist",
+            vec![list(vec![sound(1), sound(2)])],
+            10,
+            vec![1],
+        ),
+        (
+            "a group",
+            vec![all(vec![sound(1), timed(sound(2), 2.0, 0.0, AF)])],
+            10,
+            vec![1, 2],
+        ),
+    ] {
+        let mut cues = cues;
+        cues.push(sound(20));
+        let mut rig = stage_and_phones(cues);
+        rig.start(0, 20);
+        rig.audition(0, tried);
+        for n in over {
+            let (cue, run) = (id(n), rig.audition_run(n));
+            let out = rig.at(500, Input::AuditionRefused { cue, run, why });
+            house_untouched(&out);
+            let told = EngineWarning::AuditionRefused { cue, why };
+            assert_eq!(warnings(&out), vec![told], "{what}");
+        }
+        assert_eq!(rig.auditioning(), vec![], "{what}");
+        for at in [600, 1000, 2000, 5000] {
+            assert_eq!(rig.tick(at), vec![], "{what}");
+        }
+        assert_eq!(rig.state(20), CueState::Running);
+        rig.audition(6000, tried);
+        assert!(rig.shown(tried).is_active(), "{what}");
+    }
+}
+
 #[test]
 fn a_cycle_of_auditions_costs_the_shows_go_nothing() {
     let start = |n, target| {

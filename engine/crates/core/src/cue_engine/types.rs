@@ -1208,6 +1208,9 @@ pub enum AuditionLimit {
     Window,
     /// As many cues are auditioned as can be: what the show may need is not theirs to take.
     Room,
+    /// The graphics card cannot keep up with the show and its picture beside it: the audition is
+    /// over, and nothing it would have started follows.
+    Card,
 }
 
 /// Things the operator or the log should hear about. Nothing here stops the show.

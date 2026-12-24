@@ -447,7 +447,7 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
     assert_eq!(all.len(), 5, "{titles:?}");
 }
 
-/// Effects not drawn for a cue are that cue's rows, one for each reason however often it comes. The
+/// Effects not drawn for a cue, and its audition ended for the graphics card, are that cue's rows, one for each reason however often it comes. The
 /// words are the app's, never the engine's.
 #[test]
 fn video_effects_not_drawn_are_rows_of_their_cue() {
@@ -468,6 +468,7 @@ fn video_effects_not_drawn_are_rows_of_their_cue() {
             "video_effects_overloaded",
             "The graphics card cannot keep up",
         ),
+        ("audition_overloaded", "Its audition was ended"),
     ];
     let mut changes: Vec<_> = own.iter().map(|(c, _)| notice(c, Some(first))).collect();
     changes.push(notice("video_effects_overloaded", Some(first)));
