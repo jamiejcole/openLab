@@ -1340,6 +1340,30 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertEqual(store.goList, list)
     }
 
+    /// Its cues were deleted since the last save, so nothing stood by, and the crash took that edit with it:
+    /// the list has its cues again and stands at the first, as in a show just opened. GO fires it.
+    func testAListEmptiedSinceTheSaveStandsAtItsFirstCueAfterTheEngineRestarts() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let list = TestSnapshots.mainList
+        let cues = try XCTUnwrap(store.model?.cueLists.first { $0.id == list }?.cues.map(\.id))
+        for cue in cues {
+            guard case .success = await store.send(command: .removeCue(cue)) else { return XCTFail("remove") }
+        }
+        await assertEventually { store.engineHeads[list] == nil }
+        try await crash()
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        XCTAssertEqual(store.model?.cueLists.first { $0.id == list }?.cues.map(\.id), cues, "the edit was lost")
+        XCTAssertEqual(store.engineHeads[list], intro)
+        guard case .success = await store.go(list: list) else { return XCTFail("go") }
+        try await advance(0.1)
+        await assertEventually { store.cueStates[self.intro]?.state == .running }
+    }
+
     /// SM-01 (QLab row 14): a workspace saved in Show Mode opens locked, as if the operator had
     /// just entered Show Mode; one saved in Edit Mode opens editable. Both files are opened by
     /// the real engine, which reads the mode from the file.
@@ -1478,6 +1502,10 @@ final class EngineCrashFlowTests: XCTestCase {
         await assertEventually { self.app.session.stores.values.allSatisfy { $0.connectionState == .connected } }
         XCTAssertTrue(presenter.isVisible)
         let store = try XCTUnwrap(hamletStore)
+        // The Fade after Intro stands by, as it did when the engine went: back to Intro.
+        guard case .success = await store.transport(.setPlayhead(list: TestSnapshots.mainList, cue: intro)) else {
+            return XCTFail("playhead")
+        }
         guard case .success = await store.go(list: TestSnapshots.mainList) else { return XCTFail("go") }
         try await advance(0.1)
         await assertEventually { store.cueStates[self.intro]?.state == .running }
