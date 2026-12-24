@@ -15,8 +15,14 @@ enum ProblemText {
     /// device selected (`docs/protocol.md`, `list_patch_mappings`).
     static let systemOutputName = "system output"
 
-    /// `kind` is the wire kind of the cue the problem is on, for the problems whose fix is on another tab for it.
-    static func problem(_ p: WireProblem, label: Label, kind: String? = nil) -> String {
+    /// `kind` is the wire kind of the cue the problem is on, for the problems whose fix is on another tab for it;
+    /// `tabs` are those of a Fade's that have something to tick, for one that moves nothing.
+    static func problem(_ p: WireProblem, label: Label, kind: String? = nil, tabs: [String] = []) -> String {
+        if p.type == "nothing_to_fade", let last = tabs.last {
+            let most = tabs.dropLast().joined(separator: ", ")
+            let named = most.isEmpty ? last : String(format: loc("problem.nothing_to_fade.or"), most, last)
+            return loc("problem.nothing_to_fade") + " " + String(format: loc("problem.nothing_to_fade.where"), named)
+        }
         var fields = p.json
         // The resolution of a device problem is a variant of its own: its fields join the problem's.
         var specific: String?
@@ -47,9 +53,25 @@ enum ProblemText {
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 
+    /// Whether `w` is about the effects on an output of a patch, not about a cue's own: the engine keeps it in
+    /// force while it is so, and its text names the output.
+    static func isOfOutputEffects(_ w: WireWarning) -> Bool {
+        w.type == "notice" && w.json["cue"]?.stringValue == nil && w.json["patch"]?.stringValue != nil
+            && ["effects_over_budget", "effects_failed", "effect_fault"].contains(w.json["code"]?.stringValue ?? "")
+    }
+
     static func warning(_ w: WireWarning, label: Label) -> String {
         if w.type == "notice" {
             let code = w.json["code"]?.stringValue ?? ""
+            if isOfOutputEffects(w), let text = text(for: "warning.output.\(code)") { return fill(text, w.json, label) }
+            // A notice that names a patch has words with it and words without.
+            if (w.json["patch"] ?? .null) == .null, let text = text(for: "warning.notice.\(code).noPatch") {
+                return text
+            }
+            // A notice of a cue's trigger with no cue is about a list or cart that starts itself.
+            if w.json["cue"] == nil, let text = text(for: "warning.notice.\(code).list") {
+                return fill(text, w.json, label)
+            }
             if let text = text(for: "warning.notice.\(code)") { return fill(text, w.json, label) }
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
@@ -164,8 +186,14 @@ enum ProblemText {
     /// a second line under ours.
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
-        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed",
+        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
+        "effects_failed", "effect_fault", "template_unavailable", "audition_failed", "always_audition",
+        "audition_output_missing",
     ]
+
+    /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that
+    /// text is their second line, so the row says which one.
+    static let listNamingNotices: Set<String> = ["wall_clock_missed", "list_trigger_clash"]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.
@@ -194,7 +222,9 @@ enum ProblemText {
     /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
     /// less the system's error number ("(os error 61)"); nil for any other notice.
     static func namedDetail(_ w: WireWarning) -> String? {
-        guard w.type == "notice", detailQuotingNotices.contains(w.json["code"]?.stringValue ?? ""),
+        let code = w.json["code"]?.stringValue ?? ""
+        let names = detailQuotingNotices.contains(code) || (w.json["cue"] == nil && listNamingNotices.contains(code))
+        guard w.type == "notice", names,
             var message = w.json["message"]?.stringValue, !message.isEmpty
         else { return nil }
         while let r = message.range(of: #"\s*\(os error -?\d+\)"#, options: .regularExpression) {
@@ -293,7 +323,9 @@ enum WarningRows {
                 let run = store.cueStates[cue.id]
                 let reason = run?.reason
                 if !problems.isEmpty || reason != nil {
-                    var reasons = problems.map { ProblemText.problem($0, label: label, kind: cue.kindType) }
+                    var reasons = problems.map {
+                        ProblemText.problem($0, label: label, kind: cue.kindType, tabs: store.tickingTabs(cue.id))
+                    }
                     if reason == .decodeFailed, let why = pictureFailures[cue.id] {
                         reasons.append(why)
                     } else if let reason {
@@ -351,6 +383,8 @@ enum WarningRows {
         for (prefix, w) in notices {
             // Told on the broken cue's own entry, or past: the cue plays again.
             if w.type == "cue_broken" || isPictureFailure(w) { continue }
+            // The one in force says the same, and goes once they are heard again.
+            if prefix == "r", ProblemText.isOfOutputEffects(w) { continue }
             if w.json["code"]?.stringValue == "load_repair", let id = w.json["cue"]?.stringValue,
                 folded.contains(ModelID(id))
             {

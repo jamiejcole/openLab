@@ -278,7 +278,8 @@ final class EngineSessionTests: XCTestCase {
         _ = await store.go(list: list)
         try await runs.advance(0.1)
         await assertEventually { store.cueStates[self.intro]?.state == .running }
-        guard case .success = await s.panicAll() else { return XCTFail() }
+        let answer = await withCheckedContinuation { done in s.panicAll { done.resume(returning: $0) } }
+        guard case .success = answer else { return XCTFail() }
         try await runs.advance(1)  // past the show's 0.5 s panic fade
         await assertEventually { store.cueStates[self.intro]?.state != .running }
     }
@@ -298,7 +299,10 @@ final class EngineSessionTests: XCTestCase {
         else {
             return XCTFail("set the hotkey")
         }
-        guard case .success = await s.hotkey(key: "j", modifiers: none, up: false) else { return XCTFail() }
+        let answer = await withCheckedContinuation { done in
+            s.hotkey(key: "j", modifiers: none, up: false) { done.resume(returning: $0) }
+        }
+        guard case .success = answer else { return XCTFail() }
         try await runs.advance(0.1)
         await assertEventually { store.cueStates[self.intro]?.state == .running }
     }
@@ -422,6 +426,37 @@ final class EngineSessionTests: XCTestCase {
         // Each store shows its own show under its new id, in the new run's open order.
         XCTAssertEqual(s.orderedStores.map { $0.store.model?.name }, ["Other", "Hamlet", "A", "B"])
         XCTAssertEqual(s.orderedStores.map(\.doc), s.workspaces.map(\.doc))
+    }
+
+    /// After a crash a show on a computer that does not answer is still being joined, many seconds long, when
+    /// a never-saved show behind it in the open order has its window back.
+    func testAnUnreachableRemoteShowHoldsUpNoShowOfThisMacAfterACrash() async throws {
+        let silent = try SilentPort()
+        defer { silent.stop() }
+        let (s, runs) = try await started([("Far", "Demo")])
+        let far = try XCTUnwrap(s.orderedStores.first?.store)
+        let state = try JSONDecoder().decode(
+            RemoteShowState.self,
+            from: Data(
+                """
+                {"host": "Far", "address": "127.0.0.1:\(silent.port)", "link": {"type": "connected"},
+                 "rights": {"view": true, "edit": false, "control": false}}
+                """.utf8))
+        _ = far.receive(.remoteShow(state))
+        XCTAssertTrue(far.isRemote)
+        guard case .success(let doc) = await s.newWorkspace() else { return XCTFail("new") }
+        let own = try XCTUnwrap(s.stores[doc])
+        await assertEventually { own.model != nil && own.connectionState == .connected }
+
+        try await runs.crash()
+        // Joined before: without that the engine refuses at once, asking for a code, and calls nobody.
+        try runs.remember(host: "Far", at: "127.0.0.1:\(silent.port)")
+        try await runs.start(collaboration: "Laptop")
+        let back = await pump { s.doc(of: own) != nil && own.connectionState == .connected && !s.isReattaching }
+        XCTAssertTrue(back, "the show of this Mac is back")
+        await assertEventually("the other computer is called") { silent.isCalled }
+        XCTAssertEqual(s.detached.count, 1)
+        XCTAssertTrue(s.detached.first?.store === far, "the other is still being joined")
     }
 
     /// File > Open of a show a waiting window will reopen, while the reattach is under way: the
@@ -636,6 +671,110 @@ final class EngineSessionTests: XCTestCase {
         XCTAssertNotNil(store(named: "Kept", s))
     }
 
+    /// Untouched windows made from a template, from the default and blank, whose template was deleted
+    /// and whose default was changed since: each comes back with what it had, and nothing is lost.
+    func testUntouchedCopiesOfTemplatesComeBackAsTheyWereAndABlankOneStaysBlank() async throws {
+        let (s, runs) = try await started([("Demo", "Demo")])
+        let demo = try XCTUnwrap(store(named: "Demo", s))
+        for name in ["Tour", "House"] {
+            guard
+                case .success = await demo.client.send({ .request(id: $0, .saveTemplate(name: name, replace: false)) })
+            else { return XCTFail("save \(name)") }
+        }
+        guard case .success = await s.setDefaultTemplate("House") else { return XCTFail("default") }
+        guard case .success(let tour) = await s.newWorkspace(template: "Tour"),
+            case .success(let house) = await s.newWorkspace(),
+            case .success(let blank) = await s.newWorkspace(template: nil)
+        else { return XCTFail("new") }
+        await assertEventually { s.stores.count == 4 && s.stores.values.allSatisfy { $0.model != nil } }
+        let copies = try [tour, house].map { try XCTUnwrap(s.stores[$0]) }
+        let empty = try XCTUnwrap(s.stores[blank])
+        let count = try XCTUnwrap(demo.model?.cueCount)
+        XCTAssertGreaterThan(count, 0)
+        XCTAssertEqual((copies + [empty]).map { $0.document?.dirty }, [false, false, false])
+        await assertEventually("listed as copies") {
+            s.workspaces.filter(\.fromTemplate).map(\.doc) == [tour, house]
+        }
+        let recovery = runs.support.appendingPathComponent("openLab/Recovery")
+        await assertEventually("both are on disk") {
+            (try? FileManager.default.contentsOfDirectory(atPath: recovery.path))?
+                .filter { $0.hasSuffix(".openlab") }.count == 2
+        }
+
+        let templates = runs.support.appendingPathComponent("openLab/Templates")
+        try FileManager.default.removeItem(at: templates.appendingPathComponent("Tour.openlab"))
+        guard case .success = await s.renameTemplate("House", to: "Studio") else { return XCTFail("rename") }
+        let settings = runs.support.appendingPathComponent("openLab/settings.json")
+        await assertEventually("the default's new name is on disk") {
+            (try? String(contentsOf: settings, encoding: .utf8))?.contains("Studio") == true
+        }
+        var events: [SessionEvent] = []
+        let sub = s.events.sink { events.append($0) }
+        defer { sub.cancel() }
+        try await runs.crash()
+        try await runs.start()
+        _ = await pump { self.reattached(events) }
+        XCTAssertEqual(events.last, .reattached(failures: [], restored: [], editsLost: []))
+        XCTAssertEqual(s.stores.count, 4)
+        await assertEventually { (copies + [empty]).allSatisfy { $0.connectionState == .connected } }
+        XCTAssertEqual(copies.map { $0.model?.cueCount }, [count, count])
+        XCTAssertEqual(empty.model?.cueCount, 0, "not a copy of the default")
+        await assertEventually { s.workspaces.count == 4 }
+        XCTAssertFalse(s.workspaces.contains(where: \.fromTemplate), "not a copy of the default")
+        await assertEventually {
+            copies[0].logEntries.contains { $0.message == loc("engine.reattach.reopened") }
+        }
+    }
+
+    /// The disk refused the recovery file: an untouched copy is gone with its engine, and that is
+    /// said, never "reopened" over a blank or a default one.
+    func testAnUntouchedCopyWithNoRecoveryFileIsReportedLost() async throws {
+        let (s, runs) = try await started([("Demo", "Demo")])
+        let demo = try XCTUnwrap(store(named: "Demo", s))
+        guard case .success = await demo.client.send({ .request(id: $0, .saveTemplate(name: "Tour", replace: false)) })
+        else { return XCTFail("save") }
+        let recovery = runs.support.appendingPathComponent("openLab/Recovery")
+        try? FileManager.default.removeItem(at: recovery)
+        try Data("in the way".utf8).write(to: recovery)
+        guard case .success(let tour) = await s.newWorkspace(template: "Tour") else { return XCTFail("new") }
+        await assertEventually { s.stores[tour]?.model != nil }
+        XCTAssertEqual(s.stores[tour]?.document?.dirty, false)
+        var events: [SessionEvent] = []
+        let sub = s.events.sink { events.append($0) }
+        defer { sub.cancel() }
+        try await runs.crash()
+        try await runs.start()
+        _ = await pump { self.reattached(events) }
+        guard case .reattached(let failures, _, _, _)? = events.last else { return XCTFail("\(events)") }
+        XCTAssertEqual(failures.count, 1)
+        XCTAssertEqual(failures.first?.reason, loc("engine.reattach.noAutosave"))
+        XCTAssertEqual(s.stores.count, 1, "its window is gone")
+    }
+
+    /// The engine dies between saying that a copy is open and showing it: the operator is told, by
+    /// the template's name.
+    func testACopyLostBeforeItsWindowCameIsReportedByName() async throws {
+        let (s, runs) = try await started([("Demo", "Demo")])
+        let demo = try XCTUnwrap(store(named: "Demo", s))
+        guard case .success = await demo.client.send({ .request(id: $0, .saveTemplate(name: "Tour", replace: false)) })
+        else { return XCTFail("save") }
+        tap.holdLists = true
+        tap.holdSnapshots = true
+        guard case .success(let tour) = await s.newWorkspace(template: "Tour") else { return XCTFail("new") }
+        XCTAssertNil(s.stores[tour]?.model)
+        var events: [SessionEvent] = []
+        let sub = s.events.sink { events.append($0) }
+        defer { sub.cancel() }
+        try await runs.crash()
+        tap.holdLists = false
+        tap.holdSnapshots = false
+        try await runs.start()
+        _ = await pump { self.reattached(events) }
+        guard case .reattached(let failures, _, _, _)? = events.last else { return XCTFail("\(events)") }
+        XCTAssertEqual(failures, [ReattachFailure(name: "Tour", reason: loc("engine.reattach.notSeen"))])
+        XCTAssertEqual(s.stores.count, 1)
+    }
+
     func testAReattachCutShortResumesAndTakesWhatIsAlreadyOpen() async throws {
         let (s, runs) = try await started([("Hamlet", "Demo"), ("A", "Second")])
         let hamlet = try XCTUnwrap(store(named: "Hamlet", s))
@@ -678,5 +817,103 @@ final class EngineSessionTests: XCTestCase {
         defer { sub.cancel() }
         _ = await pump { self.reattached(events) }
         XCTAssertEqual(events.last, .reattached(failures: [], restored: ["Hamlet"], editsLost: []))
+    }
+}
+
+/// A computer that takes a connection and never says anything: a listening socket nobody reads.
+private final class SilentPort {
+    let port: UInt16
+    private let fd: Int32
+
+    init() throws {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        addr.sin_port = 0
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { p -> Int32 in
+                guard bind(fd, p, len) == 0, listen(fd, 4) == 0 else { return -1 }
+                return getsockname(fd, p, &len)
+            }
+        }
+        guard bound == 0 else {
+            close(fd)
+            throw TestEngineError.refused("no free port")
+        }
+        self.fd = fd
+        port = UInt16(bigEndian: addr.sin_port)
+    }
+
+    /// A connection waits to be taken.
+    var isCalled: Bool {
+        var asked = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        return poll(&asked, 1, 0) == 1
+    }
+
+    func stop() { close(fd) }
+}
+
+/// Which starts an Esc has to go again for, by the engine's numbers alone.
+final class PressOrderTests: XCTestCase {
+    private func at(_ seq: UInt64, _ doc: ModelID = "0") -> [DocSeq] { [DocSeq(doc: doc, seq: seq)] }
+
+    /// A GO and an Esc behind it, answered in either order.
+    func testAStartCarriedOutAfterTheEscBehindItIsStoppedWhicheverAnswerComesFirst() {
+        for (start, esc, again) in [(4, 5, false), (6, 5, true), (5, 5, true)] as [(UInt64, UInt64, Bool)] {
+            for answers in [[(1, start), (2, esc)], [(2, esc), (1, start)]] {
+                var order = PressOrder<Int>()
+                order.pressed(1, isEsc: false)
+                order.pressed(2, isEsc: true)
+                XCTAssertFalse(order.isSettled)
+                XCTAssertEqual(order.acted(answers[0].0, at(answers[0].1)), [])
+                XCTAssertFalse(order.isSettled)
+                XCTAssertEqual(order.acted(answers[1].0, at(answers[1].1)), again ? ["0"] : [], "\(answers)")
+                XCTAssertTrue(order.isSettled && order.isEmpty)
+            }
+        }
+    }
+
+    /// Esc twice: each that was carried out before the start goes again, so two still cut at once; one carried
+    /// out after it has stopped it, and hides nothing of the other.
+    func testEachEscCarriedOutBeforeTheStartGoesAgain() {
+        for (start, times) in [(4, 0), (6, 1), (9, 2)] as [(UInt64, Int)] {
+            for answers in [[1, 2, 3], [3, 2, 1], [2, 1, 3], [2, 3, 1]] {
+                var order = PressOrder<Int>()
+                order.pressed(1, isEsc: false)
+                order.pressed(2, isEsc: true)
+                order.pressed(3, isEsc: true)
+                let stopped = answers.flatMap { order.acted($0, at([start, 5, 7][$0 - 1])) }
+                XCTAssertEqual(stopped, Array(repeating: "0", count: times), "\(start) \(answers)")
+                XCTAssertTrue(order.isEmpty)
+            }
+        }
+    }
+
+    /// A hotkey acts in every workspace, each with numbers of its own; a start pressed after the Esc is no
+    /// business of that Esc's; one refused or overdue holds nothing up.
+    func testWorkspacesAreComparedApartAndALaterStartNever() {
+        var order = PressOrder<Int>()
+        order.pressed(1, isEsc: false)
+        order.pressed(2, isEsc: true)
+        order.pressed(3, isEsc: false)
+        XCTAssertEqual(order.acted(3, at(99)), [])
+        XCTAssertEqual(order.acted(2, at(5) + at(50, "1")), [])
+        XCTAssertEqual(order.acted(1, at(4) + at(51, "1")), ["1"])
+        XCTAssertTrue(order.isEmpty)
+
+        order.pressed(1, isEsc: false)
+        order.pressed(2, isEsc: true)
+        XCTAssertEqual(order.acted(2, at(5)), [])
+        order.overdue(1)
+        XCTAssertTrue(order.isSettled, "nothing waits for it")
+        XCTAssertEqual(order.acted(1, at(6)), ["0"], "but it is stopped")
+
+        order.pressed(1, isEsc: false)
+        order.pressed(2, isEsc: true)
+        XCTAssertEqual(order.acted(2, at(5)), [])
+        order.gone { $0 == 1 }
+        XCTAssertTrue(order.isEmpty)
     }
 }

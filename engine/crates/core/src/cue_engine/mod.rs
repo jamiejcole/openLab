@@ -166,6 +166,8 @@ pub struct CueEngine {
     group_previews: BTreeMap<CueId, BTreeSet<CueId>>,
     /// Voices of previews fading out in the panic under way (see `preview.rs`).
     panicked_previews: Vec<PanickedPreview>,
+    /// The group previews whose cues are among them, with those cues.
+    panicked_groups: BTreeMap<CueId, BTreeSet<CueId>>,
     /// Cues the `PanicCue` presses of the batch under way set fading out in a panic (each
     /// `PanicCue` starts a new record; a `PanicCueInBatch` adds to it): see `press_panic`.
     batch_panicked: BTreeSet<CueId>,
@@ -291,6 +293,7 @@ impl CueEngine {
             previews: BTreeMap::new(),
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),
+            panicked_groups: BTreeMap::new(),
             batch_panicked: BTreeSet::new(),
             tails: BTreeMap::new(),
             next_preview: 0,
@@ -462,7 +465,7 @@ impl CueEngine {
         }
         // Their fades have ended (or the clock went back): a later Panic has nothing to cut.
         if self.panic.is_none() {
-            self.panicked_previews.clear();
+            self.end_panicked_previews(true, &mut cx);
         }
         let marks_edit =
             (follow_edits && self.side.is_none()).then(|| self.marks_edit_before_sync());

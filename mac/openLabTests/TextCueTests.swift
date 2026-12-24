@@ -70,7 +70,7 @@ extension VideoCueTests {
 
     /// The Text toolbar button (beside Video) or Cues > Text (Cmd-5) adds a Text cue after the selection: the
     /// text icon, named after its placeholder text, zero duration and waits, the six tabs with Video FX
-    /// offering nothing; with no stage assigned the row shows the broken mark and its reason.
+    /// empty; with no stage assigned the row shows the broken mark and its reason.
     func testAddATextCue() async throws {
         try await openNewWorkspace()
         let firstStage = try XCTUnwrap(store.model?.stages.first?.id)
@@ -95,7 +95,7 @@ extension VideoCueTests {
         XCTAssertEqual(tabs, ["basics", "triggers", "io", "geometry", "text", "videoFx"])
         XCTAssertNil(brokenTip(id), "it has a stage")
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "videoFx")
-        XCTAssertTrue(wc.inspector.tabView.selectedTabViewItem?.view?.subviews.count ?? 0 > 0, "present, with a note")
+        XCTAssertEqual(wc.inspector.videoFx.list.note.stringValue, loc("effect.none"), "present, with no effects yet")
 
         // Cues > Text (Cmd-5).
         let delegate = AppDelegate()

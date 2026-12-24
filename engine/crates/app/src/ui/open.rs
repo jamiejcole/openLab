@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     WireCueState,
 };
 
-use super::files::Wanted;
+use super::files::{self, Wanted};
 use super::questions::{Kind, Question};
 use super::{App, Purpose};
 use crate::client::{Answer, DocKey, Failure};
@@ -88,12 +88,27 @@ impl App {
             }
             Ok(_) => self.prefs.opened(path),
             Err(Failure::Engine(body)) if body.code == ErrorCode::AlreadyOpen => {
-                self.bring_forward = self
-                    .client
-                    .docs()
-                    .iter()
-                    .find(|d| d.store.document.path.as_deref() == Some(path))
-                    .map(|d| d.key);
+                // The path of another computer's show names no file of this one.
+                let docs = self.client.docs().iter().filter(|d| !d.is_remote());
+                let open: Vec<(DocKey, PathBuf)> = docs
+                    .filter_map(|d| Some((d.key, d.store.document.path.as_ref()?.into())))
+                    .collect();
+                let path = PathBuf::from(path);
+                self.bring_forward = open.iter().find(|(_, p)| *p == path).map(|(key, _)| *key);
+                if self.bring_forward.is_none() {
+                    // Another path to the same file. On a thread: a stalled disk never holds the
+                    // window.
+                    let (send, receive) = std::sync::mpsc::channel();
+                    let wake = self.wake.clone();
+                    let _ = (std::thread::Builder::new().name("open file".to_owned())).spawn(
+                        move || {
+                            let found = open.iter().find(|(_, p)| files::same_file(p, &path));
+                            let _ = send.send(found.map(|(key, _)| *key));
+                            wake();
+                        },
+                    );
+                    self.seeking = Some(receive);
+                }
             }
             // A file the launch reopens is never a dialog: the app may be starting in front of
             // a show. What could not be reopened is said once the rest are open.
@@ -165,7 +180,10 @@ impl App {
             && !self.client.is_reattaching();
         if settled {
             let docs = self.client.docs().iter();
-            let files = docs.filter_map(|d| d.store.document.path.clone()).collect();
+            let files = docs
+                .filter(|d| !d.is_remote())
+                .filter_map(|d| d.store.document.path.clone())
+                .collect();
             self.prefs.set_open_files(files);
         }
     }
@@ -233,6 +251,13 @@ impl App {
             return;
         }
         self.start_open_cue(key, id, number);
+    }
+
+    /// Says why something asked of another computer's show was not done.
+    pub(super) fn refuse_remote(&mut self, key: DocKey, text: String, code: Option<ErrorCode>) {
+        if let Some(doc) = self.client.doc_mut(key) {
+            doc.refuse(text, code);
+        }
     }
 
     pub(super) fn notice(&mut self, key: DocKey, text: impl Into<String>) {
@@ -314,6 +339,21 @@ impl App {
     pub(super) fn save(&mut self, key: DocKey, elsewhere: bool, leaving: bool) {
         let Some(doc) = self.doc(key) else { return };
         let path = doc.store.document.path.clone();
+        if doc.is_remote() {
+            // Where a show is first saved is chosen on its own computer.
+            if path.is_none() {
+                self.refuse_remote(key, strings::collab::NEVER_SAVED.to_owned(), None);
+                return;
+            }
+            let call = self.client.request(key, Request::Save);
+            self.then(call, move |app, answer| match answer {
+                Ok(_) => app.notice(key, strings::SAVED),
+                Err(failure) => {
+                    app.refuse_remote(key, strings::failure(&failure), failure.code());
+                }
+            });
+            return;
+        }
         if path.is_some() && !elsewhere {
             let call = self.client.request(key, Request::Save);
             self.then(call, move |app, answer| {

@@ -41,6 +41,8 @@ pub const RATE: u64 = 48_000;
 /// One wait for a message, and how many may pass with none before a test has hung.
 const WAIT: Duration = Duration::from_millis(20);
 const WAITS: u32 = 1_500;
+/// How many frames a wait for something on the screen may draw in all.
+const TURNS: u32 = 1_500;
 
 /// The test-support engine beside the test's own build.
 pub fn engine_program() -> PathBuf {
@@ -65,6 +67,15 @@ pub fn launch(app_support: &Path) -> EngineLaunch {
         arguments: vec!["--virtual-device".into(), "stepped".into()],
         ends_with_app: true,
     }
+}
+
+/// As [`launch`], for an engine that may share its shows and join others' as the computer `name`:
+/// over the loopback alone, on a port the system picks.
+pub fn launch_as(name: &str, app_support: &Path) -> EngineLaunch {
+    let mut launch = launch(app_support);
+    let more = ["--collaboration", name, "--collaboration-port", "0"];
+    launch.arguments.extend(more.map(String::from));
+    launch
 }
 
 pub struct Rig {
@@ -162,6 +173,19 @@ impl Rig {
                 let call = self.client.app_request(Request::Advance { frames: 0 });
                 // Not answered in time, or refused: the engine is still at the one before.
                 idle = self.answer(&call).is_ok();
+            }
+        }
+    }
+
+    /// Moves the engine on, taking in none of its messages, until `done`: what it does meanwhile
+    /// the app learns only from the next message it looks at.
+    pub fn until_unseen(&mut self, what: &str, done: impl Fn() -> bool) {
+        let end = self.waited + WAITS;
+        while !done() {
+            assert!(self.waited < end, "never came: {what}");
+            self.client.app_request(Request::Advance { frames: 0 });
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
             }
         }
     }
@@ -390,7 +414,7 @@ impl Screen {
 
     /// Draws frames, taking in messages, until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let mut waited = 0;
+        let (mut waited, mut turns) = (0, 0);
         loop {
             self.frame();
             if done(self) {
@@ -399,20 +423,33 @@ impl Screen {
                 self.frame();
                 return;
             }
-            assert!(waited < WAITS, "never came: {what}");
-            // The document worker's answers are taken in only as device time is asked to move.
-            if self.woken.recv_timeout(WAIT).is_ok() {
-                continue;
-            }
-            waited += 1;
-            if self.h.state().client.is_connected() {
-                let frames = 0;
-                self.h
-                    .state_mut()
-                    .client
-                    .app_request(Request::Advance { frames });
+            // The engine's own news can keep coming while what is waited for does not.
+            turns += 1;
+            assert!(
+                waited < WAITS && turns < TURNS,
+                "never came: {what} ({waited} waits, {turns} turns, {} unanswered)",
+                self.h.state().client.waiting()
+            );
+            if !self.wait() {
+                waited += 1;
             }
         }
+    }
+
+    /// Waits a moment for a message; false when none came.
+    pub fn wait(&mut self) -> bool {
+        if self.woken.recv_timeout(WAIT).is_ok() {
+            return true;
+        }
+        // The document worker's answers are taken in only as device time is asked to move.
+        if self.h.state().client.is_connected() {
+            let frames = 0;
+            self.h
+                .state_mut()
+                .client
+                .app_request(Request::Advance { frames });
+        }
+        false
     }
 
     /// An app-scope request, and its answer.
@@ -638,7 +675,7 @@ impl Screen {
         self.h
             .state_mut()
             .client
-            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down);
+            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down, None);
         let call = self
             .h
             .state_mut()
@@ -750,6 +787,25 @@ impl Screen {
         self.frame();
     }
 
+    /// The primary button goes down at `at`, or comes up there, and the frame is drawn.
+    pub fn button(&mut self, at: Pos2, pressed: bool) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+        self.h.event(Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        self.frame();
+    }
+
+    /// The pointer moves to `at`, the buttons as they are.
+    pub fn point(&mut self, at: Pos2) {
+        self.h.event(Event::PointerMoved(at));
+        self.frame();
+    }
+
     /// An event with the modifiers held for it, one frame for each of the harness's steps (the
     /// modifiers going down, the event, the modifiers going up), so that what the app asks of
     /// the system in the frame of the event is taken.
@@ -847,7 +903,7 @@ impl Screen {
         self.frame();
     }
 
-    fn key_up(&mut self, modifiers: Modifiers, key: Key) {
+    pub fn key_up(&mut self, modifiers: Modifiers, key: Key) {
         let event = Event::Key {
             key,
             physical_key: None,

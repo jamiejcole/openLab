@@ -176,7 +176,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, whole: Rect) {
     };
     view.win.inspector.path.show_cue(chosen.key);
     let by_axis = view.win.inspector.path.by_axis || Moves::of(&path) == Moves::Chosen;
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let line = Look::from(ui).line;
     let from = whole.left() + if by_axis { AXES_W } else { 0.0 };
     let to = (whole.right() - SETTINGS_W - 1.0).max(from + LEAST_CANVAS);
@@ -197,7 +197,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, whole: Rect) {
 /// A Network cue's 2D path: the canvas in `board`, the settings down `column`.
 pub fn network(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, board: Rect, column: Rect) {
     view.win.inspector.path.show_cue(chosen.key);
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     ui.add_enabled_ui(free, |ui| settings(ui, view, chosen, column));
     canvas(ui, view, chosen, board);
 }
@@ -423,7 +423,7 @@ fn settings_rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// The canvas with its tools, the pop-up of where the axes cross and the chosen points' values.
 /// All of it looks as on a dark window, in light too.
 fn canvas(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
-    let (id, locked) = (chosen.first().id, view.doc.show_mode());
+    let (id, locked) = (chosen.first().id, view.doc.edit_locked());
     let ids = ids(chosen);
     let ctx = ui.ctx().clone();
     let canvas_id = egui::Id::unique("fade path canvas");

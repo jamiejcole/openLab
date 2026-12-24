@@ -17,7 +17,9 @@ use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, Ro
 
 use super::actions::Action;
 use super::carry;
-use super::cue_list::{duration_shown, held_back, kind_icon, state_detail, state_mark};
+use super::cue_list::{
+    cue_mark, duration_shown, held_back, kind_icon, progress_colour, row_said, state_detail,
+};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, SIDEWAYS_BAR, View};
@@ -122,7 +124,7 @@ fn faded(colour: Color32, alpha: f32) -> Color32 {
 pub fn show(ui: &mut Ui, view: &mut View<'_>, grid: CartGrid) {
     let list = view.win.list;
     let size = view.doc.store.workspace().settings.cart_tile_size;
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     // The empty tile chosen goes once a cue is on it (a paste, a new cue) or it is off the grid.
     if view
         .win
@@ -195,13 +197,15 @@ fn draw_tile(
 ) -> Option<CartPosition> {
     let look = view.look;
     // Of this window's grid: a cart shown in two windows draws a tile in each.
+    // And of its cue: a press on a cue is not another's that takes its tile.
+    let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
+    let on = cue.as_ref().map(|c| c.id.0);
     let id = ui
         .scope_id()
-        .with(("cart-tile", list.0, tile.row, tile.column));
+        .with(("cart-tile", list.0, tile.row, tile.column, on));
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
-    let cue = cues::cart_cue(&view.doc.store, list, tile).cloned();
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
         || view.win.new_drag.is_some())
         && cue.is_none()
@@ -233,7 +237,7 @@ fn draw_tile(
     let run = store.state(cue.id);
     let title = cues::title(store, &cue);
     let held = held_back(store, &cue);
-    let said = strings::row(&title, run.state, false, held);
+    let said = row_said(store, &cue, &title, false, held);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &said));
 
     painter.rect_filled(body, 5.0, ink(&look, if selected { 0.24 } else { 0.13 }));
@@ -247,10 +251,7 @@ fn draw_tile(
     }
     let (time, part) = duration_shown(view, &cue);
     if let Some(part) = part {
-        let colour = match run.state {
-            WireCueState::Paused | WireCueState::Loaded => look.caution,
-            _ => look.green,
-        };
+        let colour = progress_colour(store, cue.id, &look);
         let bar = Rect::from_min_size(
             pos2(body.left() + 3.0, body.bottom() - 7.0),
             vec2(body.width() - 6.0, 4.0),
@@ -294,7 +295,7 @@ fn draw_tile(
     );
     x += mark + 4.0;
     let broken = run.state == WireCueState::Broken;
-    if !broken && let Some((icon, tint)) = state_mark(run.state, &look) {
+    if !broken && let Some((icon, tint)) = cue_mark(store, cue.id, &look) {
         icons::draw(
             &painter,
             Rect::from_min_size(pos2(x, y), vec2(mark, mark)),
@@ -354,15 +355,26 @@ fn wrapped(painter: &egui::Painter, rect: Rect, s: &str, font: &FontId, colour: 
 /// light or a dark window.
 fn start_button(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, title: &str, rect: Rect, tile: Id) {
     let look = view.look;
-    let response = ui.interact(rect, tile.with("start"), Sense::click());
+    let on = view.doc.control_refusal().is_none();
+    let sense = if on { Sense::click() } else { Sense::hover() };
+    let response = ui.interact(rect, tile.with("start"), sense);
     let name = strings::start_tile(title);
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, on, &name));
     let down = response.is_pointer_button_down_on();
     let painter = ui.painter_at(rect);
     painter.circle_filled(
         rect.center(),
         rect.width() / 2.0 - 1.0,
-        ink(&look, if down { 0.7 } else { 1.0 }),
+        ink(
+            &look,
+            if !on {
+                0.3
+            } else if down {
+                0.7
+            } else {
+                1.0
+            },
+        ),
     );
     let r = rect.shrink2(vec2(rect.width() * 0.32, rect.height() * 0.28));
     painter.add(Shape::convex_polygon(
@@ -501,7 +513,7 @@ fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
         let lost = !i.pointer.button_down(PointerButton::Primary) && !released;
         (released, lost || i.key_pressed(egui::Key::Escape))
     });
-    if cancelled || view.doc.show_mode() {
+    if cancelled || view.doc.edit_locked() {
         view.win.drag = None;
         return;
     }

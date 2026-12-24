@@ -38,7 +38,7 @@ description: "Load when changing or reviewing the engine control thread, engine/
   1. master clock follows the devices; each device (a loss or return acts on every doc); devices a mapping names opened; every mixer's events routed to the owning doc; catalog key changes and media watch batches; one meter read (every mixer) when due;
   2. each doc's tick (events, streams, deadlines, priming, progress, warnings, saves);
   3. probe and document-worker watchdogs; freed slots handed to docs waiting; autosave removals; settings, health, status; every mixer's `pump()`.
-- Client messages arrive as `Inbox::Conn { doc, .. }` (a WebSocket or OSC connection bound to a doc, or the app connection `None`).
+- Client messages arrive as `Inbox::Conn { doc, .. }` (a WebSocket connection bound to a doc, or the app connection `None`); OSC's as `Inbox::Osc`.
   `Control::app_scope` takes the app-scope messages first: `new open open_recovery scan_recovery discard_recovery list_devices set_output_device set_buffer_size log_tail set_output_overrides close panic hotkey list_templates new_from_template rename_template delete_template set_default_template`. Everything else goes to the sender's doc (`no_workspace` for an app connection or a closed doc). `Inbox::Client` (tests, offline driver) addresses the first doc.
 - Every broadcast is an `Outgoing { doc, message }`: a doc's reports tagged with it; the engine's own (`log`, `log_entry`, `status`, `workspaces`) with `None`.
 
@@ -162,6 +162,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 - **Lost device, or its patch's device cleared**: its runs end (`ActionFailed { device_lost }`; the core starts nothing after them and leaves no paused mark). Clearing a show cue's patch pauses it in the show only.
 - **Pictures** have tables of their own too; the 16 count pictures and sounds together, a cue once. A movie's sound is a voice of `Doc::auditions` on the outlet of its run (`sound_outlet`), started with its picture.
 - **Always audition** (`Doc::always_audition`) is a switch the engine keeps and shows (`document`, an `always_audition` notice, so the pre-show check too) and never acts on: the app sends its GO and Preview with `audition` while it is on (Q1774). Off with every new `Doc`, never saved; a panic leaves it on.
+  - Its notice's message names the kinds that go out in the show; `audition_output_warnings` adds one for each patch a row names that cannot play, so what changes a patch's or MIDI device's state marks the warnings dirty.
 - The MIDI and custom OSC rows Audition GO and Audition Preview are GO and Preview Selected with `audition` set.
 - Whatever drives the show asks `state` and `cue_states` (the show's alone). For display only: `cue_state` and the snapshot use `shown_state`, and progress and cue meters show an audition's where the show has none of the cue.
 

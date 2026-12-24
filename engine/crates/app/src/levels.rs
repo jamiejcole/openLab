@@ -181,6 +181,35 @@ impl Levels {
         }
     }
 
+    /// Puts these levels of a cue that has sound on another, or on a Fade as what it fades to. A
+    /// cue keeps its trims and its own outputs: a level for one it lacks is left out, one these
+    /// lack stays. A Fade keeps its gangs, and takes no mutes.
+    pub fn paste_onto(&self, kind: &mut CueKind) {
+        let mut new = self.clone();
+        if let CueKind::Fade { levels, .. } = kind {
+            new.side = Side::Fade;
+            new.gangs.clone_from(&levels.gangs);
+            new.take(self, self.inputs.len() as u32);
+        } else if let Some(own) = Self::of(kind) {
+            new = self.fitted_to(&own);
+        }
+        new.write(kind);
+    }
+
+    /// These levels for a cue with `own`'s outputs.
+    fn fitted_to(&self, own: &Self) -> Self {
+        let mut new = self.clone();
+        let count = own.outputs.len();
+        new.outputs.truncate(count);
+        new.outputs
+            .extend(own.outputs.iter().copied().skip(self.outputs.len()));
+        for gang in &mut new.gangs {
+            gang.retain(|o| (*o as usize) < count);
+        }
+        new.gangs.retain(|g| !g.is_empty());
+        new
+    }
+
     fn write_cue(&self, levels: &mut CueLevels) {
         levels.master_db = self.main.unwrap_or(SILENCE_DB);
         let outputs = self.outputs.iter().map(|o| CueOutput {
@@ -629,5 +658,31 @@ mod tests {
         assert_eq!(fade.db(Slot::Output(4)), Some(-12.0));
         fade.silence();
         assert_eq!(fade.extent(), (0, 0));
+    }
+
+    /// Pasted on a cue with fewer outputs or more, the levels are fitted to those it has.
+    #[test]
+    fn pasted_levels_are_fitted_to_the_cues_own_outputs() {
+        let from = audio();
+        let own = |outputs: usize| {
+            let mut own = Levels {
+                outputs: Vec::new(),
+                ..audio()
+            };
+            let level = Level {
+                db: Some(-30.0),
+                mute: false,
+            };
+            own.outputs.resize(outputs, level);
+            own
+        };
+        assert!(from.outputs.len() > 1, "{from:?}");
+        let few = from.fitted_to(&own(1));
+        assert_eq!(few.outputs, from.outputs[..1]);
+        assert_eq!(few.gangs, [vec![0]]);
+        let more = from.fitted_to(&own(6));
+        assert_eq!(more.outputs[..from.outputs.len()], from.outputs[..]);
+        assert_eq!(more.outputs[5].db, Some(-30.0));
+        assert_eq!((more.main, &more.crosses), (from.main, &from.crosses));
     }
 }

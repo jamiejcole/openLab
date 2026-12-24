@@ -152,8 +152,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @MainActor @objc func newWorkspace(_ sender: Any?) { Task { await appController.newWorkspace() } }
+    @MainActor @objc func newWorkspaceFromTemplate(_ sender: Any?) { appController.templates.showNew() }
+    @MainActor @objc func manageTemplates(_ sender: Any?) { appController.templates.showManage() }
+    @MainActor @objc func saveAsTemplate(_ sender: Any?) {
+        guard let front = appController.frontController else { return }
+        appController.templates.showSaveAs(for: front)
+    }
+    @MainActor @objc func newFromListedTemplate(_ sender: NSMenuItem) {
+        let name = sender.representedObject as? String
+        Task { await appController.templates.open(name.map(TemplateChoice.template) ?? .blank) }
+    }
     @MainActor @objc func newWorkspaceFromQlab(_ sender: Any?) { Task { await appController.newWorkspaceFromQlab() } }
     @MainActor @objc func openWorkspace(_ sender: Any?) { Task { await appController.openWorkspace() } }
+    /// File > Connect to Show: a show another computer shares (NET-06).
+    @MainActor @objc func connectToWorkspace(_ sender: Any?) { appController.showConnect() }
     @MainActor @objc func saveWorkspace(_ sender: Any?) {
         guard let store = appController.frontController?.store else { return }
         Task { await appController.saveWorkspace(store) }
@@ -187,8 +199,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor private func onSelection(_ edit: @escaping @MainActor @Sendable (CueEditor, [ModelID]) async -> Void) {
         guard let front = appController.frontController else { return }
         let editor = front.keyEditor
-        let cues = front.keyList.selectedIDs()
-        Task { await edit(editor, cues) }
+        let (cues, list) = (front.keyList.selectedIDs(), front.keyList.listID)
+        Task {
+            // Another list came up first: its place and its cues are not what the command was for.
+            guard editor.cueList?.listID == list else { return NSSound.beep() }
+            await edit(editor, cues)
+        }
     }
 
     /// Text being edited (a field editor) keeps its own Undo and Cmd-Delete.
@@ -309,7 +325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @MainActor @objc func shuffleGroupOrder(_ sender: Any?) {
         guard let front = appController.frontController, let group = front.keyList.selectedPlaylist else { return }
-        Task { await front.editor.shuffleChildren(of: group.id) }
+        let editor = front.keyEditor
+        Task { await editor.shuffleChildren(of: group.id) }
     }
 
     @MainActor @objc func openTargetFileExternally(_ sender: Any?) {
@@ -360,6 +377,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         store.setLiveFadePreview(!store.liveFadePreview)
     }
 
+    @MainActor @objc func auditionGo(_ sender: Any?) { appController.perform(.auditionGo) }
+    @MainActor @objc func auditionPreview(_ sender: Any?) {
+        appController.perform(.auditionPreview)
+    }
+
+    @MainActor @objc func toggleAlwaysAudition(_ sender: Any?) {
+        guard let store = appController.frontController?.store else { return }
+        store.setAlwaysAudition(!store.alwaysAudition)
+    }
+
     @MainActor @objc func findMissingFiles(_ sender: Any?) {
         guard let store = appController.frontController?.store else { return }
         Task { await appController.findMissingFiles(on: store) }
@@ -371,8 +398,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             || item.action == #selector(movePlayheadPreviousSequence(_:))
     }
 
-    /// A workspace window is in front and not in Show Mode: the cue-editing items work.
-    @MainActor private var canEditFront: Bool { appController.frontController.map { !$0.isShowMode } ?? false }
+    /// The items whose keys are the front workspace's key map's: shown on them, taken by the key monitor.
+    static func isKeyMapItem(_ item: NSMenuItem) -> Bool { keyMapCommand(of: item) != nil }
+
+    private static func keyMapCommand(of item: NSMenuItem) -> TransportCommand? {
+        switch item.action {
+        case #selector(auditionGo(_:))?: return .auditionGo
+        case #selector(auditionPreview(_:))?: return .auditionPreview
+        default: return nil
+        }
+    }
+
+    /// Puts `command`'s key in the front workspace on its item, and says whether the item may act now. Its
+    /// key never acts through the menu: the key monitor has taken it already unless it is being typed
+    /// into a field, or the key is a former one the item still shows.
+    @MainActor private func validateKeyMapItem(_ item: NSMenuItem, _ command: TransportCommand) -> Bool {
+        let shown = KeyChord(item.keyEquivalent, item.keyEquivalentModifierMask)
+        let chord = appController.frontController == nil ? nil : appController.frontKeys.chord(for: command)
+        item.keyEquivalent = chord?.key ?? ""
+        item.keyEquivalentModifierMask = chord?.modifiers ?? []
+        if let event = NSApp.currentEvent, event.type == .keyDown, let pressed = KeyChord(event: event),
+            pressed == shown || pressed == chord
+        {
+            return false
+        }
+        guard appController.frontController?.store.controlRefusal == nil else { return false }
+        return appController.canPerform(command) && (command == .auditionGo || hasSelection)
+    }
+
+    /// A workspace window is in front whose cues can be edited, so not in Show Mode: the cue-editing items work.
+    @MainActor private var canEditFront: Bool { appController.frontController.map { !$0.isEditLocked } ?? false }
+    /// The front workspace is another computer's show, whose settings and tools are that computer's.
+    @MainActor private var frontIsRemote: Bool { appController.frontController?.store.isRemote == true }
+
+    /// A list in a window of its own is key: the main window's bars (Find, Load to Time) act on the main
+    /// window's list, which is not the one the operator is in.
+    @MainActor private var listWindowIsKey: Bool {
+        appController.frontController?.isListWindow(appController.keyWindow()) ?? false
+    }
 
     /// The front workspace's list has at least one cue selected: the items that act on the selection.
     @MainActor private var hasSelection: Bool {
@@ -388,7 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 // The sequence items' plain keys are the list's own and a cue hotkey on them must still fire
                 // (as `CueTriggers.menuChords` leaves them out).
                 guard !item.keyEquivalent.isEmpty, let action = item.action, responds(to: action),
-                    !Self.isSequenceItem(item),
+                    !Self.isSequenceItem(item), !Self.isKeyMapItem(item),
                     item.target == nil || item.target === self,
                     !item.keyEquivalentModifierMask.contains(.function)
                 else { continue }
@@ -404,7 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     @MainActor @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
         // Show Mode (SM-01): every item of the locked-edit list is off, in whatever menu it sits.
-        if MainMenu.LockedEdit(action: item.action) != nil, appController.frontController?.isShowMode == true {
+        if MainMenu.LockedEdit(action: item.action) != nil, appController.frontController?.isEditLocked == true {
             return false
         }
         switch item.action {
@@ -416,7 +479,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             // Shown for a Playlist group only; a group of fewer than two cues has no order to change.
             let group = appController.frontController?.keyList.selectedPlaylist
             item.isHidden = group == nil
-            return appController.frontController?.isShowMode != true && (group?.children.count ?? 0) > 1
+            return appController.frontController?.isEditLocked != true && (group?.children.count ?? 0) > 1
         case #selector(openTargetFileExternally(_:))?:
             // Shown for one Audio or Video cue; off with its file missing.
             guard let front = appController.frontController else { return false }
@@ -436,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(clearRecents(_:))?:
             return !appController.openableRecentURLs().isEmpty
         case #selector(enterShowMode(_:))?, #selector(enterEditMode(_:))?:
-            guard let front = appController.frontController else { return false }
+            guard let front = appController.frontController, !front.store.isRemote else { return false }
             return front.isShowMode == (item.action == #selector(enterEditMode(_:)))
         case #selector(toggleLayoutArea(_:))?:
             guard let front = appController.frontController, let area = MainMenu.layoutArea(of: item) else {
@@ -456,6 +519,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 window.styleMask.contains(.fullScreen) ? "menu.view.exitFullScreen" : "menu.view.enterFullScreen")
             return true
         case #selector(newWorkspaceFromQlab(_:))?: return !appController.qlabImportBlocked
+        case #selector(newWorkspaceFromTemplate(_:))?, #selector(manageTemplates(_:))?:
+            return appController.templates.available
+        case #selector(saveAsTemplate(_:))?:
+            guard let front = appController.frontController else { return false }
+            return appController.templates.available && !front.isShowMode && !front.store.isRemote
+        case #selector(connectToWorkspace(_:))?: return !appController.connectBlocked
         case #selector(showWorkspaceInFinder(_:))?: return appController.canShowFrontWorkspaceInFinder
         case #selector(copyMediaIntoShowFolder(_:))?: return appController.frontController?.canCopyMedia ?? false
         case #selector(pasteLevels(_:))?:
@@ -474,7 +543,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return front.isVisible(.inspector) && !appController.isTextEditing()
         case #selector(loadToTime(_:))?:
             // Cycles the bar; off in Show Mode with Find and the toolbar (QLab manual p. 96).
-            return canEditFront
+            return appController.frontController?.isShowMode == false && !listWindowIsKey
         case #selector(jumpToTargets(_:))?:
             // Not while a text field is edited: the jump would take its focus.
             return (appController.frontController?.canJumpToTargets ?? false) && !appController.isTextEditing()
@@ -483,7 +552,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(toggleLiveFadePreview(_:))?:
             guard let store = appController.frontController?.store else { return false }
             item.state = store.liveFadePreview ? .on : .off
-            return store.connectionState == .connected
+            return store.connectionState == .connected && !store.isRemote
+        case #selector(auditionGo(_:))?: return validateKeyMapItem(item, .auditionGo)
+        case #selector(auditionPreview(_:))?: return validateKeyMapItem(item, .auditionPreview)
+        case #selector(toggleAlwaysAudition(_:))?:
+            // In Show Mode too: the button, the footer and Warnings say it is on.
+            guard let store = appController.frontController?.store else {
+                item.state = .off
+                return false
+            }
+            item.state = store.alwaysAudition ? .on : .off
+            return store.connectionState == .connected && !store.isRemote
         case #selector(findMissingFiles(_:))?: return appController.frontController?.canFindMissingFiles ?? false
         case #selector(editCueTemplate(_:))?:
             // Names the selected cue's type; off in Show Mode, where templates cannot be edited.
@@ -491,10 +570,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.title =
                 kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
                 ?? loc("menu.tools.editTemplate.none")
-            return canEditFront && kind != nil
+            return canEditFront && kind != nil && !frontIsRemote
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
-            return canEditFront  // off in Show Mode, as in QLab
+            // Off in Show Mode, as in QLab.
+            return appController.frontController?.isShowMode == false && !listWindowIsKey
         case #selector(newCue(_:))?: return canEditFront
         case #selector(renumberCues(_:))?, #selector(moveCuesUp(_:))?, #selector(moveCuesDown(_:))?:
             return canEditFront && hasSelection
@@ -522,7 +602,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(saveWorkspaceAs(_:))?: return appController.canSaveFront
         case #selector(recoverAutosaves(_:))?: return engineSession.connectionState == .connected
         case #selector(showWorkspaceSettings(_:))?, #selector(showWorkspaceSettingsPage(_:))?:
-            return appController.frontController != nil
+            return appController.frontController != nil && !frontIsRemote
         case #selector(showWorkspaceStatus(_:))?: return appController.frontController != nil  // Show Mode too
         default: break
         }
@@ -539,6 +619,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             MainMenu.fillRecent(menu, appController.existingRecentURLs())
             return
         }
+        if menu.identifier == MainMenu.templateListID {
+            let templates = appController.templates
+            templates.menuRefill = { [weak menu, weak templates] in
+                guard let menu, let templates else { return }
+                MainMenu.fillTemplates(menu, templates.listing, available: templates.available)
+            }
+            templates.menuRefill?()
+            Task { await templates.refresh() }
+            return
+        }
         // The new-cue items follow the front workspace's Toolbox order and its number keys.
         if menu.title == NSLocalizedString("menu.cues", comment: "") {
             let order = appController.frontController?.store.toolboxOrder ?? ToolboxOrder.defaultOrder
@@ -547,7 +637,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
         // Show Mode (SM-01): the editing items go dark in the front window's Show Mode.
         if menu.title == NSLocalizedString("menu.edit", comment: "") {
-            MainMenu.lockEditItems(in: menu, locked: appController.frontController?.isShowMode == true)
+            MainMenu.lockEditItems(in: menu, locked: appController.frontController?.isEditLocked == true)
             return
         }
     }

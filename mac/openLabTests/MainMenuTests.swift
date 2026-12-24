@@ -47,12 +47,18 @@ final class MainMenuTests: XCTestCase {
     func testFileAndToolsFollowQLabsOrderAndTheAppMenuHasServices() throws {
         let menus = MainMenu.make()
         let file = try XCTUnwrap(menus.bar.items[1].submenu).items.map { $0.isSeparatorItem ? "-" : $0.title }
-        // New Workspace from QLab File sits directly under New Workspace.
+        // A new copy of a template (Shift-Command-N) and New Workspace from QLab File sit under New Workspace.
         let fileNew = try XCTUnwrap(file.firstIndex(of: loc("menu.file.new")))
-        XCTAssertEqual(file[fileNew + 1], loc("menu.file.newFromQlab"))
         XCTAssertEqual(
-            Array(file.suffix(4)),
-            [loc("menu.file.saveAs"), "-", loc("menu.file.showFiles"), loc("menu.file.workspaceSettings")])
+            Array(file[(fileNew + 1)...(fileNew + 2)]),
+            [loc("menu.file.newFromTemplate"), loc("menu.file.newFromQlab")])
+        XCTAssertTrue(HotkeyRules.menuChords(in: menus.bar).contains(KeyChord("n", [.command, .shift])))
+        XCTAssertEqual(
+            Array(file.suffix(6)),
+            [
+                loc("menu.file.saveAs"), loc("menu.file.saveAsTemplate"), "-", loc("menu.file.showFiles"),
+                loc("menu.file.templates"), loc("menu.file.workspaceSettings"),
+            ])
         XCTAssertEqual(
             menus.tools.items.prefix(6).map { $0.isSeparatorItem ? "-" : $0.title },
             [

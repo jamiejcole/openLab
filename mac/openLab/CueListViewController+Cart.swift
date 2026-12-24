@@ -29,8 +29,7 @@ extension CueListViewController {
         cartGrid.onPress = { [weak self] at, flags in self?.cartPressed(at, flags) }
         cartGrid.onStart = { [weak self] id in self?.onCommand?(.startSelected, [id]) }
         cartGrid.onRelease = { [weak self] id in
-            guard let self else { return }
-            Task { [store] in _ = await store.transport(.triggerReleased(cue: id)) }
+            self?.store.press(.triggerReleased(cue: id))
         }
         cartGrid.menuFor = { [weak self] at in self?.cartMenu(at) }
         cartGrid.onMoveCue = { [weak self] id, at in self?.onMoveCartCue?(id, at) }
@@ -89,8 +88,7 @@ extension CueListViewController {
         if let kind = CueKindStyle.typeStyle(kind: cue.raw["kind"]) {
             c.kindIcon = kind.icon.image(kind.label, compact: true)
         }
-        let (state, detail) = displayState(node.id)
-        let style = CueStateStyle.style(for: state)
+        let (style, state, detail) = store.stateMark(node.id)
         c.stateLabel = style.label
         if state == .broken {
             c.broken = detail ?? style.label
@@ -144,7 +142,7 @@ extension CueListViewController {
         menu.autoenablesItems = false
         let paste = menu.addItem(withTitle: loc("menu.edit.paste"), action: #selector(cartPaste(_:)), keyEquivalent: "")
         paste.target = self
-        paste.isEnabled = pasteboard.data(forType: CueEditor.pasteType) != nil && !store.showMode
+        paste.isEnabled = pasteboard.data(forType: CueEditor.pasteType) != nil && !isEditLocked
         menu.addItem(.separator())
         let help = menu.addItem(
             withTitle: loc("menu.help.openLabHelp"), action: #selector(NSApplication.showHelp(_:)), keyEquivalent: "")
@@ -152,19 +150,22 @@ extension CueListViewController {
         return menu
     }
 
-    @objc func cartPaste(_ sender: Any?) { Task { await editor?.paste() } }
+    @objc func cartPaste(_ sender: Any?) { Task { [listID] in await editor?.paste(in: listID) } }
 }
 
 extension CueEditor {
     /// A cart's drags and drops go to this editor: a tile moved to an empty tile, a cue type or files dropped on one.
     func wireCart(_ list: CueListViewController) {
         list.onMoveCartCue = { [weak self] id, at in Task { await self?.moveCartCue(id, to: at) } }
-        list.onCartKindDrop = { [weak self] kind, at in Task { await self?.add(kind, tile: at) } }
+        list.onCartKindDrop = { [weak self, weak list] kind, at in
+            Task { [cart = list?.listID] in await self?.add(kind, tile: at, in: cart) }
+        }
         list.onCartFileDrop = { [weak self, weak list] urls, at in
             let media = CueEditor.mediaExtensionFiles(urls)
+            let (cart, end) = (list?.listID, list?.roots.count ?? 0)
             Task {
                 await self?.addFiles(
-                    media, parent: nil, index: list?.roots.count ?? 0, skipped: urls.count - media.count, tile: at)
+                    media, parent: nil, index: end, skipped: urls.count - media.count, tile: at, in: cart)
             }
         }
     }

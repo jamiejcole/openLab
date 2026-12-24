@@ -545,6 +545,7 @@ mod tests {
                 playheads: vec![],
                 active_list: None,
                 previewing: vec![],
+                previews_fading: Vec::new(),
                 played: vec![],
                 playlist_next: vec![],
                 warnings: vec![],
@@ -595,6 +596,7 @@ mod tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
                 host: None,
             }],
         }));
@@ -666,6 +668,7 @@ mod tap_tests {
             playheads: vec![],
             active_list: None,
             previewing: vec![],
+            previews_fading: Vec::new(),
             played: vec![],
             playlist_next: vec![],
             warnings: vec![],
@@ -762,6 +765,7 @@ mod tap_tests {
                 path: None,
                 dirty: false,
                 path_hash: None,
+                from_template: false,
                 host: None,
             }],
         }));

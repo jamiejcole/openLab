@@ -635,6 +635,8 @@ struct Engine {
     closed_unsent: Vec<DocId>,
     /// What was last said on `config.awake` (SM-07).
     awake: bool,
+    /// A client asked the engine to shut down (the app quits); not set when a signal does.
+    quitting: bool,
     /// The people at other computers, joined to the shows shared here.
     guests: guests::Guests,
 }
@@ -1052,6 +1054,7 @@ impl Control {
             list_unsent: false,
             closed_unsent: Vec::new(),
             awake: false,
+            quitting: false,
             guests,
         };
         if let Some(e) = writer_error {
@@ -1687,6 +1690,7 @@ impl Doc {
                 .collect(),
             active_list: self.active_list,
             previewing: self.model.engine().previewing().collect(),
+            previews_fading: self.model.engine().previews_fading().collect(),
             played: self.model.engine().played().collect(),
             playlist_next: self
                 .model

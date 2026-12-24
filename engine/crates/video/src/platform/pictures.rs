@@ -38,7 +38,9 @@
 //! Memory per picture: a still holds its pixels once while decoding and then one texture; a
 //! movie at most six frames of its size (two textures, the mailbox, the decode thread's frame
 //! in hand, the one read past it, and a looping movie's next pass's first frame), besides the
-//! platform's own decoder buffers. A picture is at most `MAX_PICTURE_PIXELS` (checked before
+//! platform's own decoder buffers. A second decode thread beside one that stands still
+//! ([`Picture::unstick`]) holds up to four more, and each one left stuck keeps up to three
+//! until its read returns ([`MAX_DECODERS`] threads in all). A picture is at most `MAX_PICTURE_PIXELS` (checked before
 //! anything of its size is allocated).
 //!
 //! The file was probed in a process of its own before it gets here (`--probe`); a read that
@@ -177,10 +179,10 @@ fn now() -> Instant {
 }
 
 /// Why a picture whose frame overran `limits` failed.
-fn frame_overrun(limits: Limits) -> String {
+fn frame_overrun(limit: Duration) -> String {
     format!(
         "a frame took longer than {} s to decode",
-        limits.frame.as_secs_f64()
+        limit.as_secs_f64()
     )
 }
 
@@ -244,11 +246,38 @@ struct Mail {
     /// Decoder to main: the movie was opened again after its reader failed, and why (for the
     /// show log), not yet taken.
     reopened: Option<String>,
+    /// Decoder to main: seconds of frames read since the movie was opened.
+    good: f64,
+    /// A second decode thread reads the movie beside this one: the disk they share makes this
+    /// one's read slower, so it has half the frame limit more.
+    beside: bool,
+    /// Main to decoder: the frame read at the open was of a place the picture has left since:
+    /// reading starts again at the position wanted, which so always gets a frame.
+    afresh: bool,
     /// The main thread let the picture go: the decode thread ends.
     closed: bool,
     /// Test support: the hand-moved media clock when it was let go.
     #[cfg(feature = "test-support")]
     closed_at: Option<Instant>,
+}
+
+impl Mail {
+    /// How long a frame asked for may take now, none read since.
+    fn frame_limit(&self, limits: Limits) -> Duration {
+        if self.beside {
+            limits.frame.saturating_add(limits.frame / 2)
+        } else {
+            limits.frame
+        }
+    }
+
+    /// Leaves `note` for the show log, after one not taken yet.
+    fn note(&mut self, note: String) {
+        self.reopened = Some(match self.reopened.take() {
+            Some(before) => format!("{before}; {note}"),
+            None => note,
+        });
+    }
 }
 
 struct Shared {
@@ -267,6 +296,28 @@ impl Shared {
         mail.failed.get_or_insert(why);
         self.wake.notify_all();
     }
+
+    /// The main thread lets the decode thread go.
+    fn close(&self) {
+        let mut mail = self.lock();
+        mail.closed = true;
+        #[cfg(feature = "test-support")]
+        {
+            mail.closed_at = fault::hand_now();
+        }
+        mail.frame = None;
+        self.wake.notify_all();
+    }
+}
+
+/// Starts a decode thread ([`start`]).
+type Start = fn(&str, bool, f64, Limits, Instant) -> Result<Arc<Shared>, String>;
+
+/// A second decode thread, and the position and pass wanted when it was started.
+struct Second {
+    shared: Arc<Shared>,
+    position: f64,
+    pass: u64,
 }
 
 /// One of a picture's two textures, and the draw that last used it: a texture
@@ -286,6 +337,12 @@ impl<G: Graphics> Slot<G> {
 /// A picture as the main thread holds it.
 pub struct Picture<G: Graphics> {
     shared: Arc<Shared>,
+    /// A movie's file, and how a second decode thread is started on it.
+    again: Option<(String, Start)>,
+    /// The second decode thread, opening the movie beside one that stands still.
+    spare: Option<Second>,
+    /// `shared` was such a second one.
+    replaced: bool,
     still: bool,
     started: Instant,
     told_open: bool,
@@ -339,6 +396,9 @@ impl<G: Graphics> Picture<G> {
                 mail: Mutex::new(mail),
                 wake: Condvar::new(),
             }),
+            again: None,
+            spare: None,
+            replaced: false,
             still: true,
             started: now(),
             told_open: false,
@@ -364,19 +424,8 @@ impl<G: Graphics> Picture<G> {
         offset: f64,
         limits: Limits,
     ) -> Result<Self, String> {
-        if DECODERS.fetch_add(1, Ordering::AcqRel) >= MAX_DECODERS {
-            DECODERS.fetch_sub(1, Ordering::AcqRel);
-            return Err("too many pictures are still being read".into());
-        }
-        let alive = Alive;
-        let shared = Arc::new(Shared {
-            mail: Mutex::new(Mail {
-                opening: if still { READING_STILL } else { READING_TRACKS },
-                ..Mail::default()
-            }),
-            wake: Condvar::new(),
-        });
-        let theirs = Arc::clone(&shared);
+        let started = now();
+        let shared = start::<S>(file, still, offset, limits, started)?;
         #[cfg(feature = "test-support")]
         let hangs = [
             fault::HANG_OPEN,
@@ -388,17 +437,11 @@ impl<G: Graphics> Picture<G> {
         .any(|f| file.contains(f));
         #[cfg(not(feature = "test-support"))]
         let hangs = false;
-        let file = file.to_owned();
-        let started = now();
-        std::thread::Builder::new()
-            .name("openlab-stage-decode".into())
-            .spawn(move || {
-                let _alive = alive;
-                decode::<S>(&theirs, &file, still, offset, limits, started);
-            })
-            .map_err(|e| format!("no thread to read the file ({e})"))?;
         Ok(Self {
             shared,
+            again: (!still).then(|| (file.to_owned(), start::<S> as Start)),
+            spare: None,
+            replaced: false,
             still,
             started,
             told_open: false,
@@ -418,6 +461,7 @@ impl<G: Graphics> Picture<G> {
     /// Whether the file opened (said once), or the picture failed: its open or decode failed,
     /// or took longer than `limits`.
     pub fn poll(&mut self) -> Option<Polled> {
+        self.unstick();
         let limits = self.limits;
         let mail = self.shared.lock();
         if let Some(why) = &mail.failed {
@@ -432,8 +476,9 @@ impl<G: Graphics> Picture<G> {
                 ))
             });
         }
-        if mail.waiting_since.is_some_and(|t| since(t) >= limits.frame) {
-            return Some(Polled::Failed(frame_overrun(limits)));
+        let limit = mail.frame_limit(limits);
+        if mail.waiting_since.is_some_and(|t| since(t) >= limit) {
+            return Some(Polled::Failed(frame_overrun(limit)));
         }
         if self.told_open {
             return None;
@@ -442,8 +487,83 @@ impl<G: Graphics> Picture<G> {
         Some(Polled::Opened(mail.file))
     }
 
-    /// Why the movie was opened again after its reader failed, once, if it was since the last
-    /// call: one line for the show log.
+    /// A frame asked for with none read for half the frame limit: the decode thread may be stuck
+    /// in the platform's code (macOS's movie reader was seen never to return from a read of a
+    /// good file). A second one opens the same movie beside it, and takes its place once it has
+    /// a frame to show, if the first still stands still then; the last frame stays up meanwhile.
+    /// The two share the disk, at worst halving the first's speed for the half of its limit left:
+    /// with a second started it has half the limit more ([`Mail::frame_limit`]), so a read that
+    /// would have come through alone still does. Neither by then, counted from the last frame
+    /// read: the picture fails, as on a stalled volume. One that took the place is itself replaced only after
+    /// [`REOPEN_SETTLE`] of frames.
+    fn unstick(&mut self) {
+        let Some((file, start)) = &self.again else {
+            return;
+        };
+        let mut old = self.shared.lock();
+        let waited = old.waiting_since.map(since).unwrap_or_default();
+        if old.failed.is_some() || old.opened.is_none() || waited < self.limits.frame / 2 {
+            if let Some(spare) = self.spare.take() {
+                spare.shared.close();
+                old.beside = false;
+            }
+            return;
+        }
+        let Some((_, position, pass)) = old.want else {
+            return;
+        };
+        let Some(spare) = &self.spare else {
+            // With no thread for it the first is waited for to the limit.
+            if waited < self.limits.frame
+                && (!self.replaced || old.good >= REOPEN_SETTLE)
+                && let Ok(shared) = start(file, false, position, self.limits, now())
+            {
+                old.beside = true;
+                self.spare = Some(Second {
+                    shared,
+                    position,
+                    pass,
+                });
+            }
+            return;
+        };
+        let mut new = spare.shared.lock();
+        if new.opened.is_none() && new.failed.is_none() {
+            return;
+        }
+        // Another movie put there since is not this picture's: its sound is the old one's. With
+        // none to take its place the first is alone again, and has its own limit.
+        if new.failed.is_some() || new.opened != old.opened || new.file != old.file {
+            old.beside = false;
+            return;
+        }
+        new.want = old.want;
+        new.upcoming = old.upcoming;
+        new.waiting_since = Some(now());
+        // A seek, a loop's jump or a long open since: what it read is not to be shown.
+        let ahead = position - spare.position;
+        if pass != spare.pass || !(0.0..=SKIP_AHEAD).contains(&ahead) {
+            new.frame = None;
+            new.afresh = true;
+        }
+        let note = format!(
+            "reading {} stood still for {:.1} s; opened it again at {position:.2} s",
+            file_name(file),
+            waited.as_secs_f64()
+        );
+        new.reopened = old.reopened.take();
+        new.note(note);
+        spare.shared.wake.notify_all();
+        drop(new);
+        drop(old);
+        self.replaced = true;
+        if let Some(spare) = self.spare.take() {
+            std::mem::replace(&mut self.shared, spare.shared).close();
+        }
+    }
+
+    /// Why the movie was opened again after its reader failed or stood still, once, if it was
+    /// since the last call: one line for the show log.
     pub fn take_reopened(&mut self) -> Option<String> {
         self.shared.lock().reopened.take()
     }
@@ -492,7 +612,11 @@ impl<G: Graphics> Picture<G> {
                 // The limit runs from the decode thread's last frame: a slow one that keeps
                 // decoding is waited for.
                 while mail.failed.is_none() && mail.answered < asked {
-                    if mail.waiting_since.is_some_and(|t| since(t) >= limits.frame)
+                    drop(mail);
+                    self.unstick();
+                    mail = self.shared.lock();
+                    let limit = mail.frame_limit(limits);
+                    if mail.waiting_since.is_some_and(|t| since(t) >= limit)
                         || Instant::now() >= guard
                     {
                         break;
@@ -770,15 +894,43 @@ pub fn given<T, F: FnMut(&CuePicture, bool) -> Asked<T>>(drawn: F) -> impl Pictu
 
 impl<G: Graphics> Drop for Picture<G> {
     fn drop(&mut self) {
-        let mut mail = self.shared.lock();
-        mail.closed = true;
-        #[cfg(feature = "test-support")]
-        {
-            mail.closed_at = fault::hand_now();
+        self.shared.close();
+        if let Some(spare) = &self.spare {
+            spare.shared.close();
         }
-        mail.frame = None;
-        self.shared.wake.notify_all();
     }
+}
+
+/// Starts a decode thread for `file` ([`decode`]), within [`MAX_DECODERS`].
+fn start<S: Source>(
+    file: &str,
+    still: bool,
+    offset: f64,
+    limits: Limits,
+    started: Instant,
+) -> Result<Arc<Shared>, String> {
+    if DECODERS.fetch_add(1, Ordering::AcqRel) >= MAX_DECODERS {
+        DECODERS.fetch_sub(1, Ordering::AcqRel);
+        return Err("too many pictures are still being read".into());
+    }
+    let alive = Alive;
+    let shared = Arc::new(Shared {
+        mail: Mutex::new(Mail {
+            opening: if still { READING_STILL } else { READING_TRACKS },
+            ..Mail::default()
+        }),
+        wake: Condvar::new(),
+    });
+    let theirs = Arc::clone(&shared);
+    let file = file.to_owned();
+    std::thread::Builder::new()
+        .name("openlab-stage-decode".into())
+        .spawn(move || {
+            let _alive = alive;
+            decode::<S>(&theirs, &file, still, offset, limits, started);
+        })
+        .map_err(|e| format!("no thread to read the file ({e})"))?;
+    Ok(shared)
 }
 
 /// The decode thread: opens the file (a movie's frame at `offset` decoded), then answers each
@@ -824,9 +976,10 @@ fn decode<S: Source>(
     // fails, as the main thread would have found when it polled in between.
     let progress = || {
         let mut mail = shared.lock();
+        let limit = mail.frame_limit(limits);
         match mail.waiting_since {
-            Some(t) if since(t) >= limits.frame => {
-                mail.failed.get_or_insert_with(|| frame_overrun(limits));
+            Some(t) if since(t) >= limit => {
+                mail.failed.get_or_insert_with(|| frame_overrun(limit));
                 shared.wake.notify_all();
             }
             Some(_) => mail.waiting_since = Some(now()),
@@ -860,14 +1013,16 @@ fn decode<S: Source>(
         shared.wake.notify_all();
     }
     loop {
-        let (asked, position, pass) = {
+        let (asked, position, pass, afresh) = {
             let mut mail = shared.lock();
             loop {
                 if mail.closed {
                     return;
                 }
                 match mail.want {
-                    Some((n, p, pass)) if n > mail.answered => break (n, p, pass),
+                    Some((n, p, pass)) if n > mail.answered => {
+                        break (n, p, pass, std::mem::take(&mut mail.afresh));
+                    }
                     _ => {}
                 }
                 // Nothing asked: the next pass's first frame is read ahead, if a jump is near.
@@ -885,8 +1040,13 @@ fn decode<S: Source>(
                     .unwrap_or_else(PoisonError::into_inner);
             }
         };
+        if afresh {
+            movie.let_go();
+        }
         #[cfg(feature = "test-support")]
         fault::hang_if(shared, file, fault::HANG_DECODE);
+        #[cfg(feature = "test-support")]
+        fault::stall_if(shared, file, position);
         #[cfg(feature = "test-support")]
         fault::crash_if(file, fault::CRASH_DECODE);
         let (asked, frame) = match movie.frame_at(position, pass, &progress) {
@@ -904,6 +1064,7 @@ fn decode<S: Source>(
             mail.frame = frame;
         }
         mail.answered = asked;
+        mail.good = movie.good_seconds();
         mail.waiting_since = match mail.want {
             Some((n, ..)) if n > asked => Some(now()),
             _ => None,
@@ -959,13 +1120,21 @@ fn reopen<S: Source>(
     let frame = fresh
         .frame_at(position, pass, progress)
         .map_err(failed_again)?;
-    let name = Path::new(file)
-        .file_name()
-        .map_or_else(|| file.into(), |n| n.to_string_lossy());
+    let name = file_name(file);
     let note = format!("reading {name} failed ({why}); opened it again at {position:.2} s");
     *movie = fresh;
-    shared.lock().reopened = Some(note);
+    let mut mail = shared.lock();
+    mail.note(note);
+    mail.file = movie.file;
+    drop(mail);
     Ok((asked, frame))
+}
+
+/// The name of `file`, for the show log.
+fn file_name(file: &str) -> std::borrow::Cow<'_, str> {
+    Path::new(file)
+        .file_name()
+        .map_or_else(|| file.into(), |n| n.to_string_lossy())
 }
 
 /// A picture's size if it is within the limits, else why not.
@@ -1404,6 +1573,16 @@ pub mod fault {
     /// Each movie (the one opened first, and each opened again) fails at the first frame asked
     /// once it has read a second more than `REOPEN_SETTLE` of frames.
     pub const FAIL_DECODE_OFTEN: &str = "openlab-test-fail-decode-often";
+    /// The decoder stands still at the first frame asked at or past [`STALL_FROM`], once in the
+    /// stage host's life, until its picture lets it go.
+    pub const STALL_DECODE_ONCE: &str = "openlab-test-stall-decode-once";
+    /// Where `STALL_DECODE_ONCE` stands still: a while after `FAIL_FROM`, so that a movie opened
+    /// again after a failure can be made to stall too.
+    pub const STALL_FROM: f64 = 2.0;
+    /// How far a stall moves the hand-moved media clock: past half the frame limit tests give
+    /// fault files, short of the whole.
+    const STALL: std::time::Duration = std::time::Duration::from_millis(300);
+    static STALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     /// Where `FAIL_DECODE_ONCE` and `FAIL_DECODE_AGAIN` fail: mid-stream, well after the open.
     pub const FAIL_FROM: f64 = 1.0;
 
@@ -1509,6 +1688,17 @@ pub mod fault {
                 .wake
                 .wait(mail)
                 .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// `STALL_DECODE_ONCE`: the clock moves on by `STALL` with no frame read.
+    pub(super) fn stall_if(shared: &Shared, file: &str, position: f64) {
+        if file.contains(STALL_DECODE_ONCE)
+            && position >= STALL_FROM
+            && !STALLED.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            advance(STALL.as_millis() as u64);
+            hang_if(shared, file, STALL_DECODE_ONCE);
         }
     }
 
@@ -1864,7 +2054,7 @@ mod tests {
         {
             let mut mail = shared.lock();
             mail.want = Some((1, 0.04, 0));
-            mail.failed = Some(frame_overrun(LIMITS));
+            mail.failed = Some(frame_overrun(LIMITS.frame));
         }
         let got = reopen(&shared, &file, &mut movie, "reader failed".into(), &|| {});
         assert_eq!(got.err().as_deref(), Some("reader failed"));
@@ -1875,6 +2065,277 @@ mod tests {
         let got = reopen(&shared, &file, &mut movie, "reader failed".into(), &|| {});
         assert!(matches!(got, Ok((1, Some(_)))), "{:?}", got.err());
         assert!(movie.reopened && shared.lock().reopened.is_some());
+    }
+
+    /// What the decode threads of a [`StandIn`] movie do, by how many opened it before.
+    #[derive(Default)]
+    struct Gates {
+        opens: usize,
+        /// The time each open's reads stop at until it is raised, and whether one waits there.
+        reads_to: Vec<f64>,
+        waits: Vec<bool>,
+    }
+
+    static GATES: Mutex<std::collections::BTreeMap<String, Gates>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    static GATE_MOVED: Condvar = Condvar::new();
+
+    /// Waits (bounded, for a broken test) until `ready` holds of `file`'s gates, then changes them.
+    fn at_gate<T>(
+        file: &str,
+        ready: impl Fn(&Gates) -> bool,
+        then: impl FnOnce(&mut Gates) -> T,
+    ) -> T {
+        let gates = GATES.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mut gates, late) = GATE_MOVED
+            .wait_timeout_while(gates, Duration::from_secs(60), |g| {
+                !g.get(file).is_some_and(&ready)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(!late.timed_out(), "a decode thread never got there");
+        let out = then(gates.get_mut(file).unwrap());
+        GATE_MOVED.notify_all();
+        out
+    }
+
+    /// A stand-in for a platform's movie: 25 frames a second for ever, each read held at its
+    /// gate, so that a test says when a disk or a decoder answers.
+    struct StandIn {
+        file: String,
+        nth: usize,
+    }
+
+    impl Source for StandIn {
+        type Reader = std::cell::Cell<u32>;
+        type Sample = ();
+
+        fn still(_: &str) -> Result<Frame, String> {
+            Err("a movie".into())
+        }
+
+        fn open(file: &str) -> Result<Self, String> {
+            let nth = at_gate(
+                file,
+                |_| true,
+                |g| {
+                    g.opens += 1;
+                    g.opens - 1
+                },
+            );
+            Ok(Self {
+                file: file.into(),
+                nth,
+            })
+        }
+
+        fn size(&self) -> (u32, u32) {
+            (4, 4)
+        }
+
+        fn frame_time(&self) -> f64 {
+            0.04
+        }
+
+        fn reader(&self, start: f64) -> Result<Self::Reader, String> {
+            Ok(std::cell::Cell::new((start / 0.04).ceil() as u32))
+        }
+
+        fn next(&self, reader: &Self::Reader) -> Result<Option<(f64, ())>, String> {
+            let time = f64::from(reader.replace(reader.get() + 1)) * 0.04;
+            let n = self.nth;
+            at_gate(&self.file, |_| true, |g| g.waits[n] = time > g.reads_to[n]);
+            at_gate(
+                &self.file,
+                |g| time <= g.reads_to[n],
+                |g| g.waits[n] = false,
+            );
+            Ok(Some((time, ())))
+        }
+
+        fn copy(&self, (): (), time: f64) -> Result<Frame, String> {
+            Ok(Frame {
+                time,
+                size: (4, 4),
+                pixels: vec![0; 64],
+                stride: 16,
+                opaque: false,
+                hap: None,
+            })
+        }
+
+        fn cancel(_: Self::Reader) {}
+    }
+
+    /// A picture of a stand-in movie whose first decode thread is stuck at the frame after
+    /// 0.2 s, and whose second reads up to `second` seconds.
+    fn stuck(dir: &Path, second: f64) -> (Picture, String) {
+        let file = dir.join("stand-in.mov").to_str().unwrap().to_owned();
+        std::fs::write(&file, "a movie").unwrap();
+        GATES.lock().unwrap_or_else(PoisonError::into_inner).insert(
+            file.clone(),
+            Gates {
+                opens: 0,
+                reads_to: vec![0.21, second],
+                waits: vec![false; 2],
+            },
+        );
+        let limits = Limits {
+            open: Duration::from_secs(60),
+            frame: Duration::from_secs(60),
+        };
+        let mut p = Picture::open::<StandIn>(&file, false, 0.0, limits).unwrap();
+        ask(&mut p, 0.3, 0);
+        at_gate(&file, |g| g.waits[0], |_| ());
+        (p, file)
+    }
+
+    fn ask(p: &mut Picture, at: f64, pass: u64) {
+        p.frame(&Device::system().unwrap(), at, pass, None, false)
+            .unwrap();
+    }
+
+    /// The frame asked for has been waited for `part` of the frame limit; the main thread looks.
+    fn waited(p: &mut Picture, part: f64) -> Option<Polled> {
+        let limit = p.limits.frame;
+        let since = now().checked_sub(limit.mul_f64(part)).unwrap();
+        p.shared.lock().waiting_since = Some(since);
+        p.poll()
+    }
+
+    /// Waits until a decode thread has done `done` with its mail; what `then` reads there.
+    fn mail<T>(shared: &Shared, done: impl Fn(&Mail) -> bool, then: impl Fn(&Mail) -> T) -> T {
+        let (mail, late) = shared
+            .wake
+            .wait_timeout_while(shared.lock(), Duration::from_secs(60), |m| !done(m))
+            .unwrap_or_else(PoisonError::into_inner);
+        assert!(!late.timed_out(), "the decode thread never got there");
+        then(&mail)
+    }
+
+    /// A second decode thread opens the movie at 0.8 s; before it takes the stuck one's place
+    /// the picture is sought far ahead, or a pass comes round to the very frame it read, or it
+    /// plays on. Sought, the frame from before is never shown: the next is the one at the new
+    /// position. Playing on, it is shown at once.
+    #[test]
+    fn a_second_decoders_frame_from_before_a_seek_is_never_shown() {
+        for (to, pass, kept) in [
+            (60.0, 1, false),
+            (0.8, 1, false),
+            (0.1, 1, false),
+            (1.0, 0, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut p, file) = stuck(dir.path(), 0.85);
+            ask(&mut p, 0.8, 0);
+            assert!(matches!(
+                waited(&mut p, 0.6),
+                None | Some(Polled::Opened(_))
+            ));
+            let second = Arc::clone(&p.spare.as_ref().unwrap().shared);
+            let read = mail(
+                &second,
+                |m| m.opened.is_some(),
+                |m| m.frame.as_ref().map(|f| f.time),
+            );
+            assert!((read.unwrap() - 0.8).abs() < 1e-6, "{read:?}");
+            // Nothing it reads from here on comes before the test has looked.
+            at_gate(&file, |_| true, |g| g.reads_to[1] = 0.0);
+            ask(&mut p, to, pass);
+            assert!(p.poll().is_none());
+            assert!(Arc::ptr_eq(&p.shared, &second), "it took the place");
+            let shown = second.lock().frame.as_ref().map(|f| f.time);
+            assert_eq!(shown.is_some(), kept, "{to} s: {shown:?}");
+            at_gate(&file, |_| true, |g| g.reads_to[1] = 100.0);
+            let next = mail(
+                &second,
+                |m| m.answered > 0,
+                |m| m.frame.as_ref().map(|f| f.time),
+            );
+            assert!((next.unwrap() - to).abs() < 0.04, "{to} s: {next:?}");
+            at_gate(&file, |_| true, |g| g.reads_to[0] = 100.0);
+        }
+    }
+
+    /// A slow read, not a stuck one: with a second decode thread at work beside it on the same
+    /// disk it takes longer than the frame limit it would have kept alone. It is waited for, half
+    /// the limit more and no longer, and the picture plays on.
+    #[test]
+    fn a_slow_read_made_slower_by_the_second_decoder_still_comes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut p, file) = stuck(dir.path(), 0.0);
+        assert!(matches!(
+            waited(&mut p, 0.6),
+            None | Some(Polled::Opened(_))
+        ));
+        at_gate(&file, |g| g.waits[1], |_| ());
+        for part in [1.0, 1.2] {
+            let failed = match waited(&mut p, part) {
+                Some(Polled::Failed(why)) => Some(why),
+                _ => None,
+            };
+            assert_eq!(failed, None, "after {part} of the limit");
+        }
+        let first = Arc::clone(&p.shared);
+        at_gate(&file, |_| true, |g| g.reads_to[0] = 100.0);
+        let read = mail(
+            &first,
+            |m| m.answered > 0 || m.failed.is_some(),
+            |m| (m.frame.as_ref().map(|f| f.time), m.failed.clone()),
+        );
+        assert!(
+            (read.0.unwrap() - 0.28).abs() < 1e-6 && read.1.is_none(),
+            "{read:?}"
+        );
+        assert!(p.poll().is_none());
+        assert!(p.spare.is_none() && Arc::ptr_eq(&p.shared, &first));
+        assert!(!first.lock().beside, "the next frame has the plain limit");
+        at_gate(&file, |_| true, |g| g.reads_to[1] = 100.0);
+
+        // One that never comes fails the picture at one and a half times the limit.
+        let dir = tempfile::tempdir().unwrap();
+        let (mut p, file) = stuck(dir.path(), 0.0);
+        assert!(matches!(
+            waited(&mut p, 0.6),
+            None | Some(Polled::Opened(_))
+        ));
+        assert!(matches!(waited(&mut p, 1.5), Some(Polled::Failed(_))));
+        at_gate(&file, |_| true, |g| g.reads_to = vec![100.0; 2]);
+    }
+
+    /// The movie is gone, or another is in its place, when the second decode thread opens it: the
+    /// stuck one is alone again, so the picture fails at the plain frame limit.
+    #[test]
+    fn a_second_decoder_with_nothing_to_show_leaves_the_plain_limit() {
+        for gone in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut p, file) = stuck(dir.path(), 100.0);
+            if gone {
+                std::fs::remove_file(&file).unwrap();
+            } else {
+                let other = dir.path().join("other.mov");
+                std::fs::write(&other, "another movie").unwrap();
+                std::fs::rename(&other, &file).unwrap();
+            }
+            assert!(matches!(
+                waited(&mut p, 0.6),
+                None | Some(Polled::Opened(_))
+            ));
+            let second = Arc::clone(&p.spare.as_ref().unwrap().shared);
+            mail(
+                &second,
+                |m| m.opened.is_some() || m.failed.is_some(),
+                |_| (),
+            );
+            assert!(
+                waited(&mut p, 0.9).is_none(),
+                "gone {gone}: its limit is not up"
+            );
+            assert!(
+                matches!(waited(&mut p, 1.0), Some(Polled::Failed(_))),
+                "gone {gone}: failed at the limit"
+            );
+            at_gate(&file, |_| true, |g| g.reads_to[0] = 100.0);
+        }
     }
 
     /// A movie opened again has its allowance back only after `REOPEN_SETTLE` of frames read.

@@ -14,13 +14,11 @@ extension CueEditor {
 
     // MARK: Pure rules
 
-    /// The kind of cue a file makes: Audio for a sound file, Video for a movie or still; nil for a
-    /// folder (even `Stems.wav`), a non-file URL or any other file.
+    /// The kind of cue a file makes, by its name alone: Audio for a sound file, Video for a movie or still;
+    /// nil for a URL that says it is a folder, a non-file URL or any other file. The disk is not asked: this
+    /// runs at each move of a drag, and a share that has stopped answering would hold the main thread, and GO.
     static func cueKind(forFile url: URL) -> NewCueKind? {
-        var isDir: ObjCBool = false
-        guard url.isFileURL,
-            !(FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue)
-        else { return nil }
+        guard url.isFileURL, !url.hasDirectoryPath else { return nil }
         let ext = url.pathExtension.lowercased()
         if audioExtensions.contains(ext) { return .audio }
         if videoExtensions.contains(ext) { return .video }
@@ -31,6 +29,20 @@ extension CueEditor {
     static func mediaFiles(_ urls: [URL]) -> [URL]? {
         guard !urls.isEmpty, urls.allSatisfy({ cueKind(forFile: $0) != nil }) else { return nil }
         return urls
+    }
+
+    /// `urls` less the folders among them (one can be called `Stems.wav`), looked for off the main thread. When
+    /// the disk does not answer in time the names decide: the engine says of a cue what it cannot read.
+    private func withoutFolders(_ urls: [URL]) async -> [URL] {
+        var files = urls
+        while true {
+            let looked = files
+            let outcome = await withCheckedContinuation { done in
+                folderFinder.look(for: looked) { done.resume(returning: $0) }
+            }
+            guard case .found(let folder) = outcome else { return files }
+            files.removeAll { $0 == folder }
+        }
     }
 
     /// A media path as core stores it: absolute, forward slashes, NFC (docs/file-format.md §4.3).
@@ -77,22 +89,46 @@ extension CueEditor {
         JSONValue.parse(text)?["source_dir"]?.stringValue
     }
 
+    /// The show on another computer the store holds, for what is copied from it; nil for one of ours.
+    static func farShow(_ store: WorkspaceStore) -> String? { store.isRemote ? store.model?.id.raw : nil }
+
+    /// Cues with files copied from a show on another computer, to be pasted into another one than that: the
+    /// same path may be another file here, or none.
+    static func isForeignFiles(_ text: String, in store: WorkspaceStore) -> Bool {
+        guard let payload = JSONValue.parse(text), let far = payload["remote_show"]?.stringValue,
+            far != store.model?.id.raw
+        else { return false }
+        func hasFile(_ cue: JSONValue) -> Bool {
+            cue["kind"]?["media"]?.stringValue?.isEmpty == false
+                || (cue["kind"]?["children"]?.arrayValue ?? []).contains(where: hasFile)
+        }
+        return (payload["cues"]?.arrayValue ?? []).contains(where: hasFile)
+    }
+
     // MARK: Finder drops
 
     /// One cue per file, in drop order, at child `index` of `parent`; one undo step. A sound file
     /// makes an Audio cue, a movie or still a Video cue on the workspace's first stage.
+    /// They land in the list they were dropped on (`asked`; nil: the one shown now), whichever is shown by
+    /// the time they are added: only in the one shown are they selected and the playhead moved.
     @discardableResult
-    func addFiles(_ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil) async
-        -> [ModelID]
-    {
-        // The inspector commit below can take a while and the list can change meanwhile: remember the cue
-        // the drop landed before and find its place again afterwards.
-        let anchor = children(of: parent).dropFirst(max(0, index)).first?.id
-        guard let list = await beginInList() else { return [] }
-        let siblings = children(of: parent)
-        if let parent, cueList?.node(parent) == nil { return [] }
-        let index = anchor.flatMap { a in siblings.firstIndex { $0.id == a } } ?? siblings.count
-        guard let files = Self.mediaFiles(urls) else {
+    func addFiles(
+        _ urls: [URL], parent: ModelID?, index: Int, skipped: Int = 0, tile: CartPosition? = nil,
+        in asked: ModelID? = nil
+    ) async -> [ModelID] {
+        if store.refusesFiles() { return [] }
+        // The look at the disk and the inspector's commit below can take seconds, and the list can change
+        // meanwhile: remember the list and the cue the drop landed before, and find the place again afterwards.
+        guard let list = asked ?? cueList?.listID else { return [] }
+        let anchor = children(of: parent, in: list)?.dropFirst(max(0, index)).first
+        let files = Self.mediaFiles(urls) == nil ? [] : await withoutFolders(urls)
+        guard await begin() else { return [] }
+        guard let siblings = children(of: parent, in: list) else {
+            notify(loc("edit.error.dropPlaceGone"))
+            return []
+        }
+        let index = anchor.flatMap { siblings.firstIndex(of: $0) } ?? siblings.count
+        guard !files.isEmpty else {
             notify(loc("edit.error.dropNotMedia"))
             return []
         }
@@ -122,26 +158,42 @@ extension CueEditor {
         }
         selectAnswered(in: list) { ids }
         // Say what a mixed drop left out, so the operator does not think a file was lost.
+        let skipped = skipped + urls.count - files.count
         if skipped > 0 {
             notify(String(format: loc(skipped == 1 ? "edit.drop.skipped.one" : "edit.drop.skipped"), skipped))
         }
         return ids
     }
 
-    private func children(of parent: ModelID?) -> [CueNode] {
-        parent.flatMap { cueList?.node($0) }?.children ?? cueList?.roots ?? []
+    /// The cues directly in `parent` (nil: at the top) of `list`, shown or not; nil when either is gone.
+    private func children(of parent: ModelID?, in list: ModelID) -> [ModelID]? {
+        guard let top = store.model?.cueLists.first(where: { $0.id == list })?.cues else { return nil }
+        guard let parent else { return top.map(\.id) }
+        func find(_ cues: [Cue]) -> Cue? {
+            for cue in cues {
+                if cue.id == parent { return cue }
+                if let hit = find(cue.children) { return hit }
+            }
+            return nil
+        }
+        return find(top)?.children.map(\.id)
     }
 
     /// A file dropped on (or chosen for) an Audio or Video cue replaces its file; a running cue is
     /// left alone, and a file of the other kind is refused (a sound cannot be a Video cue's picture).
     func replaceFile(of id: ModelID, with url: URL) async {
+        if store.refusesFiles() { return }
+        let isFile = await withoutFolders([url]) == [url]
         guard await begin() else { return }
-        guard let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
-        guard let node = cueList?.node(id), node.cue.takesFile else { return }
-        guard made.wireType == node.cue.kindType else {
+        guard isFile, let made = Self.cueKind(forFile: url) else { return notify(loc("edit.error.dropNotMedia")) }
+        guard cueList != nil else { return }  // its window is gone
+        // Read from the show, not the list shown: another one can be up since the drop.
+        guard let cue = store.model?.cue(id) else { return notify(loc("cuelist.edit.cueGone")) }
+        guard cue.takesFile else { return }
+        guard made.wireType == cue.kindType else {
             return notify(loc(made == .audio ? "edit.error.notAPicture" : "edit.error.notASound"))
         }
-        if isBusy(node) { return notify(loc("edit.error.replaceBusy")) }
+        if isBusy(cue) { return notify(loc("edit.error.replaceBusy")) }
         // The file alone: the cue's other settings are the engine's, not this copy of them.
         _ = report(await store.send(command: .setProperty(id, .media(Self.mediaPath(url)))))
     }
@@ -151,16 +203,20 @@ extension CueEditor {
     /// Puts `cues` (nil: the selection), with their children, on the pasteboard.
     @discardableResult
     func copySelection(of cues: [ModelID]? = nil) async -> Bool {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return false }
         return writePasteboard(Self.topLevel(selectedNodes(of: cues)))
     }
 
     private func writePasteboard(_ nodes: [CueNode]) -> Bool {
-        Self.write(nodes.map(Self.fullJSON), showPath: store.document?.path, to: pasteboard)
+        Self.write(
+            nodes.map(Self.fullJSON), showPath: store.document?.path, to: pasteboard, from: Self.farShow(store))
     }
 
     /// `cues` (and their children) on `pasteboard` as a copy of them would put them there.
-    static func copyCues(_ cues: [Cue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
+    static func copyCues(
+        _ cues: [Cue], showPath: String?, to pasteboard: NSPasteboard, from far: String? = nil
+    ) -> Bool {
         func full(_ cue: Cue) -> JSONValue {
             var raw = cue.raw
             if cue.kindType == "group", var kind = raw["kind"] {
@@ -169,15 +225,18 @@ extension CueEditor {
             }
             return raw
         }
-        return write(cues.map(full), showPath: showPath, to: pasteboard)
+        return write(cues.map(full), showPath: showPath, to: pasteboard, from: far)
     }
 
-    private static func write(_ cues: [JSONValue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
+    private static func write(
+        _ cues: [JSONValue], showPath: String?, to pasteboard: NSPasteboard, from far: String?
+    ) -> Bool {
         var payload: JSONValue = .object([
             "version": .int(Int64(clipboardVersion)), "cues": .array(cues),
         ])
         // Relative media paths mean the folder of the show they were copied from.
         if let dir = sourceDir(showPath: showPath) { payload.set("source_dir", .string(dir)) }
+        if let far { payload.set("remote_show", .string(far)) }
         guard !cues.isEmpty, let text = try? payload.text() else { return false }
         pasteboard.clearContents()
         return pasteboard.setString(text, forType: pasteType)
@@ -185,6 +244,7 @@ extension CueEditor {
 
     /// Copy, then delete (a running cue stops, as for Delete).
     func cutSelection(of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         guard writePasteboard(nodes) else { return }
@@ -193,17 +253,20 @@ extension CueEditor {
 
     /// Pastes after `cues` (nil: the selection; see `insertion`) as one undo step, with fresh ids and
     /// automatic numbers.
-    func paste(after cues: [ModelID]? = nil) async {
-        guard let list = await beginInList() else { return }
+    func paste(after cues: [ModelID]? = nil, in asked: ModelID? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
+        let tile = cueList?.cartGrid.chosenEmpty
+        guard let list = await beginInList(asked) else { return }
         guard let text = pasteboard.string(forType: Self.pasteType), var clipboard = Self.decodeClipboard(text) else {
             return NSSound.beep()
         }
+        if Self.isForeignFiles(text, in: store) { return notify(loc("collab.paste.files")) }
         let place: (parent: ModelID?, index: Int)
         if cueList?.showsCart == true {
             // A cart pastes at its end, the first cue on the empty tile chosen (else its own tile if free,
             // else the first free one, as the engine places it); the others on the first free tiles.
             place = (nil, cueList?.roots.count ?? 0)
-            clipboard = Self.cartPaste(clipboard, onto: cueList?.cartGrid.chosenEmpty)
+            clipboard = Self.cartPaste(clipboard, onto: tile)
         } else {
             place = Self.insertion(selected: selectedNodes(of: cues), roots: cueList?.roots ?? [])
         }
@@ -216,7 +279,7 @@ extension CueEditor {
         // The engine made the ids; the cues it added are the ones now at the place pasted to (its
         // `model_changed` arrives before the result).
         selectAnswered(in: list) {
-            children(of: place.parent).dropFirst(place.index).prefix(clipboard.count).map(\.id)
+            Array((children(of: place.parent, in: list) ?? []).dropFirst(place.index).prefix(clipboard.count))
         }
     }
 
@@ -266,6 +329,7 @@ extension CueEditor {
 
     /// Clears the number of every selected cue (QLab: Tools > Delete Numbers of Selected Cues, Cmd-D).
     func deleteNumbers(of cues: [ModelID]? = nil) async {
+        let cues = cues ?? cueList?.selectedIDs()
         guard await beginInList() != nil else { return }
         let ids = selectedNodes(of: cues).filter { $0.cue.number != nil }.map(\.id)
         guard !ids.isEmpty else { return }

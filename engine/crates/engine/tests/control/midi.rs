@@ -9,7 +9,7 @@
 use crate::show::*;
 use openlab_core::protocol::{
     ClientMessage, ErrorCode, LogEntry, LogKind, LogLevel, OkBody, Outcome, Request, ResultData,
-    ServerMessage, TransportAction,
+    ServerMessage, TransportAction, WireWarning,
 };
 use openlab_core::{
     ByteMatch, Cue, CueKind, CueList, CueListId, CueProblem, CueState, MidiCommand, MidiControl,
@@ -1381,4 +1381,60 @@ fn a_goto_moves_midi_go_only_from_the_operators_list() {
     play(&mut s, &midi, &[0x90, 60, 100]);
     play(&mut s, &midi, &[0x90, 60, 100]);
     assert_eq!(state(&s, 20), CueState::Running, "its GoTo took GO along");
+}
+
+/// In a new show an auditioned MIDI cue sends nothing, while the same cue in the show does.
+#[test]
+fn an_audition_with_nothing_set_sends_no_midi() {
+    let midi = devices();
+    let mut s = midi_show(vec![midi_cue(1, note_on())], &midi, |_| {});
+    let cue = id(1);
+    for action in [
+        TransportAction::Start {
+            cue,
+            audition: true,
+        },
+        TransportAction::Preview {
+            cue,
+            audition: true,
+        },
+    ] {
+        s.transport(action);
+    }
+    assert_eq!(sent(&mut s, &midi), vec![]);
+    s.transport(TransportAction::Start {
+        cue,
+        audition: false,
+    });
+    assert_eq!(sent(&mut s, &midi).len(), 1);
+}
+
+/// A MIDI patch auditions are sent to whose device is unplugged is named while always audition is
+/// on.
+#[test]
+fn always_audition_warns_of_an_audition_midi_device_that_is_away() {
+    let midi = devices();
+    let mut s = midi_show(vec![], &midi, |ws| {
+        ws.settings.audition.midi = openlab_core::AuditionOutput::Patch(desk());
+    });
+    request(&mut s, Request::SetAlwaysAudition { on: true });
+    let told = |s: &OfflineShow| {
+        let said = |w: &WireWarning| match w {
+            WireWarning::Notice { code, message, .. } if code == "audition_output_missing" => {
+                Some(message.clone())
+            }
+            _ => None,
+        };
+        s.control().snapshot().warnings.iter().find_map(said)
+    };
+    s.run(100);
+    assert_eq!(told(&s), None);
+    midi.unplug("Desk");
+    let away = "MIDI goes to \"Desk\": its device \"Desk\" is not connected";
+    assert!(s.wait_for(|c| {
+        c.midi_listed()
+            .is_some_and(|(_, outputs)| outputs.is_empty())
+    }));
+    s.run(100);
+    assert_eq!(told(&s).as_deref(), Some(away));
 }

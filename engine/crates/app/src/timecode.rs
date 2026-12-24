@@ -236,12 +236,16 @@ pub fn parse_seconds(text: &str, max: f64) -> Option<f64> {
     (v.is_finite() && (0.0..=max).contains(&v)).then_some(v)
 }
 
+/// The list whose timecode a cue's trigger counts: the one it is in, or the list itself for a list's
+/// stand-in.
+pub fn list_of(store: &Store, cue: CueId) -> Option<&openlab_core::CueList> {
+    let list = store.index().list_of(cue);
+    store.list(list.unwrap_or(crate::lists::of(cue)))
+}
+
 /// The format of the list a cue is in (a new list's when it is not found).
 pub fn format_of(store: &Store, cue: CueId) -> TimecodeFormat {
-    store
-        .index()
-        .list_of(cue)
-        .and_then(|l| store.list(l))
+    list_of(store, cue)
         .map(|l| l.timecode.format)
         .unwrap_or_default()
 }

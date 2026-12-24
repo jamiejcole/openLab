@@ -162,7 +162,7 @@ final class SettingsField: NSTextField {
     /// while it holds the caret: AppKit would end the typing, at a moment the operator did not choose.
     func allow(enabled: Bool? = nil, editable: Bool? = nil) {
         if isHeld { return }
-        if let enabled, isEnabled != enabled { isEnabled = enabled }
+        if let enabled { enable(enabled) }
         if let editable, isEditable != editable { isEditable = editable }
     }
 
@@ -191,4 +191,10 @@ final class SettingsField: NSTextField {
         abortEditing()
         stringValue = drawn
     }
+}
+
+extension NSControl {
+    /// Sets `enabled` only on a change: AppKit orders the closed window of a box last typed in in again when it
+    /// is set, the same value too.
+    func enable(_ on: Bool) { if isEnabled != on { isEnabled = on } }
 }

@@ -146,6 +146,8 @@ impl CueEngine {
     /// and settled broken cues stay as they are.
     pub(super) fn device_lost(&mut self, cx: &mut Ctx) {
         self.silence_tails(|_, _| true, None, cx);
+        // The previews a panic was fading out are silent now.
+        self.cut_panicked_previews(|_| true, 0, cx);
         self.ended_ahead.clear();
         self.with_ducks_held(cx, |e, cx| {
             for tree in Self::trees(cx) {

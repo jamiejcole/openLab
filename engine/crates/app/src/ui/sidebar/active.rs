@@ -100,7 +100,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
     let response = ui.interact(
         rect,
         ui.scope_id().with(("active", cue.id.0)),
-        Sense::click(),
+        Sense::hover(),
     );
     let title = cues::title(store, cue);
     response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &title));
@@ -159,7 +159,16 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         &times::running(elapsed),
         remaining.map(times::running).as_deref(),
     );
-    let times = if held {
+    let stopping = run.state == WireCueState::Stopping;
+    let times = if store.runs_as_audition(cue.id) && !stopping {
+        // It leads with the word, as a held cue does: it is not heard in the house. On its way
+        // out it says that, as any cue does.
+        let word = match run.state {
+            WireCueState::Paused => strings::AUDITIONING_PAUSED,
+            _ => strings::AUDITIONING,
+        };
+        format!("{word}  {times}")
+    } else if held {
         format!("{}  {times}", strings::state_title(run.state))
     } else {
         times
@@ -208,6 +217,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
             TransportAction::Pause { cue: cue.id },
         )
     };
+    // By its cue: one that ends takes its row from under a press on the next one's button.
+    let ui = &mut controls::keyed(ui, cue.id.0);
     let press = |ui: &mut Ui, at: Rect, drawing: &'static str, name: &str, enabled: bool| {
         let said = format!("{name}: {title}");
         ui.scope_builder(UiBuilder::new().max_rect(at), |ui| {
@@ -225,16 +236,14 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, rect: Rect) {
         .inner
     };
     // A cue on its way out has nothing to pause.
-    let pausable = run.state != WireCueState::Stopping;
+    let runs = view.doc.control_refusal().is_none();
+    let pausable = run.state != WireCueState::Stopping && runs;
     if press(ui, pause, drawing, name, pausable) {
         view.out.push(Do::Transport(vec![action]));
     }
-    if press(ui, panic, "active-cue-panic", strings::PANIC_CUE, true) {
+    if press(ui, panic, "active-cue-panic", strings::PANIC_CUE, runs) {
         view.out.push(Do::Transport(vec![TransportAction::PanicCue {
             cue: cue.id,
         }]));
-    }
-    if response.clicked() {
-        view.out.push(Do::Reveal(cue.id));
     }
 }

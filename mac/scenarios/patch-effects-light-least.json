@@ -1,0 +1,23 @@
+{
+  "about": "Effects on a patch's outputs (#786), light, at the patch editor's least size: names and tiles cut, every button whole; the menu that ends a pair; the device outputs; the last of 64 cue outputs.",
+  "show": "patch-effects.openlab",
+  "appearance": "light",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "audio"},
+    {"click": "settings-patch-edit-1"},
+    {"focus": "patch-editor"},
+    {"resize": [520, 460]},
+    {"tab": "cueOutputs"},
+    {"shot": "cue-outputs"},
+    {"open_menu": "patch-editor-output-channels-1"},
+    {"shot": "unpair-menu"},
+    {"tab": "deviceOutputs"},
+    {"shot": "device-outputs"},
+    {"type": "patch-editor-count", "text": "64"},
+    {"tab": "cueOutputs"},
+    {"scroll": "patch-editor-cue-outputs", "dy": -9000},
+    {"scroll": "patch-editor-cue-outputs", "dy": -9000},
+    {"shot": "cue-outputs-64-end"}
+  ]
+}

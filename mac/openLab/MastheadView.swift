@@ -12,6 +12,19 @@ final class MastheadView: NSView, NSTextViewDelegate {
     private(set) var cueID: ModelID?
     /// Show Mode (or no cue): the notes cannot be typed in.
     var isLocked = false { didSet { applyEditable() } }
+    /// Another computer's show takes no GO from here now: the button is greyed. (Space still says why.)
+    var isGoLocked = false {
+        didSet {
+            goButton.isEnabled = !isGoLocked
+            goButton.alphaValue = isGoLocked ? 0.35 : 1
+        }
+    }
+    /// The link to the show computer is down: the cue named is the one that stood by when it dropped.
+    var isStale = false {
+        didSet {
+            for v in [standbyField, notesScroll] as [NSView] { v.alphaValue = isStale ? RemoteStrip.staleAlpha : 1 }
+        }
+    }
     /// The typed notes for the shown cue; the window sends them the way the inspector does.
     var onCommitNotes: ((ModelID, String) -> Void)?
     /// Show Mode: bigger GO, standby and notes (SM-01), the same colours.
@@ -33,6 +46,14 @@ final class MastheadView: NSView, NSTextViewDelegate {
     let goFlash = NSView()
     /// Whether the GO button shows its protection border.
     private(set) var goProtectionShown = false
+    /// Always audition is on (PB-09): the button is blue, as its GO is not heard in the house.
+    var alwaysAudition = false {
+        didSet {
+            guard alwaysAudition != oldValue else { return }
+            applyGoTitle()
+            applyColours()
+        }
+    }
     /// How many times the area flashed (tests: a flash fades by itself).
     private(set) var goFlashes = 0
     /// How long the flash stays up.
@@ -140,18 +161,20 @@ final class MastheadView: NSView, NSTextViewDelegate {
         goWidth.constant = m.goSize.width
         goHeight.constant = m.goSize.height
         applyGoTitle()
-        standbyField.font = .systemFont(ofSize: m.standbyFontSize)
-        standbyField.textColor = .labelColor
+        standbyField.fullFont = .systemFont(ofSize: m.standbyFontSize)
+        drawStandby()
+        standbyField.textColor = goList == nil ? .labelColor : MarkColour.caution
         // Plain notes in the field's size and colour; styled parts scale with it.
         notesView.baseSize = Double(m.notesFontSize)
         applyColours()
         needsLayout = true
     }
 
-    /// Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger. A cart's GO reads
-    /// Preview, and is gone in Show Mode.
+    /// Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger. GO reads another word
+    /// while always audition is on; a cart's reads Preview, and is gone in Show Mode.
     private func applyGoTitle() {
-        let title = loc(showsCart ? "masthead.preview" : "masthead.go")
+        // A word of its own while its GO auditions, as its colour is: a cart's Preview is one either way.
+        let title = loc(showsCart ? "masthead.preview" : alwaysAudition ? "masthead.go.try" : "masthead.go")
         // A longer word than GO is set smaller until it fits inside the button's edge.
         var size = metrics.goFontSize
         let room = metrics.goSize.width - 16
@@ -163,7 +186,10 @@ final class MastheadView: NSView, NSTextViewDelegate {
         goButton.attributedTitle = NSAttributedString(
             string: title,
             attributes: [.font: NSFont.systemFont(ofSize: size, weight: .regular), .foregroundColor: Self.goText])
-        goButton.setAccessibilityLabel(loc(showsCart ? "masthead.preview" : "masthead.go.label"))
+        let label = loc(showsCart ? "masthead.preview" : "masthead.go.label")
+        goButton.setAccessibilityLabel(
+            alwaysAudition ? String(format: loc("masthead.go.auditions"), label) : label)
+        goButton.toolTip = alwaysAudition ? loc("masthead.go.auditions.tip") : nil
         goButton.isHidden = showsCart && isShowMode
     }
 
@@ -195,6 +221,9 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// QLab's GO button: a grey-violet face with a green edge. Dark enough under white text to read in the
     /// light appearance too.
     static let goFill = NSColor(srgbRed: 0.43, green: 0.43, blue: 0.56, alpha: 1)
+    /// The GO button's face while always audition is on: a blue white text reads on in both appearances.
+    static let auditionFill = NSColor(srgbRed: 0.05, green: 0.40, blue: 0.87, alpha: 1)
+    static let auditionEdge = NSColor(srgbRed: 0.45, green: 0.72, blue: 1, alpha: 1)
     /// The standby line's and notes' boxes: a step off the window's background in either appearance.
     static let boxFill = NSColor(name: nil) { a in
         a.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -204,10 +233,11 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// Layer colours are fixed when set: they are resolved again whenever the appearance changes.
     private func applyColours() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            goButton.layer?.backgroundColor = Self.goFill.cgColor
-            // The green edge, red while double-GO protection is in force.
+            goButton.layer?.backgroundColor = (alwaysAudition ? Self.auditionFill : Self.goFill).cgColor
+            // The green edge (a light blue one while GO auditions), red while double-GO protection is in force.
+            let edge = alwaysAudition ? Self.auditionEdge : NSColor.systemGreen
             goButton.layer?.borderWidth = goProtectionShown ? 4 : 3
-            goButton.layer?.borderColor = (goProtectionShown ? NSColor.systemRed : NSColor.systemGreen).cgColor
+            goButton.layer?.borderColor = (goProtectionShown ? NSColor.systemRed : edge).cgColor
             standbyField.layer?.backgroundColor = Self.boxFill.cgColor
             notesScroll.needsDisplay = true
         }
@@ -251,20 +281,72 @@ final class MastheadView: NSView, NSTextViewDelegate {
     /// The text last handed over by `pendingNotes`.
     private var handedOver: String?
 
-    /// Shows `cue` as standing by. While notes are being typed for another cue the masthead keeps
+    /// The list GO fires while the window shows another; nil: the one shown.
+    private(set) var goList: String?
+
+    /// The standing-by cue's words: the whole line unless GO is on another list.
+    private var standing = loc("masthead.standby.none")
+
+    /// The room and the words may both have changed: the line is fitted again before it is laid out.
+    override func layout() {
+        drawStandby()
+        super.layout()
+    }
+
+    /// The standby line as it fits now.
+    private func drawStandby() {
+        var (text, size) = (standing, metrics.standbyFontSize)
+        if let goList {
+            // The row's margins and gap, the box's inset and the cell's own at each side.
+            let room = bounds.width - 2 * 12 - metrics.goSize.width - 12 - 2 * (StandbyField.inset.width + 2)
+            // Not laid out yet: whole.
+            let width = bounds.width > 0 ? room : .greatestFiniteMagnitude
+            (text, size) = Self.elsewhere(list: goList, cue: standing, width: width, size: size)
+        }
+        if standbyField.font?.pointSize != size { standbyField.font = .systemFont(ofSize: size) }
+        if standbyField.stringValue != text { standbyField.stringValue = text }
+    }
+
+    /// The line while GO is on another list, and its size, for a room `width` wide. The cue GO fires is what
+    /// must be read, its number first: the list's name is cut in the middle to what the cue leaves it, down to
+    /// its ends; then the line is set smaller, down to its size in Edit Mode.
+    static func elsewhere(list: String, cue: String, width: CGFloat, size: CGFloat) -> (text: String, size: CGFloat) {
+        func line(_ name: String) -> String { String(format: loc("masthead.standby.otherList"), name, cue) }
+        func wide(_ text: String, _ size: CGFloat) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size)]).width
+        }
+        // A point to spare: the line laid out whole is rounded up.
+        let width = width - 1
+        let leastLetters = 3
+        let least = line(WorkspaceSettingsModel.middleCut(list, limit: leastLetters))
+        var size = size
+        while size > MastheadMetrics.editStandbyFont, wide(least, size) > width {
+            size = max(size - 1, MastheadMetrics.editStandbyFont)
+        }
+        let name = LevelMatrixView.middleCut(
+            list, width: width - wide(line(""), size), font: .systemFont(ofSize: size))
+        return (name.count < leastLetters ? least : line(name), size)
+    }
+
+    /// Shows `cue` as standing by; `goList` names its list when the window shows another one, so the line
+    /// always says what GO starts. While notes are being typed for another cue the masthead keeps
     /// showing that cue, the text and the focus: a Space typed next must go into the text, not fire
     /// GO. The new standby cue is shown once typing ends.
-    func show(standby cue: Cue?, name: String? = nil) {
+    func show(standby cue: Cue?, name: String? = nil, goList: String? = nil) {
         if let editing = editingID, editing != cue?.id { return }
         let changed = cueID != cue?.id
         cueID = cue?.id
         if let cue {
-            standbyField.stringValue = [cue.number, name ?? CueKindStyle.kindLabel(cue.kindType)].compactMap { $0 }
+            standing = [cue.number, name ?? CueKindStyle.kindLabel(cue.kindType)].compactMap { $0 }
                 .filter { !$0.isEmpty }
                 .joined(separator: " \u{00B7} ")
         } else {
-            standbyField.stringValue = loc("masthead.standby.none")
+            standing = loc("masthead.standby.none")
         }
+        self.goList = goList
+        drawStandby()
+        standbyField.toolTip = goList.map { String(format: loc("go.elsewhere"), $0) }
+        standbyField.textColor = goList == nil ? .labelColor : MarkColour.caution
         var notes = cue?.raw["notes"]?.stringValue ?? ""
         var runs = cue?.raw["notes_runs"]?.arrayValue ?? []
         if let held = committing, held.id == cue?.id {
@@ -330,7 +412,16 @@ final class GoButton: NSButton {
 
 /// The standby line: the cue's number and name in a filled box with room inside it.
 final class StandbyField: NSTextField {
-    private static let inset = NSSize(width: 6, height: standbyFieldInset)
+    static let inset = NSSize(width: 6, height: standbyFieldInset)
+    /// The font of a line that fits: the box keeps its height when a longer one is set smaller.
+    var fullFont: NSFont = .systemFont(ofSize: 13) {
+        didSet {
+            font = fullFont
+            lineHeight = super.intrinsicContentSize.height
+            invalidateIntrinsicContentSize()
+        }
+    }
+    private var lineHeight: CGFloat?
 
     init() {
         super.init(frame: .zero)
@@ -348,14 +439,19 @@ final class StandbyField: NSTextField {
 
     override var intrinsicContentSize: NSSize {
         let size = super.intrinsicContentSize
-        return NSSize(width: size.width, height: size.height + 2 * Self.inset.height)
+        return NSSize(width: size.width, height: (lineHeight ?? size.height) + 2 * Self.inset.height)
     }
 
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
 
     private final class StandbyCell: NSTextFieldCell {
         override func drawingRect(forBounds rect: NSRect) -> NSRect {
-            super.drawingRect(forBounds: rect.insetBy(dx: StandbyField.inset.width, dy: StandbyField.inset.height))
+            let room = super.drawingRect(
+                forBounds: rect.insetBy(dx: StandbyField.inset.width, dy: StandbyField.inset.height))
+            // A line set smaller than the box is made for stands in its middle.
+            guard let font else { return room }
+            let spare = room.height - (font.ascender - font.descender + font.leading).rounded(.up)
+            return spare > 4 ? room.insetBy(dx: 0, dy: (spare / 2).rounded(.down)) : room
         }
     }
 }

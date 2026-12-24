@@ -21,7 +21,7 @@ use crate::strings::settings as words;
 pub enum Wait {
     /// The workspace control row of an action.
     Control(OscControlAction),
-    /// The trigger of the cues that were shown when it began.
+    /// The trigger of the cues that were shown when it began, or of a list by its stand-in's id.
     Trigger(Vec<CueId>),
 }
 
@@ -89,7 +89,7 @@ pub fn frame(view: &mut View<'_>) {
     let Some(waiting) = view.win.midi_wait.clone() else {
         return;
     };
-    if view.doc.show_mode() || gone(view, &waiting.wait) {
+    if view.doc.edit_locked() || gone(view, &waiting.wait) {
         end(view);
         return;
     }
@@ -120,9 +120,17 @@ fn gone(view: &View<'_>, wait: &Wait) -> bool {
                 && view.win.settings_page == super::settings::Page::MidiControls)
         }
         Wait::Trigger(cues) => {
-            let shown = view.win.selection.in_order(&view.doc.store);
+            let list = view.win.inspected_list();
+            let shown = match list {
+                Some(list) => vec![CueId(list.0)],
+                None => view.win.selection.in_order(&view.doc.store),
+            };
+            let on_triggers = match list {
+                Some(_) => view.win.inspector.on_list_triggers(),
+                None => view.win.inspector.on_triggers(),
+            };
             !view.win.layout.inspector
-                || !view.win.inspector.on_triggers()
+                || !on_triggers
                 || shown.len() != cues.len()
                 || !cues.iter().all(|c| shown.contains(c))
         }

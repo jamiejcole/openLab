@@ -263,19 +263,3 @@ pub fn devamp(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         });
     }
 }
-
-/// A Text cue's Video FX tab: there are none yet, and it says so.
-pub fn video_fx(ui: &mut Ui) {
-    let look = crate::ui::theme::Look::from(ui);
-    ui.add_space(4.0);
-    ui.add(
-        egui::Label::new(
-            egui::RichText::new(strings::VIDEO_FX_NOTE)
-                .font(crate::ui::controls::font(
-                    crate::ui::controls::Size::Regular,
-                ))
-                .color(look.label_dim),
-        )
-        .wrap(),
-    );
-}

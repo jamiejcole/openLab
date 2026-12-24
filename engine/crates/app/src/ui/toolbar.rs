@@ -89,7 +89,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             })
             .collect();
         let start = child.cursor().left();
-        let on = !(cart && group.contains(&"group"));
+        let on = !(cart && group.contains(&"group")) && view.doc.edit_refusal().is_none();
         let (clicked, buttons) = child
             .add_enabled_ui(on, |ui| {
                 controls::segments_dragging(ui, ("cue-toolbar", g), &parts, Size::Regular, width)
@@ -97,7 +97,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             .inner;
         let clicked = clicked.filter(|_| on);
         // A press that moves carries the button's type into the list.
-        if on && !view.doc.show_mode() {
+        if on && !view.doc.edit_locked() {
             for (over, kind) in buttons.iter().zip(group.iter()) {
                 picked_up(&child, view, over, kind);
             }
@@ -166,7 +166,7 @@ pub fn carried(ui: &Ui, view: &mut View<'_>, over_target: bool) -> Option<(&'sta
             i.pointer.latest_pos(),
         )
     });
-    if escape || (!down && !released) || view.doc.show_mode() {
+    if escape || (!down && !released) || view.doc.edit_locked() {
         view.win.new_drag = None;
         view.win.carried = None;
         return None;

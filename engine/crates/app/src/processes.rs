@@ -63,7 +63,9 @@ pub struct EngineLaunch {
 impl EngineLaunch {
     /// The shipping engine: the program beside this one, in the user's application folder.
     /// On Windows it is told this program, to start it again if it ends without a goodbye
-    /// while the engine plays on. `None` when the system names neither.
+    /// while the engine plays on. It may share shows and join others' under this computer's name
+    /// (`--collaboration`); nothing listens until a show is shared. `None` when the system names
+    /// neither.
     pub fn system() -> Option<Self> {
         let name = format!("openlab-engine{}", std::env::consts::EXE_SUFFIX);
         let exe = std::env::current_exe().ok();
@@ -73,7 +75,10 @@ impl EngineLaunch {
         Some(Self {
             program: beside?,
             app_support: dirs::data_dir()?,
-            arguments: relaunch_arguments(exe.as_deref()),
+            arguments: relaunch_arguments(exe.as_deref())
+                .into_iter()
+                .chain(["--collaboration".to_owned(), computer_name()])
+                .collect(),
             ends_with_app: false,
         })
     }
@@ -81,6 +86,16 @@ impl EngineLaunch {
     pub fn info_path(&self) -> PathBuf {
         self.app_support.join("openLab").join("engine.json")
     }
+}
+
+/// What other computers call this one: the name Windows has for it. The engine puts right one
+/// that others could not be shown.
+fn computer_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .into_iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "openLab".to_owned())
 }
 
 /// `--relaunch-app` and this program, on Windows. Elsewhere none: on macOS the app named by its
@@ -282,10 +297,13 @@ pub(crate) mod tests {
     }
 
     /// On Windows the shipping engine is told to start this very program again after a crash;
-    /// elsewhere it is told nothing.
+    /// elsewhere not. Everywhere it may share and join shows, under this computer's name.
     #[test]
-    fn the_shipping_engine_relaunches_this_program_on_windows() {
-        let launch = EngineLaunch::system().unwrap();
+    fn the_shipping_engine_relaunches_this_program_on_windows_and_may_share_shows() {
+        let mut launch = EngineLaunch::system().unwrap();
+        let name = launch.arguments.pop().unwrap();
+        assert!(!name.trim().is_empty());
+        assert_eq!(launch.arguments.pop().as_deref(), Some("--collaboration"));
         let exe = std::env::current_exe().unwrap();
         if cfg!(windows) {
             assert_eq!(launch.arguments, ["--relaunch-app", exe.to_str().unwrap()]);

@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, WireWarning,
+    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, TransportAction, WireWarning,
 };
 use openlab_core::{
     ContinueMode, CueKind, CueProblem, CueState, NetworkPatch, NetworkPatchId, NetworkProtocol,
@@ -1288,4 +1288,29 @@ fn a_point_dragged_to_a_failing_destination_neither_floods_it_nor_the_log() {
     );
     let last = &sent.last().unwrap().1;
     assert_eq!(last[last.len() - 8..last.len() - 4], 180_i32.to_be_bytes());
+}
+
+/// In a new show an auditioned Network cue sends nothing, while the same cue in the show does.
+#[test]
+fn an_audition_with_nothing_set_sends_no_osc() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![osc(1, "/lights/go", vec![])],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    let cue = id(1);
+    s.transport(TransportAction::Start {
+        cue,
+        audition: true,
+    });
+    s.transport(TransportAction::Preview {
+        cue,
+        audition: true,
+    });
+    s.settle_net();
+    assert_eq!(fake.sent(), vec![]);
+    go(&mut s);
+    s.settle_net();
+    assert_eq!(fake.sent().len(), 1);
 }

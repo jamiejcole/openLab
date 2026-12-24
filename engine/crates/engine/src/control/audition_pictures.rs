@@ -843,14 +843,18 @@ impl<'b> DocCx<'b> {
         true
     }
 
-    /// `set_audition_windows`: the windows of the stages this doc auditioned on open (one open comes
-    /// to the front) or close.
+    /// `set_audition_windows`: the windows of the stages this doc auditioned on, or of all its
+    /// stages before the first, open (one open comes to the front), or those open close.
     pub(super) fn set_audition_windows(&mut self, open: bool) -> Result<(), ErrorBody> {
         let doc = self.doc.id;
-        let tried = &self.eng.aside.tried;
+        let aside = &self.eng.aside;
+        let any_tried = aside.tried.iter().any(|(d, _)| *d == doc);
         let stages: Vec<StageId> = (self.doc.model.ws().stages.iter())
             .map(|s| s.id)
-            .filter(|s| tried.contains(&(doc, *s)))
+            .filter(|s| {
+                aside.open.contains(&(doc, *s))
+                    || (open && (!any_tried || aside.tried.contains(&(doc, *s))))
+            })
             .collect();
         if open && self.eng.audition_host_config().is_none() {
             return Err(no_windows());

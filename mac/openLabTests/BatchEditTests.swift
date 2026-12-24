@@ -44,7 +44,8 @@ final class PastePropertiesRuleTests: XCTestCase {
             "Levels are offered when both take them; Output only when every cue has a patch")
         XCTAssertFalse(both[0].properties.contains(.duration), "an Audio cue's duration is its file's")
         let fades = PasteProperty.offered(from: try fade("f"), to: [try fade("g")])
-        XCTAssertEqual(fades.map(\.category), [.basics, .triggers, .levels, .geometry, .fade])
+        XCTAssertEqual(
+            fades.map(\.category), [.basics, .triggers, .levels, .geometry, .fade, .audioEffects, .videoEffects])
         XCTAssertEqual(fades[3].properties, [.fadeGeometry], "a Fade's picture values go to a Fade")
         XCTAssertTrue(fades[0].properties.contains(.duration))
     }

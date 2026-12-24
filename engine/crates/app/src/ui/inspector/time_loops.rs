@@ -9,8 +9,8 @@ use std::num::NonZeroU32;
 
 use eframe::egui::{self, Rect, RichText, Ui, vec2};
 use openlab_core::protocol::{
-    MAX_WAVEFORM_BUCKETS, ProgressItem, Request, ResultData, TransportAction, WaveformData,
-    WireProblem,
+    ErrorCode, MAX_WAVEFORM_BUCKETS, ProgressItem, Request, ResultData, TransportAction,
+    WaveformData, WireProblem,
 };
 use openlab_core::{Command, Cue, CueId, CueKind, CurveType, FadeCurve, MediaRef, PlayCount};
 
@@ -51,8 +51,8 @@ pub struct WaveState {
     sound: Option<Sound>,
     marks: Marks,
     peaks: Option<Box<WaveformData>>,
-    /// The peaks asked for and not yet come: cue, stretch and width.
-    asked: Option<(CueId, f64, f64, u32)>,
+    /// How often the engine refused to read them, its queue being full.
+    refused: u32,
     /// The engine could not read them.
     failed: bool,
     /// The slice whose count is being typed: the time of its marker, `None` for the last.
@@ -63,6 +63,9 @@ pub struct WaveState {
     heard: Option<ProgressItem>,
     shown: Option<f64>,
 }
+
+/// How many times a refused read is asked for again.
+const MOST_REFUSED: u32 = 3;
 
 /// The sound a picture draws: its file and length, and which of a movie's tracks.
 #[derive(Clone, PartialEq)]
@@ -208,10 +211,11 @@ fn count_field_text(count: PlayCount, last: NonZeroU32) -> String {
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let cue = chosen.first();
-    let Some(now) = seen(cue) else {
+    // As the edits not answered yet leave it: a marker dragged again is where it was let go.
+    let Some(now) = seen(&view.win.sent.cue(view.out, cue)) else {
         return;
     };
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     if view.win.inspector.wave.cue != Some(cue.id) {
         view.win.inspector.wave = WaveState {
             cue: Some(cue.id),
@@ -308,9 +312,12 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
             );
         });
     }
-    let sliced = |c: &Cue| seen(c).is_some_and(|s| !s.slices.is_empty());
     // The one count is for cues with no slices: a sliced cue's are its slices' own.
-    let whole: Vec<&Cue> = chosen.iter().filter(|c| !sliced(c)).collect();
+    let whole: Vec<&Cue> = {
+        let sent = |c: &Cue| seen(&view.win.sent.cue(view.out, c));
+        let sliced = |c: &Cue| sent(c).is_some_and(|s| !s.slices.is_empty());
+        chosen.iter().filter(|c| !sliced(c)).collect()
+    };
     if whole.len() < chosen.iter().count() && !chosen.many() {
         hold(ui, view, chosen, now);
         note(ui, view, strings::SLICES_NOTE, NOTE_WIDTH);
@@ -554,9 +561,8 @@ fn rate(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 /// The field a slice's count is typed in, over the count in the picture (`at`), as the macOS
 /// app's: it goes when it loses the keys.
 fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Option<f64>, at: Rect) {
-    let read = move |c: &Cue| {
-        let s = seen(c)?;
-        Some(match which {
+    let shown = seen(&view.win.sent.cue(view.out, chosen.first())).and_then(|s| {
+        Some(waveform::count_text(match which {
             Some(t) => {
                 s.slices
                     .iter()
@@ -564,8 +570,9 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
                     .play_count
             }
             None => s.last,
-        })
-    };
+        }))
+    });
+    let shown = shown.unwrap_or_default();
     let field = Entry::new(waveform::COUNT_WIDTH).small().centred();
     let place = Rect::from_center_size(
         at.center(),
@@ -577,7 +584,7 @@ fn slice_count(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, which: Opti
         view,
         chosen,
         strings::SLICE_COUNT,
-        move |c| read(c).map(waveform::count_text).unwrap_or_default(),
+        |_| shown.clone(),
         move |store, cue, text| {
             let n = slices::play_count(&text.replace('\u{221e}', "inf"))?;
             let change = match which {
@@ -623,7 +630,7 @@ fn picture(
         state.sound = sound;
         state.peaks = None;
         state.failed = false;
-        state.asked = None;
+        state.refused = 0;
     }
     let sounds = state.sound.is_some();
     let id = egui::Id::unique(("waveform", cue.id.0));
@@ -640,11 +647,14 @@ fn picture(
         dark: view.look.dark,
         empty: empty_words(store, cue, view.win.inspector.wave.failed),
     };
-    // The peaks for the stretch shown at this width.
+    // The peaks for the stretch shown at this width. Each read decodes a whole file and the engine
+    // queues a few: one is out at a time, and what is shown when it comes back is asked for then.
+    // None in Show Mode, whose show must not pay for it.
     let state = &view.win.inspector.wave;
     if sounds
+        && free
         && !state.failed
-        && state.asked.is_none()
+        && !view.win.inspector.wave_reading
         && view.bound
         && let Some((a, b)) = wave.view()
     {
@@ -657,9 +667,8 @@ fn picture(
                 && n == buckets
         });
         if !fresh {
-            let wanted = (cue.id, a, b, buckets);
-            view.win.inspector.wave.asked = Some(wanted);
-            ask(view, wanted);
+            view.win.inspector.wave_reading = true;
+            ask(view, (cue.id, a, b, buckets));
         }
     }
     let events = wave.show(ui, rect);
@@ -729,16 +738,22 @@ fn ask(view: &mut View<'_>, (cue, start, end, buckets): (CueId, f64, f64, u32)) 
             let Some(window) = app.window_mut(key) else {
                 return;
             };
+            window.inspector.wave_reading = false;
             let state = &mut window.inspector.wave;
             if state.cue != Some(cue) || state.sound != sound {
                 return;
             }
-            state.asked = None;
             match answer {
                 Ok(body) => {
                     if let Some(ResultData::Waveform(data)) = body.data {
                         state.peaks = Some(data);
                     }
+                }
+                Err(why)
+                    if why.code() == Some(ErrorCode::CommandRefused)
+                        && state.refused < MOST_REFUSED =>
+                {
+                    state.refused += 1;
                 }
                 Err(_) => state.failed = true,
             }
@@ -804,7 +819,7 @@ fn buttons(
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let previewing = view.doc.store.previewing.contains(&cue.id);
+            let previewing = view.doc.store.is_previewing(cue.id);
             let (icon, name) = if previewing {
                 (Icon::Stop, strings::STOP_PREVIEW)
             } else {
@@ -816,7 +831,7 @@ fn buttons(
                 } else {
                     TransportAction::Preview {
                         cue: cue.id,
-                        audition: false,
+                        audition: view.doc.store.always_audition(),
                     }
                 };
                 view.out.push(Do::Transport(vec![action]));

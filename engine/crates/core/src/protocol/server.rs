@@ -364,10 +364,21 @@ pub struct WorkspaceInfo {
     /// doc never saved. Absent from an engine that predates it: read as `null`.
     #[serde(default)]
     pub path_hash: Option<String>,
+    /// Copied from a template and never saved: not blank, though `dirty` may be false. Its
+    /// autosave is written as it opens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_template: bool,
     /// The show computer's name, for a workspace that is another computer's (NET-06; its `path`
     /// is `null`). Absent: one of this computer's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+}
+
+/// A doc's runtime `seq` once an action was handled there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocSeq {
+    pub doc: DocId,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -439,6 +450,10 @@ pub enum ResultData {
     /// `runtime` change the action made has a `seq` up to this one, so a client that has applied
     /// `seq` sees everything the action did (the broadcast can reach it after this result).
     Transport { seq: u64 },
+    /// Answer to `panic` and `hotkey`: as [`Self::Transport`], for every open doc. Of two actions in a doc,
+    /// the one with the higher `seq` was carried out later, whatever connections they came on and in
+    /// whatever order their answers arrive; with the same one, the later changed nothing.
+    Acted { docs: Vec<DocSeq> },
     /// Answer to `preferences` and `set_preferences`: the app preferences.
     Preferences {
         autosave_interval: u32,
@@ -1321,6 +1336,9 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_list: Option<CueListId>,
     pub previewing: Vec<CueId>,
+    /// Those of `previewing` a panic is fading out (`preview` with `fading`). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub previews_fading: Vec<CueId>,
     /// Cues started since they were last reset (their rows show a second colour if they have
     /// one); later changes come as `played` runtime changes. Absent: none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

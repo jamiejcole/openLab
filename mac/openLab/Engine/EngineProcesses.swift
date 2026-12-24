@@ -42,7 +42,7 @@ final class SystemEngineProcesses: EngineProcesses {
     private let watchStderr: Bool
     private var stderrWatcher: EngineStderrWatcher?
     private let stderrSink: @Sendable (String) -> Void
-    /// The engine's arguments; nil: the shipping engine's `--relaunch-app BUNDLE_ID`.
+    /// The engine's arguments; nil: the shipping engine's (`shippingArguments`).
     private let arguments: [String]?
     /// Added to the first start only (the test engine's `--open`s).
     private var firstSpawnArguments: [String]
@@ -105,7 +105,13 @@ final class SystemEngineProcesses: EngineProcesses {
         }
     }
 
-    /// `openlab-engine --relaunch-app BUNDLE_ID`, stdin/stdout on /dev/null, stderr appended to
+    /// It relaunches the app when that ends, and may share and join shows (NET-06) under this Mac's name:
+    /// nothing listens and nothing is joined until the operator asks for it.
+    static func shippingArguments(_ bundleID: String) -> [String] {
+        ["--relaunch-app", bundleID, "--collaboration", Host.current().localizedName ?? "Mac"]
+    }
+
+    /// `openlab-engine` with `shippingArguments`, stdin/stdout on /dev/null, stderr appended to
     /// `engine-stderr.log` (the app logs what lands there; /dev/null if the file cannot be made), in its own
     /// process group (a signal to the app's group does not reach it), no other descriptor
     /// inherited. Not `--watch-stdin`: the engine must outlive the app (it relaunches it).
@@ -152,7 +158,7 @@ final class SystemEngineProcesses: EngineProcesses {
             posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0)
         }
 
-        let args = [executable.path] + (arguments ?? ["--relaunch-app", bundleID]) + firstSpawnArguments
+        let args = [executable.path] + (arguments ?? Self.shippingArguments(bundleID)) + firstSpawnArguments
         let env = ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
         var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
         var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup($0) } + [nil]

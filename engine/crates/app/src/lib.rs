@@ -12,23 +12,28 @@
 //!   after an engine restart. What the UI reads and sends through.
 //! - [`ui`]: draws it.
 //!
-//! Beside them: [`cues`], [`rows`] and [`times`] (what the list shows and what edits it makes,
+//! Beside them: [`collab`] (what may be done in another computer's show), [`cues`], [`rows`] and [`times`] (what the list shows and what edits it makes,
 //! pure), [`prefs`] (what this computer remembers) and [`instance`] (one app at a time).
 
 pub mod addresses;
 pub mod applog;
 pub mod client;
+pub mod collab;
 pub mod cues;
+pub mod effects;
 pub mod fade_path;
 pub mod geometry;
 pub mod instance;
 pub mod levels;
+pub mod lists;
 /// The engine's own: the computer's offset from UTC, which std does not give.
 #[path = "../../engine/src/platform/local_time.rs"]
 pub mod local_time;
 pub mod message;
+pub mod notes_keeper;
 pub mod paste;
 pub mod prefs;
+mod press;
 pub mod processes;
 mod reattach;
 pub mod recent_check;

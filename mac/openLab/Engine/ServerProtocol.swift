@@ -49,12 +49,14 @@ enum WireBrokenReason: String, Hashable, Sendable, Codable, CaseIterable {
 }
 
 enum RuntimeChange: Sendable, Decodable {
-    /// `tailing`: the cue's effects still sound after it ended (absent: false).
+    /// `tailing`: the cue's effects still sound after it ended, whatever its state is now (absent: false).
     case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
-    case playhead(list: ModelID, cue: ModelID?)
-    case preview(cue: ModelID, active: Bool)
+    /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
+    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
+    /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
+    case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
     /// its second colour.
     case played(cue: ModelID, played: Bool)
@@ -89,10 +91,12 @@ enum RuntimeChange: Sendable, Decodable {
         case "playhead":
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
-                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
+                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
         case "preview":
             self = .preview(
-                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
+                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
+                fading: try c.decodeIfPresent(Bool.self, forKey: "fading") ?? false)
         case "played":
             self = .played(
                 cue: try c.decode(ModelID.self, forKey: "cue"), played: try c.decode(Bool.self, forKey: "played"))
@@ -200,7 +204,7 @@ struct EffectParam: Hashable, Sendable, Decodable {
     let key: String
     /// Numbers that share one are one control (`colour`: red, green, blue, drawn as a swatch).
     let group: String?
-    let range: Range
+    var range: Range
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -248,7 +252,11 @@ struct Snapshot: Sendable, Decodable {
     var problems: [CueProblems]
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
+    /// The list GO acts on (absent: the first that is not a cart).
+    var activeList: ModelID?
     var previewing: [ModelID]
+    /// Those of `previewing` a panic is fading out (absent: none).
+    var previewsFading: [ModelID]?
     /// Cues started since they were last reset (absent: none).
     var played: [ModelID]?
     /// Each Playlist group's next child (absent: none).
@@ -261,7 +269,9 @@ struct Snapshot: Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case revision, document, workspace, problems, playheads, previewing, played, warnings, auditioning
         case runtimeSeq = "runtime_seq"
+        case previewsFading = "previews_fading"
         case cueStates = "cue_states"
+        case activeList = "active_list"
         case groupWarnings = "group_warnings"
         case playlistNext = "playlist_next"
         case mediaDurations = "media_durations"
@@ -1209,6 +1219,9 @@ enum ResultData: Sendable, Equatable, Decodable {
     /// A transport action's answer: the workspace's runtime `seq` once it was handled; a client
     /// that has applied that `seq` has seen every change the action made.
     case transport(seq: UInt64)
+    /// The same for a `panic` or a `hotkey`, of every open workspace. Of two actions in one, the one with the
+    /// higher `seq` was carried out later, in whatever order the answers come.
+    case acted([DocSeq])
     /// NET-06: who may join the workspace from another computer.
     case collaboration(CollaborationState)
     /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
@@ -1292,6 +1305,7 @@ enum ResultData: Sendable, Equatable, Decodable {
                 routes: try c.decode([RouteEntry].self, forKey: "routes"),
                 stages: try c.decode([StageEntry].self, forKey: "stages"))
         case "sequence_span": self = .sequenceSpan(try c.decodeIfPresent(Double.self, forKey: "span"))
+        case "acted": self = .acted(try c.decode([DocSeq].self, forKey: "docs"))
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
         case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
         case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
@@ -1360,16 +1374,20 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
     /// The hash the engine names this doc's autosave by (a `recovery_entries` entry's
     /// `path_hash`); nil for a doc never saved, or from an engine that does not send it.
     let pathHash: String?
+    /// Never saved and made from a template: no show file holds what is in it, dirty or not.
+    let fromTemplate: Bool
     /// NET-06: the show computer's name, for a workspace that is another computer's; nil: ours.
     let host: String?
     enum CodingKeys: String, CodingKey {
         case doc, name, path, dirty, host
         case workspaceId = "workspace_id"
         case pathHash = "path_hash"
+        case fromTemplate = "from_template"
     }
 
     init(
         doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil,
+        fromTemplate: Bool = false,
         host: String? = nil
     ) {
         self.doc = doc
@@ -1378,6 +1396,7 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         self.path = path
         self.dirty = dirty
         self.pathHash = pathHash
+        self.fromTemplate = fromTemplate
         self.host = host
     }
 
@@ -1398,6 +1417,7 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         name = Self.shownName(stored: stored, path: path)
         dirty = try c.decode(Bool.self, forKey: .dirty)
         pathHash = try c.decodeIfPresent(String.self, forKey: .pathHash)
+        fromTemplate = try c.decodeIfPresent(Bool.self, forKey: .fromTemplate) ?? false
         host = try c.decodeIfPresent(String.self, forKey: .host)
     }
 }

@@ -6,8 +6,9 @@
 use std::path::PathBuf;
 
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome, PatchMappingEntry,
-    Request, ResultData, ServerMessage, TransportAction, WireResolution,
+    ClientMessage, DocSeq, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome,
+    PatchMappingEntry, Request, RequestId, ResultData, ServerMessage, TransportAction,
+    WireResolution,
 };
 use openlab_core::{Editor, Footprint};
 
@@ -179,6 +180,9 @@ impl Control {
     /// A client message: app-scope ones first, whoever sends them; the rest act on the doc the
     /// sender is bound to.
     fn client(&mut self, from: Addr, message: ClientMessage, to: &ReplyTx) -> Flow {
+        if matches!(message, ClientMessage::Goodbye { shutdown: true }) {
+            self.eng.quitting = true;
+        }
         let message = match self.app_scope(from, message, to) {
             Ok(flow) => return flow,
             Err(message) => message,
@@ -396,7 +400,7 @@ impl Control {
                     action: TransportAction::Panic,
                 } => {
                     self.panic_all();
-                    reply(to, ok(id, None));
+                    reply(to, self.acted(id));
                     Flow::Continue
                 }
                 // The app connection's "snapshot" is the workspace list.
@@ -720,7 +724,7 @@ impl Control {
             }
             ClientMessage::Panic { id } => {
                 self.panic_all();
-                reply(to, ok(id, None));
+                reply(to, self.acted(id));
             }
             ClientMessage::Hotkey {
                 id,
@@ -733,7 +737,7 @@ impl Control {
                     HotkeyPhase::Down => self.hotkey(&hotkey),
                     HotkeyPhase::Up => self.hotkey_released(&hotkey),
                 }
-                reply(to, ok(id, None));
+                reply(to, self.acted(id));
             }
             message => return Err(message),
         }
@@ -747,6 +751,25 @@ impl Control {
         to: &ReplyTx,
     ) -> Result<Flow, ClientMessage> {
         self.app_scope(Addr::App, message, to)
+    }
+
+    /// The answer to an action in every open doc, right after it: where each one's order of events
+    /// stands now.
+    fn acted(&self, id: RequestId) -> ServerMessage {
+        let docs = self.open_docs().map(|d| DocSeq {
+            doc: d.id,
+            seq: d.runtime_seq,
+        });
+        let data = ResultData::Acted {
+            docs: docs.collect(),
+        };
+        ServerMessage::Result {
+            id,
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(data),
+            }),
+        }
     }
 
     /// The OSC and plain-text state of the workspace in `doc`, for `osc_state`. `None`: OSC is

@@ -57,12 +57,30 @@ pub enum Kind {
         list: CueListId,
         name: String,
         cues: usize,
+        /// Another person can edit the show now, so it cannot be undone for sure.
+        last: bool,
+    },
+    /// Cues to delete that nobody could bring back, as another person can edit the show now, and
+    /// the list window they were chosen in.
+    DeleteForGood {
+        cues: Vec<CueId>,
+        window: Option<u64>,
     },
     /// A stage cues are on, with their names: asked over the settings window ([`sheet`]).
     DeleteStage {
         name: String,
         cues: Vec<String>,
     },
+    /// Whether to delete a template: asked over the window that manages them ([`sheet`]).
+    DeleteTemplate {
+        name: String,
+    },
+    /// Whether to replace a template: asked over the save sheet ([`sheet`]).
+    ReplaceTemplate {
+        name: String,
+    },
+    /// The sheet that saves the workspace as a template; the name is the question's text.
+    SaveTemplate(Box<super::templates::Saver>),
     /// Whether to run the open cue of the workspace that just opened.
     OpenCue {
         cue: CueId,
@@ -107,6 +125,9 @@ pub struct Question {
     pub text: String,
     /// The second field.
     pub second: String,
+    /// What stands before and after the numbers a renumbering gives.
+    pub prefix: String,
+    pub suffix: String,
     /// Why what was typed cannot be.
     pub problem: Option<&'static str>,
     /// An autosave whose Delete was pressed once.
@@ -120,6 +141,14 @@ impl Question {
         matches!(self.kind, Kind::PasteProperties { .. })
     }
 
+    /// It is asked because another person can edit the show now.
+    pub fn is_final_delete(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::DeleteForGood { .. } | Kind::DeleteList { last: true, .. }
+        )
+    }
+
     pub fn new(kind: Kind) -> Self {
         Self::with(kind, String::new())
     }
@@ -129,6 +158,8 @@ impl Question {
             kind,
             text,
             second: String::new(),
+            prefix: String::new(),
+            suffix: String::new(),
             problem: None,
             sure: None,
             new: true,
@@ -162,6 +193,7 @@ fn width(kind: &Kind) -> f32 {
         Kind::MissingFile(_) => 520.0,
         Kind::PasteProperties { .. } => 700.0,
         Kind::Recover { .. } => 380.0,
+        Kind::SaveTemplate(_) => super::templates::SAVE_WIDTH,
         k if alert(k).is_some() => ALERT_WIDTH,
         _ => PROMPT_WIDTH,
     }
@@ -184,7 +216,7 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         (20, 16, 16)
     } else if matches!(question.kind, Kind::QlabImport(_) | Kind::QlabNotes(_)) {
         (20, 18, 16)
-    } else if matches!(question.kind, Kind::MissingFile(_)) {
+    } else if matches!(question.kind, Kind::MissingFile(_) | Kind::SaveTemplate(_)) {
         (20, 16, 16)
     } else {
         (20, 20, 16)
@@ -199,7 +231,9 @@ pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
         egui::Align2::CENTER_TOP,
         egui::vec2(0.0, super::window::MENU_BAR),
     );
-    let escape = ctx.input(|i| i.key_pressed(Key::Escape));
+    // Esc is the replace question's while that is up over the save sheet.
+    let covered = matches!(&question.kind, Kind::SaveTemplate(s) if s.is_asking());
+    let escape = !covered && ctx.input(|i| i.key_pressed(Key::Escape));
     let modal = egui::Modal::new(egui::Id::unique("question"))
         .area(area)
         .frame(frame)
@@ -324,6 +358,20 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
             ],
             escape: Some(Reply::No),
         },
+        // Cancel first: a stray key must not lose cues for good.
+        Kind::DeleteForGood { .. } | Kind::DeleteList { last: true, .. } => AlertSpec {
+            message: if matches!(kind, Kind::DeleteForGood { .. }) {
+                strings::collab::DELETE_FINAL
+            } else {
+                strings::collab::DELETE_LIST_FINAL
+            }
+            .to_owned(),
+            buttons: vec![
+                cancel,
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
+            ],
+            escape: Some(Reply::No),
+        },
         Kind::DeleteList { cues, .. } => AlertSpec {
             message: strings::delete_list_text(*cues),
             buttons: vec![
@@ -339,6 +387,21 @@ fn alert(kind: &Kind) -> Option<AlertSpec> {
                 cancel,
                 (strings::action(super::actions::Action::Delete), Reply::Yes),
             ],
+            escape: Some(Reply::No),
+        },
+        // Cancel first: Return, which may be the show's, deletes nothing; nor does Esc, the
+        // panic's, take the question away.
+        Kind::DeleteTemplate { name } => AlertSpec {
+            message: strings::templates::delete_text(name),
+            buttons: vec![
+                cancel,
+                (strings::action(super::actions::Action::Delete), Reply::Yes),
+            ],
+            escape: None,
+        },
+        Kind::ReplaceTemplate { name } => AlertSpec {
+            message: strings::templates::replace_text(name),
+            buttons: vec![(strings::templates::REPLACE, Reply::Yes), cancel],
             escape: Some(Reply::No),
         },
         // As the save question: the action first, the way out without it, Cancel.
@@ -455,7 +518,7 @@ fn show_alert(ui: &mut Ui, title: &str, spec: &AlertSpec) -> Option<Reply> {
         }
     }
     if has_default
-        && ui.input(|i| i.key_pressed(Key::Enter))
+        && return_pressed(ui)
         && let Some((_, answer)) = spec.buttons.first()
     {
         reply = Some(answer.clone());
@@ -481,7 +544,11 @@ fn title(kind: &Kind) -> String {
         Kind::MovePlayhead => strings::MOVE_PLAYHEAD_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::DeleteForGood { cues, .. } => strings::collab::delete_title(cues.len()),
         Kind::DeleteStage { name, .. } => strings::settings::delete_stage_title(name),
+        Kind::DeleteTemplate { .. } => strings::templates::DELETE_TITLE.to_owned(),
+        Kind::ReplaceTemplate { .. } => strings::templates::REPLACE_TITLE.to_owned(),
+        Kind::SaveTemplate(_) => strings::templates::SAVE_TITLE.to_owned(),
         Kind::OpenCue {
             number, workspace, ..
         } => strings::open_cue_title(number, workspace),
@@ -497,6 +564,12 @@ fn title(kind: &Kind) -> String {
     }
 }
 
+/// Return answers a sheet, unless a pop-up of it is open: its menu has the key. Read before the
+/// pop-up is drawn, which closes it.
+pub(super) fn return_pressed(ui: &Ui) -> bool {
+    !super::controls::menu_open(ui.ctx()) && ui.input(|i| i.key_pressed(Key::Enter))
+}
+
 fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     if let Some(spec) = alert(&question.kind) {
         return show_alert(ui, &title(&question.kind), &spec);
@@ -505,13 +578,22 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         return cue_prompt(ui, question);
     }
     if let Kind::PasteProperties { .. } = question.kind {
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let enter = return_pressed(ui);
         let mut reply = None;
         paste_properties(ui, question, &mut reply, enter);
         return reply;
     }
     if let Kind::QlabImport(choices) = &mut question.kind {
         return super::qlab_import::contents(ui, choices);
+    }
+    if let Question {
+        kind: Kind::SaveTemplate(saver),
+        text,
+        new,
+        ..
+    } = question
+    {
+        return super::templates::save_sheet(ui, saver, text, new);
     }
     if let Kind::QlabNotes(notes) = &question.kind {
         return super::qlab_import::notes(ui, notes);
@@ -522,18 +604,18 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     let heading =
         egui::Label::new(RichText::new(title(&question.kind)).font(super::theme::bold(13.0)));
     ui.add(heading);
-    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let enter = return_pressed(ui);
     let mut reply = None;
     let kind = question.kind.clone();
     match &kind {
         Kind::Recover { entries } => recover(ui, question, entries, &mut reply),
         Kind::Renumber { .. } => {
-            field(ui, question, strings::RENUMBER_START, false);
-            field(ui, question, strings::RENUMBER_STEP, true);
+            renumber(ui, question);
             confirm(ui, question, &mut reply, enter);
         }
         Kind::RenameList { .. } => {
-            field(ui, question, strings::LIST_NAME, false);
+            let Question { text, new, .. } = question;
+            field(ui, strings::LIST_NAME, None, 200.0, text, new);
             confirm(ui, question, &mut reply, enter);
         }
         Kind::Problem { .. }
@@ -544,6 +626,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::Unsaved { .. }
         | Kind::Recovery { .. }
         | Kind::DeleteList { .. }
+        | Kind::DeleteForGood { .. }
         | Kind::DeleteStage { .. }
         | Kind::OpenCue { .. }
         | Kind::CloseCue { .. }
@@ -551,6 +634,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
         | Kind::MovePlayhead => {}
         Kind::QlabImport(_) | Kind::QlabNotes(_) | Kind::MissingFile(_) => {}
         Kind::PasteProperties { .. } => {}
+        Kind::SaveTemplate(_) | Kind::DeleteTemplate { .. } | Kind::ReplaceTemplate { .. } => {}
     }
     reply
 }
@@ -638,7 +722,7 @@ fn cue_prompt(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
             }
         });
     }
-    if ui.input(|i| i.key_pressed(Key::Enter)) {
+    if return_pressed(ui) {
         reply = Some(Reply::Yes);
     }
     reply
@@ -724,35 +808,8 @@ fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Rep
         egui::StrokeKind::Inside,
     );
     let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(1.0)));
-    // A list longer than the sheet shows its scroller, AppKit's legacy one: 15 points across
-    // beside the rows, its knob always drawn (PastePropertiesSheet.swift:105).
-    inside.spacing_mut().scroll = egui::style::ScrollStyle {
-        bar_width: 8.0,
-        bar_inner_margin: 4.0,
-        bar_outer_margin: 3.0,
-        foreground_color: true,
-        dormant_handle_opacity: 1.0,
-        active_handle_opacity: 1.0,
-        interact_handle_opacity: 1.0,
-        dormant_background_opacity: 0.0,
-        active_background_opacity: 0.0,
-        interact_background_opacity: 0.0,
-        fade: egui::style::ScrollFadeStyle {
-            strength: 0.0,
-            ..Default::default()
-        },
-        ..egui::style::ScrollStyle::solid()
-    };
-    // AppKit's grey knob in each appearance; the scroll area draws it in the widgets' ink.
-    let knob = egui::Color32::from_gray(if look.dark { 149 } else { 124 });
-    let widgets = &mut inside.visuals_mut().widgets;
-    for widget in [
-        &mut widgets.inactive,
-        &mut widgets.hovered,
-        &mut widgets.active,
-    ] {
-        widget.fg_stroke.color = knob;
-    }
+    // A list longer than the sheet shows its scroller (PastePropertiesSheet.swift:105).
+    super::controls::legacy_scroller(&mut inside, &look);
     ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(&mut inside, |ui| {
@@ -1065,20 +1122,46 @@ fn confirm(ui: &mut Ui, question: &Question, reply: &mut Option<Reply>, enter: b
     }
 }
 
-fn field(ui: &mut Ui, question: &mut Question, name: &str, second: bool) {
+/// The first number, the step and what stands round the numbers, their names in one column beside
+/// fields as wide as the macOS app's.
+fn renumber(ui: &mut Ui, question: &mut Question) {
+    let Question {
+        text,
+        second,
+        prefix,
+        suffix,
+        new,
+        ..
+    } = question;
+    for (name, text, new) in [
+        (strings::RENUMBER_START, text, new),
+        (strings::RENUMBER_STEP, second, &mut false),
+        (strings::RENUMBER_PREFIX, prefix, &mut false),
+        (strings::RENUMBER_SUFFIX, suffix, &mut false),
+    ] {
+        field(ui, name, Some(90.0), 150.0, text, new);
+    }
+}
+
+/// A named field; a `new` one takes the keys, its text selected.
+fn field(
+    ui: &mut Ui,
+    name: &str,
+    column: Option<f32>,
+    width: f32,
+    text: &mut String,
+    new: &mut bool,
+) {
     ui.horizontal(|ui| {
-        ui.label(name);
-        let text = if second {
-            &mut question.second
-        } else {
-            &mut question.text
-        };
-        let response = ui.add(TextEdit::singleline(text).desired_width(200.0));
+        let said = ui.label(name);
+        if let Some(column) = column {
+            ui.add_space((column - said.rect.width()).max(0.0));
+        }
+        let response = ui.add(TextEdit::singleline(text).desired_width(width));
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
-        if question.new && !second {
+        if std::mem::take(new) {
             response.request_focus();
             super::cue_list::select_all(ui.ctx(), response.id);
-            question.new = false;
         }
         super::cue_list::select_on_tab(&response);
     });

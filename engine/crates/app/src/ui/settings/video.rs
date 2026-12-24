@@ -416,7 +416,11 @@ fn remove_button(ui: &mut Ui, rect: Rect, said: &str) -> bool {
 
 /// Opens this computer's display settings.
 fn open_displays_settings(view: &mut View<'_>) {
-    let target = if cfg!(windows) {
+    // A unit test that types and clicks through this page presses its button too: nothing is
+    // to open on the computer it runs on.
+    let target = if cfg!(test) {
+        None
+    } else if cfg!(windows) {
         Some(("explorer", "ms-settings:display"))
     } else if cfg!(target_os = "macos") {
         Some((
@@ -552,10 +556,11 @@ pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
             let Some(stage) = stages.get(at) else {
                 return 0.0;
             };
+            let ui = &mut controls::keyed(ui, stage.id.0);
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("stage grip", stage.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&stage.name));
-            if let Some(to) = super::dropped_at(ui, &response, &rects, at) {
+            if let Some(to) = super::dropped_at(ui, &response, &rects, at, super::Along::Down) {
                 moved = Some((stage.id, to));
             }
             let field = words::row_field(words::COL_NAME, at);
@@ -808,12 +813,13 @@ pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
             let Some(route) = routes.get(at) else {
                 return 0.0;
             };
+            let ui = &mut controls::keyed(ui, route.id.0);
             let entry = entries.iter().find(|e| e.route == route.id);
             let row_h = Size::Small.field_height();
             rects.push(grip.union(*cross));
             let id = ui.make_persistent_id(("route grip", route.id.0));
             let response = super::grip(ui, *grip, id, &words::drag_to_move(&route.name));
-            if let Some(to) = super::dropped_at(ui, &response, &rects, at) {
+            if let Some(to) = super::dropped_at(ui, &response, &rects, at, super::Along::Down) {
                 moved = Some((route.id, to));
             }
             let field = words::row_field(words::COL_NAME, at);

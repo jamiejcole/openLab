@@ -161,6 +161,7 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
                 | ResultData::RecoveryEntries { .. }
                 | ResultData::LogTail { .. }
                 | ResultData::PreshowCheck(_)
+                | ResultData::Acted { .. }
                 | ResultData::Preferences { .. }
                 | ResultData::Osc { .. }
                 | ResultData::PatchMappings { .. }
@@ -192,6 +193,7 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
         playheads,
         active_list,
         previewing,
+        previews_fading,
         auditioning,
         played,
         playlist_next,
@@ -215,6 +217,7 @@ fn guest_snapshot(snapshot: Snapshot) -> Snapshot {
         playheads,
         active_list,
         previewing,
+        previews_fading,
         auditioning,
         played,
         playlist_next,

@@ -215,6 +215,8 @@ impl Control {
                 },
                 now,
             );
+            // An audition's MIDI patch may be on one that came or went.
+            cx.doc.warnings_dirty = true;
         });
         self.eng.outputs.pump();
     }

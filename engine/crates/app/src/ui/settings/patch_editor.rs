@@ -1,23 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The patch editor: a patch's name, how many cue outputs it has and its device over three tabs,
-//! the cue outputs' names, the routing matrix and the device outputs, with Unmute All and Done
-//! under them. Every value is the engine's; an edit goes to it, which puts a level within the
+//! the cue outputs with their names and effects, the routing matrix and the device outputs with
+//! theirs, with Unmute All and Done under them. Every value is the engine's; an edit goes to it, which puts a level within the
 //! workspace's limits.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, Align, Rect, ScrollArea, Stroke, StrokeKind, Ui, pos2, vec2};
 use openlab_core::{
     Command, DeviceOutputLevel, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS, OutputPatch, PatchCrosspoint,
-    PatchId, PatchOutput, PatchProperty, SILENCE_DB,
+    PatchId, PatchOutput, PatchPlace, PatchProperty, SILENCE_DB,
 };
 
 use super::{Form, patch_routing, set};
-use crate::strings::settings as words;
+use crate::client::Answer;
+use crate::effects::{self, Holder, Pairing};
+use crate::strings::{self, effects as fx, settings as words};
+use crate::ui::App;
 use crate::ui::controls::{self, Button, Segment, Size};
+use crate::ui::effect_window;
+use crate::ui::inspector::effects::{self as list, AddMenu, Area, Shape};
 use crate::ui::tool_window::{self, Tool, Which};
-use crate::ui::window::View;
+use crate::ui::window::{Do, View};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -28,8 +34,7 @@ pub enum Tab {
 }
 
 /// The editor's measures: its insets, the gap between its parts and the top row's, a title's gap
-/// over its control, the name, count and device widths, the tab box's content inset, a row title's
-/// width and the rows' gap, and a cue output name's least width.
+/// over its control, the name, count and device widths, and the tab box's content inset.
 const INSET_X: f32 = 14.0;
 const INSET_Y: f32 = 12.0;
 const GAP: f32 = 10.0;
@@ -42,10 +47,17 @@ const DEVICE_MOST: f32 = 360.0;
 const CONTENT_X: f32 = 15.5;
 const CONTENT_TOP: f32 = 14.0;
 const CONTENT_BOTTOM: f32 = 13.0;
-const ROW_TITLE: f32 = 124.0;
-const ROW_TITLE_GAP: f32 = 8.0;
-const NAME_ROW_GAP: f32 = 6.0;
-const NAME_LEAST: f32 = 180.0;
+/// An output's row: its height and the gap under it, the widths of its name (a quarter of what the
+/// page has over `OUTPUT_LEAST` more, up to a most) and of its two pop-ups, the gap between its
+/// parts, and that between the two pop-ups.
+const OUTPUT_ROW: f32 = 74.0;
+const OUTPUT_ROW_GAP: f32 = 6.0;
+const OUTPUT_NAME: f32 = 124.0;
+const OUTPUT_NAME_MOST: f32 = 220.0;
+const OUTPUT_LEAST: f32 = 460.0;
+const OUTPUT_MENUS: f32 = 124.0;
+const OUTPUT_GAP: f32 = 10.0;
+const MENUS_GAP: f32 = 6.0;
 const FOOT_GAP: f32 = 8.0;
 /// The routing's note wraps at 480 points of text.
 const NOTE_WIDTH: f32 = 480.0;
@@ -62,6 +74,12 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.settings.patch = None;
         return;
     };
+    // With the edits of its outputs' effects not answered yet, which a whole-list edit must keep.
+    let patch = match view.win.sent.patch(view.out, patch) {
+        Cow::Borrowed(_) => Cow::Borrowed(patch),
+        Cow::Owned(sent) => Cow::Owned(sent),
+    };
+    let patch = &*patch;
     let mut open = true;
     let title = words::patch_editor_title(&patch.name);
     let which = Which::part(Tool::PatchEditor, id.0.as_u128());
@@ -77,6 +95,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if view.win.settings.patch_fronted != Some(id) {
         view.win.settings.patch_fronted = Some(id);
         view.win.settings.patch_selected = None;
+        view.win.settings.patch_row = None;
         view.win.settings.patch_typing = None;
         super::to_front(ctx, view.win.key.0, which);
     }
@@ -632,70 +651,47 @@ fn routing(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     }
     let mut inside = super::part(ui, room, room);
     let edits = patch_routing::show(&mut inside, &mut view.win.settings, &look, &matrix);
-    for property in edits {
-        put(view, patch.id, property);
+    for (property, drag) in edits {
+        let Some(drag) = drag else {
+            put(view, patch.id, property);
+            continue;
+        };
+        // A fader is heard as it moves; the edits of one drag are one undo step.
+        let command = Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        };
+        let said = |app: &mut App, key, answer: Answer| {
+            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+                window.settings.say(strings::failure(&why));
+            }
+        };
+        view.out
+            .push(Do::SettingsThen(command, Some(drag), Box::new(said)));
     }
 }
 
-/// Cue Outputs: each cue output's name beside its title; an empty name shows its number.
+/// Cue Outputs: a row for each, with its name; an empty name shows its number.
 fn cue_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
-    let look = view.look;
-    let id = patch.id;
-    let field_h = Size::Regular.field_height();
-    let width = ui.max_rect().width();
+    let count = patch.outputs.len();
     ScrollArea::vertical()
-        .id_salt(("patch names", id.0))
+        .id_salt(("patch names", patch.id.0))
         .auto_shrink(false)
         .show(ui, |ui| {
             let mut form = Form::new(ui);
-            for (o, output) in patch.outputs.iter().enumerate() {
-                row_title(
-                    ui,
-                    &mut form,
-                    &words::cue_output_title(o),
-                    field_h,
-                    look.label,
-                );
-                let x = ROW_TITLE + ROW_TITLE_GAP;
-                let w = (width - x).max(NAME_LEAST);
-                let mut cell = form.cell(ui, x, w, field_h);
-                let name = words::output_name(o);
-                let field = cell.make_persistent_id(&name);
-                let state = &mut view.win.settings;
-                if let Some(value) = super::text(&mut cell, state, &name, &output.name, w) {
-                    put(
-                        view,
-                        id,
-                        PatchProperty::OutputName {
-                            output: o,
-                            value: value.trim().to_owned(),
-                        },
-                    );
-                }
-                let typing = matches!(&view.win.settings.draft, Some((d, _)) if *d == field);
-                if output.name.is_empty() && !typing {
-                    let line = Size::Regular.line();
-                    let at = form.y + (field_h - line) / 2.0;
-                    let top = form.y;
-                    form.y = at;
-                    let mut cell = form.cell(ui, x + 6.0, w - 12.0, line);
-                    let font = controls::font(Size::Regular);
-                    controls::label(&mut cell, &(o + 1).to_string(), font, look.faint, None);
-                    form.y = top;
-                }
-                form.y += field_h + NAME_ROW_GAP;
+            for output in 0..count {
+                let at = PatchPlace::Output { output };
+                output_row(ui, view, patch, &mut form, (at, count), view.look.label);
             }
             form.end(ui);
         });
 }
 
-/// Device Outputs: a title for each device output, red past the outputs this device has, under
-/// what keeps some of them from being heard.
+/// Device Outputs: a row for each, its title red past the outputs this device has, under what
+/// keeps some of them from being heard.
 fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
     let look = view.look;
     let reach = reach(view, patch);
-    let width = ui.max_rect().width();
-    let line = Size::Regular.line();
     ScrollArea::vertical()
         .id_salt(("patch device outputs", patch.id.0))
         .auto_shrink(false)
@@ -703,6 +699,7 @@ fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
             let mut form = Form::new(ui);
             if let Some(note) = reach.note() {
                 let font = controls::font(Size::Small);
+                let width = ui.available_width();
                 let h = form.words(ui, 0.0, width, &note, font, look.label_dim);
                 form.y += h + GAP;
             }
@@ -712,21 +709,218 @@ fn device_outputs(ui: &mut Ui, view: &mut View<'_>, patch: &OutputPatch) {
                 } else {
                     look.red
                 };
-                row_title(ui, &mut form, &words::device_output_title(d), line, colour);
-                form.y += line + GAP;
+                let at = PatchPlace::DeviceOutput { device_output: d };
+                let count = reach.columns() as usize;
+                output_row(ui, view, patch, &mut form, (at, count), colour);
             }
             form.end(ui);
         });
 }
 
-/// A row's title, its right edge at the title column's, centred on a row `height` high.
-fn row_title(ui: &mut Ui, form: &mut Form, text: &str, height: f32, colour: egui::Color32) {
-    let font = controls::font(Size::Regular);
-    let line = Size::Regular.line();
-    let width = controls::text_width(ui, text, Size::Regular).ceil();
+/// The row of the output `at`, of `count` on its side: its title, over a cue output's name; the
+/// menu that adds an effect over the pop-up that pairs it with the next; and its effects.
+fn output_row(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    patch: &OutputPatch,
+    form: &mut Form,
+    (at, count): (PatchPlace, usize),
+    colour: egui::Color32,
+) {
+    let width = ui.max_rect().width();
     let top = form.y;
-    form.y += (height - line) / 2.0;
-    let mut cell = form.cell(ui, (ROW_TITLE - width).max(0.0), width, line);
-    controls::label(&mut cell, text, font, colour, None);
-    form.y = top;
+    let whole = form.cell(ui, 0.0, width, OUTPUT_ROW).max_rect();
+    form.y = top + OUTPUT_ROW + OUTPUT_ROW_GAP;
+    // A patch may have 128 outputs: only the rows in view are drawn, and one past each edge, for
+    // Tab to go on to. A control that is not drawn loses the keys and what is typed in it, its drag
+    // or its menu, so the row with the keys is drawn wherever it is, and every row while a button
+    // is down or a menu open.
+    let in_view = ui.is_rect_visible(whole.expand2(vec2(0.0, OUTPUT_ROW)));
+    let held = view.win.settings.patch_row == Some(at)
+        || ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+        || egui::Popup::is_any_open(ui.ctx());
+    if !in_view && !held {
+        return;
+    }
+    let mut typing = false;
+    let Some(chain) = effects::chain(patch, at) else {
+        return;
+    };
+    let clip = ui.clip_rect();
+    // Known by its output: a row above it that goes moves no press to another row's control.
+    let keyed = &mut controls::keyed(ui, (at, "output"));
+    let number = effects::number_of(at);
+
+    let title = match at {
+        PatchPlace::Output { output } => words::cue_output_title(output),
+        PatchPlace::DeviceOutput { device_output } => words::device_output_title(device_output),
+    };
+    let line = Size::Regular.line();
+    let field_h = Size::Regular.field_height();
+    let name_w = (OUTPUT_NAME + (width - OUTPUT_LEAST) / 4.0)
+        .clamp(OUTPUT_NAME, OUTPUT_NAME_MOST)
+        .round();
+    let left =
+        |y: f32, h: f32| Rect::from_min_size(whole.min + vec2(0.0, y.round()), vec2(name_w, h));
+    let named = match at {
+        PatchPlace::Output { output } => patch.outputs.get(output),
+        PatchPlace::DeviceOutput { .. } => None,
+    };
+    let title_y = match named {
+        Some(_) => (OUTPUT_ROW - line - TITLE_GAP - field_h) / 2.0,
+        None => (OUTPUT_ROW - line) / 2.0,
+    };
+    let mut cell = super::part(keyed, left(title_y, line), clip);
+    let font = controls::font(Size::Regular);
+    controls::label(&mut cell, &title, font.clone(), colour, Some(name_w));
+    if let Some(output) = named {
+        let room = left(title_y + line + TITLE_GAP, field_h);
+        let mut cell = super::part(keyed, room, clip);
+        let name = words::output_name(number);
+        let field = cell.make_persistent_id(&name);
+        let state = &mut view.win.settings;
+        if let Some(value) = super::text(&mut cell, state, &name, &output.name, name_w) {
+            let value = value.trim().to_owned();
+            let output = number;
+            put(view, patch.id, PatchProperty::OutputName { output, value });
+        }
+        typing = view.win.settings.draft.holds(field);
+        if output.name.is_empty() && !typing {
+            let mut cell =
+                super::part(keyed, room.shrink2(vec2(6.0, (field_h - line) / 2.0)), clip);
+            let number = (number + 1).to_string();
+            controls::label(&mut cell, &number, font, view.look.faint, None);
+        }
+    }
+
+    let holder = Holder::Output(patch.id, at);
+    let pairing = effects::pairing(patch, at, count);
+    let second = pairing == Pairing::Second;
+    let locked = view.doc.edit_locked();
+    let owner = fx::place(at);
+    let menu_h = Size::Small.height();
+    let menus = Rect::from_min_size(
+        whole.min
+            + vec2(
+                name_w + OUTPUT_GAP,
+                ((OUTPUT_ROW - 2.0 * menu_h - MENUS_GAP) / 2.0).round(),
+            ),
+        vec2(OUTPUT_MENUS, menu_h),
+    );
+    let mut cell = super::part(keyed, menus, clip);
+    let menu = AddMenu {
+        width: OUTPUT_MENUS,
+        size: Size::Small,
+        locked: second,
+        owner: Some(&owner),
+        tip: None,
+    };
+    if let Some(id) = list::add_menu(&mut cell, view, holder, chain.effects.len(), &menu) {
+        effect_window::open(view, holder, id);
+    }
+    let below = menus.translate(vec2(0.0, menu_h + MENUS_GAP));
+    let mut cell = super::part(keyed, below, clip);
+    channels(&mut cell, view, patch, at, pairing);
+
+    let boxed = Rect::from_min_max(pos2(menus.right() + OUTPUT_GAP, whole.top()), whole.max);
+    let mut cell = super::part(keyed, boxed, clip);
+    let rows: Vec<list::Row<'_>> = (chain.effects.iter())
+        .map(|e| list::Row::of(e, Some(&owner)))
+        .collect();
+    let (through, short, long) = (
+        fx::through(number),
+        fx::own_unused(number),
+        fx::own_unused_whole(number),
+    );
+    let empty = if second { &through } else { fx::NONE_ON_OUTPUT };
+    let area = Area {
+        locked: locked || second,
+        reorder: true,
+        reveal: list::take_reveal(view, &rows),
+        unused: second.then_some((&*short, &*long)),
+        ..Area::new(Shape::Tiles, empty, OUTPUT_ROW)
+    };
+    if let Some(act) = list::rows_area(&mut cell, view, &rows, &area) {
+        list::carry_out(view, holder, act);
+    }
+
+    let row = &mut view.win.settings.patch_row;
+    if typing || controls::focus_in(ui, whole).is_some() {
+        *row = Some(at);
+    } else if *row == Some(at) {
+        *row = None;
+    }
+    if controls::tabbed_into(ui, whole) {
+        ui.scroll_to_rect(whole, None);
+    }
+}
+
+/// The pop-up that has an output processed by itself or together with the next; it says what that
+/// does to the next one's own effects.
+fn channels(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    patch: &OutputPatch,
+    at: PatchPlace,
+    pairing: Pairing,
+) {
+    let number = effects::number_of(at);
+    let next = number + 2;
+    let with = fx::with_output(number);
+    let shown = match pairing {
+        Pairing::Second => &with,
+        Pairing::First => fx::TWO_CHANNELS,
+        Pairing::Alone | Pairing::Last | Pairing::NextTaken => fx::ONE_CHANNEL,
+    };
+    let next_has_effects = effects::chain(patch, effects::beside(at, number + 1))
+        .is_some_and(|c| !c.effects.is_empty());
+    let enabled = pairing != Pairing::Second && !view.doc.edit_locked();
+    let mut picked = None;
+    let popup = ui
+        .add_enabled_ui(enabled, |ui| {
+            let width = Some(OUTPUT_MENUS);
+            controls::popup(ui, shown, width, Size::Small, false, |ui| {
+                let paired = pairing == Pairing::First;
+                if controls::menu_choice(ui, !paired, fx::ONE_CHANNEL).clicked() {
+                    picked = Some(1);
+                }
+                let can = matches!(pairing, Pairing::Alone | Pairing::First);
+                let two = if pairing == Pairing::Last {
+                    fx::TWO_CHANNELS.to_owned()
+                } else {
+                    fx::two_channels_with(next)
+                };
+                let choice = ui.add_enabled_ui(can, |ui| controls::menu_choice(ui, paired, two));
+                if choice.inner.clicked() {
+                    picked = Some(2);
+                }
+                let note = match pairing {
+                    Pairing::Last => Some(fx::LAST_ALONE.to_owned()),
+                    Pairing::NextTaken => Some(fx::next_taken(next)),
+                    Pairing::Alone if next_has_effects => Some(fx::pairing_keeps(next)),
+                    Pairing::First if next_has_effects => Some(fx::unpairing_returns(next)),
+                    _ => None,
+                };
+                if let Some(note) = note {
+                    controls::menu_separator(ui);
+                    let look = crate::ui::theme::Look::from(ui);
+                    controls::label(ui, &note, controls::font(Size::Small), look.label_dim, None);
+                }
+            })
+            .0
+        })
+        .inner;
+    popup.widget_info(|| {
+        let name = fx::channels_of(&fx::place(at));
+        let mut info = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, name);
+        info.current_text_value = Some(shown.to_owned());
+        info
+    });
+    let now = if pairing == Pairing::First { 2 } else { 1 };
+    if let Some(value) = picked.filter(|v| *v != now) {
+        view.edit(Command::SetPatchProperty {
+            id: patch.id,
+            property: PatchProperty::Channels { at, value },
+        });
+    }
 }

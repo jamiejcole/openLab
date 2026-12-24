@@ -118,6 +118,7 @@ fn snapshot() -> Snapshot {
         }],
         active_list: Some(list()),
         previewing: vec![cue_id(10)],
+        previews_fading: Vec::new(),
         played: vec![cue_id(10)],
         playlist_next: vec![PlaylistNextEntry {
             group: cue_id(12),
@@ -2193,6 +2194,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Preview {
                     cue: cue_id(10),
                     active: true,
+                    fading: false,
                 },
                 RuntimeChange::Played {
                     cue: cue_id(10),
@@ -2839,6 +2841,27 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_acted",
+        server(ServerMessage::Result {
+            id: rid(66),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::Acted {
+                    docs: vec![
+                        DocSeq {
+                            doc: DocId(0),
+                            seq: 42,
+                        },
+                        DocSeq {
+                            doc: DocId(2),
+                            seq: 7,
+                        },
+                    ],
+                }),
+            }),
+        }),
+    );
+    add(
         "result_sequence_span_unknown",
         server(ServerMessage::Result {
             id: rid(64),
@@ -3221,6 +3244,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             path_hash: Some("0123456789abcdef".into()),
+            from_template: false,
             host: None,
         },
         WorkspaceInfo {
@@ -3230,6 +3254,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            from_template: true,
             host: None,
         },
         // Another computer's show, joined from here.
@@ -3240,6 +3265,7 @@ fn workspace_list() -> Vec<WorkspaceInfo> {
             path: None,
             dirty: false,
             path_hash: None,
+            from_template: false,
             host: Some("Booth".into()),
         },
     ]
@@ -4482,7 +4508,16 @@ fn engine_actions_map_to_runtime_changes() {
         }),
         Some(RuntimeChange::Preview {
             cue: c,
-            active: true
+            active: true,
+            fading: false,
+        })
+    );
+    assert_eq!(
+        map(Action::PreviewFading { cue: c, at: 0 }),
+        Some(RuntimeChange::Preview {
+            cue: c,
+            active: true,
+            fading: true,
         })
     );
     assert_eq!(
@@ -5684,12 +5719,21 @@ fn extra_fixtures(add: &mut dyn FnMut(&str, Sample)) {
             },
         ]),
     );
+    add(
+        "runtime_preview_fading",
+        runtime(vec![RuntimeChange::Preview {
+            cue: cue_id(10),
+            active: true,
+            fading: true,
+        }]),
+    );
     let mut auditioning = snapshot();
     auditioning.auditioning = vec![c];
+    auditioning.previews_fading = vec![cue_id(10)];
     auditioning.workspace.settings.audition = AuditionOutputs {
         audio: AuditionOutput::Patch(patch_id(1)),
         video: AuditionVideo::Window,
-        midi: AuditionOutput::None,
+        network: AuditionOutput::Unchanged,
         ..AuditionOutputs::default()
     };
     add(
@@ -7727,6 +7771,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .collect(),
         active_list: Some(list()),
         previewing: ids.clone(),
+        previews_fading: Vec::new(),
         auditioning: ids.clone(),
         played: ids.clone(),
         playlist_next: groups

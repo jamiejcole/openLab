@@ -130,7 +130,7 @@ fn each_audition_output_can_be_set_and_undone_and_must_name_what_the_show_has() 
     let patch = AuditionOutput::Patch(patch_id(2));
     let after = round_trip(&ws, audition(AuditionRow::Audio { value: patch }));
     assert_eq!(after.settings.audition.audio, patch);
-    assert_eq!(after.settings.audition.timecode, AuditionOutput::Unchanged);
+    assert_eq!(after.settings.audition.timecode, AuditionOutput::None);
     for row in [
         AuditionRow::Timecode { value: patch },
         AuditionRow::Midi {
@@ -143,7 +143,7 @@ fn each_audition_output_can_be_set_and_undone_and_must_name_what_the_show_has() 
             value: AuditionVideo::Stage(stage_n(1).id),
         },
         AuditionRow::Video {
-            value: AuditionVideo::Window,
+            value: AuditionVideo::Unchanged,
         },
         AuditionRow::PatchCues {
             value: AuditionPatchCues::Unchanged,

@@ -201,6 +201,14 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(seq, 42)
     }
 
+    /// A panic's or a hotkey's answer names the runtime `seq` of every open workspace.
+    func testActedResultCarriesTheSeqOfEveryWorkspace() throws {
+        guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_acted")),
+            case .acted(let docs)? = ok.data
+        else { return XCTFail("result_acted") }
+        XCTAssertEqual(docs, [DocSeq(doc: "0", seq: 42), DocSeq(doc: "2", seq: 7)])
+    }
+
     /// A cue loaded to a time: how far into its action it stands, and a voice's file point beside it.
     func testLoadedProgressCarriesTheTimeIntoTheAction() throws {
         guard case .progress(let items, _, _) = try ServerMessage.decode(try Fixtures.text("server", "progress_loaded"))
@@ -545,10 +553,19 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .snapshot(let s) = try ServerMessage.decode(try Fixtures.text("server", "snapshot_auditioning"))
         else { return XCTFail("snapshot_auditioning") }
         XCTAssertEqual(s.auditioning?.count, 1)
+        XCTAssertEqual(s.previewsFading, s.previewing)
+        let fades = try Fixtures.text("server", "runtime_preview_fading")
+        guard case .runtime(_, let faded) = try ServerMessage.decode(fades),
+            case .preview(_, let still, let fading)? = faded.first
+        else { return XCTFail("runtime_preview_fading") }
+        XCTAssertTrue(still && fading)
         XCTAssertEqual(s.workspace.audition[.video], .window)
         XCTAssertEqual(s.workspace.audition[.midi], AuditionValue.none)
         XCTAssertEqual(s.workspace.audition[.network], .unchanged)
         XCTAssertEqual(s.workspace.audition[.patchCues], AuditionValue.none)
+        // A chosen stage is one of the show, where the audience sees it.
+        let front = AuditionOutputs(json: .object(["video": .object(["stage": .string("front")])]))
+        XCTAssertEqual(front.inShow, [.audio, .video])
         let edit = try JSONValue.parse(Fixtures.text("client", "command_set_workspace_setting_audition_audio"))
         let patch = try XCTUnwrap(edit?["command"]?["setting"]?["row"]?["value"]?["patch"]?.stringValue)
         XCTAssertEqual(edit?["command"], Command.setAudition(.audio, .patch(ModelID(patch))).json)
@@ -729,6 +746,7 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .workspaces(let listed) = try ServerMessage.decode(try Fixtures.text("server", "workspaces"))
         else { return XCTFail("workspaces") }
         XCTAssertEqual(listed.map(\.pathHash), ["0123456789abcdef", nil, nil])
+        XCTAssertEqual(listed.map(\.fromTemplate), [false, true, false])
         XCTAssertEqual(listed.map(\.host), [nil, nil, "Booth"], "the last is another computer's show")
         let closed = try ServerMessage.decode(#"{"type":"closed","doc":4}"#)
         guard case .closed(let d) = closed else { return XCTFail() }
@@ -817,6 +835,10 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(
             normalised(JSONValue.parse(try blend.json.text())),
             normalised(try Fixtures.json("client", "command_set_cue_blend_mode")["command"]))
+        let tick = EffectEdit.setFade("00000000-0000-0000-0000-000000000001", key: "brightness", true)
+        XCTAssertEqual(
+            normalised(tick.property(in: .picture)),
+            normalised(try Fixtures.json("client", "command_set_cue_edit_effects_set_fade")["command"]?["property"]))
         XCTAssertEqual(
             normalised(JSONValue.parse(try Command.setNewCuesAutoLoad(true).json.text())),
             normalised(try Fixtures.json("client", "command_set_workspace_setting_new_cues_auto_load")["command"]))

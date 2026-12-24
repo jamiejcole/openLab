@@ -88,20 +88,22 @@ pub fn title(store: &Store, cue: &Cue) -> String {
     }
 }
 
+/// The first of `cues` with this number, each group's cues after it.
+pub fn numbered<'c>(cues: &'c [Cue], number: &str) -> Option<&'c Cue> {
+    cues.iter().find_map(|c| {
+        if c.number.as_deref() == Some(number) {
+            Some(c)
+        } else {
+            numbered(c.children(), number)
+        }
+    })
+}
+
 pub fn by_number<'s>(workspace: &'s Workspace, number: &str) -> Option<&'s Cue> {
-    fn find<'c>(cues: &'c [Cue], number: &str) -> Option<&'c Cue> {
-        cues.iter().find_map(|c| {
-            if c.number.as_deref() == Some(number) {
-                Some(c)
-            } else {
-                find(c.children(), number)
-            }
-        })
-    }
     workspace
         .cue_lists
         .iter()
-        .find_map(|l| find(&l.cues, number))
+        .find_map(|l| numbered(&l.cues, number))
 }
 
 // Durations
@@ -888,6 +890,9 @@ struct Clipboard {
     cues: Vec<Cue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     source_dir: Option<String>,
+    /// Copied from this show on another computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote_show: Option<openlab_core::WorkspaceId>,
 }
 
 /// The cues as clipboard text. Their relative media paths mean the folder of the show they are
@@ -903,7 +908,9 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         .as_deref()
         .and_then(|p| std::path::Path::new(p).parent())
         .and_then(|p| p.to_str())
-        .map(str::to_owned);
+        .map(str::to_owned)
+        // Another computer's folder is no folder here.
+        .filter(|_| store.host.is_none());
     if cues.is_empty() {
         return None;
     }
@@ -911,8 +918,31 @@ pub fn copy(store: &Store, ids: &[CueId]) -> Option<String> {
         openlab_cues: CLIPBOARD_VERSION,
         cues,
         source_dir,
+        remote_show: store.host.as_ref().map(|_| store.workspace().id),
     })
     .ok()
+}
+
+/// Whether clipboard text is cues with files copied from a show on another computer, for a
+/// `store` that is not that show: the same path may be another file here, or none.
+pub fn is_foreign_files(store: &Store, text: &str) -> bool {
+    if text.len() > MAX_CLIPBOARD {
+        return false;
+    }
+    let Ok(clipboard) = serde_json::from_str::<Clipboard>(text) else {
+        return false;
+    };
+    let foreign = clipboard
+        .remote_show
+        .is_some_and(|show| show != store.workspace().id);
+    let mut left: Vec<&Cue> = clipboard.cues.iter().collect();
+    while let Some(cue) = left.pop() {
+        if foreign && cue.kind.media().is_some_and(|m| !m.as_str().is_empty()) {
+            return true;
+        }
+        left.extend(cue.children());
+    }
+    false
 }
 
 /// The edit that pastes clipboard text, where a new cue would go; `None` when it is not cues.
@@ -1001,22 +1031,6 @@ pub fn cycle_target_type(store: &Store, ids: &[CueId]) -> Option<Command> {
         Some(set(*id, CueProperty::KindFields { value }))
     });
     all(edits.collect())
-}
-
-/// The cue an operator means by a number, or else the first whose name holds the text.
-pub fn find(store: &Store, text: &str) -> Option<CueId> {
-    if text.is_empty() {
-        return None;
-    }
-    if let Some(cue) = by_number(store.workspace(), text) {
-        return Some(cue.id);
-    }
-    let text = text.to_lowercase();
-    store
-        .workspace()
-        .cues()
-        .find(|cue| name(store, cue).to_lowercase().contains(&text))
-        .map(|cue| cue.id)
 }
 
 // Typed values

@@ -64,7 +64,7 @@ impl ListSettings {
 
     /// The settings on a cue that does nothing else, its id the list's, to be judged or edited as
     /// a cue's are.
-    pub(crate) fn as_cue(&self, list: CueListId) -> Cue {
+    pub fn as_cue(&self, list: CueListId) -> Cue {
         Cue {
             notes: self.notes.clone(),
             notes_runs: self.notes_runs.clone(),

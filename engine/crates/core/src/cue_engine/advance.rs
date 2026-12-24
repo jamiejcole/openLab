@@ -21,6 +21,8 @@ impl CueEngine {
         // budget), a run's own progress (pre-wait, action end, post-wait) and devamp answers (at
         // most one per run), so this ends; the guard is a second line of defence against a bug
         // turning into a hung show.
+        // Those fading out first: a timed one that ends after them is then over, not fading.
+        self.end_panicked_previews(false, cx);
         self.end_timed_previews(cx);
         self.end_tails(cx);
         let mut steps = 0usize;
@@ -48,6 +50,9 @@ impl CueEngine {
             self.step(cue, at, cx);
             self.drain(cx);
         }
+        // A cue reached by a continue can have been panicked, its tail with a fade that ends
+        // within the horizon.
+        self.end_tails(cx);
     }
 
     fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {

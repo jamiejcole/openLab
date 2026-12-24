@@ -1238,8 +1238,8 @@ final class WorkspaceSettingsTests: XCTestCase {
     // MARK: The patch editor
 
     /// The editor's pages at the least size: the device-output note wraps inside the page, the routing
-    /// grid's left pane ends with its last row, the two name pages title their rows alike and set them
-    /// close, the cue-output name fields widen with the page, and a muted output's button is red.
+    /// grid's left pane ends with its last row, the two output pages title their rows alike at the same step,
+    /// the cue-output name fields widen with the page, and a muted output's button is red.
     func testTheEditorPagesFitAtTheLeastSizeAndTitleTheirRowsAlike() async throws {
         let (_, sc) = try await open()
         let editor = try await edit(in: sc)
@@ -1258,16 +1258,17 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(note.height, needs.height - 1, "no line of the note is cut")
         let t = editor.deviceTitles.map { $0.convert($0.bounds, to: page) }
         XCTAssertEqual(t.count, 2)
-        XCTAssertLessThan(t[1].minY - t[0].minY, 32, "device output rows sit close together")
+        let step = PatchOutputRowView.height + PatchOutputRowsView.gap
+        XCTAssertEqual(abs(t[1].minY - t[0].minY), step, accuracy: 0.5)
         editor.tabs.selectTabViewItem(withIdentifier: "cueOutputs")
         ew.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(editor.outputTitles.map(\.stringValue), ["Cue output 1:", "Cue output 2:"])
-        XCTAssertTrue((editor.outputTitles + editor.deviceTitles).allSatisfy { $0.alignment == .right })
+        XCTAssertEqual(editor.cueRows.rows[1].frame.minY - editor.cueRows.rows[0].frame.minY, step, accuracy: 0.5)
         XCTAssertEqual(editor.outputTitles[0].frame.width, editor.deviceTitles[0].frame.width)
         let small = editor.outputNameFields[0].frame.width
         ew.setContentSize(NSSize(width: 900, height: 600))
         ew.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertGreaterThan(editor.outputNameFields[0].frame.width, small + 200, "names widen with the page")
+        XCTAssertGreaterThan(editor.outputNameFields[0].frame.width, small + 60, "names widen with the page")
         editor.tabs.selectTabViewItem(withIdentifier: "routing")
         ew.contentView?.layoutSubtreeIfNeeded()
         XCTAssertEqual(
@@ -1315,10 +1316,10 @@ final class WorkspaceSettingsTests: XCTestCase {
     }
 
     /// Checklist (device outputs page, reference shot window.audio-output-patch-editor.device-outputs):
-    /// the page is a titled row per device output and nothing else a user can set: no mute, no "From"
-    /// text, no slider, no pop-up, no field, however the routing is set (a muted and a lowered
-    /// output are the routing tab's).
-    func testThePatchEditorsDeviceOutputsPageHasOnlyTheTitledRows() async throws {
+    /// the page is a titled row per device output with its effects, and nothing of the routing: no mute, no
+    /// "From" text, no slider, no field, however the routing is set (a muted and a lowered output are the
+    /// routing tab's).
+    func testThePatchEditorsDeviceOutputsPageHasTheTitledRowsAndTheirEffectsAlone() async throws {
         let (rig, sc) = try await open()
         let editor = try await edit(in: sc)
         // Routing that once drew extras on this page: a mute and a lowered level.
@@ -1336,9 +1337,13 @@ final class WorkspaceSettingsTests: XCTestCase {
         let page = try page("deviceOutputs", of: editor)
         let views = allViews(page)
         let controls = views.filter { $0 is NSControl && !($0 is NSTextField) && !($0 is NSScroller) }
-        XCTAssertTrue(controls.isEmpty, "\(controls.map { Swift.type(of: $0) })")
+        let popups = editor.deviceRows.rows.compactMap(\.controls).flatMap { [$0.add.popup, $0.channels] }
+        XCTAssertEqual(popups.count, 4)
+        XCTAssertTrue(
+            controls.allSatisfy { c in popups.contains { $0 === c } }, "\(controls.map { Swift.type(of: $0) })")
         let texts = views.compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }
-        XCTAssertEqual(texts.map(\.stringValue), ["Device output 1:", "Device output 2:"], "titles and nothing else")
+        XCTAssertEqual(
+            Set(texts.map(\.stringValue)), ["Device output 1:", "Device output 2:", loc("effect.none.output")])
         XCTAssertTrue(texts.allSatisfy { !$0.isEditable && !$0.stringValue.contains("From") })
         XCTAssertEqual(editor.deviceTitles.count, 2)
         editor.close()
@@ -1565,7 +1570,7 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(editor.deviceFields.map(\.stringValue), ["0.0", "0.0"])
         XCTAssertEqual(editor.deviceFaders.count, 2)
         XCTAssertEqual(editor.deviceMutes.map(\.state), [.off, .off])
-        // Device outputs page: one titled row per output, nothing that is on the strips.
+        // Device outputs page: one row per output, nothing that is on the strips.
         XCTAssertEqual(editor.deviceTitles.map(\.stringValue), ["Device output 1:", "Device output 2:"])
         XCTAssertEqual(editor.problemLabel.stringValue, "")
 

@@ -13,7 +13,10 @@ use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
 use super::actions::Action;
 use super::questions::Question;
 use super::theme::Look;
-use super::{App, alarm, cue_list, footer, inspector, masthead, menus, settings, sidebar, toolbar};
+use super::{
+    App, alarm, cue_list, footer, inspector, masthead, menus, remote_strip, settings, sidebar,
+    toolbar,
+};
 use crate::client::{Answer, Call, Doc, DocKey};
 use crate::cues::Field;
 use crate::prefs::Layout;
@@ -34,6 +37,11 @@ pub enum Do {
     /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
     /// undo step.
     Edit(Command, Option<String>),
+    /// The notes typed for cues, the first of them this one: what cannot be stored is kept in a
+    /// file and said.
+    Notes(Command, CueId, String),
+    /// Notes typed for a cue that is gone.
+    NotesLost(String),
     /// An edit of the workspace's settings, which Show Mode does not lock.
     Settings(Command),
     /// [`Do::Settings`] whose answer the caller looks at, a refusal included. The text joins
@@ -59,6 +67,8 @@ pub enum Do {
     ),
     /// Files were dropped on the window.
     Files(Vec<std::path::PathBuf>),
+    /// As [`Do::Files`], on the list window of this id.
+    FilesIn(u64, Vec<std::path::PathBuf>),
     /// The operator chose cues: the playhead goes with them when it is locked to them.
     Choose,
     /// Cues were chosen in a list window: its list's playhead goes with them.
@@ -72,8 +82,12 @@ pub enum Do {
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
     /// next edit or another cue, or the footer's with the inspector hidden.
     Refuse(String),
-    /// Takes the operator to a cue.
+    /// Only the show computer can do what was asked for: said where a remote window says it.
+    RefuseHostOnly,
+    /// Shows a cue in its list, selected. The playhead stays, so what GO fires next does too.
     Reveal(CueId),
+    /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
+    ChooseCue(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.
@@ -141,6 +155,7 @@ pub struct Window {
     /// A window of its own that takes this workspace's keys (a list window, the inspector's)
     /// had the system's keys in this pass.
     pub tool_has_keys: bool,
+    pub effect_windows: super::effect_window::State,
     /// Which of this workspace's windows of their own had the system's keys in this pass.
     pub front: Option<super::tool_window::Front>,
     /// A question waits over this window: keys in its other windows are taken as under it.
@@ -182,8 +197,9 @@ pub struct Window {
     /// `new_drag` as the list windows are told of it, and it as a list window is given it.
     pub carried: Option<super::carry::Carried>,
     pub foreign: Option<super::carry::Foreign>,
-    /// Where the Timecode Status window floats on the screen, and the list windows are.
-    pub float: Option<egui::Rect>,
+    /// Where the Timecode Status window and the template windows float on the screen, and the
+    /// list windows are.
+    pub float: Vec<egui::Rect>,
     pub list_rects: Vec<egui::Rect>,
     /// The empty tile of the cart shown that was chosen: where a new or pasted cue goes.
     pub chosen_tile: Option<CartPosition>,
@@ -193,6 +209,8 @@ pub struct Window {
     pub tile_held: Option<CueId>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
+    /// The list window drawn inside this one that the pointer is over: files let go go there.
+    pub(super) files_over: Option<u64>,
     /// The workspace status window is open; `status` is what it keeps.
     pub warnings_open: bool,
     pub status: super::status::State,
@@ -207,6 +225,14 @@ pub struct Window {
     pub midi_asked: bool,
     /// The audio input devices were asked for.
     pub inputs_asked: bool,
+    /// The templates, as the File menu lists them.
+    pub templates: super::templates::Menu,
+    /// How many typed values were refused here, and how many had been, the engine's refusals of
+    /// edits with them, before the press or the menu there is now ([`Self::note_refusals`]).
+    pub(super) refusals: u64,
+    pub(super) refusals_before: u64,
+    /// The footer has said that the default template could not be copied.
+    pub(super) told_template_fallback: bool,
     pub find: super::find::State,
     pub load_bar: super::load_bar::State,
     /// A list to show as soon as the engine has made it.
@@ -218,8 +244,8 @@ pub struct Window {
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
     /// next changes or another list is shown there.
     pub grid_refusal: Option<GridRefusal>,
-    /// The clipboard asked for is for Paste Properties.
-    pub paste_properties: bool,
+    /// The clipboard was asked for in this frame, at this time, for Paste Properties.
+    pub paste_properties: Option<(u64, f64)>,
     /// The playhead the selection was last brought to.
     pub(super) followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
@@ -241,12 +267,27 @@ pub struct Window {
     /// until a cue is chosen again, and the selection it was chosen over (noted once the list
     /// shown has selected its playhead's cue).
     inspected_list: Option<(CueListId, Option<Vec<CueId>>)>,
+    /// A list the operator has gone to in this frame: GO goes there with them.
+    pub go_to: Option<CueListId>,
+    /// Which of this workspace's windows the operator was in when last looked: a list window's
+    /// number, `None` the workspace window.
+    pub go_view: Option<u64>,
+    /// Where the GO button was last drawn.
+    pub go_button: egui::Rect,
     /// Notices seen, and when the newest of them came.
     pub notices_seen: u64,
     pub notice_at: f64,
     /// The footer's line of the newest copy into the show folder, and the copies seen.
     pub notice: Option<super::footer::Notice>,
     copies_seen: u64,
+    /// Refusals of another computer's show seen, and when the newest of them came.
+    refused_seen: u64,
+    pub refused_at: f64,
+    /// What the engine said of who may join, seen, and when the join code then said runs out.
+    collab_seen: u64,
+    pub code_ends: Option<f64>,
+    /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
+    pub behind: bool,
 }
 
 impl Window {
@@ -255,6 +296,7 @@ impl Window {
     pub fn drop_typed(&mut self) {
         self.inspector.cancel_typing();
         self.settings.cancel();
+        self.effect_windows.drop_typed();
     }
 
     pub fn new(doc: &Doc, layout: Layout) -> Self {
@@ -274,10 +316,11 @@ impl Window {
             keys_in: None,
             acting_in: None,
             tool_has_keys: false,
+            effect_windows: Default::default(),
             front: None,
             asking: false,
             fitted: std::collections::HashMap::new(),
-            inspector: inspector::State::default(),
+            inspector: inspector::State::of(doc.key),
             sent: super::sent::Sent::default(),
             // The Mac's time columns start counting up.
             elapsed: [true; 3],
@@ -293,12 +336,13 @@ impl Window {
             new_drag: None,
             carried: None,
             foreign: None,
-            float: None,
+            float: Vec::new(),
             list_rects: Vec::new(),
             chosen_tile: None,
             tile_under: None,
             tile_held: None,
             dropped: Vec::new(),
+            files_over: None,
             warnings_open: false,
             status: super::status::State::default(),
             about_open: false,
@@ -308,13 +352,17 @@ impl Window {
             midi_wait: None,
             midi_asked: false,
             inputs_asked: false,
+            templates: super::templates::Menu::default(),
+            refusals: 0,
+            refusals_before: 0,
+            told_template_fallback: false,
             find: super::find::State::default(),
             load_bar: super::load_bar::State::default(),
             show_list_when_made: None,
             awaited: super::awaited::Awaited::default(),
             grid_asked: None,
             grid_refusal: None,
-            paste_properties: false,
+            paste_properties: None,
             followed: None,
             head_removed: false,
             playhead_asked: HashMap::new(),
@@ -323,10 +371,18 @@ impl Window {
             flash_until: 0.0,
             placed: false,
             inspected_list: None,
+            go_to: None,
+            go_view: None,
+            go_button: egui::Rect::NOTHING,
             notices_seen: 0,
             notice_at: 0.0,
             notice: None,
             copies_seen: doc.store.copies_ended,
+            refused_seen: 0,
+            refused_at: f64::NEG_INFINITY,
+            collab_seen: 0,
+            code_ends: None,
+            behind: false,
         }
     }
 
@@ -334,6 +390,8 @@ impl Window {
     /// being worked on, so the selection stays where it is. True when it selected cues the operator just made: the
     /// playhead goes with them.
     pub fn sync(&mut self, doc: &Doc, held: bool, now: f64) -> bool {
+        // The inspector edits what is selected here, from a window of its own too.
+        let held = held || self.inspector.busy;
         let mut chose = false;
         let store = &doc.store;
         if let Some(made) = self
@@ -342,6 +400,7 @@ impl Window {
         {
             self.show_list(made);
             self.inspect_list(made);
+            self.go_to = Some(made);
         }
         if store.list(self.list).is_none()
             && let Some(first) = first_list(doc)
@@ -362,7 +421,7 @@ impl Window {
         let editing_gone = self
             .editing
             .as_ref()
-            .is_some_and(|e| store.cue(e.cue).is_none() || doc.show_mode());
+            .is_some_and(|e| store.cue(e.cue).is_none() || doc.edit_locked());
         if editing_gone {
             self.editing = None;
         }
@@ -392,7 +451,8 @@ impl Window {
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = store.playhead(self.list);
-        let locked = store.workspace().settings.lock_playhead;
+        // Another computer's playhead is the show's: the selection here and it leave each other be.
+        let locked = store.workspace().settings.lock_playhead && !doc.is_remote();
         if !self.placed {
             self.placed = true;
             self.head_removed = false;
@@ -434,6 +494,15 @@ impl Window {
             self.notices_seen = doc.notice_count;
             self.notice_at = now;
         }
+        if doc.refused_count != self.refused_seen {
+            self.refused_seen = doc.refused_count;
+            self.refused_at = now;
+        }
+        if store.collaboration_said != self.collab_seen {
+            self.collab_seen = store.collaboration_said;
+            let code = store.collaboration.as_ref().and_then(|c| c.code.as_ref());
+            self.code_ends = code.map(|c| now + f64::from(c.expires_in));
+        }
         if store.copies_ended != self.copies_seen {
             self.copies_seen = store.copies_ended;
             if let Some(report) = &store.copied {
@@ -462,10 +531,18 @@ impl Window {
             }
             None => self.selection.clear(),
         }
+        // The playhead moved by itself, the operator chose no cue: a list in the inspector stays.
+        if let Some((_, since)) = &mut self.inspected_list {
+            *since = None;
+        }
     }
 
-    /// Opens `list` in a window of its own, beside any already open.
+    /// Opens `list` in a window of its own, or brings the one it has to the front.
     pub fn open_list_window(&mut self, list: CueListId) {
+        if let Some(open) = self.list_windows.iter_mut().find(|w| w.list == list) {
+            open.front = true;
+            return;
+        }
         self.list_windows_made += 1;
         self.list_windows.push(super::list_window::ListWindow::new(
             self.list_windows_made,
@@ -519,6 +596,19 @@ impl Window {
         traded.map_or(self.list, |l| l.list)
     }
 
+    /// The list a view of this workspace shows: a list window's, or the workspace window's.
+    pub fn list_of_view(&self, view: Option<u64>) -> Option<CueListId> {
+        match view {
+            None => Some(self.own_list()),
+            Some(id) if self.acting_in == Some(id) => Some(self.list),
+            Some(id) => self
+                .list_windows
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.list),
+        }
+    }
+
     /// Selects cues of the shown list and brings the last into view. The caller moves the
     /// playhead ([`Do::Choose`]).
     pub fn select(&mut self, doc: &Doc, ids: &[CueId]) {
@@ -535,7 +625,7 @@ impl Window {
         let Some(c) = doc.store.cue(cue) else { return };
         // A cart draws no cells: an edit opened there would be unseen.
         let cart = doc.store.list(self.list).is_some_and(|l| l.is_cart());
-        if doc.show_mode() || cart || !field.is_typed(&doc.store, c) {
+        if doc.edit_locked() || cart || !field.is_typed(&doc.store, c) {
             return;
         }
         self.editing = Some(CellEdit {
@@ -556,7 +646,7 @@ impl Window {
         let selected = self.selected(doc);
         let cues: Vec<_> = selected.iter().filter_map(|id| store.cue(*id)).collect();
         let cart = store.list(self.list).is_some_and(|l| l.is_cart());
-        let here = !doc.show_mode() && !cart && self.acting_in.is_none();
+        let here = !doc.edit_locked() && !cart && self.acting_in.is_none();
         if one_for_all && here && field.is_typed_for(store, &cues) {
             self.layout.inspector = true;
             self.inspector.open(super::inspector::Tab::Basics);
@@ -566,6 +656,16 @@ impl Window {
 
     pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
         self.selection.in_order(&doc.store)
+    }
+
+    /// The press that opens a menu ends the typing, which the Mac's does not: a value refused by
+    /// it is still one typed as what the menu asks for begins.
+    pub(super) fn note_refusals(&mut self, ctx: &egui::Context, doc: &Doc) {
+        let pressing = ctx
+            .input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released());
+        if !pressing && !egui::Popup::is_any_open(ctx) {
+            self.refusals_before = self.refusals + doc.edits_refused;
+        }
     }
 }
 
@@ -589,6 +689,8 @@ pub struct View<'a> {
     pub recent: &'a [String],
     /// Cues were copied by this app since it started.
     pub copied: bool,
+    /// Connect to Show is on: no show of this computer is in Show Mode.
+    pub connect: bool,
     pub now: f64,
 }
 
@@ -599,6 +701,16 @@ impl View<'_> {
 
     pub fn edit(&mut self, command: Command) {
         self.out.push(Do::Edit(command, None));
+    }
+
+    /// What a view asks before it opens the settings, a patch's or a stage's editor: in another
+    /// computer's show they are that computer's alone, and the window says so.
+    pub fn refuses_settings(&mut self) -> bool {
+        let remote = self.doc.is_remote();
+        if remote {
+            self.out.push(Do::RefuseHostOnly);
+        }
+        remote
     }
 
     /// Carries out what a typed value makes, or says why it cannot be.
@@ -636,6 +748,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
         .frame(bar)
         .exact_size(MENU_BAR)
         .show(ui, |ui| menus::bar(ui, view));
+    if view.doc.is_remote() {
+        Panel::top("remote strip")
+            .frame(Frame::new())
+            .exact_size(remote_strip::HEIGHT)
+            .show_separator_line(false)
+            .show(ui, |ui| remote_strip::show(ui, view));
+    }
     // The footer is the window's own colour, 36 points high, as on the Mac.
     Panel::bottom("footer")
         .frame(plain)
@@ -700,6 +819,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .show_separator_line(false)
             .show(ui, |ui| sidebar::show(ui, view));
     }
+    view.win.go_button = egui::Rect::NOTHING;
     if masthead::shown(view) {
         Panel::top("masthead")
             .frame(plain)
@@ -744,7 +864,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
-        .show(ui, |ui| cue_list::show(ui, view));
+        .show(ui, |ui| {
+            remote_strip::as_last_seen(ui, view, cue_list::show)
+        });
 
     super::status::window(ui.ctx(), view);
     super::about::window(ui.ctx(), view);
@@ -753,6 +875,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::show_tools::windows(ui.ctx(), view);
     super::list_window::windows(ui.ctx(), view);
     inspector::window(ui.ctx(), view);
+    super::effect_window::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     super::midi::frame(view);
     if view.win.flash_until > view.now {
@@ -763,7 +886,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
 /// The window's title.
 pub fn title(doc: &Doc, win: &Window) -> String {
     let list = doc.store.list(win.list).map_or("", |l| l.name.as_str());
-    strings::window_title(doc.name(), list, doc.store.document.dirty, doc.show_mode())
+    strings::window_title(
+        &doc.titled(),
+        list,
+        doc.store.document.dirty,
+        doc.show_mode(),
+    )
 }
 
 /// The menu bar's height: on the Mac the menus are on the screen's own bar, here they take a
@@ -906,6 +1034,7 @@ pub(super) mod head_tests {
             playheads: Vec::new(),
             active_list: None,
             previewing: Vec::new(),
+            previews_fading: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),

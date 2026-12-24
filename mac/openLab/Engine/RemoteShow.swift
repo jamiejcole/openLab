@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import Foundation
+
+/// Why something asked for in another computer's show was not done, in words for its window. `code`: what the
+/// refusal rests on, so that it goes once that is over (`WorkspaceStore.stillHolds`); nil: it stays its time.
+struct RemoteRefusal: Equatable {
+    var code: ErrorCode?
+    var text: String
+}
+
+/// A show on another computer (NET-06, docs/protocol.md "Collaboration"): what may be done in it from
+/// here, and why not. The show computer decides; what is known to be refused is not sent, so the operator
+/// is told at once and nothing asked for while the link is down can happen later.
+extension WorkspaceStore {
+    /// The show is another computer's.
+    var isRemote: Bool { joined || remote != nil }
+
+    /// The show computer cannot be reached, or has not said yet what is allowed: what is shown is what it last was.
+    var isLinkDown: Bool { isRemote && remote?.link != .connected }
+
+    /// Why no cue can be edited here; nil: they can, as ever in a show of ours.
+    var editRefusal: ErrorCode? { refusal(lacking: .needsEdit) { $0.edit } }
+
+    /// Why nothing can be started, stopped or moved to here; nil: it can.
+    var controlRefusal: ErrorCode? { refusal(lacking: .needsControl) { $0.control } }
+
+    /// Why a cue's notes and flag cannot be changed here, which View alone allows; nil: they can. In Show
+    /// Mode they are locked, as they are on the show computer.
+    var noteRefusal: ErrorCode? {
+        guard isRemote, document?.showMode != true else { return isRemote ? .showModeViewOnly : nil }
+        return refusal(lacking: .noAccess) { $0.view }
+    }
+
+    private func refusal(lacking code: ErrorCode, _ has: (CollabRights) -> Bool) -> ErrorCode? {
+        guard isRemote else { return nil }
+        // Before the first `remote_show` nothing is known to be allowed.
+        guard let remote, remote.link == .connected else { return .hostUnreachable }
+        if has(remote.rights) { return nil }
+        return document?.showMode == true ? .showModeViewOnly : code
+    }
+
+    /// True with a reason, which the window then says; false with none.
+    func refuses(_ code: ErrorCode?) -> Bool {
+        guard let code else { return false }
+        tellRefusal(.engine(code: code, message: ""))
+        return true
+    }
+
+    /// Says why something asked of the show computer was not done.
+    func tellRefusal(_ error: EngineError) {
+        var code: ErrorCode?
+        if case .engine(let c, _) = error { code = c }
+        refused.send(RemoteRefusal(code: code, text: RemoteText.reason(error) ?? FailureText.detail(error)))
+    }
+
+    /// Whether a refusal shown is still true, now that the rights, the link or the show's mode may have changed.
+    /// One that tells what happened to a single press (too late, a file) stays true.
+    func stillHolds(_ code: ErrorCode?) -> Bool {
+        if code == .hostUnreachable { return isLinkDown }
+        if code == .needsEdit { return editRefusal == code }
+        if code == .needsControl { return controlRefusal == code }
+        if code == .noAccess { return noteRefusal == code }
+        if code == .showModeViewOnly { return document?.showMode == true && !isLinkDown }
+        return true
+    }
+
+    /// A file of the show computer's cannot be chosen from here: says so. False for a show of ours.
+    func refusesFiles() -> Bool {
+        guard isRemote else { return false }
+        refused.send(RemoteRefusal(text: loc("collab.files")))
+        return true
+    }
+
+    /// Another person can edit this show now, so what is added, deleted or moved cannot be undone. In
+    /// another computer's show its own operator always can.
+    var sharesEditing: Bool {
+        isRemote || collaboration?.guests.contains { $0.address != nil && $0.rights.edit } == true
+    }
+}
+
+/// The words of collaboration.
+enum RemoteText {
+    /// This openLab's version, as the engine it carries says it to another computer.
+    private static var ownVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"
+    }
+
+    /// Why the show computer, or the link to it, refused; nil: some other error.
+    static func reason(_ error: EngineError) -> String? {
+        switch error {
+        case .otherVersion(let version):
+            return String(format: loc("collab.refused.other_version"), version, ownVersion)
+        case .engine(let code, _): return ProblemText.text(for: "collab.refused.\(code.raw)")
+        default: return nil
+        }
+    }
+
+    /// The rights in force, for the footer: what may be done here now.
+    static func rights(_ state: RemoteShowState?, showMode: Bool) -> String {
+        guard let state, state.link == .connected else { return loc("collab.rights.linkDown") }
+        if showMode { return loc("collab.rights.showMode") }
+        switch (state.rights.edit, state.rights.control) {
+        case (false, false): return loc("collab.rights.view")
+        case (true, false): return loc("collab.rights.edit")
+        case (false, true): return loc("collab.rights.control")
+        case (true, true): return loc("collab.rights.all")
+        }
+    }
+
+    /// The strip at the top of another computer's show: whose it is, and how the link is.
+    /// `host`: its name as it fits there; nil: whole.
+    static func strip(_ state: RemoteShowState?, host: String? = nil) -> String {
+        guard let state else { return loc("collab.strip.joining") }
+        let key = state.link == .connected ? "collab.strip.connected" : "collab.strip.retrying"
+        return String(format: loc(key), host ?? state.host)
+    }
+
+    /// Why another computer's show closed here by itself: a headline and what to do.
+    static func ended(show: String, host: String, reason: RemoteLink.End) -> (title: String, detail: String) {
+        (
+            String(format: loc("collab.ended.title"), show, host),
+            String(format: loc("collab.ended.\(reason.rawValue)"), host)
+        )
+    }
+
+    /// A show file or a cue's file on the show computer as it can be shown here: what is outside the show
+    /// folder comes as `:/` and its name.
+    static func fileName(_ media: String) -> String { media.hasPrefix(":/") ? String(media.dropFirst(2)) : media }
+
+    /// `ABCDE-FGHJK`: a code is read and typed more easily in two halves.
+    static func code(_ code: String) -> String {
+        guard code.count == 10 else { return code }
+        return "\(code.prefix(5))-\(code.suffix(5))"
+    }
+
+    /// `9:05`: how long a code is still good for.
+    static func minutes(_ seconds: Int) -> String {
+        String(format: "%d:%02d", max(0, seconds) / 60, max(0, seconds) % 60)
+    }
+}
