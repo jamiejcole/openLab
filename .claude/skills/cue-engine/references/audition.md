@@ -22,7 +22,8 @@ A cue tried on outputs of its own (`settings.audition`) while the show runs. Sou
 - An auditioned control or Fade cue aimed at one, or at a group holding one, does nothing to it and says so (`AuditionInShow { by }`).
 - A cue started in the show, by anything and also when its run is over at once (`started`), ends its audition (`yield_to_show`): 50 ms fade, or at once if it does not sound. Its Audition Preview goes on.
 - A child auditioned on its own while its playlist plays in the show ends alone.
-- What an auditioned cue wants of the show's playheads waits in `Side::asks` until the auditions' part of the call is done (`handle_both`): a GoTo's move, and a Start's GO or a Load on a list, whose cue then begins in a further run of the auditions' engine in the same call. Pause All pauses what a waiting start then starts, as what the call had started already (`hold_waiting_starts`). Panic, Stop All, Reset All and a lost device drop the waiting starts and loads (`drop_waiting_starts`), Reset All the moves too.
+- What an auditioned cue wants of the show's playheads waits in `Side::asks` until the auditions' part of the call is done (`handle_both`): a GoTo's move, and a Start's GO or a Load on a list, whose cue then begins in a further run of the auditions' engine in the same call. Panic, Stop All, Reset All and a lost device drop the waiting starts and loads (`drop_waiting_starts`), Reset All the moves too.
+  - Pause All pauses what a waiting start then starts, as it does what the call had started already (`hold_waiting_starts`).
 - An auditioned Start of a list is an audition's GO on it if it is armed: none of the list's options, which act on the show (Q1905).
 - Arm, Disarm, Target and GoTo act on the show as usual; an auditioned GoTo and an audition's GO also say who moved the playhead (`playhead_move`), so GO goes to that list as after the show's.
 
