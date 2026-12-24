@@ -10,9 +10,12 @@
 
 mod common;
 
+use std::sync::{Arc, Mutex, mpsc};
+
 use common::{Rig, cue, cue_id};
-use openlab_app::client::{ClientEvent, Failure};
+use openlab_app::client::{Client, ClientEvent, Failure};
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+use openlab_app::session::Session;
 use openlab_app::supervisor::Alarm;
 use openlab_core::protocol::{ErrorCode, Request, TransportAction, WireCueState};
 use openlab_core::{Command, CueKind, Position};
@@ -86,6 +89,46 @@ fn a_workspace_is_made_edited_played_saved_and_closed() {
     let call = rig.client.close(doc, true);
     rig.worked(&call).unwrap();
     rig.until("it is closed", |r| r.client.docs().is_empty());
+}
+
+/// The app may draw between any two things the session tells it. Told one at a time, no workspace is
+/// ever there with its connection not up: its window would refuse the first edit or GO as if the
+/// engine were gone.
+#[test]
+fn a_workspace_is_never_there_before_its_connection_is_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let (told, news) = mpsc::channel();
+    let (go_on, taken_in) = mpsc::channel::<()>();
+    let turn = Mutex::new((told, taken_in));
+    // The session waits, after each thing it tells, until the app has taken it in.
+    let wake = Arc::new(move || {
+        let turn = turn.lock().unwrap();
+        if turn.0.send(()).is_ok() {
+            let _ = turn.1.recv();
+        }
+    });
+    let session = Session::start(common::launch(dir.path()), wake).unwrap();
+    let mut client = Client::new(session);
+    let mut asked = false;
+    for _ in 0..200 {
+        // An engine that does not come is told of again and again, so this ends too.
+        news.recv().expect("the session says more");
+        client.pump(0.0);
+        for doc in client.docs() {
+            assert!(client.is_bound(doc.key), "there, and not reachable");
+        }
+        if !client.docs().is_empty() {
+            break;
+        }
+        if client.is_connected() && !asked {
+            asked = true;
+            client.new_workspace();
+        }
+        go_on.send(()).unwrap();
+    }
+    assert_eq!(client.docs().len(), 1);
+    drop((go_on, news));
+    client.end(true);
 }
 
 /// The engine is killed while a show plays: an alarm, a new engine, and both windows back, the

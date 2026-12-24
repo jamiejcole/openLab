@@ -217,8 +217,6 @@ impl Rig {
         let before = self.client.docs().len();
         self.until("the workspace", |r| {
             r.client.docs().len() == r.client_listed().max(before).max(1)
-                // Its state comes just before its connection counts as up.
-                && r.client.docs().iter().all(|d| r.client.is_bound(d.key))
         });
         self.client.docs().last().unwrap().key
     }

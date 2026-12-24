@@ -32,6 +32,7 @@ GO, a hotkey and Esc take effect in the order pressed, however busy the engine i
 
 ## Layers
 - `session.rs`: the sockets, token and reconnect, on a thread of its own; `supervisor.rs` (pure) with `processes.rs` finds, starts, watches and replaces the engine from that thread.
+  - A connection being up and its `welcome` are one event (`Event::Welcomed`): the welcome makes the workspace's window, and the app may draw between two events, so a window apart from its link would refuse its first edit or GO as if the engine were gone.
   - A live engine (its run marker locked) that this app did not start is never ended, however it fails to answer: after 3 failed attempts in a row (no `welcome`, or refused, reset or closed: the engine closes connections over its handshake places, which any local program can hold) it is `Alarm::NotResponding` and the app keeps trying. The one engine ended is one started here that no connection reached and that missed its start deadline.
   - An engine lives while its run marker is locked (`processes.rs`). A marker that is there but cannot be opened (antivirus or backup software holding it, rights changed) says nothing: the engine instance lock (`openLab/engine.lock`) is tried and let go at once; held, or not to be opened, is a live engine (never a stop); free or missing is no engine, so a marker an unclean end left unopenable never blocks the next start.
 - `client.rs`: one app connection and one per workspace; requests give a `Call` to poll. `press.rs`: the order of what is fired, the only way to fire or stop.

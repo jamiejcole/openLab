@@ -911,6 +911,15 @@ impl Client {
                 self.events.push(ClientEvent::Ready { offer_recovery });
             }
             Event::Link { conn, epoch, link } => self.linked(conn, epoch, link),
+            Event::Welcomed {
+                conn,
+                epoch,
+                info,
+                welcome,
+            } => {
+                self.received(conn, *welcome);
+                self.linked(conn, epoch, Link::Connected(info));
+            }
             Event::Message { conn, message } => self.received(conn, *message),
             Event::Failed { conn, id, why } => {
                 self.press_unreadable((conn, id));
