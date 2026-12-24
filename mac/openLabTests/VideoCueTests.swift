@@ -1192,8 +1192,8 @@ final class VideoCueTests: XCTestCase {
 
     // MARK: Flow 6: tabs and icon
 
-    /// A Video cue's inspector has Basics, Triggers, I/O, Geometry and Time & Loops; several selected keep I/O, the stage
-    /// they share shown and set on all; the row draws the Video drawing.
+    /// A Video cue's inspector has Basics, Triggers, I/O, Geometry, Time & Loops and Video FX; several selected keep
+    /// I/O, the stage they share shown and set on all; the row draws the Video drawing.
     func testAVideoCueShowsBasicsTriggersIOGeometryAndTimeLoopsTabsAndItsKindIconInTheList() async throws {
         try await openVideoShow()
         click(Self.movie)
@@ -1201,7 +1201,7 @@ final class VideoCueTests: XCTestCase {
         await soon { inspector.cue?.id == Self.movie }
         XCTAssertEqual(
             inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "geometry", "timeLoops"])
+            ["basics", "triggers", "io", "geometry", "timeLoops", "videoFx"])
         XCTAssertEqual(Icon.drawing(shownBy: inspector.kindIcon.image), .kindVideo)
         for id in [Self.movie, Self.still, Self.empty, Self.long] {
             XCTAssertEqual(Icon.drawing(shownBy: cueCell(id, "status")?.images[4].image), .kindVideo, "\(id)")
