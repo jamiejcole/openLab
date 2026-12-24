@@ -92,7 +92,7 @@ struct FoundShow: Hashable, Sendable, Decodable {
 }
 
 /// How the search for shows goes, for when none is found.
-enum FindState: String, Hashable, Sendable, Decodable {
+enum ShowFindState: String, Hashable, Sendable, Decodable {
     case looking
     /// No answer for some seconds.
     case nothingFound = "nothing_found"

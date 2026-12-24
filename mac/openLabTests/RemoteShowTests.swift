@@ -314,7 +314,7 @@ final class RemoteShowTests: XCTestCase {
                 listHosts: { .success([]) }, forgetHost: { _ in .success(()) })
         }
 
-        func find(_ shows: [FoundShow], _ state: FindState = .looking) async {
+        func find(_ shows: [FoundShow], _ state: ShowFindState = .looking) async {
             found = FoundShows(shows: shows, state: state)
             await connect.lookOnce()
         }
@@ -411,9 +411,9 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertTrue(connect.foundLabel.isHidden)
         let before = addressFrame()
         for (state, words) in [
-            (FindState.noNetwork, "connect.found.noNetwork"), (.nothingFound, "connect.found.nothing"),
+            (.noNetwork, "connect.found.noNetwork"), (.nothingFound, "connect.found.nothing"),
             (.unavailable, "connect.found.unavailable"),
-        ] {
+        ] as [(ShowFindState, String)] {
             await search.find([], state)
             XCTAssertFalse(connect.foundLabel.isHidden)
             XCTAssertEqual(connect.foundLabel.stringValue, loc(words))

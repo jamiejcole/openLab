@@ -25,7 +25,7 @@ enum SessionEvent: Equatable, Sendable {
 /// What `find_shows` answered: the shows announced on the network by now, and how the search goes.
 struct FoundShows: Equatable, Sendable {
     var shows: [FoundShow] = []
-    var state = FindState.looking
+    var state = ShowFindState.looking
 }
 
 /// What `join_show` answered: the show, or the shows to choose one of (the code is used by then).

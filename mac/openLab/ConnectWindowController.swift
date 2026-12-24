@@ -202,7 +202,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         return show.known ? loc("connect.found.known") : nil
     }
 
-    static func words(for state: FindState) -> String {
+    static func words(for state: ShowFindState) -> String {
         switch state {
         case .looking: return loc("connect.found.looking")
         case .nothingFound: return loc("connect.found.nothing")

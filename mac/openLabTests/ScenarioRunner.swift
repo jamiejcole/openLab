@@ -159,7 +159,7 @@ final class ScenarioRunner {
         case receive(String)
         /// `{"find_state": "nothing_found"}`: Connect to Show finds no show any more, and its search is in that
         /// state (`looking`, `nothing_found`, `no_network`, `unavailable`).
-        case findState(FindState)
+        case findState(ShowFindState)
     }
 
     enum DeviceChange: String {
@@ -565,7 +565,7 @@ final class ScenarioRunner {
             let data = try JSONSerialization.data(withJSONObject: message, options: .sortedKeys)
             return .receive(String(decoding: data, as: UTF8.self))
         case "find_state":
-            guard let state = FindState(rawValue: try string("find_state")) else {
+            guard let state = ShowFindState(rawValue: try string("find_state")) else {
                 throw Failure(
                     "\"find_state\" must be \"looking\", \"nothing_found\", \"no_network\" or \"unavailable\"")
             }
