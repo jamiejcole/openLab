@@ -1049,11 +1049,12 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     @objc private func layoutPicked(_ sender: NSMenuItem) {
         guard let pick = sender.representedObject as? LayoutPick else { return }
         let typed = endTyping()
-        guard let row = shown?.first(where: { $0.id == pick.route }), let display = row.display,
-            pick.part != row.partial
-        else { return }
-        commit(row.id, after: typed) { [store] in
-            await store.setRouteDisplay(row.id, display: display, partial: pick.part)
+        commit(pick.route, after: typed) { [self] in
+            // Read as its turn comes: a display chosen just before is kept.
+            guard let row = rows().first(where: { $0.id == pick.route }), let display = row.display,
+                pick.part != row.partial
+            else { return .success(OkBody()) }
+            return await store.setRouteDisplay(row.id, display: display, partial: pick.part)
         }
     }
 
@@ -1483,9 +1484,15 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     @objc private func displayChosen(_ sender: NSPopUpButton) {
         let display = sender.selectedItem?.representedObject as? String
         let typed = endTyping()
-        guard let row = row(of: sender) else { return }
-        guard display != row.display else { return }
-        commit(row.id, after: typed) { [store] in await store.setRouteDisplay(row.id, display: display) }
+        guard let id = row(of: sender)?.id else { return }
+        commit(id, after: typed) { [self] in
+            // Compared as its turn comes: another display and the first again must end on the first. The
+            // same one chosen again keeps its layout.
+            guard let row = rows().first(where: { $0.id == id }), display != row.display else {
+                return .success(OkBody())
+            }
+            return await store.setRouteDisplay(id, display: display)
+        }
     }
 
     /// Shows or hides the route's guides: a view aid, kept by the engine while the workspace is
