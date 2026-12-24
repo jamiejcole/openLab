@@ -1439,7 +1439,8 @@ fn a_value_refused_in_a_remote_window_holds_back_no_close_and_no_quit() {
 }
 
 /// A host that says nothing is given three seconds in all, not three for the typing and three more
-/// for the window. The app's own clock for it is the computer's, so the test's is too.
+/// for the window: counted in the harness's waits of 20 ms each in which nothing came, of which
+/// three seconds hold 150 at the most.
 #[test]
 #[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
 fn a_silent_host_holds_a_close_and_a_quit_up_for_three_seconds_at_most() {
@@ -1449,13 +1450,12 @@ fn a_silent_host_holds_a_close_and_a_quit_up_for_three_seconds_at_most() {
         pair.laptop.click_at(row, NONE);
         let paused = pair.booth.pause_engine();
         pair.laptop.type_in(strings::NAME, "Overture");
-        let from = std::time::Instant::now();
+        let mut quiet = 0;
         pair.laptop.key_unanswered(CTRL, key);
         while !pair.laptop.h.state().windows().is_empty() && !pair.laptop.h.state().has_ended() {
             pair.laptop.frame();
-            pair.laptop.wait();
-            let took = from.elapsed().as_secs_f64();
-            assert!(took < 5.0, "{key:?} still waits after {took} s");
+            quiet += u32::from(!pair.laptop.wait());
+            assert!(quiet <= 160, "{key:?} still waits");
         }
         drop(paused);
     }
