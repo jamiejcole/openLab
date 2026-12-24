@@ -5141,7 +5141,12 @@ fn t12_a_long_list_name_is_cut_at_the_least_window() {
     for (text, rect) in names {
         if column.contains(rect.center()) {
             in_cell += 1;
-            assert!(rect.right() <= column.right() + 1.0, "{text} {rect}");
+            // The column's place goes by the system font's times, its width does not.
+            assert!(rect.width() <= column.width(), "{text} {rect}");
+            let over = drawn.iter().find(|(other, at)| {
+                !other.is_empty() && other != text && at.shrink(1.0).intersects(*rect)
+            });
+            assert!(over.is_none(), "{text} {rect} over {over:?}");
         } else if beside.y_range().contains(rect.center().y) {
             in_row += 1;
             assert!(rect.left() >= beside.right() && rect.right() <= clear.left());
