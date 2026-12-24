@@ -1025,15 +1025,10 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
 
     kill_engine(&mut s);
     s.until("its cues are stopped", |s| !s.store().is_playing());
-    // Pressed until the new engine has the show and takes one, which is heard of a little later.
-    let mut taken = false;
-    s.until("a GO is taken", |s| {
-        if !taken {
-            taken = s.h.state().client.is_bound(key);
-            s.key_unanswered(NONE, Key::Space);
-        }
-        s.store().is_playing()
-    });
+    // One press: a second, before the news of the first is in, would be a GO on the next cue.
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.key(NONE, Key::Space);
+    s.until("a GO is taken", |s| s.store().is_playing());
     s.settle();
     assert!(playing(&s, cue_id(102)), "the cue that stood by");
     assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
@@ -1047,7 +1042,7 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
     pick_list(&mut s, "Other");
     let row = s.row("b 1").center();
     s.click_at(row, NONE);
-    s.settle();
+    s.until("it stands by", |s| heads(s)[1] == Some(cue_id(101)));
     assert_eq!(on(&s), (Some(other), Some(other)));
     kill_engine(&mut s);
     s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
@@ -12108,7 +12103,7 @@ fn f7_starts_a_list_or_loads_a_cart_with_a_list_window_in_front_in_edit_and_show
             s.h.state_mut()
                 .client
                 .tell(key, Request::SetShowMode { on: show });
-            s.settle();
+            s.until("the mode", |s| s.store().document.show_mode == show);
             assert_eq!(s.store().state(cue).state, WireCueState::Idle);
             s.key(NONE, Key::F7);
             s.settle();
@@ -12128,7 +12123,7 @@ fn f7_starts_a_list_or_loads_a_cart_with_a_list_window_in_front_in_edit_and_show
         s.h.state_mut()
             .client
             .tell(key, Request::SetShowMode { on: false });
-        s.settle();
+        s.until("Edit Mode", |s| !s.store().document.show_mode);
         let mut triggers = settings_of(&s, owner).triggers;
         triggers.hotkey = None;
         s.edit(Command::SetCueListProperty {
