@@ -924,7 +924,7 @@ fn show_mode_locks_editing_and_opens_no_dialog() {
     }
     assert!(s.h.state().question().is_none());
     s.key(NONE, Key::Space);
-    assert!(s.store().is_playing());
+    s.until("the cue plays", |s| s.store().is_playing());
 }
 
 #[test]
@@ -5978,7 +5978,11 @@ fn with_movie_on_a_tile(frames: u16) -> Option<(Screen, std::path::PathBuf)> {
     show_new_cart(&mut s);
     let at = tile(&s, 2, 3).center();
     s.drop_files_at(at, std::slice::from_ref(&movie));
-    s.until("the movie's length", |s| s.store().durations.len() == 1);
+    // Told once without a length first, while the file is still being read.
+    s.until("the movie's length", |s| {
+        (s.store().durations.values()).any(|d| d.duration.is_some())
+    });
+    s.settle();
     Some((s, movie))
 }
 
