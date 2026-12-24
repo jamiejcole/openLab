@@ -191,7 +191,10 @@ impl Stills {
                 Some(ErrorCode::Unsupported | ErrorCode::NotFound) => StillTaken::Nothing,
                 // The link is down, the show in Show Mode, or a disk slow: what was here stays,
                 // and it is asked for when that changes or the cue is shown again.
-                _ => return,
+                _ => {
+                    preview.parts = StillParts::default();
+                    return;
+                }
             },
         };
         match taken {

@@ -137,7 +137,7 @@ final class RemoteStillsTests: XCTestCase {
             guard case .unchanged = await fetch(code) else { return XCTFail(code.raw) }
             XCTAssertNotNil(stills.image(of: place(1)), code.raw)
         }
-        guard case .none = await fetch(.unsupported) else { return XCTFail("unsupported") }
+        guard case .absent = await fetch(.unsupported) else { return XCTFail("unsupported") }
         XCTAssertNil(stills.image(of: place(1)))
     }
 

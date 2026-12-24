@@ -94,8 +94,8 @@ final class RemoteStills {
 
     enum Found {
         case picture(NSImage)
-        /// The file gives none.
-        case none
+        /// The file has none to give.
+        case absent
         /// Nothing new is known: what is here stays.
         case unchanged
     }
@@ -170,7 +170,7 @@ final class RemoteStills {
 
     private func drop(_ place: Place) -> Found {
         kept.removeAll { $0.place == place }
-        return .none
+        return .absent
     }
 
     private static func image(width: Int, height: Int, pixels: Data) -> NSImage? {
@@ -226,7 +226,7 @@ extension InspectorViewController {
             guard !Task.isCancelled, let self, self[keyPath: shown] == key else { return }
             switch found {
             case .picture(let image): thumbnail?.image = image
-            case .none: thumbnail?.image = nil
+            case .absent: thumbnail?.image = nil
             case .unchanged: break
             }
         }

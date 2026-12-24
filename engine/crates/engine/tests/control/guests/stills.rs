@@ -421,6 +421,33 @@ fn stepping_through_cues_reads_one_file_at_a_time_and_only_what_is_waited_for() 
     assert_eq!(state.made, ["a.png", "b.png"]);
 }
 
+/// A guest that asks for another picture before the last is made, on and on, keeps nobody else's
+/// waiting.
+#[test]
+fn a_guest_that_changes_its_mind_without_end_keeps_no_other_waiting() {
+    let mut p = pictures(&["a.png", "b.png", "c.png"]);
+    let (mut one, mut two) = (p.view(1), p.view(2));
+    let _gates = ["a.png", "b.png"].map(|name| p.studio.hold(name));
+    assert!(one.send(piece(1, None, 0), None));
+    p.until("a is being read", |p| p.studio.made() == ["a.png"]);
+    assert!(two.send(piece(3, None, 0), None));
+    let mut told = Vec::new();
+    for turn in 0..6 {
+        assert!(one.send(piece(1 + (turn + 1) % 2, None, 0), None));
+        p.until("the one before is ended", |p| {
+            answers(&mut one);
+            p.studio.0.lock().unwrap().at_once.0 == 0
+        });
+        p.r.wait(1000);
+        for _ in 0..20 {
+            p.r.s.tick();
+            p.r.s.wait_step();
+        }
+        told.extend(answers(&mut two));
+    }
+    assert!(matches!(&told[..], [(1, Outcome::Ok(_))]), "{told:?}");
+}
+
 /// All guests together get one piece in 20 ms, in turn, and a person's edits go on at their own
 /// pace beside them.
 #[test]

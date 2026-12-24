@@ -80,7 +80,8 @@ pub(super) struct Stills {
     next_ticket: u64,
     start_at: Option<Instant>,
     piece_at: Option<Instant>,
-    /// Who was answered last: the next one's turn is after it.
+    /// Who was answered last, or had a picture begun: the next one's turn is after it, so that one
+    /// who asks for another picture again and again keeps none waiting.
     turn: Option<GuestId>,
     abandoned: usize,
 }
@@ -272,7 +273,12 @@ impl Control {
             let Some((message, to)) = self.still_asked(guest) else {
                 continue;
             };
+            let begun = self.eng.guests.stills.next_ticket;
             let outlook = self.still_outlook(guest, message, now);
+            let stills = &mut self.eng.guests.stills;
+            if stills.next_ticket != begun {
+                stills.turn = Some(guest);
+            }
             let Some(seat) = self.eng.guests.seat(guest) else {
                 continue;
             };

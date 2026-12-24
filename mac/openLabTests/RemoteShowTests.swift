@@ -2043,9 +2043,10 @@ extension RemoteShowTests {
     ) {
         booth.end()
         booth = try await Computer("Booth", displays: "V1:1920x1080")
-        var media: URL!
+        var files: URL?
         let doc = try await booth.engine.open("Video") { folder in
-            media = folder.appendingPathComponent("media", isDirectory: true)
+            let media = folder.appendingPathComponent("media", isDirectory: true)
+            files = media
             try writeTestMedia(media.appendingPathComponent("clip.mov"), seconds: 4)
             try writeTestMedia(media.appendingPathComponent("still.png"), seconds: 0)
             try writeTestMedia(media.appendingPathComponent("card.jpg"), seconds: 0)
@@ -2061,7 +2062,7 @@ extension RemoteShowTests {
             try? await self.booth.engine.advance(seconds: 0)
             return [Self.movie, Self.still, Self.card].allSatisfy { remote.store.mediaDurations[$0]?.picture != nil }
         }
-        return (host, remote, media)
+        return (host, remote, try XCTUnwrap(files))
     }
 
     /// Selects the cue in the window and opens its Geometry tab.
