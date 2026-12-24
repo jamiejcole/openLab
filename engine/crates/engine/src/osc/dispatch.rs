@@ -50,6 +50,12 @@ pub trait OscShow {
     fn cue_exists(&self, id: CueId) -> bool;
     /// The value `/cue/{n}/{field}` reports; `None` when the cue has no such field.
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value>;
+    /// What writing `text` as the cue target of `id` sets ([`CueField::CueTargetNumber`] or
+    /// [`CueField::CueTargetId`]): a cue, list or cart, or `Some(None)` for none. `None`: refused, as
+    /// the cue takes no target, or not that one, or nothing is called so.
+    fn new_target(&self, _id: CueId, _field: CueField, _text: &str) -> Option<Option<CueId>> {
+        None
+    }
     /// Whether `id`'s kind has `field` to write (a duration only on Wait, Fade and Network cues).
     fn writable(&self, _id: CueId, _field: CueField) -> bool {
         true
@@ -200,6 +206,10 @@ pub enum CueField {
     TargetMode,
     /// The output patch a Fade or Reset cue aimed at a patch acts on, by unique id.
     PatchTargetId,
+    /// The cue, cue list or cart a cue is aimed at, by number and by unique id (QLab 5 manual
+    /// p. 462).
+    CueTargetNumber,
+    CueTargetId,
     /// A Network cue's fade: none (0), one value (1) or two (2) moving over its duration (QLab 5
     /// manual p. 555).
     FadeType,
@@ -398,6 +408,8 @@ impl CueField {
             Self::PathSmooth => "pathSmooth",
             Self::TargetMode => "targetMode",
             Self::PatchTargetId => "patchTargetID",
+            Self::CueTargetNumber => "cueTargetNumber",
+            Self::CueTargetId => "cueTargetID",
             Self::FadeType => "fadeType",
             Self::FadeFrom => "fadeFrom",
             Self::FadeTo => "fadeTo",
@@ -665,6 +677,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::PathSmooth),
     Verb::Field(CueField::TargetMode),
     Verb::Field(CueField::PatchTargetId),
+    Verb::Field(CueField::CueTargetNumber),
+    Verb::Field(CueField::CueTargetId),
     Verb::Field(CueField::FadeType),
     Verb::Field(CueField::FadeFrom),
     Verb::Field(CueField::FadeTo),
@@ -1377,13 +1391,39 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
                 }
                 return;
             }
-            match set_field(cue, field, args).filter(|_| show.writable(cue, field)) {
+            let command = match field {
+                CueField::CueTargetNumber | CueField::CueTargetId => {
+                    set_target(show, cue, field, args)
+                }
+                _ => set_field(cue, field, args).filter(|_| show.writable(cue, field)),
+            };
+            match command {
                 Some(_) if !show.writes_take_effect(cue, field) => {}
                 Some(command) => out.inputs.push(OscInput::Command(Box::new(command))),
                 None => bad(out),
             }
         }
     }
+}
+
+/// A cue target typed as a number (text, or a number as a cue number is) or as an id.
+fn set_target(
+    show: &dyn OscShow,
+    cue: CueId,
+    field: CueField,
+    args: &[OscType],
+) -> Option<Command> {
+    let [arg] = args else { return None };
+    let text = match field {
+        CueField::CueTargetNumber => cue_number_arg(arg)?,
+        _ => string_arg(arg)?,
+    };
+    Some(Command::SetCueProperty {
+        id: cue,
+        property: CueProperty::Target {
+            value: show.new_target(cue, field, &text)?,
+        },
+    })
 }
 
 fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
@@ -1414,13 +1454,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
             runs: Vec::new(),
         }),
         CueField::Number => {
-            let text = match arg {
-                OscType::String(s) => s.clone(),
-                OscType::Int(i) => i.to_string(),
-                OscType::Long(i) => i.to_string(),
-                OscType::Float(_) | OscType::Double(_) => format_number(number_arg(arg)?),
-                _ => return None,
-            };
+            let text = cue_number_arg(arg)?;
             Command::SetCueNumbers {
                 numbers: vec![NumberAssignment {
                     id: cue,
@@ -1523,6 +1557,8 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
             ),
         ),
         CueField::PreservePitch => kind_field("preserve_pitch", json!(flag_arg(arg)?)),
+        // Looked up in the show: `set_target`.
+        CueField::CueTargetNumber | CueField::CueTargetId => return None,
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded
@@ -1540,6 +1576,17 @@ fn string_arg(arg: &OscType) -> Option<String> {
         OscType::String(s) => Some(s.clone()),
         _ => None,
     }
+}
+
+/// A cue number: text, or a number as its text.
+fn cue_number_arg(arg: &OscType) -> Option<String> {
+    Some(match arg {
+        OscType::String(s) => s.clone(),
+        OscType::Int(i) => i.to_string(),
+        OscType::Long(i) => i.to_string(),
+        OscType::Float(_) | OscType::Double(_) => format_number(number_arg(arg)?),
+        _ => return None,
+    })
 }
 
 /// A finite number from any numeric argument.

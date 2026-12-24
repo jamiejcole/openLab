@@ -2315,33 +2315,47 @@ fn a_qlab_lists_own_settings_and_triggers_import() {
     );
 }
 
-/// A cue aimed at a cue list has no target here, and its note says why; one aimed at a cue the file
-/// lacks is told apart from it.
+/// Start, Fade and Target cues aimed at a cue list or a cart keep that target, with no note; one
+/// aimed at what the file lacks has none, and its note says so.
 #[test]
-fn a_cue_aimed_at_a_cue_list_is_noted_as_such_and_not_as_missing_from_the_file() {
+fn cues_aimed_at_a_cue_list_or_a_cart_arrive_with_that_target_and_no_note() {
     let mut cues = Archive::new();
-    let to_list = cues.string("list-1");
-    let a = qcue(
+    let aim = |cues: &mut Archive, class: &str, id: &str, at: &str, more: &[(&str, V)]| {
+        let at = cues.string(at);
+        let mut fields = vec![("cueTargetUniqueID", at)];
+        fields.extend(more.iter().cloned());
+        qcue(cues, class, id, &fields)
+    };
+    let start = aim(&mut cues, "StartCue", "a", "list-1", &[]);
+    let fade = aim(&mut cues, "FadeCue", "b", "list-2", &[]);
+    let lost = aim(&mut cues, "StartCue", "c", "gone", &[]);
+    let number = cues.string("E");
+    let target = aim(
         &mut cues,
-        "StartCue",
+        "TargetCue",
+        "d",
         "a",
-        &[("cueTargetUniqueID", to_list)],
+        &[("targetCueNumber", number)],
     );
-    let to_none = cues.string("gone");
-    let b = qcue(
-        &mut cues,
-        "StartCue",
-        "b",
-        &[("cueTargetUniqueID", to_none)],
-    );
-    let lists = vec![("Main", vec![], vec![a, b]), ("Effects", vec![], vec![])];
+    let effects = vec![("groupMode", V::Int(0)), ("number", number)];
+    let lists = vec![
+        ("Main", vec![], vec![start, fade, lost, target]),
+        ("Effects", effects, vec![]),
+        ("Spots", vec![("groupMode", V::Int(5))], vec![]),
+    ];
     let file = qlab_file_with("targets", Archive::new(), None, cues, lists);
     let import = read(&file).unwrap();
-    let detail = |id: &str| {
-        let notes = &import.report.notes;
-        let note = notes.iter().find(|n| n.qlab_id.as_deref() == Some(id));
-        note.unwrap().detail.clone()
-    };
-    assert!(detail("a").contains("cannot target yet"), "{}", detail("a"));
-    assert!(detail("b").contains("not in the file"), "{}", detail("b"));
+    let notes: Vec<_> = (import.report.notes.iter())
+        .filter(|n| n.kind == QlabNoteKind::Target)
+        .map(|n| (n.qlab_id.clone(), n.detail.contains("not in the file")))
+        .collect();
+    assert_eq!(notes, [(Some("c".to_owned()), true)]);
+    let (ws, _) = import.finish(&[], QlabCueAction::Placeholder, list_id(99));
+    let list = |n: usize| Some(ws.cue_lists[n].id.as_target());
+    let kinds: Vec<_> = ws.cue_lists[0].cues.iter().map(|c| &c.kind).collect();
+    assert_eq!(kinds[0].target(), list(1));
+    assert_eq!(kinds[1].target(), list(2));
+    assert_eq!(kinds[2].target(), None);
+    assert_eq!(kinds[3].target(), Some(ws.cue_lists[0].cues[0].id));
+    assert_eq!(kinds[3].new_target(), list(1));
 }

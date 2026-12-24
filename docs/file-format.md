@@ -138,7 +138,9 @@ cue, and the cue shows as broken where it cannot run.
 
 Valid targets: a Fade cue targets an Audio, Video, Text or Group cue; a Devamp cue targets an Audio cue or a
 Playlist group; a Target cue targets a cue that targets a cue, other than a Fade; every other
-targeting cue may target any cue except itself.
+targeting cue may target any cue except itself. A target may also be the `id` of a cue list or cart of
+the workspace (QLab 5 manual p. 134), for every targeting cue but a Devamp and a Target cue; a cue with
+that id comes first.
 
 ## 4. The workspace
 
@@ -395,7 +397,7 @@ Option on macOS).
 - **Crosspoint** `{"input": file channel, "output": cue output, "db": level, "mute": bool}`. In a
   Fade cue's levels a crosspoint has no `mute`.
 - **Blend mode** (VID-10): how a Video or Text cue's picture blends with what is below it on its stage, one of `"normal"`, `"darken"`, `"multiply"`, `"color_burn"`, `"linear_burn"`, `"lighten"`, `"screen"`, `"color_dodge"`, `"add"`, `"overlay"`, `"soft_light"`, `"hard_light"`, `"vivid_light"`, `"linear_light"`, `"pin_light"`, `"hard_mix"`, `"difference"`, `"exclusion"`, `"subtract"`, `"divide"`, `"hue"`, `"saturation"`, `"color"`, `"luminosity"`. Drawn by the stage host.
-- A **target** is a cue id or `null` (not yet chosen; the cue shows as broken until set).
+- A **target** is a cue id, the id of a cue list or cart, or `null` (not yet chosen; the cue shows as broken until set).
 - **Effects** (AUD-16, VID-10): an array of effects in the order they are applied. A sound's (`effects`) are on an Audio, Mic, Video or Fade cue and on an output of a patch (§4.4); a picture's (`picture_effects`) are on a Video, Text or Fade cue. An array holds effects of one of the two. A cue plays through its own sound's, then through those of the patch outputs it goes to: a cue output's before the patch's levels, mutes and crosspoints, a device output's after those and before its own level, mute and solo. A picture's are drawn on its stage. An **effect** is `{"id": UUID, "on": bool, "kind": string, "params": object}`:
   - `id` is unique within its array only. A copy of a cue keeps its effects' ids, so a Fade cue, which names its target's effects by them, finds them in the original and in the copy.
   - `on` false passes it over with its settings kept (absent: true).
@@ -437,7 +439,7 @@ Option on macOS).
 
 | Field | Type | Meaning |
 |---|---|---|
-| `target` | target | An Audio, Video or Group cue (fading a group moves each cue with sound in it, at any depth, relative to its own level; never a picture). |
+| `target` | target | An Audio, Video or Group cue, or a cue list or cart (fading a group or a list moves each cue with sound in it, at any depth, relative to its own level; never a picture). Where this table says a Group target, a list is one too. |
 | `duration` | seconds | |
 | `curve` | Fade cue curve | §5.2. Read when the Fade's action starts. |
 | `levels.master_db` | level or `null` | `null` = leave the master alone. |
@@ -467,16 +469,16 @@ Option on macOS).
 
 | Type | Extra fields | Action |
 |---|---|---|
-| `start` | `target` | Starts the target. |
-| `stop` | `target` | Stops the target at once. |
+| `start` | `target` | Starts the target: a GO on a cue list, a load of a cart's cues. |
+| `stop` | `target` | Stops the target at once; of a list, all that runs in it but this cue (`pause` and `reset` likewise). |
 | `pause` | `target` | Pauses the target. |
-| `load` | `target`, `load_to_time` (seconds, -86400 to 86400) | Loads the target, cued to `load_to_time`. A negative time counts back from the target's end (pre-wait and action); further back than its start, or with no known end, it loads to the start. |
+| `load` | `target`, `load_to_time` (seconds, -86400 to 86400) | Loads the target, cued to `load_to_time`: of a list the cue standing by, of a cart its cues. A negative time counts back from the target's end (pre-wait and action); further back than its start, or with no known end, it loads to the start. |
 | `reset` | `target`, `target_type`, `target_patch` | Returns the target to its saved state. `target_type` and `target_patch` as a Fade's (CT-15): aimed at a patch, it puts that patch's saved levels back at once (ending a Fade of it where it is) and stops no cue; `null` is broken (`no_target`), a patch the workspace lacks warns `PatchMissing` and is broken. Its patch's device missing does not break it. |
 | `devamp` | `target`, `start_next_cue` (bool), `stop_target_when_slice_ends` (bool), `devamp_mode` (`"current_slice"` \| `"looping_cue"`) | Leaves the target's loop at the end of the pass; semantics in skill `cue-engine`. Target must be an Audio cue, a Video cue or a Playlist group. |
-| `go_to` | `target` | Moves the playhead to the target; nothing starts. |
-| `arm` | `target` | Arms the target. |
+| `go_to` | `target` | Moves the playhead to the target; nothing starts. A cue list becomes the one GO acts on, its playhead as it was; a cart: nothing. |
+| `arm` | `target` | Arms the target; of a list, its own `settings.armed` (`disarm` likewise). |
 | `disarm` | `target` | Disarms the target. |
-| `target` | `target`, `new_target` (cue id or `null`) | Gives the target a temporary target, `new_target`, until the target is reset, Reset All or the show is reopened; never written to the file. `target` must be a cue that acts on a cue, other than a `fade`; `new_target` must have a number and be a cue the target can act on (not the target itself). Otherwise it loads and shows broken (`no_new_target`, `new_target_missing`, `new_target_unnumbered`, `new_target_wrong_kind`, docs/protocol.md). |
+| `target` | `target`, `new_target` (a target) | Gives the target a temporary target, `new_target`, until the target is reset, Reset All or the show is reopened; never written to the file. `target` must be a cue that acts on a cue, other than a `fade`; `new_target` must have a number and be a cue the target can act on (not the target itself). Otherwise it loads and shows broken (`no_new_target`, `new_target_missing`, `new_target_unnumbered`, `new_target_wrong_kind`, docs/protocol.md). |
 
 **`wait`** — `duration` (seconds). Does nothing for that long.
 

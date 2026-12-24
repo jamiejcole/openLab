@@ -172,7 +172,7 @@ enum InspectorEdit {
         case .target:
             guard let id = cue.raw["kind"]?["target"]?.stringValue else { return "" }
             // A target that is gone shows an empty field; the note beside it says why.
-            guard let target = model.cue(ModelID(id)) else { return "" }
+            guard let target = model.cue(ModelID(id)) else { return model.targetList(ModelID(id))?.number ?? "" }
             // The number only; the name shows beside the field (QLab 5, manual p. 127).
             return target.number ?? ""
         case .newTarget:
@@ -268,7 +268,7 @@ extension InspectorEdit {
     /// Whether `cue` names a target that is no longer in the show.
     static func hasMissingTarget(_ cue: Cue, model: WorkspaceModel) -> Bool {
         guard let id = cue.raw["kind"]?["target"]?.stringValue else { return false }
-        return model.cue(ModelID(id)) == nil
+        return model.cue(ModelID(id)) == nil && model.targetList(ModelID(id)) == nil
     }
 
     /// Why `cue` cannot act on `target`, nil when it can: the one check for every way of setting a

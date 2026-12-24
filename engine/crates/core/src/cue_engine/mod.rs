@@ -19,6 +19,7 @@ mod go;
 mod group;
 mod level;
 mod list_start;
+mod list_target;
 mod live_levels;
 mod operations;
 mod others;
@@ -51,6 +52,7 @@ pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
 pub use list_start::MAX_CART_LOADS;
+pub use list_target::{ListAct, ListActCame};
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use tails::TAIL_LIMIT_SECONDS;
@@ -137,6 +139,8 @@ pub struct CueEngine {
     continued: BTreeSet<CueId>,
     /// Arm/Disarm cue changes made in this call (see `Action::SetArmed`).
     armed: BTreeMap<CueId, bool>,
+    /// The same for the lists they are aimed at (`Action::SetListArmed`).
+    armed_lists: BTreeMap<CueListId, bool>,
     /// Temporary targets set by Target cues, by the cue that acts on them (QLab 5 manual
     /// p. 686): runtime only, never in the model or the file; a reset of the cue or Reset All
     /// drops one, and a reopened show starts with none.
@@ -197,6 +201,13 @@ pub struct CueEngine {
     /// handled at (a zero-length voice ends on its start sample) could otherwise carry a cycle
     /// into call after call at one `now`, each with a fresh budget.
     spent: (SampleTime, usize),
+    /// The same for the starts and loads of whole lists by cues (`list_target.rs`).
+    list_starts: (SampleTime, usize),
+    /// What those of the last call came to, for the show log.
+    list_acts: Vec<ListAct>,
+    /// How many cues a cart may load, and as an audition (`set_cart_room`).
+    cart_room: list_target::CartRoom,
+    audition_cart_room: usize,
     /// The outline every call checks for a missed `model_changed` (see `shape.rs`).
     shape: shape::Shape,
     /// The edit cross-check (see [`CueEngine::set_edit_cross_check`]); `None` when off.
@@ -280,6 +291,11 @@ impl CueEngine {
             ended_ahead: BTreeMap::new(),
             continued: BTreeSet::new(),
             armed: BTreeMap::new(),
+            armed_lists: BTreeMap::new(),
+            list_starts: (0, 0),
+            list_acts: Vec::new(),
+            cart_room: list_target::CartRoom::default(),
+            audition_cart_room: MAX_CART_LOADS,
             temp_targets: BTreeMap::new(),
             temp_target_changes: 0,
             problems: broken::Problems::default(),
@@ -416,6 +432,7 @@ impl CueEngine {
         }
         self.last_now = now;
         self.moved_by.clear();
+        self.list_acts.clear();
         self.ended_ahead.retain(|_, (end, _)| *end > now);
         // Whole-tree passes (the chain limit, following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
@@ -496,6 +513,9 @@ impl CueEngine {
             self.follow_fade_preview(&mut cx);
         }
         self.send_preview_points(&mut cx);
+        if let Some(begin) = self.side.as_mut().and_then(|s| s.begin.take()) {
+            self.begin(begin, &mut cx);
+        }
         self.apply(input, &mut cx);
         self.drain(&mut cx);
         self.advance(&mut cx);

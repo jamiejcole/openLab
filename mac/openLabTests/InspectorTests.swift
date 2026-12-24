@@ -2149,6 +2149,29 @@ final class CueTargetFlowTests: XCTestCase {
         XCTAssertFalse(inspector.isEditing(.target))
     }
 
+    /// A cue aimed at a cue list shows the list's number in its cell and field, its name beside the field,
+    /// and the name in the cell once it has no number; never that the target is gone.
+    func testATargetThatIsACueListShowsItsNumberOrElseItsName() async throws {
+        await select(Self.fade)
+        let effects = ModelID(UUID().uuidString.lowercased())
+        for command: Command in [
+            .addCueList(id: effects, name: "Effects", index: 1), .setCueListNumber(id: effects, number: "E"),
+            .setProperty(Self.fade, .target(effects)),
+        ] {
+            guard case .success = await rig.store.send(command: command) else { return XCTFail("\(command)") }
+        }
+        await assertEventually { self.targetCell(Self.fade) == "E" }
+        await assertEventually { self.inspector.targetNote.stringValue == "Effects" }
+        XCTAssertEqual(inspector.targetField.stringValue, "E")
+        XCTAssertTrue(inspector.clearTargetButton.isEnabled)
+        guard case .success = await rig.store.send(command: .setCueListNumber(id: effects, number: nil)) else {
+            return XCTFail("the number")
+        }
+        await assertEventually { self.targetCell(Self.fade) == "Effects" }
+        XCTAssertEqual(inspector.targetField.stringValue, "")
+        XCTAssertEqual(inspector.targetNote.stringValue, "Effects")
+    }
+
     /// A render from an edit elsewhere must leave a number being typed alone.
     func testAModelChangeLeavesANumberBeingTyped() async throws {
         await select(Self.fade)

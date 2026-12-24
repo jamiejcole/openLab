@@ -81,33 +81,38 @@ fn group_mode(cue: &Cue) -> Option<GroupMode> {
     }
 }
 
-/// Whether a cue's continue mode triggers its next sibling: always at the top level, in the
-/// "start first" modes and in random groups (QLab 5: the chosen child's own continue fires);
-/// timeline and playlist groups run their children themselves and ignore the children's
-/// continue modes.
-pub(super) fn chains_siblings(ws: &Workspace, cue: CueId) -> bool {
-    let parent = ancestors(ws, cue).first().and_then(|g| ws.find_cue(*g));
-    match parent.and_then(group_mode) {
-        None
-        | Some(
-            GroupMode::StartFirstAndEnter
-            | GroupMode::StartFirstAndGoToNext
-            | GroupMode::StartRandom,
-        ) => true,
-        Some(GroupMode::Timeline | GroupMode::Playlist { .. }) => false,
-    }
-}
-
-/// The continue mode that applies to `model` where it stands.
-pub(super) fn effective_continue(ws: &Workspace, model: &Cue) -> ContinueMode {
-    if chains_siblings(ws, model.id) {
-        model.continue_mode
-    } else {
-        ContinueMode::DoNotContinue
-    }
-}
-
 impl CueEngine {
+    /// The groups around `cue`, innermost first: [`ancestors`], by the cue index.
+    pub(super) fn groups_of(&self, ws: &Workspace, cue: CueId) -> Vec<CueId> {
+        self.place_of(ws, cue).map_or_else(Vec::new, |p| p.1)
+    }
+
+    /// Whether a cue's continue mode triggers its next sibling: always at the top level, in the
+    /// "start first" modes and in random groups (QLab 5: the chosen child's own continue fires);
+    /// timeline and playlist groups run their children themselves and ignore the children's
+    /// continue modes.
+    pub(super) fn chains_siblings(&self, ws: &Workspace, cue: CueId) -> bool {
+        let parent = (self.groups_of(ws, cue).first()).and_then(|g| self.cue_in(ws, *g));
+        match parent.and_then(group_mode) {
+            None
+            | Some(
+                GroupMode::StartFirstAndEnter
+                | GroupMode::StartFirstAndGoToNext
+                | GroupMode::StartRandom,
+            ) => true,
+            Some(GroupMode::Timeline | GroupMode::Playlist { .. }) => false,
+        }
+    }
+
+    /// The continue mode that applies to `model` where it stands.
+    pub(super) fn effective_continue(&self, ws: &Workspace, model: &Cue) -> ContinueMode {
+        if self.chains_siblings(ws, model.id) {
+            model.continue_mode
+        } else {
+            ContinueMode::DoNotContinue
+        }
+    }
+
     /// Whether the cue has a runtime that keeps its group running: active, paused, stopping, or
     /// broken with a continue still pending.
     pub(super) fn busy(&self, cue: CueId) -> bool {
@@ -1018,7 +1023,7 @@ impl CueEngine {
     /// ends: it stops waiting and ends now (its other children finish their own panic fades), and
     /// so do the groups around it fading out in the panic.
     pub(super) fn release_panicking_parents(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        for group in ancestors(cx.ws, cue) {
+        for group in self.groups_of(cx.ws, cue) {
             let panicking = matches!(
                 self.slots.get(&group),
                 Some(Slot::Active(run)) if run.panicked && run.group.is_some()
@@ -1079,7 +1084,7 @@ impl CueEngine {
 
     /// A reset cue shows its first colour again and loses the temporary target a Target cue set
     /// (QLab 5 manual p. 681). Both are the show's, so an auditioned Reset leaves them.
-    fn forget_start(&mut self, cue: CueId, cx: &mut Ctx) {
+    pub(super) fn forget_start(&mut self, cue: CueId, cx: &mut Ctx) {
         if self.side.is_none() {
             self.forget_played(cue, cx);
             self.drop_temp_target(cue);
@@ -1258,7 +1263,7 @@ impl CueEngine {
             if super::starts_next_on_devamp(current, armed) {
                 break;
             }
-            let next_at = match effective_continue(ws, current) {
+            let next_at = match self.effective_continue(ws, current) {
                 ContinueMode::AutoContinue => at
                     .saturating_add(cx.secs(current.pre_wait, &self.config))
                     .saturating_add(cx.secs(current.effective_post_wait(), &self.config)),

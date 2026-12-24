@@ -16,7 +16,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
-    VoiceMessage, Workspace,
+    Target, VoiceMessage, Workspace,
 };
 
 /// Warnings kept for the window; older ones are in the show log.
@@ -395,6 +395,12 @@ impl Store {
 
     pub fn cue(&self, id: CueId) -> Option<&Cue> {
         self.index.locate(&self.workspace, id)
+    }
+
+    /// What a cue's target `id` names: a cue, else a cue list or cart.
+    pub fn target(&self, id: CueId) -> Option<Target<'_>> {
+        let list = || self.list(CueListId(id.0)).map(Target::List);
+        self.cue(id).map(Target::Cue).or_else(list)
     }
 
     pub fn list(&self, id: CueListId) -> Option<&CueList> {

@@ -10,7 +10,7 @@ use crate::tree;
 use super::run::{self, Exit, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, BrokenReason, CueState, EngineWarning, RunId};
-use super::{Ctx, CueEngine, group, level, starts_next_on_devamp};
+use super::{Ctx, CueEngine, level, starts_next_on_devamp};
 
 impl CueEngine {
     // ----- timers -----
@@ -177,7 +177,7 @@ impl CueEngine {
     fn begin_action(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let before = self.state(cue);
         let ws = cx.ws;
-        let Some(model) = ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(ws, cue) else {
             // Cannot happen (missing cues are dropped at the start of each call), but a run left
             // due would never let the deadline loop move on.
             self.remove_slot(cue, at, Exit::Stopped, cx);
@@ -241,7 +241,7 @@ impl CueEngine {
         let continue_mode = if starts_next_on_devamp(model, self.is_armed(model) && !broken) {
             ContinueMode::DoNotContinue
         } else {
-            group::effective_continue(ws, model)
+            self.effective_continue(ws, model)
         };
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
@@ -401,7 +401,7 @@ impl CueEngine {
     /// Triggers the cue after `cue` in its list or group, on sample `at`. Inside timeline,
     /// playlist and random groups the group runs its children, so nothing is triggered.
     pub(super) fn continue_after(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        if !group::chains_siblings(cx.ws, cue) {
+        if !self.chains_siblings(cx.ws, cue) {
             return;
         }
         if cx

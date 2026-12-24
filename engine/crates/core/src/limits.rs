@@ -6,40 +6,48 @@
 //! commands [`Workspace::limit_clamps`] returns, so each is one undoable edit and each reaches
 //! clients as an ordinary change of that cue or patch. A file's levels are put within them on
 //! load (`validate.rs`), so the model always holds levels within the limits, except a Fade
-//! re-aimed from a Group, whose values were changes in dB; the cue engine ends that within them.
+//! re-aimed from a Group or a cue list, whose values were changes in dB; the cue engine ends that within them.
 
 use std::collections::HashSet;
 
 use crate::command::{Command, CueProperty};
 use crate::command_model::PatchProperty;
 use crate::cue::{Cue, CueKind, LevelLimits};
-use crate::model::{CueId, DeviceOutputLevel, Workspace};
+use crate::model::{CueId, CueList, DeviceOutputLevel, Target, Workspace};
 use crate::tree::{descendants, walk_mut};
 
-/// Whether a Fade aimed at `target` holds levels; aimed at one of `groups` it holds changes in dB.
+/// Whether a Fade aimed at `target` holds levels; aimed at one of `groups` ([`relative_targets`]) it
+/// holds changes in dB.
 pub(crate) fn fade_holds_levels(target: Option<CueId>, groups: &HashSet<CueId>) -> bool {
     target.is_none_or(|t| !groups.contains(&t))
 }
 
-/// The ids of every Group among `cues`, at any depth.
-pub(crate) fn group_ids<'a>(cues: impl IntoIterator<Item = &'a Cue>, out: &mut HashSet<CueId>) {
-    out.extend(
-        cues.into_iter()
-            .filter(|c| matches!(c.kind, CueKind::Group { .. }))
-            .map(|c| c.id),
-    );
+/// The ids of all a Fade fades relatively (`Target::holds_cues`): every list, and every Group in
+/// them or among `new` cues, at any depth.
+pub(crate) fn relative_targets(lists: &[CueList], new: &[Cue]) -> HashSet<CueId> {
+    let mut out: HashSet<CueId> = lists.iter().map(|l| l.id.as_target()).collect();
+    let cues = lists.iter().flat_map(|l| descendants(&l.cues));
+    for cue in cues.chain(descendants(new)) {
+        // A cue comes before a list of the same id.
+        if Target::Cue(cue).holds_cues() {
+            out.insert(cue.id);
+        } else {
+            out.remove(&cue.id);
+        }
+    }
+    out
 }
 
 impl Workspace {
-    /// Whether `kind` holds levels the limits apply to. A Fade aimed at a Group holds changes in
-    /// dB, which the limits do not apply to (the cue engine limits what the group ends at).
+    /// Whether `kind` holds levels the limits apply to. A Fade aimed at a Group or a
+    /// list holds changes in dB, which the limits do not apply to (the cue engine limits what the group ends at).
     fn limits_apply_to_fades(&self, kind: &CueKind) -> bool {
         let CueKind::Fade { target, .. } = kind else {
             return true;
         };
         !target
-            .and_then(|id| self.find_cue(id))
-            .is_some_and(|t| matches!(t.kind, CueKind::Group { .. }))
+            .and_then(|id| self.target(id))
+            .is_some_and(Target::holds_cues)
     }
 
     /// Puts the levels of `kind`, a new value for a cue of this workspace, within its limits.
@@ -64,8 +72,7 @@ impl Workspace {
                 }
             )
         }) {
-            group_ids(self.cues(), &mut groups);
-            group_ids(descendants(cues), &mut groups);
+            groups = relative_targets(&self.cue_lists, cues);
         }
         let limits = self.settings.limits();
         walk_mut(cues, &mut |cue| {
@@ -79,7 +86,7 @@ impl Workspace {
     }
 
     /// The commands that put every level of the workspace within `limits`: Audio cues and Fade
-    /// cues aimed at something other than a Group, and the patches' masters, outputs,
+    /// cues aimed at something other than a Group or a list, and the patches' masters, outputs,
     /// crosspoints and device outputs.
     pub fn limit_clamps(&self, limits: LevelLimits) -> Vec<Command> {
         let mut out = Vec::new();

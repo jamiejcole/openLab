@@ -298,6 +298,8 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/pathSmooth` | flag | The path of a Fade cue or of a Network cue's 2D fade: smooth (a curve through its points) or straight. Fade and Network cues only |
 | `/cue/{number}/targetMode` | int | What a Fade or Reset cue acts on: `0` its cue target, `1` an output patch (`patchTargetID`). Another value is an error. Fade and Reset cues only |
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
+| `/cue/{number}/cueTargetNumber` | cue number (text or a number) | The cue, cue list or cart the cue is aimed at, by number; a cue comes before a list with the same number. Empty text clears it. A number nothing has, a target the cue cannot act on, or a cue that takes no target is an error and changes nothing. Reads empty for a target with no number, or none |
+| `/cue/{number}/cueTargetID` | string | The same by unique id; `none` or empty text clears it. Reads `none` when there is no target |
 | `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |
 | `/cue/{number}/fadeFrom` | number, within 1e9 either way | A 1D fade's start value. A write on a cue not set to a 1D fade changes nothing (no error); a read gives the stored value. Network cues only |
 | `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.

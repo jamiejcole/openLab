@@ -138,6 +138,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `DevampVoice { stop }` | mixer `Devamp`. A pending devamp is re-sent for the fresh run after a resume; a native pause keeps the first and answers `DevampScheduled` tagged with the fresh run, not `DevampIgnored` |
 | `PreviewStart` / `PreviewStop` | as start (offset 0, never a primed stream) / stop, on the cue's own patch |
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |
+| `SetListArmed` | the same for a list's or cart's `settings.armed`; the `model_changed` carries the list |
 | `SendOsc` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
 
 **Audition (PB-09).** `control/auditions.rs`; the cue engine's side is skill `cue-engine`, reference `audition.md`. Pictures and the windows: `control/audition_pictures.rs`, skill `video`, reference `auditions.md`.
@@ -257,6 +258,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
   A list's own trigger, Reset All, an edit, a paste, a new list or a reorder never does. Clients and the OSC copy are told (`playhead.active`, `snapshot.active_list`) and decide nothing.
 - **One incoming event** (`control/fire.rs`, `DocCx::fire`): the only path of hotkeys, MIDI triggers and controls and wall-clock triggers (timecode brackets its own starts the same way). A workspace control wins over a list on the same message (`list_trigger_clash` notice, once per list); then lists, then cues, no cue twice.
 - **Carts' loads**: `Engine::cart_room`, one limit for all open shows (`MAX_CART_LOADS` less every cue standing loaded), and nothing once half the open-stream limit is in use.
+  `feed` tells the cue engine both it and the auditions' (`audition_cart_room`) before each call, as a cue may start a cart in any. What cues did to lists (`CueEngine::list_acts`) goes to the log there (`observe_list_acts`), before what the call plays.
 - **Wall-clock triggers** (`control/wall_clock.rs`, TRG-05): each wake reads `ControlConfig::clock` once (`Engine::read_local_time`) and adds `ControlConfig::local_zone`'s offset (`LocalZone::system()` set by the host: a thread `openlab-localtime` works out the next 4 s of offsets every 250 ms, as the zone database may be read from disk; the control thread only `try_lock`s it and keeps the last offset; default and stepped virtual device: UTC). 
   Each doc's `WallClockWatch` (core) is new with the doc, so a time already passed does not fire. It gets the wake's UTC and local seconds.
   The cues it returns get a `start` transport, as a hotkey's do, with a `trigger` log record (source `wall clock`; `warn` for a disarmed or broken cue). A missed cue is a `warn` record and a `wall_clock_missed` notice (`runtime` warning with the cue, at most 20 a step); a jump is logged only when the doc has a trigger on.
@@ -311,6 +313,7 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 | Save As of a 2,000-cue doc into another folder (doc unchanged while it is written), another doc on its files playing | the request and each wake after it, until its files are watched from the new folder, under half an audio block; the wake that takes all the probe answers is not gated and is over it (about 2.7 ms on an M4, #768) |
 | Copy media into the show folder, every file of a 2,000-cue doc (`copy_budget`) | every wake while it copies, takes its answer and points the cues at their copies (2 a wake, one undo step) under one audio block / `HEADROOM` (2.67 ms) |
 | The dearest edit, undo, start, stop and read a collaboration guest may send, in a show of 10,550 cues (`guest_budget`) | every wake that does one < 12 ms; the show computer's own stop of 4,096 running cues, by name or Stop All, < 24 ms |
+| Two lists that start each other for ever with no waits, 10,550 cues (`list_round_budget`) | the wake that cuts them < 12 ms, auditioned < 24 ms |
 | 64 stereo fading cues, 512-frame blocks | >= 10x real time; two docs <= 1.25x slower than one |
 
 - Bookkeeping follows the edit's footprint, not the show (cue index position maps, problem facts, catalog key set, `PlanChecks` examining only touched cues, `model_changes` reading through the index). Counters pin it (`whole_show_passes`, `examined`, `walks`, `plan_builds`); do not add a per-edit or per-probe-answer pass over every cue. Priming finds cues through the cue index; its one per-pass walk is a flag test for triggers.

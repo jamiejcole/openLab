@@ -1670,6 +1670,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             let aimed = Set(nodes.values.filter { PatchTarget.isPatch($0.cue) }.map(\.id))
             if !aimed.isEmpty { refresh(aimed, columns: ["target"]) }
         }
+        // A list renamed, renumbered, added or removed: so do those of the cues aimed at it.
+        var lists = Set<ModelID>()
+        for upsert in upserts { if case .cueList(let id, _, _, _, _, _, _) = upsert { lists.insert(id) } }
+        for delete in deletes { if case .cueList(let id) = delete { lists.insert(id) } }
+        if !lists.isEmpty {
+            let aimed = Set(nodes.values.filter { $0.targetID.map(lists.contains) ?? false }.map(\.id))
+            if !aimed.isEmpty { refresh(aimed, columns: ["target"]) }
+        }
         let flagRows = flagGroups.filter { nodes[$0] != nil }
         if !flagRows.isEmpty { refresh(flagRows, columns: ["status"]) }
         updateHoursShown(touched: deletes.isEmpty ? batchTouched : nil)
@@ -2661,11 +2669,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// The target's number, or its name if it has none; nil with no target or one that is gone.
+    /// The number of the target (a cue, cue list or cart), or its name if it has none; nil with no target or
+    /// one that is gone.
     private func targetText(_ cue: Cue) -> String? {
-        guard let id = cue.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }),
-            let target = cueLookup(id)
-        else { return nil }
+        guard let id = cue.raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }) else { return nil }
+        guard let target = cueLookup(id) else {
+            guard let list = store.model?.targetList(id) else { return nil }
+            return list.number.flatMap { $0.isEmpty ? nil : $0 } ?? list.name
+        }
         if let number = target.number, !number.isEmpty { return number }
         return target.listName(lookup: cueLookup)
     }

@@ -368,6 +368,12 @@ struct WorkspaceModel: Sendable, Decodable {
         for l in cueLists { if let hit = find(l.cues) { return hit } }
         return nil
     }
+
+    /// The cue list or cart a cue is aimed at, `id` being its target; nil when that is a cue, or gone.
+    func targetList(_ id: ModelID) -> CueList? {
+        guard let list = cueLists.first(where: { $0.id == id }), cue(id) == nil else { return nil }
+        return list
+    }
 }
 
 extension WorkspaceModel {

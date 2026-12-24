@@ -691,9 +691,9 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let shown = match target {
         None => strings::MIXED.to_owned(),
         Some(None) => strings::TARGET_NONE.to_owned(),
-        Some(Some(id)) => store.cue(id).map_or_else(
+        Some(Some(id)) => store.target(id).map_or_else(
             || strings::TARGET_GONE.to_owned(),
-            |t| cues::label(store, t).into_owned(),
+            |t| cues::target_label(store, t).into_owned(),
         ),
     };
     let room = (ui.available_width() - 16.0 - 4.0 - 16.0 - 6.0).max(0.0);

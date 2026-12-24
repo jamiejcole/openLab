@@ -307,7 +307,7 @@ extension InspectorViewController {
             let lookup: (ModelID) -> Cue? = { model.cue($0) }
             // A target that is gone leaves the field empty and the note says so.
             targetNote.stringValue =
-                target?.listName(lookup: lookup)
+                target?.listName(lookup: lookup) ?? targetID.flatMap { model.targetList($0)?.name }
                 ?? loc(targetID == nil ? "inspector.target.none" : "inspector.target.missing")
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")

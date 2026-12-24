@@ -1108,6 +1108,14 @@ pub fn prepare_paste(
         renamed.insert(cue.id, id);
         cue.id = id;
     });
+    // A target copied too is its copy; one that is here, a list or cart included, stays.
+    let lists: HashSet<CueId> = (workspace.cue_lists.iter())
+        .map(|l| l.id.as_target())
+        .collect();
+    let kept = |target: CueId| {
+        (renamed.get(&target).copied())
+            .or_else(|| (existing.contains(&target) || lists.contains(&target)).then_some(target))
+    };
     let patches: HashSet<PatchId> = workspace.patches.iter().map(|p| p.id).collect();
     let network_patches: HashSet<NetworkPatchId> =
         workspace.network_patches.iter().map(|p| p.id).collect();
@@ -1127,19 +1135,12 @@ pub fn prepare_paste(
             cue.triggers.timecode = crate::TimecodeTrigger::default();
         }
         if let Some(target) = cue.kind.target() {
-            let kept = renamed
-                .get(&target)
-                .copied()
-                .or_else(|| existing.contains(&target).then_some(target));
-            cue.kind.set_target(kept);
+            cue.kind.set_target(kept(target));
         }
         if let CueKind::Target { new_target, .. } = &mut cue.kind
             && let Some(new) = *new_target
         {
-            *new_target = renamed
-                .get(&new)
-                .copied()
-                .or_else(|| existing.contains(&new).then_some(new));
+            *new_target = kept(new);
         }
         match &mut cue.kind {
             CueKind::Audio { patch, .. } if !patches.contains(patch) => {

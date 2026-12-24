@@ -4,6 +4,7 @@ Audio levels, and a Video cue's picture values (below, "Picture values"). A Vide
 
 ## Fade cues (CT-10)
 - A Fade of an audio cue is absolute unless its `mode` is `relative` (then it moves the cue's levels as a Fade of a group does, below): over its duration, with its curve, it moves the target's levels from their current values to the Fade's values.
+- A Fade of a cue list or cart is a Fade of a group of all that runs in it when it starts (`running_in`), but warns nothing when nothing does; its "stop when done" is `stop_list`, which spares the Fade. Its levels are changes in dB, so the limits leave them alone (`relative_targets` in `limits.rs`).
 - A Fade of a group is relative: each level of each audio cue in it moves by the Fade's value (current + Fade's dB, i.e. gain times the Fade's gain), never above `MAX_DB` (+12 dB, `cue.rs`). Relative to the level on the ramp's first sample `S`, including where an earlier Fade has put or is moving it; stacking of concurrent relative fades is not modelled. A level silent then (an unlisted crosspoint) stays silent and gets no ramp.
 - What it fades: at its action start `A`, every playing audio cue it targets (the target, or every audio cue inside a group, any depth). Playing = in its action with a started voice (running, fading, paused, stopping), not broken. Cues that start later are not faded.
 - Which levels: `master_db`, each set `output_db[o]`, each listed crosspoint, per target, and each set `input_db[i]` (`LevelParam::Input`) on the Fade's own target only (`fade_targets(.., inputs)`: never on the cues inside a Group). Indices beyond the target's outputs (and crosspoint inputs or input levels of 64 or more; a cue has at most 128 outputs) are ignored.
@@ -108,7 +109,7 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 - A change of the workspace limits (and its undo) moves the baseline silently (`preview_limits`): its clamps of Fade levels are not edits. An undo of a Fade edit is previewed (Q1234).
 - A Network cue's 2D fade (`Seen::Path`): an edit of its path's points sends its message with the first point that differs (`edited_point`, `preview_point`); none for a point taken away, a running, disarmed or broken cue.
 - Those messages keep to the cue's own rate (`preview_points`): a point that comes too soon waits, only the newest, and is a deadline of the engine (`next_preview_point`), so the last place of a drag is always sent. It is dropped if the cue has started or the point is off the path by then.
-- Not previewed: relative Fades, Fades of a group, paths, a running Fade, a target that is not playing, switching the preview on, a new Fade cue. Work: one comparison per Fade cue, only on a model change with the preview on.
+- Not previewed: relative Fades, Fades of a group or a list, paths, a running Fade, a target that is not playing, switching the preview on, a new Fade cue. Work: one comparison per Fade cue, only on a model change with the preview on.
 
 ## Duck or boost others
 - A cue with `duck_others.enabled` ducks from its action start (after its pre-wait) while it is in its action and not broken (paused or fading out to a stop it still ducks): `others.rs`, `ducks` by ducking cue.

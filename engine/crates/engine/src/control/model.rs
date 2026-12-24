@@ -65,6 +65,11 @@ impl DocModel {
         self.engine.handle(&self.ws, input, now)
     }
 
+    /// [`CueEngine::set_cart_room`].
+    pub(super) fn set_cart_room(&mut self, room: usize, auditions: usize) {
+        self.engine.set_cart_room(room, auditions);
+    }
+
     /// [`CueEngine::set_live_fade_preview`].
     pub(super) fn set_live_fade_preview(&mut self, on: bool) {
         self.engine.set_live_fade_preview(&self.ws, on);

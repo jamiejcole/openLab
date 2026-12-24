@@ -1062,6 +1062,11 @@ pub enum Action {
         cue: CueId,
         armed: bool,
     },
+    /// The same for a cue list or cart an Arm or Disarm cue is aimed at.
+    SetListArmed {
+        list: CueListId,
+        armed: bool,
+    },
     /// Start the preview voice of `cue` on sample `at`, from the start of the cue's action, on the
     /// cue's own patch (an audition's comes in [`Self::Audition`]). The binary tags feedback with
     /// `run`: `Input::ActionEnded` / `ActionFailed` for it end the preview. A preview's `run`

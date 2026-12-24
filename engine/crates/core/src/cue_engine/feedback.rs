@@ -23,7 +23,7 @@ impl CueEngine {
         // Whether the end of a paused run would start a sibling or a runless playlist's next
         // child (looked up before the run is borrowed).
         let paused = matches!(self.slots.get(&cue), Some(Slot::Active(r)) if r.paused_at.is_some());
-        let chains = paused && group::chains_siblings(cx.ws, cue);
+        let chains = paused && self.chains_siblings(cx.ws, cue);
         let runless = paused && in_runless_playlist(self, cue, cx.ws);
         // Where the loop a devamp of it leaves ends: as answered, else by the slice under way
         // when it was sent.

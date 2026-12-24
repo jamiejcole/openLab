@@ -4,7 +4,7 @@ Problems are found before a cue is triggered (NFR-07), so the operator sees them
 
 ## Problems (`CueProblem`, in this order)
 - `no_target`, `target_missing`, `target_self`: targeting cues (Fade, Start, Stop, Pause, Load, Reset, Devamp, GoTo, Arm, Disarm). Model.
-- `target_wrong_kind`: Fade needs Audio, Video or Group; Devamp needs Audio or a playlist group; Target needs a cue that acts on a cue, not a Fade. Same rule as load-time validation.
+- `target_wrong_kind`: Fade needs Audio, Video, Group or a list; Devamp needs Audio or a playlist group; Target needs a cue that acts on a cue, not a Fade; the others take any cue, list or cart. Same rule as load-time validation.
 - Target cues: `no_new_target`, `new_target_missing`, then from `retarget_problem` (validate.rs) `new_target_wrong_kind` (the target cannot act on it, or it is the target) or `new_target_unnumbered`; judged against the target only while it is there and of a kind it can retarget.
 - `nothing_to_fade`: Fade with no level set (`fade-levels.md`). `effect_missing { list, effect }`: Fade with an effect of the sound or the picture ticked that its target does not have (`effects.md`).
 - `no_media`: Audio with no file. `media_missing`, `media_unsupported`: from `Input::MediaStatus`.

@@ -6,6 +6,7 @@
   - With no patch in the workspace, choosing Patch changes nothing and the message line says why (`cuelist.target.noPatch`).
   - A Fade that fades none of the patch's levels yet is given the patch's main level to fade, to its cue Fade's main level (else the patch's own), so it is not broken (`PatchTarget.toPatch`).
 - Option-T (`cycle_target_type`, an editing key of the map, `EditKey.cycleTargetType`) steps every selected Fade and Reset in one transaction (`CueEditor.setKindFields`); a cue with no patch to aim at stays and the notice says why. It is in no menu (QLab lists it only in the key map).
+- A target that is a cue list or cart (`WorkspaceModel.targetList`) shows in the cell as its number, else its name, refreshed on a list upsert or delete; the inspector's field holds the number and the note its name. It cannot be typed or dragged yet, and a field left as it was changes nothing.
 - Target cell: the patch's name (`cue.target.missing` in yellow when gone), refreshed on a patch upsert or delete. The Target column widens to the widest such name (`fitTargetColumn`, up to `targetMaxWidth`). T or a double-click opens a menu of patches (`showPatchMenu`, shown through `presentPatchMenu`, deferred out of the key monitor) instead of the number field.
 - An unnamed patch-aimed cue has no default name (`Cue.targetDefaultName`): it is not named after the cue target it keeps.
 - Show Mode: the pop-ups are off, Option-T and the menu do nothing; GO still runs.

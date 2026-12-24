@@ -26,8 +26,9 @@ pub fn net_id(n: u128) -> NetworkPatchId {
     NetworkPatchId(Uuid::from_u128(n))
 }
 
+/// Never a cue's id too: a target may be either, and the cue comes first.
 pub fn list_id(n: u128) -> CueListId {
-    CueListId(Uuid::from_u128(n))
+    CueListId(Uuid::from_u128(1 << 100 | n))
 }
 
 pub fn cue(n: u128, kind: CueKind) -> Cue {

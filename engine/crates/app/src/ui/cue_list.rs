@@ -1522,10 +1522,10 @@ fn draw_target(
     let shown = if cue.kind.target_type().is_cue() {
         cue.kind
             .cue_target()
-            .and_then(|id| store.cue(id))
-            .map(|target| match target.number.as_deref() {
+            .and_then(|id| store.target(id))
+            .map(|target| match target.number() {
                 Some(number) if !number.is_empty() => number.to_owned(),
-                _ => cues::label(store, target).into_owned(),
+                _ => cues::target_label(store, target).into_owned(),
             })
     } else {
         cue.kind.target_patch().and_then(|id| {

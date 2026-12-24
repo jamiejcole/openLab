@@ -997,6 +997,7 @@ impl RuntimeChange {
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }
+            | Action::SetListArmed { .. }
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
             | Action::Audition { .. }

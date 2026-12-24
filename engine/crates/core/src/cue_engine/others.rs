@@ -261,7 +261,8 @@ impl CueEngine {
             .keys()
             .copied()
             .filter(|id| {
-                !(cx.ws.cue_lists.iter()).any(|l| l.id == *id && self.list_active(l, true))
+                !(cx.ws.cue_lists.iter())
+                    .any(|l| l.id == *id && self.list_active(l, true, None, cx.ws))
             })
             .collect();
         for list in over {

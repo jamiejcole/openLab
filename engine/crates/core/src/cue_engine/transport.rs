@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use crate::cue::{Cue, FadeCurve};
 use crate::model::{CueId, Workspace};
 
+use super::list_target::Ask;
 use super::operations::StopHow;
 use super::run::{Phase, Run, Slot, Voice};
 use super::time::{SampleTime, seconds_to_samples};
@@ -19,6 +20,14 @@ use super::{Ctx, CueEngine};
 pub const PANIC_CURVE: FadeCurve = FadeCurve::Linear;
 
 impl CueEngine {
+    /// Everything is stopped: the lists that auditioned cues of this call were to start or load,
+    /// and which wait for its end, are not. (The show's start at once.)
+    fn drop_waiting_starts(&mut self) {
+        if let Some(side) = &mut self.side {
+            side.asks.retain(|ask| matches!(ask, Ask::GoTo { .. }));
+        }
+    }
+
     /// Every cue of every list, by top-level cue: each top-level cue's tree depth-first (a group
     /// before its children), each id once. Walks the model itself, so even a group whose id is
     /// duplicated (an invalid workspace) has its children reached.
@@ -49,6 +58,7 @@ impl CueEngine {
     /// or a `panic_duration` of 0, stops everything at once. Children go before their groups
     /// (as in Stop), so a group sees which of its children are still fading out.
     pub(super) fn panic(&mut self, cx: &mut Ctx) {
+        self.drop_waiting_starts();
         self.ended_ahead.clear();
         let frames = self.panic_frames(cx.ws);
         let second = self.panic.is_some_and(|(_, end)| cx.now < end);
@@ -85,6 +95,7 @@ impl CueEngine {
     /// the previews. No fade, no panic window (an earlier panic's is over). `how` (`Ring` or
     /// `Cut`): whether effects ring on; what a panic is fading out is cut either way.
     pub(super) fn stop_all(&mut self, how: StopHow, cx: &mut Ctx) {
+        self.drop_waiting_starts();
         self.ended_ahead.clear();
         // Also the voices of previews still fading out in a panic.
         self.panic_previews(None, cx);
@@ -108,6 +119,10 @@ impl CueEngine {
     /// now standing by is the binary's job, as after any playhead move.
     pub(super) fn reset_all(&mut self, cx: &mut Ctx) {
         self.stop_all(StopHow::Cut, cx);
+        // Every playhead goes back to its first cue, a GoTo's of this call too.
+        if let Some(side) = &mut self.side {
+            side.asks.clear();
+        }
         if !self.slots.is_empty() {
             for tree in Self::trees(cx) {
                 for cue in tree.into_iter().rev() {
@@ -142,6 +157,7 @@ impl CueEngine {
     /// nothing scheduled before the loss starts by itself after the device returns. Loaded cues
     /// and settled broken cues stay as they are.
     pub(super) fn device_lost(&mut self, cx: &mut Ctx) {
+        self.drop_waiting_starts();
         self.silence_tails(|_, _| true, None, cx);
         // The previews a panic was fading out are silent now.
         self.cut_panicked_previews(|_| true, 0, cx);

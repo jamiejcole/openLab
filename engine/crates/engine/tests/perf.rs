@@ -27,7 +27,9 @@ mod show;
 
 use std::time::{Duration, Instant};
 
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, encode_server};
+use openlab_core::protocol::{
+    ClientMessage, Outcome, ServerMessage, TransportAction, encode_server,
+};
 use openlab_core::{
     Command, Cue, CueKind, CueProperty, FadeCurve, FadeLevels, FadeSpec, GroupMode,
     MAX_SHOW_FILE_BYTES, Position, load_show, save_show,
@@ -622,6 +624,55 @@ fn performance_budgets() {
     two_doc_budgets(&path);
     copy_budget(&path);
     guest_budget(edit_limit);
+    list_round_budget(edit_limit);
+}
+
+/// Two lists that start each other for ever with no waits, in a show of over 10,000 cues, with every
+/// option a start of a list has: the wake that cuts the round is over within an edit's time, so a GO
+/// beside it is not kept waiting; auditioned, where each GO is a call of its own, within twice that.
+fn list_round_budget(limit: Duration) {
+    let mut ws = scaled_workspace(5);
+    let (main, second) = (ws.cue_lists[0].id, uuid::Uuid::from_u128(0x2_0000));
+    let half = ws.cue_lists[0].cues.len() / 2;
+    let cues = ws.cue_lists[0].cues.split_off(half);
+    let mut other = ws.cue_lists[0].clone();
+    (other.id, other.cues) = (openlab_core::CueListId(second), cues);
+    ws.cue_lists.push(other);
+    let ids = [900_001u128, 900_011];
+    let lists = [main, openlab_core::CueListId(second)];
+    for (i, list) in ws.cue_lists.iter_mut().take(2).enumerate() {
+        let target = Some(lists[1 - i].as_target());
+        let mut back = cue(
+            ids[i],
+            CueKind::GoTo {
+                target: Some(id(ids[1 - i])),
+            },
+        );
+        back.continue_mode = openlab_core::ContinueMode::AutoContinue;
+        let start = cue(ids[i] + 1, CueKind::Start { target });
+        list.cues.splice(0..0, [back, start]);
+        let s = &mut list.settings;
+        s.second_trigger = openlab_core::SecondTrigger::HardStopAndRestart;
+        s.fade_and_stop_others.enabled = true;
+        s.duck_others.enabled = true;
+    }
+    let mut s = show(ws);
+    for (audition, limit) in [(false, limit), (true, limit * 2)] {
+        let took = best(RUNS, || {
+            s.transport(TransportAction::ResetAll);
+            s.run(BLOCK * 2);
+            let list = list_id();
+            let t = Instant::now();
+            s.transport(TransportAction::Go { list, audition });
+            t.elapsed()
+        });
+        let acts = s.control().engine().list_acts().len();
+        assert!(acts > openlab_core::CHAIN_MARGIN, "{acts} starts of lists");
+        eprintln!(
+            "lists that start each other, auditioned {audition}: {took:?} (limit {limit:?}), {acts} starts"
+        );
+        assert!(took < limit, "lists that start each other took {took:?}");
+    }
 }
 
 /// NET-06: the dearest things a person at another computer may do, in a show five times as large

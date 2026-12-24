@@ -512,6 +512,63 @@ fn every_cell_is_edited_in_the_list() {
     assert_eq!(mode, ContinueMode::AutoContinue);
 }
 
+/// A Start aimed at a cue list shows the list's number in its Target cell and field with its name
+/// beside the field, and the name alone once the list has no number; never that the target is gone.
+/// Return in the field without a change leaves the list the target, whatever cue has its number.
+#[test]
+fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    let made = s.store().workspace().cue_lists[0].cues[0].id;
+    let effects = CueListId(uuid::Uuid::from_u128(0xE));
+    let number = |number: Option<&str>| Command::SetCueListNumber {
+        id: effects,
+        number: number.map(str::to_owned),
+    };
+    let start = CueProperty::Kind {
+        value: CueKind::Start {
+            target: Some(effects.as_target()),
+        },
+    };
+    for command in [
+        Command::AddCueList {
+            index: 1,
+            id: effects,
+            name: "Effects".into(),
+        },
+        // As the cue's own number.
+        number(Some("1")),
+        Command::SetCueProperty {
+            id: made,
+            property: start,
+        },
+    ] {
+        s.edit(command);
+        s.settle();
+    }
+    let title = |s: &Screen| openlab_app::cues::title(s.store(), s.store().cue(made).unwrap());
+    s.click_at(s.row(&title(&s)).center(), NONE);
+    s.settle();
+    let text = |s: &Screen| Field::Target.text(s.store(), s.store().cue(made).unwrap());
+    assert_eq!(text(&s), "1");
+    assert!(s.shows("Effects") && !s.shows(strings::TARGET_GONE));
+    let at = s.cell(&title(&s), Field::Target);
+    s.double_click_at(at);
+    s.key(NONE, Key::Enter);
+    s.settle();
+    let target = s.store().cue(made).unwrap().kind.target();
+    assert_eq!(target, Some(effects.as_target()));
+    assert_eq!(s.cell_words(&title(&s), Field::Target), "1");
+    s.edit(number(None));
+    s.settle();
+    assert_eq!(text(&s), "");
+    assert!(s.shows("Effects") && !s.shows(strings::TARGET_GONE));
+    // Cut to the column's width.
+    let cell = s.cell_words(&title(&s), Field::Target);
+    let shown = cell.trim_end_matches('\u{2026}');
+    assert!(!shown.is_empty() && "Effects".starts_with(shown), "{cell}");
+}
+
 #[test]
 fn two_thousand_cues_are_listed_and_only_those_in_view_are_drawn() {
     let mut s = Screen::workspace();
@@ -3280,7 +3337,7 @@ fn display_frame(s: &mut Screen) -> Option<u16> {
 
 use openlab_app::strings::settings as words;
 use openlab_core::protocol::Request;
-use openlab_core::{CueId, InputDevice, InputPatchId, MicrophoneAccess};
+use openlab_core::{CueId, CueListId, InputDevice, InputPatchId, MicrophoneAccess};
 
 const DESK: &str = "Desk";
 

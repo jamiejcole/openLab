@@ -3,7 +3,7 @@
 //! QLab 5 workspace to openLab workspace. Field names are QLab's as stored; levels in the file
 //! are linear gains (1.0 is 0 dB) and become dB here.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use uuid::Uuid;
 
@@ -91,8 +91,8 @@ pub(super) fn convert(
         numbers: HashMap::new(),
         numbers_added: Vec::new(),
         pending: Vec::new(),
-        list_ids: HashSet::new(),
-        list_numbers: HashSet::new(),
+        list_ids: HashMap::new(),
+        list_numbers: HashMap::new(),
         patches: Vec::new(),
         net_patches: Vec::new(),
         input_patches: Vec::new(),
@@ -208,9 +208,9 @@ struct Converter<'a, 'b> {
     /// The keys of `numbers` in the order they were added, so a damaged cue's can be removed.
     numbers_added: Vec<String>,
     pending: Vec<Pending>,
-    /// The QLab ids and the numbers of the file's cue lists and carts, which no cue here can target.
-    list_ids: HashSet<String>,
-    list_numbers: HashSet<String>,
+    /// The file's cue lists and carts by QLab id and by number: a target may be one.
+    list_ids: HashMap<String, CueListId>,
+    list_numbers: HashMap<String, CueListId>,
     /// QLab id, new id, cue outputs.
     patches: Vec<(String, PatchId, u32)>,
     net_patches: Vec<(String, NetworkPatchId, bool)>,
@@ -801,7 +801,7 @@ impl Converter<'_, '_> {
             } else {
                 None
             };
-            let (number, settings) = self.list_settings(&f, &name)?;
+            let (number, settings) = self.list_settings(&f, id, &name)?;
             lists.push(CueList {
                 id,
                 name,
@@ -823,10 +823,11 @@ impl Converter<'_, '_> {
     fn list_settings(
         &mut self,
         f: &Fields<'_>,
+        id: CueListId,
         name: &str,
     ) -> Result<(Option<String>, ListSettings), QlabError> {
         let mark = self.mark();
-        match self.read_list_settings(f) {
+        match self.read_list_settings(f, id) {
             Err(QlabError::Damaged(_) | QlabError::NotKeyedArchive | QlabError::NotPlist) => {
                 self.roll_back(mark);
                 let detail = format!(
@@ -843,11 +844,14 @@ impl Converter<'_, '_> {
     fn read_list_settings(
         &mut self,
         f: &Fields<'_>,
+        id: CueListId,
     ) -> Result<(Option<String>, ListSettings), QlabError> {
         let ar = self.ar;
-        self.list_ids.insert(cut_id(ar.string(f.get("uniqueID"))?));
+        let qlab = cut_id(ar.string(f.get("uniqueID"))?);
+        self.list_ids.entry(qlab).or_insert(id);
         let common = self.common(f)?;
-        self.list_numbers.insert(common.number.clone());
+        let number = common.number.clone();
+        self.list_numbers.entry(number).or_insert(id);
         let mut cue = base_cue(CueId(uuid::Uuid::nil()), &common);
         cue.color = colour(ar.string(f.get("colorName"))?.as_deref());
         cue.flagged = ar.boolean(f.get("flagged"))?.unwrap_or(false);
@@ -2167,12 +2171,15 @@ impl Converter<'_, '_> {
         })
     }
 
-    /// Points every target at its converted cue; a target that did not convert becomes none.
+    /// Points every target at its converted cue, list or cart; a target that did not convert
+    /// becomes none.
     fn resolve_targets(&mut self, ws: &mut Workspace) {
         for pending in std::mem::take(&mut self.pending) {
             let (cue, found) = match &pending {
-                Pending::Target { cue, qlab } => (*cue, self.cue_ids.get(qlab).copied()),
-                Pending::NewTarget { cue, number } => (*cue, self.numbers.get(number).copied()),
+                Pending::Target { cue, qlab } => (*cue, named(&self.cue_ids, &self.list_ids, qlab)),
+                Pending::NewTarget { cue, number } => {
+                    (*cue, named(&self.numbers, &self.list_numbers, number))
+                }
             };
             let Some(target) = ws.find_cue_mut(cue) else {
                 continue;
@@ -2187,15 +2194,6 @@ impl Converter<'_, '_> {
                     }
                 }
                 (_, None) => {
-                    let list = match &pending {
-                        Pending::Target { qlab, .. } => self.list_ids.contains(qlab),
-                        Pending::NewTarget { number, .. } => self.list_numbers.contains(number),
-                    };
-                    let detail = if list {
-                        "Its target is a cue list or cart, which openLab cannot target yet, so it has none."
-                    } else {
-                        "Its target is not in the file, so it has none."
-                    };
                     let note = QlabNote {
                         qlab_id: self
                             .cue_order
@@ -2206,7 +2204,7 @@ impl Converter<'_, '_> {
                         name: target.name.clone(),
                         kind: QlabNoteKind::Target,
                         severity: QlabNoteKind::Target.severity(),
-                        detail: detail.to_owned(),
+                        detail: "Its target is not in the file, so it has none.".to_owned(),
                     };
                     if self.report.notes.len() < super::MAX_QLAB_NOTES {
                         self.report.notes.push(note);
@@ -2217,6 +2215,16 @@ impl Converter<'_, '_> {
             }
         }
     }
+}
+
+/// The cue `key` names, else the list or cart.
+fn named(
+    cues: &HashMap<String, CueId>,
+    lists: &HashMap<String, CueListId>,
+    key: &str,
+) -> Option<CueId> {
+    let list = || lists.get(key).map(|l| l.as_target());
+    cues.get(key).copied().or_else(list)
 }
 
 /// The QLab network patch type that sends OSC messages.

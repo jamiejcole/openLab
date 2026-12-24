@@ -12,7 +12,7 @@ use openlab_core::{
     CueList, CueListId, CueOutput, CueProperty, DevampMode, DuckOthers, FadeAndStopOthers,
     FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode, MAX_CHANNELS, MediaRef, NetworkPatch,
     NetworkPatchId, NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger,
-    StageId, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
+    StageId, Target, TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -85,6 +85,14 @@ pub fn title(store: &Store, cue: &Cue) -> String {
     match cue.number.as_deref().filter(|n| !n.is_empty()) {
         Some(number) => format!("{number} \u{b7} {}", label(store, cue)),
         None => label(store, cue).into_owned(),
+    }
+}
+
+/// The name of a cue's target: a cue's [`label`], or a cue list's or cart's name.
+pub fn target_label<'s>(store: &'s Store, target: Target<'s>) -> Cow<'s, str> {
+    match target {
+        Target::Cue(cue) => label(store, cue),
+        Target::List(list) => list.name.as_str().into(),
     }
 }
 
@@ -1081,9 +1089,10 @@ impl Field {
             Self::Target => cue
                 .kind
                 .cue_target()
-                .and_then(|id| store.cue(id))
-                .and_then(|t| t.number.clone())
-                .unwrap_or_default(),
+                .and_then(|id| store.target(id))
+                .and_then(Target::number)
+                .unwrap_or_default()
+                .to_owned(),
             Self::PreWait => times::precise(cue.pre_wait),
             Self::PostWait => times::precise(post_wait(store, cue)),
             Self::Duration => duration(cue, store.durations.get(&cue.id))

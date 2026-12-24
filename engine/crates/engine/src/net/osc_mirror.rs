@@ -20,6 +20,7 @@ use openlab_core::{
     OscAccess, OscRights, TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::osc::{CueField, OscShow, Target, upper};
 
@@ -705,6 +706,17 @@ impl OscShow for MirrorShow<'_> {
                 }
                 _ => return None,
             },
+            CueField::CueTargetNumber | CueField::CueTargetId if !cue.kind.has_target() => {
+                return None;
+            }
+            // One that is gone has no number, and its id is still what the cue is aimed at.
+            CueField::CueTargetNumber => json!(
+                (cue.kind.target())
+                    .and_then(|t| self.0.workspace.target(t))
+                    .and_then(|t| t.number())
+                    .unwrap_or("")
+            ),
+            CueField::CueTargetId => json!(cue.kind.target().map_or("none".to_owned(), upper)),
             geometry => {
                 let CueKind::Video { geometry: g, .. } = &cue.kind else {
                     return None;
@@ -740,6 +752,21 @@ impl OscShow for MirrorShow<'_> {
 
     fn osc_capture(&self) -> Option<u64> {
         self.0.document.osc_capture
+    }
+
+    fn new_target(&self, id: CueId, field: CueField, text: &str) -> Option<Option<CueId>> {
+        let ws = &self.0.workspace;
+        let cue = ws.find_cue(id).filter(|c| c.kind.has_target())?;
+        let by_id = field == CueField::CueTargetId;
+        if text.is_empty() || (by_id && text == "none") {
+            return Some(None);
+        }
+        let target = if by_id {
+            ws.target(CueId(Uuid::parse_str(text).ok()?))
+        } else {
+            ws.target_numbered(text)
+        }?;
+        (!openlab_core::target_refused(cue, target)).then_some(Some(target.id()))
     }
 
     fn writable(&self, id: CueId, field: CueField) -> bool {
