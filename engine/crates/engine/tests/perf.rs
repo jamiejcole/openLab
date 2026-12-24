@@ -1341,6 +1341,7 @@ fn guest_budget(gates: &mut Gates) {
         fade_out: None,
     };
 
+    const GESTURE: &str = "part of a gesture";
     let mut times = std::collections::BTreeMap::<&str, Vec<Duration>>::new();
     let mut next_id = 0;
     for round in 1..=RUNS {
@@ -1365,10 +1366,14 @@ fn guest_budget(gates: &mut Gates) {
                 }
             }
             s.take_outbound();
-            // A gesture has many parts in a round: a sample is its longest wake.
             let samples = times.entry(what).or_default();
-            samples.resize(round, Duration::ZERO);
-            samples[round - 1] = longest.max(samples[round - 1]);
+            if what == GESTURE {
+                // It has many parts in a round: a sample is its longest wake.
+                samples.resize(round, Duration::ZERO);
+                samples[round - 1] = longest.max(samples[round - 1]);
+            } else {
+                samples.push(longest);
+            }
         };
         let undo: &dyn Fn(RequestId) -> ClientMessage = &|id| ClientMessage::Undo { id };
         let ws = s.control().workspace().clone();
@@ -1396,7 +1401,7 @@ fn guest_budget(gates: &mut Gates) {
                 runs: Vec::new(),
             };
             let part = Command::BatchSet { ids, property };
-            send(&mut s, "part of a gesture", &|id| ClientMessage::Command {
+            send(&mut s, GESTURE, &|id| ClientMessage::Command {
                 id,
                 command: Box::new(part.clone()),
                 coalesce: Some(format!("{round}")),
@@ -1462,24 +1467,32 @@ fn guest_budget(gates: &mut Gates) {
         assert!(s.control().engine().loaded_count() > 0);
         s.transport(TransportAction::ResetAll);
         s.tick();
-        start_all(&mut s);
-        let release = TransportAction::ListTriggerReleased { list };
-        send(&mut s, "release of a list of 4,096", &|id| {
-            ClientMessage::Transport {
-                id,
-                action: release.clone(),
+        // The dearest two, a wake each: [`STEP_SAMPLES`] of them at least.
+        for _ in 0..STEP_SAMPLES.div_ceil(RUNS) {
+            for (what, action) in [
+                (
+                    "release of a list of 4,096",
+                    TransportAction::ListTriggerReleased { list },
+                ),
+                (
+                    "start of a list that stops 4,096",
+                    TransportAction::StartList { list: keys_id },
+                ),
+            ] {
+                start_all(&mut s);
+                send(&mut s, what, &|id| ClientMessage::Transport {
+                    id,
+                    action: action.clone(),
+                });
+                // None is left running: the start fades out all that were.
+                let running =
+                    |c: &&CueId| s.control().engine().state(**c) == openlab_core::CueState::Running;
+                assert_eq!(waits.iter().find(running), None, "{what}");
+                // The playhead of the list that is started goes back too.
+                s.transport(TransportAction::ResetAll);
+                s.tick();
             }
-        });
-        assert!(!s.control().engine().has_active_cues());
-        start_all(&mut s);
-        send(&mut s, "start of a list that stops 4,096", &|id| {
-            ClientMessage::Transport {
-                id,
-                action: TransportAction::StartList { list: keys_id },
-            }
-        });
-        s.transport(TransportAction::HardStopAll);
-        s.tick();
+        }
         for (what, action) in [
             ("host: stop of 4,096", batch(&waits[..4096], stop)),
             ("host: stop all", TransportAction::StopAll),
