@@ -987,6 +987,72 @@ fn a_device_opened_again_with_shorter_blocks_is_fitted_at_once() {
     );
 }
 
+/// A device lost and back with much shorter blocks: its cues ended with it, and the effects of its
+/// outputs are weighed for the new blocks as it opens; those past them are out, and told of.
+#[test]
+fn a_device_back_from_a_loss_with_shorter_blocks_is_fitted_at_once() {
+    // At 8 kHz blocks of 16 have room for 96 reverbs: 30 outputs of four are 120.
+    let mut ws = workspace(vec![audio(1, &wav(&dc(120_000, 0.02)), 0)]);
+    heavy(&mut ws, 30);
+    let mut s = device_show(ws);
+    s.run(BLOCK * 8);
+    let before = s.control().mixer().effects_cost();
+    assert_eq!(in_force(&s.control().snapshot().warnings), []);
+    unplug(&mut s, DEV);
+    s.fake.set_block(16);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(std::time::Duration::from_secs(1), 2);
+    assert!(!s.control().device_down());
+    // Before it has played long enough to be found out by its callbacks.
+    let over = ("effects_over_budget".to_owned(), patch_id());
+    assert!(in_force(&s.control().snapshot().warnings).contains(&over));
+    s.run(400);
+    let mixer = s.control().mixer();
+    let (cost, budget) = (mixer.effects_cost(), mixer.effects_budget());
+    assert!(before > budget, "{before} of {budget}");
+    assert!(
+        cost <= budget && cost > budget * 9 / 10,
+        "{cost} of {budget}"
+    );
+}
+
+/// Auditions beside the show as a device opens again with shorter blocks: theirs are the effects
+/// that go, the show's all stay, and every cue plays on.
+#[test]
+fn auditions_lose_their_effects_before_the_show_as_blocks_get_shorter() {
+    let reverbs: Vec<Value> = (1..=8)
+        .map(|k| effect(k, "reverb", json!({ "mix": 0.0 })))
+        .collect();
+    let sound = wav(&dc(120_000, 0.02));
+    let cues = (1..=14).map(|n| with_effects(audio(n, &sound, 0), &reverbs));
+    let mut s = device_show(workspace(cues.collect()));
+    // The show's ten take 80 of the 96 reverbs that blocks of 16 have room for, the auditions 32.
+    // The auditions began first: age gives them no right to stay.
+    for n in (11..=14).chain(1..=10) {
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: n > 10,
+        });
+    }
+    s.run(2000);
+    assert!(warnings(&s.take_outbound()).is_empty());
+    s.fake.set_block(16);
+    assert_eq!(set_buffer(&mut s, DEV_NAME, 16), Ok(()));
+    s.settle_devices();
+    let msgs = s.take_outbound();
+    let dry: Vec<u128> = (1..=14)
+        .filter(|&n| notices(&msgs, id(n)) == ["effects_over_budget"])
+        .collect();
+    assert_eq!(dry, [13, 14]);
+    s.run(400);
+    let mixer = s.control().mixer();
+    let all = mixer.effects_cost() + mixer.guest_effects_cost();
+    assert!(all <= mixer.effects_budget());
+    let engine = s.control().engine();
+    assert!((1..=10).all(|n| engine.state(id(n)) == openlab_core::CueState::Running));
+    assert_eq!(engine.auditioning().count(), 4);
+}
+
 /// A Fade cue of 800 frames to `levels` of the patch.
 fn patch_fade(levels: Value) -> openlab_core::CueKind {
     let curve = openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear);
