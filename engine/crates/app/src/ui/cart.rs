@@ -16,7 +16,7 @@ use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{CartGrid, CartPosition, Command, Cue, CueColor, CueListId, RowSize};
 
 use super::actions::Action;
-use super::carry;
+use super::carry::{self, Cargo};
 use super::cue_list::{
     cue_mark, duration_shown, held_back, kind_icon, progress_colour, row_said, state_detail,
 };
@@ -207,7 +207,7 @@ fn draw_tile(
     let painter = ui.painter_at(rect);
     let body = rect.shrink(1.5);
     let dragged_here = (view.win.drag.as_ref().is_some_and(|d| d.len() == 1)
-        || view.win.new_drag.is_some())
+        || matches!(view.win.new_drag, Some(Cargo::Kind(_))))
         && cue.is_none()
         && editable
         && carry::drag_at(ui, view.win)
@@ -495,8 +495,11 @@ fn empty_press(
 /// A tile carried over the grid: let go on an empty tile, its cue moves there (the engine
 /// refuses a tile another cue holds); anywhere else nothing moves.
 fn drag(ui: &Ui, view: &mut View<'_>, onto: Option<CartPosition>) {
-    if let Some((kind, released)) = super::toolbar::carried(ui, view, onto.is_some()) {
-        if released && onto.is_some() {
+    if let Some((what, released)) = super::toolbar::carried(ui, view, onto.is_some()) {
+        if released
+            && onto.is_some()
+            && let Cargo::Kind(kind) = what
+        {
             view.out.push(Do::AddAt {
                 kind,
                 at: None,

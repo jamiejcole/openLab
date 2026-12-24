@@ -5,7 +5,9 @@
 //! Fade can move. Only an Audio or a Video cue plays at a rate.
 
 use eframe::egui::{self, Align2, Ui, vec2};
-use openlab_core::{Command, Cue, CueKind, CueProperty, Effect, EffectEdit, FadeRate, Medium};
+use openlab_core::{
+    Command, Cue, CueKind, CueProperty, Effect, EffectEdit, FadeRate, Medium, Target,
+};
 
 use super::effects::{self as list, Act, Area, Row, Shape};
 use super::levels::{self, SIDE};
@@ -21,11 +23,19 @@ pub fn target<'s>(store: &'s Store, cue: &Cue) -> Option<&'s Cue> {
     effects::fade_target(cue).and_then(|id| store.cue(id))
 }
 
+/// Whether a Fade aims at a cue list or cart: it moves the sound of what plays in it, as a Group's
+/// does, and none of its effects.
+pub fn on_list(store: &Store, cue: &Cue) -> bool {
+    let target = effects::fade_target(cue).and_then(|id| store.target(id));
+    matches!(target, Some(Target::List(_)))
+}
+
 /// Whether a Fade shows the tab: it aims at an Audio, Video or Mic cue, or at none yet. A Fade
 /// aimed at an output patch has none of it.
 pub fn shown(store: &Store, cue: &Cue) -> bool {
     matches!(cue.kind, CueKind::Fade { .. })
         && cue.kind.target_type().is_cue()
+        && !on_list(store, cue)
         && target(store, cue).is_none_or(|t| {
             matches!(
                 t.kind,

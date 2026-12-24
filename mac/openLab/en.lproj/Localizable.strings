@@ -548,9 +548,9 @@
 "inspector.invalid.loadTime" = "Enter a time as mm:ss.sss, up to 24 hours; put a minus in front to count back from the target's end.";
 "inspector.invalid.decimalComma" = "Use a full stop for decimals, as in 1.5.";
 "inspector.invalid.duplicateNumber" = "Another cue already has that number.";
-"inspector.invalid.unknownTarget" = "No cue has that number.";
+"inspector.invalid.unknownTarget" = "No cue, cue list or cart has that number.";
 "inspector.invalid.selfTarget" = "A cue cannot target itself.";
-"inspector.invalid.wrongTargetKind" = "This cue cannot act on that kind of cue.";
+"inspector.invalid.wrongTargetKind" = "This cue cannot act on that kind of target.";
 "inspector.invalid.notApplicable" = "This cue has no target.";
 "inspector.invalid.noDuration" = "This cue's duration cannot be edited: only Wait and Fade cues have one to set.";
 "inspector.invalid.noLoadTime" = "Only a Load cue has a load time.";

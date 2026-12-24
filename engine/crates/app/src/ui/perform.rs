@@ -4,7 +4,7 @@
 
 use eframe::egui::{Context, ViewportCommand, ViewportId};
 use openlab_core::protocol::{ErrorBody, ErrorCode, HotkeyPhase, Request, TransportAction};
-use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty};
+use openlab_core::{Command, ContinueMode, CueId, CueListId, CueProperty, Target};
 
 use super::actions::{self, Action};
 use super::files::Wanted;
@@ -125,6 +125,7 @@ impl App {
                 }
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseCue(cue) => self.choose_cue(key, cue),
+                Do::ShowTarget(target) => self.show_target(key, target),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
@@ -564,6 +565,24 @@ impl App {
     fn choose_cue(&mut self, key: DocKey, cue: CueId) {
         self.reveal(key, cue);
         self.choose(key);
+    }
+
+    /// Goes to a cue's target: a cue is chosen, a cue list or cart shown as a click on its row in
+    /// the sidebar shows it (no playhead moves). A list window has no inspector: only its list
+    /// changes.
+    fn show_target(&mut self, key: DocKey, target: CueId) {
+        let list = match self.doc(key).and_then(|d| d.store.target(target)) {
+            Some(Target::List(list)) => list.id,
+            Some(Target::Cue(_)) => return self.choose_cue(key, target),
+            None => return,
+        };
+        if let Some(window) = self.window_mut(key) {
+            window.show_list(list);
+            if window.acting_in.is_none() {
+                window.inspect_list(list);
+            }
+        }
+        self.go_to(key, list);
     }
 
     fn choose_file(&mut self, key: DocKey, cue: CueId) {
@@ -1429,7 +1448,7 @@ impl App {
                 Some(())
             });
         if let Some(target) = jump {
-            self.choose_cue(key, target);
+            self.show_target(key, target);
         }
         if let Some(cue) = file_of {
             self.choose_file(key, cue);

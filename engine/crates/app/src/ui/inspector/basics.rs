@@ -711,7 +711,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if clear.clicked() {
         set(view, chosen, |_| CueProperty::Target { value: None });
     }
-    let found = target.flatten().filter(|id| store.cue(*id).is_some());
+    let found = target.flatten().filter(|id| store.target(*id).is_some());
     let jump = ui
         .add_enabled_ui(found.is_some(), |ui| {
             glyph(ui, "field-jump", strings::SHOW_TARGET)
@@ -720,7 +720,7 @@ fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     if jump.clicked()
         && let Some(id) = found
     {
-        view.out.push(Do::ChooseCue(id));
+        view.out.push(Do::ShowTarget(id));
     }
 }
 

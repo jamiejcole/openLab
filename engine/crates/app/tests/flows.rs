@@ -514,7 +514,7 @@ fn every_cell_is_edited_in_the_list() {
 
 /// A Start aimed at a cue list shows the list's number in its Target cell and field with its name
 /// beside the field, and the name alone once the list has no number; never that the target is gone.
-/// Return in the field without a change leaves the list the target, whatever cue has its number.
+/// Return in the field without a change leaves the list the target.
 #[test]
 fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
     let mut s = Screen::workspace();
@@ -536,8 +536,7 @@ fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
             id: effects,
             name: "Effects".into(),
         },
-        // As the cue's own number.
-        number(Some("1")),
+        number(Some("9")),
         Command::SetCueProperty {
             id: made,
             property: start,
@@ -550,7 +549,7 @@ fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
     s.click_at(s.row(&title(&s)).center(), NONE);
     s.settle();
     let text = |s: &Screen| Field::Target.text(s.store(), s.store().cue(made).unwrap());
-    assert_eq!(text(&s), "1");
+    assert_eq!(text(&s), "9");
     assert!(s.shows("Effects") && !s.shows(strings::TARGET_GONE));
     let at = s.cell(&title(&s), Field::Target);
     s.double_click_at(at);
@@ -558,7 +557,7 @@ fn a_target_that_is_a_cue_list_shows_its_number_or_else_its_name() {
     s.settle();
     let target = s.store().cue(made).unwrap().kind.target();
     assert_eq!(target, Some(effects.as_target()));
-    assert_eq!(s.cell_words(&title(&s), Field::Target), "1");
+    assert_eq!(s.cell_words(&title(&s), Field::Target), "9");
     s.edit(number(None));
     s.settle();
     assert_eq!(text(&s), "");
@@ -9172,7 +9171,10 @@ fn a_dragged_cue_type_is_dropped_nowhere() {
     s.frame();
     s.h.hover_at(row);
     s.frame();
-    assert_eq!(s.window().new_drag, Some("memo"));
+    assert_eq!(
+        s.window().new_drag,
+        Some(openlab_app::ui::carry::Cargo::Kind("memo"))
+    );
     s.key(NONE, Key::Escape);
     assert_eq!(s.window().new_drag, None);
     s.h.drop_at(row);

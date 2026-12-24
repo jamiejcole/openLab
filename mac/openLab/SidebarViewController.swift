@@ -531,7 +531,30 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {
             return
         }
-        onChooseList?(lists[i].id)
+        let id = lists[i].id
+        if shownList != id { onSelectList?(id) }
+        onChooseList?(id)
+    }
+
+    // MARK: Dragging a list onto a cue's Target cell (QLab 5, manual pp. 94, 134)
+
+    static let listDragType = NSPasteboard.PasteboardType("dev.openlab.cue-list-id")
+
+    /// A list's row can be dragged onto a cue's Target cell in the cue list; a cue's row cannot, nor any in
+    /// Show Mode.
+    func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
+        guard tableView === listTable, !listEditLocked, let list = list(atRow: row) else { return nil }
+        let item = NSPasteboardItem()
+        item.setString(list.id.raw, forType: Self.listDragType)
+        return item
+    }
+
+    /// The press that began the drag may have moved the highlight: it goes back to the list on screen.
+    func tableView(
+        _ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+        operation: NSDragOperation
+    ) {
+        syncSelection()
     }
 
     private func configure(_ table: NSTableView, id: String, label: String, scroll: NSScrollView) {
@@ -546,6 +569,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             // A click on the list already highlighted changes no selection: it still chooses the list.
             table.target = self
             table.action = #selector(listClicked)
+            table.setDraggingSourceOperationMask(.move, forLocal: true)
         }
         table.setAX(id, label: label)
         // A choice in the tree moves the playhead, so a typed letter or digit must not jump it there.
@@ -1144,11 +1168,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         let row = listTable.selectedRow
         guard listRows.indices.contains(row) else { return }
         switch listRows[row] {
-        case .list(let i):
-            if lists.indices.contains(i) {
-                onSelectList?(lists[i].id)
-                onChooseList?(lists[i].id)
-            }
+        case .list:
+            // A press may be the start of a drag of the list, which must leave the list on screen as it is:
+            // the list is chosen as the button comes up in place (`listClicked`).
+            if let press = NSApp.currentEvent?.type, press == .leftMouseDown || press == .leftMouseDragged { return }
+            chooseList(atRow: row)
         case .cue(let i, let id, _):
             // A cue of a list: that list is shown and the cue chosen in it, as a click on it there.
             guard lists.indices.contains(i) else { return }
@@ -1224,7 +1248,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.name.alphaValue = 1
                 cell.indent = CGFloat(depth) * 12
                 cell.disclosure.isHidden = true
-                let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.cue($0) }) } ?? ""
+                let shown = cue.map { $0.shownName(lookup: { [store] in store.model?.targetCue($0) }) } ?? ""
                 let label = shown.isEmpty ? CueKindStyle.kindLabel(cue?.kindType ?? "") : shown
                 cell.name.stringValue = [cue?.number ?? "", label].filter { !$0.isEmpty }.joined(separator: "  ")
                 cell.name.textColor = shown.isEmpty ? .secondaryLabelColor : .labelColor

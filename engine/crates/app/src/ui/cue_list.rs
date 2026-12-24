@@ -14,10 +14,10 @@ use openlab_core::protocol::{
 use openlab_core::video_probe::ProbeReport;
 use openlab_core::{
     Command, ContinueMode, Cue, CueColor, CueContainer, CueId, CueKind, CueProperty, GroupMode,
-    Position, RowSize,
+    Position, RowSize, Target,
 };
 
-use super::carry;
+use super::carry::{self, Cargo};
 use super::icons::{self, Icon};
 use super::theme::{self, Look};
 use super::window::{Do, View};
@@ -433,7 +433,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             if response.clicked() {
                 view.win.selection.clear();
             }
+            let list = matches!(view.win.new_drag, Some(Cargo::List(_)));
             if (view.win.drag.is_some() || view.win.new_drag.is_some())
+                && !list
                 && carry::drag_at(ui, view.win).is_some_and(|p| rest.contains(p))
             {
                 drop_at = Some(Drop::Place {
@@ -547,15 +549,19 @@ enum Drop {
 }
 
 fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
-    if let Some((kind, released)) = super::toolbar::carried(ui, view, drop.is_some()) {
+    if let Some((what, released)) = super::toolbar::carried(ui, view, drop.is_some()) {
         if !released {
             drop_line(ui, view, area, drop.as_ref());
-        } else if let Some(Drop::Place { to, .. }) = drop {
-            view.out.push(Do::AddAt {
+            return;
+        }
+        match (what, drop) {
+            (Cargo::Kind(kind), Some(Drop::Place { to, .. })) => view.out.push(Do::AddAt {
                 kind,
                 at: Some(to),
                 tile: None,
-            });
+            }),
+            (Cargo::List(_), Some(Drop::Target(command))) => view.edit(*command),
+            _ => {}
         }
         return;
     }
@@ -1520,13 +1526,12 @@ fn draw_target(
         return;
     }
     let shown = if cue.kind.target_type().is_cue() {
-        cue.kind
-            .cue_target()
-            .and_then(|id| store.target(id))
-            .map(|target| match target.number() {
-                Some(number) if !number.is_empty() => number.to_owned(),
-                _ => cues::target_label(store, target).into_owned(),
-            })
+        cue.kind.cue_target().and_then(|id| store.target(id)).map(
+            |target| match cues::target_number(store, target) {
+                Some(number) => number.to_owned(),
+                None => cues::target_label(store, target).into_owned(),
+            },
+        )
     } else {
         cue.kind.target_patch().and_then(|id| {
             let patches = &store.workspace().patches;
@@ -1895,6 +1900,22 @@ fn drop_on(
         painter.rect_filled(frame, 5.0, accent.gamma_multiply(0.25));
         painter.rect_stroke(frame, 5.0, Stroke::new(2.0, accent), StrokeKind::Middle);
     };
+    if let Some(Cargo::List(list)) = view.win.new_drag {
+        // A list is only ever a target (Q1901): anywhere but on such a cell nothing would happen.
+        let list = Target::List(store.list(list)?);
+        let on_cell = p.x >= columns.target.0 && p.x < columns.target.1;
+        if !on_cell || cues::target_problem(cue, list).is_some() {
+            return None;
+        }
+        outline(Columns::cell(columns.target, rect));
+        let command = cues::set(
+            cue.id,
+            CueProperty::Target {
+                value: Some(list.id()),
+            },
+        );
+        return Some(Drop::Target(Box::new(command)));
+    }
     if !new && p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
         let command = target_drop(store, dragged, cue)?;
         outline(Columns::cell(columns.target, rect));
@@ -1953,7 +1974,7 @@ fn drop_on(
 fn target_drop(store: &Store, dragged: &[CueId], onto: &Cue) -> Option<Command> {
     if let [only] = dragged
         && let Some(target) = store.cue(*only)
-        && cues::target_problem(onto, target).is_none()
+        && cues::target_problem(onto, Target::Cue(target)).is_none()
     {
         return Some(cues::set(
             onto.id,
@@ -1965,7 +1986,7 @@ fn target_drop(store: &Store, dragged: &[CueId], onto: &Cue) -> Option<Command> 
     let fits = dragged.iter().all(|id| {
         store
             .cue(*id)
-            .is_some_and(|c| cues::target_problem(c, onto).is_none())
+            .is_some_and(|c| cues::target_problem(c, Target::Cue(onto)).is_none())
     });
     fits.then(|| {
         cues::set_all(

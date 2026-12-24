@@ -303,7 +303,7 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
 pub fn shown(store: &Store, cue: &Cue) -> bool {
     match &cue.kind {
         CueKind::Fade { target: aim, .. } => {
-            let none = aim.is_none_or(|id| store.cue(id).is_none());
+            let none = aim.is_none_or(|id| store.target(id).is_none());
             cue.kind.target_type().is_cue() && (none || target(store, cue).is_some())
         }
         _ => false,

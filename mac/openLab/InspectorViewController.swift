@@ -1401,7 +1401,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let kind = cue.kindType
         // An unnamed cue shows the name it defaults to as a hint (the field stays empty: nothing is stored),
         // its kind when it has none; an Audio cue's file name is the field's text.
-        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.cue($0) }) } ?? ""
+        let followed = store.model.map { m in cue.targetDefaultName(lookup: { m.targetCue($0) }) } ?? ""
         nameField.placeholderString = followed.isEmpty ? CueKindStyle.kindLabel(kind) : followed
         // The same drawing and label as the row's type column, so a Group shows its mode's.
         let style = CueKindStyle.typeStyle(kind: cue.raw["kind"])

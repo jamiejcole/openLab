@@ -2,19 +2,30 @@
 
 //! Where a drag's pointer is, over the app's windows. The window a drag starts in keeps the
 //! system's pointer until the button comes up, also outside itself, so where the pointer is over
-//! another of the app's windows is worked out from screen places: a list window takes a cue type
+//! another of the app's windows is worked out from screen places: a list window takes what is
 //! carried out of the workspace window, and a window of ours kept over the others covers what is
 //! under it.
 
 use eframe::egui::{Context, Order, Pos2, Rect, Ui};
 
+use openlab_core::CueListId;
+
 use super::window::Window;
 
-/// A new cue's type as the window it was picked up in carries it, in screen pixels (each
-/// window has its own scale).
+/// What is carried to a cue list from outside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cargo {
+    /// The type of a new cue, from the toolbar or the toolbox.
+    Kind(&'static str),
+    /// A cue list or cart, from the sidebar: a target for the cue it is let go on.
+    List(CueListId),
+}
+
+/// It as the window it was picked up in carries it, in screen pixels (each window has its own
+/// scale).
 #[derive(Clone, Copy, Debug)]
 pub struct Carried {
-    pub kind: &'static str,
+    pub what: Cargo,
     pub at: Pos2,
     /// The window it was picked up in, which is in front of the other windows but ours that float.
     pub home: Option<Rect>,
@@ -22,7 +33,7 @@ pub struct Carried {
     pub released: bool,
 }
 
-/// A type carried into the window being drawn from another, in this window's points.
+/// Something carried into the window being drawn from another, in this window's points.
 #[derive(Clone, Copy, Debug)]
 pub struct Foreign {
     pub at: Pos2,
@@ -77,10 +88,10 @@ pub fn floated_over(ctx: &Context, win: &Window, at: Pos2) -> bool {
     win.float.iter().any(|float| float.contains(at))
 }
 
-/// The type carried out of the workspace window, where the list window being drawn in `ui` takes
+/// What is carried out of the workspace window, where the list window being drawn in `ui` takes
 /// it: over it, and neither over the window it came from, which is in front, nor over one that
 /// floats.
-pub fn handed(ui: &Ui, win: &Window) -> Option<(&'static str, Foreign)> {
+pub fn handed(ui: &Ui, win: &Window) -> Option<(Cargo, Foreign)> {
     let carried = win.carried?;
     let ctx = ui.ctx();
     let at = from_screen(ctx, carried.at);
@@ -97,7 +108,7 @@ pub fn handed(ui: &Ui, win: &Window) -> Option<(&'static str, Foreign)> {
         at,
         released: carried.released,
     };
-    taken.then_some((carried.kind, foreign))
+    taken.then_some((carried.what, foreign))
 }
 
 #[cfg(test)]

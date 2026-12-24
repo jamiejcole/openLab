@@ -146,7 +146,7 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
         switch holder {
         case .cue(let id, _):
             guard let cue = edits.cue(id) else { return nil }
-            let name = cue.shownName(lookup: { [edits] in edits.store.model?.cue($0) })
+            let name = cue.shownName(lookup: { [edits] in edits.store.model?.targetCue($0) })
             return [cue.number ?? "", name].filter { !$0.isEmpty }.joined(separator: " \u{00B7} ")
         case .output(let id, let place):
             guard let patch = edits.patch(id), let chain = OutputChain.of(patch, at: place) else { return nil }

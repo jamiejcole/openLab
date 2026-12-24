@@ -4,12 +4,13 @@
 //! their depth, with New List, New Cart and Open in New Window under them.
 
 use eframe::egui::{
-    self, Color32, FontId, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui, UiBuilder, WidgetInfo,
-    pos2, vec2,
+    self, Color32, FontId, PointerButton, Rect, Role, ScrollArea, Sense, Shape, Stroke, Ui,
+    UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
+use crate::ui::carry::Cargo;
 use crate::ui::controls::{self, Size};
 use crate::ui::cue_list::{self, clipped, cue_mark};
 use crate::ui::icons;
@@ -191,7 +192,11 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
         rect,
         ui.scope_id()
             .with(("list-row", line_key(&view.doc.store, line))),
-        Sense::click(),
+        // A list can be dragged onto a cue's Target cell.
+        match line {
+            Line::List(_) => Sense::click_and_drag(),
+            Line::Cue { .. } => Sense::click(),
+        },
     );
     if picked {
         ui.painter().rect_filled(rect, 0.0, look.selection_behind);
@@ -272,6 +277,9 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 view.win.show_list(id);
                 view.win.inspect_list(id);
                 view.win.go_to = Some(id);
+            }
+            if response.drag_started_by(PointerButton::Primary) && editable {
+                view.win.new_drag = Some(Cargo::List(id));
             }
             response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
             let says = [
