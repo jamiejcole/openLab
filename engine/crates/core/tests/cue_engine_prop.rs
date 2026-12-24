@@ -4767,6 +4767,9 @@ fn deadlines_in_order(case: &Case, edits: &[(u8, u8, u8)]) -> Check {
         let all = all_ids(&ws);
         let Some(cue) = all.get(usize::from(*a) % all.len().max(1)).copied() else {
             history.undo(&mut ws).unwrap();
+            // Told here: the next edit tells of its own cues alone.
+            engine.model_changed();
+            last = Some(ws.clone());
             continue;
         };
         let seconds = f64::from(*b % 40) * 0.05;
