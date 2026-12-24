@@ -8,9 +8,10 @@
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
 //! Messages are carried out in the order they came, whoever sent them, and none is left out for one
-//! that came after it; only a stop goes ahead of others' edits of cues right before it (`ahead`). What has arrived is handled before the tick, so
-//! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
-//! the deadlines of any doc. The rest waits for the next wake, which comes at once.
+//! that came after it; only a stop goes ahead of others' edits of cues right before it that cannot
+//! change what it stops (`ahead`). What has arrived is handled before the tick, so a burst costs one
+//! tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of
+//! any doc. The rest waits for the next wake, which comes at once.
 //!
 //! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
 //! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many

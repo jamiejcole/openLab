@@ -9,8 +9,8 @@
 //! Messages that arrive together leave the show as the same messages do one at a time, each with its
 //! ticks before the next, at the same time: through the device loop, from the app, OSC and MIDI, with
 //! edits and undo among them. A stop of everything is besides heard as it arrives, which changes
-//! nothing of what each tick finds; and a stop goes ahead of others' edits of cues, which leaves the
-//! same show.
+//! nothing of what each tick finds; and a stop goes ahead of others' edits of cues that cannot change
+//! what it stops, so the cues' states and the playhead end the same.
 
 use std::time::Duration;
 
@@ -21,8 +21,8 @@ use openlab_core::protocol::{ClientMessage, Request, RequestId, ServerMessage, T
 use openlab_core::{
     ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueProperty,
     CueState, FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand, MidiControl,
-    MidiTrigger, OscControlAction, PictureLook, SecondTrigger, Stage, TriggerChannel, Workspace,
-    WorkspaceSetting,
+    MidiTrigger, NumberAssignment, OscControlAction, PictureLook, Position, SecondTrigger, Stage,
+    TriggerChannel, Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::guests::{
     GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestOutput, JoinAnswer, JoinRequest,
@@ -44,6 +44,8 @@ enum Msg {
     /// Given another name, from the app; and over OSC.
     Rename(u128),
     OscRename(u128),
+    /// Another edit of cues, from the app.
+    Edit(Box<Command>),
     /// The workspace takes no MIDI controls any more.
     Unmap,
     ShowMode(bool),
@@ -58,8 +60,8 @@ enum Msg {
     Redo,
 }
 use Msg::{
-    Delete, Do, Guest, Later, MayRun, Note, NoteOff, Osc, OscRename, Redo, Rename, ShowMode, Undo,
-    Unmap,
+    Delete, Do, Edit, Guest, Later, MayRun, Note, NoteOff, Osc, OscRename, Redo, Rename, ShowMode,
+    Undo, Unmap,
 };
 
 const GO: u8 = 100;
@@ -332,6 +334,11 @@ fn perceived(
             }
             OscRename(n) => return over_osc(rename(*n)),
             Rename(n) => rename(*n),
+            Edit(command) => ClientMessage::Command {
+                id,
+                command: command.clone(),
+                coalesce: None,
+            },
             ShowMode(on) => request(Request::SetShowMode { on: *on }),
             MayRun(may) => request(Request::SetGuestRights {
                 key: guest(),
@@ -691,6 +698,45 @@ fn a_stop_goes_ahead_of_others_edits() {
         let at = behind(before, stop);
         assert!((90..115).contains(&at), "{last:?} {stop:?} {at}");
     }
+    // Moved into a group, or out of it, before the group is stopped: the stop reaches it, or not.
+    let to = |parent| Position {
+        list: list_id(),
+        parent,
+        index: 0,
+    };
+    let moves = |parent| {
+        Edit(Box::new(Command::ReparentCue {
+            id: id(1),
+            to: to(parent),
+        }))
+    };
+    for stop in [
+        TransportAction::HardStop { cue: id(10) },
+        TransportAction::Stop {
+            cue: id(10),
+            fade_out: None,
+        },
+        TransportAction::Pause { cue: id(10) },
+    ] {
+        let script = [moves(Some(id(10))), Osc(stop.clone())];
+        let (left, _) = heard(&[start(1)], &script);
+        assert!(!left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
+        assert_same(&[start(1), moves(Some(id(10))), Osc(stop.clone())]);
+        let out = [
+            start(1),
+            moves(Some(id(10))),
+            moves(None),
+            Osc(stop.clone()),
+        ];
+        let left = assert_same(&out);
+        assert!(left.0.contains(&(id(1), CueState::Running)), "{stop:?}");
+        // All else is passed by a stop of everything alone.
+        let before = [edits(Rename(4)), vec![moves(Some(id(10)))]].concat();
+        let at = behind(before.clone(), &Osc(TransportAction::StopAll));
+        assert!(at < 10, "{at}");
+        let at = behind(before, &Osc(stop));
+        assert!((90..115).contains(&at), "{at}");
+    }
     // It passes no stop: the second Escape cuts what the first fades, and each has one answer.
     let fade = [
         edits(Rename(4)),
@@ -699,6 +745,158 @@ fn a_stop_goes_ahead_of_others_edits() {
     .concat();
     let (_, levels) = heard(&[start(1)], &fade);
     assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
+}
+
+fn stop_of(kind: u8, cue: CueId) -> TransportAction {
+    match kind {
+        0 | 1 => TransportAction::HardStop { cue },
+        2 => TransportAction::Pause { cue },
+        3 => TransportAction::PanicCue { cue },
+        _ => TransportAction::Batch {
+            actions: vec![TransportAction::HardStop { cue }],
+        },
+    }
+}
+
+/// Every stop that may go ahead of the app's edits.
+fn others_stop() -> impl Strategy<Value = Msg> {
+    let all = || {
+        prop::sample::select(vec![
+            TransportAction::Panic,
+            TransportAction::StopAll,
+            TransportAction::HardStopAll,
+            TransportAction::PauseAll,
+        ])
+    };
+    let named = prop::sample::select(vec![4, 10, 10, 10, 11, 20, 20, 21, 50]);
+    prop_oneof![
+        8 => (0..5u8, named).prop_map(|(kind, n)| Osc(stop_of(kind, id(n)))),
+        2 => all().prop_map(Osc),
+        1 => all().prop_map(Guest),
+        1 => Just(Note(PANIC)),
+    ]
+}
+
+/// Every command that edits cues: any of them may be waiting before a stop.
+fn edits() -> impl Strategy<Value = Command> {
+    let cue = || prop::sample::select(&CUES[..]).prop_map(id);
+    let at = || {
+        let parent = prop::sample::select(vec![None, Some(id(10)), Some(id(20)), Some(id(50))]);
+        (parent, 0..3usize).prop_map(|(parent, index)| Position {
+            list: list_id(),
+            parent,
+            index,
+        })
+    };
+    let added = || {
+        let kinds = vec![
+            CueKind::Wait { duration: 9000.0 },
+            CueKind::Memo,
+            CueKind::Group {
+                mode: GroupMode::Timeline,
+                children: vec![],
+            },
+        ];
+        (50..54u128, prop::sample::select(kinds), any::<bool>()).prop_map(|(n, kind, noted)| {
+            let mut c = self::cue(n, kind);
+            // The note that is also the panic's.
+            c.triggers.midi = MidiTrigger {
+                enabled: noted,
+                command: MidiCommand::NoteOn,
+                channel: TriggerChannel::Any,
+                byte1: ByteMatch::Is(PANIC),
+                byte2: ByteMatch::Any,
+            };
+            c
+        })
+    };
+    let levels = |c: Cue| serde_json::to_value(c.kind).unwrap()["levels"].clone();
+    let mut quieter = levels(audio(1, std::path::Path::new("none.wav"), 0));
+    quieter["master_db"] = (-6.0).into();
+    let quieter = serde_json::Map::from_iter([("levels".to_owned(), quieter)]);
+    let property = move || {
+        prop_oneof![
+            any::<bool>().prop_map(|value| CueProperty::Armed { value }),
+            any::<bool>().prop_map(|value| CueProperty::SkipIfDisarmed { value }),
+            any::<bool>().prop_map(|value| CueProperty::AutoLoad { value }),
+            any::<bool>().prop_map(|value| CueProperty::SecondTriggerOnRelease { value }),
+            (0..2u8).prop_map(|s| CueProperty::PreWait {
+                value: f64::from(s)
+            }),
+            // Of a Wait, its duration: one that runs is over at once.
+            (0..2u8).prop_map(|s| CueProperty::PostWait {
+                value: f64::from(s)
+            }),
+            Just(CueProperty::Duration { value: 0.0 }),
+            Just(CueProperty::KindFields {
+                value: quieter.clone()
+            }),
+            Just(CueProperty::Kind {
+                value: CueKind::Memo
+            }),
+            Just(CueProperty::Kind {
+                value: CueKind::Wait { duration: 0.0 }
+            }),
+            Just(CueProperty::GroupMode {
+                value: GroupMode::StartFirstAndEnter
+            }),
+            prop::sample::select(vec![
+                ContinueMode::DoNotContinue,
+                ContinueMode::AutoContinue,
+                ContinueMode::AutoFollow,
+            ])
+            .prop_map(|value| CueProperty::ContinueMode { value }),
+            prop::sample::select(vec![
+                SecondTrigger::Nothing,
+                SecondTrigger::Stop,
+                SecondTrigger::HardStopAndRestart,
+            ])
+            .prop_map(|value| CueProperty::SecondTrigger { value }),
+            Just(CueProperty::DuckOthers {
+                value: openlab_core::DuckOthers {
+                    enabled: true,
+                    ..Default::default()
+                }
+            }),
+            Just(CueProperty::FadeAndStopOthers {
+                value: openlab_core::FadeAndStopOthers {
+                    enabled: true,
+                    ..Default::default()
+                }
+            }),
+        ]
+    };
+    let one = prop_oneof![
+        2 => (at(), added()).prop_map(|(at, cue)| Command::AddCue { at, cue, auto_number: true }),
+        1 => (at(), added()).prop_map(|(at, cue)| Command::Paste { at, cues: vec![cue] }),
+        1 => (at(), added()).prop_map(|(at, cue)| Command::PasteClipboard {
+            at,
+            cues: vec![cue],
+            source_dir: None,
+        }),
+        2 => cue().prop_map(|id| Command::RemoveCue { id }),
+        2 => (cue(), 0..8usize).prop_map(|(id, index)| Command::MoveCue { id, index }),
+        6 => (cue(), at()).prop_map(|(id, to)| Command::ReparentCue { id, to }),
+        6 => (cue(), property()).prop_map(|(id, property)| Command::SetCueProperty { id, property }),
+        2 => (cue(), cue(), property()).prop_map(|(a, b, property)| Command::BatchSet {
+            ids: vec![a, b],
+            property,
+        }),
+        1 => (cue(), 1..5u8).prop_map(|(id, n)| Command::SetCueNumbers {
+            numbers: vec![NumberAssignment { id, number: Some(n.to_string()) }],
+        }),
+        1 => cue().prop_map(|id| Command::Renumber {
+            ids: vec![id],
+            start: 7.0,
+            increment: 1.0,
+            prefix: String::new(),
+            suffix: String::new(),
+        }),
+    ];
+    prop_oneof![
+        4 => one.clone(),
+        1 => prop::collection::vec(one, 1..4).prop_map(|commands| Command::Transaction { commands }),
+    ]
 }
 
 fn messages() -> impl Strategy<Value = Msg> {
@@ -727,6 +925,8 @@ fn messages() -> impl Strategy<Value = Msg> {
         3 => cue().prop_map(Rename),
         2 => cue().prop_map(OscRename),
         1 => cue().prop_map(|n| Osc(TransportAction::Stop { cue: id(n), fade_out: None })),
+        3 => (0..5u8, prop::sample::select(vec![4, 10, 11, 20, 21])).prop_map(|(kind, n)| Osc(stop_of(kind, id(n)))),
+        12 => edits().prop_map(|command| Edit(Box::new(command))),
         2 => prop::sample::select(vec![
             TransportAction::Panic,
             TransportAction::HardStopAll,
@@ -755,6 +955,26 @@ proptest! {
         failure_persistence: None,
         ..ProptestConfig::default()
     })]
+
+    /// Cues run, the app edits cues and somebody else stops: what is stopped is what would be with each
+    /// message in its turn.
+    #[test]
+    fn a_stop_that_goes_ahead_stops_what_it_would_in_its_turn(
+        first in prop::collection::vec(prop::sample::select(&CUES[..]).prop_map(start), 1..5),
+        blocks in prop::collection::vec(
+            (prop::collection::vec(edits(), 1..4), others_stop()),
+            1..4,
+        ),
+    ) {
+        let script: Vec<Msg> = (blocks.into_iter())
+            .flat_map(|(edits, stop)| {
+                let edits = edits.into_iter().map(|command| Edit(Box::new(command)));
+                edits.chain([stop]).collect::<Vec<_>>()
+            })
+            .collect();
+        let left = |how| play(&first, &script, how, false).0;
+        prop_assert_eq!(left(Together), left(OneByOne));
+    }
 
     #[test]
     fn messages_together_leave_the_show_as_one_at_a_time(
