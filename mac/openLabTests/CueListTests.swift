@@ -9417,7 +9417,7 @@ final class ScreenReaderTests: XCTestCase {
             contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
             defer: false)
         sheet.isReleasedWhenClosed = false
-        window.beginSheet(sheet)
+        window.beginSheet(sheet, completionHandler: nil)
         await assertEventually { window.attachedSheet === sheet }
         wc.masthead.goButton.performClick(nil)
         XCTAssertFalse(start.accessibilityPerformPress())
