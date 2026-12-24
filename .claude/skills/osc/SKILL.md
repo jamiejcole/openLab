@@ -59,7 +59,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Reply, input and matching-work caps hold for all docs of one datagram/read together; the fan-out never multiplies them.
 
 ## The OSC copy and the per-doc gate
-- OSC keeps one workspace copy per open doc, built from a snapshot then `model_changed`, `runtime`, `document` and snapshot broadcasts, applied like a WebSocket client. Gap, failed apply, `document` with another path, or tap overflow means it asks for a new snapshot.
+- OSC keeps one workspace copy per open doc, built from a snapshot then `model_changed`, `runtime`, `document`, `video_outputs` and snapshot broadcasts, applied like a WebSocket client. Gap, failed apply, `document` with another path, or tap overflow means it asks for a new snapshot.
 - A doc's copy is **not ready** while it has none yet or a snapshot it asked for is out; while the doc list is out, no copy is ready. Broadcasts for a not-ready doc wait, so no copy goes back in time.
 - Input that may reach a not-ready doc waits too, so no `/cue/5` resolves against a copy known wrong. Input reaching only ready docs goes at once (a console on show A is not held while show B opens).
 - Reach is read from the addresses before handling. Un-prefixed messages, `/version`, `/workspaces` and undecodable packets reach every doc. `/workspace/{id}` reaches docs whose copy or list entry matches, else every not-ready doc (its name may be unknown yet). A bundle or TCP read waits whole if any message in it must.
