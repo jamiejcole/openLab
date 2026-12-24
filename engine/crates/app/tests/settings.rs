@@ -4682,7 +4682,7 @@ fn a_patch_with_no_name_says_it_is_untitled_wherever_it_is_named() {
         let label = openlab_app::ui::warnings::labeler(s.store());
         assert_eq!(label(item), untitled);
     }
-    click_nth(&mut s, &words::patch_edit_for(""), 0);
+    click_nth(&mut s, &words::patch_edit_for(untitled), 0);
     assert!(s.shows(&words::patch_editor_title(untitled)));
     assert!(said(&s) > 2, "the editor's name field");
     s.click(words::COPY_ROUTING);

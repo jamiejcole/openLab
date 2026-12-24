@@ -185,7 +185,7 @@ fn patch_list(ui: &mut Ui, view: &mut View<'_>, list: Rect, patches: &[OutputPat
                 let edit = Rect::from_min_size(pos2(x_edit, rect.top()), vec2(EDIT, row_h));
                 let mut cell = super::part(ui, edit, ui.clip_rect());
                 let edit = Button::new(words::PATCH_EDIT).width(EDIT).show(&mut cell);
-                let said = words::patch_edit_for(&patch.name);
+                let said = words::patch_edit_for(words::shown_patch(&patch.name));
                 edit.widget_info(|| {
                     eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, true, &said)
                 });
