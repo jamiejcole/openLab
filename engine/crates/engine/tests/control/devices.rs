@@ -389,6 +389,27 @@ fn a_device_no_open_finds_has_its_try_at_once_again_after_it_opened_or_was_away(
     }
 }
 
+/// Its return leaves the one try at once to the open that then does not find it, also when an open
+/// was the last to look for it while it was away, and not a list.
+#[test]
+fn a_device_back_after_an_open_missed_it_keeps_its_try_at_once() {
+    let mut s = device_show(workspace(vec![]));
+    lose(&mut s);
+    // Lists at 1, 2 and 3 s lack it, then the open at 3.75 s does not find it.
+    s.wait_wall(Duration::from_millis(3_500), 14);
+    let before = s.fake.opens();
+    s.wait_wall(Duration::from_millis(250), 1);
+    assert_eq!(s.fake.opens() - before, 1, "an open comes last");
+    s.fake
+        .refuse_opens_as(Some(DEV), openlab_audio::OpenErrorKind::NotFound);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    for (ms, what) in [(250, "it is back"), (1_000, "the next list names it")] {
+        let before = s.fake.opens();
+        s.wait_wall(Duration::from_millis(ms), u32::try_from(ms / 250).unwrap());
+        assert_eq!(s.fake.opens() - before, 1, "{what}");
+    }
+}
+
 /// Any other failure of a device that stays listed is retried with the backoff alone, whatever the
 /// lists say meanwhile.
 #[test]

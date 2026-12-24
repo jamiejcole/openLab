@@ -1317,7 +1317,8 @@ fn an_input_that_is_listed_and_does_not_open_is_tried_with_the_backoff() {
     }
 }
 
-/// The one more try at the next list is had again once a list has lacked the device.
+/// The one more try at the next list is had again once a list has lacked the device, and once it has
+/// opened and is lost.
 #[test]
 fn an_input_no_open_finds_is_tried_at_once_again_after_it_was_away() {
     let mut r = Rig::new(vec![mic(1, Some(1), 1, 1)], |_, inputs| {
@@ -1343,6 +1344,20 @@ fn an_input_no_open_finds_is_tried_at_once_again_after_it_was_away() {
         assert_eq!(tries, 2, "back {away}: at once, and at the next list");
         opens(&mut r, 10_000);
     }
+    r.inputs.fail_opens(DEVICE, None);
+    opens(&mut r, 4_100);
+    // Up long enough for the backoff to start over.
+    for _ in 0..120 {
+        assert!(r.inputs.write(DEVICE, &[0.0; 256]), "open");
+        opens(&mut r, 50);
+    }
+    // Lost, though every list names it.
+    r.inputs
+        .fail_opens(DEVICE, Some(openlab_audio::OpenErrorKind::NotFound));
+    r.inputs.unplug(DEVICE);
+    r.plug(DEVICE, 4);
+    let tries = opens(&mut r, 600);
+    assert_eq!(tries, 2, "lost: after the first wait, and at the next list");
 }
 
 /// However long it was away, an input that comes back and is busy at its first open, as real
