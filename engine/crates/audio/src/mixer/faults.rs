@@ -134,6 +134,7 @@ impl Stage {
         match kind {
             CommandKind::StartVoice(s) => on(s.voice, s.voice, true),
             CommandKind::StopVoice { voice, .. }
+            | CommandKind::HushVoice { voice, .. }
             | CommandKind::Ramp { voice, .. }
             | CommandKind::RampSet { voice, .. }
             | CommandKind::Devamp { voice, .. }

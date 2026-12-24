@@ -153,6 +153,8 @@ struct Live {
     /// Its `stop`, likewise, sent after `now`: a stop never takes the place of the play or
     /// pause before it, so a stopping picture comes back where it was (a pause counted).
     stop: Option<ToStage>,
+    /// Its `hush`, likewise.
+    hush: Option<ToStage>,
     /// The last ramp of each value of its geometry (VID-05) and of its effects (VID-10) that
     /// Fade cues move, likewise: each starts from where the one before it is on its sample, as
     /// the mixer starts a gain's.
@@ -324,6 +326,7 @@ impl Live {
             .chain(ramps)
             .chain(self.first.clone())
             .chain(now.cloned())
+            .chain(self.hush.clone())
             .chain(self.stop.clone())
             .collect()
     }
@@ -996,6 +999,46 @@ impl Engine {
             }
             host.picture(message);
         }
+    }
+
+    /// The pictures of `doc` that have started go from sight over `fade` samples from `now`, for good,
+    /// and play on ([`ToStage::Hush`]); one that is not up yet never comes up. Returns the runs
+    /// that have started.
+    pub(super) fn hush_pictures(
+        &mut self,
+        doc: DocId,
+        now: SampleTime,
+        fade: SampleTime,
+    ) -> Vec<RunId> {
+        let started = (self.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc && (l.first.is_some() || l.wait.is_some()))
+            .map(|(id, l)| (*id, l.run, if l.first.is_some() { fade } else { 0 }));
+        let started: Vec<_> = started.collect();
+        let held = (self.pictures.held.iter())
+            .filter(|h| h.doc == doc && (h.start.is_some() || h.paused))
+            .map(|h| h.run);
+        let runs = held.chain(started.iter().map(|s| s.1)).collect();
+        for (picture, _, fade) in started {
+            self.hush_picture(picture, now, fade);
+        }
+        runs
+    }
+
+    fn hush_picture(&mut self, picture: u64, at: SampleTime, fade: SampleTime) {
+        let Some(l) = self.pictures.live.get_mut(&picture) else {
+            return;
+        };
+        let end = |at: SampleTime, fade| at.saturating_add(fade);
+        if let Some(ToStage::Hush {
+            at: was, fade: f, ..
+        }) = l.hush
+            && end(was, f) <= end(at, fade)
+        {
+            return;
+        }
+        let hush = ToStage::Hush { picture, at, fade };
+        l.hush = Some(hush.clone());
+        self.picture(hush);
     }
 
     /// The clock the stage host draws by: the sample the listener hears now
@@ -2798,6 +2841,7 @@ impl DocCx<'_> {
                 place: None,
                 now: None,
                 stop: None,
+                hush: None,
                 ramps: BTreeMap::new(),
                 ends: None,
                 opened,
@@ -2836,6 +2880,10 @@ impl DocCx<'_> {
                 }
             }
             _ => self.eng.picture(load),
+        }
+        if self.doc.voices.is_hushed(run) {
+            let now = self.now();
+            self.eng.hush_picture(id, now, 0);
         }
         self.seed_picture_ramps(id, cue);
         Ok(())

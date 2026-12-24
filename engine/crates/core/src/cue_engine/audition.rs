@@ -383,7 +383,6 @@ impl CueEngine {
             }
             Input::StopPreview { .. }
             | Input::Panic
-            | Input::PanicAgain
             | Input::StopAll
             | Input::HardStopAll
             | Input::PauseAll

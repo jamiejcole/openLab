@@ -185,6 +185,28 @@ impl OfflineShow {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
+    /// Test support: these actions arrive together, as at the device loop ([`super::runner`]).
+    #[cfg(feature = "test-support")]
+    pub fn arrive_together(&mut self, actions: Vec<TransportAction>) {
+        self.pump_inbox();
+        let line: Vec<_> = (actions.into_iter())
+            .map(|action| {
+                let id = openlab_core::protocol::RequestId(0);
+                let message = ClientMessage::Transport { id, action };
+                let msg = Inbox::Client {
+                    message,
+                    reply: reply_channel().0,
+                };
+                let hushed = self.control.hush(&msg);
+                (msg, hushed)
+            })
+            .collect();
+        for (msg, hushed) in line {
+            let _ = self.control.handle_hushed(msg, hushed);
+        }
+        self.control.check_hushes();
+    }
+
     /// Sends a client message, then waits until `done` holds (answers from other threads
     /// handled, as [`Self::wait_for`]) and returns every reply to it, those sent meanwhile
     /// included.

@@ -356,9 +356,6 @@ pub enum Input {
     /// Panic (PB-03): every cue fades out over the workspace's `panic_duration` and stops; a
     /// second Panic during that fade stops everything at once.
     Panic,
-    /// The Panic given before, once more for what has started since: it fades out by the end of the
-    /// fade under way, which stays as it is. With none under way, as a first Panic.
-    PanicAgain,
     /// GO from a given cue (OSC `/go "3"`): the list's playhead moves to `cue`, then GO. One input,
     /// so nothing starts if the cue is not on the list's playhead positions (a stale client
     /// cannot fire the old playhead cue): the engine warns `NotInList` and does nothing else.

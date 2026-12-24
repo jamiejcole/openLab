@@ -626,8 +626,9 @@ fn performance_budgets() {
 }
 
 /// How soon Esc stops a show of 4,000 cues of which 1,000 run while the loop is at a console's
-/// messages, and how long until its own turn behind them, where it is answered. Through the device
-/// loop, by the real clock, the Escape sent from another thread; the worst of three.
+/// messages (the first block in which its sound is on its way to silence, which it reaches 5 ms on),
+/// and how long until its own turn behind them, where it is answered. Through the device loop, by the
+/// real clock, the Escape sent from another thread; the worst of three.
 fn backlog_budget() {
     use openlab_core::protocol::TransportAction;
     use openlab_core::{Command, CueProperty};
@@ -638,10 +639,13 @@ fn backlog_budget() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     let mut ws = scaled_workspace(1);
+    ws.settings.panic_duration = 0.0;
+    let sound = wav(&dc(10 * RATE as usize, 0.5));
     let file = std::path::Path::new("none.wav");
     ws.cue_lists[0].cues = (0..4000)
         .map(|n| match n {
-            0..1000 => cue(700_000 + n, CueKind::Wait { duration: 9999.0 }),
+            0 => audio(700_000, &sound, 0),
+            1..1000 => cue(700_000 + n, CueKind::Wait { duration: 9999.0 }),
             _ => audio(700_000 + n, file, 0),
         })
         .collect();
@@ -691,7 +695,7 @@ fn backlog_budget() {
         let (mut stopped, mut turn) = (Duration::ZERO, Duration::ZERO);
         for _ in 0..3 {
             let c = config(&ws);
-            let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+            let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
             let (tx, inbox) = crossbeam_channel::unbounded();
             let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
             let offline = Backend::Offline;
@@ -738,16 +742,18 @@ fn backlog_budget() {
             let mut presser = Some(presser);
             let (mut ticks, mut flood, mut sent) = (0, None, None);
             let mut silent = None;
-            runner::run_observed(control, &inbox, |c, _| {
+            let mut block = vec![0.0; BLOCK as usize * 2];
+            runner::run_observed(control, &inbox, |_, _| {
                 ticks += 1;
-                let runs = c.engine().state(id(700_001)).is_active();
-                if flood.is_none() && runs && c.probes_pending() == 0 {
+                mixer.process(&mut block, BLOCK as usize);
+                let full = block.iter().step_by(2).all(|x| *x > 0.49);
+                if flood.is_none() && full {
                     (0..count).for_each(|n| post(make(n)));
                     flood = Some(ticks);
                 } else if flood == Some(ticks - 2) {
                     under_way.store(true, Ordering::Release);
                 }
-                if flood.is_some() && !runs && silent.is_none() {
+                if flood.is_some() && !full && silent.is_none() {
                     silent = Some(Instant::now());
                 }
                 while let Ok(m) = replies.try_recv() {
@@ -759,8 +765,10 @@ fn backlog_budget() {
                         }
                     ) {
                         sent = Some(Instant::now());
-                        tx.send(Inbox::Shutdown).unwrap();
                     }
+                }
+                if sent.is_some() && silent.is_some() {
+                    tx.send(Inbox::Shutdown).unwrap();
                 }
             });
             let pressed = presser.take().unwrap().join().unwrap();
@@ -768,7 +776,7 @@ fn backlog_budget() {
             turn = turn.max(sent.unwrap() - pressed);
         }
         eprintln!("Esc behind {count} {what}: silent after {stopped:?}, its turn after {turn:?}");
-        assert!(stopped < Duration::from_millis(20), "{what}: {stopped:?}");
+        assert!(stopped < Duration::from_millis(15), "{what}: {stopped:?}");
     }
 }
 

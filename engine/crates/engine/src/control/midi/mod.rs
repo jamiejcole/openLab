@@ -24,7 +24,6 @@ use openlab_core::{
 
 use super::fire::Fired;
 use super::inbox::Inbox;
-use super::transport::early;
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
@@ -244,21 +243,16 @@ impl Control {
                     MidiEvent::Msc(m) if !off.msc_input_disabled && controls.hears_msc(m) => {
                         match (m.command, &m.number) {
                             (MscCommand::AllOff, _) => vec![OscControlAction::PanicAll],
-                            (MscCommand::Stop, None) => vec![OscControlAction::PauseAll],
                             (MscCommand::Reset, None) => vec![OscControlAction::ResetAll],
                             _ => Vec::new(),
                         }
                     }
                     _ => continue,
                 };
-                stops.extend(actions.iter().filter_map(|action| {
-                    let action = match action {
-                        OscControlAction::PanicAll => TransportAction::Panic,
-                        OscControlAction::PauseAll => TransportAction::PauseAll,
-                        OscControlAction::ResetAll => TransportAction::ResetAll,
-                        _ => return None,
-                    };
-                    Some((doc.id, early(&action)?))
+                stops.extend(actions.iter().filter_map(|action| match action {
+                    OscControlAction::PanicAll => Some((doc.id, TransportAction::Panic)),
+                    OscControlAction::ResetAll => Some((doc.id, TransportAction::ResetAll)),
+                    _ => None,
                 }));
             }
         }

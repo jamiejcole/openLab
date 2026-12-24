@@ -12,9 +12,9 @@
 //! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
 //! the deadlines of any doc. The rest waits for the next wake, which comes at once.
 //!
-//! A stop of the whole show is carried out twice: as it arrives, on what runs then, so that no backlog
-//! keeps the show sounding; and at its place in the order, where it is answered, on what the messages
-//! before it have started by then ([`Control::stop_early`]).
+//! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
+//! sounding: what sounds and shows then is hushed ([`Control::hush`]), which changes nothing of what
+//! the messages before it find.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -23,8 +23,8 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use super::transport::Early;
-use super::{Control, DocId, Flow, Inbox, MAX_WAIT};
+use super::hush::Hushed;
+use super::{Control, Flow, Inbox, MAX_WAIT};
 
 impl Control {
     fn reads_the_inbox(&self) -> bool {
@@ -32,6 +32,14 @@ impl Control {
         return self.eng.config.virtual_device.is_some();
         #[cfg(not(feature = "test-support"))]
         false
+    }
+
+    /// Whether a stop of the whole show is heard before its turn.
+    fn hushes(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.eng.config.hushes && !self.reads_the_inbox();
+        #[cfg(not(feature = "test-support"))]
+        true
     }
 }
 
@@ -104,8 +112,8 @@ pub fn run_clocked(
     control.shutdown();
 }
 
-/// The messages that have arrived, each with what its panics did as it did.
-type Line = VecDeque<(Inbox, VecDeque<(DocId, Early)>)>;
+/// The messages that have arrived, each with its stops that were hushed as it did.
+type Line = VecDeque<(Inbox, Hushed)>;
 
 /// Handles what is in line and what arrives meanwhile, in order, until nothing is left or
 /// [`MAX_WAIT`] has gone by.
@@ -117,8 +125,8 @@ fn handle_arrived(
 ) -> Flow {
     let began = clock();
     take_in(line, control, inbox);
-    while let Some((msg, early)) = line.pop_front() {
-        if control.handle_after(msg, early) == Flow::Shutdown {
+    while let Some((msg, hushed)) = line.pop_front() {
+        if control.handle_hushed(msg, hushed) == Flow::Shutdown {
             return Flow::Shutdown;
         }
         take_in(line, control, inbox);
@@ -126,10 +134,14 @@ fn handle_arrived(
             break;
         }
     }
+    if line.is_empty() {
+        control.check_hushes();
+    }
     Flow::Continue
 }
 
-/// Puts what is in the inbox now in line, and carries out at once the stops of the whole show in it.
+/// Puts what is in the inbox now in line, and hushes at once what the stops of the whole show in it
+/// will stop.
 fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
     // A stepped virtual device reads the inbox itself while it waits for a worker's answer: what
     // it finds there must not have older messages in line behind it.
@@ -143,13 +155,11 @@ fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
     }
 }
 
-/// Every stop has its early pass, also with none before it: which of two panics is the second goes by
-/// all that have come.
 fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
-    let early = if control.reads_the_inbox() {
-        VecDeque::new()
+    let hushed = if control.hushes() {
+        control.hush(&msg)
     } else {
-        control.stop_early(&msg)
+        Hushed::new()
     };
-    line.push_back((msg, early));
+    line.push_back((msg, hushed));
 }

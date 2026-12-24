@@ -87,6 +87,14 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 frames: if id % 2 == 0 { 3 } else { -3 },
             },
         );
+        ctl.send(
+            1_500 + id,
+            CommandKind::HushVoice {
+                voice: VoiceId(id),
+                fade: Fade::new(300, Curve::Linear),
+                ring: id % 2 == 0,
+            },
+        );
         // The sweep of a show, late among them.
         ctl.send(
             2_000 + id,

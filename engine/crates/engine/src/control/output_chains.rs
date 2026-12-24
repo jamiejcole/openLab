@@ -578,6 +578,11 @@ impl DocCx<'_> {
         let fade = end.map_or(Fade::NONE, |e| {
             Fade::new(e - now, openlab_audio::Curve::Linear)
         });
+        self.silence_outputs(fade, now);
+    }
+
+    /// Silences the effects on the outputs of this doc's patches over `fade`.
+    pub(super) fn silence_outputs(&mut self, fade: Fade, now: SampleTime) {
         let entries = &self.eng.output_chains.entries;
         let slots: BTreeSet<(OutputKey, u16)> = (entries.iter())
             .filter(|(_, e)| e.doc == self.doc.id)
@@ -597,7 +602,7 @@ impl DocCx<'_> {
 /// Whether `input` leaves nothing ringing: `Some(true)` for one that may do it with a fade.
 pub(super) fn silences(input: &Input) -> Option<bool> {
     match input {
-        Input::Panic | Input::PanicAgain => Some(true),
+        Input::Panic => Some(true),
         Input::HardStopAll | Input::ResetAll => Some(false),
         _ => None,
     }

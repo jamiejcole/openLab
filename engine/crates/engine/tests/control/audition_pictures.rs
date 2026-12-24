@@ -807,6 +807,48 @@ fn panic_stop_all_and_pause_all_reach_the_pictures_of_auditions() {
     }
 }
 
+/// A stop of everything takes the pictures there are from sight as it arrives, in the show and in
+/// auditions, over a panic's fade or at once; they go in its turn, with the one started before it. A
+/// second Escape behind the first cuts.
+#[test]
+fn a_stop_that_waits_its_turn_takes_the_pictures_down_at_once() {
+    use TransportAction::{HardStopAll, Panic, ResetAll, StopAll};
+    for (stops, fades) in [
+        (vec![Panic], vec![800]),
+        (vec![Panic, Panic], vec![800, 0]),
+        (vec![StopAll], vec![0]),
+        (vec![HardStopAll], vec![0]),
+        (vec![ResetAll, Panic], vec![0]),
+    ] {
+        let mut rig = Rig::window(vec![text(1), text(2), text(3)]);
+        start(&mut rig.s, 1);
+        rig.audition_in_window(2);
+        let begin = TransportAction::Start {
+            cue: id(3),
+            audition: false,
+        };
+        rig.s.arrive_together([vec![begin], stops.clone()].concat());
+        rig.s.run(BLOCK);
+        rig.written();
+        for host in [&rig.show, &rig.trial] {
+            let first = host.plays()[0].0;
+            let sent = host.sent();
+            let hushes: Vec<_> = (sent.iter())
+                .filter_map(|m| match m {
+                    ToStage::Hush { picture, fade, .. } => Some((*picture, *fade)),
+                    _ => None,
+                })
+                .collect();
+            let want: Vec<_> = fades.iter().map(|fade| (first, *fade)).collect();
+            assert_eq!(hushes, want, "{stops:?}");
+            let last = |f: &dyn Fn(&ToStage) -> bool| sent.iter().rposition(f).unwrap();
+            let hush = last(&|m| matches!(m, ToStage::Hush { .. }));
+            let stop = last(&|m| matches!(m, ToStage::Stop { picture, .. } if *picture == first));
+            assert!(hush < stop, "{stops:?}: {sent:?}");
+        }
+    }
+}
+
 /// The stage host of the auditions ends with the engine, with the last workspace that auditioned
 /// on it, and when it was not used for long; none is left behind.
 #[test]

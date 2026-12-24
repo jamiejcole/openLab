@@ -40,7 +40,7 @@ impl CueEngine {
     }
 
     /// The workspace's panic time in samples (0: a panic stops at once).
-    pub(super) fn panic_frames(&self, ws: &Workspace) -> SampleTime {
+    pub fn panic_frames(&self, ws: &Workspace) -> SampleTime {
         seconds_to_samples(ws.settings.panic_duration, self.config.sample_rate())
     }
 
@@ -48,20 +48,16 @@ impl CueEngine {
     /// everything else stops at once, so nothing pending fires. A second Panic before that end,
     /// or a `panic_duration` of 0, stops everything at once. Children go before their groups
     /// (as in Stop), so a group sees which of its children are still fading out.
-    /// `again`: the Panic that began the fade under way, for what has started since.
-    pub(super) fn panic(&mut self, again: bool, cx: &mut Ctx) {
+    pub(super) fn panic(&mut self, cx: &mut Ctx) {
         self.ended_ahead.clear();
         let frames = self.panic_frames(cx.ws);
-        let under_way = self.panic.filter(|(_, end)| cx.now < *end);
-        let hard = frames == 0 || (under_way.is_some() && !again);
-        let (from, end) = under_way.unwrap_or((cx.now, cx.now.saturating_add(frames)));
-        self.panic = (!hard).then_some((from, end));
+        let second = self.panic.is_some_and(|(_, end)| cx.now < end);
+        let hard = frames == 0 || second;
+        let end = cx.now.saturating_add(frames);
+        self.panic = (!hard).then_some((cx.now, end));
         // Previews are the operator's own listening, not the show, but Panic means everything
         // stops: they fade out with the show (QLab checks V4, V6).
-        // Those that fade out go on doing so.
-        let fading = again.then(|| std::mem::take(&mut self.panicked_previews));
         self.panic_previews((!hard).then_some(end), cx);
-        self.panicked_previews.extend(fading.into_iter().flatten());
         // Panic leaves nothing ringing.
         self.silence_tails(|_, _| true, (!hard).then_some(end), cx);
         // Only cues with a runtime are touched: with none, the walk of every cue is skipped

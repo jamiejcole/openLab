@@ -36,6 +36,7 @@ mod fire;
 mod fonts;
 pub mod guests;
 pub mod hosts;
+mod hush;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -344,6 +345,9 @@ pub struct ControlConfig {
     /// test-only `advance`, `lose_device`, `restore_device`, `set_default_device` and `drop_out` requests.
     #[cfg(feature = "test-support")]
     pub virtual_device: Option<virtual_device::VirtualDevice>,
+    /// `false`: a stop of the whole show is heard in its turn alone, to compare with.
+    #[cfg(feature = "test-support")]
+    pub hushes: bool,
     /// Which MIDI devices the loop uses: none unless set.
     pub midi: midi::MidiConfig,
     /// Which audio inputs Mic cues read: none unless set.
@@ -416,6 +420,8 @@ impl ControlConfig {
             output_latency: None,
             #[cfg(feature = "test-support")]
             virtual_device: None,
+            #[cfg(feature = "test-support")]
+            hushes: true,
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
             guests: None,
@@ -588,8 +594,6 @@ struct Engine {
     inputs: inputs::Inputs,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
-    /// What the panics of the message under way did as it arrived.
-    early: std::collections::VecDeque<(DocId, transport::Early)>,
     /// Where workers answer (each new doc's network output gets a clone).
     inbox: Sender<Inbox>,
     /// Builds the effect chains of voices, on a thread of its own.
@@ -708,6 +712,8 @@ struct Doc {
     /// The cue engine's temporary-target changes already primed for.
     seen_temp_targets: u64,
     voices: Voices,
+    /// Its stops of the whole show that were heard before their turn, which is to come.
+    hushes: hush::Hushes,
     /// The voices of this doc's auditions, which no function of the show's reaches.
     auditions: Voices,
     checks: PlanChecks,
@@ -1032,7 +1038,6 @@ impl Control {
             output_chains: Default::default(),
             over_budget: std::collections::BTreeMap::new(),
             inbox,
-            early: std::collections::VecDeque::new(),
             stages: stages::Stages::default(),
             fonts: fonts::FontChecks::default(),
             pictures: pictures::Pictures::default(),
@@ -1548,6 +1553,7 @@ impl Doc {
             seen_temp_targets: 0,
             voices: Voices::new(),
             auditions: Voices::for_auditions(),
+            hushes: hush::Hushes::default(),
             always_audition: false,
             checks: PlanChecks::default(),
             show_path,

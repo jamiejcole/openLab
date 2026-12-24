@@ -27,6 +27,7 @@ use openlab_core::{
 };
 
 use super::super::docs::folder_of;
+use super::super::hush::stops_all;
 use super::super::inbox::{ReplyTx, reply, reply_channel};
 use super::super::{Control, Doc, DocId, fail, failed};
 use super::seat::{rest_after, stopped_cues};
@@ -141,7 +142,7 @@ impl Control {
         let GuestMail::ShowStop { guest, stop, .. } = mail else {
             return None;
         };
-        let action = stop.action();
+        let action = Some(stop.action()).filter(stops_all)?;
         let message = ClientMessage::Transport {
             id: RequestId(0),
             action: action.clone(),
