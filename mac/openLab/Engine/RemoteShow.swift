@@ -104,6 +104,41 @@ extension WorkspaceStore {
     }
 }
 
+/// Where another computer's patches and routes are, as its settings pages show it.
+extension WorkspaceStore {
+    /// The displays its routes are on, each by its name there: no more is told of them, so each connected one
+    /// gets an id of its own here. None of this Mac's.
+    func refreshRemoteOutputs() async -> Result<VideoOutputs, EngineError> {
+        switch await client.send({ .request(id: $0, .listRouteDisplays) }) {
+        case .success(let ok):
+            guard case .routeDisplays(let routes, let stages)? = ok.data else {
+                return .failure(.encoding("unexpected answer to the display lists"))
+            }
+            let outputs = Self.remoteOutputs(routes: routes, stages: stages)
+            setVideoOutputs(outputs)
+            return .success(outputs)
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    static func remoteOutputs(routes: [RouteEntry], stages: [StageEntry]) -> VideoOutputs {
+        var displays: [StageDisplay] = []
+        let named = routes.map { entry -> RouteEntry in
+            guard let on = entry.mapping else { return entry }
+            let id = "\(on.name)\u{0}\(on.width)\u{0}\(on.height)"
+            if entry.state?.state != "display_missing", !displays.contains(where: { $0.id == id }) {
+                displays.append(StageDisplay(id: id, name: on.name, width: on.width, height: on.height))
+            }
+            let mapping = DisplayChoice(
+                display: id, name: on.name, width: on.width, height: on.height, partial: on.partial)
+            return RouteEntry(
+                route: entry.route, mapping: mapping, state: entry.state, guides: entry.guides,
+                guideColour: entry.guideColour)
+        }
+        return VideoOutputs(displays: displays, routes: named, stages: stages)
+    }
+}
+
 /// Somebody else on the show who has a cue selected.
 struct Other: Equatable {
     let colour: UInt8
@@ -137,6 +172,21 @@ enum RemoteText {
         case .otherVersion(let version):
             return String(format: loc("collab.refused.other_version"), version, ownVersion)
         case .engine(let code, _): return ProblemText.text(for: "collab.refused.\(code.raw)")
+        default: return nil
+        }
+    }
+
+    /// Under a page of another computer's settings: why something on it is off; nil: nothing is for that.
+    static func settingsNote(_ page: SettingsPage, refusal: ErrorCode?) -> String? {
+        if page.isTheComputers { return loc("collab.settings.page") }
+        if refusal == .hostUnreachable { return loc("collab.settings.locked.link") }
+        if refusal == .showModeViewOnly { return loc("collab.settings.locked.showMode") }
+        if refusal != nil { return loc("collab.settings.locked.edit") }
+        switch page {
+        case .general: return loc("collab.settings.disk")
+        case .oscControls, .midiControls: return loc("collab.settings.capture")
+        case .audio, .audioInputs, .midi, .network: return loc("collab.settings.devices")
+        case .video, .videoRouting: return loc("collab.settings.displays")
         default: return nil
         }
     }

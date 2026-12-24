@@ -585,7 +585,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.title =
                 kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
                 ?? loc("menu.tools.editTemplate.none")
-            return canEditFront && kind != nil && !frontIsRemote
+            return canEditFront && kind != nil
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
             // Off in Show Mode, as in QLab.

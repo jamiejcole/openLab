@@ -396,8 +396,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onJumpToTarget = { [weak self] id in self?.jumpToTarget(id) }
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
         inspector.onEditStage = { [weak self] id in
-            guard let self, !refusesSettings() else { return }
-            settingsWindow.openStageEditor(id)
+            _ = self?.settingsWindow.openStageEditor(id)
         }
         inspector.onOpenVideoSettings = { [weak self] in _ = self?.showSettings(page: .video) }
         inspector.onOpenMidiSettings = { [weak self] in _ = self?.showSettings(page: .midi) }
@@ -415,8 +414,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         toolbox.onAdd = cueToolbar.onAdd
         toolbox.onReorder = { [weak self] order in
             guard let self else { return }
-            // The order is a setting of the show, which another computer's keeps to itself.
-            if refusesSettings() { return syncToolbox() }
+            // The order is a setting of the show, which takes the right to edit it.
+            if store.refuses(store.editRefusal) { return syncToolbox() }
             toolbox.show(order)
             Task {
                 // A refused move (or a lost engine) puts the rows back to what the workspace holds.
@@ -569,7 +568,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Opens the workspace settings (the footer gear, File > Workspace Settings).
     @discardableResult
     func showSettings(page: SettingsPage? = nil) -> Task<Void, Never> {
-        if refusesSettings() { return Task {} }
         let sc = settingsWindow
         sc.window?.title = String(format: loc("settings.title.workspace"), workspaceName)
         if let page { sc.show(page: page) }
@@ -588,7 +586,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Not in Show Mode.
     @discardableResult
     func editTemplateOfSelectedCue() -> Task<Void, Never>? {
-        guard !isShowMode, !refusesSettings(), let kind = selectedTemplateKind else { return nil }
+        guard !isShowMode, let kind = selectedTemplateKind else { return nil }
         let task = showSettings(page: .cueTemplates)
         settingsWindow.templatesPane.select(kind)
         return task
@@ -598,7 +596,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// itself left closed. Not in Show Mode, where the inspector's controls are locked.
     @discardableResult
     func editPatch(_ patch: ModelID) -> PatchEditorWindowController? {
-        guard !isShowMode, !refusesSettings() else { return nil }
+        guard !isShowMode else { return nil }
         return settingsWindow.openPatchEditor(patch)
     }
 
@@ -634,7 +632,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// in the inspector and in the settings window, so neither takes effect during the show; if that is
     /// invalid or refused the window stays in Edit Mode with the field's message showing.
     func requestShowMode(_ on: Bool) async {
-        if refusesSettings() { return footer.setShowMode(isShowMode) }
+        if refusesShowMode() { return footer.setShowMode(isShowMode) }
         enteringShowMode = on
         defer { enteringShowMode = false }
         if on, !isShowMode {

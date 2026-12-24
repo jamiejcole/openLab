@@ -350,10 +350,6 @@ fn typing_the_address_and_code_opens_the_show_marked_remote_with_view_only_in_it
         !laptop.h.state().connect.open,
         "it closes once the show is open"
     );
-    assert!(!laptop.enabled(
-        Role::Button,
-        strings::action(openlab_app::ui::actions::Action::Settings)
-    ));
     assert!(!pair.booth.shows("This show runs on"));
     let guests = &pair.booth.store().collaboration.as_ref().unwrap().guests;
     let rights = guests[0].rights;
@@ -976,7 +972,7 @@ fn show_mode_on_the_host_makes_the_remote_view_only_at_once_with_a_name_and_note
 }
 
 #[test]
-fn edit_buttons_and_items_that_open_the_hosts_settings_and_editors_are_refused_with_the_reason() {
+fn edit_buttons_and_items_open_the_hosts_settings_and_editors() {
     let mut pair = Pair::joined(true, false);
     let list = pair.booth.window().list;
     let mut made = Vec::new();
@@ -1025,16 +1021,23 @@ fn edit_buttons_and_items_that_open_the_hosts_settings_and_editors_are_refused_w
         let count = s.doc().refused_count;
         s.click_button(button);
         s.settle();
-        assert_eq!(s.doc().refused_count, count + 1, "{tab}, {button}");
-        assert_eq!(s.strip(), refused(ErrorCode::HostOnly));
+        assert_eq!(
+            s.doc().refused_count,
+            count,
+            "{tab}, {button}: {}",
+            s.strip()
+        );
         let window = s.window();
-        assert!(!window.settings_open, "{tab}, {button}");
-        assert_eq!(window.settings.patch, None);
-        assert!(window.settings.open_stages().is_empty());
+        let editors =
+            usize::from(window.settings.patch.is_some()) + window.settings.open_stages().len();
+        assert!(window.settings_open || editors > 0, "{tab}, {button}");
+        let window = s.h.state_mut().window_mut(key).unwrap();
+        window.settings_open = false;
+        window.settings = Default::default();
+        s.settle();
     }
 }
 
-/// Row Q1823: the hotkeys of shows open here fire, whichever window has the keys.
 #[test]
 fn a_hotkey_both_shows_use_starts_the_cue_here_with_the_remote_window_in_front() {
     let mut pair = Pair::joined(false, true);
@@ -2821,4 +2824,303 @@ fn lock_5_go_starts_the_cue_the_operator_clicked_or_has_seen() {
     set_show_mode(&mut pair, true);
     pair.booth.key(NONE, Key::Space);
     pair.until_plays(&[3, 5]);
+}
+
+// Workspace Settings of the show from the other computer (QLab 5 manual, "Collaboration": Edit
+// covers the settings, the last edit stays).
+
+/// Opens Workspace Settings by its key and shows `page`.
+fn settings(s: &mut Screen, page: Page) {
+    if !s.window().settings_open {
+        s.key(CTRL, Key::Comma);
+    }
+    let category = page.category();
+    let row = s.by_role(Role::ListItem, category.name()).unwrap();
+    s.click_at(row, NONE);
+    s.settle();
+    if category.pages().len() > 1 {
+        let tab = s.by_role(Role::Tab, page.name()).unwrap();
+        s.click_at(tab, NONE);
+        s.settle();
+    }
+    assert_eq!(s.window().settings_page, page);
+}
+
+fn panic_time(s: &Screen) -> f64 {
+    s.store().workspace().settings.panic_duration
+}
+
+/// What a field shows.
+fn field_text(s: &Screen, name: &str) -> String {
+    let mut all = s.h.query_all_by_label(name);
+    let field = all.find(|n| n.accesskit_node().role() == Role::TextInput);
+    field.unwrap().accesskit_node().value().unwrap_or_default()
+}
+
+/// The device pop-up of a page's first row: what it says, and whether it can be opened.
+fn device(s: &Screen, column: &str) -> (String, bool) {
+    let name = strings::settings::row_field(column, 0);
+    let mut all = s.h.query_all_by_label(&name);
+    let popup = all.find(|n| n.accesskit_node().role() == Role::ComboBox);
+    let node = popup.unwrap_or_else(|| panic!("no {name}"));
+    let node = node.accesskit_node();
+    (node.value().unwrap_or_default(), !node.is_disabled())
+}
+
+/// View alone: every page opens and shows the show's values, greyed, with the reason; nothing is
+/// changed by a click.
+#[test]
+fn settings_1_with_view_only_they_are_read_and_not_changed() {
+    let mut pair = Pair::joined(false, false);
+    let l = &mut pair.laptop;
+    let gear = strings::action(openlab_app::ui::actions::Action::Settings);
+    l.click_button(gear);
+    l.settle();
+    assert!(l.window().settings_open);
+    settings(l, Page::General);
+    let panic = strings::settings::PANIC_TIME;
+    let shown: f64 = field_text(l, panic).parse().unwrap();
+    assert_eq!(shown, panic_time(&pair.booth));
+    let l = &mut pair.laptop;
+    assert!(!l.enabled(Role::TextInput, panic));
+    assert!(l.shows(words::settings_locked(ErrorCode::NeedsEdit)));
+    let revision = l.store().revision();
+    let sent = l.h.state().client.waiting();
+    for page in Page::ALL {
+        settings(l, page);
+        assert!(l.window().settings.problem.is_none(), "{page:?}");
+    }
+    settings(l, Page::General);
+    let tick = l.by_role(Role::CheckBox, strings::settings::LOCK_PLAYHEAD);
+    l.click_at(tick.unwrap(), NONE);
+    l.settle();
+    assert_eq!(l.h.state().client.waiting(), sent);
+    assert_eq!(l.store().revision(), revision);
+    assert!(l.store().workspace().settings.lock_playhead);
+    // Given Edit, the open page can be used at once.
+    let edit = CollabRights {
+        view: true,
+        edit: true,
+        control: false,
+    };
+    give(&mut pair, edit);
+    pair.until("the right", |_, l| l.enabled(Role::TextInput, panic));
+}
+
+/// With Edit a value typed on the other computer is the show's on both; a cue that plays does so
+/// on, and what is about the show computer's disk stays off, with the reason.
+#[test]
+fn settings_2_with_edit_a_value_shows_on_both_computers_and_what_plays_plays_on() {
+    let mut pair = Pair::joined(true, false);
+    pair.booth.click_button("GO");
+    pair.until("it plays", |b, _| b.state_of(1) == WireCueState::Running);
+    settings(&mut pair.booth, Page::General);
+    settings(&mut pair.laptop, Page::General);
+    let panic = strings::settings::PANIC_TIME;
+    pair.laptop.type_in(panic, "7");
+    pair.laptop.key(NONE, Key::Enter);
+    pair.until("both show it", |b, l| {
+        [b, l].iter().all(|s| field_text(s, panic) == "7")
+    });
+    assert_eq!(pair.booth.state_of(1), WireCueState::Running);
+    let l = &mut pair.laptop;
+    assert!(l.window().settings.problem.is_none());
+    assert!(l.shows(words::SETTINGS_DISK_THEIRS));
+    for off in [
+        strings::settings::AUTOSAVE_THIS,
+        strings::settings::ROTATE_BACKUPS,
+        strings::settings::COPY_MEDIA_ON_ADD,
+    ] {
+        assert!(!l.enabled(Role::CheckBox, off), "{off}");
+    }
+    assert!(!l.enabled(Role::Button, strings::settings::REVEAL_BACKUPS));
+    assert!(!l.enabled(Role::Button, strings::settings::EXPORT));
+    assert!(l.enabled(Role::CheckBox, strings::settings::LOCK_PLAYHEAD));
+}
+
+/// Both type in the same field at once: the last to finish is what both have.
+#[test]
+fn settings_3_the_last_of_two_who_type_the_same_setting_stays() {
+    let mut pair = Pair::joined(true, false);
+    let panic = strings::settings::PANIC_TIME;
+    for s in [&mut pair.booth, &mut pair.laptop] {
+        settings(s, Page::General);
+    }
+    pair.booth.type_in(panic, "5");
+    pair.laptop.type_in(panic, "6");
+    pair.booth.key(NONE, Key::Enter);
+    pair.until("the first arrives", |_, l| panic_time(l) == 5.0);
+    assert_eq!(field_text(&pair.laptop, panic), "6", "still being typed");
+    pair.laptop.key(NONE, Key::Enter);
+    pair.until("the last stays", |b, l| {
+        [b, l].iter().all(|s| field_text(s, panic) == "6")
+    });
+}
+
+/// Undo takes back the person's own change of a setting and leaves the other's.
+#[test]
+fn settings_4_each_undoes_their_own_settings() {
+    let mut pair = Pair::joined(true, false);
+    let (panic, gap) = (
+        strings::settings::PANIC_TIME,
+        strings::settings::GO_INTERVAL,
+    );
+    let was = panic_time(&pair.booth);
+    for s in [&mut pair.booth, &mut pair.laptop] {
+        settings(s, Page::General);
+    }
+    pair.laptop.type_in(panic, "7");
+    pair.laptop.key(NONE, Key::Enter);
+    pair.until("the first", |b, _| panic_time(b) == 7.0);
+    pair.booth.type_in(gap, "3");
+    pair.booth.key(NONE, Key::Enter);
+    let interval = |s: &Screen| s.store().workspace().settings.min_go_interval;
+    pair.until("the second", |_, l| interval(l) == 3.0);
+    pair.laptop.click(strings::settings::DONE);
+    pair.laptop.settle();
+    pair.laptop.key_unanswered(CTRL, Key::Z);
+    pair.until("its own goes back", |b, l| {
+        [b, l].iter().all(|s| panic_time(s) == was)
+    });
+    assert_eq!(interval(&pair.booth), 3.0);
+}
+
+/// Show Mode there makes the settings read-only at once here, with a value half typed, which is
+/// not sent; they can be changed again after it.
+#[test]
+fn settings_5_show_mode_locks_them_at_once_with_a_value_half_typed() {
+    let mut pair = Pair::joined(true, true);
+    let panic = strings::settings::PANIC_TIME;
+    let was = panic_time(&pair.booth);
+    settings(&mut pair.laptop, Page::General);
+    pair.laptop.type_in(panic, "8");
+    set_show_mode(&mut pair, true);
+    pair.until("it is locked", |_, l| !l.enabled(Role::TextInput, panic));
+    let l = &pair.laptop;
+    assert_eq!(field_text(l, panic).parse::<f64>().unwrap(), was);
+    assert_eq!(panic_time(&pair.booth), was);
+    set_show_mode(&mut pair, false);
+    pair.until("it is back", |_, l| l.enabled(Role::TextInput, panic));
+    assert!(pair.laptop.window().settings.problem.is_none());
+    assert_eq!(panic_time(&pair.booth), was);
+}
+
+/// The link drops with a value half typed: it is not sent then nor when the link is back, the
+/// page greys and says why, and it can be typed again.
+#[test]
+fn settings_6_a_lost_link_sends_nothing_half_typed_then_or_later() {
+    let mut pair = Pair::joined(true, true);
+    let panic = strings::settings::PANIC_TIME;
+    let was = panic_time(&pair.booth);
+    settings(&mut pair.laptop, Page::General);
+    pair.laptop.type_in(panic, "8");
+    let l = &mut pair.laptop;
+    link(l, RemoteLink::Retrying);
+    l.settle();
+    assert!(!l.enabled(Role::TextInput, panic));
+    assert_eq!(field_text(l, panic).parse::<f64>().unwrap(), was);
+    link(l, RemoteLink::Connected);
+    l.settle();
+    assert!(l.enabled(Role::TextInput, panic));
+    assert_eq!(field_text(l, panic).parse::<f64>().unwrap(), was);
+    assert_eq!(panic_time(&pair.booth), was);
+    pair.laptop.type_in(panic, "9");
+    pair.laptop.key(NONE, Key::Enter);
+    pair.until("typed again it counts", |b, _| panic_time(b) == 9.0);
+}
+
+/// The pages about devices name the show computer's, never this one's, and offer none; the name
+/// of a patch can be changed. A patch made here is on no device until one is chosen there.
+#[test]
+fn settings_7_a_device_page_names_the_show_computers_devices_and_offers_none() {
+    let mut pair = Pair::joined(true, false);
+    let page_words = strings::settings::COL_DEVICE;
+    settings(&mut pair.booth, Page::Audio);
+    pair.booth.settle();
+    let theirs = pair.booth.window().settings.mappings.clone().unwrap();
+    let name = match &theirs[0].resolution {
+        Some(openlab_core::protocol::WireResolution::Mapped { device, .. }) => device.clone(),
+        other => panic!("{other:?}"),
+    };
+    settings(&mut pair.laptop, Page::Audio);
+    pair.until("it is told", |_, l| l.window().settings.mappings.is_some());
+    let (shown, on) = device(&pair.laptop, page_words);
+    assert!(shown.contains(&name) && !on, "{shown}");
+    assert!(pair.laptop.window().settings.devices.is_none());
+    assert!(pair.laptop.shows(words::SETTINGS_DEVICES_THEIRS));
+    let title = strings::settings::row_field(strings::settings::COL_NAME, 0);
+    pair.laptop.type_in(&title, "PA");
+    pair.laptop.key(NONE, Key::Enter);
+    pair.until("the name is the show's", |b, _| {
+        b.store().workspace().patches[0].name == "PA"
+    });
+
+    // MIDI: a device there, another here.
+    pair.booth.plug("Booth Desk", true);
+    let key = pair.laptop.window().key;
+    let plugged = Request::MidiPlug {
+        name: "Laptop Keys".into(),
+        output: true,
+    };
+    pair.laptop.request(plugged).unwrap();
+    let id = openlab_core::MidiPatchId(cue_id(70).0);
+    let patch = openlab_core::MidiPatch {
+        id,
+        name: "Desk".into(),
+        device: Some("Booth Desk".into()),
+    };
+    pair.booth.edit(Command::AddMidiPatch { index: 0, patch });
+    let patches = |s: &Screen| s.store().workspace().midi_patches.clone();
+    pair.until("the patch", |_, l| patches(l).len() == 1);
+    settings(&mut pair.laptop, Page::MidiOutputs);
+    let column = strings::settings::COL_OUTPUT_DEVICE;
+    assert_eq!(
+        device(&pair.laptop, column),
+        ("Booth Desk".to_owned(), false)
+    );
+    pair.laptop.click_button(strings::settings::NEW_MIDI_PATCH);
+    pair.until("a new one", |b, _| patches(b).len() == 2);
+    assert_eq!(patches(&pair.booth)[1].device, None);
+    for page in [
+        Page::MidiOutputs,
+        Page::AudioInputs,
+        Page::Network,
+        Page::VideoOutputs,
+    ] {
+        settings(&mut pair.laptop, page);
+        assert!(!pair.laptop.shows("Laptop Keys"), "{page:?}");
+        assert!(pair.laptop.window().settings.problem.is_none(), "{page:?}");
+    }
+    let store = pair.laptop.store_of(key).unwrap();
+    assert!(store.midi_devices.is_none() && store.input_devices.is_none());
+}
+
+/// The pages about the show computer itself are greyed with the reason, and its passcodes are not
+/// on this computer at all.
+#[test]
+fn settings_8_the_show_computers_own_pages_are_greyed_and_no_passcode_comes() {
+    let mut pair = Pair::joined(true, true);
+    pair.booth.edit(Command::AddOscPasscode {
+        index: 0,
+        passcode: "86420135".into(),
+        rights: CollabRights::ALL,
+    });
+    pair.booth.rename(ONE, "Overture");
+    pair.until("what came after it", |_, l| l.name_of(1) == "Overture");
+    for page in [
+        Page::Osc,
+        Page::Collaboration,
+        Page::SavedTemplates,
+        Page::VideoDevices,
+    ] {
+        settings(&mut pair.laptop, page);
+        assert!(pair.laptop.shows(words::SETTINGS_PAGE_THEIRS), "{page:?}");
+        assert!(!pair.laptop.shows("86420135"), "{page:?}");
+        assert!(pair.laptop.window().settings.problem.is_none(), "{page:?}");
+    }
+    settings(&mut pair.laptop, Page::Osc);
+    let laptop = &pair.laptop;
+    assert!(!laptop.enabled(Role::CheckBox, strings::settings::OSC_ENABLED));
+    let access = &pair.laptop.store().workspace().settings.osc_access;
+    assert!(access.passcodes.is_empty());
 }

@@ -102,6 +102,8 @@ final class WorkspaceSettingsModel: ObservableObject {
 
     /// Reads the device list and the patch mappings again.
     func refresh() async {
+        // Another computer's devices, ports and backups are not told; asked here, this Mac would answer.
+        if store.isRemote { return await refreshRemote() }
         await refreshOsc()
         await refreshBackupsSize()
         switch await store.listDevices() {
@@ -117,17 +119,26 @@ final class WorkspaceSettingsModel: ObservableObject {
             return
         }
         switch await store.listPatchMappings() {
-        case .success(let entries):
-            let byPatch = Dictionary(entries.map { ($0.patch, $0) }, uniquingKeysWith: { first, _ in first })
-            let rows = (store.model?.patches ?? []).map { object in
-                PatchRow(
-                    id: object.id, name: object.raw["name"]?.stringValue ?? "",
-                    outputCount: object.raw["outputs"]?.arrayValue?.count ?? 0,
-                    mapping: byPatch[object.id]?.mapping, resolution: byPatch[object.id]?.resolution)
-            }
-            if patches != rows { patches = rows }
+        case .success(let entries): take(entries)
         case .failure(let e): message = describe(e)
         }
+    }
+
+    /// Where another computer's patches play; one that does not say has rows without it.
+    private func refreshRemote() async {
+        if case .success(let entries) = await store.listPatchMappings() { take(entries) } else { take([]) }
+        if !loaded { loaded = true }
+    }
+
+    private func take(_ entries: [PatchMappingEntry]) {
+        let byPatch = Dictionary(entries.map { ($0.patch, $0) }, uniquingKeysWith: { first, _ in first })
+        let rows = (store.model?.patches ?? []).map { object in
+            PatchRow(
+                id: object.id, name: object.raw["name"]?.stringValue ?? "",
+                outputCount: object.raw["outputs"]?.arrayValue?.count ?? 0,
+                mapping: byPatch[object.id]?.mapping, resolution: byPatch[object.id]?.resolution)
+        }
+        if patches != rows { patches = rows }
     }
 
     // MARK: Output patches (add, rename, remove)
@@ -347,12 +358,16 @@ final class WorkspaceSettingsModel: ObservableObject {
     /// device now (nil while there is none, and for an unmapped patch).
     func deviceName(of row: PatchRow) -> String? {
         guard let mapping = row.mapping else { return nil }
+        // Which device another computer's system output is stands in what its engine said of the patch.
+        if store.isRemote, mapping.system { return row.resolution?.json["device"]?.stringValue }
         return mapping.system ? systemOutputDevice?.name : mapping.device
     }
 
     /// The outputs of `device` a patch can use: all of them on the clock device, else no more than
     /// the clock device has (every device runs at its output count).
     func usableChannels(of device: String) -> Int {
+        // Another computer's device: how many outputs it has is not told, so none is called too many.
+        if store.isRemote { return PatchRouting.maxDeviceOutputs }
         guard let entry = devices.first(where: { $0.name == device }) else { return 0 }
         let clock = store.status?.outputs.first { $0.primary }.map { Int($0.channels) } ?? 0
         guard !entry.primary, clock > 0 else { return entry.outputChannels }
@@ -361,6 +376,10 @@ final class WorkspaceSettingsModel: ObservableObject {
 
     /// Every output the device has (shown, with a note when openLab cannot use them all).
     func channelCount(of device: String) -> Int {
+        if store.isRemote {
+            let mapped = patches.filter { deviceName(of: $0) == device }.flatMap { $0.mapping?.channels ?? [] }
+            return mapped.max().map { Int($0) + 1 } ?? 0
+        }
         devices.first { $0.name == device }?.outputChannels ?? 0
     }
 

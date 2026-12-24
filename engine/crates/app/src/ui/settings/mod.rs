@@ -245,6 +245,8 @@ pub struct State {
     /// The three seconds in which another computer's show was last asked where it plays: it does
     /// not say so by itself.
     asked_at: Option<u64>,
+    /// Another computer's show could not be edited when this was last drawn.
+    locked: bool,
     /// What is being typed in its fields, until typing ends.
     draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
@@ -624,6 +626,12 @@ fn follow_elsewhere(ctx: &egui::Context, view: &mut View<'_>) {
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     follow_devices(ctx, view);
     follow_elsewhere(ctx, view);
+    let locked = view.doc.is_remote() && view.doc.edit_refusal().is_some();
+    if std::mem::replace(&mut view.win.settings.locked, locked) && !locked {
+        // What was refused for that is no longer so, and what the pages show may be old.
+        view.win.settings.problem = None;
+        view.win.settings.refresh();
+    }
     view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.

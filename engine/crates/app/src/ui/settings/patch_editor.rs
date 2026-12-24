@@ -573,6 +573,21 @@ impl Reach {
 
 fn reach(view: &View<'_>, patch: &OutputPatch) -> Reach {
     let mapping = mapping(view, patch.id);
+    if view.doc.is_remote() {
+        // How many outputs another computer's device has is not told: those the patch is on, and
+        // any more its routing names.
+        let channels = mapping.as_ref().map(|m| m.channels.clone());
+        let channels = channels.unwrap_or_default();
+        let named = named_outputs(patch, &channels);
+        return Reach {
+            mapped: mapping.is_some(),
+            connected: super::audio::problem(view, patch.id).is_none(),
+            has: named,
+            usable: named,
+            named,
+            channels,
+        };
+    }
     let devices = view.win.settings.devices.as_deref().unwrap_or_default();
     let device = mapping.as_ref().and_then(|m| {
         devices.iter().find(|d| {

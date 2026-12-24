@@ -160,16 +160,14 @@ final class FooterBar: NSView {
         ])
     }
 
-    /// The footer of a window on another computer's show: `rights` in words, and the mode switch and the
-    /// settings off, which are that computer's.
+    /// The footer of a window on another computer's show: `rights` in words, and the mode switch off,
+    /// which is that computer's.
     func showRemote(_ rights: String) {
         rightsLabel.stringValue = rights
         rightsLabel.toolTip = rights
         rightsLabel.isHidden = false
         modeSwitch.isEnabled = false
         modeSwitch.toolTip = loc("collab.refused.host_only")
-        settingsButton.isEnabled = false
-        settingsButton.toolTip = loc("collab.refused.host_only")
     }
 
     /// The cue count text; the plural forms are separate strings (the app has no stringsdict).

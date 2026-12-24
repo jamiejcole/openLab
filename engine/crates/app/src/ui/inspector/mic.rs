@@ -49,6 +49,12 @@ pub fn rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32, f
     let patches = store.workspace().input_patches.clone();
     let devices = store.input_devices.as_ref().map(|d| d.devices.clone());
     let devices = devices.as_deref();
+    // An input of another computer is chosen there.
+    let offered = if view.doc.is_remote() {
+        Vec::new()
+    } else {
+        inputs::offered(devices)
+    };
     let cue = chosen.first();
     let Some((current, channels, first)) = mic(cue) else {
         return;
@@ -61,7 +67,7 @@ pub fn rows(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, labels: f32, f
         let width = (ui.available_width() - edit.fitting(ui).x - 8.0).max(INPUT_LEAST);
         let chose = ui
             .add_enabled_ui(free, |ui| {
-                input_popup(ui, width, &patches, devices, current, gone)
+                input_popup(ui, width, &patches, devices, &offered, current, gone)
             })
             .inner;
         if edit
@@ -159,6 +165,7 @@ fn input_popup(
     width: f32,
     patches: &[InputPatch],
     devices: Option<&[openlab_core::InputDeviceEntry]>,
+    offered: &[InputDevice],
     current: Option<InputPatchId>,
     gone: bool,
 ) -> Option<Chose> {
@@ -178,7 +185,6 @@ fn input_popup(
             .find(|(item, _)| *item == id)
             .map_or_else(|| strings::MIC_PATCH_GONE.to_owned(), |(_, t)| t.clone()),
     };
-    let offered = inputs::offered(devices);
     let (response, chose) = ctl::popup(ui, &text, Some(width), Size::Small, false, |ui| {
         let mut chose = None;
         for (id, title) in &items {
@@ -200,7 +206,7 @@ fn input_popup(
             chose = Some(Chose::Settings);
         }
         ctl::submenu(ui, strings::MIC_NEW_PATCH, |ui| {
-            for device in &offered {
+            for device in offered {
                 if ui.button(inputs::title(device, devices)).clicked() {
                     chose = Some(Chose::New(device.clone()));
                     ui.close();

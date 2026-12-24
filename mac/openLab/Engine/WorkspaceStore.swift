@@ -684,6 +684,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// Asks who may join; later changes come by themselves.
     func refreshCollaboration() async -> EngineError? {
+        guard !isRemote else { return nil }  // who may join there is that computer's
         switch await client.send({ .request(id: $0, .collaboration) }) {
         case .success(let ok):
             if case .collaboration(let state)? = ok.data {

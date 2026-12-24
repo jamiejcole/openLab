@@ -354,7 +354,14 @@ pub(super) fn device(ui: &mut Ui, view: &mut View<'_>, at: usize, patch: &Output
         Some(m) => Choice::Device(m.device.clone()),
     };
     let mut chosen = now.clone();
-    let shown = choice_text(&now).to_owned();
+    let mut shown = choice_text(&now).to_owned();
+    if view.doc.is_remote()
+        && now == Choice::System
+        && let Some(name) = playing_on(view, patch.id)
+    {
+        // Which device that is cannot be looked up on this computer.
+        shown = words::system_output_now(name);
+    }
     super::off_elsewhere(ui, view);
     let enabled = ui.is_enabled();
     let (response, _) = controls::popup(ui, &shown, Some(width), Size::Regular, false, |ui| {
@@ -428,6 +435,15 @@ fn mapping_for(
                 system: false,
             })
         }
+    }
+}
+
+/// The device the patch plays on now.
+fn playing_on<'v>(view: &'v View<'_>, patch: PatchId) -> Option<&'v str> {
+    let mut entries = view.win.settings.mappings.as_ref()?.iter();
+    match &entries.find(|e| e.patch == patch)?.resolution {
+        Some(WireResolution::Mapped { device, .. }) if !device.is_empty() => Some(device),
+        _ => None,
     }
 }
 

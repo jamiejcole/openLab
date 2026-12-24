@@ -869,6 +869,35 @@ async fn what_is_about_this_computer_never_crosses_the_link() {
     here.left_alone();
 }
 
+/// A show computer that lets nobody change its settings, as one of an older openLab, says so to
+/// whoever tries: here nothing has changed, and the show goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_show_computer_that_refuses_its_settings_leaves_them_as_they_are_here() {
+    let (here, host) = (here(|_| {}), host().await);
+    let (mut window, mut line) = here.joined(&host).await;
+    let before = window.snapshot().await.workspace.settings;
+    let setting = openlab_core::WorkspaceSetting::PanicDuration { value: 9.0 };
+    let command = Box::new(Command::SetWorkspaceSetting { setting });
+    let asked = window.ask(|id| ClientMessage::Command {
+        id,
+        command,
+        coalesce: None,
+    });
+    let request = Request::ListPatchMappings;
+    let listed = window.ask(|id| ClientMessage::Request { id, request });
+    for _ in 0..2 {
+        let id = line.heard().await.request_id().unwrap();
+        let outcome = Outcome::Error(GuestRefusal::HostOnly.into());
+        line.say(&ServerMessage::Result { id, outcome }).await;
+    }
+    let mut answers = [window.answer().await, window.answer().await];
+    answers.sort_by_key(|(id, _)| *id);
+    assert_eq!(answers[0], (asked, Err(ErrorCode::HostOnly)));
+    assert_eq!(answers[1], (listed, Err(ErrorCode::HostOnly)));
+    assert_eq!(window.snapshot().await.workspace.settings, before);
+    here.left_alone();
+}
+
 /// Whatever the show computer sends, only this show is affected: it is dropped and tried again.
 /// Nothing it said that no engine says reaches a window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

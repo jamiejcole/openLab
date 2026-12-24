@@ -201,6 +201,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     }
 
     var cols: [Col] { Self.columns(of: section) }
+    /// Greys what another computer's show does not allow.
+    private let remoteLock = RemoteLock()
 
     init(store: WorkspaceStore, section: Section = .outputs) {
         self.store = store
@@ -223,6 +225,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
                 }
                 renderSoon()
             })
+        subs.append(store.rightsChanged.sink { [weak self] _ in self?.renderSoon() })
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.fitColumns() } }
@@ -585,6 +588,13 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     /// in too. That field is drawn again with what was typed and the caret where it was (unless
     /// its row is gone); nothing typed is committed by the redraw.
     func render(forced: Bool = false) {
+        remoteLock.lift(store)
+        defer {
+            let theirs: [[NSControl]] = [monitorButtons, displayPopups, layoutPopups, guideChecks]
+            remoteLock.put(
+                store, over: view, theirs: theirs.flatMap { $0 }, open: editButtons, whole: section == .devices)
+            for handle in handles { handle.isEnabled = store.model != nil && store.editRefusal == nil }
+        }
         let rows = rows()
         let list = store.videoOutputs.displays
         let enabled = store.model != nil

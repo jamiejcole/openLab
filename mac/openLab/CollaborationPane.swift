@@ -219,7 +219,7 @@ final class CollaborationPane: NSObject, SettingsPane {
 
     /// `fresh`: just said by the engine, so its code's time counts from now.
     private func show(_ state: CollaborationState?, fresh: Bool = false) {
-        shareCheck.isEnabled = state != nil && unavailable == nil
+        shareCheck.isEnabled = state != nil && unavailable == nil && !store.isRemote
         shareCheck.state = state?.sharing == true ? .on : .off
         askCheck.isEnabled = shareCheck.isEnabled
         askCheck.state = state?.askFirst == false ? .off : .on

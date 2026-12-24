@@ -106,9 +106,8 @@ extension WorkspaceWindowController {
         for open in listWindows where !store.stillHolds(open.refusalCode) { open.showRefusal("") }
     }
 
-    /// The settings of another computer's show, its patches, stages and Show Mode are that computer's: says so.
-    /// False for a show of ours.
-    func refusesSettings() -> Bool { store.refuses(store.isRemote ? .hostOnly : nil) }
+    /// Another computer's show enters and leaves Show Mode there: says so. False for a show of ours.
+    func refusesShowMode() -> Bool { store.refuses(store.isRemote ? .hostOnly : nil) }
 
     /// Notes half typed when they are locked are not sent, and not lost: they go to the notes file.
     func keepTypedNotes() {

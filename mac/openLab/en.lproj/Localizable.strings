@@ -2497,6 +2497,15 @@
 "collab.refused.host_changed" = "Another computer than before answers at that address. If that is right, type the code it shows.";
 "collab.refused.other_version" = "The show computer has openLab %1$@ and this one has %2$@. Both need the same version.";
 "collab.refused.outcome_unknown" = "The connection dropped before the show computer answered: it may have been done or not.";
+"collab.settings.page" = "This page is about the show computer itself. It is changed there.";
+"collab.settings.disk" = "Autosave, backups and copying files are about the show computer’s disk and are set there.";
+"collab.settings.capture" = "Capture works only on the show computer. What you type here counts.";
+"collab.settings.devices" = "The devices are the show computer’s and are chosen there.";
+"collab.settings.displays" = "The displays, monitors, guides and grids are the show computer’s and are chosen there.";
+"collab.settings.locked.link" = "There is no connection to the show computer. These settings are as last seen.";
+"collab.settings.locked.showMode" = "The show computer is in Show Mode, so other computers can only read its settings.";
+"collab.settings.locked.edit" = "This computer can only read these settings. Have Edit ticked on the show computer.";
+"collab.settings.templateFile" = "Files of this computer are not in the show’s folder.";
 "collab.files" = "Not added: files dropped here are on this computer, not in the show’s folder.";
 "collab.file.missing" = "Missing on the show computer.";
 "collab.file.unsupported" = "Unplayable on the show computer.";

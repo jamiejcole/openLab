@@ -232,7 +232,7 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(remote.footer.rightsLabel.isHidden)
         XCTAssertEqual(remote.footer.rightsLabel.stringValue, loc("collab.rights.view"))
         XCTAssertFalse(remote.footer.modeSwitch.isEnabled)
-        XCTAssertFalse(remote.footer.settingsButton.isEnabled)
+        XCTAssertTrue(remote.footer.settingsButton.isEnabled, "the settings can be read")
         XCTAssertFalse(laptop.app.connectWindow.window?.isVisible == true, "it closes once the show is open")
         let pane = host.settingsWindow.collaborationPane
         await assertEventually { pane.nameLabels.first?.stringValue == "Laptop" }
@@ -1657,6 +1657,220 @@ final class RemoteShowTests: XCTestCase {
         await assertEventually { host.store.document?.dirty == false && remote.store.document?.dirty == false }
         let path = try XCTUnwrap(host.store.document?.path)
         XCTAssertTrue(try String(contentsOfFile: path, encoding: .utf8).contains("Overture"))
+    }
+
+    // MARK: Workspace Settings of the show from the other computer
+
+    /// Opens Workspace Settings of `wc` on `page`, as the gear does, read from the engine.
+    private func settings(
+        _ wc: WorkspaceWindowController, _ page: SettingsPage
+    ) async -> WorkspaceSettingsWindowController {
+        await wc.showSettings(page: page).value
+        return wc.settingsWindow
+    }
+
+    /// Types into a field of the settings window; the caret stays in it.
+    private func type(_ text: String, _ field: SettingsField, in sc: WorkspaceSettingsWindowController) {
+        sc.window?.makeFirstResponder(field)
+        field.currentEditor()?.string = text
+        sc.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
+    }
+
+    /// Return in the field that has the caret, and the engine's answer.
+    private func commit(_ sc: WorkspaceSettingsWindowController) async {
+        sc.window?.makeFirstResponder(nil)
+        await sc.edits.answered()
+    }
+
+    private func panicTime(_ wc: WorkspaceWindowController) -> Double? {
+        wc.store.model?.settings["panic_duration"]?.doubleValue
+    }
+
+    func testSettings1WithViewOnlyTheyAreReadAndNotChanged() async throws {
+        let (host, remote) = try await joined()
+        let sc = await settings(remote, .general)
+        XCTAssertEqual(sc.window?.isVisible, true)
+        XCTAssertEqual(Double(sc.panicField.stringValue), panicTime(host))
+        XCTAssertFalse(sc.panicField.isEnabled)
+        XCTAssertFalse(sc.lockPlayheadCheck.isEnabled)
+        XCTAssertEqual(sc.messageLabel.stringValue, loc("collab.settings.locked.edit"))
+        for page in SettingsPage.allCases {
+            sc.show(page: page)
+            XCTAssertEqual(sc.shownPage, page)
+            XCTAssertNil(sc.model.message, page.rawValue)
+        }
+        XCTAssertTrue(laptop.wire.commands.isEmpty)
+        sc.show(page: .general)
+        try await give(host, edit: true, control: false, seenBy: remote)
+        await assertEventually("the open page can be used at once") {
+            sc.panicField.isEnabled && sc.lockPlayheadCheck.isEnabled
+        }
+    }
+
+    func testSettings2WithEditAValueShowsOnBothComputersAndTheDiskIsTheShowComputers() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let sc = await settings(remote, .general)
+        type("7", sc.panicField, in: sc)
+        await commit(sc)
+        XCTAssertNil(sc.model.message)
+        await assertEventually { self.panicTime(host) == 7 && self.panicTime(remote) == 7 }
+        XCTAssertEqual(Double(sc.panicField.stringValue), 7)
+        XCTAssertEqual(sc.messageLabel.stringValue, loc("collab.settings.disk"))
+        let off: [NSButton] = [
+            sc.autosaveCheck, sc.rotateCheck, sc.copyMediaCheck, sc.revealBackupsButton, sc.importButton,
+            sc.exportButton,
+        ]
+        for button in off { XCTAssertFalse(button.isEnabled, button.title) }
+        XCTAssertTrue(sc.lockPlayheadCheck.isEnabled)
+        let own = await settings(host, .general)
+        XCTAssertTrue(own.autosaveCheck.isEnabled, "the show computer's own page is as ever")
+        XCTAssertEqual(own.messageLabel.stringValue, "")
+    }
+
+    func testSettings3TheLastOfTwoWhoTypeTheSameSettingStays() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let here = await settings(remote, .general)
+        let there = await settings(host, .general)
+        type("5", there.panicField, in: there)
+        type("6", here.panicField, in: here)
+        await commit(there)
+        await assertEventually { self.panicTime(remote) == 5 }
+        XCTAssertEqual(here.panicField.currentEditor()?.string, "6", "still being typed")
+        await commit(here)
+        await assertEventually { self.panicTime(host) == 6 && self.panicTime(remote) == 6 }
+    }
+
+    func testSettings4EachUndoesTheirOwnSettings() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let was = panicTime(host)
+        let here = await settings(remote, .general)
+        let there = await settings(host, .general)
+        type("7", here.panicField, in: here)
+        await commit(here)
+        type("3", there.goIntervalField, in: there)
+        await commit(there)
+        let gap = { (wc: WorkspaceWindowController) in wc.store.model?.settings["min_go_interval"]?.doubleValue }
+        await assertEventually { gap(remote) == 3 && self.panicTime(host) == 7 }
+        await remote.editor.undo()
+        await assertEventually { self.panicTime(host) == was && self.panicTime(remote) == was }
+        XCTAssertEqual(gap(host), 3)
+    }
+
+    func testSettings5ShowModeLocksThemAtOnceWithAValueHalfTyped() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        let was = panicTime(host)
+        let sc = await settings(remote, .general)
+        type("8", sc.panicField, in: sc)
+        await host.requestShowMode(true)
+        await assertEventually { !sc.panicField.isEnabled }
+        XCTAssertEqual(Double(sc.panicField.stringValue), was)
+        XCTAssertEqual(sc.messageLabel.stringValue, loc("collab.settings.locked.showMode"))
+        await host.requestShowMode(false)
+        await assertEventually { sc.panicField.isEnabled }
+        await sc.edits.answered()
+        XCTAssertTrue(laptop.wire.commands.isEmpty, "what was typed is not sent")
+        XCTAssertEqual(panicTime(host), was)
+    }
+
+    func testSettings6ALostLinkSendsNothingHalfTypedThenOrLater() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        let was = panicTime(host)
+        let sc = await settings(remote, .general)
+        type("8", sc.panicField, in: sc)
+        try link(remote, up: false)
+        XCTAssertFalse(sc.panicField.isEnabled)
+        XCTAssertEqual(Double(sc.panicField.stringValue), was)
+        XCTAssertEqual(sc.messageLabel.stringValue, loc("collab.settings.locked.link"))
+        try link(remote, up: true)
+        XCTAssertTrue(sc.panicField.isEnabled)
+        await sc.edits.answered()
+        XCTAssertTrue(laptop.wire.commands.isEmpty)
+        type("9", sc.panicField, in: sc)
+        await commit(sc)
+        await assertEventually("typed again it counts") { self.panicTime(host) == 9 }
+    }
+
+    func testSettings7ADevicePageNamesTheShowComputersDevicesAndOffersNone() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let there = await settings(host, .audio)
+        let row = try XCTUnwrap(there.model.patches.first)
+        let device = try XCTUnwrap(there.model.deviceName(of: row))
+        let here = await settings(remote, .audio)
+        await assertEventually { here.patchDevicePopups.first?.titleOfSelectedItem?.contains(device) == true }
+        XCTAssertEqual(here.patchDevicePopups.first?.isEnabled, false)
+        XCTAssertTrue(here.model.devices.isEmpty, "none of this Mac's")
+        XCTAssertEqual(here.messageLabel.stringValue, loc("collab.settings.devices"))
+        let renamed = await here.model.renamePatch(row.id, to: "PA")
+        XCTAssertTrue(renamed)
+        await assertEventually { host.store.model?.patches.first?.raw["name"]?.stringValue == "PA" }
+
+        // MIDI: a device there, another here.
+        for (computer, name) in [(booth!, "Booth Desk"), (laptop!, "Laptop Keys")] {
+            guard case .success = await computer.engine.request(.midiPlug(name: name, output: true)) else {
+                return XCTFail("\(name) could not be plugged in")
+            }
+        }
+        let patch = MidiSettingsPane.patchJSON(name: "Desk", device: "Booth Desk")
+        let added = await host.store.send(command: .addMidiPatch(patch, index: 0))
+        guard case .success = added else { return XCTFail("\(added)") }
+        let pane = here.midiPane
+        here.show(page: .midi)
+        await assertEventually { pane.devicePopups.first?.titleOfSelectedItem == "Booth Desk" }
+        XCTAssertEqual(pane.devicePopups.first?.isEnabled, false)
+        pane.addClicked()
+        await pane.answered()
+        await assertEventually { host.store.model?.midiPatches.count == 2 }
+        XCTAssertNil(host.store.model?.midiPatches.last?.raw["device"]?.stringValue)
+        XCTAssertNil(remote.store.midiDevices)
+        XCTAssertNil(remote.store.inputDevices)
+        XCTAssertFalse(
+            laptop.wire.sentOn.contains { doc, message in
+                if case .request(_, .listDevices) = message { return doc != nil }
+                return false
+            }, "this Mac's devices are never asked for the show")
+    }
+
+    func testSettings8TheShowComputersOwnPagesAreGreyedAndNoPasscodeComes() async throws {
+        let (host, remote) = try await joined(edit: true, control: true)
+        let passcode = "86420135"
+        let command = Command(
+            .object([
+                "type": .string("add_osc_passcode"), "index": .int(0), "passcode": .string(passcode),
+                "rights": .object(["view": .bool(true), "edit": .bool(true), "control": .bool(true)]),
+            ]))
+        let added = await host.store.send(command: command)
+        guard case .success = added else { return XCTFail("\(added)") }
+        _ = await host.editor.setCell("name", of: intro, text: "Overture")
+        await assertEventually("what came after it") { self.name(self.intro, remote) == "Overture" }
+        let here = await settings(remote, .osc)
+        for page in SettingsPage.allCases where page.isTheComputers {
+            here.show(page: page)
+            XCTAssertEqual(here.messageLabel.stringValue, loc("collab.settings.page"), page.rawValue)
+        }
+        XCTAssertFalse(here.oscEnabledCheck.isEnabled)
+        XCTAssertFalse(here.oscAddButton.isEnabled)
+        XCTAssertTrue(here.oscCodeFields.isEmpty)
+        XCTAssertFalse(here.collaborationPane.shareCheck.isEnabled)
+        let settings = remote.store.model.map { String(describing: $0.settings) } ?? ""
+        XCTAssertFalse(settings.contains(passcode))
+    }
+
+    /// Displays of another computer are known by their names alone; one that is missing is not offered.
+    func testARoutesDisplayOnAnotherComputerIsKnownByItsName() throws {
+        let entry = { (route: String, name: String, state: String) throws -> RouteEntry in
+            try JSONDecoder().decode(
+                RouteEntry.self,
+                from: Data(
+                    """
+                    {"route": "\(route)", "mapping": {"display": "", "name": "\(name)", "width": 800,
+                    "height": 600}, "state": {"state": "\(state)", "display": ""}}
+                    """.utf8))
+        }
+        let routes = [try entry("r1", "Projector", "shown"), try entry("r2", "Side", "display_missing")]
+        let outputs = WorkspaceStore.remoteOutputs(routes: routes, stages: [])
+        XCTAssertEqual(outputs.displays.map(\.name), ["Projector"])
+        XCTAssertEqual(outputs.route("r1")?.mapping?.display, outputs.displays.first?.id)
+        XCTAssertNotEqual(outputs.route("r2")?.mapping?.display, outputs.displays.first?.id)
     }
 }
 

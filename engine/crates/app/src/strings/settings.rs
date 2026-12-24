@@ -289,6 +289,11 @@ pub const NEW_PATCH: &str = "New Patch";
 pub const NO_DEVICE: &str = "No device";
 pub const SYSTEM_OUTPUT: &str = "The system's output";
 
+/// The same on another computer, with the device it is there now.
+pub fn system_output_now(device: &str) -> String {
+    format!("{SYSTEM_OUTPUT} ({device})")
+}
+
 pub fn resolution(resolution: &WireResolution) -> String {
     match resolution {
         WireResolution::Mapped { device, .. } => format!("Plays on {device}."),
