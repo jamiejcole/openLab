@@ -230,6 +230,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         self.client = client
         self.line = line
         client.delegate = self
+        client.onConnected = { [weak self] in self?.standByAgain() }
         connectionState = client.state
         stateSub = client.$state.sink { [weak self] state in
             self?.connectionState = state
@@ -373,6 +374,55 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard goList != id else { return false }
         goList = id
         return true
+    }
+
+    /// Where the lists stood by in an engine run that is gone, until the next one is told.
+    private struct Standby {
+        /// Each list with a playhead, and its cue; nil: past its last.
+        var heads: [(list: ModelID, cue: ModelID?)]
+        var activeList: ModelID?
+        var goList: ModelID?
+    }
+    private var standbyBefore: Standby?
+
+    /// The engine run is gone: the next one opens the show with every list at its first cue, so where they
+    /// stood is kept for `standByAgain`. Another computer's playheads are that computer's.
+    func keepStandby() {
+        guard !isRemote, let model else { return }
+        let lists = model.cueLists.filter { !$0.isCart }.map(\.id)
+        standbyBefore = Standby(heads: lists.map { ($0, playheads[$0]) }, activeList: activeList, goList: goList)
+    }
+
+    /// Puts the lists back where they stood, ahead of any GO the operator presses from now on: it fires the
+    /// cue that stood by, not the top of the show. The active list goes last, as a move makes its list
+    /// active. A list or a cue that is gone (its edit was lost) is left as it is.
+    private func standByAgain() {
+        guard let then = standbyBefore, let model else { return }
+        standbyBefore = nil
+        let there = then.heads.filter { head in
+            guard let list = model.cueLists.first(where: { $0.id == head.list }), !list.isCart else { return false }
+            return head.cue.map { Self.holds($0, in: list.cues) } ?? true
+        }
+        var moves = there.filter { $0.list != then.activeList && playheads[$0.list] != $0.cue }
+        if let active = there.first(where: { $0.list == then.activeList }) {
+            let stands = playheads[active.list] == active.cue
+            if !stands || !moves.isEmpty || activeList != then.activeList {
+                // Only a playhead that changes makes its list active.
+                if stands { moves.append((active.list, nil)) }
+                moves.append(active)
+            }
+        }
+        for move in moves {
+            let sent = beginTransport()
+            client.sendNow({ .transport(id: $0, .setPlayhead(list: move.list, cue: move.cue)) }) { [weak self] result in
+                self?.endTransport(sent, result)
+            }
+        }
+        if let list = then.goList { goTo(list: list) }
+    }
+
+    private static func holds(_ cue: ModelID, in cues: [Cue]) -> Bool {
+        cues.contains { $0.id == cue || holds(cue, in: $0.children) }
     }
 
     /// A transport message is sent and not answered yet.

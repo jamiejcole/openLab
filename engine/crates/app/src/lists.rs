@@ -74,6 +74,11 @@ impl GoList {
         self.now
     }
 
+    /// The list a console's GO acts on, as the engine last said.
+    pub fn active(&self) -> Option<CueListId> {
+        self.active
+    }
+
     /// The operator went to `list`: never a cart, which has no playhead.
     pub fn go_to(&mut self, workspace: &Workspace, list: CueListId) {
         if !workspace.has_playhead(list) {

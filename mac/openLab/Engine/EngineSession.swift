@@ -703,6 +703,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         cancelReattach()
         for (doc, store) in orderedStores {
             store.client.stop()
+            store.keepStandby()
             store.clearRuntime()
             store.loseLink()
             detached.append((info(of: store, doc: doc), store))

@@ -20,7 +20,7 @@ use crate::press::Presses;
 use crate::processes::EngineInfo;
 use crate::reattach::{Reattach, Reattached, Rejoin};
 use crate::session::{APP, ConnId, Event, Session, request_id};
-use crate::store::{Applied, Store};
+use crate::store::{Applied, Standby, Store};
 use crate::strings;
 use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 
@@ -128,6 +128,8 @@ pub struct Doc {
     pub(crate) detached: bool,
     /// It was in Show Mode when its engine went: the new one is told.
     pub(crate) restore_show_mode: bool,
+    /// Where its lists stood by when its engine went: the new one opens each at its first cue.
+    restore_standby: Option<Standby>,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
     /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
@@ -160,6 +162,7 @@ impl Doc {
             conn: ConnId(1),
             detached: false,
             restore_show_mode: false,
+            restore_standby: None,
             turned_down: HashSet::new(),
             maybe_template: false,
             snapshot_asked: false,
@@ -907,6 +910,16 @@ impl Client {
                 .find(|d| d.conn == conn && !d.is_remote())
         {
             let key = doc.key;
+            // First: a GO pressed from here on comes behind it on the same connection.
+            if let Some(standby) = doc.restore_standby.take() {
+                for action in doc.store.stand_by_again(&standby) {
+                    self.send_transport(key, action, Given::default());
+                }
+                if let (Some(list), Some(doc)) = (standby.go_list, self.doc_mut(key)) {
+                    doc.store.go_to(list);
+                }
+            }
+            let Some(doc) = self.doc_mut(key) else { return };
             if std::mem::take(&mut doc.restore_show_mode) {
                 doc.store.document.show_mode = true;
                 self.tell(key, Request::SetShowMode { on: true });
@@ -963,6 +976,7 @@ impl Client {
             if !doc.detached {
                 doc.detached = true;
                 doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
+                doc.restore_standby = (!doc.is_remote()).then(|| doc.store.standby());
                 doc.store.clear_runtime();
                 // Nothing is allowed in another computer's show until it is joined again.
                 if let Some(remote) = &mut doc.store.remote {
@@ -1067,6 +1081,7 @@ impl Client {
                     conn,
                     detached: false,
                     restore_show_mode: false,
+                    restore_standby: None,
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     maybe_template: self.maybe_template(id),
                     snapshot_asked: false,

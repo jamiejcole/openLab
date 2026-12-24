@@ -907,6 +907,93 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
     assert!(!s.shows(strings::RESTARTED));
 }
 
+/// The engine dies mid-show and the operator goes on pressing GO until something happens: the first GO
+/// the new engine takes fires the cue that stood by, not the top of the show. Each list stands where it
+/// did, one played to its end past its last cue, and a console's GO acts on the same list.
+#[test]
+fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
+    let mut s = Screen::workspace();
+    let other = two_lists(&mut s);
+    let first = s.window().list;
+    let done = openlab_core::CueListId(uuid::Uuid::from_u128(78));
+    let add = |list, n, index| Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index,
+        },
+        cue: common::cue(n, CueKind::Wait { duration: 30.0 }),
+        auto_number: false,
+    };
+    s.edit(Command::Transaction {
+        commands: vec![
+            Command::AddCueList {
+                index: 2,
+                id: done,
+                name: "Done".into(),
+            },
+            add(done, 201, 0),
+            add(other, 103, 2),
+        ],
+    });
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    pick_list(&mut s, "Done");
+    s.key(NONE, Key::Space);
+    let name = first_list_name(&s);
+    pick_list(&mut s, &name);
+    s.key(NONE, Key::Space);
+    pick_list(&mut s, "Other");
+    s.key(NONE, Key::Space);
+    let heads = |s: &Screen| [first, other, done].map(|l| s.store().playhead(l));
+    let stood = [Some(cue_id(2)), Some(cue_id(102)), None];
+    assert_eq!(heads(&s), stood);
+    let key = s.window().key;
+    s.h.state_mut().client.tell(
+        key,
+        openlab_core::protocol::Request::SetShowMode { on: true },
+    );
+    s.until("Show Mode", |s| {
+        s.h.state().client.doc(key).unwrap().show_mode()
+    });
+
+    kill_engine(&mut s);
+    s.until("its cues are stopped", |s| !s.store().is_playing());
+    s.until("a GO is taken", |s| {
+        s.key_unanswered(NONE, Key::Space);
+        s.store().is_playing()
+    });
+    s.settle();
+    assert!(playing(&s, cue_id(102)), "the cue that stood by");
+    assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
+    assert_eq!(heads(&s), [stood[0], Some(cue_id(103)), stood[2]]);
+    let on = |s: &Screen| (s.store().go_list.now(), s.store().go_list.active());
+    assert_eq!(on(&s), (Some(other), Some(other)));
+
+    // GO on a list that stood at its first cue, as the new engine opens it.
+    pick_list(&mut s, "Other");
+    let row = s.row("b 1").center();
+    s.click_at(row, NONE);
+    s.settle();
+    assert_eq!(on(&s), (Some(other), Some(other)));
+    kill_engine(&mut s);
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.settle();
+    assert_eq!(heads(&s), [stood[0], Some(cue_id(101)), stood[2]]);
+    assert_eq!(on(&s), (Some(other), Some(other)));
+}
+
+/// The engine's process is ended, as a crash ends it, and the app sees it gone.
+fn kill_engine(s: &mut Screen) {
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let key = s.window().key;
+    s.until("the engine is gone", |s| !s.h.state().client.is_bound(key));
+}
+
 /// The computer has no audio output device: the engine starts all the same, so no alarm; a new
 /// workspace opens, a dropped sound is listed broken and says why, Space on it plays nothing,
 /// and a Wait cue plays.
