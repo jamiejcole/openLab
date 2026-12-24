@@ -23,8 +23,7 @@ use crate::{strings, times};
 /// The time a new Timecode cue starts and ends at: one and two hours, in frames of its rate.
 const NEW_TIMECODE: (u32, u32) = (108_000, 216_000);
 
-pub const AUDIO_FILES: [&str; 8] = ["wav", "aif", "aiff", "flac", "mp3", "aac", "m4a", "ogg"];
-pub const VIDEO_FILES: [&str; 8] = ["mov", "mp4", "m4v", "png", "jpg", "jpeg", "tif", "tiff"];
+pub use openlab_core::{AUDIO_EXTENSIONS as AUDIO_FILES, VIDEO_EXTENSIONS as VIDEO_FILES};
 
 // Names
 

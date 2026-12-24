@@ -193,6 +193,20 @@ final class ProtocolFixtureTests: XCTestCase {
         }
     }
 
+    /// NET-06: the files of a remote show's folder, asked for and told.
+    func testShowFilesRequestAndResultMatchTheFixtures() throws {
+        guard
+            case .request(_, .listShowFiles(let kind)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "request_list_show_files").utf8))
+        else { return XCTFail("list_show_files") }
+        XCTAssertEqual(kind, "audio")
+        guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_show_files")),
+            case .showFiles(let files, let cut)? = ok.data
+        else { return XCTFail("result_show_files") }
+        XCTAssertEqual(files, ["rain.wav", "act 2/thunder.aif"])
+        XCTAssertTrue(cut)
+    }
+
     /// A transport answer names the runtime `seq` once the action was handled.
     func testTransportResultCarriesTheRuntimeSeq() throws {
         guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_transport")),

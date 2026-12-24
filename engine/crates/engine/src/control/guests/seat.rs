@@ -31,6 +31,7 @@ use super::{GuestConfig, GuestMail};
 /// Messages of one guest whose answers are not taken yet, by what they are.
 const MAX_STARTS: usize = 8;
 const MAX_WAVEFORMS: usize = 2;
+const MAX_LISTS: usize = 1;
 const MAX_OTHERS: usize = 8;
 /// A stop is never refused for these limits. Past this many of a guest's whose answers it has not
 /// read, the next ones are carried out and not answered.
@@ -171,6 +172,8 @@ pub(crate) enum Lane {
     Stop,
     Start,
     Waveform,
+    /// A list of the show folder's files.
+    List,
     Other,
 }
 
@@ -183,6 +186,10 @@ impl Lane {
                 request: Request::Waveform { .. },
                 ..
             } => Self::Waveform,
+            ClientMessage::Request {
+                request: Request::ListShowFiles { .. },
+                ..
+            } => Self::List,
             _ => Self::Other,
         }
     }
@@ -192,6 +199,7 @@ impl Lane {
             Self::Stop => usize::MAX,
             Self::Start => MAX_STARTS,
             Self::Waveform => MAX_WAVEFORMS,
+            Self::List => MAX_LISTS,
             Self::Other => MAX_OTHERS,
         }
     }

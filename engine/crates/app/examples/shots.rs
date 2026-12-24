@@ -18,6 +18,8 @@ use common::{Look, Screen, wav};
 use eframe::egui::{Key, Modifiers, Theme};
 use egui_kittest::kittest::Queryable as _;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+use openlab_core::protocol::Request;
+use openlab_core::{CollabRights, Command, CueKind, MediaRef, Position};
 
 fn main() {
     let folder = PathBuf::from(
@@ -243,10 +245,104 @@ fn remote(folder: &Path, name: &str, theme: Theme) {
     shot(&mut laptop, "window");
     laptop.key(Modifiers::NONE, Key::Space);
     shot(&mut laptop, "refused");
+    show_files(&mut booth, &mut laptop, shot);
     // Its engine ends with a goodbye: the show is closed there.
     booth.h.state_mut().client.end(true);
     laptop.until("the show is closed", |s| s.h.state().windows().is_empty());
     shot(&mut laptop, "ended");
+}
+
+/// Choosing a sound cue's file from the show folder: nothing there, the list, and the list while
+/// the show computer is in Show Mode.
+fn show_files(booth: &mut Screen, laptop: &mut Screen, shot: impl Fn(&mut Screen, &str)) {
+    use openlab_app::strings::{CANCEL, CHOOSE, collab as words};
+    let folder = booth.dir.path().to_owned();
+    let window = booth.window().key;
+    let client = &mut booth.h.state_mut().client;
+    let path = folder.join("Demo.openlab");
+    client.tell(
+        window,
+        Request::SaveAs {
+            path: path.to_str().unwrap().to_owned(),
+        },
+    );
+    let guest = booth.store().collaboration.as_ref().unwrap().guests[0].clone();
+    let rights = CollabRights {
+        view: true,
+        edit: true,
+        control: false,
+    };
+    let key = guest.key;
+    let client = &mut booth.h.state_mut().client;
+    client.tell(window, Request::SetGuestRights { key, rights });
+    booth.settle();
+    laptop.until("Edit", |s| {
+        let doc = s.h.state().client.doc(s.window().key).unwrap();
+        doc.edit_refusal().is_none() && s.store().document.path.is_some()
+    });
+    let kind = laptop.store().workspace();
+    let mut cue = openlab_app::cues::new_cue("audio", kind, None).unwrap();
+    cue.name = "Weather".into();
+    let id = cue.id;
+    let at = Position {
+        list: laptop.window().list,
+        parent: None,
+        index: 2,
+    };
+    let add = |cue| Command::AddCue {
+        at: at.clone(),
+        cue,
+        auto_number: true,
+    };
+    laptop.edit(add(cue.clone()));
+    laptop.until("the cue", |s| s.store().cue(id).is_some());
+    let window_key = laptop.window().key;
+    let app = laptop.h.state_mut();
+    app.window_mut(window_key).unwrap().selection.set(id);
+    laptop.frame();
+    laptop.click(CHOOSE);
+    laptop.until("nothing", |s| s.shows(words::FILES_NONE_AUDIO));
+    shot(laptop, "files-none");
+    laptop.click(CANCEL);
+
+    for (n, name) in [
+        "Preshow.wav",
+        "Act 1/Rain on the roof, long version with thunder.wav",
+        "Act 1/Rain.wav",
+        "Act 1/Thunder.wav",
+        "Act 2/Birds.wav",
+        "Act 2/Doors/Bell.wav",
+        "Act 2/Doors/Slam.wav",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let file = folder.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        wav(&file, 1.0 + n as f64);
+    }
+    // One is a cue's already, so its length is known.
+    if let CueKind::Audio { media, .. } = &mut cue.kind {
+        *media = Some(MediaRef::new("Act 1/Rain.wav"));
+    }
+    (cue.id, cue.name) = (common::cue_id(78), String::new());
+    laptop.edit(add(cue));
+    // The show computer's engine reads the file as its own app goes on.
+    while !(laptop.store().durations.values()).any(|d| d.file.is_some()) {
+        for s in [&mut *booth, &mut *laptop] {
+            s.frame();
+            s.wait();
+        }
+    }
+    laptop.click(CHOOSE);
+    laptop.until("the files", |s| s.shows("Thunder.wav"));
+    laptop.click("Act 1/Thunder.wav");
+    shot(laptop, "files");
+    let client = &mut booth.h.state_mut().client;
+    client.tell(window, Request::SetShowMode { on: true });
+    booth.settle();
+    laptop.until("Show Mode", |s| s.store().document.show_mode);
+    shot(laptop, "files-show-mode");
 }
 
 /// The address and code to join with, once the show is shared.

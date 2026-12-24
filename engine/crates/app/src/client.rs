@@ -1405,6 +1405,7 @@ fn has_deadline(message: &ClientMessage) -> bool {
                 | Request::Waveform { .. }
                 | Request::InspectQlab { .. }
                 | Request::ImportQlab { .. }
+                | Request::ListShowFiles { .. }
                 // Another computer is asked; the engine bounds it.
                 | Request::JoinShow { .. }
         ),

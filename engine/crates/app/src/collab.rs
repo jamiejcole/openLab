@@ -131,3 +131,8 @@ fn is_edit(message: &ClientMessage) -> bool {
 pub fn file_name(media: &str) -> &str {
     media.strip_prefix(":/").unwrap_or(media)
 }
+
+/// Whether that is a file outside the show folder, of which only the name was told.
+pub fn is_outside(media: &str) -> bool {
+    media.starts_with(":/")
+}

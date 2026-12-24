@@ -1226,6 +1226,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     case collaboration(CollaborationState)
     /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
     case sharedShows([SharedShow])
+    /// The files a cue of a remote show can be given, each by its path in the show folder. `cut`: there are more.
+    case showFiles([String], cut: Bool)
     /// The computers whose shows this one has joined, the latest first.
     case hosts([CollabHost])
     /// The shows found on the local network by now, and how the search goes.
@@ -1311,6 +1313,10 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
         case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
         case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
+        case "show_files":
+            self = .showFiles(
+                try c.decode([String].self, forKey: "files"),
+                cut: try c.decodeIfPresent(Bool.self, forKey: "cut") ?? false)
         case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
         case "found_shows":
             self = .foundShows(

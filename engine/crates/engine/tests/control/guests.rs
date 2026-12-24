@@ -7,23 +7,23 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openlab_core::protocol::{
-    ClientMessage, DocumentState, ErrorCode, Outcome, RemoteEnd, Request, RequestId, ResultData,
-    ServerMessage, SharedShow, TransportAction,
+    ClientMessage, DocumentState, ErrorCode, OkBody, Outcome, RemoteEnd, Request, RequestId,
+    ResultData, ServerMessage, SharedShow, TransportAction,
 };
 use openlab_core::{
     CollabKey, CollabRight, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState,
-    GroupMode, MediaRef, Position, SecondTrigger, Workspace, WorkspaceSetting, message_class,
-    rights_in_force,
+    GroupMode, MediaRef, Position, SecondTrigger, ShowFileKind, ShowFiles, Workspace,
+    WorkspaceSetting, message_class, rights_in_force,
 };
 use openlab_engine::control::guests::HostLink;
 use openlab_engine::control::guests::{
     GuestConfig, GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, JoinAnswer,
-    JoinRequest, MAX_GUESTS,
+    JoinRequest, MAX_GUESTS, files_inside,
 };
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::control::{ControlConfig, DocId, DocSource};
@@ -166,27 +166,46 @@ impl Rig {
 
     /// Sends `message` now and gives the loop its turns until it is answered.
     fn answer(&mut self, guest: &mut Guest, message: ClientMessage) -> Result<(), ErrorCode> {
+        code(self.outcome_of(guest, message))
+    }
+
+    fn outcome_of(&mut self, guest: &mut Guest, message: ClientMessage) -> Outcome {
         let id = message.request_id().unwrap();
         let now = self.door.clock().now_ms();
         if let Err(refused) = guest.line.send(message, Some(now)) {
-            return code(outcome(Some(&refused)));
+            return outcome(Some(&refused));
         }
         for _ in 0..5 {
             self.s.tick();
             if let Some(answer) = guest.answer_to(id) {
-                return code(answer);
+                return answer;
             }
             self.wait(20);
         }
-        // From another thread: the disk's answer to a file check.
+        // From another thread: what the disk says.
         for _ in 0..5000 {
             self.s.wait_step();
             self.s.tick();
             if let Some(answer) = guest.answer_to(id) {
-                return code(answer);
+                return answer;
             }
         }
         panic!("no answer");
+    }
+
+    /// The files of the show folder that a cue of `kind` plays, as the guest is told them.
+    fn list(&mut self, guest: &mut Guest, kind: ShowFileKind) -> Result<Vec<String>, ErrorCode> {
+        let message = list(kind)(guest.id());
+        match self.outcome_of(guest, message) {
+            Outcome::Ok(OkBody {
+                data: Some(ResultData::ShowFiles(list)),
+                ..
+            }) => {
+                assert!(!list.cut);
+                Ok(list.files)
+            }
+            other => code(other).map(|()| panic!("no list")),
+        }
     }
 
     fn edit(&mut self, guest: &mut Guest, command: Command) -> Result<(), ErrorCode> {
@@ -316,6 +335,13 @@ fn rename(n: u128, name: &str) -> Command {
 fn file(n: u128, name: &str) -> Command {
     let value = Some(MediaRef::new(name));
     set(n, CueProperty::Media { value })
+}
+
+fn list(kind: ShowFileKind) -> impl Fn(RequestId) -> ClientMessage {
+    move |id| ClientMessage::Request {
+        id,
+        request: Request::ListShowFiles { kind },
+    }
 }
 
 fn memos(n: u128) -> Vec<Cue> {
@@ -471,6 +497,222 @@ fn an_edit_names_a_file_only_where_it_really_is_in_the_show_folder() {
         );
     }
     assert_eq!(media(&r, 1).as_deref(), Some("in.wav"));
+}
+
+/// The edit asks the same of a name as the list does: whatever a computer sends in place of what
+/// it was told, nothing outside the show folder is looked at, on any system.
+#[test]
+fn an_edit_is_refused_every_name_that_leaves_the_show_folder() {
+    let looked = Arc::new(Mutex::new(Vec::new()));
+    let check = {
+        let looked = Arc::clone(&looked);
+        Arc::new(move |folder: &Path, files: &[MediaRef]| {
+            looked.lock().unwrap().extend(files.to_vec());
+            files_inside(folder, files)
+        })
+    };
+    let cues = vec![audio(1, Path::new("old.wav"), 0)];
+    let mut r = rig_with(cues, |c| c.with_check(check), |_| {});
+    let mut g = r.join(1, CollabRights::ALL);
+    let dir = r.env.show_dir();
+    std::fs::write(r.env.root.path().join("secret.wav"), b"x").unwrap();
+    let absolute = r.env.root.path().join("secret.wav");
+    for name in [
+        "../secret.wav",
+        "in/../../secret.wav",
+        "/etc/secret.wav",
+        absolute.to_str().unwrap(),
+        "C:/secret.wav",
+        "C:secret.wav",
+        r"C:\secret.wav",
+        r"\\server\share\secret.wav",
+        "//server/share/secret.wav",
+        r"..\secret.wav",
+        "old.wav:hidden",
+        "old.wav::$DATA",
+        "NUL",
+        "COM1.wav",
+        "in/con.wav",
+        "secret.wav.",
+    ] {
+        let refused = r.edit(&mut g, file(1, name));
+        assert_eq!(refused, Err(ErrorCode::FileOutsideShow), "{name}");
+    }
+    assert!(looked.lock().unwrap().is_empty(), "refused by name alone");
+    // What only the disk knows: a folder that is a link to outside, and what is no file.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("..", dir.join("out")).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([dir.join("out"), r.env.root.path().to_path_buf()])
+            .status();
+        assert!(made.unwrap().success(), "a junction needs no rights");
+    }
+    std::fs::create_dir(dir.join("folder.wav")).unwrap();
+    for name in ["out/secret.wav", "folder.wav"] {
+        let refused = r.edit(&mut g, file(1, name));
+        assert_eq!(refused, Err(ErrorCode::FileOutsideShow), "{name}");
+        r.wait(100);
+    }
+    assert_eq!(r.list(&mut g, ShowFileKind::Audio), Ok(vec![]));
+    assert_eq!(r.cue(1).kind.media().unwrap().as_str(), "old.wav");
+}
+
+/// A computer with Edit is told the files of the show folder that suit the cue, chooses one and
+/// takes it back. One gone meanwhile is refused and the cue keeps what it had.
+#[test]
+fn a_guest_with_edit_chooses_a_file_from_the_show_folder_and_takes_it_back() {
+    let mut r = rig(vec![audio(1, Path::new("old.wav"), 0)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let dir = r.env.show_dir();
+    std::fs::create_dir_all(dir.join("act 2")).unwrap();
+    let tone = wav(&dc(400, 0.5));
+    for name in ["rain.wav", "act 2/thunder.wav"] {
+        std::fs::copy(&tone, dir.join(name)).unwrap();
+    }
+    std::fs::write(dir.join("clip.mov"), b"x").unwrap();
+    std::fs::write(dir.join("notes.txt"), b"x").unwrap();
+    let files = r.list(&mut g, ShowFileKind::Audio).unwrap();
+    assert_eq!(files, ["act 2/thunder.wav", "rain.wav"]);
+    let clips = r.list(&mut g, ShowFileKind::Video);
+    assert_eq!(clips, Ok(vec!["clip.mov".to_owned()]));
+    assert_eq!(r.edit(&mut g, file(1, &files[0])), Ok(()));
+    let media = |r: &Rig| r.cue(1).kind.media().unwrap().as_str().to_owned();
+    assert_eq!(media(&r), "act 2/thunder.wav");
+    std::fs::remove_file(dir.join("rain.wav")).unwrap();
+    r.wait(100);
+    assert_eq!(
+        r.edit(&mut g, file(1, &files[1])),
+        Err(ErrorCode::FileOutsideShow)
+    );
+    assert_eq!(media(&r), "act 2/thunder.wav");
+    assert_eq!(r.undo(&mut g), Ok(()));
+    assert_eq!(media(&r), "old.wav");
+}
+
+/// Two files whose names differ only in how an accent is stored: each choice is the file it was
+/// listed for, and the cue holds that name.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_file_stored_with_a_decomposed_name_is_chosen_as_itself() {
+    let mut r = rig(vec![audio(1, Path::new("old.wav"), 0)]);
+    let mut g = r.join(1, CollabRights::ALL);
+    let dir = r.env.show_dir();
+    let tone = wav(&dc(400, 0.5));
+    for name in ["Caf\u{e9}.wav", "Cafe\u{301}.wav"] {
+        std::fs::copy(&tone, dir.join(name)).unwrap();
+    }
+    let files = r.list(&mut g, ShowFileKind::Audio).unwrap();
+    assert_eq!(files, ["Cafe\u{301}.wav", "Caf\u{e9}.wav"]);
+    for name in files {
+        r.wait(100);
+        assert_eq!(r.edit(&mut g, file(1, &name)), Ok(()));
+        assert_eq!(r.cue(1).kind.media().unwrap().as_str(), name);
+    }
+}
+
+/// A list needs what the choice needs, when it is asked for and when it is there, and a show with
+/// a folder. The show computer's own app has no use for it.
+#[test]
+fn a_list_of_files_is_given_only_to_who_may_choose_one() {
+    let gate = Arc::new(Mutex::new(()));
+    let listing = {
+        let gate = Arc::clone(&gate);
+        Arc::new(move |_: &Path, _: ShowFileKind, _: &AtomicBool| {
+            drop(gate.lock().unwrap());
+            let files = vec!["a.wav".to_owned(), "../b.wav".to_owned()];
+            Some(ShowFiles { files, cut: false })
+        })
+    };
+    let mut r = rig_with(memos(1), |c| c.with_list(listing), |_| {});
+    let mut g = r.join(1, CONTROL);
+    let audio = ShowFileKind::Audio;
+    assert_eq!(r.list(&mut g, audio), Err(ErrorCode::NeedsEdit));
+    let give = |r: &mut Rig, rights| {
+        r.host(Request::SetGuestRights {
+            key: key(1),
+            rights,
+        });
+    };
+    give(&mut r, EDIT);
+    // Whatever a search finds, no name from outside the folder is sent.
+    assert_eq!(r.list(&mut g, audio), Ok(vec!["a.wav".to_owned()]));
+    r.host(Request::SetShowMode { on: true });
+    assert_eq!(r.list(&mut g, audio), Err(ErrorCode::ShowModeViewOnly));
+    r.host(Request::SetShowMode { on: false });
+
+    // The right goes while the disk is being read.
+    let held = gate.lock().unwrap();
+    r.wait(100);
+    assert!(g.send(list(audio), Some(r.door.clock().now_ms())));
+    r.s.tick();
+    give(&mut r, CONTROL);
+    drop(held);
+    let mut results = Vec::new();
+    for _ in 0..5000 {
+        r.s.wait_step();
+        r.s.tick();
+        results.extend(g.results());
+        if !results.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(results, [Err(ErrorCode::NeedsEdit)]);
+
+    let id = r.s.request_id();
+    let own = r.s.send(list(audio)(id));
+    assert_eq!(code(outcome(own.last())), Err(ErrorCode::Unsupported));
+
+    let mut r = rig_with(memos(1), |c| c, |c| c.show_path = None);
+    let mut g = r.join(1, CollabRights::ALL);
+    assert_eq!(r.list(&mut g, audio), Err(ErrorCode::CommandRefused));
+}
+
+/// A folder that does not answer holds nothing up: a GO is made at once, the same computer's edit
+/// too, a second list is refused while the first is out, and the first ends by itself. The search
+/// is told when nobody waits for it any more.
+#[test]
+fn a_show_folder_that_does_not_answer_holds_up_nothing() {
+    let gate = Arc::new(Mutex::new(()));
+    let ended = Arc::new(AtomicBool::new(false));
+    let held = gate.lock().unwrap();
+    let listing = {
+        let (gate, ended) = (Arc::clone(&gate), Arc::clone(&ended));
+        Arc::new(move |_: &Path, _: ShowFileKind, stop: &AtomicBool| {
+            drop(gate.lock().unwrap());
+            ended.store(stop.load(Ordering::Acquire), Ordering::Release);
+            Some(ShowFiles::default())
+        })
+    };
+    let mut r = rig_with(vec![long(1), long(2)], |c| c.with_list(listing), |_| {});
+    let mut g = r.join(1, CollabRights::ALL);
+    let now = Some(r.door.clock().now_ms());
+    assert!(g.send(list(ShowFileKind::Audio), now));
+    r.s.tick();
+    assert_eq!(
+        r.list(&mut g, ShowFileKind::Audio),
+        Err(ErrorCode::CommandRefused),
+        "one at a time"
+    );
+    go(&mut r.s);
+    assert!(r.active(1), "started in the same turn");
+    r.wait(100);
+    assert_eq!(r.edit(&mut g, rename(2, "meanwhile")), Ok(()));
+    assert_eq!(r.transport(&mut g, start_cue(2)), Ok(()));
+    assert!(g.results().is_empty());
+    r.wait(10_000);
+    r.s.tick();
+    assert_eq!(g.results(), [Err(ErrorCode::Io)]);
+    drop(held);
+    for _ in 0..5000 {
+        if ended.load(Ordering::Acquire) {
+            break;
+        }
+        r.s.wait_step();
+    }
+    assert!(ended.load(Ordering::Acquire));
 }
 
 /// The check of a file that hangs holds up that guest's edits only: the show, the other guest

@@ -126,6 +126,8 @@ impl App {
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
+                Do::ListShowFiles => self.list_show_files(key),
+                Do::UseShowFile(file) => self.use_show_file(key, file),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
                     self.pick(wanted, Purpose::Then(then));
@@ -571,8 +573,9 @@ impl App {
             .doc(key)
             .and_then(|d| d.store.cue(cue))
             .map(|c| c.kind.type_name() == "video");
-        if self.refuses_files(key) {
-            return;
+        // The file has to be on that computer, where no dialog of this one looks.
+        if self.doc(key).is_some_and(Doc::is_remote) {
+            return self.choose_show_file(key, cue);
         }
         if let Some(video) = video
             && !self.locked(key)
@@ -650,11 +653,11 @@ impl App {
         true
     }
 
-    /// A file of another computer's show is chosen there: says so.
-    fn refuses_files(&mut self, key: DocKey) -> bool {
+    /// A file of this computer is of no use to another computer's show: says so.
+    fn refuses_dropped(&mut self, key: DocKey) -> bool {
         let remote = self.doc(key).is_some_and(Doc::is_remote);
         if remote {
-            self.refuse_remote(key, strings::collab::FILES.to_owned(), None);
+            self.refuse_remote(key, strings::collab::DROPPED.to_owned(), None);
         }
         remote
     }
@@ -675,7 +678,7 @@ impl App {
         for show in shows {
             self.open(show, None);
         }
-        if media.is_empty() || self.refuses_files(key) || self.locked(key) {
+        if media.is_empty() || self.refuses_dropped(key) || self.locked(key) {
             return;
         }
         let made = self.with(key, |doc, window| {

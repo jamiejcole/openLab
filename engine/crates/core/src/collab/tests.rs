@@ -754,7 +754,7 @@ proptest::proptest! {
         if is_in_show_folder(&path) {
             for (style, folder) in [(PathStyle::Posix, "/Show"), (PathStyle::Windows, r"C:\Show")] {
                 let stored = crate::portable_ref(&path, Some(folder), style);
-                proptest::prop_assert_eq!(stored.as_str(), normalize_nfc(&path));
+                proptest::prop_assert_eq!(stored.as_str(), &path);
                 let real = resolve(stored.as_str(), &to_portable(folder, style));
                 proptest::prop_assert!(real_path_inside(&real, folder, style), "{}", real);
             }

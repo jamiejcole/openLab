@@ -90,6 +90,10 @@ pub enum Do {
     ChooseCue(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
+    /// Reads the files of another computer's show again, for the window they are chosen in.
+    ListShowFiles,
+    /// Points that window's cue at this one of them.
+    UseShowFile(String),
     /// Asks for a file or folder, and what to do with it.
     Pick(super::files::Wanted, PathThen),
     /// Starts or ends a wait for the next OSC message's address.
@@ -872,6 +876,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::about::window(ui.ctx(), view);
     settings::window(ui.ctx(), view);
     super::missing_files::window(ui.ctx(), view);
+    super::show_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
     super::list_window::windows(ui.ctx(), view);
     inspector::window(ui.ctx(), view);

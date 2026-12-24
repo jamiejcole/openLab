@@ -53,15 +53,17 @@ extension AppController {
         return true
     }
 
-    /// The other computer's show whose windows the keys are in, its status window included, or a sheet or
-    /// popover on one of them: where Esc acts beside the shows open here. An alert that holds the whole app
-    /// belongs to the window it came up over.
+    /// The other computer's show whose windows the keys are in, its status window and the one that lists its
+    /// files included, or a sheet or popover on one of them: where Esc acts beside the shows open here. An
+    /// alert that holds the whole app belongs to the window it came up over.
     var remoteInFront: WorkspaceStore? {
         guard let front = isModalUp() ? mainWindow() : keyWindow() else { return nil }
         let windows = front.withHosts()
         return controllers.values.first { wc in
             wc.store.isRemote
-                && windows.contains { wc.ownsKeys(of: $0) || wc.existingStatusWindow?.window === $0 }
+                && windows.contains {
+                    wc.ownsKeys(of: $0) || wc.existingStatusWindow?.window === $0 || wc.showFiles?.window === $0
+                }
         }?.store
     }
 

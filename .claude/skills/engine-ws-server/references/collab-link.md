@@ -37,7 +37,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - 16 links. A computer that joins again replaces its own link (`Bye::Replaced`), at most once a second.
 - A show message is JSON in parts of 16 KiB, 1 MiB (guest's) or 32 MiB in all; pings and a guest's stops go between the parts. After the hello a frame is at most a part.
 - **Each guest's broadcasts:** 4096 or 64 MB waiting, meters and the like 64; past that it is cut off, never waited for, and takes the show anew when it joins again.
-- The joining side reads 8 MB/s on average, 64 MB at once, and time spent acting on it counts as bytes (a quarter of a processor for long), a rest never over 10 s; the rest waits in the network. An answer is passed on up to 64 KiB, a waveform up to 16 MiB, its first parts 32 times up to 4 MiB.
+- The joining side reads 8 MB/s on average, 64 MB at once, and time spent acting on it counts as bytes (a quarter of a processor for long), a rest never over 10 s; the rest waits in the network. An answer is passed on up to 64 KiB, a list of the show folder's files up to 4 MiB, a waveform up to 16 MiB, its first parts 32 times up to 4 MiB.
 - Host pings every 10 s, and as a guest is seated, with its monotonic clock; a link leaving 30 s of them unanswered ends. A `pong` counts once and only for a ping sent; anything else out of turn ends the link.
 - Refusals are logged at most every 10 s with a count. A port in use or an unreadable key is logged once, shown in `HostState::problem` and tried again every 5 s.
 - One socket for IPv6 and IPv4 (IPv4 alone where IPv6 is off). Addresses count whole; a /64, which a whole LAN shares, has the wider limits above.

@@ -955,26 +955,241 @@ final class RemoteShowTests: XCTestCase {
 
     // MARK: Files
 
-    func testChoosingOrDroppingAFileInARemoteWindowIsRefusedAndItsFileIsNamed() async throws {
-        let (host, remote) = try await joined(edit: true)
-        remote.cueList.selectAsUser([intro])
+    /// The file of `cue` in the show of `wc`.
+    private func file(_ cue: ModelID, _ wc: WorkspaceWindowController) -> String? {
+        wc.store.model?.cue(cue)?.raw["kind"]?["media"]?.stringValue
+    }
+
+    /// Copies of a sound of the show under other names, in the folder Sound beside it. Gives that folder.
+    @discardableResult
+    private func addSounds(_ names: [String], to host: WorkspaceWindowController) throws -> URL {
+        let show = URL(fileURLWithPath: try XCTUnwrap(host.store.document?.path)).deletingLastPathComponent()
+        let folder = show.appendingPathComponent("Sound", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for name in names {
+            try FileManager.default.copyItem(
+                at: show.appendingPathComponent("media/a.wav"), to: folder.appendingPathComponent(name))
+        }
+        return folder
+    }
+
+    /// Chooses `cue` in the remote window and presses the inspector's Choose: the window with the list read.
+    private func openList(
+        _ remote: WorkspaceWindowController, for cue: ModelID
+    ) async throws -> ShowFilesWindowController {
         remote.pickFile = { _ in
-            XCTFail("the chooser opened")
+            XCTFail("the open panel came up")
             return nil
         }
+        remote.presentShowFiles = { _ in }
+        remote.cueList.selectAsUser([cue])
+        await assertEventually("the inspector shows the cue") { remote.inspector.cue?.id == cue }
+        XCTAssertTrue(remote.inspector.chooseButton.isEnabled)
+        remote.inspector.chooseButton.performClick(nil)
+        let window = try XCTUnwrap(remote.showFiles)
+        await window.listing?.value
+        return window
+    }
+
+    private func select(_ path: String, in window: ShowFilesWindowController) throws {
+        let row = try XCTUnwrap(window.rows.firstIndex { $0.path == path }, path)
+        window.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+    }
+
+    /// Flow A: Choose lists the sound files of the show computer's folder; one searched for and chosen is the
+    /// cue's in both windows, with its waveform, and Undo takes it back.
+    func testFlowAAFileOfTheShowsFolderIsSearchedForAndChosenFromTheOtherComputer() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let folder = try addSounds(["Rain.wav", "Thunder.wav"], to: host)
+        try Data("x".utf8).write(to: folder.appendingPathComponent("clip.mov"))
+        let cleared = await remote.store.send(command: .setProperty(intro, .media(nil)))
+        guard case .success = cleared else { return XCTFail("\(cleared)") }
+        await assertEventually { self.file(self.intro, remote) == nil }
+        let window = try await openList(remote, for: intro)
+        XCTAssertEqual(
+            window.rows.map(\.path).filter { $0.hasPrefix("Sound/") }, ["Sound/Rain.wav", "Sound/Thunder.wav"])
+        XCTAssertFalse(window.chooseButton.isEnabled)
+        // A cue of the show plays this one, so its length is known.
+        let known = try XCTUnwrap(window.rows.firstIndex { $0.path == "media/d.wav" })
+        let length = window.tableView(window.table, viewFor: window.table.tableColumns.last, row: known)
+        XCTAssertEqual((length as? TextLineCell)?.label.stringValue.isEmpty, false)
+
+        window.searchField.stringValue = "thun"
+        window.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: window.searchField))
+        XCTAssertEqual(window.rows.map(\.name), ["Thunder.wav"])
+        try select("Sound/Thunder.wav", in: window)
+        XCTAssertTrue(window.chooseButton.isEnabled)
+        window.chooseButton.performClick(nil)
+        await window.choosing?.value
+        XCTAssertNil(remote.showFiles, "the window goes once it is done")
+        await assertEventually("the file in both") {
+            [host, remote].allSatisfy { self.file(self.intro, $0) == "Sound/Thunder.wav" }
+        }
+        await assertEventually("its length, read on the show computer") {
+            try? await self.booth.engine.advance(seconds: 0)
+            return [host, remote].allSatisfy { $0.store.mediaDurations[self.intro]?.file != nil }
+        }
+        for wc in [host, remote] {
+            let waves = await wc.store.client.send {
+                .request(id: $0, .waveform(cue: self.intro, start: 0, end: 1, buckets: 8))
+            }
+            guard case .success(let ok) = waves, case .waveform? = ok.data else { return XCTFail("\(waves)") }
+        }
+        _ = await remote.store.client.send { .undo(id: $0) }
+        await assertEventually("taken back in both") {
+            [host, remote].allSatisfy { self.file(self.intro, $0) == nil }
+        }
+    }
+
+    /// Flow B: a Video cue is offered movies and stills alone, from its Target cell in the list too.
+    func testFlowBAVideoCueIsOfferedMoviesAndStillsOnly() async throws {
+        let bare: ModelID = "00000000-0000-0000-0000-0000000000a4"
+        let (host, remote) = try await joined("Video", edit: true)
+        let show = URL(fileURLWithPath: try XCTUnwrap(host.store.document?.path)).deletingLastPathComponent()
+        for name in ["storm.mov", "poster.png", "rain.wav"] {
+            try Data("x".utf8).write(to: show.appendingPathComponent(name))
+        }
+        remote.presentShowFiles = { _ in }
+        remote.cueList.onChooseFile?(bare)
+        let window = try XCTUnwrap(remote.showFiles)
+        await window.listing?.value
+        XCTAssertEqual(window.rows.map(\.path), ["poster.png", "storm.mov"])
+        try select("poster.png", in: window)
+        window.choose()
+        await window.choosing?.value
+        await assertEventually("the picture in both") {
+            [host, remote].allSatisfy { self.file(bare, $0) == "poster.png" }
+        }
+    }
+
+    /// Flow C: a show with no file has no folder: Choose is off and says why, and the Target cell too. A folder
+    /// with nothing for the cue says so in one line.
+    func testFlowCWithNoFolderChooseIsOffAndWithNothingInItTheListSaysSo() async throws {
+        let bare: ModelID = "00000000-0000-0000-0000-0000000000a4"
+        let (_, remote) = try await joined("Video", edit: true)
+        let window = try await openList(remote, for: bare)
+        XCTAssertFalse(window.emptyLabel.isHidden)
+        XCTAssertEqual(window.emptyLabel.stringValue, loc("showFiles.none.video"))
+        XCTAssertFalse(window.chooseButton.isEnabled)
+        window.cancelButton.performClick(nil)
+        XCTAssertNil(remote.showFiles)
+
+        try receive(
+            remote.store,
+            """
+            {"type": "document", "document": {"path": null, "dirty": true, "can_undo": false, "can_redo": false,
+            "show_mode": false}}
+            """)
         XCTAssertFalse(remote.inspector.chooseButton.isEnabled)
-        XCTAssertEqual(remote.inspector.chooseButton.toolTip, loc("collab.files"))
+        XCTAssertEqual(remote.inspector.chooseButton.toolTip, loc("showFiles.noFolder"))
+        remote.cueList.onChooseFile?(bare)
+        XCTAssertNil(remote.showFiles)
+        XCTAssertEqual(refusal(remote), loc("showFiles.noFolder"))
+    }
+
+    /// A search cut short before it found a file says that, not that there is none. Two files whose names differ
+    /// only in how an accent is stored are shown alike, and the one selected stays the one that is sent.
+    func testAListCutShortSaysSoAndNamesThatLookAlikeAreKeptApart() async throws {
+        let (_, remote) = try await joined(edit: true)
+        let window = try await openList(remote, for: intro)
+        window.take([], cut: true)
+        window.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: window.searchField))
+        XCTAssertEqual(window.emptyLabel.stringValue, loc("showFiles.none.yet"))
+        XCTAssertEqual(window.messageLabel.stringValue, loc("showFiles.cut.none"))
+
+        let names = ["Caf\u{e9}.wav", "Cafe\u{301}.wav"]
+        window.take(names, cut: false)
+        XCTAssertEqual(window.rows.map { Array($0.name.utf8) }, Array(repeating: Array(names[0].utf8), count: 2))
+        for name in names {
+            let row = try XCTUnwrap(window.rows.firstIndex { $0.is(name) })
+            window.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            window.take(names.reversed(), cut: false)
+            XCTAssertTrue(window.rows[window.table.selectedRow].is(name))
+        }
+    }
+
+    /// Flow D: the list greys with the reason while the host is in Show Mode, without Edit and while the link is
+    /// down, comes back read anew, and goes with the show. Nothing is changed.
+    func testFlowDTheOpenListGreysWithTheReasonAndGoesWithTheShow() async throws {
+        let (host, remote) = try await joined(edit: true)
+        try addSounds(["Rain.wav"], to: host)
+        let window = try await openList(remote, for: intro)
+        try select("Sound/Rain.wav", in: window)
+        XCTAssertTrue(window.chooseButton.isEnabled)
+        func isGreyed(_ code: String) -> Bool {
+            !window.chooseButton.isEnabled && !window.table.isEnabled
+                && window.messageLabel.stringValue == loc("collab.refused.\(code)")
+        }
+        await host.requestShowMode(true)
+        await assertEventually("greyed by Show Mode") { isGreyed("show_mode_view_only") }
+        window.choose()
+        try addSounds(["Wind.wav"], to: host)
+        await host.requestShowMode(false)
+        await assertEventually("read again") {
+            window.chooseButton.isEnabled && window.rows.contains { $0.path == "Sound/Wind.wav" }
+        }
+        try await give(host, edit: false, control: false, seenBy: remote)
+        XCTAssertTrue(isGreyed("needs_edit"))
+        try await give(host, edit: true, control: false, seenBy: remote)
+        await assertEventually("Edit is back") { window.chooseButton.isEnabled }
+        try link(remote, up: false)
+        XCTAssertTrue(isGreyed("host_unreachable"))
+        try link(remote, up: true)
+        await assertEventually("the link is back") { window.chooseButton.isEnabled }
+        XCTAssertEqual(file(intro, host), "media/a.wav", "nothing was changed")
+
+        _ = await booth.app.closeWorkspace(host.store)
+        await assertEventually("the show has gone here") { self.laptop.app.allWindows.isEmpty }
+        XCTAssertNil(remote.showFiles)
+    }
+
+    /// Flow E: a file taken out of the folder while it stands in the list is refused with the reason in the
+    /// window, which reads the folder again, and the cue keeps the file it had.
+    func testFlowEAFileGoneSinceItWasListedIsRefusedAndTheCueKeepsItsOwn() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let folder = try addSounds(["Gone.wav"], to: host)
+        let window = try await openList(remote, for: intro)
+        try select("Sound/Gone.wav", in: window)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent("Gone.wav"))
+        window.chooseButton.performClick(nil)
+        await window.choosing?.value
+        await window.listing?.value
+        XCTAssertTrue(remote.showFiles === window)
+        XCTAssertEqual(window.messageLabel.stringValue, loc("showFiles.gone"))
+        XCTAssertFalse(window.rows.contains { $0.path == "Sound/Gone.wav" })
+        for wc in [host, remote] { XCTAssertEqual(file(intro, wc), "media/a.wav") }
+    }
+
+    /// Flow F: without Edit Choose is off and says why, and the Target cell opens nothing. A file dropped from
+    /// this Mac is refused with every right; one from outside the show's folder is named and cannot be cleared.
+    func testFlowFWithoutEditNoFileIsChosenAndADroppedOneNeverIs() async throws {
+        let (host, remote) = try await joined(control: true)
+        remote.cueList.selectAsUser([intro])
+        await assertEventually { remote.inspector.cue?.id == self.intro }
+        XCTAssertFalse(remote.inspector.chooseButton.isEnabled)
+        XCTAssertEqual(remote.inspector.chooseButton.toolTip, loc("collab.refused.needs_edit"))
         remote.cueList.onChooseFile?(intro)
+        XCTAssertNil(remote.showFiles)
+        XCTAssertEqual(refusal(remote), loc("collab.refused.needs_edit"))
+
+        try await give(host, edit: true, control: true, seenBy: remote)
+        XCTAssertTrue(remote.inspector.chooseButton.isEnabled)
+        let mine = laptop.engine.folder.appendingPathComponent("mine.wav")
+        await remote.editor.replaceFile(of: intro, with: mine)
         XCTAssertEqual(refusal(remote), loc("collab.files"))
-        remote.remoteStrip.showRefusal("")
-        let file = laptop.engine.folder.appendingPathComponent("mine.wav")
-        await remote.editor.replaceFile(of: intro, with: file)
-        XCTAssertEqual(refusal(remote), loc("collab.files"))
-        let made = await remote.editor.addFiles([file], parent: nil, index: 0)
+        let made = await remote.editor.addFiles([mine], parent: nil, index: 0)
         XCTAssertEqual(made, [])
         XCTAssertEqual(remote.inspector.targetField.stringValue, "media/a.wav", "named, never looked for here")
         XCTAssertFalse(remote.inspector.revealTargetButton.isEnabled)
-        XCTAssertEqual(host.store.model?.cue(intro)?.raw["kind"]?["media"]?.stringValue, "media/a.wav")
+
+        let set = await host.store.send(command: .setProperty(intro, .media("/elsewhere/Far.wav")))
+        guard case .success = set else { return XCTFail("\(set)") }
+        await assertEventually("its name alone") { self.file(self.intro, remote) == ":/Far.wav" }
+        XCTAssertFalse(remote.inspector.clearTargetButton.isEnabled)
+        XCTAssertEqual(remote.inspector.clearTargetButton.toolTip, loc("collab.file.outside"))
+        remote.inspector.clearTargetClicked()
+        XCTAssertEqual(refusal(remote), loc("collab.file.outside"))
+        XCTAssertTrue(remote.inspector.chooseButton.isEnabled)
     }
 
     /// The Video FX tab of a remote show with View alone → another effect can be chosen and read, nothing is on;
@@ -1062,7 +1277,7 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertNil(host.store.cueStates[intro].flatMap { $0.state == .running ? $0 : nil })
     }
 
-    func testAFileMissingOnTheHostIsSaidToBeChosenThereAndCannotBeClearedHere() async throws {
+    func testAFileMissingOnTheHostIsNamedSoAndAnotherCanBeChosenHere() async throws {
         let (host, remote) = try await joined(edit: true)
         let set = await host.store.send(command: .setProperty(intro, .media("media/gone.wav")))
         guard case .success = set else { return XCTFail("\(set)") }
@@ -1073,12 +1288,11 @@ final class RemoteShowTests: XCTestCase {
             return inspector.targetNote.stringValue == loc("collab.file.missing")
         }
         XCTAssertFalse(inspector.targetNote.isHidden)
-        XCTAssertFalse(inspector.chooseButton.isEnabled || inspector.clearTargetButton.isEnabled)
-        XCTAssertEqual(inspector.clearTargetButton.toolTip, loc("collab.files"))
-        inspector.clearTargetClicked()
-        XCTAssertEqual(refusal(remote), loc("collab.files"))
-        await remote.store.client.sendAndWait()
-        XCTAssertEqual(host.store.model?.cue(intro)?.raw["kind"]?["media"]?.stringValue, "media/gone.wav")
+        XCTAssertTrue(inspector.chooseButton.isEnabled && inspector.clearTargetButton.isEnabled)
+        inspector.clearTargetButton.performClick(nil)
+        await assertEventually("cleared in both") {
+            [host, remote].allSatisfy { self.file(self.intro, $0) == nil }
+        }
     }
 
     func testCuesWithFilesCopiedFromARemoteShowAreNotPastedIntoOneOfOurs() async throws {

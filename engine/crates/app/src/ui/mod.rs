@@ -48,6 +48,7 @@ mod row_menu;
 pub mod self_check;
 pub mod sent;
 pub mod settings;
+mod show_files;
 mod show_tools;
 mod sidebar;
 pub mod status;

@@ -532,6 +532,8 @@ extension ClientMessage {
                 return false
             // The engine reaches for another computer, and says itself when that takes too long.
             case .joinShow: return false
+            // The show computer reads a folder, and says itself when its disk does not answer.
+            case .listShowFiles: return false
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,

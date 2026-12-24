@@ -90,9 +90,12 @@ pub fn join_refused(body: &ErrorBody, address: &str) -> Option<String> {
 }
 
 // A window on another computer's show
-pub const FILES: &str = "Files can only be chosen on the show computer.";
-pub const FILE_MISSING: &str = "Missing. Choose it on the show computer.";
-pub const FILE_UNSUPPORTED: &str = "Unplayable. Change it on the show computer.";
+pub const DROPPED: &str =
+    "Not added: files dropped here are on this computer, not in the show\u{2019}s folder.";
+pub const CLEAR_OUTSIDE: &str =
+    "This file is outside the show\u{2019}s folder, so it could not be chosen again from here.";
+pub const FILE_MISSING: &str = "Missing on the show computer.";
+pub const FILE_UNSUPPORTED: &str = "Unplayable on the show computer.";
 pub const HOTKEY: &str = "Cue hotkeys of this show work on the show computer only.";
 pub const NEVER_SAVED: &str =
     "Not saved: this show has no file yet. Save it on the show computer first.";
@@ -140,6 +143,11 @@ pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str 
         (_, false, true) => "View and control",
         (_, true, true) => "View, edit and control",
     }
+}
+
+/// What `code` says when nothing else is known of it.
+pub fn refused_for(code: ErrorCode) -> String {
+    refused(&ErrorBody::new(code, String::new())).unwrap_or_default()
 }
 
 /// Why the show computer, or the link to it, refused; `None`: some other error.
@@ -210,6 +218,56 @@ pub fn ended(show: &str, host: &str, reason: RemoteEnd) -> (String, String) {
         format!("\u{201c}{show}\u{201d} on {host} has closed here"),
         detail,
     )
+}
+
+// Choosing a file from the show folder
+pub const FILES_NO_FOLDER: &str = "This show was never saved, so it has no folder to choose files from. Save it on the show computer first.";
+pub const FILES_SEARCH: &str = "Search the files";
+pub const FILES_COLUMNS: [&str; 3] = ["Name", "Folder", "Length"];
+pub const FILES_CHOOSE: &str = "Choose";
+pub const FILES_READING: &str = "Reading the show\u{2019}s folder\u{2026}";
+pub const FILES_CHOOSING: &str = "Setting the file\u{2026}";
+pub const FILES_NONE_AUDIO: &str = "The show\u{2019}s folder has no sound files.";
+pub const FILES_NONE_VIDEO: &str = "The show\u{2019}s folder has no movies or pictures.";
+pub const FILES_NONE_YET: &str = "The search was cut short before it found a file for this cue.";
+pub const FILES_NO_MATCH: &str = "No file or folder has that in its name.";
+pub const FILES_UNREADABLE: &str =
+    "The show\u{2019}s folder could not be read. Check its disk on the show computer.";
+
+/// `cue`: its number and name.
+pub fn files_title(cue: &str) -> String {
+    format!("Choose a File \u{2014} {cue}")
+}
+
+pub fn files_intro(host: &str) -> String {
+    format!("Files in the show\u{2019}s folder on {host}")
+}
+
+pub fn files_count(count: usize) -> String {
+    match count {
+        1 => "1 file".to_owned(),
+        n => format!("{n} files"),
+    }
+}
+
+/// `count`: the files found before the search ended.
+pub fn files_cut(count: usize) -> String {
+    if count == 0 {
+        return "The show\u{2019}s folder is too large to search whole. Move the file to the top of that folder and choose again, or choose it on the show computer.".to_owned();
+    }
+    format!(
+        "The first {count} files: the show\u{2019}s folder has more than can be listed here. Choose any other on the show computer."
+    )
+}
+
+/// Why a file chosen from the list did not become the cue's.
+pub fn file_not_chosen(failure: &crate::client::Failure) -> String {
+    match failure.code() {
+        Some(ErrorCode::FileOutsideShow) => {
+            "Not changed: that file is no longer in the show\u{2019}s folder.".to_owned()
+        }
+        _ => super::failure(failure),
+    }
 }
 
 // A delete nobody could undo

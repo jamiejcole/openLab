@@ -19,7 +19,7 @@ mod work;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
@@ -29,12 +29,12 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     COLLAB_PORT, CollabKey, CollabRights, CueId, Editor, GuestId, GuestRefusal, MachineSettings,
-    MediaRef, RunId, WorkspaceId, computer_name_problem, may_only_stop, rights_in_force,
-    workspace_shown_name,
+    MediaRef, RunId, ShowFileKind, ShowFiles, WorkspaceId, computer_name_problem, may_only_stop,
+    rights_in_force, workspace_shown_name,
 };
 use tokio::sync::mpsc;
 
-pub use files::{FileCheck, files_inside};
+pub use files::{FileCheck, FileList, ListLimits, files_inside, show_files};
 pub use link::{HostLink, Remember};
 pub use seat::{
     GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, HostClock, JoinAnswer, JoinRequest,
@@ -57,6 +57,7 @@ pub const MAX_GUESTS: usize = 16;
 pub struct GuestConfig {
     pub(super) clock: HostClock,
     check: FileCheck,
+    list: FileList,
     /// Every clone's, as the link is made with the loop's inbox and a [`GuestDoor`].
     link: Arc<OnceLock<Arc<dyn HostLink>>>,
     port: u16,
@@ -69,6 +70,9 @@ impl GuestConfig {
         Self {
             clock: HostClock::new(clock),
             check: Arc::new(files_inside),
+            list: Arc::new(|folder, kind, stop| {
+                show_files(folder, kind, ListLimits::default(), stop)
+            }),
             link: Arc::default(),
             port: COLLAB_PORT,
             book: Book::default(),
@@ -90,6 +94,12 @@ impl GuestConfig {
     /// With `check` in place of the look at the disk (tests).
     pub fn with_check(mut self, check: FileCheck) -> Self {
         self.check = check;
+        self
+    }
+
+    /// With `list` in place of the search of the show folder (tests).
+    pub fn with_list(mut self, list: FileList) -> Self {
+        self.list = list;
         self
     }
 }
@@ -120,6 +130,12 @@ pub enum GuestMail {
         /// Every file is in the show folder.
         inside: bool,
     },
+    Listed {
+        guest: GuestId,
+        ticket: u64,
+        /// The show folder's files; `None`: it could not be read.
+        files: Option<ShowFiles>,
+    },
     /// A guest stops the whole show: the loop looks for itself what it asked for.
     ShowStop,
     /// The guest left, or its link dropped.
@@ -137,6 +153,25 @@ struct Checking {
     files: Vec<MediaRef>,
     /// The answer, once it is there.
     inside: Option<bool>,
+}
+
+/// The show folder's files being listed for a guest, one list at a time.
+struct Listing {
+    ticket: u64,
+    since: Instant,
+    id: RequestId,
+    kind: ShowFileKind,
+    folder: PathBuf,
+    /// Set when nobody waits for it any more: the search ends.
+    stop: Arc<AtomicBool>,
+    /// The answer, once it is there.
+    found: Option<Option<ShowFiles>>,
+}
+
+impl Drop for Listing {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+    }
 }
 
 /// One computer joined to one doc.
@@ -159,6 +194,7 @@ struct Seat {
     /// Starts sent before this are called off: it stopped the whole show then.
     called_off: u64,
     checking: Option<Checking>,
+    listing: Option<Listing>,
     /// The cues it started that letting go of the trigger stops, with the run it started.
     held: BTreeMap<CueId, RunId>,
 }
@@ -223,7 +259,7 @@ impl Guests {
         }
         Self {
             config: config.map(|c| {
-                let checks = Checks::new(Arc::clone(&c.check));
+                let checks = Checks::new(Arc::clone(&c.check), Arc::clone(&c.list));
                 (c, checks)
             }),
             seats: Vec::new(),
@@ -291,6 +327,17 @@ impl Guests {
                     && checking.ticket == ticket
                 {
                     checking.inside = Some(inside);
+                }
+            }
+            GuestMail::Listed {
+                guest,
+                ticket,
+                files,
+            } => {
+                if let Some(listing) = self.seat(guest).and_then(|s| s.listing.as_mut())
+                    && listing.ticket == ticket
+                {
+                    listing.found = Some(files);
                 }
             }
             GuestMail::ShowStop => {}
@@ -395,6 +442,7 @@ impl Control {
         if !work_first {
             self.guest_work(&mut wake);
         }
+        self.guest_lists(&clock);
         self.follow_sharing();
         self.announce_shows();
         if let Some(new) = self.eng.guests.remembers.pop_front() {
@@ -608,6 +656,7 @@ impl Control {
             reads: VecDeque::new(),
             called_off: 0,
             checking: None,
+            listing: None,
             held: BTreeMap::new(),
         });
         guests.changed = true;

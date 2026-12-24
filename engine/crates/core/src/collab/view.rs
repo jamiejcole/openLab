@@ -12,8 +12,9 @@ use crate::mic::InputResolution;
 use crate::model::{Workspace, WorkspaceSettings};
 use crate::osc_access::{OscAccess, OscRights};
 use crate::protocol::{
-    CueProblems, DeviceStatus, DocumentState, ErrorBody, Outcome, ResultData, RuntimeChange,
-    ServerMessage, Snapshot, SystemStatus, Upsert, WireProblem, WireResolution, WireWarning,
+    CueProblems, DeviceStatus, DocumentState, ErrorBody, OkBody, Outcome, ResultData,
+    RuntimeChange, ServerMessage, Snapshot, SystemStatus, Upsert, WireProblem, WireResolution,
+    WireWarning,
 };
 use crate::tree::walk_mut;
 use crate::video::Stage;
@@ -142,6 +143,13 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
             message: guest_text(message),
             version,
         }),
+        Outcome::Ok(OkBody {
+            revision,
+            data: Some(ResultData::ShowFiles(files)),
+        }) => Outcome::Ok(OkBody {
+            revision,
+            data: Some(ResultData::ShowFiles(Box::new(files.within_limits()))),
+        }),
         Outcome::Ok(body) => match &body.data {
             None
             | Some(
@@ -149,9 +157,10 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
                 | ResultData::SequenceSpan { .. }
                 | ResultData::Waveform(_),
             ) => Outcome::Ok(body),
-            // Answers to requests a guest is refused.
+            // Answers to requests a guest is refused; `show_files` is dealt with above.
             Some(
-                ResultData::Opened { .. }
+                ResultData::ShowFiles(_)
+                | ResultData::Opened { .. }
                 | ResultData::MidiDevices { .. }
                 | ResultData::InputDevices { .. }
                 | ResultData::Devices { .. }

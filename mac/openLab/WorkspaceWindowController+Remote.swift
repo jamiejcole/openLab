@@ -30,6 +30,7 @@ extension WorkspaceWindowController {
     private func remoteChanged() {
         guard store.isRemote else { return }
         applyLocks()
+        inspector.syncFileButtons()
         if remoteStrip.isHidden {
             remoteStrip.isHidden = false
             syncRowSizeMinimums()

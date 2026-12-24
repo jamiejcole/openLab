@@ -212,6 +212,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         missingFilesController = mc
         return mc
     }
+    /// A file of another computer's show is being chosen. It closes with this window.
+    var showFiles: ShowFilesWindowController?
+    /// Puts that window up (tests keep it off screen).
+    var presentShowFiles: @MainActor (ShowFilesWindowController) -> Void = {
+        $0.window?.center()
+        $0.showWindow(nil)
+    }
     /// Tools > Find Missing Files can be chosen: Edit Mode and a cue whose file is missing.
     var canFindMissingFiles: Bool {
         !isShowMode && !store.isRemote
@@ -366,9 +373,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         let chooseFile: (ModelID) -> Void = { [weak self] id in
-            guard let self, let cue = self.store.model?.cue(id), cue.takesFile, !self.store.refusesFiles(),
-                let url = self.pickFile(cue.kindType == "video" ? .video : .audio)
-            else { return }
+            guard let self, let cue = self.store.model?.cue(id), cue.takesFile else { return }
+            // The file has to be on that computer, where no panel of this Mac looks.
+            if self.store.isRemote { return self.chooseShowFile(for: cue) }
+            guard let url = self.pickFile(cue.kindType == "video" ? .video : .audio) else { return }
             Task { await self.editor.replaceFile(of: id, with: url) }
         }
         inspector.effectWindows.beside = { [weak self] in self?.window }
@@ -1116,6 +1124,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.effectWindows.closeAll()
         settingsController?.close()
         missingFilesController?.close()
+        showFiles?.close()
         closeListWindows()
         closeInspectorWindow()
     }

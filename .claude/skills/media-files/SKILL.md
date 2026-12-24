@@ -45,6 +45,8 @@ A volume is the mount a path is on (`bucket_of`, same names as the watch: `/Volu
 - on Windows the system drive (`%SystemDrive%`, `C:` if unset, compared without regard to case);
 - the volume holding the open doc's show file (found from the show file's own path, so a show at a volume's root counts), only while ONE doc is open. With several the workers are shared, so that volume is held back once two of its probes are stuck past the watchdog, never on the media watch's word alone. Held-back jobs release urgent first.
 
+**Asked too by** a guest's list of the show folder's files (skill `engine-control`, "Guests"): a stalled volume is not read for it.
+
 **When a volume is stalled** (only other volumes can be):
 - Stalled only when corroborated: the media watch reports it (`MediaWatch::stalled_volumes`, fed to the catalog every tick; its `media_volume_not_responding` is the only notice), or two different files' probes are stuck on it. Preloads never count. A probe-side verdict is an `info` log only, in different words from the watch's notice.
 - The volume gets at most one trial job in flight. Its other jobs wait in a deferred list: no worker taken, one job per file and kind, an urgent request stays urgent. The files stay pending with any last answer. **Nothing is failed early**, so a GO on such a file is held and fails by the usual hold limit (plays if the share answers in time).

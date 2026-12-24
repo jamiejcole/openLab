@@ -508,6 +508,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     func searchMissingFiles(in folder: String) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .relink(folder: folder, preview: true)) }
     }
+    /// NET-06: the files in another computer's show folder that a cue of `kind` plays. `cut`: there are more.
+    func listShowFiles(kind: String) async -> Result<(files: [String], cut: Bool), EngineError> {
+        switch await client.send({ .request(id: $0, .listShowFiles(kind: kind)) }) {
+        case .success(let ok):
+            guard case .showFiles(let files, let cut)? = ok.data else { return .success((files: [], cut: false)) }
+            return .success((files: files, cut: cut))
+        case .failure(let e): return .failure(e)
+        }
+    }
     /// WS-04: copies every file the cues target that is not in the show folder into it. Answered as
     /// the copy starts; `copyingMedia` and `mediaCopied` follow it (the engine refuses a second
     /// while one runs).
@@ -852,12 +861,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             return applyRuntime(seq: seq, changes: changes)
         case .document(let d):
             let engineChanged = d.showMode != (document?.showMode ?? false)
+            // Another computer's show got a folder with its first save: files can be chosen.
+            let folderChanged = (d.path == nil) != (document?.path == nil)
             document = d
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             if alwaysAuditionUnanswered == 0, d.alwaysAudition != alwaysAudition { alwaysAudition = d.alwaysAudition }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
-            if engineChanged, isRemote { rightsChanged.send() }
+            if engineChanged || folderChanged, isRemote { rightsChanged.send() }
         case .progress(let items, let w, let moved):
             let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
             if patchLevels != livePatchLevels { livePatchLevels = patchLevels }

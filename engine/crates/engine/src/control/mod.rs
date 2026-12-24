@@ -1869,6 +1869,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
         Request::SetTimecodeInputOverride { .. } => "set_timecode_input_override",
+        Request::ListShowFiles { .. } => "list_show_files",
         Request::Snapshot => "snapshot",
         Request::Waveform { .. } => "waveform",
         Request::ListDisplays => "list_displays",

@@ -15,7 +15,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{Look, Screen, cue_id, launch_as, launch_finding, wav};
+use common::{Look, Screen, cue_id, launch_as, launch_finding, wav, wave_columns};
 use eframe::egui::{
     self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Role, ViewportId, ViewportInfo,
 };
@@ -27,10 +27,13 @@ use openlab_app::store::Store;
 use openlab_app::strings::{self, collab as words, menu};
 use openlab_app::ui::settings::Page;
 use openlab_core::protocol::{
-    ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
-    WireCueState,
+    ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, Request, ServerMessage,
+    SharedShow, WireCueState,
 };
-use openlab_core::{CollabRights, Command, CueProperty, FindState, FoundShow, MediaRef, ShowTag};
+use openlab_core::{
+    CollabRights, Command, CueId, CueKind, CueProperty, FindState, FoundShow, MediaRef, Position,
+    ShowTag, WorkspaceSetting,
+};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -1738,34 +1741,339 @@ fn the_video_effects_of_a_remote_show_are_read_with_view_only_and_edited_once_ed
     assert_eq!(open(&pair.laptop), [false; 5]);
 }
 
-#[test]
-fn choosing_or_dropping_a_file_in_a_remote_window_is_refused_and_its_file_is_named() {
-    let mut pair = Pair::joined(true, false);
-    let file = pair.booth.dir.path().join("Rain.wav");
-    wav(&file, 1.0);
-    pair.booth.drop_files(&[file]);
-    pair.until("the sound in both", |b, l| {
-        [b, l].iter().all(|s| s.store().index().len() == 3)
+/// The file of the cue [`bare_cue`] made.
+fn its_file(s: &Screen) -> Option<String> {
+    let cue = s.store().cue(cue_id(77))?;
+    cue.kind.media().map(|m| m.as_str().to_owned())
+}
+
+/// A new cue of `kind`, as the app makes one, at the end of the list, chosen in Laptop's window.
+fn bare_cue(pair: &mut Pair, kind: &str) {
+    let ws = pair.booth.store().workspace();
+    let list = ws.cue_lists[0].id;
+    let mut cue = openlab_app::cues::new_cue(kind, ws, None).unwrap();
+    (cue.id, cue.name) = (cue_id(77), "Bare".into());
+    pair.booth.edit(Command::AddCue {
+        at: Position {
+            list,
+            parent: None,
+            index: ws.cue_lists[0].cues.len(),
+        },
+        cue,
+        auto_number: false,
     });
-    let row = pair.laptop.row("1.5 \u{b7} Rain.wav").center();
-    pair.laptop.click_at(row, NONE);
-    pair.laptop.settle();
-    assert!(!pair.laptop.enabled(Role::Button, strings::CHOOSE));
-    assert!(!pair.laptop.enabled(Role::Button, strings::REVEAL_FILE));
-    let cell = pair.laptop.cell("1.5 \u{b7} Rain.wav", Field::Target);
+    pair.until("the cue", |_, l| l.store().cue(cue_id(77)).is_some());
+    select(&mut pair.laptop, cue_id(77));
+}
+
+fn select(s: &mut Screen, cue: CueId) {
+    let key = s.window().key;
+    let app = s.h.state_mut();
+    app.window_mut(key).unwrap().selection.set(cue);
+    s.settle();
+}
+
+/// Files in the show's folder on Booth, under Sound.
+fn in_folder(pair: &Pair, names: &[&str]) {
+    let folder = pair.booth.dir.path().join("Sound");
+    std::fs::create_dir_all(&folder).unwrap();
+    for name in names {
+        wav(&folder.join(name), 1.0);
+    }
+}
+
+/// The waveform of the cue shown has its waves.
+fn waves(s: &Screen) -> bool {
+    let wave = s.h.query_by_role_and_label(Role::Image, "Waveform");
+    wave.is_some_and(|w| wave_columns(s, w.rect()) > 100)
+}
+
+/// Rests the pointer on the inspector's Choose, for the words that come up.
+fn rest_on_choose(s: &mut Screen, words: &str) {
+    let at = s.by_role(Role::Button, strings::CHOOSE).unwrap();
+    s.h.hover_at(at);
+    s.until("the tooltip", |s| s.shows(words));
+}
+
+fn choosing(s: &Screen) -> bool {
+    s.by_role(Role::Button, words::FILES_CHOOSE).is_some()
+}
+
+/// Opens the list with the inspector's button, and waits for it.
+fn open_list(pair: &mut Pair) {
+    pair.laptop.click_button(strings::CHOOSE);
+    pair.until("the list", |_, l| {
+        choosing(l) && !l.shows(words::FILES_READING)
+    });
+}
+
+/// Flow A: the button of the Target row lists the sound files of the show computer's folder; one
+/// searched for and chosen is the cue's in both windows, and Undo takes it back.
+#[test]
+fn flow_a_a_file_of_the_shows_folder_is_searched_for_and_chosen_from_the_other_computer() {
+    let mut pair = Pair::joined(true, false);
+    in_folder(&pair, &["Rain.wav", "Thunder.wav"]);
+    std::fs::write(pair.booth.dir.path().join("Sound/clip.mov"), b"x").unwrap();
+    // One a cue plays already: the show computer knows how long it is.
+    let ws = pair.laptop.store().workspace();
+    let mut plays = openlab_app::cues::new_cue("audio", ws, None).unwrap();
+    if let CueKind::Audio { media, .. } = &mut plays.kind {
+        *media = Some(MediaRef::new("Sound/Rain.wav"));
+    }
+    let at = Position {
+        list: ws.cue_lists[0].id,
+        parent: None,
+        index: 0,
+    };
+    let add = Command::AddCue {
+        at,
+        cue: plays,
+        auto_number: false,
+    };
+    let key = pair.laptop.window().key;
+    pair.laptop.h.state_mut().client.edit(key, add, None);
+    pair.until("its length", |_, l| {
+        l.store().durations.values().any(|d| d.file.is_some())
+    });
+    bare_cue(&mut pair, "audio");
+    assert!(pair.laptop.enabled(Role::Button, strings::CHOOSE));
+    open_list(&mut pair);
+    assert!(pair.laptop.picks.borrow().is_empty(), "no system dialog");
+    let row = |s: &Screen, name: &str| s.by_role(Role::Row, &format!("Sound/{name}"));
+    assert!(row(&pair.laptop, "Rain.wav").is_some());
+    assert!(row(&pair.laptop, "Thunder.wav").is_some());
+    assert!(row(&pair.laptop, "clip.mov").is_none());
+    assert!(pair.laptop.shows("Sound") && pair.laptop.shows("Rain.wav"));
+    let known = row(&pair.laptop, "Rain.wav").unwrap();
+    let length = |(w, at, _): &(String, Pos2, f32)| w == "00:01.00" && (at.y - known.y).abs() < 8.0;
+    assert!(
+        pair.laptop.drawn_words().iter().any(length),
+        "a length known"
+    );
+
+    pair.laptop.type_text("thun");
+    pair.laptop.frame();
+    // The file the cue has is not among those found.
+    assert!(!pair.laptop.enabled(Role::Button, words::FILES_CHOOSE));
+    assert!(row(&pair.laptop, "Rain.wav").is_none());
+    let thunder = row(&pair.laptop, "Thunder.wav").unwrap();
+    pair.laptop.click_at(thunder, NONE);
+    pair.laptop.click_button(words::FILES_CHOOSE);
+    let file = Some("Sound/Thunder.wav".to_owned());
+    pair.until("the file in both", |b, l| {
+        its_file(b) == file && its_file(l) == file && !choosing(l)
+    });
+    for s in [&mut pair.booth, &mut pair.laptop] {
+        select(s, cue_id(77));
+        s.click("Timing & Loops");
+    }
+    pair.until("its waves in both", |b, l| waves(b) && waves(l));
+    pair.laptop.key_unanswered(CTRL, Key::Z);
+    pair.until("taken back", |b, l| {
+        its_file(b).is_none() && its_file(l).is_none()
+    });
+}
+
+/// Flow B: a Video cue is offered movies and stills alone, from the Target cell of the list too,
+/// by a double click.
+#[test]
+fn flow_b_a_video_cue_is_offered_movies_and_stills_only() {
+    let mut pair = Pair::joined(true, false);
+    in_folder(&pair, &["Rain.wav"]);
+    for name in ["storm.mov", "poster.png"] {
+        std::fs::write(pair.booth.dir.path().join("Sound").join(name), b"x").unwrap();
+    }
+    bare_cue(&mut pair, "video");
+    let cell = pair.laptop.cell("Bare", Field::Target);
     pair.laptop.click_at(cell, NONE);
-    assert_eq!(pair.laptop.strip(), words::FILES);
+    pair.until("the list", |_, l| l.shows("storm.mov"));
+    assert!(pair.laptop.shows("poster.png"));
+    assert!(!pair.laptop.shows("Rain.wav"));
+    let row = pair.laptop.by_role(Role::Row, "Sound/poster.png").unwrap();
+    pair.laptop.double(row);
+    let file = Some("Sound/poster.png".to_owned());
+    pair.until("the picture in both", |b, l| {
+        its_file(b) == file && its_file(l) == file && !choosing(l)
+    });
+}
+
+/// Flow C: a show with no file has no folder: the button is off and says why. A folder with
+/// nothing for the cue says so in a line.
+#[test]
+fn flow_c_with_no_folder_the_button_is_off_and_with_nothing_in_it_the_list_says_so() {
+    let mut pair = Pair::joined(true, false);
+    bare_cue(&mut pair, "audio");
+    open_list(&mut pair);
+    assert!(pair.laptop.shows(words::FILES_NONE_AUDIO));
+    assert!(!pair.laptop.enabled(Role::Button, words::FILES_CHOOSE));
+    pair.laptop.click_button(strings::CANCEL);
+    pair.laptop.settle();
+    assert!(!choosing(&pair.laptop));
+
+    let key = pair.laptop.window().key;
+    let doc = pair.laptop.h.state_mut().client.doc_mut(key).unwrap();
+    let mut document = doc.store.document.clone();
+    document.path = None;
+    doc.receive(ServerMessage::Document { document });
+    pair.laptop.frame();
+    pair.laptop.frame();
+    assert!(!pair.laptop.enabled(Role::Button, strings::CHOOSE));
+    rest_on_choose(&mut pair.laptop, words::FILES_NO_FOLDER);
+}
+
+/// Flow D: the list greys with the reason while the host is in Show Mode or the link is down,
+/// comes back read anew, and goes with the show. Nothing is changed.
+#[test]
+fn flow_d_the_open_list_greys_with_the_reason_and_goes_with_the_show() {
+    let mut pair = Pair::joined(true, false);
+    in_folder(&pair, &["Rain.wav"]);
+    bare_cue(&mut pair, "audio");
+    open_list(&mut pair);
+    let row = pair.laptop.by_role(Role::Row, "Sound/Rain.wav").unwrap();
+    pair.laptop.click_at(row, NONE);
+    assert!(pair.laptop.enabled(Role::Button, words::FILES_CHOOSE));
+    let greyed = |s: &Screen, code| {
+        s.shows(&refused(code))
+            && !s.enabled(Role::Button, words::FILES_CHOOSE)
+            && !s.enabled(Role::Row, "Sound/Rain.wav")
+    };
+
+    let booth = pair.booth.window().key;
+    let show_mode = |pair: &mut Pair, on| {
+        let client = &mut pair.booth.h.state_mut().client;
+        client.tell(booth, Request::SetShowMode { on });
+    };
+    show_mode(&mut pair, true);
+    pair.until("greyed by Show Mode", |_, l| {
+        greyed(l, ErrorCode::ShowModeViewOnly)
+    });
+    pair.laptop.key_unanswered(NONE, Key::Enter);
+    // Another file meanwhile: the list is read again once it can be chosen from.
+    in_folder(&pair, &["Wind.wav"]);
+    show_mode(&mut pair, false);
+    pair.until("read again", |_, l| {
+        l.by_role(Role::Row, "Sound/Wind.wav").is_some()
+            && l.enabled(Role::Button, words::FILES_CHOOSE)
+    });
+
+    give(
+        &mut pair,
+        CollabRights {
+            view: true,
+            edit: false,
+            control: false,
+        },
+    );
+    pair.until("greyed without Edit", |_, l| {
+        greyed(l, ErrorCode::NeedsEdit)
+    });
+    give(
+        &mut pair,
+        CollabRights {
+            view: true,
+            edit: true,
+            control: false,
+        },
+    );
+    pair.until("Edit is back", |_, l| {
+        l.enabled(Role::Button, words::FILES_CHOOSE)
+    });
+
+    link(&mut pair.laptop, RemoteLink::Retrying);
+    assert!(greyed(&pair.laptop, ErrorCode::HostUnreachable));
+    link(&mut pair.laptop, RemoteLink::Connected);
+    pair.until("the link is back", |_, l| {
+        l.enabled(Role::Button, words::FILES_CHOOSE)
+    });
+    assert_eq!(its_file(&pair.booth), None);
+
+    pair.booth.key_unanswered(CTRL, Key::S);
+    pair.until("saved", |b, _| !b.store().document.dirty);
+    pair.booth.key_unanswered(CTRL, Key::W);
+    pair.until("the show has gone here", |_, l| {
+        l.h.state().windows().is_empty()
+    });
+}
+
+/// Flow E: a file taken out of the folder while it stands in the list is refused with the reason
+/// in the window, which reads the folder again, and the cue keeps the file it had.
+#[test]
+fn flow_e_a_file_gone_since_it_was_listed_is_refused_and_the_cue_keeps_its_own() {
+    let mut pair = Pair::joined(true, false);
+    in_folder(&pair, &["Rain.wav", "Gone.wav"]);
+    bare_cue(&mut pair, "audio");
+    let kept = "Sound/Rain.wav";
+    let key = pair.laptop.window().key;
+    let command = Command::SetCueProperty {
+        id: cue_id(77),
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(kept)),
+        },
+    };
+    pair.laptop.h.state_mut().client.edit(key, command, None);
+    pair.until("its file", |_, l| its_file(l).is_some());
+    open_list(&mut pair);
+    assert!(pair.laptop.enabled(Role::Button, words::FILES_CHOOSE));
+    let gone = pair.laptop.by_role(Role::Row, "Sound/Gone.wav").unwrap();
+    pair.laptop.click_at(gone, NONE);
+    std::fs::remove_file(pair.booth.dir.path().join("Sound/Gone.wav")).unwrap();
+    pair.laptop.click_button(words::FILES_CHOOSE);
+    let why = words::file_not_chosen(&Failure::Engine(ErrorBody::new(
+        ErrorCode::FileOutsideShow,
+        String::new(),
+    )));
+    pair.until("the reason, and the list without it", |_, l| {
+        l.shows(&why) && l.by_role(Role::Row, "Sound/Gone.wav").is_none()
+    });
+    assert!(choosing(&pair.laptop));
+    for s in [&pair.booth, &pair.laptop] {
+        assert_eq!(its_file(s).as_deref(), Some(kept));
+    }
+}
+
+/// Flow F: without Edit the button is off and says why, and the Target cell opens nothing. A file
+/// dropped from the other computer is refused with every right; one from outside the show's
+/// folder is named and cannot be cleared.
+#[test]
+fn flow_f_without_edit_no_file_is_chosen_and_a_dropped_one_never_is() {
+    let mut pair = Pair::joined(false, true);
+    in_folder(&pair, &["Rain.wav"]);
+    bare_cue(&mut pair, "audio");
+    assert!(!pair.laptop.enabled(Role::Button, strings::CHOOSE));
+    rest_on_choose(&mut pair.laptop, &refused(ErrorCode::NeedsEdit));
+    let cell = pair.laptop.cell("Bare", Field::Target);
+    pair.laptop.click_at(cell, NONE);
+    assert!(!choosing(&pair.laptop));
+
+    give(&mut pair, CollabRights::ALL);
+    pair.until("Edit", |_, l| l.doc().edit_refusal().is_none());
     let mine = pair.laptop.dir.path().join("mine.wav");
     wav(&mine, 1.0);
-    let count = pair.laptop.doc().refused_count;
     pair.laptop.drop_files(&[mine]);
-    assert_eq!(pair.laptop.doc().refused_count, count + 1);
+    assert_eq!(pair.laptop.strip(), words::DROPPED);
     assert_eq!(pair.laptop.store().index().len(), 3);
+
+    let setting = WorkspaceSetting::CopyMediaOnAdd { value: false };
+    pair.booth.edit(Command::SetWorkspaceSetting { setting });
+    let elsewhere = tempfile::tempdir().unwrap();
+    let outside = elsewhere.path().join("Far.wav");
+    wav(&outside, 1.0);
+    pair.booth.edit(Command::SetCueProperty {
+        id: cue_id(77),
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(outside.to_str().unwrap())),
+        },
+    });
+    pair.until("its name alone", |_, l| {
+        its_file(l).as_deref() == Some(":/Far.wav")
+    });
+    assert!(!pair.laptop.enabled(Role::Button, strings::CLEAR_TARGET));
+    assert!(!pair.laptop.enabled(Role::Button, strings::REVEAL_FILE));
+    assert!(pair.laptop.enabled(Role::Button, strings::CHOOSE));
     // What only the show computer can judge is refused there, and said the same.
     let key = pair.laptop.window().key;
-    let sound = pair.laptop.store().workspace().cue_lists[0].cues[1].id;
     let command = Command::SetCueProperty {
-        id: sound,
+        id: cue_id(77),
         property: CueProperty::Media {
             value: Some(MediaRef::new("/elsewhere/other.wav")),
         },
@@ -1776,25 +2084,27 @@ fn choosing_or_dropping_a_file_in_a_remote_window_is_refused_and_its_file_is_nam
     });
 }
 
+/// Gives Laptop these rights, as the ticks of Booth's page do.
+fn give(pair: &mut Pair, rights: CollabRights) {
+    let state = pair.booth.store().collaboration.as_ref().unwrap();
+    let key = state.guests[0].key.clone();
+    let window = pair.booth.window().key;
+    let request = Request::SetGuestRights { key, rights };
+    pair.booth.h.state_mut().client.tell(window, request);
+}
+
 #[test]
-fn a_file_missing_on_the_host_is_said_to_be_chosen_there_and_cannot_be_cleared_here() {
+fn a_file_missing_on_the_host_is_named_so_and_another_can_be_chosen_here() {
     let mut pair = Pair::joined(true, false);
-    let file = pair.booth.dir.path().join("Rain.wav");
-    wav(&file, 1.0);
-    pair.booth.drop_files(&[file]);
-    pair.until("the sound", |_, l| l.store().index().len() == 3);
-    let sound = pair.booth.store().workspace().cue_lists[0].cues[1].id;
+    bare_cue(&mut pair, "audio");
     pair.booth.edit(Command::SetCueProperty {
-        id: sound,
+        id: cue_id(77),
         property: CueProperty::Media {
             value: Some(MediaRef::new("gone.wav")),
         },
     });
-    let key = pair.laptop.window().key;
-    let app = pair.laptop.h.state_mut();
-    app.window_mut(key).unwrap().selection.set(sound);
     pair.until("it is missing", |_, l| {
-        !l.store().problems(sound).is_empty()
+        !l.store().problems(cue_id(77)).is_empty() && its_file(l).is_some()
     });
     let laptop = &pair.laptop;
     let drawn = laptop.drawn_words();
@@ -1802,8 +2112,8 @@ fn a_file_missing_on_the_host_is_said_to_be_chosen_there_and_cannot_be_cleared_h
         drawn.iter().any(|(w, ..)| w == words::FILE_MISSING),
         "{drawn:?}"
     );
-    assert!(!laptop.enabled(Role::Button, strings::CHOOSE));
-    assert!(!laptop.enabled(Role::Button, strings::CLEAR_TARGET));
+    assert!(laptop.enabled(Role::Button, strings::CHOOSE));
+    assert!(laptop.enabled(Role::Button, strings::CLEAR_TARGET));
 }
 
 #[test]

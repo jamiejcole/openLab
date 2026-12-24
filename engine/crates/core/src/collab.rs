@@ -344,7 +344,8 @@ fn request_class(request: &Request) -> GuestClass {
         Request::Snapshot | Request::SequenceSpan { .. } | Request::Waveform { .. } => {
             GuestClass::Watch
         }
-        Request::Save => GuestClass::Edit,
+        // A list to choose a cue's file from.
+        Request::Save | Request::ListShowFiles { .. } => GuestClass::Edit,
         // Other shows and files of this computer.
         Request::New {}
         | Request::Open { .. }
@@ -738,8 +739,7 @@ impl Files<'_> {
         if !self.cx.saved || !is_in_show_folder(media.as_str()) {
             return Err(GuestRefusal::FileOutsideShow);
         }
-        // As the engine stores it, so the file looked up is the one the cue will play.
-        *media = MediaRef::new(normalize_nfc(media.as_str()));
+        // Kept as it is spelled, as the engine stores it: the file looked up is the one played.
         self.new.push(media.clone());
         Ok(())
     }
@@ -753,9 +753,10 @@ impl Files<'_> {
 /// (`NUL`, `COM1.wav`) are refused on a Mac too. A link inside the folder is
 /// [`real_path_inside`]'s question.
 pub fn is_in_show_folder(path: &str) -> bool {
-    // As the engine stores it.
-    let path = normalize_nfc(path);
-    path.len() <= MAX_GUEST_PATH_BYTES && path.split('/').all(is_plain_name)
+    // As it is spelled, and as a disk that composes names reads it.
+    [path, &normalize_nfc(path)]
+        .iter()
+        .all(|path| path.len() <= MAX_GUEST_PATH_BYTES && path.split('/').all(is_plain_name))
 }
 
 fn is_plain_name(name: &str) -> bool {

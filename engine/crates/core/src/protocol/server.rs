@@ -505,6 +505,8 @@ pub enum ResultData {
     /// `join_show` reached a computer that shares several shows, and joined none: send it again
     /// with a `workspace`. The code is used by then and is not needed again.
     SharedShows { shows: Vec<SharedShow> },
+    /// Answer to `list_show_files`. Boxed, as the reports are.
+    ShowFiles(Box<crate::ShowFiles>),
     /// Answer to `list_hosts`: the computers whose shows this one has joined, the latest first.
     Hosts {
         hosts: Vec<crate::settings::CollabHost>,

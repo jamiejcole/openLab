@@ -199,10 +199,10 @@ pub fn resolve(media: &str, dir: &str) -> String {
 }
 
 /// Builds the [`MediaRef`] for a file the user picked: forward slashes (also for a native
-/// Windows relative path), NFC, relative to `show_dir` only when the path as sent is literally
-/// under it. A path that is already relative is kept as written (apart from slashes and NFC): it
-/// may climb out of the show folder on purpose (`../Audio/x.wav`), and the file format reads
-/// such paths as written.
+/// Windows relative path), relative to `show_dir` only when the path as sent is literally under
+/// it, and then in NFC. A path that is already relative is kept as written (apart from slashes):
+/// it may climb out of the show folder on purpose (`../Audio/x.wav`), its Unicode form may be the
+/// only one that opens its file, and the file format reads such paths as written.
 ///
 /// "Literally under" means the same components byte for byte after NFC, with no `.` or `..`
 /// anywhere in the path. Anything else (a different case, a `..` that may pass through a
@@ -211,10 +211,17 @@ pub fn resolve(media: &str, dir: &str) -> String {
 /// relative one would have worked, never a relative path naming another file. With no usable
 /// `show_dir` (an unsaved workspace) an absolute path is only normalised.
 pub fn portable_ref(native: &str, show_dir: Option<&str>, style: PathStyle) -> MediaRef {
-    let path = normalize_nfc(&to_portable(native, style));
+    let path = to_portable(native, style);
     if !is_absolute(&path) {
         return MediaRef::new(path);
     }
+    rebased_ref(&normalize_nfc(&path), show_dir, style)
+}
+
+/// [`portable_ref`] of a file the show has already: its Unicode form is kept, since it may be the
+/// only one that opens it.
+pub fn rebased_ref(native: &str, show_dir: Option<&str>, style: PathStyle) -> MediaRef {
+    let path = to_portable(native, style);
     let Some(dir) = show_dir
         .map(|d| normalize_nfc(&to_portable(d, style)))
         .filter(|d| is_absolute(d))
@@ -225,7 +232,9 @@ pub fn portable_ref(native: &str, show_dir: Option<&str>, style: PathStyle) -> M
         return MediaRef::new(path);
     }
     let (p, d) = (parse(&path), parse(&dir));
-    if p.root == d.root && p.comps.len() > d.comps.len() && p.comps.starts_with(&d.comps) {
+    let under = |(p, d): (&String, &String)| normalize_nfc(p) == *d;
+    if p.root == d.root && p.comps.len() > d.comps.len() && p.comps.iter().zip(&d.comps).all(under)
+    {
         let tail = p.comps.split_at(d.comps.len()).1;
         return MediaRef::new(tail.join("/"));
     }
@@ -342,6 +351,16 @@ mod tests {
             r("/Show/Cafe\u{301}/a.wav", Some("/Show/Caf\u{e9}"), P),
             "a.wav"
         );
+    }
+
+    /// The form of a name the show holds may be the only one that opens its file.
+    #[test]
+    fn a_stored_name_keeps_its_form_when_it_is_sent_back_or_the_show_moves() {
+        let name = "in/Cafe\u{301}.wav";
+        assert_eq!(r(name, Some("/Show"), P), name);
+        let moved = |dir| rebased_ref("/Caf\u{e9}/in/Cafe\u{301}.wav", Some(dir), P);
+        assert_eq!(moved("/Cafe\u{301}").as_str(), name);
+        assert_eq!(moved("/Other").as_str(), "/Caf\u{e9}/in/Cafe\u{301}.wav");
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # Collaboration in the macOS app (NET-06)
 
-The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1986 to Q1992.
+The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992.
 Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
 
 ## Must not break
@@ -21,6 +21,9 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - View alone leaves notes and the flag open: `InspectorViewController.notesOpen`, `CueEditor.begin(notes:)`, `areNotesLocked`. Notes half typed when they lock go to the notes file (`keepTypedNotes`). A cue list's or cart's own notes and flag take Edit (`cueNotesOpen`).
 - `RemoteStrip`: the strip over a remote window (whose show, or the link down) with the last refusal at its right for 12 s, also a show-log line.
   - A lost link's message stands whole and the refusal gets the room left, or none; with the link up it takes at most three quarters. A long computer name is cut in its middle, never the words after it (`place`, by frames). The footer has the rights (`rightsLabel`), its mode switch and gear off. A list window shows a refusal in its own footer when it has the keys.
+- `ShowFilesWindowController` (`WorkspaceWindowController.showFiles`, opened by `chooseShowFile` from every way to choose a cue's file, list windows included): the show computer's `show_files` in a window laid out as Find Missing Files, never an open panel. `filesRefusal` says why nothing can be chosen (Edit, Show Mode, the link, no show folder); it greys Choose (`syncFileButtons`, its tip) and the open window alike.
+  - A list that could not be used for a while (`isStale`) is read again before it can be. The choice is an ordinary `media` edit with the path as listed: the show computer checks it again, and `file_outside_show` then means that the file has gone since.
+  - Lengths come from `mediaDurations` of the cues that have the file; nothing is asked for them.
 - `CollaborationPane` (Settings, Collaboration): works in Show Mode, as letting someone go must not wait. Its address and code stand at the page's left edge in a grid with a fixed first column; with a problem and no code, the problem takes the code's row. A port that cannot be had is named out of the engine's words ("port N", "in use"), with what to do. Names in the list take the room the other columns leave (`fitNames`).
 - `ConnectWindowController`: the row of the shows menu keeps its place while hidden, so the fields never move; a computer that does not answer is named by its address with what to check (`connect.noAnswer`). Not modal; off while a show of ours is in Show Mode (`connectBlocked`).
   - Shows on the network: while the window is up it asks the engine every `lookSeconds` (`startLooking`, `find_shows`), which is what keeps the engine looking; closing it ends that. The engine does the finding, never Network.framework here.
@@ -33,10 +36,10 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 ## Where a remote show differs
 - The selection moves no playhead (`locksPlayhead`); a press in the status column does, with Control.
 - Cue hotkeys, Show Mode, settings, patches, stages, templates, Save As, Find Missing Files, copying media and live fade preview are the show computer's: greyed, or refused with the reason (`refusesSettings`).
-- Save needs Edit and a show that has a file. Files are chosen on the show computer: Choose and Clear are off with a tip (a file cleared here could not be chosen again), a missing file's note says to choose it there (`fileNote`), a drop is refused; the file is named, a picture is its named outline (`previewLabel`).
+- Save needs Edit and a show that has a file. A cue's file is chosen from the show's folder (`ShowFilesWindowController`, below); a drop is refused (`refusesFiles`); a file from outside that folder cannot be cleared (`clearRefusal`), as it could not be chosen again; the file is named, a picture is its named outline (`previewLabel`).
 - Its stages, status, overrides and logs never feed anything about this Mac (backstop, Override Controls, Logs page).
 - Cues with files copied from it are not pasted into another show (`isForeignFiles`).
 
 ## Tests and shots
-`RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
+`RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
 `Computer(name, finder:)` with one port for two lets them find each other over the loopback; without it an engine under test finds nothing.
