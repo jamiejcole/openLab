@@ -269,6 +269,24 @@ pub fn test_port(hold_udp: bool) -> TestPort {
     panic!("no loopback port free for both TCP and UDP within 100 tries");
 }
 
+/// A port the engine listens on: `listen` has it listen on the port it is given and says whether it
+/// does, in the engine's words if not. A port let go by [`test_port`] can be another's before the
+/// engine has it, so one already in use is passed over for another; any other reason fails.
+pub fn port_listened_on(mut listen: impl FnMut(u16) -> Result<(), String>) -> u16 {
+    for _ in 0..TRIES {
+        let port = test_port(false).port;
+        match listen(port) {
+            Ok(()) => return port,
+            Err(why) => assert!(why.contains(IN_USE), "{port}: {why}"),
+        }
+    }
+    panic!("{TRIES} ports in a row were taken");
+}
+
+/// How many ports are tried before a test gives up, and what the engine says of one it cannot have.
+pub const TRIES: u32 = 20;
+pub const IN_USE: &str = "already in use";
+
 /// What a [`cable`] does with what is sent over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cable {

@@ -10,7 +10,7 @@
 //! against a stand-in control thread, plus one run in front of the real control loop. Waits are
 //! on the sockets or on a notification; the timeouts are hang guards only.
 
-use crate::common::{rights, test_port, text};
+use crate::common::{IN_USE, TRIES, port_listened_on, rights, test_port, text};
 use crate::show;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -1520,6 +1520,64 @@ fn osc_only(osc: u16) -> WorkspacePorts {
     }
 }
 
+/// Whether `workspace` listens on each port of its own in `ports`: `None` before the engine has
+/// looked, else the engine's reason why not.
+fn listens(
+    osc: &openlab_engine::net::OscServer,
+    workspace: WorkspaceId,
+    ports: WorkspacePorts,
+) -> Option<Result<(), String>> {
+    let mut all = Vec::new();
+    if ports.osc != openlab_core::DEFAULT_OSC_PORT {
+        let state = osc.workspace_state(workspace, ports);
+        all.push((state.open, state.error));
+    }
+    if ports.text != openlab_core::DEFAULT_OSC_TEXT_PORT {
+        let state = osc.workspace_text_state(workspace, ports).unwrap();
+        all.push((state.open, state.error));
+    }
+    if let Some(why) = all.iter().find_map(|(_, error)| error.clone()) {
+        return Some(Err(why));
+    }
+    all.iter().all(|(open, _)| *open).then_some(Ok(()))
+}
+
+/// Gives the OSC server the list `wanted` makes of a port, and returns that port: one the last
+/// workspace of the list does listen on.
+fn sync_on_a_port(
+    osc: &openlab_engine::net::OscServer,
+    wanted: impl Fn(u16) -> Vec<(WorkspaceId, WorkspacePorts)>,
+) -> u16 {
+    port_listened_on(|port| {
+        let list = wanted(port);
+        osc.sync_workspaces(&list);
+        let (workspace, ports) = *list.last().unwrap();
+        listens(osc, workspace, ports).unwrap_or_else(|| Err("closed, with no reason".into()))
+    })
+}
+
+/// What the tests with a port of their own stand on: one another program takes first is passed over.
+#[tokio::test]
+async fn a_port_taken_before_the_engine_has_it_is_passed_over_for_one_it_listens_on() {
+    let ws = test_workspace();
+    let wid = ws.id;
+    let f = fixture(ws).await;
+    let osc = f.server.osc_server().unwrap();
+    let mut taken = None;
+    let port = port_listened_on(|port| {
+        taken.get_or_insert_with(|| {
+            (
+                port,
+                std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).unwrap(),
+            )
+        });
+        osc.sync_workspaces(&[(wid, osc_only(port))]);
+        listens(&osc, wid, osc_only(port)).unwrap()
+    });
+    assert_ne!(port, taken.unwrap().0);
+    assert_eq!(osc.workspace_ports(wid).map(|p| p.udp), Some(port));
+}
+
 /// A workspace's ports with only the plain-text one its own.
 fn text_only(text: u16) -> WorkspacePorts {
     WorkspacePorts {
@@ -1536,8 +1594,7 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
     let wid = ws.id;
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let own = test_port(false).port;
-    osc.sync_workspaces(&[(wid, osc_only(own))]);
+    let own = sync_on_a_port(&osc, |own| vec![(wid, osc_only(own))]);
     let state = osc.workspace_state(wid, osc_only(own));
     assert_eq!((state.port, state.open, state.error), (own, true, None));
     assert_eq!(
@@ -1594,8 +1651,8 @@ async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_
     );
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let port = osc_only(test_port(false).port);
-    osc.sync_workspaces(&[(a, port), (b, port)]);
+    let both = |port| vec![(a, osc_only(port)), (b, osc_only(port))];
+    let port = osc_only(sync_on_a_port(&osc, both));
     for w in [a, b] {
         let state = osc.workspace_state(w, port);
         assert_eq!(
@@ -1657,10 +1714,17 @@ async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_
     // of the list opens it.
     osc.sync_workspaces(&[(a, held), (b, held)]);
     assert!(!osc.workspace_state(a, held).open);
-    drop(taken);
-    osc.sync_workspaces(&[(a, held)]);
-    let state = osc.workspace_state(a, held);
-    assert_eq!((state.open, state.error), (true, None));
+    let mut taken = Some(taken);
+    port_listened_on(|_| {
+        // Another try, when another program was quicker to the port let go, has one of its own.
+        let taken = taken.take().unwrap_or_else(|| test_port(true));
+        let held = osc_only(taken.port);
+        osc.sync_workspaces(&[(a, held), (b, held)]);
+        assert!(!osc.workspace_state(a, held).open);
+        drop(taken);
+        osc.sync_workspaces(&[(a, held)]);
+        listens(&osc, a, held).unwrap()
+    });
 }
 
 #[tokio::test]
@@ -2027,6 +2091,66 @@ impl RealLoop {
             Some(openlab_core::protocol::ResultData::Opened { doc }) => doc,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// As [`RealLoop::start_in`], the show `ws` with ports of its own that `set` gives it: ones it
+    /// listens on (see [`port_listened_on`]).
+    async fn start_listening(
+        ws: &mut Workspace,
+        dir: &std::path::Path,
+        set: impl Fn(&mut openlab_core::WorkspaceSettings),
+    ) -> Self {
+        for _ in 0..TRIES {
+            set(&mut ws.settings);
+            let real = Self::start_in(ws.clone(), Some(dir)).await;
+            if real.listens(ws).await {
+                return real;
+            }
+            real.stop();
+        }
+        panic!("{TRIES} ports in a row were taken");
+    }
+
+    /// As [`RealLoop::open_doc`], `ws` with ports as [`RealLoop::start_listening`] gives them.
+    async fn open_listening(
+        &self,
+        ws: &mut Workspace,
+        dir: &std::path::Path,
+        set: impl Fn(&mut openlab_core::WorkspaceSettings),
+    ) -> DocId {
+        for _ in 0..TRIES {
+            set(&mut ws.settings);
+            let doc = self.open_doc(ws, dir).await;
+            if self.listens(ws).await {
+                return doc;
+            }
+            self.call(ClientMessage::Close {
+                id: RequestId(9),
+                doc: Some(doc),
+                discard_changes: true,
+            })
+            .await;
+        }
+        panic!("{TRIES} ports in a row were taken");
+    }
+
+    /// Whether `ws` listens on its own ports, once the control loop has synced them; false when
+    /// one is in use.
+    async fn listens(&self, ws: &Workspace) -> bool {
+        let (osc, ports) = (self.osc(), WorkspacePorts::of(&ws.settings));
+        let said = guard("the workspace's own ports to be synced", async {
+            loop {
+                if let Some(said) = listens(&osc, ws.id, ports) {
+                    return said;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        if let Err(why) = &said {
+            assert!(why.contains(IN_USE), "{why}");
+        }
+        said.is_ok()
     }
 
     /// The OSC server the control loop keeps the workspaces' own ports of.
@@ -2552,20 +2676,12 @@ async fn a_saved_show_goes_by_its_file_name_over_osc() {
 #[tokio::test]
 async fn two_workspaces_open_on_different_plain_text_ports() {
     let dir = tempfile::tempdir().unwrap();
-    let (port_a, port_b) = (test_port(false).port, test_port(false).port);
-    let mut first = test_workspace();
-    first.settings.osc_text_port = port_a;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
-    let mut second = other_workspace();
-    second.settings.osc_text_port = port_b;
-    let path = dir.path().join("second.openlab");
-    std::fs::write(&path, openlab_core::save_show(&second).unwrap()).unwrap();
-    real.ask(Request::Open {
-        path: path.to_string_lossy().into_owned(),
-        recovery: None,
-        standby: None,
-    })
-    .await;
+    let own_text =
+        |s: &mut openlab_core::WorkspaceSettings| s.osc_text_port = test_port(false).port;
+    let (mut first, mut second) = (test_workspace(), other_workspace());
+    let real = RealLoop::start_listening(&mut first, dir.path(), own_text).await;
+    real.open_listening(&mut second, dir.path(), own_text).await;
+    let (port_a, port_b) = (first.settings.osc_text_port, second.settings.osc_text_port);
     // Names read by id on the app-wide port (this loop drops no repeats).
     let names = async || {
         let mut out = Vec::new();
@@ -2608,11 +2724,13 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
 #[tokio::test]
 async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (osc_port, text_port) = (test_port(false).port, test_port(false).port);
     let mut first = test_workspace();
-    first.settings.osc_port = osc_port;
-    first.settings.osc_text_port = text_port;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let real = RealLoop::start_listening(&mut first, dir.path(), |s| {
+        s.osc_port = test_port(false).port;
+        s.osc_text_port = test_port(false).port;
+    })
+    .await;
+    let (osc_port, text_port) = (first.settings.osc_port, first.settings.osc_text_port);
     let mut second = other_workspace();
     second.settings.osc_port = osc_port;
     second.settings.osc_text_port = text_port;
@@ -2678,10 +2796,10 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
 #[tokio::test]
 async fn a_udp_session_on_a_shared_port_outlives_the_other_workspace_closing() {
     let dir = tempfile::tempdir().unwrap();
-    let shared = test_port(false).port;
     let mut first = with_passcode("1234");
-    first.settings.osc_port = shared;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let own_osc = |s: &mut openlab_core::WorkspaceSettings| s.osc_port = test_port(false).port;
+    let real = RealLoop::start_listening(&mut first, dir.path(), own_osc).await;
+    let shared = first.settings.osc_port;
     let mut second = other_workspace();
     second.settings.osc_port = shared;
     let doc = real.open_doc(&second, dir.path()).await;
@@ -2726,10 +2844,10 @@ async fn a_udp_session_on_a_shared_port_outlives_the_other_workspace_closing() {
 #[tokio::test]
 async fn a_tcp_peer_keeps_its_connection_and_session_when_another_workspace_joins_its_port() {
     let dir = tempfile::tempdir().unwrap();
-    let shared = test_port(false).port;
     let mut first = with_passcode("1234");
-    first.settings.osc_port = shared;
-    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let own_osc = |s: &mut openlab_core::WorkspaceSettings| s.osc_port = test_port(false).port;
+    let real = RealLoop::start_listening(&mut first, dir.path(), own_osc).await;
+    let shared = first.settings.osc_port;
     real.wait_own_ports(&[first.id], &[]).await;
 
     let stream = guard(
@@ -2776,7 +2894,8 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
     let f = fixture(ws).await;
     f.open_second().await;
     let osc = f.server.osc_server().unwrap();
-    let shared = test_port(false).port;
+    let both = |port| vec![(a, osc_only(port)), (b, osc_only(port))];
+    let shared = sync_on_a_port(&osc, both);
     let to_shared = SocketAddr::from((Ipv4Addr::LOCALHOST, shared));
     let send = async |m: OscMessage| {
         f.udp
@@ -2797,7 +2916,6 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
             replies.push(body(&r));
         }
     };
-    osc.sync_workspaces(&[(a, osc_only(shared)), (b, osc_only(shared))]);
     let other = replies_to(msg("/workspace/other/cue/1/name", vec![])).await;
     assert_eq!(other.len(), 1);
     assert_eq!(
@@ -2812,7 +2930,9 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
         .await;
 
     // The second moves to a port of its own.
-    osc.sync_workspaces(&[(a, osc_only(shared)), (b, osc_only(test_port(false).port))]);
+    sync_on_a_port(&osc, |port| {
+        vec![(a, osc_only(shared)), (b, osc_only(port))]
+    });
     let other = replies_to(msg("/workspace/other/cue/1/name", vec![OscType::Int(1)])).await;
     assert_eq!(other.len(), 1, "{other:?}");
     assert_eq!(
@@ -2876,10 +2996,9 @@ async fn a_kept_old_port_is_given_up_once_another_workspace_asks_for_it() {
     let f = fixture(ws).await;
     f.open_second().await;
     let osc = f.server.osc_server().unwrap();
-    let port = osc_only(test_port(false).port);
+    let port = osc_only(sync_on_a_port(&osc, |port| vec![(a, osc_only(port))]));
     let taken = test_port(true);
     let held = osc_only(taken.port);
-    osc.sync_workspaces(&[(a, port)]);
     osc.sync_workspaces(&[(a, held)]);
     assert_eq!(osc.workspace_ports(a).map(|p| p.udp), Some(port.osc));
     osc.sync_workspaces(&[(a, held), (b, port)]);
@@ -2903,10 +3022,10 @@ async fn a_workspace_that_moves_off_a_shared_port_to_a_held_one_is_not_reached_t
     let f = fixture(ws).await;
     f.open_second().await;
     let osc = f.server.osc_server().unwrap();
-    let port = osc_only(test_port(false).port);
+    let both = |port| vec![(a, osc_only(port)), (b, osc_only(port))];
+    let port = osc_only(sync_on_a_port(&osc, both));
     let taken = test_port(true);
     let held = osc_only(taken.port);
-    osc.sync_workspaces(&[(a, port), (b, port)]);
     assert_eq!(inputs_of_one_go(&f, port.osc).await, 2, "both share it");
     osc.sync_workspaces(&[(a, held), (b, port)]);
     assert!(!osc.workspace_state(a, held).open);
@@ -5391,16 +5510,14 @@ async fn a_workspace_plain_text_port_moves_and_one_in_use_leaves_the_old_one_lis
             })
             .await;
     };
-    let first = test_port(false).port;
-    osc.sync_workspaces(&[(wid, text_only(first))]);
+    let first = sync_on_a_port(&osc, |port| vec![(wid, text_only(port))]);
     let state = osc.workspace_text_state(wid, text_only(first)).unwrap();
     assert_eq!((state.port, state.open, state.error), (first, true, None));
     go_at(first).await;
     // Its OSC state is the app-wide listener's.
     assert_eq!(osc.workspace_state(wid, text_only(first)), osc.state());
 
-    let second = test_port(false).port;
-    osc.sync_workspaces(&[(wid, text_only(second))]);
+    let second = sync_on_a_port(&osc, |port| vec![(wid, text_only(port))]);
     let state = osc.workspace_text_state(wid, text_only(second)).unwrap();
     assert_eq!((state.port, state.open, state.error), (second, true, None));
     go_at(second).await;
@@ -5427,8 +5544,7 @@ async fn a_workspace_plain_text_port_moves_and_one_in_use_leaves_the_old_one_lis
     assert!(osc.state().open);
 
     // A port that opens takes over and the old one closes.
-    let third = test_port(false).port;
-    osc.sync_workspaces(&[(wid, text_only(third))]);
+    let third = sync_on_a_port(&osc, |port| vec![(wid, text_only(port))]);
     assert!(
         osc.workspace_text_state(wid, text_only(third))
             .unwrap()
@@ -5451,10 +5567,12 @@ async fn a_number_given_up_for_osc_is_taken_for_plain_text_in_the_same_change() 
     let wid = ws.id;
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let number = test_port(false).port;
-    osc.sync_workspaces(&[(wid, osc_only(number))]);
-    assert!(osc.workspace_state(wid, osc_only(number)).open);
-    osc.sync_workspaces(&[(wid, text_only(number))]);
+    let number = port_listened_on(|number| {
+        osc.sync_workspaces(&[(wid, osc_only(number))]);
+        listens(&osc, wid, osc_only(number)).unwrap()?;
+        osc.sync_workspaces(&[(wid, text_only(number))]);
+        listens(&osc, wid, text_only(number)).unwrap()
+    });
     let state = osc.workspace_text_state(wid, text_only(number)).unwrap();
     assert_eq!((state.port, state.open, state.error), (number, true, None));
     assert!(osc.workspace_ports(wid).is_none());
@@ -5475,13 +5593,16 @@ async fn a_text_port_in_use_beside_a_workspace_osc_port_leaves_the_osc_port_list
     let wid = ws.id;
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let own = test_port(false).port;
     let taken = test_port(true);
-    let ports = WorkspacePorts {
-        osc: own,
+    let with_text = |osc| WorkspacePorts {
+        osc,
         text: taken.port,
     };
-    osc.sync_workspaces(&[(wid, ports)]);
+    let own = port_listened_on(|own| {
+        osc.sync_workspaces(&[(wid, with_text(own))]);
+        listens(&osc, wid, osc_only(own)).unwrap()
+    });
+    let ports = with_text(own);
     let state = osc.workspace_state(wid, ports);
     assert_eq!((state.port, state.open, state.error), (own, true, None));
     let text = osc.workspace_text_state(wid, ports).unwrap();

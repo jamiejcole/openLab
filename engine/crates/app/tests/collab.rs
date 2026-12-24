@@ -452,10 +452,10 @@ fn the_menu_of_several_shows_appears_without_moving_or_narrowing_the_fields() {
 fn a_computer_that_does_not_answer_is_named_with_what_to_check() {
     let mut laptop = computer("Laptop");
     laptop.click_button(words::CONNECT_TITLE);
-    // Nothing listens there: the port was free a moment ago.
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = free.local_addr().unwrap().to_string();
-    drop(free);
+    // Nothing listens there: the port is held, so that no other test's engine can.
+    let held = tokio::net::TcpSocket::new_v4().unwrap();
+    held.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = held.local_addr().unwrap().to_string();
     laptop.type_in(words::ADDRESS, &address);
     laptop.type_in(words::CODE, "00000-00000");
     laptop.click_button(words::CONNECT);

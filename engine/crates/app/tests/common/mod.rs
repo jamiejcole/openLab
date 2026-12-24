@@ -1053,6 +1053,45 @@ impl Screen {
         self.settle();
     }
 
+    /// A port of its own the workspace listens on for OSC, by the engine's word.
+    pub fn osc_port(&mut self) -> u16 {
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        self.osc_port_from(port)
+    }
+
+    /// [`Screen::osc_port`], `port` the first tried. A port found free can be another program's, or
+    /// a test's beside this one, before the engine has it: then another is tried, well away from it,
+    /// as Windows hands ports out in a row and reserves them in blocks.
+    pub fn osc_port_from(&mut self, mut port: u16) -> u16 {
+        let mut said = None;
+        for _ in 0..50 {
+            self.edit(Command::SetWorkspaceSetting {
+                setting: openlab_core::WorkspaceSetting::OscPort { value: port },
+            });
+            let key = self.window().key;
+            let call = (self.h.state_mut().client).request(key, Request::OscState);
+            let mut answer = None;
+            self.until("where the workspace listens", |_| {
+                answer = call.take();
+                answer.is_some()
+            });
+            match answer.unwrap().unwrap().data {
+                // A change that failed keeps the port before it, open, and says why.
+                Some(ResultData::Osc {
+                    port: on,
+                    open: true,
+                    error: None,
+                    ..
+                }) if on == port => return port,
+                other => said = other,
+            }
+            port = port.checked_add(101).unwrap_or(1024);
+        }
+        panic!("no port to listen on for OSC: {said:?}");
+    }
+
     /// Adds Wait cues `lengths` seconds long after the list's last cue.
     pub fn add_waits(&mut self, lengths: &[f64]) {
         let key = self.window().key;
