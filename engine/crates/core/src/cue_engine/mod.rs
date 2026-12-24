@@ -204,8 +204,6 @@ pub struct CueEngine {
     in_moment: bool,
     moment_at: SampleTime,
     input: Option<Input>,
-    /// What its input was to start by itself (`queue.rs`, `stop_show`).
-    asked: Vec<(Input, Input)>,
     fresh: bool,
     with_auditions: bool,
     /// What this engine has not applied yet of the moment's input.
@@ -223,6 +221,8 @@ pub struct CueEngine {
     hushed: BTreeMap<RunId, Vec<Action>>,
     /// The engine as those stops leave it, while nothing else has happened.
     ahead: Option<Box<CueEngine>>,
+    /// Runs are set aside while a stop of everything acts (`queue.rs`, `stop_show`).
+    sparing: bool,
     /// The last call handed out what a moment did.
     worked_out: bool,
     /// The deadline the last tick went through, and when.
@@ -370,12 +370,12 @@ impl CueEngine {
             in_moment: false,
             moment_at: 0,
             input: None,
-            asked: Vec::new(),
             fresh: false,
             with_auditions: false,
             todo: None,
             held: Vec::new(),
             kept: Vec::new(),
+            sparing: false,
             kept_runs: BTreeSet::new(),
             covered: queue::Covers::default(),
             uncovered: false,
@@ -449,6 +449,7 @@ impl CueEngine {
     /// cross-check (debug builds) only counts any other miss.
     pub fn model_changed(&mut self) {
         self.model_dirty = true;
+        self.ahead = None;
         self.mark_problems_dirty();
         if let Some(auditions) = self.awake_mut() {
             auditions.model_changed();
@@ -465,6 +466,7 @@ impl CueEngine {
     /// missed `model_changed`. Equal to `model_changed` in every observable way (property-tested).
     pub fn model_changed_cues(&mut self, footprint: &crate::changes::Footprint) {
         self.model_dirty = true;
+        self.ahead = None;
         self.mark_problems_changed(footprint);
         if let Some(auditions) = self.awake_mut() {
             auditions.model_changed_cues(footprint);

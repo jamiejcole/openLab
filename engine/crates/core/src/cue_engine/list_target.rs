@@ -584,7 +584,7 @@ const MAX_ACTS: usize = 256;
 /// A cue an auditioned Start or Load cue aimed at a list starts, or loads to a time.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Begin {
-    cue: CueId,
+    pub cue: CueId,
     at: SampleTime,
     outputs: AuditionOutputs,
     load: Option<f64>,

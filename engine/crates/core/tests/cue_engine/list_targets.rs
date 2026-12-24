@@ -1385,6 +1385,25 @@ fn a_sound_started_and_faded_out_by_one_go_is_heard() {
     heard(&all_of(&mut behind, &[go_two(), stop]));
 }
 
+/// A stop is heard by a cue's place in the show as it is then, also right after another stop and an edit.
+#[test]
+fn a_stop_after_an_edit_is_heard_by_the_show_as_edited() {
+    let mut rig = busy_beside(Some(1001));
+    let fade_out = None;
+    let stop = |cue| Input::Stop { cue, fade_out };
+    rig.engine.handle(&rig.ws, stop(id(1000)), 11);
+    let cues = &mut rig.ws.cue_lists[1].cues;
+    let moved = cues.remove(1);
+    if let CueKind::Group { children, .. } = &mut cues[1].kind {
+        children.push(moved);
+    }
+    rig.engine.model_changed();
+    rig.engine.handle(&rig.ws, Input::Tick, 12);
+    assert!(rig.engine.is_behind());
+    let out = rig.engine.handle(&rig.ws, stop(id(1002)), 13);
+    assert_eq!(voice_stops(&out).len(), 1);
+}
+
 /// Reset All between the two ends of one event leaves none open: a cue it had started starts again.
 #[test]
 fn a_reset_of_everything_in_the_middle_of_an_event_leaves_no_event_open() {

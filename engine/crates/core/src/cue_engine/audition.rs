@@ -147,6 +147,20 @@ impl Side {
     }
 }
 
+/// Whether `input`, or a part of it, asks for an audition.
+fn asks_for_one(input: &Input) -> bool {
+    match input {
+        Input::Each { inputs } => inputs.iter().any(asks_for_one),
+        input => matches!(
+            input,
+            Input::AuditionGo { .. }
+                | Input::AuditionGoFrom { .. }
+                | Input::AuditionStart { .. }
+                | Input::AuditionPreview { .. }
+        ),
+    }
+}
+
 impl CueEngine {
     fn for_auditions(config: EngineConfig) -> Self {
         // Choices of its own, so an audition changes none the show makes.
@@ -265,14 +279,7 @@ impl CueEngine {
 
     /// Whether `input` concerns the auditions: something auditions, or it asks for one.
     pub(super) fn needs_auditions(&self, input: &Input) -> bool {
-        self.awake().is_some()
-            || matches!(
-                input,
-                Input::AuditionGo { .. }
-                    | Input::AuditionGoFrom { .. }
-                    | Input::AuditionStart { .. }
-                    | Input::AuditionPreview { .. }
-            )
+        self.awake().is_some() || asks_for_one(input)
     }
 
     /// A call that concerns the auditions: the show's part of it first, then theirs.
@@ -563,6 +570,7 @@ impl CueEngine {
             && self.panicked_previews.is_empty()
             && self.tails.is_empty()
             && !self.short
+            && !self.sparing
             && self.todo.is_none()
             && self.side.as_ref().is_none_or(|s| s.asks.is_empty());
         if !idle {

@@ -671,6 +671,40 @@ fn a_stop_asked_for_before_another_is_not_lost() {
     assert_level(&out[out.len() - 800..], 0.2, 0.001, "goes on");
 }
 
+/// A GO whose cue starts another list is cut by a Panic in the middle of the work that follows: that list
+/// has had its GO, once, and the next GO there starts the next cue.
+#[test]
+fn a_list_started_by_a_go_that_a_panic_cuts_has_moved_once() {
+    let big = Some(id(900));
+    for panics in [false, true] {
+        let mut main = vec![then(at(1, "start", effects()), AC)];
+        for n in 0..12 {
+            main.push(then(cue(500 + 2 * n, CueKind::Pause { target: big }), AC));
+            main.push(then(cue(501 + 2 * n, CueKind::Start { target: big }), AC));
+        }
+        let mut ws = with(main, vec![long(11), long(12), long(13)]);
+        ws.settings.panic_duration = 0.0;
+        let children = (0..5_000).map(|n| long(10_000 + n)).collect();
+        let third = CueListId(Uuid::from_u128(952));
+        let rest = vec![group(900, GroupMode::Timeline, children)];
+        ws.cue_lists.push(new_list(third, "Third", "T", rest));
+        let mut s = show(ws);
+        start(&mut s, 900);
+        s.run(1600);
+        go(&mut s);
+        s.render_only(BLOCK);
+        s.control_mut().tick();
+        assert!(s.control().is_behind());
+        if panics {
+            s.transport(TransportAction::Panic);
+        }
+        s.run(1600);
+        assert_eq!(playhead(&s, effects()), Some(id(12)), "{panics}");
+        go_on(&mut s, effects());
+        states(&s, &[(12, RUNS), (13, IDLE)]);
+    }
+}
+
 /// What one GO does falls on one sample though the work takes many calls while the device plays on: the
 /// sounds it starts first and last start together, just where the one it pauses stops.
 #[test]

@@ -26,7 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::cue::{ContinueMode, Cue, CueKind, TargetType};
 use crate::model::{CueId, Workspace};
 
+use super::list_target::Ask;
 use super::operations::StopHow;
+use super::run::{Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, Input, RunId};
 use super::{Ctx, CueEngine};
@@ -240,6 +242,18 @@ fn ends_a_sound(input: &Input) -> bool {
     )
 }
 
+/// What the auditions were given, as it is asked for: a start there is an audition's.
+fn as_audition(input: Input) -> Input {
+    match input {
+        Input::Each { inputs } => Input::Each {
+            inputs: inputs.into_iter().map(as_audition).collect(),
+        },
+        Input::Start { cue } => Input::AuditionStart { cue },
+        Input::Preview { cue } => Input::AuditionPreview { cue },
+        input => input,
+    }
+}
+
 /// `input` without the parts `keep` says no to.
 fn keep_parts(input: Input, keep: &impl Fn(&Input) -> bool) -> Option<Input> {
     match input {
@@ -376,14 +390,6 @@ fn unheard(out: Vec<Action>, cut: &BTreeSet<RunId>) -> Vec<Action> {
     left
 }
 
-/// Whether `action` sends a message.
-fn sends(action: &Action) -> bool {
-    match action {
-        Action::Audition { action, .. } => sends(action),
-        action => matches!(action, Action::SendOsc { .. } | Action::SendMidi { .. }),
-    }
-}
-
 /// Whether `action` stops a voice, at once or with a fade.
 fn stops_voice(action: &Action) -> bool {
     match action {
@@ -472,7 +478,8 @@ impl CueEngine {
             self.moment_at = self.moment_at.min(now);
         }
         self.clock = now;
-        if !stops(&input) {
+        // It holds while no voice begins, ends or moves that it does not know of.
+        if !stops(&input) && !matches!(kind(&input), Kind::Turn) && !matches!(input, Input::Tick) {
             self.ahead = None;
         }
         let mut out = Vec::new();
@@ -527,31 +534,7 @@ impl CueEngine {
         self.pressed = self.behind.then_some(next.at);
         self.again = next.again;
         self.with_auditions = self.needs_auditions(&next.input);
-        self.asked = self.starts_asked(&next.input);
         self.input = Some(next.input);
-    }
-
-    /// What `input` is to start by itself, each with the start of that cue.
-    fn starts_asked(&self, input: &Input) -> Vec<(Input, Input)> {
-        let by_go = |list| self.playhead(list);
-        let show = |cue| Input::Start { cue };
-        let audition = |cue| Input::AuditionStart { cue };
-        let start = match input {
-            Input::Each { inputs } => {
-                return inputs.iter().flat_map(|i| self.starts_asked(i)).collect();
-            }
-            Input::InShow(input) => return self.starts_asked(input),
-            Input::Start { .. } | Input::AuditionStart { .. } => Some(input.clone()),
-            Input::Go { list } | Input::StartList { list, .. } => by_go(*list).map(show),
-            Input::GoFrom { cue, .. } => Some(show(*cue)),
-            Input::AuditionGo { list } => by_go(*list).map(audition),
-            Input::AuditionGoFrom { cue, .. } => Some(audition(*cue)),
-            _ => None,
-        };
-        start
-            .map(|start| (input.clone(), start))
-            .into_iter()
-            .collect()
     }
 
     /// Works on the moment under way for as long as the call has room, and hands it out once done.
@@ -606,8 +589,6 @@ impl CueEngine {
     /// `held` as it may go out: without what a stop that waits covers and that begins, which stays until
     /// that has had its turn (`kept`), and without what has been heard already.
     fn sift(&mut self, ws: &Workspace, held: Vec<Action>) -> Vec<Action> {
-        // Voices may have changed since.
-        self.ahead = None;
         let held = if self.hushed.is_empty() {
             held
         } else {
@@ -643,10 +624,14 @@ impl CueEngine {
                 out.push(action);
             }
         }
-        if late.is_empty() {
-            return out;
+        let out = match late.is_empty() {
+            true => out,
+            false => without_unheard(out, &late),
+        };
+        if (out.iter()).any(|a| begins(a).is_some() || silences(a).is_some()) {
+            self.ahead = None;
         }
-        without_unheard(out, &late)
+        out
     }
 
     /// Whether the voice `action` begins or silences is of what `covers` says.
@@ -690,8 +675,6 @@ impl CueEngine {
         self.held = commands;
         out.extend::<Vec<Action>>(told);
         if self.held.len() >= HELD_MOST {
-            // Messages of it go out: it is not done twice.
-            self.asked.clear();
             let held = std::mem::take(&mut self.held);
             out.extend(self.sift(ws, held));
         }
@@ -745,8 +728,12 @@ impl CueEngine {
         // One that has been gone through and is still there is not carried out by a tick.
         let again = due.is_some() && self.gone_through == due.zip(at);
         self.gone_through = due.zip(at);
+        // What falls due with a stop is worked out before it, so that it is still covered.
+        let stops = self.waiting.front().is_some_and(|w| w.covers.is_some());
         match at {
-            Some(at) if at < until && !again => Some((self.arrived(Input::Tick), at)),
+            Some(at) if (at < until || stops && at == until) && !again => {
+                Some((self.arrived(Input::Tick), at))
+            }
             _ => match self.waiting.pop_front() {
                 Some(next) => {
                     if let Some(covers) = &next.covers {
@@ -792,15 +779,14 @@ impl CueEngine {
                     }
                     later.retain(|i| !self.goes_with_a_stop_of_all(i, &input, ws));
                     self.wait(std::mem::take(&mut later));
-                    let again = self.cut_short(ws, &input);
                     self.take_along(ws, &input);
                     let marker = Waiting {
                         again: true,
                         covers: Self::covers(&input),
                         ..self.arrived(input.clone())
                     };
-                    self.stop_show(ws, input, again, out);
-                    if self.waiting.iter().any(|w| !w.answer) {
+                    self.stop_show(ws, input, out);
+                    if self.is_left() {
                         self.queue(marker);
                     }
                 }
@@ -874,24 +860,27 @@ impl CueEngine {
     /// of the engine does that carries it out here.
     fn hush(&mut self, ws: &Workspace, stop: Input, out: &mut Vec<Action>) {
         let mut ahead = match self.ahead.take() {
-            Some(ahead) if !self.model_dirty => ahead,
-            _ => {
+            Some(ahead) => ahead,
+            None => {
                 let kept = std::mem::take(&mut self.kept);
                 // It does nothing of what waits: its cost must not grow with that.
                 let waiting = std::mem::take(&mut self.waiting);
                 let hushed = std::mem::take(&mut self.hushed);
                 let covered = std::mem::take(&mut self.covered);
-                let (todo, asked) = (self.todo.take(), std::mem::take(&mut self.asked));
+                let todo = self.todo.take();
                 let mut ahead = Box::new(self.clone());
                 ahead.held.splice(0..0, kept.iter().cloned());
                 ahead.kept_runs.clear();
                 (self.kept, self.waiting, self.hushed) = (kept, waiting, hushed);
-                (self.todo, self.asked, self.covered) = (todo, asked, covered);
+                (self.todo, self.covered) = (todo, covered);
                 ahead
             }
         };
         let mut did = Vec::new();
         let covers = Self::covers(&stop).unwrap_or_default();
+        // On the sample the moments have come to since.
+        ahead.last_now = ahead.last_now.max(self.last_now);
+        ahead.clock = self.clock;
         ahead.aside(ws, stop, &covers, &mut did);
         for action in did {
             let Some((_, run)) = silences(&action) else {
@@ -1029,39 +1018,35 @@ impl CueEngine {
         false
     }
 
-    /// The starts of the moment under way that `stop`, a stop of everything, cuts short and that do
-    /// something that is to last: they are done afresh behind it. Nothing of them has been handed out. One
-    /// that has come round again already has done all it does.
-    fn cut_short(&mut self, ws: &Workspace, stop: &Input) -> Vec<Input> {
-        let asked = std::mem::take(&mut self.asked);
-        if !self.in_moment {
-            return Vec::new();
-        }
-        let theirs = self.auditions.as_ref().and_then(|a| a.todo.as_ref());
-        let mut left = Vec::new();
-        for todo in self.todo.iter().chain(theirs) {
-            match todo {
-                Input::Each { inputs } => left.extend(inputs),
-                input => left.push(input),
+    /// What is due `by` then and on its way to something that outlives a stop of everything ([`Self::lasts`]), so
+    /// that the stop leaves it to go on from where it is: the runs that have still to act or to continue,
+    /// with the groups around them. One whose voice has begun is stopped like any other, and what it
+    /// continues into is started for it (the cues returned). A cue that has come round has done all it does.
+    fn on_the_way(&self, ws: &Workspace, by: SampleTime) -> (Vec<(CueId, Slot)>, Vec<CueId>) {
+        let (mut spared, mut next) = (BTreeSet::new(), Vec::new());
+        for (cue, slot) in self.slots.iter() {
+            let Slot::Active(run) = slot else { continue };
+            let due = run.stop_end.is_none() && run.next_deadline().is_some_and(|d| d <= by);
+            if !due || self.repeats.turns_of(*cue) >= 2 {
+                continue;
+            }
+            if !matches!(run.voice, Voice::None | Voice::Loaded) {
+                let continues = run.post_wait.is_some() || run.follow;
+                let after = (self.next_sibling(ws, *cue))
+                    .filter(|_| continues && self.chains_siblings(ws, *cue));
+                next.extend(after.filter(|after| self.lasts(ws, *after)));
+                continue;
+            }
+            let around = self.groups_around(ws, *cue);
+            let runs = |g: &&CueId| matches!(self.slots.get(g), Some(Slot::Active(_)));
+            let around: Vec<CueId> = around.iter().filter(runs).copied().collect();
+            if self.lasts(ws, *cue) || around.iter().any(|g| self.lasts(ws, *g)) {
+                spared.insert(*cue);
+                spared.extend(around);
             }
         }
-        let begun = asked
-            .into_iter()
-            .filter(|(input, _)| !left.contains(&input));
-        let again: Vec<Input> = (begun.map(|(_, start)| start))
-            .filter(|start| match start {
-                Input::Start { cue } => self.repeats.turns_of(*cue) < 2,
-                Input::AuditionStart { cue } => {
-                    (self.auditions.as_ref()).is_none_or(|a| a.repeats.turns_of(*cue) < 2)
-                }
-                _ => true,
-            })
-            .filter(|start| !self.goes_with_a_stop_of_all(start, stop, ws))
-            .collect();
-        if !again.is_empty() {
-            self.held.retain(|a| !sends(a));
-        }
-        again
+        let slot = |cue| self.slots.get(&cue).map(|slot| (cue, slot.clone()));
+        (spared.into_iter().filter_map(slot).collect(), next)
     }
 
     /// Drops what goes with `stop` of what waits and of what the moment under way has not applied.
@@ -1118,14 +1103,16 @@ impl CueEngine {
     }
 
     /// Carries out `input`, which stops or resets everything: what is due does not begin, and a voice
-    /// nobody has been told of is never heard. `again`: starts to do afresh behind it.
-    fn stop_show(
-        &mut self,
-        ws: &Workspace,
-        input: Input,
-        again: Vec<Input>,
-        out: &mut Vec<Action>,
-    ) {
+    /// nobody has been told of is never heard. What the moment under way had done stands, and what of it was
+    /// on its way to something that is to last goes on from there, unheard, behind the stop.
+    fn stop_show(&mut self, ws: &Workspace, input: Input, out: &mut Vec<Action>) {
+        let by = self.config.horizon(self.clock);
+        let (spared, next) = self.on_the_way(ws, by);
+        for (cue, _) in &spared {
+            self.slots.remove(cue);
+        }
+        let mut starts: Vec<Input> = next.into_iter().map(|cue| Input::Start { cue }).collect();
+        let mut theirs = Vec::new();
         let mut todo = vec![self.todo.take()];
         let mut held = std::mem::take(&mut self.kept);
         self.kept_runs.clear();
@@ -1135,17 +1122,28 @@ impl CueEngine {
             .filter_map(begins)
             .collect();
         self.short = false;
-        self.begun = None;
+        // An audition's GO has moved the playhead to it.
+        let begun = self.begun.take().filter(|cue| self.lasts(ws, *cue));
+        starts.extend(begun.map(|cue| Input::AuditionStart { cue }));
         if let Some(auditions) = &mut self.auditions {
             auditions.short = false;
-            todo.push(auditions.todo.take());
+            todo.push(auditions.todo.take().map(as_audition));
+            let next;
+            (theirs, next) = auditions.on_the_way(ws, by);
+            for (cue, _) in &theirs {
+                auditions.slots.remove(cue);
+            }
+            auditions.sparing = !theirs.is_empty();
+            starts.extend(next.into_iter().map(|cue| Input::AuditionStart { cue }));
             if let Some(side) = &mut auditions.side {
-                side.asks.clear();
-                side.begin = None;
+                side.asks.retain(|ask| matches!(ask, Ask::GoTo { .. }));
+                let begin = side.begin.take().map(|b| b.cue);
+                let begin = begin.filter(|cue| self.lasts(ws, *cue));
+                starts.extend(begin.map(|cue| Input::AuditionStart { cue }));
             }
         }
         // What the moment was to do and outlives the stop comes after it.
-        todo.extend(again.into_iter().rev().map(Some));
+        todo.extend(starts.into_iter().rev().map(Some));
         for input in todo.into_iter().flatten() {
             let arrived = self.arrived(input);
             self.waiting.push_front(arrived);
@@ -1156,6 +1154,17 @@ impl CueEngine {
         held.extend(did);
         held.append(&mut self.held);
         out.extend(unheard(held, &new));
+        // The moment that was cut had begun to go through what is due.
+        self.gone_through = None;
+        for (cue, slot) in spared {
+            self.slots.insert(cue, slot);
+        }
+        if let Some(auditions) = &mut self.auditions {
+            auditions.sparing = false;
+            for (cue, slot) in theirs {
+                auditions.slots.insert(cue, slot);
+            }
+        }
     }
 
     // ----- in one engine's part of a call -----

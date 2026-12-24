@@ -194,7 +194,13 @@ struct Side {
 
 impl Side {
     fn call(&mut self, input: Input, now: SampleTime) {
-        for action in self.engine.handle(&self.ws, input, now) {
+        let actions = self.engine.handle(&self.ws, input, now);
+        self.take(actions);
+    }
+
+    /// Does what the binary does with `actions`.
+    fn take(&mut self, actions: Vec<Action>) {
+        for action in actions {
             self.sent += usize::from(matches!(action, Action::SendOsc { .. }));
             if let Action::SetArmed { cue, armed } = action {
                 for list in &mut self.ws.cue_lists {
@@ -350,4 +356,155 @@ fn three_commands_end_as_they_do_with_nothing_waiting() {
     let at = |i: usize| i * step + (i * 7919) % step;
     let scripts = (0..n * n * n / step).map(at);
     all_the_same(scripts.map(|i| vec![i / n / n, i / n % n, i % n]));
+}
+
+/// A GO that does one thing after another that outlasts a stop, with sounds and acts on others between.
+fn show_of_acts(shape: usize, panic: f64, lists: bool) -> Workspace {
+    let on = |c: Cue| timed(c, 0.0, 0.0, ContinueMode::AutoContinue);
+    let target = Some(id(SOUND));
+    let message = || CueKind::Network {
+        destination: net_id(1),
+        address: "/lx/go".into(),
+        args: Vec::new(),
+        send: Default::default(),
+    };
+    let start_list = || CueKind::Start {
+        target: Some(two().as_target()),
+    };
+    let mut acts = vec![
+        sound(100),
+        cue(101, message()),
+        cue(102, start_list()),
+        cue(103, CueKind::Pause { target }),
+        cue(104, CueKind::Disarm { target }),
+        sound(105),
+        cue(
+            106,
+            CueKind::Target {
+                target: Some(id(ACTS)),
+                new_target: Some(id(HELD)),
+            },
+        ),
+        cue(107, start_list()),
+        memo(108),
+        cue(109, message()),
+        sound(110),
+    ];
+    let mut ws = show(panic);
+    ws.cue_lists[1].cues.insert(0, memo(150));
+    ws.cue_lists[1].cues.insert(1, sound(151));
+    // A list that an audition starts is dropped with it, its playhead where it was.
+    acts.retain(|c| lists || !matches!(c.id, x if x == id(102) || x == id(107)));
+    let first = match shape {
+        // One after another in the list.
+        0 => acts.into_iter().map(on).collect(),
+        // In a group, together.
+        1 => vec![on(cue(99, group(acts))), cue(98, message())],
+        // In a playlist: each after the one before.
+        2 => {
+            let mode = GroupMode::Playlist {
+                loop_: false,
+                shuffle: false,
+            };
+            let silent = |c: &Cue| !matches!(c.kind, CueKind::Audio { .. });
+            let children = acts.into_iter().filter(silent).collect();
+            vec![cue(99, CueKind::Group { mode, children })]
+        }
+        // Through a Start of the first of them, each a group's pre-wait and a sound's continue away.
+        _ => {
+            let mut all: Vec<Cue> = acts.into_iter().map(on).collect();
+            all.insert(
+                0,
+                cue(
+                    99,
+                    CueKind::Start {
+                        target: Some(id(100)),
+                    },
+                ),
+            );
+            all
+        }
+    };
+    ws.cue_lists[0].cues = first;
+    ws
+}
+
+/// Stop All, Hard Stop All, Panic and Reset All, which act there and then, at every slice of the moment
+/// they cut: what it had done stands and is done once, what is to last and it had not come to is done
+/// once, and nothing sounds.
+#[test]
+fn a_moment_cut_anywhere_has_done_all_that_lasts_once() {
+    let heads = |s: &Side| [list(), two()].map(|l| s.engine.playhead(l));
+    let mut cuts = 0;
+    let stops = [
+        (Input::StopAll, 0.0),
+        (Input::HardStopAll, 0.0),
+        (Input::Panic, 0.0),
+        (Input::Panic, 0.5),
+        (Input::ResetAll, 0.0),
+    ];
+    let (go, audition) = (
+        Input::Go { list: list() },
+        Input::AuditionGo { list: list() },
+    );
+    for n in 0..16 {
+        let (shape, go) = (n % 4, if n % 8 < 4 { &go } else { &audition });
+        let lookahead = if n < 8 { 0 } else { 20 };
+        for (stop, panic) in &stops {
+            let ws = show_of_acts(shape, *panic, matches!(go, Input::Go { .. }));
+            let mut engine = CueEngine::new(EngineConfig::new(RATE, lookahead, 1).unwrap());
+            engine.set_edit_cross_check(false);
+            let mut done = Side {
+                ws,
+                engine,
+                sent: 0,
+            };
+            done.call(Input::Tick, 0);
+            done.call(Input::Start { cue: id(SOUND) }, 1);
+            let mut cut = done.clone();
+            done.call(go.clone(), 10);
+            done.catch_up(10);
+            let sent = done.sent;
+            done.call(stop.clone(), 11);
+            done.catch_up(11);
+            // Past the fade of a panic.
+            done.call(Input::Tick, 2000);
+            cut.engine.set_call_work(1);
+            cut.call(go.clone(), 10);
+            // Every slice.
+            while cut.engine.is_behind() {
+                cuts += 1;
+                let mut it = cut.clone();
+                let told = it.engine.handle(&it.ws, stop.clone(), 11);
+                let begun = |out: &[Action]| {
+                    let begins = |a: &&Action| match a {
+                        Action::Audition { action, .. } => {
+                            matches!(**action, Action::StartVoice { .. })
+                        }
+                        a => matches!(a, Action::StartVoice { .. }),
+                    };
+                    out.iter().filter(begins).count()
+                };
+                assert_eq!(begun(&told), 0, "{shape} {stop:?} slice {cuts}");
+                it.take(told);
+                while it.engine.is_behind() {
+                    let out = it.engine.handle(&it.ws, Input::Tick, 11);
+                    assert_eq!(begun(&out), 0, "{shape} {stop:?} slice {cuts}");
+                    it.take(out);
+                }
+                let what = format!("{shape} {go:?} {stop:?} slice {cuts}");
+                it.call(Input::Tick, 2000);
+                it.catch_up(2000);
+                assert_eq!(it.looks(), done.looks(), "{what}");
+                assert_eq!(heads(&it), heads(&done), "{what}");
+                assert_eq!(it.sent, sent, "{what}: messages");
+                let left: Vec<_> = (it.engine.cue_states())
+                    .filter(|(_, state)| state.is_active())
+                    .collect();
+                assert!(!it.engine.has_active_cues(), "{what}: {left:?}");
+                cut.call(Input::Tick, 10);
+            }
+        }
+    }
+    assert!(cuts > 100, "{cuts}");
 }
