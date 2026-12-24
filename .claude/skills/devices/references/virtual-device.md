@@ -35,7 +35,7 @@ A build without the feature has no such option: a usage error, exit 2. Test-only
 
 ## Differences from a show engine (on purpose)
 
-- OSC listeners stay off (test engines run side by side and would race for port 53000).
+- OSC listeners stay off, a workspace's own ports too (test engines run side by side and would race for port 53000), unless the engine is started with `--virtual-osc` (skill `engine-lifecycle`).
 - The engine never keeps the computer awake (no power assertion).
 
 ## Tests

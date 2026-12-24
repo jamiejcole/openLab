@@ -65,7 +65,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Reach is read from the addresses before handling. Un-prefixed messages, `/version`, `/workspaces` and undecodable packets reach every doc. `/workspace/{id}` reaches docs whose copy or list entry matches, else every not-ready doc (its name may be unknown yet). A bundle or TCP read waits whole if any message in it must.
 - Order is kept: input never overtakes earlier waiting input from the same peer, nor earlier waiting input reaching a doc it reaches. A TCP close waits behind its input.
 - TCP reads are decoded as they are taken (in order), at the full frame limit, and wait as whole frames; a read that ends no frame waits for nothing. Frames of a peer that may ask in no ready doc, or has input waiting, wait for every copy, and a peer that may not ask yet gets its 4 KiB limit applied as they are handled, with the right copies.
-- Held input is bounded (`MAX_HELD_INPUTS`, 16 MiB, each held frame counted as its bytes plus `HELD_FRAME_COST`, since every frame is its own allocation); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
+- Held input is bounded (`MAX_HELD_INPUTS` inputs and `MAX_HELD_INPUT_BYTES`, 16 MiB, each held frame counted as its bytes plus `HELD_FRAME_COST`, since every frame is its own allocation); past it input stays in the queues (datagrams beyond the UDP queue are dropped, `udp_dropped`).
 - One TCP connection holds at most 64 KiB of frames besides its largest one (`MAX_HELD_BYTES_PER_PEER`; each frame counts its length plus `HELD_FRAME_COST`, so thousands of tiny frames hit it too): held input is replayed in arrival order, so a flooding peer would otherwise put a console's `/connect` behind tens of thousands of its messages. The cap falls between frames, so a message up to the 1 MiB frame limit, and what follows it within the cap, is never cut.
 - A frame that was begun while input was held and finished live meets the 4 KiB limit of a stranger when it is handled, like a held one. Bound per connection: 64 KiB plus one 1 MiB frame held, plus the 1 MiB frame its decoder may have under way.
 - Frames past it are dropped whole, counted in `inputs_dropped`, and the connection closed with one log line, so the peer learns of the loss rather than missing messages on a stream it trusts; frames held before them are handled, nothing after them is.
@@ -85,8 +85,8 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 |---|---|---|
 | `/go` | none; a non-string argument is ignored | `transport go` on the list |
 | `/go "3"` | string: a cue number | `transport go_from`: playhead moves to the cue, then GO. `error` and nothing sent if no such cue, empty string, or cue inside a group |
-| `/stop` | none | `transport stop_all`: every cue and preview at once |
-| `/hardStop` | none | `transport hard_stop_all`; the engine maps it to the same input as `stop_all` (stop-all has no fade-out). The variants stay apart so a future fading stop can differ |
+| `/stop` | none | `transport stop_all`: every cue and preview at once; their effects ring out |
+| `/hardStop` | none | `transport hard_stop_all`: as `/stop`, and what the effects still sound is cut too |
 | `/panic` | none | `transport panic`: all cues fade out over the panic duration, a second panic stops everything |
 | `/pause`, `/resume` | none | `transport pause_all` / `resume_all` |
 | `/reset` | none | `transport reset_all`: stop all, reset every cue, every list's playhead to its first cue (OSC dictionary pp. 409-412; all lists, pp. 97-98) |
@@ -95,7 +95,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/select/next`, `/select/previous` | none | same as `/playhead/...` |
 | `/cue/{number}/start` | none | `transport start` |
 | `/cue/{number}/stop` | none | `transport stop` at once, ignoring the cue's own fade-out (QLab-confirmed) |
-| `/cue/{number}/hardStop` | none | `transport hard_stop` |
+| `/cue/{number}/hardStop` | none | `transport hard_stop`: as `stop`, its effects cut |
 | `/cue/{number}/panic` | none | `transport panic_cue`: the cue and its contents fade over the panic duration; nothing else |
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
