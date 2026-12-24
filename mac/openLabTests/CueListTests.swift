@@ -5132,7 +5132,7 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertFalse(wc.inspector.emptyLabel.isHidden)
     }
 
-    /// A list switch while a click's `set_playhead` is unanswered: the new list is followed once it is.
+    /// A list switch while a click's `set_playhead` is unanswered: the new list is followed at once.
     func testAListSwitchWithinARoundTripOfAClickFollowsTheNewList() async throws {
         try await threeCues()
         let other = try await addOtherList(playheadOn: true)

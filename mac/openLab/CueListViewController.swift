@@ -1370,7 +1370,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     private var seenHead: ModelID?
     /// The selection did not follow a playhead move because of `isTextEditing` or a `FollowHold`.
     private(set) var followHeld = false
-    /// What was held is the selection of a list just shown, which goes to its playhead unlocked too.
+    /// What was held is the selection of a list just shown or loaded anew, which goes to its playhead
+    /// unlocked too.
     private var shownListHeld = false
     private var followHolds = Set<FollowHold>()
     /// Whether the left mouse button is down as a key arrives (tests: the mouse they stand in for).
