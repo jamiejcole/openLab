@@ -3183,8 +3183,6 @@ impl Run {
                     Input::StartList {
                         list,
                         room: MAX_CART_LOADS,
-                        // Sometimes from a cue that stood by before.
-                        stood_by: (s.b % 8 == 7).then(|| self.engine.playhead(list)),
                     }
                 } else {
                     Input::Go { list }
