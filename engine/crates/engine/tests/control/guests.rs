@@ -35,6 +35,9 @@ use openlab_engine::net::collab::{
 use crate::common::{Env, env};
 use crate::show::*;
 
+#[path = "guests/stills.rs"]
+mod stills;
+
 const EDIT: CollabRights = CollabRights {
     view: true,
     edit: true,

@@ -731,6 +731,18 @@ pub enum Request {
     ListShowFiles {
         kind: crate::ShowFileKind,
     },
+    /// The small picture of a Video cue's file, for a guest (NET-06), which has no such file: a
+    /// still, or a movie's first frame. Answers `cue_still` with the piece of its pixels that
+    /// begins at byte `from`; the next is asked for once that is there. Its own app is refused
+    /// (`unsupported`): it reads the file. Workspace-bound.
+    CueStill {
+        cue: CueId,
+        /// The still the asker has: if it is the cue's, the answer says so without pixels.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        have: Option<String>,
+        /// A multiple of [`crate::STILL_PIECE_BYTES`].
+        from: u32,
+    },
     /// Send the full state again (after a `revision` or `seq` gap).
     Snapshot,
     /// The waveform of an Audio cue's file (AUD-14): min/max peaks of each file channel over file
@@ -1108,6 +1120,17 @@ impl ClientMessage {
             {
                 Err(ProtocolError::OutOfRange {
                     field: "request.cues",
+                })
+            }
+            Self::Request {
+                request: Request::CueStill { have, from, .. },
+                ..
+            } if have.as_deref().is_some_and(|id| !crate::is_still_id(id))
+                || *from as usize >= crate::MAX_STILL_BYTES
+                || !(*from as usize).is_multiple_of(crate::STILL_PIECE_BYTES) =>
+            {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.from",
                 })
             }
             Self::Request {

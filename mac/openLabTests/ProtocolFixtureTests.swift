@@ -209,6 +209,28 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(cut)
     }
 
+    /// NET-06: the picture of a remote show's file, asked for and told; one that is here already comes without
+    /// pixels.
+    func testCueStillRequestAndResultMatchTheFixtures() throws {
+        let name = "00112233445566778899aabbccddeeff"
+        for (file, have, from) in [("request_cue_still", name as String?, 0), ("request_cue_still_next", nil, 12_000)] {
+            guard
+                case .request(_, .cueStill(_, let gotHave, let gotFrom)) = try JSONDecoder().decode(
+                    ClientMessage.self, from: Data(try Fixtures.text("client", file).utf8))
+            else { return XCTFail(file) }
+            XCTAssertEqual(gotHave, have, file)
+            XCTAssertEqual(gotFrom, UInt32(from), file)
+        }
+        for (file, bytes) in [("result_cue_still", [255, 0, 0, 255, 0, 0, 128, 128]), ("result_cue_still_same", [])] {
+            guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", file)),
+                case .cueStill(let piece)? = ok.data
+            else { return XCTFail(file) }
+            XCTAssertEqual(piece.still, name, file)
+            XCTAssertEqual([piece.width, piece.height], [2, 1], file)
+            XCTAssertEqual(piece.bytes, Data(bytes as [UInt8]), file)
+        }
+    }
+
     /// A transport answer names the runtime `seq` once the action was handled.
     func testTransportResultCarriesTheRuntimeSeq() throws {
         guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", "result_transport")),

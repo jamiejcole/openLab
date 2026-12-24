@@ -730,6 +730,14 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 kind: ShowFileKind::Audio,
             },
         ),
+        (
+            "cue_still",
+            Request::CueStill {
+                cue: cue_id(1),
+                have: Some("00112233445566778899aabbccddeeff".into()),
+                from: 0,
+            },
+        ),
     ]
 }
 
@@ -740,6 +748,14 @@ fn collab_key(n: u8) -> CollabKey {
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
 fn request_variants() -> Vec<(&'static str, Request)> {
     vec![
+        (
+            "cue_still_next",
+            Request::CueStill {
+                cue: cue_id(1),
+                have: None,
+                from: 12_000,
+            },
+        ),
         (
             "open_restore",
             Request::Open {
@@ -2089,6 +2105,27 @@ fn fixtures() -> Vec<(String, Sample)> {
             }),
         }),
     );
+    for (name, pixels) in [
+        ("result_cue_still", "/wAA/wAAgIA="),
+        ("result_cue_still_same", ""),
+    ] {
+        add(
+            name,
+            server(ServerMessage::Result {
+                id: rid(3),
+                outcome: Outcome::Ok(OkBody {
+                    revision: None,
+                    data: Some(ResultData::CueStill(Box::new(StillPiece {
+                        still: "00112233445566778899aabbccddeeff".into(),
+                        width: 2,
+                        height: 1,
+                        from: 0,
+                        pixels: pixels.into(),
+                    }))),
+                }),
+            }),
+        );
+    }
     add(
         "result_hosts",
         server(ServerMessage::Result {
@@ -7257,6 +7294,16 @@ fn arb_request() -> impl Strategy<Value = Request> {
         Just(Request::FindShows),
         prop_oneof![Just(ShowFileKind::Audio), Just(ShowFileKind::Video)]
             .prop_map(|kind| Request::ListShowFiles { kind }),
+        (
+            any::<u128>(),
+            proptest::option::of("[0-9a-f]{32}"),
+            0..34u32
+        )
+            .prop_map(|(cue, have, piece)| Request::CueStill {
+                cue: CueId(uuid::Uuid::from_u128(cue)),
+                have,
+                from: piece * 12_000,
+            }),
         any::<bool>().prop_map(|on| Request::SetSharing { on }),
         (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
             Request::SetGuestRights {
@@ -8171,6 +8218,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("request snapshot", Watch),
         ("request sequence_span", Watch),
         ("request waveform", Watch),
+        ("request cue_still", Watch),
         ("request set_selection", Watch),
         ("request list_patch_mappings", Watch),
         ("request list_route_displays", Watch),

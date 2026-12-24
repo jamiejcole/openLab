@@ -21,9 +21,10 @@ private final class Computer {
     private var next: (processes: SystemEngineProcesses, pid: Int32)?
 
     /// `finder`: the loopback port by which it finds the shows of the computers that have the same one.
-    init(_ name: String, finder: UInt16? = nil) async throws {
+    /// `displays`: its virtual displays, with which it has a stage host.
+    init(_ name: String, finder: UInt16? = nil, displays: String? = nil) async throws {
         self.name = name
-        engine = try await TestEngine.start(collaboration: name, finder: finder)
+        engine = try await TestEngine.start(displays: displays, collaboration: name, finder: finder)
         let url = engine.infoURL
         let session = EngineSession(transport: wire, infoProvider: { EngineConnectionInfo.load(from: url) })
         app = AppController(session: session)
@@ -2027,4 +2028,251 @@ final class RemoteShowTests: XCTestCase {
 extension EngineClient {
     /// Returns once the engine has answered something asked now: what was sent before has been.
     fileprivate func sendAndWait() async { _ = await send { .request(id: $0, .listDevices) } }
+}
+
+/// The picture of a Video cue's file as a computer that joined the show sees it: the real stage host on the show
+/// computer makes it.
+extension RemoteShowTests {
+    private static let movie: ModelID = "00000000-0000-0000-0000-0000000000a1"
+    private static let still: ModelID = "00000000-0000-0000-0000-0000000000a2"
+    private static let card: ModelID = "00000000-0000-0000-0000-0000000000a3"
+
+    /// The Video show with its media made, open on Booth and joined from Laptop with View alone.
+    private func joinedVideo(control: Bool = false) async throws -> (
+        host: WorkspaceWindowController, remote: WorkspaceWindowController, media: URL
+    ) {
+        booth.end()
+        booth = try await Computer("Booth", displays: "V1:1920x1080")
+        var media: URL!
+        let doc = try await booth.engine.open("Video") { folder in
+            media = folder.appendingPathComponent("media", isDirectory: true)
+            try writeTestMedia(media.appendingPathComponent("clip.mov"), seconds: 4)
+            try writeTestMedia(media.appendingPathComponent("still.png"), seconds: 0)
+            try writeTestMedia(media.appendingPathComponent("card.jpg"), seconds: 0)
+        }
+        await assertEventually { self.booth.app.windows[doc]?.store.model != nil }
+        let host = try XCTUnwrap(booth.app.windows[doc])
+        booth.key = host.window
+        let (address, code) = try await booth.share(host)
+        await laptop.connect(address, code)
+        let remote = try await laptop.remoteWindow()
+        if control { try await give(host, edit: false, control: true, seenBy: remote) }
+        await assertEventually("the files are read") {
+            try? await self.booth.engine.advance(seconds: 0)
+            return [Self.movie, Self.still, Self.card].allSatisfy { remote.store.mediaDurations[$0]?.picture != nil }
+        }
+        return (host, remote, media)
+    }
+
+    /// Selects the cue in the window and opens its Geometry tab.
+    private func geometry(_ cue: ModelID, _ wc: WorkspaceWindowController, tab: String = "geometry") async {
+        wc.cueList.selectAsUser([cue])
+        await assertEventually("the inspector shows the cue") { wc.inspector.cue?.id == cue }
+        wc.inspector.tabBar.buttons.first { $0.tabID == tab }?.performClick(nil)
+        XCTAssertEqual(wc.inspector.tabView.selectedTabViewItem?.identifier as? String, tab)
+    }
+
+    /// The colours of the picture's quarters, each by the card colour it is nearest to: the test card's top left
+    /// is red, then green, blue and yellow.
+    private func quarters(_ image: NSImage?) throws -> [String] {
+        let whole = try XCTUnwrap(image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        let rep = NSBitmapImageRep(cgImage: whole)
+        return [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)].map { x, y in
+            let at = (Int(x * Double(rep.pixelsWide)), Int(y * Double(rep.pixelsHigh)))
+            guard let c = rep.colorAt(x: at.0, y: at.1)?.usingColorSpace(.sRGB) else { return "none" }
+            switch (c.redComponent > 0.6, c.greenComponent > 0.6, c.blueComponent > 0.6) {
+            case (true, false, false): return "red"
+            case (false, true, false): return "green"
+            case (false, false, true): return "blue"
+            case (true, true, false): return "yellow"
+            default: return "other"
+            }
+        }
+    }
+
+    private static let cardQuarters = ["red", "green", "blue", "yellow"]
+
+    /// Flow 1, still image: the outline named by the file first, then the picture where the host has it.
+    func testStills1AStillImagesPictureFollowsItsOutlineWhereTheHostHasIt() async throws {
+        let (host, remote, _) = try await joinedVideo()
+        await geometry(Self.still, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        XCTAssertNil(preview.image, "first the outline")
+        XCTAssertEqual(preview.label, "still.png")
+        await assertEventually("the picture") { preview.image != nil }
+        XCTAssertEqual(try quarters(preview.image), Self.cardQuarters)
+        await geometry(Self.still, host)
+        let own = host.inspector.geometry.thumbnail
+        await assertEventually("the host's own") { own.image != nil }
+        XCTAssertEqual(preview.picture, own.picture)
+        XCTAssertEqual(preview.geometry, own.geometry)
+        XCTAssertEqual(preview.stage, own.stage)
+    }
+
+    /// Flow 2, movie and Fade: the movie's first frame on its own tab, and on that of a Fade aimed at it.
+    func testStills2AMovieAndTheFadeAimedAtItShowItsFirstFrame() async throws {
+        let (host, remote, _) = try await joinedVideo()
+        await geometry(Self.movie, remote)
+        await assertEventually("the first frame") { remote.inspector.geometry.thumbnail.image != nil }
+        XCTAssertEqual(try quarters(remote.inspector.geometry.thumbnail.image), Self.cardQuarters)
+        host.cueList.selectAsUser([Self.movie])
+        let made = await host.editor.add(.fade)
+        let id = try XCTUnwrap(made)
+        await assertEventually("the Fade aims at the movie") {
+            remote.store.model?.cue(id)?.raw["kind"]?["target"]?.stringValue == Self.movie.raw
+        }
+        await geometry(id, remote, tab: "fadeGeometry")
+        await assertEventually("on the Fade's tab") { remote.inspector.fadeGeometry.thumbnail.image != nil }
+        XCTAssertEqual(try quarters(remote.inspector.fadeGeometry.thumbnail.image), Self.cardQuarters)
+    }
+
+    /// Flow 3, playing: the movie plays on the host's stage; its first frame appears here and stays, and the
+    /// host's cue plays on.
+    func testStills3APlayingMovieShowsItsFirstFrameAndPlaysOn() async throws {
+        let (host, remote, _) = try await joinedVideo()
+        let started = await host.store.transport(.start(cue: Self.movie))
+        guard case .success = started else { return XCTFail("\(started)") }
+        try await booth.engine.advance(seconds: 1)
+        await geometry(Self.movie, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        await assertEventually("the first frame") { preview.image != nil }
+        let first = preview.image
+        try await booth.engine.advance(seconds: 1)
+        XCTAssertTrue(preview.image === first, "it stays still")
+        XCTAssertEqual(host.store.cueStates[Self.movie]?.state, .running)
+    }
+
+    /// Flow 4, stepping quickly: no cue is shown another's picture, and the last one's appears.
+    func testStills4SteppingQuicklyNeverShowsAWrongPicture() async throws {
+        let (_, remote, _) = try await joinedVideo()
+        await geometry(Self.movie, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        for _ in 0..<16 {
+            for cue in [Self.still, Self.card, Self.movie] {
+                let before = remote.inspector.remoteStills.count
+                remote.cueList.selectAsUser([cue])
+                if before == 0 { XCTAssertNil(preview.image, "nothing of the cue before") }
+                XCTAssertLessThanOrEqual(remote.inspector.remoteStills.unanswered, RemoteStills.mostUnanswered)
+            }
+        }
+        remote.cueList.selectAsUser([Self.card])
+        await assertEventually("the last cue's picture") {
+            preview.image != nil && preview.label == "card.jpg"
+        }
+    }
+
+    /// Flow 5, a narrow window: the preview hides, and shows its picture again once there is room.
+    func testStills5ThePictureReturnsWhenANarrowWindowIsWidened() async throws {
+        let (_, remote, _) = try await joinedVideo()
+        await geometry(Self.still, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        await assertEventually("the picture") { preview.image != nil }
+        let window = try XCTUnwrap(remote.window)
+        let wide = window.frame
+        // Narrower than the window's least: only the tab is.
+        let tab = try XCTUnwrap(remote.inspector.tabView.selectedTabViewItem?.view)
+        let size = tab.frame.size
+        tab.setFrameSize(NSSize(width: GeometryControls.leftWidth + GeometryControls.middleWidth, height: size.height))
+        tab.layoutSubtreeIfNeeded()
+        XCTAssertTrue(preview.isHidden)
+        tab.setFrameSize(size)
+        window.setFrame(wide, display: false)
+        window.contentView?.layoutSubtreeIfNeeded()
+        tab.layoutSubtreeIfNeeded()
+        XCTAssertFalse(preview.isHidden)
+        XCTAssertNotNil(preview.image)
+        XCTAssertTrue(preview.bounds.contains(preview.stageRect), "not clipped")
+    }
+
+    /// Flows 6 and 7, the file on the host: missing, the outline with its name; put back, the picture; replaced
+    /// under its name, the new picture once another cue was selected and this one again.
+    func testStills6And7AMissingFileIsAnOutlineAndAReplacedOneItsNewPicture() async throws {
+        let (_, remote, media) = try await joinedVideo()
+        let (file, away) = (media.appendingPathComponent("still.png"), media.appendingPathComponent("away.png"))
+        await geometry(Self.still, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        await assertEventually("the picture") { preview.image != nil }
+        try FileManager.default.moveItem(at: file, to: away)
+        await assertEventually("it is missing") {
+            try? await self.booth.engine.advance(seconds: 0)
+            return (remote.store.problems[Self.still] ?? []).contains { $0.type == "media_missing" }
+        }
+        await assertEventually("the outline") { preview.image == nil && preview.label == "still.png" }
+        try FileManager.default.moveItem(at: away, to: file)
+        await assertEventually("it is back") {
+            try? await self.booth.engine.advance(seconds: 0)
+            return preview.image != nil
+        }
+
+        remote.cueList.selectAsUser([Self.card])
+        let plain = NSImage(size: NSSize(width: 200, height: 100), flipped: false) { rect in
+            NSColor.black.setFill()
+            rect.fill()
+            return true
+        }
+        let tiff = try XCTUnwrap(plain.tiffRepresentation)
+        let png = try XCTUnwrap(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+        try png.write(to: file, options: .atomic)
+        await assertEventually("the host has seen it") {
+            try? await self.booth.engine.advance(seconds: 0)
+            return remote.store.mediaDurations[Self.still]?.picture?.width != 288
+        }
+        remote.cueList.selectAsUser([Self.still])
+        await assertEventually("the new picture") {
+            (try? self.quarters(preview.image)) == Array(repeating: "other", count: 4)
+        }
+    }
+
+    /// Flow 8, the link drops: the outline and the usual banner, and the picture once it is back.
+    func testStills8ALinkDroppedOnTheWayLeavesNoHalfPicture() async throws {
+        let (_, remote, _) = try await joinedVideo()
+        await geometry(Self.still, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        try link(remote, up: false)
+        await assertEventually("the banner") { remote.store.isLinkDown && remote.inspector.mediaFrameTask == nil }
+        XCTAssertNil(preview.image)
+        XCTAssertEqual(preview.label, "still.png")
+        try link(remote, up: true)
+        await assertEventually("the picture") { preview.image != nil }
+        XCTAssertEqual(try quarters(preview.image), Self.cardQuarters)
+    }
+
+    /// Flow 9, Show Mode on the host, the inspector in a window of its own as it is hidden otherwise: a cue seen
+    /// before keeps its picture, one never seen shows its outline until Show Mode is left.
+    func testStills9InShowModeOnlyPicturesAlreadyThereAreShown() async throws {
+        let (host, remote, _) = try await joinedVideo()
+        remote.popOutInspector(present: false)
+        await geometry(Self.still, remote)
+        let preview = remote.inspector.geometry.thumbnail
+        await assertEventually("the picture") { preview.image != nil }
+        _ = await host.store.client.send { .request(id: $0, .setShowMode(on: true)) }
+        await assertEventually { remote.store.isShowModeThere }
+        remote.cueList.selectAsUser([Self.card])
+        await remote.inspector.mediaFrameTask?.value
+        XCTAssertNil(preview.image)
+        XCTAssertEqual(preview.label, "card.jpg")
+        remote.cueList.selectAsUser([Self.still])
+        XCTAssertNotNil(preview.image, "seen before")
+        remote.cueList.selectAsUser([Self.card])
+        _ = await host.store.client.send { .request(id: $0, .setShowMode(on: false)) }
+        await assertEventually("the picture made now") { preview.image != nil }
+        XCTAssertEqual(try quarters(preview.image), Self.cardQuarters)
+    }
+
+    /// Flow 10, a picture on its way: GO and Stop act at once. How long they wait on a slow network is told in
+    /// bytes by the Windows app's test of the same engines.
+    func testStills10GoAndStopActWithAPictureOnItsWay() async throws {
+        let (host, remote, _) = try await joinedVideo(control: true)
+        await geometry(Self.still, remote)
+        XCTAssertNotNil(remote.inspector.mediaFrameTask, "it is on its way")
+        try laptop.pressSpace()
+        await assertEventually("GO") { host.store.cueStates.values.contains { $0.state == .running } }
+        try laptop.pressEscape()
+        try laptop.pressEscape()
+        await assertEventually("Stop") {
+            try? await self.booth.engine.advance(seconds: 0.1)
+            return !host.store.cueStates.values.contains { $0.state == .running }
+        }
+        await assertEventually("the picture") { remote.inspector.geometry.thumbnail.image != nil }
+    }
 }

@@ -1,6 +1,6 @@
 # Collaboration in the macOS app (NET-06)
 
-The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992, Q1997 to Q2008 and Q2030 to Q2039.
+The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992, Q1997 to Q2008, Q2030 to Q2039, Q2045 and Q2046.
 Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
 
 ## Must not break
@@ -27,6 +27,8 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - `OthersCell`: who else has a row's cue selected, a last column of the cue list that is there only while `othersHere` (`CueListViewController.othersChanged` adds and removes it). It is not in `CueListViewController.columns`.
   - `WorkspaceWindowController.tellSelection` tells the others what is selected in the window with the keys: only while there are any, when it changed, one telling at a time. `selectionMoved` and `othersChanged` of the store call it.
 - **A GO starts the cue that was seen.** `WorkspaceStore.seenHead` holds the cue that stood by before another computer moved the playhead, for 0.3 s, then the cue it is on; `AppController.go` sends `goFrom` it, in a remote window too, where this Mac's own moves come back as a guest's and are told apart by `ownMoves`. The engine remembers no move. Any move or GO of the operator's own ends that (`playheadPressed`), or a click and Space would start the cue before the one clicked.
+- `RemoteStills` (one for each inspector, 32 pictures): the picture of a Video cue's file in the Geometry previews, asked for piece by piece (`cue_still`) by `loadRemoteStill`, which `loadMediaFrame` calls for a remote show, and drawn once whole. Its key holds all that makes it ask again: the cue, its file and probe, a missing file, the link and Show Mode; a Geometry tab coming into view clears it.
+  - A cancelled fetch asks for nothing more, but its last request still counts among the 2 unanswered ones until its answer comes, so stepping through cues never has a request refused.
 - `ShowFilesWindowController` (`WorkspaceWindowController.showFiles`, opened by `chooseShowFile` from every way to choose a cue's file, list windows included): the show computer's `show_files` in a window laid out as Find Missing Files, never an open panel. `filesRefusal` says why nothing can be chosen (Edit, Show Mode, the link, no show folder); it greys Choose (`syncFileButtons`, its tip) and the open window alike.
   - A list that could not be used for a while (`isStale`) is read again before it can be. The choice is an ordinary `media` edit with the path as listed: the show computer checks it again, and `file_outside_show` then means that the file has gone since.
   - Lengths come from `mediaDurations` of the cues that have the file; nothing is asked for them.
@@ -49,7 +51,7 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
   - Nothing of this Mac is shown in place of that computer's: `WorkspaceSettingsModel.refreshRemote` asks only where the patches play, `refreshRemoteOutputs` only the routes' displays, by name. Both are asked every 3 s while the window shows (`followElsewhere`), as the show computer does not tell them by itself.
   - `listDevices` answers nothing for such a show. The inspector's output-format line says there only that the device is not connected; its outputs and rate are not told.
 - The mode (`document`) and the rights it holds back (`remote_show`, with `given`) are told one after the other. Every reason goes by `isShowModeThere`, either of the two, so that none is wrong in between.
-- Save needs Edit and a show that has a file. A cue's file is chosen from the show's folder (`ShowFilesWindowController`, below); a drop is refused (`refusesFiles`); a file from outside that folder cannot be cleared (`clearRefusal`), as it could not be chosen again; the file is named, a picture is its named outline (`previewLabel`).
+- Save needs Edit and a show that has a file. A cue's file is chosen from the show's folder (`ShowFilesWindowController`, below); a drop is refused (`refusesFiles`); a file from outside that folder cannot be cleared (`clearRefusal`), as it could not be chosen again; the file is named, also in a Geometry preview until its picture is there (`previewLabel`).
 - Its stages, status, overrides and logs never feed anything about this Mac (backstop, Override Controls, Logs page).
 - Cues with files copied from it are not pasted into another show (`isForeignFiles`).
 

@@ -1235,6 +1235,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     case sharedShows([SharedShow])
     /// The files a cue of a remote show can be given, each by its path in the show folder. `cut`: there are more.
     case showFiles([String], cut: Bool)
+    /// A part of the small picture of a remote show's cue's file.
+    case cueStill(StillPiece)
     /// The computers whose shows this one has joined, the latest first.
     case hosts([CollabHost])
     /// The shows found on the local network by now, and how the search goes.
@@ -1324,6 +1326,7 @@ enum ResultData: Sendable, Equatable, Decodable {
             self = .showFiles(
                 try c.decode([String].self, forKey: "files"),
                 cut: try c.decodeIfPresent(Bool.self, forKey: "cut") ?? false)
+        case "cue_still": self = .cueStill(try StillPiece(from: decoder))
         case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
         case "found_shows":
             self = .foundShows(

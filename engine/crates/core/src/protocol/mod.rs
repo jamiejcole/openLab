@@ -30,7 +30,8 @@ pub const MAX_SHOWN_SELECTION: usize = 200;
 /// 6: `go`, `go_from`, `start` and `preview` carry `audition`; an engine that ignored it would
 /// start the cue in the show.
 /// 7: a new computer waits until it is let in (`join_waiting`, `answer_guest`).
-pub const PROTOCOL_VERSION: u32 = 7;
+/// 8: a guest asks for the picture of a cue's file (`cue_still`).
+pub const PROTOCOL_VERSION: u32 = 8;
 
 /// Longest frame the engine reads from a client. Commands and requests are small; a big paste is
 /// well under this. Decoding buffers a frame several times over, so the limit bounds the memory

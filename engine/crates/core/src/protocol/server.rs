@@ -556,6 +556,8 @@ pub enum ResultData {
     SharedShows { shows: Vec<SharedShow> },
     /// Answer to `list_show_files`. Boxed, as the reports are.
     ShowFiles(Box<crate::ShowFiles>),
+    /// Answer to `cue_still`.
+    CueStill(Box<crate::StillPiece>),
     /// Answer to `list_hosts`: the computers whose shows this one has joined, the latest first.
     Hosts {
         hosts: Vec<crate::settings::CollabHost>,

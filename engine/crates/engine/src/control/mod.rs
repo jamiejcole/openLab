@@ -59,6 +59,7 @@ mod qlab;
 mod reports;
 pub mod runner;
 mod stages;
+pub mod still_reader;
 mod templates;
 mod tick;
 mod timecode_in;
@@ -336,6 +337,10 @@ pub struct ControlConfig {
     /// whose media framework is slow).
     #[cfg(feature = "test-support")]
     pub picture_probe_limit: Duration,
+    /// Test support: how a small picture of a file is made for joined computers instead of the
+    /// stage host's `--frame`.
+    #[cfg(feature = "test-support")]
+    pub still: Option<still_reader::StillMaker>,
     /// Test support: the offline driver's sound taken as reaching the listener this long after
     /// it is rendered, as a device's does by its output latency (pictures follow it).
     #[cfg(feature = "test-support")]
@@ -414,6 +419,8 @@ impl ControlConfig {
             picture_probe: None,
             #[cfg(feature = "test-support")]
             picture_probe_limit: crate::stage_probe::PROBE_PROCESS_LIMIT,
+            #[cfg(feature = "test-support")]
+            still: None,
             #[cfg(feature = "test-support")]
             output_latency: None,
             #[cfg(feature = "test-support")]
@@ -980,7 +987,11 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
-        let guests = guests::Guests::new(config.guests.clone(), &config.machine);
+        let program = config.stage_host.as_ref().map(|h| h.program.clone());
+        let still = program.map(still_reader::StillMaker::with_stage);
+        #[cfg(feature = "test-support")]
+        let still = config.still.clone().or(still);
+        let guests = guests::Guests::new(config.guests.clone(), &config.machine, still);
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -1876,6 +1887,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetOutputOverrides { .. } => "set_output_overrides",
         Request::SetTimecodeInputOverride { .. } => "set_timecode_input_override",
         Request::ListShowFiles { .. } => "list_show_files",
+        Request::CueStill { .. } => "cue_still",
         Request::Snapshot => "snapshot",
         Request::Waveform { .. } => "waveform",
         Request::ListDisplays => "list_displays",

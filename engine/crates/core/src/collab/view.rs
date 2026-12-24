@@ -13,9 +13,9 @@ use crate::mic::InputResolution;
 use crate::model::{Workspace, WorkspaceSettings};
 use crate::osc_access::{OscAccess, OscRights};
 use crate::protocol::{
-    CueProblems, DeviceStatus, DocumentState, ErrorBody, OkBody, Outcome, PatchMappingEntry,
-    ResultData, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus,
-    Upsert, WireProblem, WireResolution, WireWarning,
+    CueProblems, DeviceStatus, DocumentState, ErrorBody, ErrorCode, OkBody, Outcome,
+    PatchMappingEntry, ResultData, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
+    SystemStatus, Upsert, WireProblem, WireResolution, WireWarning,
 };
 use crate::settings::DisplayChoice;
 use crate::stage_link::RouteState;
@@ -156,6 +156,14 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
             revision,
             data: Some(ResultData::ShowFiles(Box::new(files.within_limits()))),
         }),
+        // Neither computer passes on a piece that is none.
+        Outcome::Ok(OkBody {
+            data: Some(ResultData::CueStill(piece)),
+            ..
+        }) if !piece.is_sound() => Outcome::Error(ErrorBody::new(
+            ErrorCode::OutcomeUnknown,
+            "the picture cannot be read",
+        )),
         Outcome::Ok(OkBody {
             revision,
             data: Some(ResultData::PatchMappings { patches }),
@@ -180,7 +188,9 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
             | Some(
                 ResultData::Transport { .. }
                 | ResultData::SequenceSpan { .. }
-                | ResultData::Waveform(_),
+                | ResultData::Waveform(_)
+                // A small picture, of a file outside the show folder too; nothing says where.
+                | ResultData::CueStill(_),
             ) => Outcome::Ok(body),
             // Answers to requests a guest is refused; those it may ask are dealt with above.
             Some(

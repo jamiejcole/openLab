@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The collaboration link's fuzz body: arbitrary bytes as what a stranger may send inside the
-//! TLS session, either way round, as what the network says of shared shows, and what a damaged key
-//! file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
+//! TLS session, either way round, as what the network says of shared shows, as the pieces of a
+//! cue's picture, and what a damaged key file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
 //! back to itself. Shared with the engine's `fuzz_protocol` test.
 
+use openlab_core::protocol::{Outcome, ResultData, ServerMessage, decode_server};
+use openlab_core::{MAX_STILL_SIDE, StillParts, StillPiece, StillTaken, guest_message};
 use openlab_engine::net::collab::{
     Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES, MAX_PART_FRAME_BYTES, Packet,
     read_announcement, write_announcement,
@@ -19,6 +21,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     link(data, piece, accepted, MAX_PART_FRAME_BYTES)?;
     decode(data)?;
     announced(data)?;
+    picture(data)?;
     let _ = Identity::from_pkcs8(data.to_vec());
     Ok(())
 }
@@ -50,6 +53,57 @@ fn decode(body: &[u8]) -> Result<(), String> {
         same(body, &message.encode())?;
     }
     Ok(())
+}
+
+/// Lines of answers to `cue_still`, or, where one is none, a piece made of its bytes, put together
+/// as an app does: what comes of it is a whole picture no larger than there are, or nothing.
+fn picture(data: &[u8]) -> Result<(), String> {
+    let mut parts = StillParts::new(Some("0".repeat(32)));
+    for line in data.split(|b| *b == b'\n').take(64) {
+        let told = std::str::from_utf8(line).ok().and_then(told_piece);
+        let piece = told.unwrap_or_else(|| made_piece(line));
+        if let Some(bytes) = piece.bytes()
+            && bytes.len() > openlab_core::STILL_PIECE_BYTES
+        {
+            return Err(format!("a piece of {} bytes", bytes.len()));
+        }
+        if let StillTaken::Whole(_, frame) = parts.take(&piece) {
+            let (width, height) = frame.size();
+            let whole = frame.rgba().len() == (width * height * 4) as usize;
+            if !whole || width.max(height) > MAX_STILL_SIDE {
+                return Err(format!("a picture of {width} x {height}"));
+            }
+            parts = StillParts::default();
+        }
+    }
+    Ok(())
+}
+
+/// The piece a computer's answer holds, once it has passed the filter for guests.
+fn told_piece(line: &str) -> Option<StillPiece> {
+    match guest_message(decode_server(line).ok()?)? {
+        ServerMessage::Result {
+            outcome: Outcome::Ok(ok),
+            ..
+        } => match ok.data? {
+            ResultData::CueStill(piece) => Some(*piece),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A piece of a small picture, near to being sound: its sides, place and name from the first
+/// bytes, the rest as its text.
+fn made_piece(line: &[u8]) -> StillPiece {
+    let at = |i: usize| line.get(i).copied().unwrap_or(0);
+    StillPiece {
+        still: char::from(at(0)).to_string().repeat(32),
+        width: u32::from(at(1) % 4),
+        height: u32::from(at(2) % 4),
+        from: u32::from(at(3) % 3) * 12_000 + u32::from(at(3) / 128),
+        pixels: String::from_utf8_lossy(line.get(4..).unwrap_or_default()).into_owned(),
+    }
 }
 
 /// What is understood of a message about shared shows is the same when it is said again, and its

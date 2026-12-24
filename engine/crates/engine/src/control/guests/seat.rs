@@ -33,6 +33,8 @@ const MAX_STARTS: usize = 8;
 const MAX_WAVEFORMS: usize = 2;
 const MAX_LISTS: usize = 1;
 const MAX_SELECTIONS: usize = 1;
+/// The second calls off the first.
+const MAX_STILLS: usize = 2;
 const MAX_OTHERS: usize = 8;
 /// A stop is never refused for these limits. Past this many of a guest's whose answers it has not
 /// read, the next ones are carried out and not answered.
@@ -207,6 +209,8 @@ pub(crate) enum Lane {
     List,
     /// Its selection, for the others to see.
     Selection,
+    /// A piece of a cue's picture.
+    Still,
     Other,
 }
 
@@ -227,6 +231,10 @@ impl Lane {
                 request: Request::SetSelection { .. },
                 ..
             } => Self::Selection,
+            ClientMessage::Request {
+                request: Request::CueStill { .. },
+                ..
+            } => Self::Still,
             _ => Self::Other,
         }
     }
@@ -238,6 +246,7 @@ impl Lane {
             Self::Waveform => MAX_WAVEFORMS,
             Self::List => MAX_LISTS,
             Self::Selection => MAX_SELECTIONS,
+            Self::Still => MAX_STILLS,
             Self::Other => MAX_OTHERS,
         }
     }

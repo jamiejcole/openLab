@@ -444,8 +444,12 @@ fn damaged_or_unsupported_files_give_a_reason() {
 
 /// What `--frame <kind> <file>` writes, or why it ended as failed, having written nothing.
 fn first_frame(kind: &str, file: &Path) -> Result<FirstFrame, String> {
+    first_frame_within(kind, file, None)
+}
+
+fn first_frame_within(kind: &str, file: &Path, side: Option<&str>) -> Result<FirstFrame, String> {
     let mut command = Command::new(STAGE_HOST);
-    command.arg("--frame").arg(kind).arg(file);
+    command.arg("--frame").arg(kind).arg(file).args(side);
     let out = spin::output_within(&mut command, MEDIA_TOOL_LIMIT);
     if !out.status.success() {
         assert!(out.stdout.is_empty(), "{}", file.display());
@@ -491,6 +495,16 @@ fn a_files_first_frame_is_written_small_for_a_preview() {
         quadrants(&frame, what);
         let cells = card::barcode_points().map(|p| at(&frame, p));
         assert_eq!(card::read_frame(&cells), Some(0), "{what}: its first frame");
+        // As the engine asks for one to send to another computer.
+        let small = first_frame_within(kind, &file, Some("144")).unwrap();
+        assert_eq!(small.size(), (144, 80), "{what}");
+        quadrants(&small, what);
+        for side in ["0", "641", "wide"] {
+            assert!(
+                first_frame_within(kind, &file, Some(side)).is_err(),
+                "{side}"
+            );
+        }
     }
     // What is see-through stays so.
     let half = first_frame("still", &make(dir.path(), "half.png", "alpha-png", None)).unwrap();

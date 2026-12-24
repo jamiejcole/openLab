@@ -16,6 +16,7 @@ mod files;
 mod link;
 mod seat;
 pub(super) mod selections;
+mod stills;
 pub(crate) mod stops;
 mod work;
 
@@ -31,8 +32,8 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     COLLAB_PORT, CollabKey, CueId, Editor, GuestId, GuestRefusal, GuestRights, MachineSettings,
-    MediaRef, RunId, ShowFileKind, ShowFiles, WorkspaceId, computer_name_problem, may_only_stop,
-    workspace_shown_name,
+    MediaRef, RunId, ShowFileKind, ShowFiles, Still, WorkspaceId, computer_name_problem,
+    may_only_stop, workspace_shown_name,
 };
 use tokio::sync::mpsc;
 
@@ -45,6 +46,7 @@ pub use seat::{
 };
 
 use super::inbox::{ReplyTx, reply, reply_channel};
+use super::still_reader::StillMaker;
 use super::{Control, Doc, DocCx, DocId, Engine, Flow, ProbeClock, fail, failed, ok};
 use crate::net::collab::Bye;
 use crate::persist::BoundedThreads;
@@ -140,6 +142,11 @@ pub enum GuestMail {
         /// The show folder's files; `None`: it could not be read.
         files: Option<ShowFiles>,
     },
+    /// What came of making a still.
+    Stilled {
+        ticket: u64,
+        made: Result<Option<Arc<Still>>, String>,
+    },
     /// A guest stops the whole show: the loop looks for itself what it asked for.
     ShowStop,
     /// The guest left, or its link dropped.
@@ -205,6 +212,8 @@ struct Seat {
     selected: Vec<CueId>,
     selecting: Option<Waiting>,
     select_at: Option<Instant>,
+    /// The picture it asked for a piece of.
+    still: Option<stills::Asked>,
     /// The cues it started that letting go of the trigger stops, with the run it started.
     held: BTreeMap<CueId, RunId>,
 }
@@ -241,6 +250,7 @@ pub(super) struct Guests {
     left: Vec<GuestId>,
     remembers: VecDeque<Remember>,
     asking: asking::Asking,
+    stills: stills::Stills,
     /// The link was told to listen.
     listening: bool,
     /// The shows it was told to announce: each one's id, stored name and file.
@@ -264,7 +274,12 @@ pub(super) struct Guests {
 }
 
 impl Guests {
-    pub(super) fn new(config: Option<GuestConfig>, machine: &MachineSettings) -> Self {
+    /// `still`: how a small picture of a file is made; `None`: there is no way here.
+    pub(super) fn new(
+        config: Option<GuestConfig>,
+        machine: &MachineSettings,
+        still: Option<StillMaker>,
+    ) -> Self {
         if let Some(config) = &config {
             config.book.follow(machine);
         }
@@ -278,6 +293,7 @@ impl Guests {
             left: Vec::new(),
             remembers: VecDeque::new(),
             asking: asking::Asking::default(),
+            stills: stills::Stills::new(still),
             listening: false,
             announced: Vec::new(),
             paces: BTreeMap::new(),
@@ -326,17 +342,21 @@ impl Guests {
                     answered,
                     wakes: 0,
                 };
-                let selects = matches!(
-                    waiting.message,
-                    ClientMessage::Request {
-                        request: Request::SetSelection { .. },
-                        ..
-                    }
-                );
+                let lane = Lane::of(&waiting.message);
                 if let Some(seat) = self.seat(guest) {
                     // Only the latest means anything, and it waits for nothing.
-                    if selects {
+                    if lane == Lane::Selection {
                         seat.selecting = Some(waiting);
+                        return;
+                    }
+                    if lane == Lane::Still {
+                        let asked = stills::Asked::new(waiting);
+                        if let Some(before) = seat.still.replace(asked)
+                            && let Some(id) = before.waiting.message.request_id()
+                        {
+                            let why = "another picture was asked for";
+                            fail(&seat.to, id, ErrorCode::Cancelled, why);
+                        }
                         return;
                     }
                     seat.queue_of(&waiting.message).push_back(waiting);
@@ -364,6 +384,7 @@ impl Guests {
                     listing.found = Some(files);
                 }
             }
+            GuestMail::Stilled { ticket, made } => self.stills.said(ticket, made),
             GuestMail::ShowStop => {}
             GuestMail::Left(guest) => self.left.push(guest),
             // Dropped, and so refused, by an engine that takes no guests.
@@ -468,6 +489,7 @@ impl Control {
         }
         self.guest_lists(&clock);
         self.guest_selections(&clock);
+        self.guest_stills(&clock);
         self.follow_sharing();
         self.announce_shows();
         if let Some(new) = self.eng.guests.remembers.pop_front() {
@@ -691,6 +713,7 @@ impl Control {
             selected: Vec::new(),
             selecting: None,
             select_at: None,
+            still: None,
             held: BTreeMap::new(),
         });
         guests.changed = true;

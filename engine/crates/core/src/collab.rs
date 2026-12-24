@@ -372,6 +372,8 @@ fn request_class(request: &Request) -> GuestClass {
         // routes are on: to be read beside them, by name (`view`).
         | Request::ListPatchMappings
         | Request::ListRouteDisplays
+        // The picture of a cue's file, small.
+        | Request::CueStill { .. }
         // What the others see it is at; it changes nothing of the show.
         | Request::SetSelection { .. } => GuestClass::Watch,
         // A list to choose a cue's file from.

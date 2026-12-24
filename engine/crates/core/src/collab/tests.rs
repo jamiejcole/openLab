@@ -909,3 +909,34 @@ fn a_guest_is_told_the_names_of_the_devices_a_show_uses() {
         "{told}"
     );
 }
+
+/// A piece of a picture is passed on whole or not at all, by either computer.
+#[test]
+fn a_piece_of_a_picture_that_is_none_is_not_passed_on() {
+    use crate::protocol::{OkBody, Outcome, ResultData, ServerMessage};
+    let piece = crate::StillPiece {
+        still: "0123456789abcdef".repeat(2),
+        width: 2,
+        height: 1,
+        from: 0,
+        pixels: "/wAA/wAAgIA=".into(),
+    };
+    let told = |piece: &crate::StillPiece| {
+        let data = Some(ResultData::CueStill(Box::new(piece.clone())));
+        let outcome = Outcome::Ok(OkBody {
+            revision: None,
+            data,
+        });
+        let id = RequestId(1);
+        match guest_message(ServerMessage::Result { id, outcome }) {
+            Some(ServerMessage::Result { outcome, .. }) => outcome,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(matches!(told(&piece), Outcome::Ok(_)));
+    let huge = crate::StillPiece {
+        width: 40_000,
+        ..piece
+    };
+    assert!(matches!(told(&huge), Outcome::Error(e) if e.code == ErrorCode::OutcomeUnknown));
+}

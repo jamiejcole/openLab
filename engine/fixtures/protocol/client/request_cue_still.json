@@ -1,0 +1,10 @@
+{
+  "type": "request",
+  "id": 116,
+  "request": {
+    "type": "cue_still",
+    "cue": "00000000-0000-0000-0000-000000000001",
+    "have": "00112233445566778899aabbccddeeff",
+    "from": 0
+  }
+}

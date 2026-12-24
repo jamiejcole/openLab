@@ -1123,6 +1123,11 @@ impl DocCx<'_> {
                     let why = "files are chosen on this computer with its own dialog";
                     fail(to, id, ErrorCode::Unsupported, why);
                 }
+                // Nor does it need a small picture of a file it can open.
+                Request::CueStill { .. } => {
+                    let why = "the file is on this computer";
+                    fail(to, id, ErrorCode::Unsupported, why);
+                }
                 // Saves come through [`Control::save`], which knows the other docs.
                 request => self.doc_request(id, request, to, Default::default()),
             },

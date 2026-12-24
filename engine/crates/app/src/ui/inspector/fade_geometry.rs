@@ -270,7 +270,8 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
 }
 
 fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
-    let store = &view.doc.store;
+    let doc = view.doc;
+    let store = &doc.store;
     let painter = ui.painter_at(rect);
     let fade = chosen.first();
     // No picture to aim at: a plain area, no stage.
@@ -293,8 +294,8 @@ fn preview(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, rect: Rect) {
     );
     let shown = geometry::applied(&values(fade), &from, relative);
     let size = picture::shown_picture(&painter, store, target, stage);
-    let name = crate::cues::label(store, target);
-    let inside = picture::inside(&painter, view.doc, target);
+    let name = picture::picture_name(doc, target);
+    let inside = picture::inside(&painter, doc, target, view.out);
     picture::draw(&painter, area, fit, stage, size, &shown, &name, &inside);
 }
 

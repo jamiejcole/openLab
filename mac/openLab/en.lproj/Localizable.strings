@@ -2531,7 +2531,6 @@
 "showFiles.gone" = "Not changed: that file is no longer in the show’s folder.";
 "showFiles.noFolder" = "This show was never saved, so it has no folder to choose files from. Save it on the show computer first.";
 "collab.hotkey" = "Cue hotkeys of this show work on the show computer only.";
-"collab.preview" = "%@: the picture is seen on the show computer";
 "collab.neverSaved" = "Not saved: this show has no file yet. Save it on the show computer first.";
 "collab.paste.files" = "These cues have files on another computer, so they cannot be pasted into this show.";
 "collab.ask.who" = "%1$@ (%2$@) asks to join";

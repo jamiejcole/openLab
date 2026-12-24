@@ -11,6 +11,9 @@
 //! show over the loopback.
 
 mod common;
+#[cfg(unix)]
+#[path = "collab/stills.rs"]
+mod stills;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -228,7 +231,14 @@ impl Pair {
     fn joined(edit: bool, control: bool) -> Self {
         let mut pair = Self::new();
         let (address, code) = pair.share();
-        pair.connect(&address, &code);
+        pair.join(&address, &code, edit, control);
+        pair
+    }
+
+    /// Laptop joins there with these rights.
+    fn join(&mut self, address: &str, code: &str, edit: bool, control: bool) {
+        let pair = self;
+        pair.connect(address, code);
         pair.until("the remote window", |_, l| {
             !l.h.state().windows().is_empty() && l.doc().store.remote.is_some()
         });
@@ -247,7 +257,6 @@ impl Pair {
         });
         pair.booth.click(strings::settings::DONE);
         pair.booth.settle();
-        pair
     }
 }
 
@@ -1764,8 +1773,7 @@ fn a_video_cue_of_a_remote_show_previews_its_named_outline() {
     pair.laptop.click(strings::GEOMETRY);
     pair.laptop.settle();
     let words = pair.laptop.drawn_words();
-    let said = words::preview("clip.mov");
-    assert!(words.iter().any(|(w, ..)| *w == said), "{words:?}");
+    assert!(words.iter().any(|(w, ..)| w == "clip.mov"), "{words:?}");
 }
 
 #[test]

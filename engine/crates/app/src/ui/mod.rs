@@ -44,6 +44,7 @@ pub mod preferences;
 mod press;
 mod qlab_import;
 pub mod questions;
+pub mod remote_stills;
 mod remote_strip;
 mod row_menu;
 pub mod self_check;

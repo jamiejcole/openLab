@@ -2,5 +2,5 @@
   "type": "error",
   "code": "host_changed",
   "message": "message",
-  "protocol_version": 7
+  "protocol_version": 8
 }

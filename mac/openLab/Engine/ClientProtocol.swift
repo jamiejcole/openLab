@@ -379,6 +379,9 @@ enum Request: Hashable, Sendable, Codable {
     /// NET-06: the media files in a remote show's folder that a cue of `kind` ("audio" or "video") plays
     /// (`ResultData.showFiles`). Refused for a show of this computer.
     case listShowFiles(kind: String)
+    /// NET-06: the piece from byte `from` of the small picture of a remote show's Video cue's file
+    /// (`ResultData.cueStill`); `have`: the picture that is here already. Refused for a show of this computer.
+    case cueStill(cue: ModelID, have: String?, from: UInt32)
     /// NET-06: who may join the workspace from another computer (`ResultData.collaboration`).
     case collaboration
     /// Shares the workspace with other computers, or stops; kept on this machine, not in the show file.
@@ -559,6 +562,11 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
         case .listShowFiles(let kind): return ("list_show_files", [("kind", kind)])
+        case .cueStill(let cue, let have, let from):
+            f.append(("cue", cue))
+            opt(&f, "have", have)
+            f.append(("from", from))
+            return ("cue_still", f)
         case .collaboration: return ("collaboration", [])
         case .setSharing(let on): return ("set_sharing", [("on", on)])
         case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
@@ -743,6 +751,11 @@ enum Request: Hashable, Sendable, Codable {
                 stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
         case "list_show_files": self = .listShowFiles(kind: try c.decode(String.self, forKey: "kind"))
+        case "cue_still":
+            self = .cueStill(
+                cue: try c.decode(ModelID.self, forKey: "cue"),
+                have: try c.decodeIfPresent(String.self, forKey: "have"),
+                from: try c.decode(UInt32.self, forKey: "from"))
         case "collaboration": self = .collaboration
         case "set_sharing": self = .setSharing(on: try c.decode(Bool.self, forKey: "on"))
         case "set_guest_rights":

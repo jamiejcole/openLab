@@ -90,6 +90,66 @@ pub fn launch_finding(name: &str, app_support: &Path, port: u16) -> EngineLaunch
     launch
 }
 
+/// As [`launch_as`], beside a stage host that shows nothing but reads the files of
+/// [`picture_file`]: a script, where none can be built. Each small picture it makes for a joined
+/// computer is a line of `starts` in `app_support`.
+#[cfg(unix)]
+pub fn launch_with_pictures(name: &str, app_support: &Path) -> EngineLaunch {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut launch = launch_as(name, app_support);
+    let programs = app_support.join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let engine = programs.join("openlab-engine");
+    // The engine starts the stage host that is beside it.
+    if std::fs::hard_link(&launch.program, &engine).is_err() {
+        std::fs::copy(&launch.program, &engine).unwrap();
+    }
+    launch.program = engine;
+    let script = format!(
+        r#"#!/bin/sh
+case "$1" in
+--probe)
+  if [ -f "$2" ]; then head -n 1 "$2"; else echo '{{"type":"missing"}}'; fi ;;
+--frame)
+  if [ "$4" = 320 ]; then echo "$3" >> '{starts}'; fi
+  tail -n +2 "$3" ;;
+*)
+  echo '{{"type":"hello","version":{version},"pid":1,"video":false}}'
+  while read -r line; do
+    case "$line" in
+    '{{"type":"ping"'*) echo "$line" | sed 's/ping/pong/' ;;
+    '{{"type":"quit"'*) exit ;;
+    esac
+  done ;;
+esac
+"#,
+        starts = app_support.join("starts").display(),
+        version = openlab_core::stage_link::LINK_VERSION,
+    );
+    let host = programs.join("openlab-stage");
+    std::fs::write(&host, script).unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let displays = ["--virtual-displays", "none"];
+    launch.arguments.extend(displays.map(String::from));
+    launch
+}
+
+/// A file the stage host of [`launch_with_pictures`] reads: what it is, then its small picture.
+#[cfg(unix)]
+pub fn picture_file(
+    path: &Path,
+    report: &openlab_core::video_probe::ProbeReport,
+    picture: &openlab_core::first_frame::FirstFrame,
+) {
+    let mut bytes = report.to_line().unwrap().into_bytes();
+    bytes.push(b'\n');
+    bytes.extend(picture.to_bytes());
+    // Whole at once: nobody reads half of it.
+    let made = path.with_extension("made");
+    std::fs::write(&made, bytes).unwrap();
+    std::fs::rename(made, path).unwrap();
+}
+
 pub struct Rig {
     pub dir: tempfile::TempDir,
     pub client: Client,
@@ -339,6 +399,7 @@ impl Screen {
         let wake = Arc::new(move || {
             let _ = wake.send(());
         });
+        let engine = launch.program.clone();
         let session = Session::start(launch, wake.clone()).unwrap();
         let picks: Rc<RefCell<VecDeque<PathBuf>>> = Rc::default();
         let (handed, from_others) = mpsc::channel();
@@ -357,7 +418,7 @@ impl Screen {
         let h = builder.build_eframe(move |cc| {
             assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
             cc.egui_ctx.set_theme(look.theme);
-            ui::first_frames::set_host(&cc.egui_ctx, &engine_program());
+            ui::first_frames::set_host(&cc.egui_ctx, &engine);
             App::new(Setup {
                 client: Client::new(session),
                 prefs,

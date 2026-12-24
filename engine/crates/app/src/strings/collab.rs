@@ -126,11 +126,6 @@ pub fn on_host(name: &str, host: &str) -> String {
     format!("{name} (on {host})")
 }
 
-/// In a preview, for a picture that is only on the show computer.
-pub fn preview(file: &str) -> String {
-    format!("{file}: the picture is seen on the show computer")
-}
-
 /// The strip over the window: whose show it is, and how the link is.
 pub fn strip(host: &str, state: Option<&RemoteShowState>) -> String {
     match state.map(|s| s.link) {

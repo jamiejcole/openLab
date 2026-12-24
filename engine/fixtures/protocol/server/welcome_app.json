@@ -1,6 +1,6 @@
 {
   "type": "welcome",
-  "protocol_version": 7,
+  "protocol_version": 8,
   "workspaces": [
     {
       "doc": 0,
