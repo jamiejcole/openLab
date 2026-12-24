@@ -37,7 +37,7 @@ use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_chan
 use crate::osc::{
     DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
     OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
-    named_workspaces, parse_text, slip_encode, upper,
+    holds_a_stop, named_workspaces, parse_text, slip_encode, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -273,6 +273,8 @@ struct Shared {
     tcp_refused: AtomicU64,
     /// Bytes queued for every TCP connection and not yet written.
     pending_total: Arc<AtomicUsize>,
+    /// The addresses the open workspaces gave their panics and resets (Controls, OSC).
+    custom_stops: Mutex<Vec<String>>,
 }
 
 /// The running OSC server, as seen from outside.
@@ -495,7 +497,13 @@ pub fn start(
     ));
     let mut idle = Vec::new();
     if let Some(text) = text {
-        runtime.spawn(text_loop(text, udp_tx.clone(), inbox.clone(), log_interval));
+        runtime.spawn(text_loop(
+            text,
+            udp_tx.clone(),
+            inbox.clone(),
+            log_interval,
+            shared.clone(),
+        ));
     }
     if let Some(udp) = udp {
         runtime.spawn(udp_loop(udp, udp_tx, shared.clone()));
@@ -536,6 +544,7 @@ async fn text_loop(
     events: mpsc::Sender<Event>,
     inbox: Sender<Inbox>,
     interval: Duration,
+    shared: Arc<Shared>,
 ) {
     let mut buf = vec![0u8; MAX_PACKET_BYTES + 1];
     let mut ignored = IgnoredLog::new(interval);
@@ -562,13 +571,11 @@ async fn text_loop(
                             at: Instant::now(),
                             text: true,
                         };
-                        match events.try_send(event) {
-                            Ok(()) => {}
+                        match queue_datagram(&events, event, &shared).await {
+                            Ok(true) => {}
                             // The actor is behind: dropped as an OSC datagram would be.
-                            Err(mpsc::error::TrySendError::Full(_)) => {
-                                ignored.ignored("the OSC queue was full", &inbox);
-                            }
-                            Err(mpsc::error::TrySendError::Closed(_)) => return,
+                            Ok(false) => ignored.ignored("the OSC queue was full", &inbox),
+                            Err(_) => return,
                         }
                     }
                     Err(why) => ignored.ignored(why, &inbox),
@@ -696,6 +703,27 @@ async fn next_input(
     }
 }
 
+/// Puts a datagram on the actor's queue. With the queue full it is dropped (`false`), unless a message
+/// of it stops cues: that one waits its turn, whatever floods the port, behind what came before it. The
+/// socket is not read meanwhile, so the system's buffer is what can still lose one.
+async fn queue_datagram(
+    events: &mpsc::Sender<Event>,
+    event: Event,
+    shared: &Shared,
+) -> Result<bool, mpsc::error::SendError<Event>> {
+    let event = match events.try_send(event) {
+        Ok(()) => return Ok(true),
+        Err(mpsc::error::TrySendError::Closed(event)) => return Err(mpsc::error::SendError(event)),
+        Err(mpsc::error::TrySendError::Full(event)) => event,
+    };
+    let stops = matches!(&event, Event::Datagram { bytes, .. }
+        if holds_a_stop(bytes, &crate::lock(&shared.custom_stops)));
+    if !stops {
+        return Ok(false);
+    }
+    events.send(event).await.map(|()| true)
+}
+
 async fn udp_loop(socket: Arc<UdpSocket>, events: mpsc::Sender<Event>, shared: Arc<Shared>) {
     let mut buf = vec![0u8; MAX_PACKET_BYTES + 1];
     loop {
@@ -708,12 +736,12 @@ async fn udp_loop(socket: Arc<UdpSocket>, events: mpsc::Sender<Event>, shared: A
                     at: Instant::now(),
                     text: false,
                 };
-                match events.try_send(event) {
-                    Ok(()) => {}
-                    Err(mpsc::error::TrySendError::Full(_)) => {
+                match queue_datagram(&events, event, &shared).await {
+                    Ok(true) => {}
+                    Ok(false) => {
                         shared.udp_dropped.fetch_add(1, Ordering::Relaxed);
                     }
-                    Err(mpsc::error::TrySendError::Closed(_)) => return,
+                    Err(_) => return,
                 }
             }
             // Windows reports an ICMP "port unreachable" for an earlier reply as a receive
@@ -1230,6 +1258,23 @@ impl Reach {
     }
 }
 
+/// Whether the input stops cues, one or all.
+fn stops_cues(input: &OscInput) -> bool {
+    matches!(
+        input,
+        OscInput::Transport(
+            TransportAction::StopAll
+                | TransportAction::HardStopAll
+                | TransportAction::Panic
+                | TransportAction::ResetAll
+                | TransportAction::Stop { .. }
+                | TransportAction::HardStop { .. }
+                | TransportAction::PanicCue { .. }
+                | TransportAction::Reset { .. }
+        )
+    )
+}
+
 /// What a held frame is charged: its bytes and [`HELD_FRAME_COST`].
 fn held_cost(frame: &[u8]) -> usize {
     frame.len().saturating_add(HELD_FRAME_COST)
@@ -1567,6 +1612,7 @@ impl Actor {
     fn drop_doc(&mut self, doc: DocId) {
         self.docs.retain(|d| d.doc != doc);
         self.osc.close_doc(doc);
+        self.note_custom_stops();
     }
 
     fn copy_mut(&mut self, doc: DocId) -> Option<&mut DocCopy> {
@@ -1601,6 +1647,19 @@ impl Actor {
             self.osc.end_doc_sessions(doc);
         }
         self.fan_out(doc, &updates);
+        self.note_custom_stops();
+    }
+
+    /// Tells the sockets the addresses the workspaces gave what stops cues ([`queue_datagram`]).
+    fn note_custom_stops(&self) {
+        use openlab_core::OscControlAction::{PanicAll, PanicSelected, ResetAll};
+        let mirrors = self.docs.iter().filter_map(|d| d.mirror.as_ref());
+        let stops = mirrors.flat_map(|m| {
+            [PanicAll, PanicSelected, ResetAll]
+                .into_iter()
+                .filter_map(|action| m.custom_address(action))
+        });
+        *crate::lock(&self.shared.custom_stops) = stops.collect();
     }
 
     /// `false`: the control loop is gone.
@@ -1669,6 +1728,9 @@ impl Actor {
         // may have applied its settings first.
         if access_changed(&access, mirror.access()) {
             self.osc.end_doc_sessions(doc);
+        }
+        if matches!(message, ServerMessage::ModelChanged { .. }) {
+            self.note_custom_stops();
         }
         match applied {
             Applied::Stale => true,
@@ -2233,7 +2295,9 @@ impl Actor {
             }
         }
         for (doc, input) in input_docs.into_iter().zip(inputs) {
-            if stale {
+            // What stops cues is wanted however late it is: whatever held it up (the control loop
+            // behind) held the show's other input up too.
+            if stale && !stops_cues(&input) {
                 self.listener.inputs_dropped += 1;
             } else {
                 self.note_active_list(doc, &input);
@@ -2287,7 +2351,9 @@ impl Actor {
     }
 
     fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput) {
-        if self.inflight.len() >= self.config.max_inflight {
+        // As many again for what stops cues, which a flood of anything else must not keep out.
+        let room = (self.config.max_inflight).saturating_mul(1 + usize::from(stops_cues(&input)));
+        if self.inflight.len() >= room {
             self.listener.inputs_dropped += 1;
             return;
         }

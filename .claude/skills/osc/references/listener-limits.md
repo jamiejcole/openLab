@@ -14,6 +14,12 @@ Constants live in code (`osc/codec.rs`, `osc/dispatch.rs`, `osc/session.rs`, `os
 - Show-log batches of received messages (`Inbox::OscReceived`) go to the control inbox only while a doc logs OSC input, one per read with at most 64 lines (`MAX_RECEIVED_LISTED_PER_CALL`), and at most 32 wait there at once (`MAX_OSC_LOG_BATCHES_WAITING`, counted by the `OscLogTicket` each holds until the control thread is done with it). Past that the messages are counted (`received_not_logged`) and not sent, so a flood cannot queue control-thread work beyond about 2000 short records.
 - Replies: UDP to IP:53001 (or `/udpReplyPort`); TCP SLIP-framed on the same connection, one queue entry per read. Sending never waits; a full buffer or queue loses the message (`send_failed`). A TCP peer whose write makes no progress for 10 s is disconnected. Queued unwritten replies: 4 MiB per connection, 64 MiB total.
 
+## Stops under a flood
+- openLab's own queue never drops what stops cues (`holds_a_stop`: `/stop`, `/hardStop`, `/panic`, `/reset`, those verbs of a cue, and a workspace's own address for its panics and Reset All, which the task tells the sockets: `Shared::custom_stops`).
+  With the queue full, the socket's task waits with it for a place (`queue_datagram`), so it stays behind what came before it; everything else is dropped, which keeps the system's buffer drained. Past the queue it has room of its own beside `max_inflight` (as many again) and no age limit.
+  Test: `a_stop_is_not_what_a_flooded_port_drops`.
+- What can still lose one: the system's socket buffer, and one TCP connection that itself holds more than its cap (it is closed, so its sender knows). Measured on Linux's loopback with 90,000 messages a second and 400 stops from another address: a release build took every stop, its queue dropping up to a quarter of a flood of GOs and the 1 MiB socket buffer nothing (4 MiB made no difference); a debug build lost 11 in 100 there, and 81 in 100 before stops waited.
+
 ## Input limits
 | Limit | Value | When exceeded |
 |---|---|---|
@@ -33,8 +39,8 @@ Constants live in code (`osc/codec.rs`, `osc/dispatch.rs`, `osc/session.rs`, `os
 | Reply body to a peer that may not ask yet | 1400 bytes | replaced by an `error` with no data |
 | Peers with a session | 1024 | newcomers refused (`error` on `/connect`, `/updates`) until UDP peers expire or TCP closes; existing peers never evicted, so forged sources cannot push out a real console |
 | Rightless sessions (bare `/updates` or `/udpReplyPort`, strangers cannot view) | 64 | the silent-longest is evicted; a session with rights never is |
-| Datagrams waiting | 256 | dropped, `udp_dropped` |
-| Input age at handling | 2 s | dropped, `inputs_dropped` |
+| Datagrams waiting | 256 | dropped, `udp_dropped`; one that holds a stop waits instead (below) |
+| Input age at handling | 2 s | dropped, `inputs_dropped`; not a stop |
 | Cues reported singly after one change | 32 | one `__root__` instead |
 | Group nesting in `/cueLists` | 16 | deeper groups written without children |
 

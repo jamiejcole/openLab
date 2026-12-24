@@ -4515,6 +4515,71 @@ async fn held_input_is_bounded_and_goes_once_the_copy_is_in() {
     .await;
 }
 
+/// A port flooded until its queue and all that is held are full: what comes then is dropped, but not a
+/// console's stop, whether it is the dictionary's or the address the workspace gave its panic. It waits its
+/// turn and comes after what came before it, however late that is.
+#[tokio::test]
+async fn a_stop_is_not_what_a_flooded_port_drops() {
+    let mut ws = test_workspace();
+    ws.settings.osc_controls.panic_all = Some("/desk/panic".into());
+    // Older than the age limit by the time it is handled, and room for one input unanswered, but for stops.
+    let f = fixture_with(ws, |c| {
+        c.max_input_age = Duration::from_millis(1);
+        c.max_inflight = 1;
+    })
+    .await;
+    // The copy is in, with the workspace's own address.
+    f.udp_send(&msg("/cue/1/name", vec![])).await;
+    assert_eq!(body(&f.udp_recv().await)["data"], "Opening");
+    f.control
+        .hold
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.control
+        .mute
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    f.out
+        .send(ServerMessage::ModelChanged {
+            revision: 5,
+            upserts: vec![],
+            deletes: vec![],
+        })
+        .await
+        .unwrap();
+    f.control
+        .wait_for("the resync request", |c| c.snapshot_requests() == 2)
+        .await;
+    let full = |s: &OscListenerStats| s.held_inputs == MAX_HELD_INPUTS && s.udp_dropped > 0;
+    guard("the queue to overflow", async {
+        while !full(&f.stats()) {
+            f.udp_send(&msg("/cue/1/start", vec![])).await;
+        }
+    })
+    .await;
+    f.udp_send(&msg("/desk/panic", vec![])).await;
+    f.udp_send(&msg("/cue/1/hardStop", vec![])).await;
+    f.control.release();
+    let stops = |seen: &[ClientMessage]| -> Vec<TransportAction> {
+        seen.iter()
+            .filter_map(|m| match m {
+                ClientMessage::Transport { action, .. } => Some(action.clone()),
+                _ => None,
+            })
+            .filter(|a| !matches!(a, TransportAction::Start { .. }))
+            .collect()
+    };
+    f.control
+        .wait_seen("the stops", |seen| stops(seen).len() == 2)
+        .await;
+    let seen = stops(&f.control.seen.lock().unwrap());
+    assert!(
+        matches!(
+            seen[..],
+            [TransportAction::Panic, TransportAction::HardStop { .. }]
+        ),
+        "{seen:?}"
+    );
+}
+
 /// Flow: an OSC client sets and reads a Video cue's geometry (VID-04) by number: opacity,
 /// layer, fill stage and style, smoothing, the scale lock and each crop edge. A value out of
 /// range or of the wrong type, or a geometry field on a cue that is not a Video cue, gets an

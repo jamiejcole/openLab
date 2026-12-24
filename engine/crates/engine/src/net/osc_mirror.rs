@@ -145,6 +145,12 @@ impl Mirror {
         }
     }
 
+    /// The address of its own the workspace gave `action`.
+    pub fn custom_address(&self, action: openlab_core::OscControlAction) -> Option<String> {
+        let controls = &self.workspace.settings.osc_controls;
+        controls.get(action).map(str::to_owned)
+    }
+
     /// Whether the workspace's show log records the OSC messages the engine receives.
     pub fn logs_osc_in(&self) -> bool {
         self.workspace.settings.log_osc_in

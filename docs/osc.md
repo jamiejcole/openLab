@@ -382,7 +382,9 @@ should ask again when it sees `__root__`.
   remote, less than a tenth of a second after the last, is dropped: a double-pressed GO fires
   once. A remote polling one value faster than that sees some polls unanswered.
 - **Late input is dropped.** A message that waited more than 2 seconds (for example while a
-  workspace was opening) is thrown away rather than run late.
+  workspace was opening) is thrown away rather than run late, and so is one that comes while too
+  many wait. A stop, hard stop, panic or reset is not: it is carried out when its turn comes. (A
+  network flooded past what the computer itself takes in can still lose one: send it again.)
 - Network cues in a show send OSC too; their settings are in the cue's inspector and in
   **Workspace Settings > Network**.
 
