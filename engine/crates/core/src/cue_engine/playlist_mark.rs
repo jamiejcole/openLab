@@ -117,13 +117,15 @@ impl CueEngine {
     /// order. Looked at: every group after an edit with no footprint; else the cues an edit touched,
     /// the groups they were and are in, and the groups inside a touched group (an added subtree);
     /// the groups that had a mark (one may be gone); every group with a run; those in
-    /// [`MarksNear`]; each cue loaded in this call; and each cue whose state, arming, problems or length
+    /// [`MarksNear`] before this call or after it; each cue loaded in this call; and each cue whose state, arming, problems or length
     /// changed in this call, with the groups around it. So a call costs what it touched (and how
     /// deep it is nested).
     pub(super) fn sync_playlist_marks(&mut self, edit: Option<MarksEdit>, cx: &mut Ctx) {
         let ws = cx.ws;
-        self.follow_marks_near(edit.is_some(), cx);
         let mut look: BTreeSet<CueId> = self.slots.groups().collect();
+        // Before too: a cue that is why no longer may have ended with no state change.
+        look.extend(self.marks_near.playlists.keys());
+        self.follow_marks_near(edit.is_some(), cx);
         look.extend(self.marks_near.playlists.keys());
         let tree = self.problems.tree();
         // A playlist moved on by its trigger takes no other on that sample (`skip_ends`): what is

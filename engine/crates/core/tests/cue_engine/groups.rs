@@ -2751,3 +2751,30 @@ fn a_playlists_mark_foresees_that_play_next_ends_a_playlist_inside_it() {
         assert_eq!(marked, Some(id(after)), "{what}: after it");
     }
 }
+
+/// A child with no media, started on its own, only keeps its timing, and a start of the playlist takes
+/// that run as the child playing. Once a stop has ended the run the start passes over the child, which
+/// shows as broken before and after.
+#[test]
+fn the_mark_moves_on_when_a_stop_ends_the_run_of_a_child_with_static_problems() {
+    for stop in [
+        Input::Panic,
+        Input::HardStopAll,
+        Input::Reset { cue: id(10) },
+    ] {
+        let mut broken = timed(sound(10), 1.0, 0.0, DNC);
+        if let CueKind::Audio { media, .. } = &mut broken.kind {
+            *media = None;
+        }
+        let children = vec![broken, wait(11, 1.0)];
+        let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+        rig.start(0, 10);
+        assert_eq!(rig.engine.next_in_playlist(id(1)), Some(id(10)));
+        let stopped = rig.at(20, stop.clone());
+        assert!(changes(&stopped, 10).is_empty(), "{stop:?}");
+        assert_eq!(marks(&stopped), vec![(id(1), Some(id(11)))], "{stop:?}");
+        // The start plays that one, once the broken child's pre-wait is over.
+        rig.start(30, 1);
+        assert_eq!(running_at(&rig.tick(1030), 11), Some(1030), "{stop:?}");
+    }
+}
