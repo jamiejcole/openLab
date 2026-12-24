@@ -885,7 +885,7 @@ pub enum EffectsState {
     /// They cannot be built or held here: pictures are drawn plain.
     Unavailable,
     /// The graphics card cannot keep up: some or all of the picture's are left out until it goes.
-    /// A key and a shutter never are.
+    /// Its effects of single pixels (colour, key, shutter) never are.
     Overloaded,
 }
 

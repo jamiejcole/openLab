@@ -1149,7 +1149,9 @@ impl<G: Graphics> Painter<G> {
                     ..draw
                 })
                 .collect(),
-            waiting: self.sent.first().map(|s| s.at.elapsed()),
+            waiting: (self.sent.iter())
+                .map(|s| (s.target, s.at.elapsed()))
+                .collect(),
         }
     }
 
@@ -2708,7 +2710,7 @@ mod tests {
             (gpu.probe(size, &[], &[], &[[0.5; 2]], &mut given(|_, _| Ok(None)))).unwrap();
             // The probe has waited for the draw.
             let CardTimes { done, waiting } = gpu.painter.take_times();
-            assert_eq!((done.len(), waiting), (1, None), "{done:?}");
+            assert_eq!((done.len(), waiting.len()), (1, 0), "{done:?}");
             let took = done[0].end - done[0].start;
             assert!(took > 0.0 && took < 10.0, "{took}");
             assert!(done[0].start >= ended);

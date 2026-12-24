@@ -25,7 +25,8 @@ const LASTS: Duration = Duration::from_millis(250);
 /// How long a display may show nothing new, with the card busy, before all that may go does: a
 /// third of what fails the display (`host::SKIP_LIMIT`).
 pub const STARVED: Duration = Duration::from_secs(1);
-/// A draw the card has not finished after this long keeps it busy.
+/// How long the card must need too much for that to be why a display shows nothing new; and how
+/// long after its last draw one that takes no frames, with none under way, is asleep.
 const STUCK: Duration = Duration::from_millis(100);
 
 /// What a target of drawing is known by from frame to frame.
@@ -52,22 +53,32 @@ pub struct DrawTime {
 pub struct CardTimes {
     /// The draws it finished, in the order they were given.
     pub done: Vec<DrawTime>,
-    /// How long ago the oldest draw it is still busy with was given to it.
-    pub waiting: Option<Duration>,
+    /// The draws it is still busy with: what each is on and how long ago it was given.
+    pub waiting: Vec<(u64, Duration)>,
 }
 
-/// How much of a cue's look is left out for the card's sake, each with those before it. A key and
-/// a shutter are never among them: they hide what must not be seen.
+/// An output drawn now.
+#[derive(Clone, Copy, Debug)]
+pub struct Output {
+    pub key: u64,
+    /// The seconds between two of its frames.
+    pub period: f64,
+    /// For how long it has shown nothing new, if it took no frame last.
+    pub starved: Option<Duration>,
+}
+
+/// How much of a cue's look is left out for the card's sake, each with those before it. The rule:
+/// what goes never leaves a colour brighter, or shows what was hidden. So the effects of single
+/// pixels never do (a brightness turned down, a key, a shutter): they are one draw, whatever they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Shed {
     #[default]
     Nothing,
     /// The effects that read a pixel's surroundings: by far the costliest.
     Areas,
-    /// Those of single pixels too, but for what a key works on.
-    Colours,
-    /// The blend mode too. Drawn as Normal a cue covers what is below it, so only a display
-    /// that shows nothing new any more is a reason.
+    /// A blend mode that only brightens too ([`BlendMode::only_brightens`](crate::effects::BlendMode::only_brightens)).
+    /// Drawn as Normal the cue still covers what is below it, so only a display that shows nothing
+    /// new any more is a reason.
     Blend,
 }
 
@@ -76,8 +87,6 @@ impl Shed {
     pub fn first(look: &Chain) -> Self {
         if look.needs_room() {
             Self::Areas
-        } else if look.costs(Self::Colours) {
-            Self::Colours
         } else {
             Self::Blend
         }
@@ -89,7 +98,7 @@ impl Shed {
 pub enum Step {
     /// One cue's.
     One,
-    /// Every cue's of one kind.
+    /// Every cue's that reads a pixel's surroundings.
     Kind,
     /// All that may go.
     All,
@@ -106,12 +115,11 @@ pub struct Shown {
 }
 
 /// Which cues of `shown` (the lowest first) go without what in this step. The order is fixed: the
-/// effects of a pixel's surroundings cue by cue, then those of single pixels; of each kind those of
-/// auditions first, then the lowest cue's.
+/// effects of a pixel's surroundings, those of auditions first, then the lowest cue's.
 pub fn choose(step: Step, shown: &[Shown]) -> Vec<(u64, Shed)> {
     if step == Step::All {
         let most = |look: &Chain| {
-            [Shed::Blend, Shed::Colours, Shed::Areas]
+            [Shed::Blend, Shed::Areas]
                 .into_iter()
                 .find(|kind| look.costs(*kind))
         };
@@ -119,17 +127,14 @@ pub fn choose(step: Step, shown: &[Shown]) -> Vec<(u64, Shed)> {
             .filter_map(|c| Some((c.picture, most(&c.look)?)))
             .collect();
     }
-    for kind in [Shed::Areas, Shed::Colours] {
-        let mut with: Vec<&Shown> = shown.iter().filter(|c| c.look.costs(kind)).collect();
-        with.sort_by_key(|c| !c.guest);
-        if step == Step::One {
-            with.truncate(1);
-        }
-        if !with.is_empty() {
-            return with.iter().map(|c| (c.picture, kind)).collect();
-        }
+    let mut with: Vec<&Shown> = (shown.iter())
+        .filter(|c| c.look.costs(Shed::Areas))
+        .collect();
+    with.sort_by_key(|c| !c.guest);
+    if step == Step::One {
+        with.truncate(1);
     }
-    Vec::new()
+    with.iter().map(|c| (c.picture, Shed::Areas)).collect()
 }
 
 /// One output's last draws.
@@ -137,6 +142,8 @@ pub fn choose(step: Step, shown: &[Shown]) -> Vec<(u64, Shed)> {
 struct Seen {
     /// The time each took of the card, in shares of the time between two frames, newest first.
     shares: [Option<f64>; FRAMES],
+    /// When the last was heard of.
+    heard: Duration,
 }
 
 impl Seen {
@@ -163,16 +170,33 @@ pub struct Load {
     over: Option<Duration>,
     /// When something last went: draws from before it tell nothing.
     shed: Option<Duration>,
-    /// It was busy with one draw for so long when last asked.
-    waiting: Option<Duration>,
+    /// A display has shown nothing new for [`STARVED`].
+    starved: bool,
+    /// The card has been busy with a draw of such a display for as long.
+    stuck: bool,
 }
 
 impl Load {
-    /// Takes what the card did, `on` being the outputs drawn now with the seconds between two
-    /// frames of each.
-    pub fn take(&mut self, now: Duration, times: CardTimes, on: &[(u64, f64)]) {
-        self.waiting = times.waiting;
-        self.seen.retain(|key, _| on.iter().any(|(k, _)| k == key));
+    /// Takes what the card did, `on` being the outputs drawn now.
+    pub fn take(&mut self, now: Duration, times: CardTimes, on: &[Output]) {
+        let waits = |key: u64, by: Duration| {
+            (times.waiting.iter()).any(|(target, age)| *target == key && *age >= by)
+        };
+        let starved = |o: &&Output| o.starved.is_some_and(|t| t >= STARVED);
+        self.starved = on.iter().any(|o| starved(&o));
+        self.stuck = on.iter().filter(starved).any(|o| waits(o.key, STARVED));
+        // Old times go: of an output that is gone, that sleeps (it takes no frame though the card
+        // is done with its last), or that nothing was drawn on for a while.
+        self.seen.retain(|key, seen| {
+            let quiet = now.saturating_sub(seen.heard);
+            on.iter().find(|o| o.key == *key).is_some_and(|o| {
+                let most = if o.starved.is_some() { STUCK } else { LASTS };
+                quiet < most || waits(*key, Duration::ZERO)
+            })
+        });
+        if self.share(Seen::last) <= MOST {
+            self.over = None;
+        }
         for draw in times.done {
             if !draw.start.is_finite() || !draw.end.is_finite() || draw.end <= draw.start {
                 continue;
@@ -188,11 +212,12 @@ impl Load {
             if (self.shed).is_some_and(|at| now.saturating_sub(draw.age) < at) {
                 continue;
             }
-            if let Some((key, period)) = on.iter().find(|(k, _)| *k == draw.target) {
-                let shares = &mut self.seen.entry(*key).or_default().shares;
-                shares.rotate_right(1);
-                if let Some(newest) = shares.first_mut() {
-                    *newest = Some((draw.end - from) / period);
+            if let Some(output) = on.iter().find(|o| o.key == draw.target) {
+                let seen = self.seen.entry(output.key).or_default();
+                seen.heard = now;
+                seen.shares.rotate_right(1);
+                if let Some(newest) = seen.shares.first_mut() {
+                    *newest = Some((draw.end - from) / output.period);
                 }
             }
         }
@@ -207,16 +232,17 @@ impl Load {
         self.seen.values().map(of).sum()
     }
 
-    /// Whether effects are to go now, and how many, `starved` being how long a display has shown
-    /// nothing new. A display may be starved for another reason (asleep, going away): only with
-    /// the card busy are effects why.
-    pub fn step(&self, now: Duration, starved: Option<Duration>) -> Option<Step> {
-        let busy = self.over.is_some() || self.waiting.is_some_and(|t| t >= STUCK);
-        if busy && starved.is_some_and(|t| t >= STARVED) {
+    /// Whether effects are to go now, and how many. A display may show nothing new for another
+    /// reason (asleep, going away): effects are why only if the card still has a draw of its own,
+    /// or needs too much, draw after draw.
+    pub fn step(&self, now: Duration) -> Option<Step> {
+        let steady = self.share(Seen::steady);
+        let over =
+            |by: Duration| steady > MOST && self.over.is_some_and(|t| now.saturating_sub(t) >= by);
+        if self.starved && (self.stuck || over(STUCK)) {
             return Some(Step::All);
         }
-        let steady = self.share(Seen::steady);
-        if steady <= MOST || (self.over).is_none_or(|t| now.saturating_sub(t) < LASTS) {
+        if !over(LASTS) {
             return None;
         }
         Some(if steady > FAR_OVER {
@@ -237,10 +263,18 @@ impl Load {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effects::{BlendMode, Effect, Screen};
+    use crate::effects::{BlendMode, Effect};
 
     /// Seconds between two frames.
     const FRAME: f64 = 1.0 / 60.0;
+
+    fn output(key: u64) -> Output {
+        Output {
+            key,
+            period: FRAME,
+            starved: None,
+        }
+    }
 
     /// A graphics card that is given a frame every 60th of a second, or as soon as it is done with
     /// the one before.
@@ -282,10 +316,10 @@ mod tests {
                     }
                 })
                 .collect();
-            let on: Vec<_> = self.outputs.iter().map(|o| (*o, FRAME)).collect();
-            let waiting = None;
+            let on: Vec<_> = self.outputs.iter().map(|o| output(*o)).collect();
+            let waiting = Vec::new();
             self.load.take(self.now(), CardTimes { done, waiting }, &on);
-            self.load.step(self.now(), None)
+            self.load.step(self.now())
         }
 
         /// Frames alike for at most `seconds`: when something is to go, and how much.
@@ -332,9 +366,9 @@ mod tests {
         let done = vec![old; FRAMES];
         let times = CardTimes {
             done,
-            waiting: None,
+            waiting: Vec::new(),
         };
-        card.load.take(card.now(), times, &[(1, FRAME)]);
+        card.load.take(card.now(), times, &[output(1)]);
         assert_eq!(card.load.share(Seen::last), 0.0);
         card.at += 1.0;
         assert_eq!(card.run(&[0.7 * FRAME], 10.0), None);
@@ -354,7 +388,7 @@ mod tests {
         assert_eq!(card.run(&[0.28 * FRAME; 3], 10.0), None);
         assert_eq!(card.frame(&[0.9, 0.28 * FRAME, 0.28 * FRAME]), None);
         // The first output draws nothing for a while: its slow frame stays its last.
-        let on: Vec<_> = [1, 2, 3].map(|o| (o, FRAME)).to_vec();
+        let on: Vec<_> = [1, 2, 3].map(output).to_vec();
         for _ in 0..60 {
             let (age, start) = (Duration::from_secs_f64(FRAME), card.at);
             card.at += FRAME;
@@ -364,9 +398,9 @@ mod tests {
                 start,
                 end: start + 0.28 * FRAME,
             }];
-            let waiting = None;
+            let waiting = Vec::new();
             card.load.take(card.now(), CardTimes { done, waiting }, &on);
-            assert_eq!(card.load.step(card.now(), None), None);
+            assert_eq!(card.load.step(card.now()), None);
         }
         assert_eq!(card.run(&[0.28 * FRAME; 3], 1.0), None);
         let (_, step) = card.run(&[0.4 * FRAME; 3], 3.0).unwrap();
@@ -383,7 +417,10 @@ mod tests {
     #[test]
     fn times_are_read_by_the_cards_own_clock() {
         let (now, age) = (Duration::from_secs(5), Duration::ZERO);
-        let on = [(1, 1.0)];
+        let on = [Output {
+            period: 1.0,
+            ..output(1)
+        }];
         let mut load = Load::default();
         let mut share = |start: f64, end: f64| {
             let done = vec![DrawTime {
@@ -392,7 +429,7 @@ mod tests {
                 start,
                 end,
             }];
-            let waiting = None;
+            let waiting = Vec::new();
             load.take(now, CardTimes { done, waiting }, &on);
             load.share(Seen::last)
         };
@@ -410,37 +447,66 @@ mod tests {
     }
 
     /// A display that shows nothing new loses all its cues' effects after a second if the card is
-    /// busy, and none if it is not: it is asleep then, or going away.
+    /// busy with it yet, and none if it is not: it is asleep then, or going away.
     #[test]
     fn a_starved_display_loses_everything_in_time_only_if_the_card_is_busy() {
         let now = Duration::from_secs(5);
-        let mut load = Load::default();
-        let mut step = |waiting: Option<u64>, starved: u64| {
-            let times = CardTimes {
-                done: Vec::new(),
-                waiting: waiting.map(Duration::from_millis),
+        let ms = Duration::from_millis;
+        let step = |waiting: Vec<(u64, Duration)>, starved: u64| {
+            let mut load = Load::default();
+            let first = Output {
+                starved: Some(ms(starved)),
+                ..output(1)
             };
-            load.take(now, times, &[(1, FRAME)]);
-            load.step(now, Some(Duration::from_millis(starved)))
+            let done = Vec::new();
+            load.take(now, CardTimes { done, waiting }, &[first, output(2)]);
+            load.step(now)
         };
-        assert_eq!(step(None, 2900), None);
-        assert_eq!(step(Some(20), 2900), None);
-        assert_eq!(step(Some(900), 900), None);
-        assert_eq!(step(Some(100), 1000), Some(Step::All));
+        assert_eq!(step(vec![], 2900), None);
+        assert_eq!(step(vec![(1, ms(20))], 2900), None);
+        assert_eq!(step(vec![(1, ms(950))], 900), None);
+        assert_eq!(step(vec![(1, ms(1050))], 1000), Some(Step::All));
+        // Another's slow frame, and a draw of a display that was unplugged.
+        assert_eq!(step(vec![(2, ms(1050)), (3, ms(9000))], 1000), None);
         assert!(STARVED * 2 < crate::host::SKIP_LIMIT);
     }
 
+    /// Old times are none: not of a display that sleeps now, nor after nothing was drawn.
     #[test]
-    fn effects_go_in_one_order_and_a_key_never() {
+    fn old_times_are_forgotten() {
+        let mut card = Card::new(&[1]);
+        assert_eq!(card.run(&[1.2 * FRAME], 0.2), None);
+        // Nothing plays for ten seconds.
+        card.at += 10.0;
+        assert_eq!(card.run(&[1.2 * FRAME], 0.2), None);
+        assert!(card.run(&[1.2 * FRAME], 0.2).is_some());
+        // Asleep after slow frames, the card idle; then one still busy with its last.
+        for (busy, goes) in [(false, None), (true, Some(Step::One))] {
+            let mut card = Card::new(&[1]);
+            assert_eq!(card.run(&[1.2 * FRAME], 0.2), None);
+            card.at += 0.15;
+            let on = Output {
+                starved: Some(Duration::from_millis(150)),
+                ..output(1)
+            };
+            let times = CardTimes {
+                done: Vec::new(),
+                waiting: if busy {
+                    vec![(1, Duration::from_millis(150))]
+                } else {
+                    Vec::new()
+                },
+            };
+            card.load.take(card.now(), times, &[on]);
+            assert_eq!(card.load.step(card.now()), goes);
+        }
+    }
+
+    #[test]
+    fn effects_go_in_one_order_and_those_of_single_pixels_never() {
         let blur = Effect::Blur {
             shape: crate::effects::BlurShape::Gaussian,
             radius: 9.0,
-        };
-        let key = Effect::Key {
-            screen: Screen::Green,
-            threshold: 0.2,
-            softness: 0.1,
-            spill: 1.0,
         };
         let colour = Effect::Exposure { stops: 1.0 };
         let cue = |picture, guest, effects: &[Effect], mode| Shown {
@@ -449,24 +515,17 @@ mod tests {
             look: Chain::new(effects, mode),
         };
         let mut shown = [
-            cue(1, false, &[key], BlendMode::Normal),
+            cue(1, false, &[colour], BlendMode::Normal),
             cue(2, false, &[colour], BlendMode::Add),
-            cue(3, false, &[blur, key, colour], BlendMode::Normal),
+            cue(3, false, &[blur, colour], BlendMode::Multiply),
             cue(4, false, &[blur], BlendMode::Add),
             cue(5, true, &[blur, colour], BlendMode::Normal),
         ];
-        assert_eq!(
-            choose(Step::Kind, &shown),
-            [5, 3, 4].map(|p| (p, Shed::Areas))
-        );
+        let (areas, blend) = (Shed::Areas, Shed::Blend);
+        assert_eq!(choose(Step::Kind, &shown), [5, 3, 4].map(|p| (p, areas)));
         assert_eq!(
             choose(Step::All, &shown),
-            [
-                (2, Shed::Blend),
-                (3, Shed::Colours),
-                (4, Shed::Blend),
-                (5, Shed::Colours),
-            ]
+            [(2, blend), (3, areas), (4, blend), (5, areas)]
         );
         let mut order = Vec::new();
         while let [(picture, shed)] = choose(Step::One, &shown)[..] {
@@ -474,23 +533,9 @@ mod tests {
             let cue = shown.iter_mut().find(|c| c.picture == picture).unwrap();
             cue.look = cue.look.shed(shed);
         }
-        let (areas, colours) = (Shed::Areas, Shed::Colours);
-        assert_eq!(
-            order,
-            [
-                (5, areas),
-                (3, areas),
-                (4, areas),
-                (5, colours),
-                (2, colours),
-                (3, colours)
-            ]
-        );
+        assert_eq!(order, [(5, areas), (3, areas), (4, areas)]);
         // A blend mode goes only with everything.
-        assert_eq!(
-            choose(Step::All, &shown),
-            [(2, Shed::Blend), (4, Shed::Blend)]
-        );
-        assert_eq!(shown[2].look, Chain::new(&[key], BlendMode::Normal));
+        assert_eq!(choose(Step::All, &shown), [(2, blend), (4, blend)]);
+        assert_eq!(shown[2].look, Chain::new(&[colour], BlendMode::Multiply));
     }
 }

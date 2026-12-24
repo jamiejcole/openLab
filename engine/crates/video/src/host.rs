@@ -16,7 +16,7 @@ use openlab_core::stage_link::{
 use std::sync::Arc;
 
 use crate::effects::Chain;
-use crate::load::{self, CardTimes, Load, Shed, Shown, target_key};
+use crate::load::{self, CardTimes, Load, Output, Shed, Shown, target_key};
 use crate::monitor_layout::{CLONE_STEP, Frame, Report, fit_frame};
 
 use openlab_core::{
@@ -2571,16 +2571,25 @@ impl<P: Platform> Host<P> {
     fn relieve(&mut self, instant: Instant, clock: (u64, u32), out: &mut Vec<FromStage>) {
         let times = self.platform.take_card_times();
         let frame = |fps: u32| 1.0 / f64::from(if fps == 0 { 60 } else { fps.min(60) });
-        let mut on: Vec<(u64, f64)> = (self.displays.iter())
+        let mut on: Vec<Output> = (self.displays.iter())
             .filter(|d| self.presented.contains(&d.id))
-            .map(|d| (target_key(&d.id), frame(d.fps)))
+            .map(|d| Output {
+                key: target_key(&d.id),
+                period: frame(d.fps),
+                starved: (self.skipping.get(&d.id))
+                    .map(|began| instant.saturating_duration_since(*began)),
+            })
             .collect();
         // Beside a display a monitor window skips frames by itself, and is none's reason to lose
         // its effects.
         if on.is_empty() {
             let windows = (self.monitors.iter())
                 .flat_map(|(stage, m)| m.windows.iter().map(move |w| (*stage, w.id)));
-            on.extend(windows.map(|key: MonitorKey| (target_key(key), frame(0))));
+            on.extend(windows.map(|key: MonitorKey| Output {
+                key: target_key(key),
+                period: frame(0),
+                starved: None,
+            }));
         }
         let since = instant.saturating_duration_since(self.epoch);
         self.load.take(since, times, &on);
@@ -2588,10 +2597,7 @@ impl<P: Platform> Host<P> {
         if self.effects_told != Some(EffectsState::Drawn) {
             return;
         }
-        let starved = (self.skipping.values())
-            .map(|began| instant.saturating_duration_since(*began))
-            .max();
-        let Some(step) = self.load.step(since, starved) else {
+        let Some(step) = self.load.step(since) else {
             return;
         };
         let shed = load::choose(step, &self.shown(clock));
@@ -4853,7 +4859,7 @@ pub(crate) mod tests {
                 .collect();
             h.platform.card = CardTimes {
                 done,
-                waiting: None,
+                waiting: Vec::new(),
             };
             *at += std::time::Duration::from_secs_f64(frame);
             let clock = h.now();
@@ -4949,6 +4955,38 @@ pub(crate) mod tests {
         assert_eq!(a_second(&mut h, &mut at, 2.0), [0u64; 0]);
     }
 
+    /// Of two displays the second sleeps (it takes no frame, its draws are done): neither a slow
+    /// frame of the first, nor the time its own last frames took, is a card that cannot keep up.
+    #[test]
+    fn a_sleeping_display_takes_no_effects_with_it() {
+        let mut heavy = look(&[(1, "blur")]);
+        let id = EffectId(uuid::Uuid::from_u128(1));
+        (heavy.picture_effects).set_number(id, EffectKind::Blur, "radius", 20.0);
+        for (what, first, second) in [
+            ("shed by one slow frame", 0.12, 0.004),
+            ("shed with an idle card", 0.004, 0.12),
+        ] {
+            let mut h = on_one_card(&[heavy.clone()]);
+            let mut at = h.epoch;
+            assert_eq!(a_second(&mut h, &mut at, 0.2), [0u64; 0]);
+            let draw = |d: &str, start, took| crate::load::DrawTime {
+                target: target_key(d),
+                age: std::time::Duration::from_millis(150),
+                start,
+                end: start + took,
+            };
+            h.platform.card.done = vec![draw("D1", 50.0, first), draw("D2", 51.0, second)];
+            let (clock, mut out) = (h.now(), Vec::new());
+            h.relieve(at, clock, &mut out);
+            h.skipping.insert("D2".into(), at);
+            for _ in 0..4 {
+                at += std::time::Duration::from_millis(500);
+                h.relieve(at, clock, &mut out);
+            }
+            assert_eq!(out, [], "{what}");
+        }
+    }
+
     /// What no effect costs, or what is not seen, is not left out.
     #[test]
     fn effects_that_cost_nothing_are_not_taken() {
@@ -4980,7 +5018,7 @@ pub(crate) mod tests {
             for began in h.skipping.values_mut() {
                 *began = began.checked_sub(ms(by)).expect("an earlier instant");
             }
-            h.platform.card.waiting = busy.map(ms);
+            h.platform.card.waiting = Vec::from_iter(busy.map(|age| (target_key("D1"), ms(age))));
             let mut out = Vec::new();
             h.step(None, &mut out);
             out
@@ -4994,7 +5032,8 @@ pub(crate) mod tests {
             reason: None,
         };
         assert_eq!(later(&mut h, 1000, Some(2500)), [told]);
-        assert!(drawn(&mut h, 1)[0].look.is_plain());
+        let left = drawn(&mut h, 1)[0].look;
+        assert_eq!(left, Chain::from(&look(&[(1, "invert")])), "it darkens");
         assert_eq!(later(&mut h, 2000, Some(4500)), []);
         assert_eq!(h.skipping.len(), 2, "both up yet");
         h.platform.skip = false;

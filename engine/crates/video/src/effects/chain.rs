@@ -568,31 +568,14 @@ impl Chain {
         }
     }
 
-    /// The same without what `shed` leaves out. A key and a shutter stay, and so do the
-    /// operations before a key: another colour there would show what it takes out.
+    /// The same without what `shed` leaves out ([`Shed`] has the rule).
     pub fn shed(self, shed: Shed) -> Self {
-        if shed == Shed::Nothing {
-            return self;
+        match shed {
+            Shed::Nothing => self,
+            Shed::Areas => self.without_areas(),
+            Shed::Blend if self.costs(Shed::Blend) => self.without_areas().unblended(),
+            Shed::Blend => self.without_areas(),
         }
-        let mut out = self.without_areas();
-        if shed >= Shed::Colours {
-            let all = self.ops(0, self.bytes.count as usize);
-            let is = |op: &OpBytes, code: f32| op.head.first() == Some(&code);
-            let key = all.ops.iter().rposition(|op| is(op, KEY));
-            let kept = (all.ops.iter().enumerate())
-                .filter(|(at, op)| key.is_some_and(|key| *at <= key) || is(op, SHUTTER));
-            let (mut ops, mut count) = ([OpBytes::default(); MAX_EFFECTS], 0u8);
-            for (slot, (_, op)) in ops.iter_mut().zip(kept) {
-                *slot = *op;
-                count += 1;
-            }
-            out.bytes.ops = ops;
-            out.bytes.count = f32::from(count);
-        }
-        if shed >= Shed::Blend {
-            out = out.unblended();
-        }
-        out
     }
 
     /// Whether it has, with its values as they are, what `kind` alone leaves out.
@@ -600,8 +583,8 @@ impl Chain {
         match kind {
             Shed::Nothing => false,
             Shed::Areas => self.has_areas(),
-            Shed::Colours => self.shed(Shed::Colours).bytes.count < self.bytes.count,
-            Shed::Blend => self.blends(),
+            Shed::Blend => (BlendMode::ALL.iter())
+                .any(|mode| mode.only_brightens() && self.bytes.mode == f32::from(*mode as u8)),
         }
     }
 
@@ -995,10 +978,61 @@ mod tests {
         assert_eq!(blue.apply([0.0, 1.0, 0.0, 1.0], MID), [0.0, 1.0, 0.0, 1.0]);
     }
 
-    /// What goes for the graphics card's sake never shows what a key or a shutter hides: both stay,
-    /// with the colours the key works on.
+    /// Whatever goes for the graphics card's sake, no colour is brighter or less see-through than it
+    /// was, over whatever is below.
     #[test]
-    fn what_is_shed_never_uncovers_what_a_key_or_a_shutter_hides() {
+    fn what_is_shed_never_makes_a_picture_brighter() {
+        let dark = Effect::Colour {
+            brightness: -1.0,
+            contrast: 1.0,
+            hue: 0.0,
+            saturation: 1.0,
+        };
+        let lists = [
+            vec![dark],
+            vec![Effect::Exposure { stops: -10.0 }],
+            vec![Effect::Gamma { power: 9.0 }],
+            vec![Effect::Invert { min: 1.0, max: 0.0 }],
+            vec![
+                Effect::Exposure { stops: 2.0 },
+                Effect::Invert { min: 1.0, max: 0.0 },
+            ],
+            vec![Effect::Tint {
+                mode: TintMode::Colour,
+                rgb: [0.0; 3],
+                amount: 1.0,
+            }],
+        ];
+        let steps = [0.0f32, 0.3, 0.8, 1.0];
+        let colours: Vec<[f32; 3]> = (steps.iter())
+            .flat_map(|r| steps.iter().flat_map(move |g| steps.map(|b| [*r, *g, b])))
+            .collect();
+        for mode in BlendMode::ALL {
+            for list in &lists {
+                let whole = Chain::new(list, mode);
+                let shed = whole.shed(Shed::Blend);
+                let left = if shed.blends() {
+                    mode
+                } else {
+                    BlendMode::Normal
+                };
+                for [r, g, b] in &colours {
+                    let pixel = [*r, *g, *b, 1.0];
+                    let (was, now) = (whole.apply(pixel, MID), shed.apply(pixel, MID));
+                    for below in &colours {
+                        let was = mode.composite(*below, was, 1.0);
+                        let now = left.composite(*below, now, 1.0);
+                        let brighter = now.iter().zip(was).any(|(n, w)| *n > w + 1e-4);
+                        assert!(!brighter, "{mode:?} {list:?}: {was:?}, then {now:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Every effect of single pixels stays, whatever it is and wherever it is in the list.
+    #[test]
+    fn what_is_shed_leaves_every_effect_of_single_pixels() {
         let key = Effect::Key {
             screen: Screen::Green,
             threshold: 0.2,
@@ -1013,29 +1047,24 @@ mod tests {
             bottom: 0.0,
             softness: 0.0,
         };
-        let (lift, dim) = (
-            Effect::Gamma { power: 0.5 },
-            Effect::Exposure { stops: -1.0 },
-        );
+        let lift = Effect::Gamma { power: 0.5 };
         let blur = Effect::Blur {
             shape: BlurShape::Box,
             radius: 5.0,
         };
-        let whole = Chain::new(&[lift, blur, key, dim, shutter, dim], BlendMode::Add);
-        assert_eq!(whole.shed(Shed::Nothing), whole);
-        let without = whole.shed(Shed::Areas);
-        assert!(!without.needs_room() && without.blends());
-        assert!(without.costs(Shed::Colours));
-        let colours = whole.shed(Shed::Colours);
-        assert_eq!(colours, Chain::new(&[lift, key, shutter], BlendMode::Add));
-        assert!(!colours.costs(Shed::Colours) && colours.costs(Shed::Blend));
-        let all = whole.shed(Shed::Blend);
-        assert_eq!(all, Chain::new(&[lift, key, shutter], BlendMode::Normal));
-        assert!(
-            Chain::new(&[blur, dim], BlendMode::Add)
-                .shed(Shed::Blend)
-                .is_plain()
-        );
+        for (mode, left) in [
+            (BlendMode::Add, BlendMode::Normal),
+            (BlendMode::Multiply, BlendMode::Multiply),
+        ] {
+            let whole = Chain::new(&[lift, blur, key, blur, shutter], mode);
+            assert_eq!(whole.shed(Shed::Nothing), whole);
+            let areas = whole.shed(Shed::Areas);
+            assert_eq!(areas, Chain::new(&[lift, key, shutter], mode));
+            assert!(!areas.costs(Shed::Areas) && !areas.needs_room());
+            let all = whole.shed(Shed::Blend);
+            assert_eq!(all, Chain::new(&[lift, key, shutter], left));
+            assert!(!all.costs(Shed::Blend));
+        }
     }
 
     #[test]
