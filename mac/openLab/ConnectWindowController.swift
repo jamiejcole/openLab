@@ -192,7 +192,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         String(format: loc("connect.found.detail"), show.computer, show.address)
     }
 
-    /// What joining it takes, where that is known before.
+    /// What it says of itself that matters for joining it. Nothing is checked before the link is.
     static func note(of show: FoundShow) -> String? {
         if show.otherVersion { return loc("connect.found.otherVersion") }
         return show.known ? loc("connect.found.known") : nil

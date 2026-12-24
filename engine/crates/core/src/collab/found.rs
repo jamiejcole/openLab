@@ -51,7 +51,7 @@ pub struct FoundShow {
     pub computer: String,
     /// Where it is reached ([`super::CollabAddress`]).
     pub address: String,
-    /// It claims to be a computer this one has joined before, which needs no code.
+    /// It claims to be a computer this one has joined before. Nobody has checked that.
     pub known: bool,
     /// It speaks another version of the protocol: joining it will be refused.
     pub other_version: bool,

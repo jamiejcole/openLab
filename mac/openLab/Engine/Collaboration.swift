@@ -81,7 +81,7 @@ struct FoundShow: Hashable, Sendable, Decodable {
     let name: String
     let computer: String
     let address: String
-    /// It claims to be a computer this one has joined before, which needs no code.
+    /// It claims to be a computer this one has joined before. Nobody has checked that.
     let known: Bool
     /// Joining it will be refused: its openLab is another version.
     let otherVersion: Bool

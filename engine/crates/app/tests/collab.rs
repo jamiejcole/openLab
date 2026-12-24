@@ -457,8 +457,8 @@ fn a_shared_show_is_listed_with_nothing_typed_and_opens_with_its_code_and_later_
     pair.laptop.key_unanswered(CTRL, Key::W);
     pair.until("it is left", |_, l| l.h.state().windows().is_empty());
     pair.laptop.click_button(words::CONNECT_TITLE);
-    let known = format!("{entry}, No code needed");
-    pair.until("it needs no code", |_, l| row(l, &known).is_some());
+    let known = format!("{entry}, Seems joined before");
+    pair.until("it is known again", |_, l| row(l, &known).is_some());
     let at = row(&pair.laptop, &known).unwrap();
     pair.laptop.double(at);
     pair.until("the show again", |_, l| !l.h.state().windows().is_empty());

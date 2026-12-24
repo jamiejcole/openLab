@@ -640,7 +640,7 @@ async fn found(laptop: &mut Computer, done: impl Fn(&[FoundShow]) -> bool) -> Ve
 
 /// Flows A and D (#949, finding shows): sharing on -> the other computer lists the show by its
 /// name and its computer's with nothing typed -> chosen, with the code -> it opens. Afterwards
-/// its entry needs no code.
+/// its entry is known and joins with none.
 #[tokio::test]
 async fn a_shared_show_is_found_and_joined_with_its_code_and_later_without() {
     let (mut booth, mut laptop) = two_that_find().await;

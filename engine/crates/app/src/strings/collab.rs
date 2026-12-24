@@ -43,12 +43,12 @@ pub fn found_detail(show: &FoundShow) -> String {
     format!("{}, {}", show.computer, show.address)
 }
 
-/// What joining it takes, where that is known before.
+/// What it says of itself that matters for joining it. Nothing is checked before the link is.
 pub fn found_note(show: &FoundShow) -> Option<&'static str> {
     if show.other_version {
         Some("Another openLab version")
     } else if show.known {
-        Some("No code needed")
+        Some("Seems joined before")
     } else {
         None
     }
