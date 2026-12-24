@@ -6834,83 +6834,95 @@ fn a_cue_whose_movie_went_or_is_half_exported_goes_on_in_the_file_it_holds() {
 
 /// Flow: a Video cue plays or is paused → its movie is exported again into the same file, with
 /// the same kind of sound → it is sought, its slices are edited or a Fade changes its rate: it
-/// goes on in what the file holds now, picture and sound in step. So it does in the whole export
-/// that takes the place of one cut short there.
+/// goes on in what the file holds now, picture and sound in step.
 #[test]
 fn a_movie_exported_again_in_its_place_is_in_step_after_a_seek_a_slice_edit_or_a_rate_fade() {
+    for size in [(200, 25), (250, 50)] {
+        goes_on_in_the_new_export("pcm:2:48000", size, false);
+    }
+}
+
+/// So it does with AAC sound. Windows makes no AAC test track: skipped there.
+#[test]
+fn a_movie_with_aac_sound_exported_again_in_its_place_is_in_step_after_any_edit_of_it() {
+    if cfg!(windows)
+        && let Some(codec) = play_codec()
+        && let Err(why) = try_fixture(&format!("{codec}+aac:2:48000"), Some((125, 25)))
+    {
+        return skipped(&format!("{codec}+aac:2:48000: {why}"));
+    }
+    goes_on_in_the_new_export("aac:2:48000", (200, 25), false);
+}
+
+/// Flow: a Video cue plays or is paused → its movie is half written over in its place, then the
+/// whole export is renamed there → it is sought, its slices are edited or a Fade changes its rate:
+/// it goes on in the whole export, picture and sound in step.
+#[test]
+fn a_whole_export_renamed_over_a_half_written_movie_is_in_step_after_any_edit_of_it() {
+    goes_on_in_the_new_export("pcm:2:48000", (200, 25), true);
+}
+
+/// A movie with sound `sound` played, or paused, as another of `size` (frames, a second) takes its
+/// place in the same file, or renamed over it once the file is `cut` short: after a seek, a slice
+/// edit and a rate fade, the change noticed or not yet, picture and sound go on in step.
+fn goes_on_in_the_new_export(sound: &str, size: (u16, u16), cut: bool) {
     use openlab_core::PlayCount;
     let dir = tempfile::tempdir().unwrap();
     let mut noticed = false;
-    for (was, size, sound, cut) in [
-        ("pcm:2:48000", (200, 25), "pcm:2:48000", false),
-        ("pcm:2:48000", (250, 50), "pcm:2:48000", false),
-        ("aac:2:48000", (200, 25), "aac:2:48000", false),
-        ("pcm:2:48000", (200, 25), "pcm:2:48000", true),
-    ] {
-        // Windows makes no AAC test track: that case is left out there, the others still run.
-        if cfg!(windows)
-            && let Some(codec) = play_codec()
-            && let Err(why) = try_fixture(&format!("{codec}+{was}"), Some((125, 25)))
-        {
-            skipped(&format!("{codec}+{was}: {why}"));
-            continue;
-        }
-        for paused in [true, false] {
-            for act in ["seek", "slices", "rate"] {
-                noticed = !noticed;
-                let what = format!(
-                    "{size:?} {sound}, cut {cut}, paused {paused}, {act}, noticed {noticed}"
-                );
-                let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), was);
-                let new = sound_movie!(dir.path(), "new.mov", size, sound);
-                let fade = rate_fade(2, 1, 0.5, 2.0, false);
-                let mut s = video_show(vec![sounding_cue(1, &movie), fade]);
-                stands_by(&mut s);
-                assert!(!s.watch_pass(), "nothing has changed yet");
-                let at = go(&mut s);
-                run_to(&mut s, at + samples(0.6));
-                if paused {
-                    s.transport(TransportAction::Pause { cue: id(1) });
-                    s.run(samples(0.2));
-                }
-                if cut {
-                    let bytes = std::fs::read(&new).unwrap();
-                    std::fs::write(&movie, &bytes[..bytes.len() / 2]).unwrap();
-                }
-                export_over(&new, &movie, !cut);
-                if noticed {
-                    watch_sees_the_change(&mut s);
-                    s.settle_media();
-                }
-                s.take_outbound();
-                match act {
-                    "seek" => seek(&mut s, 1, 1.0),
-                    "slices" => {
-                        let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
-                        set_slices(&mut s, 1, &[(1.9, PlayCount::ONCE)], twice);
-                    }
-                    _ => {
-                        start(&mut s, 2);
-                    }
-                }
+    for paused in [true, false] {
+        for act in ["seek", "slices", "rate"] {
+            noticed = !noticed;
+            let what =
+                format!("{size:?} {sound}, cut {cut}, paused {paused}, {act}, noticed {noticed}");
+            let movie = sound_movie!(dir.path(), "clip.mov", (125, 25), sound);
+            let new = sound_movie!(dir.path(), "new.mov", size, sound);
+            let fade = rate_fade(2, 1, 0.5, 2.0, false);
+            let mut s = video_show(vec![sounding_cue(1, &movie), fade]);
+            stands_by(&mut s);
+            assert!(!s.watch_pass(), "nothing has changed yet");
+            let at = go(&mut s);
+            run_to(&mut s, at + samples(0.6));
+            if paused {
+                s.transport(TransportAction::Pause { cue: id(1) });
                 s.run(samples(0.2));
-                if paused {
-                    s.transport(TransportAction::Resume { cue: id(1) });
-                }
-                for _ in 0..3 {
-                    s.run(samples(0.4));
-                    expect_state(&s, 1, CueState::Running, &what);
-                    let sound = sound_now(&s, RATE).unwrap_or(f64::NAN);
-                    let frame = f64::from(on_stage(&mut s, &what)) / f64::from(size.1);
-                    // An AAC ramp is not read to the millisecond.
-                    let apart = sound - frame;
-                    assert!(
-                        (-0.02..0.06).contains(&apart),
-                        "{what}: picture at {frame} s, sound at {sound} s"
-                    );
-                }
-                assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
             }
+            if cut {
+                let bytes = std::fs::read(&new).unwrap();
+                std::fs::write(&movie, bytes.get(..bytes.len() / 2).unwrap()).unwrap();
+            }
+            export_over(&new, &movie, !cut);
+            if noticed {
+                watch_sees_the_change(&mut s);
+                s.settle_media();
+            }
+            s.take_outbound();
+            match act {
+                "seek" => seek(&mut s, 1, 1.0),
+                "slices" => {
+                    let twice = PlayCount::Times(std::num::NonZeroU32::new(2).unwrap());
+                    set_slices(&mut s, 1, &[(1.9, PlayCount::ONCE)], twice);
+                }
+                _ => {
+                    start(&mut s, 2);
+                }
+            }
+            s.run(samples(0.2));
+            if paused {
+                s.transport(TransportAction::Resume { cue: id(1) });
+            }
+            for _ in 0..3 {
+                s.run(samples(0.4));
+                expect_state(&s, 1, CueState::Running, &what);
+                let sound = sound_now(&s, RATE).unwrap_or(f64::NAN);
+                let frame = f64::from(on_stage(&mut s, &what)) / f64::from(size.1);
+                // An AAC ramp is not read to the millisecond.
+                let apart = sound - frame;
+                assert!(
+                    (-0.02..0.06).contains(&apart),
+                    "{what}: picture at {frame} s, sound at {sound} s"
+                );
+            }
+            assert_eq!(notices(&mut s), Vec::<String>::new(), "{what}");
         }
     }
 }
@@ -7008,24 +7020,6 @@ fn a_seek_on_a_slow_volume_shows_its_picture_at_once() {
     }
 }
 
-/// Moves the patch of a device show's cues to its second device, and waits until that device
-/// plays: it opens on a thread of its own, and a voice moves to it only once it has.
-fn move_to_fake_2(s: &mut show::device::DeviceShow) {
-    let rid = s.request_id();
-    s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 2".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    s.wait_output("Fake 2");
-}
-
 /// Flow: a Video cue plays → its movie is exported again under the same name → its patch is
 /// moved to another device: the sound of the movie it started with goes on there, in step with
 /// its picture. So it does once metadata was written into the movie, or it was deleted.
@@ -7060,7 +7054,7 @@ fn a_device_move_of_a_playing_movie_exported_again_stays_in_the_movie_it_started
                 }
                 s.wait_until(|c| c.probes_pending() == 0);
             }
-            move_to_fake_2(&mut s);
+            s.move_patch(patch_id(), "Fake 2");
             s.run(samples(1.5));
             let running = s.control().engine().state(id(1));
             assert_eq!(running, CueState::Running, "{what}");
@@ -7093,7 +7087,7 @@ fn a_device_move_of_a_movie_exported_again_in_its_place_is_in_step_on_the_new_de
                 s.run(samples(0.2));
             }
             export_over(&new, &movie, true);
-            move_to_fake_2(&mut s);
+            s.move_patch(patch_id(), "Fake 2");
             if paused {
                 s.run(samples(0.2));
                 s.transport(TransportAction::Resume { cue: id(1) });
@@ -11648,25 +11642,7 @@ fn a_video_cues_sound_follows_its_patch_to_another_device() {
     });
     s.run(samples(1.0));
     assert!(first_nonzero(&s.device_channel("fake:2", 1)).is_none());
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 2".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    let accepted = |m: &ServerMessage| {
-        let ServerMessage::Result { outcome, .. } = m else {
-            return false;
-        };
-        matches!(outcome, Outcome::Ok(_))
-    };
-    assert!(replies.iter().any(accepted), "{replies:?}");
+    s.move_patch(patch_id(), "Fake 2");
     let swapped = s.device_channel("fake:1", 1).len();
     s.run(samples(1.0));
     assert_eq!(state(&s), CueState::Running);
@@ -11879,28 +11855,7 @@ fn a_paced_movies_sound_moved_to_another_device_stays_with_its_picture() {
     };
     until(&mut s, 5.0);
     let was = with_picture(&mut s, "Fake 2", "fake:2", "5 s, on the second device");
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 1".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    assert!(
-        replies.iter().any(|m| matches!(
-            m,
-            ServerMessage::Result {
-                outcome: Outcome::Ok(_),
-                ..
-            }
-        )),
-        "{replies:?}"
-    );
+    s.move_patch(patch_id(), "Fake 1");
     for t in [6.5, 10.0, 15.0] {
         until(&mut s, t);
         let off = with_picture(
@@ -12131,28 +12086,7 @@ fn a_picture_that_followed_a_fast_device_stays_with_its_sound_moved_to_the_prima
         25.0,
         "30.5 s, on the fast device",
     );
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 1".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    assert!(
-        replies.iter().any(|m| matches!(
-            m,
-            ServerMessage::Result {
-                outcome: Outcome::Ok(_),
-                ..
-            }
-        )),
-        "{replies:?}"
-    );
+    s.move_patch(patch_id(), "Fake 1");
     for t in [31.5, 33.5, 36.5] {
         until(&mut s, t);
         device_in_step(
@@ -12205,28 +12139,7 @@ fn a_video_cues_sound_moved_after_an_underrun_stays_with_its_picture() {
         .underrun_frames();
     assert!(missed > samples(0.2), "the sound underran {missed} frames");
     device_in_step(&mut s, "Fake 2", "fake:2", 25.0, "3.5 s, before the move");
-    let rid = s.request_id();
-    let replies = s.send(ClientMessage::Request {
-        id: rid,
-        request: Request::SetPatchMapping {
-            patch: patch_id(),
-            mapping: Some(openlab_core::PatchMapping {
-                device: "Fake 1".into(),
-                channels: vec![0, 1],
-                system: false,
-            }),
-        },
-    });
-    assert!(
-        replies.iter().any(|m| matches!(
-            m,
-            ServerMessage::Result {
-                outcome: Outcome::Ok(_),
-                ..
-            }
-        )),
-        "{replies:?}"
-    );
+    s.move_patch(patch_id(), "Fake 1");
     for t in [4.5, 6.5, 9.5] {
         until(&mut s, t);
         device_in_step(&mut s, "Fake 1", "fake:1", 25.0, &format!("{t} s, moved"));

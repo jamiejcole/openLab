@@ -8,6 +8,7 @@
 //! device policy reads a wall clock the test moves. Nothing sleeps: the driver waits for the
 //! device thread's answers on the control inbox.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,8 +17,10 @@ use openlab_audio::{
     BufferRange, ConfigRange, DeviceError, ErrorReporter, HostError, HostLink, Mixer,
     OpenErrorKind, OpenRequest, OutputHost, SampleFormat,
 };
-use openlab_core::Workspace;
-use openlab_core::protocol::{ClientMessage, RequestId, ServerMessage, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, Outcome, Request, RequestId, ServerMessage, TransportAction,
+};
+use openlab_core::{PatchId, PatchMapping, Workspace};
 use openlab_engine::control::devices::{
     self, DeviceLayer, DeviceLister, ListedDevice, MixerBack, OpenFailure, OpenStream, StreamInfo,
 };
@@ -137,6 +140,8 @@ pub struct Fake {
     /// Opens may proceed (one condvar for this one mutex: macOS pthreads refuse sharing).
     gate: Mutex<bool>,
     gate_changed: Condvar,
+    /// The gate opens once the driver waits for a device ([`Fake::open_when_waited`]).
+    opens_when_waited: AtomicBool,
 }
 
 impl Fake {
@@ -150,6 +155,7 @@ impl Fake {
             }),
             gate: Mutex::new(true),
             gate_changed: Condvar::new(),
+            opens_when_waited: AtomicBool::new(false),
         })
     }
 
@@ -220,6 +226,20 @@ impl Fake {
     pub fn open_gate(&self) {
         *self.gate.lock().unwrap() = true;
         self.gate_changed.notify_all();
+    }
+
+    /// Opens block until the driver waits for the device threads: a device slower to open than
+    /// anything a test does without waiting for it.
+    pub fn open_when_waited(&self) {
+        self.close_gate();
+        self.opens_when_waited.store(true, Ordering::SeqCst);
+    }
+
+    /// The driver waits for the device threads.
+    fn waited(&self) {
+        if self.opens_when_waited.swap(false, Ordering::SeqCst) {
+            self.open_gate();
+        }
     }
 
     pub fn hold_on_close(&self, hold: bool) {
@@ -750,6 +770,7 @@ impl DeviceShow {
     /// Waits for the device thread's answers, without ticking.
     pub fn wait_devices(&mut self) {
         while self.control.device_jobs_pending() > 0 {
+            self.fake.waited();
             match self.inbox.recv_timeout(WAIT) {
                 Ok(msg) => {
                     let _ = self.control.handle(msg);
@@ -842,16 +863,39 @@ impl DeviceShow {
         }
     }
 
-    /// Waits until output device `name` plays (it opens on its own thread).
+    /// Waits until output device `name` plays (it opens on its own thread, once a list read on
+    /// another has found it).
     pub fn wait_output(&mut self, name: &str) {
         for _ in 0..WAIT_STEPS {
             if self.control.output_up(name) {
                 return;
             }
             self.tick();
+            self.wait_list();
             self.wait_devices();
         }
         panic!("output device {name} never opened");
+    }
+
+    /// Puts `patch` on the first two channels of output device `device`, and waits until that
+    /// device plays: a voice moves to it only once it does.
+    pub fn move_patch(&mut self, patch: PatchId, device: &str) {
+        let id = self.request_id();
+        let mapping = Some(PatchMapping {
+            device: device.into(),
+            channels: vec![0, 1],
+            system: false,
+        });
+        let request = Request::SetPatchMapping { patch, mapping };
+        let replies = self.send(ClientMessage::Request { id, request });
+        let accepted = |m: &ServerMessage| {
+            let ServerMessage::Result { outcome, .. } = m else {
+                return false;
+            };
+            matches!(outcome, Outcome::Ok(_))
+        };
+        assert!(replies.iter().any(accepted), "{replies:?}");
+        self.wait_output(device);
     }
 
     /// Steps until `frames` more have been rendered (the device must be up).

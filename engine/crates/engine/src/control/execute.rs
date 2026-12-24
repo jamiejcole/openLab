@@ -478,6 +478,7 @@ impl DocCx<'_> {
             reprobe,
             warnings,
             late,
+            began,
             pictured,
             hand_overs,
         } = fx;
@@ -498,6 +499,9 @@ impl DocCx<'_> {
         }
         for (run, at, frames) in late {
             self.at_run(run, |cx| cx.picture_late(run, at, frames, &mut feedback));
+        }
+        for (run, at, own) in began {
+            self.at_run(run, |cx| cx.picture_began(run, at, own, &mut feedback));
         }
         // After the late ones: a picture takes its hand-over from where those leave it.
         for (run, news) in hand_overs {
