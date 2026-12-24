@@ -5845,6 +5845,22 @@ async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_aft
     // After the gap: a start the peer sent that must not be carried out.
     let _ = tcp.try_write_all(&start(3)).await;
     while tcp.recv().await.is_some() {}
+    f.wait_stats("the close to be handled", |s| s.tcp_connections == 0)
+        .await;
+    // A GO sent now comes to the control loop after all that was held, and all the peer sent.
+    f.udp_send(&msg("/go", vec![])).await;
+    let go = |m: &ClientMessage| {
+        matches!(
+            m,
+            ClientMessage::Transport {
+                action: TransportAction::Go { .. },
+                ..
+            }
+        )
+    };
+    f.control
+        .wait_seen("the GO after the close", |seen| seen.iter().any(go))
+        .await;
     let starts: Vec<_> = f
         .control
         .seen
