@@ -3930,6 +3930,23 @@ fn device_time_is_read_from_a_record_made_after_it_moved() {
     assert_eq!(reached, Some(common::RATE), "{log}");
 }
 
+/// Seven slow advances in a few seconds of show time are each checked, more than the triggers the
+/// engine logs in that time; then one that rendered nothing is found out.
+#[test]
+fn a_slow_advance_that_rendered_nothing_is_found_out_after_many() {
+    let mut s = Screen::workspace();
+    let engine = s.engine_pid();
+    for _ in 0..7 {
+        s.advance(0.5);
+        s.slow_advance_ended(engine);
+    }
+    s.asked += common::RATE;
+    let checked = std::panic::AssertUnwindSafe(|| s.slow_advance_ended(engine));
+    let said = std::panic::catch_unwind(checked).expect_err("it passed");
+    let said = said.downcast_ref::<String>().expect("a message");
+    assert!(said.contains("did not finish its frames"), "{said}");
+}
+
 /// A press on a menu that lies over the graph is the menu's.
 #[test]
 fn an_item_of_a_menu_over_a_fades_curve_adds_no_point() {
