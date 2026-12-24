@@ -803,6 +803,14 @@ impl DocCx<'_> {
                     format!("GO on {label}: {}", self.cue_label(cue)),
                     Some(cue),
                 ),
+                ListActCame::Skipped { cue } => (
+                    LogLevel::Info,
+                    format!(
+                        "{label} stood on {}, which is disarmed and skipped; nothing starts",
+                        self.cue_label(cue)
+                    ),
+                    Some(cue),
+                ),
                 ListActCame::NothingStandingBy => (
                     LogLevel::Warn,
                     format!("nothing stands by in {label}"),

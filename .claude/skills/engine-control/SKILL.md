@@ -138,7 +138,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 | `DevampVoice { stop }` | mixer `Devamp`. A pending devamp is re-sent for the fresh run after a resume; a native pause keeps the first and answers `DevampScheduled` tagged with the fresh run, not `DevampIgnored` |
 | `PreviewStart` / `PreviewStop` | as start (offset 0, never a primed stream) / stop, on the cue's own patch |
 | `SetArmed` | applied to the model through its guard (engine told) before the engine's next call, then `model_changed` with each changed cue; not an undo step; honoured for the rest of that call |
-| `SetListArmed` | the same for a list's or cart's `settings.armed`; the `model_changed` carries the list |
+| `SetListArmed` | the same for a list's or cart's `settings.armed`; the `model_changed` carries the list. The cue engine is told that no cue changed, so nothing is rebuilt |
 | `SendOsc` | to the destination's worker (never control-thread I/O, never audio thread); a failure is a warning, not feedback; names are looked up off-thread; the destination is never probed. See skill `osc` |
 
 **Audition (PB-09).** `control/auditions.rs`; the cue engine's side is skill `cue-engine`, reference `audition.md`. Pictures and the windows: `control/audition_pictures.rs`, skill `video`, reference `auditions.md`.
@@ -314,6 +314,8 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 | Copy media into the show folder, every file of a 2,000-cue doc (`copy_budget`) | every wake while it copies, takes its answer and points the cues at their copies (2 a wake, one undo step) under one audio block / `HEADROOM` (2.67 ms) |
 | The dearest edit, undo, start, stop and read a collaboration guest may send, in a show of 10,550 cues (`guest_budget`) | every wake that does one < 12 ms; the show computer's own stop of 4,096 running cues, by name or Stop All, < 24 ms |
 | Two lists that start each other for ever with no waits, 10,550 cues (`list_round_budget`) | the wake that cuts them < 12 ms, auditioned < 24 ms |
+| A cycle with no waits that pauses, or pauses and resumes, 10,000 running cues, in a list or a group (`many_cues_budget`) | the wake that cuts it < 24 ms; one that only goes round beside them, 12,000 starts, < 48 ms |
+| A list disarmed by a cue in a show of 10,550 cues, and the GO after it | < 12 ms |
 | 64 stereo fading cues, 512-frame blocks | >= 10x real time; two docs <= 1.25x slower than one |
 
 - Bookkeeping follows the edit's footprint, not the show (cue index position maps, problem facts, catalog key set, `PlanChecks` examining only touched cues, `model_changes` reading through the index). Counters pin it (`whole_show_passes`, `examined`, `walks`, `plan_builds`); do not add a per-edit or per-probe-answer pass over every cue. Priming finds cues through the cue index; its one per-pass walk is a flag test for triggers.

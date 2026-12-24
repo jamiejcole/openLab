@@ -19,10 +19,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use crate::audition::{AuditionOutput, AuditionOutputs, AuditionPatchCues, AuditionVideo};
 use crate::cue::{Cue, CueKind, FadeCurve, FadeSpec, OthersScope};
 use crate::model::{CueId, Workspace};
-use crate::tree;
 
 use super::broken::Problems;
-use super::group::{ancestors, descendants};
+use super::group::descendants;
 use super::level::LevelRamp;
 use super::list_target::{Ask, Begin};
 use super::operations::StopHow;
@@ -514,7 +513,7 @@ impl CueEngine {
             .map(|(cue, _)| *cue)
             .collect();
         for cue in failed {
-            if !ancestors(ws, cue).into_iter().any(|g| self.busy(g)) {
+            if !self.groups_of(ws, cue).into_iter().any(|g| self.busy(g)) {
                 self.slots.remove(&cue);
             }
         }
@@ -662,7 +661,7 @@ impl CueEngine {
             | CueKind::Disarm { .. }
             | CueKind::Target { .. } => false,
             _ => {
-                let warned = (cx.ws.find_cue(target))
+                let warned = (self.cue_in(cx.ws, target))
                     .is_some_and(|target| self.warn_in_show(by.id, target, cx));
                 warned && self.plays_in_show(target)
             }
@@ -675,8 +674,10 @@ impl CueEngine {
         if self.side.is_none() {
             return false;
         }
+        let inside = descendants(target);
+        cx.charge(inside.len());
         let playing = std::iter::once(target.id)
-            .chain(descendants(target))
+            .chain(inside)
             .find(|id| self.plays_in_show(*id));
         if let Some(cue) = playing {
             let by = Some(by);
@@ -690,18 +691,17 @@ impl CueEngine {
     pub(super) fn warn_others_in_show(&self, by: CueId, scope: OthersScope, cx: &mut Ctx) {
         let Some(side) = &self.side else { return };
         let ws = cx.ws;
-        let Some(list) = tree::find_path(ws, by).map(|p| p.list) else {
+        let Some((list, around)) = self.place_of(ws, by) else {
             return;
         };
-        let around = ancestors(ws, by);
-        let mine = ws.find_cue(by).map(descendants).unwrap_or_default();
+        let mine: BTreeSet<CueId> = self.inside(by, cx).into_iter().collect();
+        cx.charge(side.in_show.len());
         let other = side.in_show.iter().copied().find(|id| {
             *id != by
                 && !around.contains(id)
                 && !mine.contains(id)
-                && tree::find_path(ws, *id).is_some_and(|p| {
-                    let groups = ancestors(ws, *id);
-                    in_scope(scope, p.list == list, around.first().copied(), &groups)
+                && self.place_of(ws, *id).is_some_and(|(of, groups)| {
+                    in_scope(scope, of == list, around.first().copied(), &groups)
                 })
         });
         if let Some(cue) = other {
@@ -717,13 +717,12 @@ impl CueEngine {
         let Some(side) = &mut self.side else { return };
         let mut started = std::mem::take(&mut side.started_in_show);
         started.retain(|cue| self.slots.contains_key(cue));
-        let ws = cx.ws;
         let how = StopHow::Fade(FadeSpec {
             duration: PREVIEW_STOP_FADE_SECONDS,
             curve: FadeCurve::Linear,
         });
         for cue in started {
-            let inside = ws.find_cue(cue).map(descendants).unwrap_or_default();
+            let inside = self.inside(cue, cx);
             self.with_ducks_held(cx, |e, cx| {
                 for id in inside.into_iter().rev().chain(std::iter::once(cue)) {
                     // One on its way out keeps its fade; a second stop would cut it.

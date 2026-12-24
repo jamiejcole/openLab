@@ -119,6 +119,7 @@ fn act_on_stale(ws: &Workspace, stale: &Workspace) -> Vec<EngineWarning> {
         budget: limit,
         limit,
         limit_verified: true,
+        work: Default::default(),
         out: Vec::new(),
         vacated: Vec::new(),
     };
@@ -232,6 +233,7 @@ fn input_unsignalled(
         budget: limit,
         limit,
         limit_verified: true,
+        work: Default::default(),
         out: Vec::new(),
         vacated: Vec::new(),
     };
@@ -335,6 +337,7 @@ fn stale_cx(ws: &Workspace, now: SampleTime, limit: usize) -> Ctx<'_> {
         budget: limit,
         limit,
         limit_verified: false,
+        work: Default::default(),
         out: Vec::new(),
         vacated: Vec::new(),
     }

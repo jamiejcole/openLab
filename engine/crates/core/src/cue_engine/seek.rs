@@ -20,7 +20,7 @@ impl CueEngine {
     /// Moves `cue` to `seconds` into its media file. A preview of it jumps there; the show side
     /// does what its state allows (see [`Input::Seek`](super::Input::Seek)).
     pub(super) fn seek(&mut self, cue: CueId, seconds: f64, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
         // A Video cue's `seconds` count into its action (the binary maps the file's time through
@@ -58,7 +58,7 @@ impl CueEngine {
     /// pre-wait (the point clicked is where the sound starts). Refused as a load is: a broken
     /// cue or one whose lost device is still away loads nothing.
     fn seek_load(&mut self, cue: CueId, position: SampleTime, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return;
         };
         if self.is_skipped(model) {

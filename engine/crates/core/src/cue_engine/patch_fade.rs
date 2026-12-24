@@ -172,13 +172,13 @@ impl CueEngine {
             patch_levels,
             mode,
             ..
-        }) = ws.find_cue(cue).map(|c| &c.kind)
+        }) = self.cue_in(ws, cue).map(|c| &c.kind)
         else {
             return None;
         };
         // Static problems keep such a Fade from its action; this acts only when they are out of
         // date (an unsignalled edit).
-        let Some(id) = ws.find_cue(cue).and_then(|c| c.kind.target_patch()) else {
+        let Some(id) = self.cue_in(ws, cue).and_then(|c| c.kind.target_patch()) else {
             cx.warn(EngineWarning::NoTarget { cue });
             return None;
         };

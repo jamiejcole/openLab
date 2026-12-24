@@ -31,8 +31,8 @@ Every targeting cue but a Devamp and a Target cue may be (`can_target`); a list 
 - **GoTo**: `note_go_to` and a `PlayheadChanged` with the cue the playhead has, which the binary reads as for any GoTo. A cart: nothing.
 - **Arm, Disarm**: `SetListArmed { list, armed }`, an override for the rest of the call as `SetArmed` is.
 - **Fade**: `fade-levels.md`.
-- `list_acts()`: what the starts and loads of the last call came to, for the show log. Nothing of it is a warning on the wire.
-- Bound: `may_start_list` counts starts and loads of lists by cues at one sample, at most `CHAIN_MARGIN` and one per list; past it `ChainLimit`, dropped. The chain bound alone would let a cycle read a list of 10,000 cues 10,000 times.
+- `list_acts()`: what the starts and loads of the last call came to, for the show log; a GO that only moved on from a skipped cue is `Skipped`, not `Go`. Nothing of it is a warning on the wire.
+- Bound: `may_start_list` counts starts and loads of lists by cues at one sample, at most `CHAIN_MARGIN` and one per list; past it `ChainLimit`, dropped and told once. What an act does to the cues in the list is under the work budget (SKILL.md, Chain bound). The chain bound alone would let a cycle read a list of 10,000 cues 10,000 times.
 - A cart's room is told before each call (`set_cart_room`, the show's and the auditions'), and what the call has loaded comes off it.
 
 ## GoTo

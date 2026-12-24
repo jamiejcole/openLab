@@ -59,6 +59,17 @@ impl CueEngine {
             Some(Target::List(list)) => return self.control_list(model, list, at, cx),
             None => return cx.warn(EngineWarning::TargetMissing { cue, target }),
         }
+        let inside = match &model.kind {
+            CueKind::Stop { .. } | CueKind::Pause { .. } | CueKind::Reset { .. } => {
+                self.inside(target, cx).len()
+            }
+            _ => 0,
+        };
+        // A Load goes on through the sequence of its target, whatever that is.
+        let many = inside > 0 || matches!(model.kind, CueKind::Load { .. });
+        if many && cx.overworked(cue) {
+            return;
+        }
         // An audition acts on no cue playing in the show.
         if self.leaves_show_alone(model, target, cx) {
             return;
@@ -68,14 +79,22 @@ impl CueEngine {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
             CueKind::Start { .. } => self.start(target, at, route, cx),
             CueKind::Stop { .. } => {
-                self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx))
+                self.counted(inside, cx, |e, cx| {
+                    e.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
+                });
             }
-            CueKind::Pause { .. } => self.as_of(at, cx, |e, cx| e.pause_tree(target, cx)),
+            CueKind::Pause { .. } => self.counted(inside, cx, |e, cx| {
+                e.as_of(at, cx, |e, cx| e.pause_tree(target, cx));
+            }),
             CueKind::Load { load_to_time, .. } => {
-                let time = self.load_time(target, *load_to_time, cx);
-                self.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
+                self.counted(0, cx, |e, cx| {
+                    let time = e.load_time(target, *load_to_time, cx);
+                    e.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
+                });
             }
-            CueKind::Reset { .. } => self.as_of(at, cx, |e, cx| e.reset_tree(target, cx)),
+            CueKind::Reset { .. } => self.counted(inside, cx, |e, cx| {
+                e.as_of(at, cx, |e, cx| e.reset_tree(target, cx));
+            }),
             CueKind::Devamp {
                 start_next_cue,
                 stop_target_when_slice_ends,
@@ -112,7 +131,9 @@ impl CueEngine {
 
     /// [`Workspace::target`], by the cue index.
     pub(super) fn target_in<'w>(&self, ws: &'w Workspace, id: CueId) -> Option<Target<'w>> {
-        Target::named(id, |id| self.cue_in(ws, id), &ws.cue_lists)
+        // By the index first, as asking for a list would look through the show for a cue.
+        let indexed = Target::named(id, |id| self.problems.tree().locate(ws, id), &ws.cue_lists);
+        indexed.or_else(|| self.cue_in(ws, id).map(Target::Cue))
     }
 
     /// The cue or list a control cue acts on now: the temporary target a Target cue gave it, else its
@@ -154,7 +175,8 @@ impl CueEngine {
         let Some(new) = new else {
             return cx.warn(EngineWarning::NoTarget { cue: by });
         };
-        let (Some(by_model), Some(target_model)) = (ws.find_cue(by), ws.find_cue(target)) else {
+        let (Some(by_model), Some(target_model)) = (self.cue_in(ws, by), self.cue_in(ws, target))
+        else {
             return;
         };
         let Some(new_model) = ws.target(new) else {
@@ -218,7 +240,7 @@ impl CueEngine {
     }
 
     fn set_armed(&mut self, target: CueId, armed: bool, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(target) else {
+        let Some(model) = self.cue_in(cx.ws, target) else {
             return;
         };
         if self.is_armed(model) == armed {
@@ -395,7 +417,7 @@ impl CueEngine {
         (go, end): (SampleTime, SampleTime),
         rate: Option<f64>,
     ) -> Option<SampleTime> {
-        let kind = &ws.find_cue(cue)?.kind;
+        let kind = &self.cue_in(ws, cue)?.kind;
         let (from, to, slices, last) = match kind {
             CueKind::Audio {
                 start_time,
@@ -475,7 +497,7 @@ impl CueEngine {
             stop,
             mode,
         } = order;
-        let Some(model) = cx.ws.find_cue(target) else {
+        let Some(model) = self.cue_in(cx.ws, target) else {
             return;
         };
         let ignored = EngineWarning::DevampIgnored { cue: target };

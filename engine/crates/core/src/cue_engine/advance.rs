@@ -5,7 +5,6 @@
 
 use crate::cue::{ContinueMode, CueKind};
 use crate::model::{CueId, Workspace};
-use crate::tree;
 
 use super::run::{self, Exit, Phase, Slot, Voice};
 use super::time::SampleTime;
@@ -41,10 +40,7 @@ impl CueEngine {
                 .saturating_add(1)
                 .saturating_mul(4);
             if steps >= guard {
-                return cx.warn(EngineWarning::ChainLimit {
-                    cue,
-                    limit: cx.limit,
-                });
+                return cx.warn_cut(cue, cx.limit);
             }
             steps += 1;
             self.step(cue, at, cx);
@@ -55,18 +51,10 @@ impl CueEngine {
         self.end_tails(cx);
     }
 
-    fn earliest_due(&self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
-        self.slots
-            .iter()
-            .filter_map(|(id, slot)| match slot {
-                Slot::Active(run) => run
-                    .next_deadline()
-                    .filter(|d| *d <= horizon)
-                    .map(|d| (d, run.seq, *id)),
-                Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
-            })
-            .min()
-            .map(|(d, _, id)| (id, d))
+    fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
+        self.slots.settle();
+        let (at, cue) = self.slots.first_due()?;
+        (at <= horizon).then_some((cue, at))
     }
 
     /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action
@@ -244,6 +232,7 @@ impl CueEngine {
             self.effective_continue(ws, model)
         };
         let now = cx.now;
+        let loops = super::fade::loops_forever(self, cx.ws, &model.kind);
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -349,8 +338,7 @@ impl CueEngine {
         // A Fade following a looping path goes round until it is stopped: no end. Only a path it
         // can follow on a Video target loops; any other Fade ends after its duration.
         // A Network cue's 2D fade round a looping path is endless too (QLab 5 manual p. 369).
-        let loops = super::fade::loops_forever(cx.ws, &model.kind)
-            || run.net.as_ref().is_some_and(|n| n.is_looped());
+        let loops = loops || run.net.as_ref().is_some_and(|n| n.is_looped());
         run.phase = Phase::Action {
             start: at,
             end: match act {
@@ -378,15 +366,17 @@ impl CueEngine {
         self.report(cue, before, at, cx);
         // On its action start (after the pre-wait), as the duck does (QLab 5, manual p. 130); a
         // disarmed or broken cue acts on nothing.
-        if !skipped && model.fade_and_stop_others.enabled {
-            self.as_of(at, cx, |e, cx| e.fade_and_stop_others(cue, cx));
+        if !skipped && model.fade_and_stop_others.enabled && !cx.overworked(cue) {
+            self.counted(self.slots.len(), cx, |e, cx| {
+                e.as_of(at, cx, |e, cx| e.fade_and_stop_others(cue, cx));
+            });
         }
         // A voice started while another cue ducks its list starts ducked.
         if act == Act::Voice {
             self.duck_new_voice(cue, cx);
         }
         // From the action start too (QLab 5, manual p. 130: after the pre-wait).
-        if !skipped && model.duck_others.enabled {
+        if !skipped && model.duck_others.enabled && !cx.overworked(cue) {
             self.start_duck(cue, at, cx);
         }
         // The cue is in its action while it acts, so a trigger cycle back to it is ignored.
@@ -404,9 +394,8 @@ impl CueEngine {
         if !self.chains_siblings(cx.ws, cue) {
             return;
         }
-        if cx
-            .ws
-            .find_cue(cue)
+        if self
+            .cue_in(cx.ws, cue)
             .is_some_and(|c| matches!(c.kind, CueKind::Group { .. }))
         {
             self.continued.insert(cue);
@@ -419,11 +408,8 @@ impl CueEngine {
     /// The cue after `cue` among its siblings, passing over skipped ones (disarmed with "skip
     /// if disarmed": as if they were not there).
     pub(super) fn next_sibling(&self, ws: &Workspace, cue: CueId) -> Option<CueId> {
-        let path = tree::find_path(ws, cue)?;
-        let (parents, index) = path.split()?;
-        tree::container(ws, path.list, parents)?
+        self.after(ws, cue)
             .iter()
-            .skip(index.checked_add(1)?)
             .find(|c| !self.is_skipped(c))
             .map(|c| c.id)
     }

@@ -1121,3 +1121,37 @@ fn a_cue_is_aimed_at_a_list_by_the_target_property() {
     undo(&mut s);
     assert_eq!(state(&s, 1), CueState::Broken);
 }
+
+/// A list armed or disarmed by a cue changes no cue, so what the engine knows of the cues' problems
+/// is not worked out anew: in a big show that held up the next GO.
+#[test]
+fn arming_a_list_by_a_cue_rebuilds_nothing() {
+    let main = vec![at(1, "disarm", effects()), at(2, "arm", effects())];
+    let mut s = show(with(main, three()));
+    s.run(BLOCK * 4);
+    let checks = s.control().engine().problem_checks();
+    for (n, armed) in [(1, false), (2, true)] {
+        start(&mut s, n);
+        s.run(BLOCK * 4);
+        let list = (s.control().workspace().cue_lists.iter()).find(|l| l.id == effects());
+        assert_eq!(list.unwrap().settings.armed, armed);
+    }
+    assert_eq!(s.control().engine().problem_checks(), checks);
+}
+
+/// A Start of a list whose playhead stands on a skipped cue starts nothing, and the log says no GO.
+#[test]
+fn a_start_that_meets_a_skipped_cue_is_not_logged_as_a_go() {
+    let mut cues = three();
+    (cues[0].armed, cues[0].skip_if_disarmed) = (false, true);
+    let mut s = show(with(vec![at(1, "start", effects())], cues));
+    s.run(BLOCK * 4);
+    start(&mut s, 1);
+    s.run(BLOCK * 4);
+    assert_eq!(playhead(&s, effects()), Some(id(12)));
+    assert_eq!(logged(&s, "GO on cue list"), 0);
+    assert_eq!(
+        logged(&s, "which is disarmed and skipped; nothing starts"),
+        1
+    );
+}

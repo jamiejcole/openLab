@@ -60,6 +60,10 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - A trigger that starts nothing (`TriggerIgnored`, `CueBroken`, `UnknownCue`) costs nothing, so a stuck controller key cannot spend the budget a GO needs. A cycle still ends because each lap creates or resumes a runtime.
 - Beyond the limit a start is dropped with `ChainLimit`. An operator GO that finds the budget spent is `GoIgnored { reason: chain_limit }`: no start, no playhead move, double-GO interval not restarted.
 - A playlist stops starting children when `PLAYLIST_RESERVE` (8, `mod.rs`) starts are left, so a looping playlist of zero-length children cannot starve the cue after its group.
+- **Work is bounded too** (`work.rs`): what cues do to many cues at once at one `now` is counted, cues looked at and actions told, against `WORK_LIMIT` (48,000). It covers a control cue or Fade aimed at a list, cart or group, a Load, "stop others" and "duck others", and a start that resumes a group or is its second trigger.
+  - An act that begins within the budget is carried out whole; once it is spent no such act and no start begins at that sample, told by one `ChainLimit`. The operator's own stops, pauses and panics ask nothing of it.
+  - A new act that reaches many cues asks `overworked` before it and runs in `counted` (or calls `charge`).
+- Deadlines and the busy children of groups are kept by `slots.rs`, so a step costs no look at every run. Never scan `self.slots` on a path taken once a step or once a start without charging for it.
 - Cut, not deferred: a cycle never re-fires on later ticks at the same sample. The deadline loop also has its own step guard.
 - Why per sample, not per call: feedback can be dated on the very sample that started the lap (a voice that ends on its start sample), and a binary may hand it over at the same `now`. Such a lap repeats call after call only until the sample's budget is spent. In the real binary `now` advances a block, so it runs once per block like a timed loop.
 - A cycle that moves time (non-zero wait, Wait or Fade duration) is a timed loop, not a hang; Stop, Reset and Panic end it.

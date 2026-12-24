@@ -5855,12 +5855,18 @@ const OVERRIDE_WORDS: [(&str, &str); 9] = [
 ];
 
 /// What `/overrides/{word}` reads in the first workspace to answer.
+///
+/// Sent again when no answer comes, as [`RealLoop::read_cue_1_name`] does and for its reason.
 async fn override_reads(real: &RealLoop, word: &str) -> bool {
     let addr = format!("/overrides/{word}");
-    real.send(msg(&addr, vec![])).await;
-    body(&real.recv_at(&format!("/reply{addr}")).await)["data"]
-        .as_bool()
-        .unwrap()
+    let back = format!("/reply{addr}");
+    loop {
+        real.send(msg(&addr, vec![])).await;
+        let reply = tokio::time::timeout(Duration::from_secs(1), real.recv_at(&back)).await;
+        if let Ok(reply) = reply {
+            return body(&reply)["data"].as_bool().unwrap();
+        }
+    }
 }
 
 /// Asks until `/overrides/{word}` reads `want`: the control loop applies a set in its own time.
@@ -5877,7 +5883,8 @@ async fn override_becomes(real: &RealLoop, word: &str, want: bool) {
 /// control loop; the app's requests are what OSC reads.
 #[tokio::test]
 async fn each_override_switch_is_read_set_and_flipped_over_osc() {
-    let real = RealLoop::start(test_workspace()).await;
+    let ws = test_workspace();
+    let real = RealLoop::start(ws.clone()).await;
     for (word, toggle) in OVERRIDE_WORDS {
         assert!(override_reads(&real, word).await, "{word}: on at start");
         let set = format!("/overrides/{word}");
@@ -5893,6 +5900,16 @@ async fn each_override_switch_is_read_set_and_flipped_over_osc() {
             .await;
         override_becomes(&real, word, true).await;
     }
+    // A read answers for a set the control loop has yet to carry out, and what the app asks goes ahead
+    // of the OSC messages that wait there. A rename sent after the sets shows once they are done.
+    real.send(msg("/cue/1/name", vec![OscType::String("done".into())]))
+        .await;
+    guard("the sets to be carried out", async {
+        while real.read_cue_1_name(ws.id).await != "done" {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     real.ask(Request::SetTimecodeInputOverride { disabled: true })
         .await;
     override_becomes(&real, "timecodeInputEnabled", false).await;

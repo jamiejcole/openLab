@@ -145,7 +145,7 @@ impl CueEngine {
         let edit = level::edit_frames(self.config.sample_rate().get());
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             let Slot::Active(run) = slot else { continue };
             if !matches!(run.voice, Voice::Started { .. }) || run.is_broken() {
                 continue;

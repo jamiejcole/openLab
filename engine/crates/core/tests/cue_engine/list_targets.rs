@@ -264,3 +264,198 @@ fn an_auditioned_stop_or_fade_of_a_list_leaves_the_show_in_it_alone() {
         assert_eq!(rig.engine.audition_state(id(21)), CueState::Idle);
     }
 }
+
+/// `n` cues that run in the second list, in a group there or not, and a cycle of `acts` with no
+/// waits in the first.
+fn cycle(acts: Vec<CueKind>, n: u128, grouped: bool) -> Rig {
+    let mut cues: Vec<Cue> = (10..).zip(acts).map(|(i, k)| go_on(cue(i, k))).collect();
+    cues.push(start_at(20, id(10)));
+    let kids = (0..n).map(|i| sound(1000 + i)).collect();
+    let second = if grouped {
+        vec![cue(900, group(kids))]
+    } else {
+        kids
+    };
+    let mut rig = rig(with_second(cues, second));
+    if grouped {
+        rig.start(0, 900);
+    } else {
+        let start = |i| Input::Start { cue: id(1000 + i) };
+        let inputs = (0..n).map(start).collect();
+        rig.at(0, Input::Each { inputs });
+    }
+    rig
+}
+
+/// Whatever a cycle does to many cues, the sample ends within a budget of work: the cue limit
+/// alone let a Pause of 10,000 cues run half a minute. It is told once, a stop by hand is carried out
+/// at that very sample, and the next one starts cues again.
+#[test]
+fn a_cycle_that_acts_on_many_cues_is_cut_by_what_it_does_to_them() {
+    const N: u128 = 3000;
+    for grouped in [false, true] {
+        let target = Some(if grouped { id(900) } else { two().as_target() });
+        let mut down = fade(2);
+        down.set_target(target);
+        if let CueKind::Fade { duration, .. } = &mut down {
+            *duration = 0.0;
+        }
+        let pause = CueKind::Pause { target };
+        let start = CueKind::Start { target };
+        let load = CueKind::Load {
+            target,
+            load_to_time: 0.0,
+        };
+        let reset = CueKind::Reset {
+            target,
+            target_type: Default::default(),
+            target_patch: None,
+        };
+        for acts in [
+            vec![pause.clone()],
+            vec![CueKind::Stop { target }],
+            vec![reset],
+            vec![load],
+            vec![down],
+            vec![pause, start],
+        ] {
+            let name = format!("{acts:?} grouped {grouped}");
+            let mut rig = cycle(acts, N, grouped);
+            let out = rig.go(100);
+            let cuts = |out: &[Action]| {
+                let cut = |w: &&EngineWarning| matches!(w, EngineWarning::ChainLimit { .. });
+                warnings(out).iter().filter(cut).count()
+            };
+            assert_eq!(cuts(&out), 1, "{name}");
+            // One act that began within the budget is carried out whole.
+            let most = WORK_LIMIT + 6 * 4 * N as usize;
+            assert!(rig.engine.work_done() < most, "{name}");
+            assert!(rig.tick(100).is_empty() && rig.tick(101).is_empty());
+            rig.at(101, Input::StopAll);
+            assert!(!rig.engine.has_active_cues(), "{name}");
+            rig.at(101, Input::Start { cue: id(1000) });
+            assert_eq!(rig.state(1000), CueState::Running, "{name}");
+        }
+    }
+}
+
+/// What a stop by hand does asks nothing of the budget, at the sample that spent it.
+#[test]
+fn a_stop_by_hand_is_carried_out_at_the_sample_a_cycle_was_cut() {
+    let target = Some(two().as_target());
+    for input in [
+        Input::StopAll,
+        Input::Panic,
+        Input::Stop {
+            cue: id(900),
+            fade_out: None,
+        },
+    ] {
+        let mut rig = cycle(
+            vec![CueKind::Pause { target }, CueKind::Start { target }],
+            3000,
+            true,
+        );
+        rig.go(100);
+        assert!(rig.engine.work_done() >= WORK_LIMIT);
+        rig.at(100, input.clone());
+        assert_ne!(rig.state(900), CueState::Running, "{input:?}");
+        let fading = if input == Input::Panic {
+            CueState::Stopping
+        } else {
+            CueState::Idle
+        };
+        assert_eq!(rig.state(1000), fading, "{input:?}");
+    }
+}
+
+/// Far more than a show does at one sample is within the budget: 40 lists stopped and 40 groups
+/// paused by one GO, 200 cues running.
+#[test]
+fn many_acts_at_one_sample_are_all_carried_out() {
+    let lists: Vec<CueListId> = (100..140).map(list_id).collect();
+    let mut acts: Vec<Cue> = Vec::new();
+    for (i, list) in (0u128..).zip(&lists) {
+        let stop = CueKind::Stop {
+            target: Some(list.as_target()),
+        };
+        let pause = CueKind::Pause {
+            target: Some(id(3000 + i)),
+        };
+        acts.extend([go_on(cue(100 + i, stop)), go_on(cue(200 + i, pause))]);
+    }
+    acts.push(memo(99));
+    let groups = (0..40u128).map(|i| cue(3000 + i, group(vec![wait(4000 + i, 9.0)])));
+    let mut ws = with_second(acts, groups.collect());
+    for (i, list) in (0u128..).zip(&lists) {
+        let mut l = ws.cue_lists[1].clone();
+        let cues = (0..4).map(|k| wait(5000 + i * 10 + k, 9.0)).collect();
+        (l.id, l.cues) = (*list, cues);
+        ws.cue_lists.push(l);
+    }
+    let mut rig = rig(ws);
+    let running: Vec<CueId> = (rig.ws.cue_lists.iter().skip(1))
+        .flat_map(|l| l.cues.iter().map(|c| c.id))
+        .collect();
+    let start = |cue| Input::Start { cue };
+    let inputs = running.iter().copied().map(start).collect();
+    rig.at(0, Input::Each { inputs });
+    let out = rig.go(10);
+    assert_eq!(warnings(&out), []);
+    for i in 0..40 {
+        assert_eq!(rig.state(4000 + i), CueState::Paused);
+        assert_eq!(rig.state(5000 + i * 10), CueState::Idle);
+    }
+}
+
+/// Pause All in the call an auditioned Start falls due pauses what it starts, by way of a list as well
+/// as named; Resume All goes on with it.
+#[test]
+fn pause_all_reaches_what_an_auditioned_start_of_a_list_starts_in_that_call() {
+    for target in [id(20), two().as_target()] {
+        let mut waiting = start_at(10, target);
+        waiting.pre_wait = 1.0;
+        let mut rig = rig(with_second(
+            vec![waiting],
+            vec![cue(20, group(vec![wait(22, 9.0)]))],
+        ));
+        rig.at(0, Input::AuditionStart { cue: id(10) });
+        rig.at(1000, Input::PauseAll);
+        for n in [20, 22] {
+            assert_eq!(
+                rig.engine.audition_state(id(n)),
+                CueState::Paused,
+                "{target:?}"
+            );
+        }
+        rig.tick(2000);
+        assert_eq!(rig.engine.audition_state(id(20)), CueState::Paused);
+        rig.at(3000, Input::ResumeAll);
+        assert_eq!(rig.engine.audition_state(id(20)), CueState::Running);
+        rig.tick(12_000);
+        assert!(!rig.engine.has_active_cues(), "{target:?}");
+    }
+}
+
+/// A GO that finds a skipped cue at the playhead moves on from it and starts nothing, and is told as
+/// that, in the show and auditioned.
+#[test]
+fn a_start_of_a_list_that_stands_on_a_skipped_cue_is_told_as_no_go() {
+    let mut skipped = wait(20, 9.0);
+    (skipped.armed, skipped.skip_if_disarmed) = (false, true);
+    let ws = with_second(
+        vec![start_at(10, two().as_target())],
+        vec![skipped, wait(21, 9.0)],
+    );
+    for input in [
+        Input::Start { cue: id(10) },
+        Input::AuditionStart { cue: id(10) },
+    ] {
+        let mut rig = rig(ws.clone());
+        rig.at(0, input);
+        let came: Vec<_> = rig.engine.list_acts().iter().map(|a| a.came).collect();
+        assert_eq!(came, [ListActCame::Skipped { cue: id(20) }]);
+        assert!(!rig.engine.has_active_cues());
+        assert_eq!(rig.engine.playhead(two()), Some(id(21)));
+    }
+}

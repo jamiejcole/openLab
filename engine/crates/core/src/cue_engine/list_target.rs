@@ -7,7 +7,7 @@
 //!
 //! Lists can start each other for ever, and a GO reads its list, so beside the cues a call starts
 //! the lists it starts or loads this way are counted too: at most [`CHAIN_MARGIN`] and one for each list of
-//! the show, at one sample. That bounds the work of a cycle, not only its starts.
+//! the show, at one sample. What is done to the cues in them is counted as for a group (`work.rs`).
 
 use std::collections::BTreeSet;
 
@@ -36,6 +36,9 @@ pub struct ListAct {
 pub enum ListActCame {
     /// A GO on the list: what stood by there started.
     Go { cue: CueId },
+    /// The cue that stood by is skipped while it is disarmed: the playhead moved on from it, and
+    /// nothing started.
+    Skipped { cue: CueId },
     /// Nothing stands by in the list.
     NothingStandingBy,
     /// The list is disarmed, so it does not start.
@@ -75,12 +78,14 @@ pub(super) enum Ask {
         list: CueListId,
         cue: Option<CueId>,
     },
-    /// Start cue `by` GOes on `list` on sample `at`; what starts plays on `outputs`.
+    /// Start cue `by` GOes on `list` on sample `at`; what starts plays on `outputs`, and is paused
+    /// at once if a Pause All came after the Start in the call.
     Go {
         by: CueId,
         list: CueListId,
         at: SampleTime,
         outputs: AuditionOutputs,
+        paused: bool,
     },
     /// A Load cue loads what stands by in `list`, to `time`.
     Load {
@@ -95,6 +100,27 @@ pub(super) enum Ask {
 impl CueEngine {
     /// Control cue `by`, aimed at `list`, acts on `at`.
     pub(super) fn control_list(&mut self, by: &Cue, list: &CueList, at: SampleTime, cx: &mut Ctx) {
+        // The others change one thing, whatever the list holds.
+        let many = matches!(
+            by.kind,
+            CueKind::Start { .. }
+                | CueKind::Load { .. }
+                | CueKind::Stop { .. }
+                | CueKind::Pause { .. }
+                | CueKind::Reset { .. }
+        );
+        if !many {
+            return self.act_on_list(by, list, at, cx);
+        }
+        if cx.overworked(by.id) {
+            return;
+        }
+        let in_show = self.side.as_ref().map_or(0, |s| s.in_show().len());
+        let looked_at = self.slots.len().saturating_add(in_show);
+        self.counted(looked_at, cx, |e, cx| e.act_on_list(by, list, at, cx));
+    }
+
+    fn act_on_list(&mut self, by: &Cue, list: &CueList, at: SampleTime, cx: &mut Ctx) {
         match &by.kind {
             CueKind::Start { .. } => self.start_list_by(by.id, list, at, cx),
             CueKind::Load { load_to_time, .. } => {
@@ -110,7 +136,8 @@ impl CueEngine {
             CueKind::Pause { .. } => {
                 self.warn_list_in_show(by.id, list.id, cx);
                 self.as_of(at, cx, |e, cx| {
-                    for cue in e.running_in(by.id, list.id, cx.ws) {
+                    let going = |s: &Slot| matches!(s, Slot::Active(r) if r.paused_at.is_none());
+                    for cue in e.running_in(by.id, list.id, going, cx.ws) {
                         e.pause_one(cue, cx);
                     }
                 });
@@ -131,7 +158,7 @@ impl CueEngine {
     pub(super) fn stop_list(&mut self, by: CueId, list: CueListId, cx: &mut Ctx) {
         self.with_ducks_held(cx, |e, cx| {
             // Children before their groups.
-            for cue in e.running_in(by, list, cx.ws).into_iter().rev() {
+            for cue in e.running_in(by, list, |_| true, cx.ws).into_iter().rev() {
                 e.stop_one(cue, StopHow::Ring, cx);
             }
         });
@@ -156,10 +183,16 @@ impl CueEngine {
     }
 
     /// The cues with a run in `list`, groups before their children, without the acting cue `by`
-    /// ([`Self::spared`]).
-    pub(super) fn running_in(&self, by: CueId, list: CueListId, ws: &Workspace) -> Vec<CueId> {
+    /// ([`Self::spared`]); those `wanted` says.
+    pub(super) fn running_in(
+        &self,
+        by: CueId,
+        list: CueListId,
+        wanted: impl Fn(&Slot) -> bool,
+        ws: &Workspace,
+    ) -> Vec<CueId> {
         let running = (self.slots.iter())
-            .filter(|(_, slot)| !matches!(slot, Slot::Loaded(_) | Slot::Broken(_)))
+            .filter(|(_, slot)| !matches!(slot, Slot::Loaded(_) | Slot::Broken(_)) && wanted(slot))
             .map(|(cue, _)| *cue);
         self.of_list(by, list, running.collect(), ws)
     }
@@ -215,7 +248,7 @@ impl CueEngine {
         };
         let limit = cx.ws.cue_lists.len().saturating_add(CHAIN_MARGIN);
         if done >= limit {
-            cx.warn(EngineWarning::ChainLimit { cue: by, limit });
+            cx.warn_cut_once(by, limit);
             return false;
         }
         self.list_starts = (cx.now, done.saturating_add(1));
@@ -240,6 +273,7 @@ impl CueEngine {
                     list: list.id,
                     at,
                     outputs,
+                    paused: false,
                 });
             }
             return;
@@ -422,7 +456,7 @@ impl CueEngine {
         if plays && stops.enabled {
             self.as_of(at, cx, |e, cx| e.stop_other_lists(by, list, cx));
         }
-        let stood = self.playhead(list.id);
+        let stood = self.stood_by(list.id, cx.ws);
         match (self.go_on(list.id, at, Route::Show, cx), by) {
             (Err(reason), None) => {
                 return cx.out.push(Action::GoIgnored {
@@ -431,10 +465,7 @@ impl CueEngine {
                 });
             }
             (Err(GoIgnoredReason::ChainLimit), Some(cue)) => {
-                return cx.warn(EngineWarning::ChainLimit {
-                    cue,
-                    limit: cx.limit,
-                });
+                return cx.warn_cut(cue, cx.limit);
             }
             (Err(_), Some(by)) => {
                 return self.note_act(by, list.id, ListActCame::NothingStandingBy);
@@ -445,14 +476,25 @@ impl CueEngine {
                 }
             }
             (Ok(()), Some(by)) => {
-                if let Some(cue) = stood {
-                    self.note_act(by, list.id, ListActCame::Go { cue });
+                if let Some(came) = stood {
+                    self.note_act(by, list.id, came);
                 }
             }
         }
         if plays && ducks.enabled && self.list_active(list, true, by, cx.ws) {
             self.duck_other_lists(list.id, ducks, at, cx);
         }
+    }
+
+    /// What a GO on `list` comes to if it is made, by the cue at the playhead.
+    fn stood_by(&self, list: CueListId, ws: &Workspace) -> Option<ListActCame> {
+        let cue = self.playhead(list)?;
+        let skipped = self.cue_in(ws, cue).is_some_and(|c| self.is_skipped(c));
+        Some(if skipped {
+            ListActCame::Skipped { cue }
+        } else {
+            ListActCame::Go { cue }
+        })
     }
 
     /// Says that auditioned cue `by` leaves a cue of `list` playing in the show.
@@ -478,16 +520,19 @@ impl CueEngine {
                 list,
                 at,
                 outputs,
+                paused,
             } => {
+                let stood = self.stood_by(list, cx.ws);
                 let went = self.go_on(list, at, Route::Audition(outputs), cx);
                 let Some(cue) = self.begun.take().filter(|_| went.is_ok()) else {
                     match went {
-                        Err(GoIgnoredReason::ChainLimit) => cx.warn(EngineWarning::ChainLimit {
-                            cue: by,
-                            limit: self.limit,
-                        }),
+                        Err(GoIgnoredReason::ChainLimit) => cx.warn_cut(by, self.limit),
                         // The playhead stood on a skipped cue and has moved on, as on any GO.
-                        Ok(()) => {}
+                        Ok(()) => {
+                            if let Some(came) = stood {
+                                self.note_act(by, list, came);
+                            }
+                        }
                         Err(_) => self.note_act(by, list, ListActCame::NothingStandingBy),
                     }
                     return None;
@@ -498,6 +543,7 @@ impl CueEngine {
                     at,
                     outputs,
                     load: None,
+                    paused,
                 })
             }
             Ask::Load {
@@ -516,6 +562,7 @@ impl CueEngine {
                     at,
                     outputs,
                     load: Some(time),
+                    paused: false,
                 })
             }
         }
@@ -528,10 +575,19 @@ impl CueEngine {
             at,
             outputs,
             load,
+            paused,
         } = begin;
         let route = Route::Audition(outputs);
         match load {
-            None => self.start(cue, at, route, cx),
+            None => {
+                self.start(cue, at, route, cx);
+                if paused {
+                    // As a cue the Start itself had started: what is due now is under way.
+                    self.drain(cx);
+                    self.advance(cx);
+                    self.pause_all(cx);
+                }
+            }
             Some(time) => {
                 let time = self.load_time(cue, time, cx);
                 self.as_of(at, cx, |e, cx| e.load_tree(cue, time, true, route, cx));
@@ -550,4 +606,5 @@ pub(super) struct Begin {
     at: SampleTime,
     outputs: AuditionOutputs,
     load: Option<f64>,
+    paused: bool,
 }
