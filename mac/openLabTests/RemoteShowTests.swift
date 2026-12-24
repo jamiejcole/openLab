@@ -171,6 +171,7 @@ final class RemoteShowTests: XCTestCase {
         let (address, code) = try await booth.share(host)
         await laptop.connect(address, code)
         let remote = try await laptop.remoteWindow()
+        await assertEventually("the host lists the computer") { host.store.collaboration?.guests.count == 1 }
         if edit || control { try await give(host, edit: edit, control: control, seenBy: remote) }
         laptop.wire.forgetSent()
         return (host, remote)
