@@ -722,6 +722,51 @@ async fn a_go_is_made_once_or_not_at_all() {
     here.left_alone();
 }
 
+/// What a window asks for just as its show is over is answered too: whether it came before the
+/// show took no more, after it, or was on its way in at that moment. The windows' handles live on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_asked_while_a_show_ends_is_answered() {
+    const EACH: u64 = 8;
+    let (go_on, rounds) = (std::sync::Barrier::new(3), 0..20_000);
+    let (hand_out, windows): (Vec<_>, Vec<_>) = (0..2).map(|_| std::sync::mpsc::channel()).unzip();
+    std::thread::scope(|threads| {
+        for shows in windows {
+            let go_on = &go_on;
+            threads.spawn(move || {
+                for (show, to) in shows {
+                    let show: ShowHandle = show;
+                    go_on.wait();
+                    for id in 0..EACH {
+                        show.leave(RequestId(id), &to);
+                    }
+                }
+            });
+        }
+        tokio::task::block_in_place(|| {
+            for round in rounds {
+                let (to, mut from_app) = mpsc::unbounded_channel();
+                let show = ShowHandle(to);
+                let (reply, mut answers) = reply_channel();
+                for window in &hand_out {
+                    window.send((show.clone(), reply.clone())).unwrap();
+                }
+                drop(reply);
+                go_on.wait();
+                let handle = tokio::runtime::Handle::current();
+                handle.block_on(guard("the show to end", turn_away(&mut from_app)));
+                // With the queue, what was lost in it goes, and the count comes out short.
+                drop((from_app, show));
+                let mut answered = 0;
+                while handle.block_on(answers.recv()).is_some() {
+                    answered += 1;
+                }
+                assert_eq!(answered, 2 * EACH, "round {round}");
+            }
+            drop(hand_out);
+        });
+    });
+}
+
 /// An app's own order holds over the link: an edit's change is there before its answer, in the
 /// copy's numbers, also after the show computer has begun its own anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
