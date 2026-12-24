@@ -4358,6 +4358,7 @@ fn put_in_last(level: &mut Vec<Cue>, depth: u8, new: Cue) {
 
 /// An engine with its own workspace, which its Arm and Disarm cues change after each call, answered as
 /// the binary does: each sound's length once it is started.
+#[derive(Clone)]
 struct Answered {
     ws: Workspace,
     engine: CueEngine,
@@ -4427,11 +4428,35 @@ impl Answered {
         let sounds = runs.into_iter().filter(|(_, (_, end))| *end > now);
         sounds.map(|(run, (cue, _))| (run, cue)).collect()
     }
+
+    /// This show with nothing more asked of it: all that waits worked out, `now` standing.
+    fn left_alone(&self, now: SampleTime) -> Self {
+        let mut alone = self.clone();
+        while alone.engine.is_behind() {
+            alone.handle(Input::Tick, now);
+        }
+        alone
+    }
+
+    /// The cues told to begin or go on since `told` actions had been handed out.
+    fn begun_since(&self, told: usize) -> Vec<CueId> {
+        let begun = self.did[told..].iter().filter_map(|a| match *a {
+            Action::StartVoice { cue, .. } | Action::ResumeVoice { cue, .. } => Some(cue),
+            Action::StateChanged {
+                cue,
+                state: CueState::PreWaiting | CueState::Running,
+                ..
+            } => Some(cue),
+            _ => None,
+        });
+        begun.collect()
+    }
 }
 
 /// Stops, pauses and deletes among the starts, to an engine that does `work` a call: what stops
-/// everything, or one cue, silences what sounds in its own call, and once nothing waits no cue sounds
-/// that is not there or that the engine does not hold.
+/// everything, or one cue, silences what sounds in its own call, and nothing it covers starts later for
+/// what waited before it. Once nothing waits no cue sounds that is not there or that the engine does not
+/// hold.
 fn stopped_and_deleted(
     cues: &[Aimed],
     inputs: &[(u8, u8, u8)],
@@ -4485,12 +4510,26 @@ fn stopped_and_deleted(
                 show.handle(input.clone(), now);
                 let sounding = show.sounding(now + lookahead);
                 prop_assert!(sounding.is_empty(), "{:?} after {:?}", sounding, input);
+                // Nor by a deadline of before it, however long it is left.
+                let mut alone = show.left_alone(now);
+                alone.handle(Input::Tick, now + 5000);
+                let alone = alone.left_alone(now + 5000);
+                let begun = alone.begun_since(show.did.len());
+                prop_assert!(begun.is_empty(), "{:?} begin after {:?}", begun, input);
             }
         }
         if let Some(cue) = one {
             // One whose voice has not been told of yet is stopped with its moment.
             let sounding = show.sounding(now + lookahead);
             prop_assert!(!sounding.values().any(|c| *c == cue), "{} sounds", cue);
+            // What waited before it may start the cue on its way to the stop's place, not past it.
+            let mut covered = Vec::new();
+            let there = show.ws.find_cue(cue).map(std::slice::from_ref);
+            flatten(there.unwrap_or_default(), &mut covered);
+            let alone = show.left_alone(now);
+            let sounding = alone.sounding(now + lookahead);
+            let on = sounding.values().find(|c| covered.contains(c));
+            prop_assert!(on.is_none(), "{:?} sounds after the stop of {}", on, cue);
         }
         for _ in 0..after % 12 {
             now += busy;
