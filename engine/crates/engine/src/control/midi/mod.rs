@@ -24,13 +24,12 @@ use openlab_core::{
 
 use super::fire::Fired;
 use super::inbox::Inbox;
-use super::transport::{Stopped, outlives_a_stop};
 use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
 pub use io::{
-    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING,
-    MIDI_EVENTS_PER_TURN, MidiIo, MidiNews, Packet,
+    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING, MidiIo, MidiNews,
+    Packet,
 };
 #[cfg(feature = "test-support")]
 pub use virtual_midi::VirtualMidi;
@@ -58,8 +57,6 @@ pub(super) struct Midi {
     pub(super) overrides: MidiOverrides,
     /// Received packets dropped (too many waiting) already reported, and the report's pace.
     dropped_seen: u64,
-    /// Received packets taken from the queue since start.
-    taken: u64,
     drops: Throttle,
     /// The virtual devices a test drives through the protocol (`midi_plug` and the rest).
     #[cfg(feature = "test-support")]
@@ -97,7 +94,6 @@ impl Midi {
             outputs: None,
             overrides: MidiOverrides::default(),
             dropped_seen: 0,
-            taken: 0,
             drops: Throttle::default(),
             #[cfg(feature = "test-support")]
             virtual_midi: match config {
@@ -161,7 +157,7 @@ impl Control {
     pub(super) fn midi_news(&mut self, news: MidiNews) {
         match news {
             MidiNews::Devices { inputs, outputs } => self.midi_devices(inputs, outputs),
-            MidiNews::Input => self.midi_input(),
+            MidiNews::Input(packet) => self.midi_packet(&packet),
             MidiNews::SendFailed {
                 doc,
                 cue,
@@ -225,13 +221,19 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// One turn's received messages, for every open workspace (a wake, and each tick while
-    /// some wait), and the count of those dropped.
-    pub(super) fn midi_input(&mut self) {
-        let packets = self.eng.midi.io.take_input();
-        let skipped: u64 = packets.iter().map(|p| p.skipped as u64).sum();
+    /// Received messages, for every open workspace.
+    fn midi_packet(&mut self, packet: &Packet) {
+        self.eng.midi.io.taken(packet.events.len());
+        for event in &packet.events {
+            self.each_doc(|cx| cx.midi_event(&packet.device, event));
+        }
+        self.eng.outputs.pump();
+    }
+
+    /// Logs how many received messages were dropped, each tick.
+    pub(super) fn report_lost_midi(&mut self) {
         let dropped = self.eng.midi.io.dropped();
-        let lost = dropped.saturating_sub(self.eng.midi.dropped_seen) + skipped;
+        let lost = dropped.saturating_sub(self.eng.midi.dropped_seen);
         self.eng.midi.dropped_seen = dropped;
         let now_ms = self.eng.config.clock.now_ms();
         if let Some(n) = self.eng.midi.drops.hit(now_ms, lost) {
@@ -240,34 +242,11 @@ impl Control {
                 format!("{n} MIDI message(s) dropped: input arrives faster than the show takes it"),
             );
         }
-        for packet in &packets {
-            let number = self.eng.midi.taken;
-            self.eng.midi.taken += 1;
-            for event in &packet.events {
-                self.each_doc(|cx| {
-                    cx.doc.midi_void = number < cx.doc.midi_void_before;
-                    cx.midi_event(&packet.device, event);
-                });
-            }
-        }
-        if !packets.is_empty() {
-            self.eng.outputs.pump();
-        }
     }
 
-    /// Everything in the docs `stopped` is being stopped: what the MIDI waiting for its turn
-    /// would start or stop there is void ([`outlives_a_stop`]). It is still read, logged and
-    /// followed as timecode.
-    pub(super) fn void_midi(&mut self, stopped: Stopped) {
-        let before = self.eng.midi.taken + self.eng.midi.io.waiting() as u64;
-        for doc in self.docs.iter_mut().filter(|d| stopped.covers(d.id)) {
-            doc.midi_void_before = before;
-        }
-    }
-
-    /// Whether received MIDI waits for a turn.
+    /// Whether received MIDI is still in the inbox.
     pub(super) fn midi_waiting(&self) -> bool {
-        self.eng.midi.io.input_waiting()
+        self.eng.midi.io.waiting() > 0
     }
 }
 
@@ -308,13 +287,6 @@ impl DocCx<'_> {
             .active_list
             .filter(|id| ws.has_playhead(*id))
             .or_else(|| ws.main_list())
-    }
-
-    /// A transport action a received message asks for, unless a stop voided it.
-    fn midi_transport(&mut self, action: TransportAction, now: SampleTime) {
-        if !self.doc.midi_void || outlives_a_stop(&action) {
-            self.transport(action, now);
-        }
     }
 
     /// One received message, for this workspace.
@@ -424,21 +396,13 @@ impl DocCx<'_> {
         }
         self.eng.observe_trigger(source, message.to_string());
         let now = self.now();
-        let mut event = Fired {
+        let event = Fired {
             controls: actions,
             lists: list_starts,
             cues: starts,
             released_lists: list_releases,
             released: releases,
         };
-        if self.doc.midi_void {
-            // None of its starts and stops outlives the stop; its controls are judged one by one
-            // (`midi_transport`).
-            event = Fired {
-                controls: event.controls,
-                ..Fired::default()
-            };
-        }
         self.fire(event, now);
     }
 
@@ -496,7 +460,7 @@ impl DocCx<'_> {
             }),
         };
         if let Some(transport) = transport {
-            self.midi_transport(transport, now);
+            self.transport(transport, now);
         }
     }
 
@@ -578,7 +542,7 @@ impl DocCx<'_> {
         };
         if let Some(transport) = transport {
             let now = self.now();
-            self.midi_transport(transport, now);
+            self.transport(transport, now);
         }
     }
 

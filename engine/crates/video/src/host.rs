@@ -549,6 +549,9 @@ struct Pic {
     /// Fading out from sample `.0` over `.1` samples; gone on sample `.2` (the fade's end, or
     /// the stop's cut if that comes first).
     stop: Option<(u64, u64, u64)>,
+    /// Not seen from sample `.2` on, for good, fading from sample `.0` over `.1` samples until then
+    /// ([`ToStage::Hush`]).
+    hush: Option<(u64, u64, u64)>,
     /// When its cue was started, for the stacking (later on top), as its plays say.
     order: (u64, u64),
     geometry: VideoGeometry,
@@ -839,18 +842,9 @@ impl Pic {
         } else {
             self.before.as_ref().unwrap_or(&self.run)
         };
-        let stopping = match self.stop {
-            Some((_, _, end)) if clock >= end => return None,
-            Some((at, _, _)) if clock < at => 1.0,
-            Some((at, fade, _)) => {
-                let gone = clock - at;
-                if gone >= fade {
-                    return None;
-                }
-                1.0 - gone as f32 / fade as f32
-            }
-            None => 1.0,
-        };
+        let stopping = left_of(self.stop, clock)?;
+        // The lower of the two: a stop neither shows a hushed picture again nor fades it anew.
+        let stopping = stopping.min(left_of(self.hush, clock).unwrap_or(0.0));
         // A paced run's plan moves on by its display's clock, and is drawn where it is at the
         // refresh its frame is shown at when that is known; a run before a change dated ahead
         // is on the engine's.
@@ -879,6 +873,19 @@ impl Pic {
             at_refresh,
         })
     }
+}
+
+/// What a fade out from sample `.0` over `.1` samples, cut on sample `.2`, leaves on sample `clock`;
+/// `None` once it is over.
+fn left_of(fade: Option<(u64, u64, u64)>, clock: u64) -> Option<f32> {
+    let Some((at, fade, end)) = fade else {
+        return Some(1.0);
+    };
+    if clock >= end {
+        return None;
+    }
+    let gone = clock.saturating_sub(at);
+    (gone == 0 || gone < fade).then(|| 1.0 - gone as f32 / fade.max(1) as f32)
 }
 
 /// What became of one display's frame.
@@ -1459,6 +1466,7 @@ impl<P: Platform> Host<P> {
                                     before: None,
                                     since: None,
                                     stop: None,
+                                    hush: None,
                                     order: (u64::MAX, 0),
                                     geometry,
                                     chain: Chain::from(&look),
@@ -1551,6 +1559,16 @@ impl<P: Platform> Host<P> {
                 };
                 if gone {
                     self.drop_picture(picture);
+                }
+            }
+            ToStage::Hush { picture, at, fade } => {
+                if let Some(p) = self.pics.get_mut(&picture) {
+                    let end = at.saturating_add(fade);
+                    match &mut p.hush {
+                        // It fades as it did, and is brought to its end sooner.
+                        Some((_, _, sooner)) => *sooner = end.min(*sooner),
+                        hush => *hush = Some((at, fade, end)),
+                    }
                 }
             }
             ToStage::Unload { picture } => self.drop_picture(picture),
@@ -4271,6 +4289,52 @@ pub(crate) mod tests {
         };
         send(&mut h, stop);
         assert!(!h.playing(), "gone at once");
+    }
+
+    /// A hushed picture fades out for good but plays on: neither what is sent meanwhile nor its stop
+    /// shows it again or fades it anew, and it goes when its stop is over.
+    #[test]
+    fn a_hushed_picture_plays_on_unseen_until_its_stop_is_over() {
+        let mut h = host(&["D"]);
+        let hush = |at, fade| ToStage::Hush {
+            picture: 7,
+            at,
+            fade,
+        };
+        let opacity = |h: &mut Host<Fake>, at| {
+            clock(h, at);
+            let seen = cues(h, 1);
+            assert_eq!(seen.len(), 1, "still there at {at}");
+            seen[0].2
+        };
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        clock(&mut h, 1000);
+        load(&mut h, 7, 1);
+        send(&mut h, plain_play(7, 1000, 0.0));
+        send(&mut h, hush(1000, 1000));
+        assert_eq!(opacity(&mut h, 1500), 0.5);
+        let stop = |at, fade| ToStage::Stop {
+            picture: 7,
+            at,
+            fade,
+            cut: None,
+        };
+        send(&mut h, plain_play(7, 1500, 9.0));
+        send(&mut h, stop(1600, 1000));
+        send(&mut h, hush(1600, 5000));
+        assert_eq!(opacity(&mut h, 1750), 0.25);
+        send(&mut h, hush(1750, 0));
+        assert_eq!(opacity(&mut h, 1750), 0.0);
+        assert_eq!(opacity(&mut h, 2500), 0.0);
+        clock(&mut h, 2600);
+        h.redraw(&mut Vec::new());
+        assert!(!h.playing(), "gone once its stop is over");
+
+        // One hushed before it plays is never seen.
+        load(&mut h, 7, 1);
+        send(&mut h, hush(2600, 0));
+        send(&mut h, plain_play(7, 2700, 0.0));
+        assert_eq!(opacity(&mut h, 2800), 0.0);
     }
 
     /// A movie's plan (VID-07): the picture follows its passes (a trimmed range played twice),

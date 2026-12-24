@@ -342,6 +342,7 @@ pub struct VoiceRec {
     rack: Option<Box<chains::Rack>>,
     /// It was told to stop, its effects ringing on.
     released: bool,
+    hushed: hush::Hushed,
     /// The mixer lists it as only ringing, though its end was not reported yet.
     rings_untold: bool,
 }
@@ -882,6 +883,8 @@ pub struct Voices {
     next_step: SampleTime,
     /// The voices are auditions' ([`Voices::for_auditions`]).
     auditions: bool,
+    /// Runs a hush has reached: a voice they get is not heard ([`Voices::hush`]).
+    hushed: BTreeSet<RunId>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1071,6 +1074,7 @@ mod actions;
 mod chains;
 mod end_time;
 mod events;
+mod hush;
 mod priming;
 mod queries;
 mod rate;
@@ -1081,6 +1085,7 @@ pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
 };
 pub(super) use end_time::{Planned, new_end};
+pub(super) use hush::Hush;
 pub(super) use replan::replanned;
 
 impl VoiceRec {
@@ -1383,6 +1388,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         channels: 0,
         rack: None,
         released: false,
+        hushed: hush::Hushed::No,
         rings_untold: false,
     }
 }

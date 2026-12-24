@@ -311,6 +311,16 @@ fn apply_fade_out(
     }
 }
 
+/// What a hush has silenced of a voice for good ([`super::CommandKind::HushVoice`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Hush {
+    No,
+    /// What goes into its effects (`release`), which ring on.
+    Input,
+    /// All of it (`stop`).
+    All,
+}
+
 pub(super) struct Voice {
     pub(super) id: VoiceId,
     /// `Some` while the voice is active; holds the source and goes back whole when it ends.
@@ -372,6 +382,8 @@ pub(super) struct Voice {
     /// See [`super::EffectCommand::Release`]: like `stop`, but on what goes into the effects.
     pub(super) release: Param,
     pub(super) release_end: Option<SampleTime>,
+    /// What of it was hushed: `stop` or `release` is on its way to 0 or there, for good.
+    pub(super) hush: Hush,
     /// Frames it still waits for its effects without a sound ([`VoiceStart::effects_within`]):
     /// `declick` is 0 meanwhile.
     pub(super) waits: u64,
@@ -507,6 +519,7 @@ impl Voice {
             stop_end: None,
             release: Param::new(1.0),
             release_end: None,
+            hush: Hush::No,
             waits: 0,
             fresh_fx: false,
             fx: Inserts::new(),
@@ -832,6 +845,11 @@ impl Voice {
         self.stop_end = None;
         self.release.set(1.0);
         self.release_end = None;
+        self.hush = Hush::No;
+        if s.hushed {
+            self.stop.set(0.0);
+            self.hush = Hush::All;
+        }
         self.slip = 0;
         self.slip_gap = 0;
         // The start routes its first `width` cue outputs; the rest start silent (gain 0, no
@@ -1275,11 +1293,16 @@ impl Voice {
         scratch: &mut [f32],
         outbox: &mut Outbox,
     ) {
-        let silent = self.silent();
+        let (silent, over) = (self.silent(), self.tail_over());
         let Some(p) = self.end_pause(t) else {
             return;
         };
         self.hushed |= silent;
+        // A hushed voice does not come back: what sounds of its pause goes on alone, below.
+        let back = self.hush == Hush::No;
+        if !back && (over || self.waits > 0) {
+            self.release.set(0.0);
+        }
         self.fx.resume(dezip);
         // Nothing heard yet, or resumed on the pause sample before any of the tail played: the
         // voice simply carries on. Otherwise fade in, crossfading with what is left of the tail.
@@ -1288,7 +1311,7 @@ impl Voice {
                 self.keep_tail(p, block, scratch);
             }
             self.declick.set(0.0);
-            if self.waits == 0 {
+            if self.waits == 0 && back {
                 self.declick.ramp_to(1.0, dezip, Curve::Linear);
             }
         }
@@ -1393,7 +1416,7 @@ impl Voice {
         if self.paused.is_some() && !silent && self.fx.active() {
             // Its echoes still sound: they fade out, with the declick at least.
             self.stop_paused(t, block, scratch, outbox);
-            self.hush(t, Fade::new(fade.frames.max(dezip), fade.curve));
+            self.fade_out(t, Fade::new(fade.frames.max(dezip), fade.curve));
         } else if let Some(p) = self.paused.as_mut().filter(|_| !silent) {
             // Still fading out: any stop, faded or not, ends the voice with its
             // tail, the fade it is already making.
@@ -1402,7 +1425,7 @@ impl Voice {
             // A paused voice past its tail is silent already.
             self.finish(t, FinishReason::Stopped, outbox);
         } else {
-            self.hush(t, fade);
+            self.fade_out(t, fade);
         }
     }
 
@@ -1459,9 +1482,49 @@ impl Voice {
 
     /// Fades out what is heard over `frames` from sample `t`; the voice ends there, and nothing of it
     /// rings on.
-    pub(super) fn hush(&mut self, t: SampleTime, fade: Fade) {
-        self.stop.ramp_to(0.0, fade.frames, fade.curve);
+    pub(super) fn fade_out(&mut self, t: SampleTime, fade: Fade) {
+        self.fall(false, fade);
         self.stop_end = Some(t.saturating_add(fade.frames));
+    }
+
+    /// What goes into its effects fades out over `fade` from sample `t`; they ring on.
+    pub(super) fn release_out(&mut self, t: SampleTime, fade: Fade) {
+        self.fall(true, fade);
+        self.release_end = Some(t.saturating_add(fade.frames));
+    }
+
+    /// `stop`, or with `input` `release`, goes to 0 over `fade`, unless a hush has it there sooner.
+    fn fall(&mut self, input: bool, fade: Fade) {
+        let (gain, hushed) = match input {
+            true => (&mut self.release, self.hush == Hush::Input),
+            false => (&mut self.stop, self.hush == Hush::All),
+        };
+        if !hushed || gain.left() > fade.frames {
+            gain.ramp_to(0.0, fade.frames, fade.curve);
+        }
+    }
+
+    /// Falls silent for good as [`super::CommandKind::HushVoice`] says.
+    pub(super) fn hush(&mut self, fade: Fade, ring: bool, dezip: u64) {
+        let input = ring && self.hush < Hush::All;
+        if input && self.ringing.is_some() {
+            return;
+        }
+        // Nothing of it is heard yet, or in its pause any more.
+        let unheard = (self.fresh && fade.frames == 0) || self.silent();
+        let gain = if input {
+            &mut self.release
+        } else {
+            &mut self.stop
+        };
+        let frames = fade.frames.max(dezip);
+        if unheard {
+            gain.set(0.0);
+        } else if !gain.is_ramping() || gain.left() > frames {
+            // One a stop has falling already goes on if it is over sooner.
+            gain.ramp_to(0.0, frames, fade.curve);
+        }
+        self.hush = self.hush.max(if input { Hush::Input } else { Hush::All });
     }
 
     /// How many frames this segment of `len` output frames slips (see

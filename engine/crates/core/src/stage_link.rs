@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 29;
+pub const LINK_VERSION: u32 = 30;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -216,6 +216,10 @@ pub enum ToStage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cut: Option<u64>,
     },
+    /// The picture is no longer seen from `fade` samples after sample `at` on (0: from `at`), having
+    /// faded until then, for good: nothing sent for it later shows it again, but it plays on, and
+    /// follows its stop, as if it were seen. One sent before that is over sooner stands.
+    Hush { picture: u64, at: u64, fade: u64 },
     /// The picture goes now.
     Unload { picture: u64 },
     /// Test support: draw the test card for `frame` on `stage` (a 16-bit frame-number barcode
@@ -1791,6 +1795,11 @@ mod tests {
                 at: 100,
                 fade: 50,
                 cut: Some(120),
+            },
+            ToStage::Hush {
+                picture: 4,
+                at: 100,
+                fade: 50,
             },
         ];
         for m in to {

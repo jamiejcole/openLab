@@ -34,6 +34,7 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod slots;
 mod tails;
 mod time;
 mod timers;
@@ -87,7 +88,7 @@ pub struct CueEngine {
     limits: LevelLimits,
     config: EngineConfig,
     /// Ordered maps so every scan, and so the order of actions, is deterministic.
-    slots: BTreeMap<CueId, Slot>,
+    slots: slots::Slots,
     playheads: BTreeMap<CueListId, Playhead>,
     last_go: Option<SampleTime>,
     /// When double-GO protection ends, while it is in force (reported as `GoProtection`).
@@ -258,7 +259,7 @@ impl CueEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             config,
-            slots: BTreeMap::new(),
+            slots: slots::Slots::default(),
             playheads: BTreeMap::new(),
             last_go: None,
             go_protect_until: None,
@@ -473,6 +474,7 @@ impl CueEngine {
         // `model_changed`.
         self.sync_problems(&mut cx);
         if follow_edits {
+            self.slots.forget();
             self.limit = self.counted_chain_limit(ws);
         }
         cx.limit = self.limit;

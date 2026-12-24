@@ -36,6 +36,7 @@ mod fire;
 mod fonts;
 pub mod guests;
 pub mod hosts;
+mod hush;
 mod inbox;
 pub mod inputs;
 mod inspect;
@@ -344,6 +345,9 @@ pub struct ControlConfig {
     /// test-only `advance`, `lose_device`, `restore_device`, `set_default_device` and `drop_out` requests.
     #[cfg(feature = "test-support")]
     pub virtual_device: Option<virtual_device::VirtualDevice>,
+    /// `false`: a stop of the whole show is heard in its turn alone, to compare with.
+    #[cfg(feature = "test-support")]
+    pub hushes: bool,
     /// Which MIDI devices the loop uses: none unless set.
     pub midi: midi::MidiConfig,
     /// Which audio inputs Mic cues read: none unless set.
@@ -416,6 +420,8 @@ impl ControlConfig {
             output_latency: None,
             #[cfg(feature = "test-support")]
             virtual_device: None,
+            #[cfg(feature = "test-support")]
+            hushes: true,
             midi: midi::MidiConfig::Off,
             inputs: inputs::InputConfig::Off,
             guests: None,
@@ -708,6 +714,8 @@ struct Doc {
     /// The cue engine's temporary-target changes already primed for.
     seen_temp_targets: u64,
     voices: Voices,
+    /// Its stops of the whole show that were heard before their turn, which is to come.
+    hushes: hush::Hushes,
     /// The voices of this doc's auditions, which no function of the show's reaches.
     auditions: Voices,
     checks: PlanChecks,
@@ -721,10 +729,6 @@ struct Doc {
     /// Feedback dated on a sample the loop has not passed yet.
     deferred: Vec<(SampleTime, Input)>,
     carries: Carries,
-    /// Received MIDI packets before this one were waiting as everything here was stopped, and
-    /// whether the one being handled is of those.
-    midi_void_before: u64,
-    midi_void: bool,
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
@@ -1552,6 +1556,7 @@ impl Doc {
             seen_temp_targets: 0,
             voices: Voices::new(),
             auditions: Voices::for_auditions(),
+            hushes: hush::Hushes::default(),
             always_audition: false,
             checks: PlanChecks::default(),
             show_path,
@@ -1561,8 +1566,6 @@ impl Doc {
             runtime_seq: 0,
             deferred: Vec::new(),
             carries: Carries::default(),
-            midi_void_before: 0,
-            midi_void: false,
             pending_media: Vec::new(),
             ready_media: Vec::new(),
             fonts_scan: true,

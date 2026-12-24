@@ -10,7 +10,7 @@ use crate::meter::track_all;
 
 use super::inserts::Sound;
 use super::outputs::{Room, Shut, has_row};
-use super::voice::{Lay, Move, Paused, ReadOutcome, Target, Voice};
+use super::voice::{Hush, Lay, Move, Paused, ReadOutcome, Target, Voice};
 use super::{Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage};
 
 impl Mixer {
@@ -713,13 +713,25 @@ fn render_tail(
     } else {
         m * d
     };
-    let g = ducked * v.stop.current() * v.trim.current();
+    // A hush falls on while the voice is paused; every other gain stands still.
+    let falls = v.hush == Hush::All && v.stop.is_ramping();
+    let stop = if falls { 1.0 } else { v.stop.current() };
+    let g = ducked * stop * v.trim.current();
     if v.fx.active() {
         return render_echoes(v, p, n, got, len, t0, g, block, bus, s, outbox);
     }
     let g = g * v.release.current();
+    if falls && let Some(fall) = s.og.get_mut(..len) {
+        v.stop.fill(fall, &mut s.shapes);
+    }
+    let fall = |vg: &mut [f32], og: &[f32]| {
+        if falls {
+            vg.iter_mut().zip(og).for_each(|(g, f)| *g *= f);
+        }
+    };
     if let Some(vg) = s.vgain.get_mut(..n) {
         v.tail_gain(p, p.done, got, g * v.declick.current(), vg);
+        fall(vg, &s.og);
         mix_frozen(v, false, got, n, t0, block, bus, s);
     }
     // The kept tails carry their own declick and envelope.
@@ -728,6 +740,7 @@ fn render_tail(
         && let Some(vg) = s.vgain.get_mut(..xn)
     {
         vg.fill(g);
+        fall(vg, &s.og);
         mix_frozen(v, true, xn, xn, t0, block, bus, s);
     }
     v.xdone += xn;
@@ -781,7 +794,13 @@ fn render_echoes(
     let over = run_effects(v, len, t0, end, gain, &mut s.twin, &mut s.shapes, outbox);
     v.fx.idle = over.is_some();
     if let Some(vg) = s.vgain.get_mut(..len) {
-        vg.fill(g);
+        // As in `render_tail`: `g` leaves out a gain that falls.
+        if v.hush == Hush::All && v.stop.is_ramping() {
+            v.stop.fill(vg, &mut s.shapes);
+            vg.iter_mut().for_each(|x| *x *= g);
+        } else {
+            vg.fill(g);
+        }
         mix_frozen(v, false, len, len, t0, block, bus, s);
     }
     let sounded = over.unwrap_or(len);

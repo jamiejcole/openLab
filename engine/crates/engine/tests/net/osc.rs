@@ -222,11 +222,6 @@ fn ok(id: RequestId) -> ServerMessage {
 /// Answers snapshots from the workspace the test set and everything else with `ok`.
 fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
     while let Ok(msg) = rx.recv() {
-        // The control loop's second line, which every message of an OSC listener takes.
-        let msg = match msg {
-            Inbox::Osc(msg) => *msg,
-            msg => msg,
-        };
         match msg {
             // The OSC side asks which docs are open as an app connection does: one,
             // [`DOC`]. Not recorded: `snapshot_requests` counts the doc's.
@@ -291,7 +286,9 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 c.answer_or_hold(&c.hold_second, reply, answer);
                 c.changed.notify_one();
             }
-            Inbox::Client { message, reply } | Inbox::Conn { message, reply, .. } => {
+            Inbox::Client { message, reply }
+            | Inbox::Conn { message, reply, .. }
+            | Inbox::Osc { message, reply, .. } => {
                 c.seen.lock().unwrap().push(message.clone());
                 match message {
                     ClientMessage::Request {
@@ -2837,6 +2834,13 @@ async fn unanswered_requests_are_capped_and_the_rest_dropped() {
         })
         .await;
     assert!(sent <= 256, "{sent}");
+    // A stop still finds room.
+    f.udp_send(&msg("/panic", vec![])).await;
+    f.control
+        .wait_seen("the panic", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() as u64 == sent + 1
+        })
+        .await;
 }
 
 #[tokio::test]

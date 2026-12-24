@@ -55,18 +55,23 @@ impl CueEngine {
         self.end_tails(cx);
     }
 
-    fn earliest_due(&self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
-        self.slots
+    fn earliest_due(&mut self, horizon: SampleTime) -> Option<(CueId, SampleTime)> {
+        if self.slots.quiet_until.is_some_and(|until| until > horizon) {
+            return None;
+        }
+        let next = self
+            .slots
             .iter()
             .filter_map(|(id, slot)| match slot {
-                Slot::Active(run) => run
-                    .next_deadline()
-                    .filter(|d| *d <= horizon)
-                    .map(|d| (d, run.seq, *id)),
+                Slot::Active(run) => run.next_deadline().map(|d| (d, run.seq, *id)),
                 Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
             })
-            .min()
-            .map(|(d, _, id)| (id, d))
+            .min();
+        let due = next.filter(|(d, ..)| *d <= horizon);
+        if due.is_none() {
+            self.slots.quiet_until = Some(next.map_or(SampleTime::MAX, |(d, ..)| d));
+        }
+        due.map(|(d, _, id)| (id, d))
     }
 
     /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action

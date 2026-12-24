@@ -581,6 +581,7 @@ pub(super) struct Ring {
     pub(super) levelled: usize,
     /// See [`VoiceRec::on_primary`].
     pub(super) on_primary: bool,
+    pub(super) hushed: super::hush::Hushed,
 }
 
 /// A run whose own voice is over: the cue engine is told when what it left ringing is too.
@@ -1204,6 +1205,7 @@ impl Voices {
             slots: r.slot.iter().chain(&r.former).copied().collect(),
             levelled: r.levelled,
             on_primary: r.on_primary,
+            hushed: r.hushed,
         };
         self.rings.insert(voice, ring);
     }

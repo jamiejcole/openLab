@@ -3,7 +3,7 @@
 //! The MIDI thread: lists the machine's MIDI devices, keeps every input open, and sends what MIDI
 //! cues send. Device calls never run on the control thread: it hands sends over a bounded queue
 //! and hears back through its inbox (device lists, failed sends). Received bytes are read on the
-//! device's own thread into a bounded queue of their own, with one inbox wake while any wait, so
+//! device's own thread and put in the inbox, a bounded number at a time, so
 //! a flood of input is cut off, counted and reported instead of growing without bound or keeping
 //! the control loop from its tick.
 
@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 #[cfg(feature = "test-support")]
 use std::sync::Weak;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
@@ -21,15 +21,11 @@ use openlab_core::{CueId, MidiEvent, parse_midi};
 use super::super::DocId;
 use super::super::inbox::Inbox;
 
-/// Packets of received MIDI that may wait for the control thread; more are dropped and counted.
-/// At a few hundred a second from a fader bank, this is about a second of input.
-pub const MAX_MIDI_WAITING: usize = 512;
-/// Received messages the control thread acts on in one turn of its loop (a wake or a tick); the
-/// rest wait for the next, so a flood never holds back the tick that runs the show. Each is
-/// matched against every cue's trigger, so this bounds a turn on a large show; at a turn per
-/// 5 ms tick it still takes far more than a fader bank sends.
-pub const MIDI_EVENTS_PER_TURN: usize = 64;
-/// Messages read from one packet; the rest of a packet holding more are dropped and counted.
+/// Received messages on their way to the control thread, in its inbox in the order they came among all
+/// others: a bound on memory, a minute of a MIDI cable at its fastest. Past it whatever comes is
+/// dropped and counted.
+pub const MAX_MIDI_WAITING: usize = 65_536;
+/// Messages handed over at once: a packet holding more is taken apart, as others may come between.
 pub const MAX_EVENTS_PER_PACKET: usize = 64;
 /// Devices listed in each direction; a machine with more has the rest left out (and logged).
 pub const MAX_MIDI_DEVICES: usize = 64;
@@ -44,8 +40,8 @@ pub enum MidiNews {
         inputs: Vec<String>,
         outputs: Vec<String>,
     },
-    /// Received packets wait ([`MidiIo::take_input`]); sent once while any wait.
-    Input,
+    /// Messages received, at most [`MAX_MIDI_WAITING`] on their way at a time.
+    Input(Packet),
     /// A MIDI cue's message did not reach its device.
     SendFailed {
         doc: DocId,
@@ -96,21 +92,18 @@ pub(crate) trait OutputPort: Send {
     fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
 }
 
-/// Messages read from one packet from `device`; `skipped` were left out of it.
+/// Messages read from one packet from `device`.
 #[derive(Debug)]
 pub struct Packet {
     pub device: Arc<str>,
     pub events: Vec<MidiEvent>,
-    pub skipped: usize,
 }
 
-/// The received packets' queue, shared by every input and the control thread.
+/// Where every input's packets go, and how many are on their way.
 #[derive(Clone)]
 struct Received {
-    queue: Sender<Packet>,
     inbox: Sender<Inbox>,
-    /// Set while a wake is on its way or being handled: at most one waits in the inbox.
-    woken: Arc<AtomicBool>,
+    waiting: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
 }
 
@@ -126,24 +119,24 @@ impl InputSink {
     /// One packet of bytes from the device.
     pub fn receive(&self, bytes: &[u8]) {
         let mut events = Vec::new();
-        let skipped = parse_midi(bytes, &mut events, MAX_EVENTS_PER_PACKET);
-        if events.is_empty() && skipped == 0 {
-            return;
-        }
-        let packet = Packet {
-            device: Arc::clone(&self.device),
-            events,
-            skipped,
-        };
         let r = &self.received;
-        if r.queue.try_send(packet).is_err() {
-            r.dropped.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        if !r.woken.swap(true, Ordering::AcqRel) {
+        let mut lost = parse_midi(bytes, &mut events, MAX_MIDI_WAITING);
+        for some in events.chunks(MAX_EVENTS_PER_PACKET) {
+            let room = (r.waiting).try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_MIDI_WAITING).then_some(n + some.len())
+            });
+            if room.is_err() {
+                lost += some.len();
+                continue;
+            }
+            let packet = Packet {
+                device: Arc::clone(&self.device),
+                events: some.to_vec(),
+            };
             // The control loop gone: the engine is stopping, nothing to tell.
-            let _ = r.inbox.send(Inbox::Midi(MidiNews::Input));
+            let _ = r.inbox.send(Inbox::Midi(MidiNews::Input(packet)));
         }
+        r.dropped.fetch_add(lost as u64, Ordering::Relaxed);
     }
 }
 
@@ -161,8 +154,7 @@ pub(crate) enum Job {
 /// it is on); nothing waits for it.
 pub struct MidiIo {
     jobs: Option<Arc<Sender<Job>>>,
-    received: Option<Receiver<Packet>>,
-    woken: Arc<AtomicBool>,
+    waiting: Arc<AtomicUsize>,
     dropped: Arc<AtomicU64>,
     sends_waiting: Arc<AtomicUsize>,
 }
@@ -173,8 +165,7 @@ impl MidiIo {
     pub fn off() -> Self {
         Self {
             jobs: None,
-            received: None,
-            woken: Arc::default(),
+            waiting: Arc::default(),
             dropped: Arc::default(),
             sends_waiting: Arc::default(),
         }
@@ -187,16 +178,14 @@ impl MidiIo {
         inbox: Sender<Inbox>,
     ) -> Self {
         let (tx, rx) = crossbeam_channel::bounded(MAX_SENDS_WAITING);
-        let (queue, received) = crossbeam_channel::bounded(MAX_MIDI_WAITING);
         let dropped = Arc::new(AtomicU64::new(0));
-        let woken = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(AtomicUsize::new(0));
         let sends_waiting = Arc::new(AtomicUsize::new(0));
         let worker = Worker {
             inbox: inbox.clone(),
             received: Received {
-                queue,
                 inbox: inbox.clone(),
-                woken: Arc::clone(&woken),
+                waiting: Arc::clone(&waiting),
                 dropped: Arc::clone(&dropped),
             },
             sends_waiting: Arc::clone(&sends_waiting),
@@ -226,41 +215,20 @@ impl MidiIo {
         }
         Self {
             jobs: Some(Arc::new(tx)),
-            received: Some(received),
-            woken,
+            waiting,
             dropped,
             sends_waiting,
         }
     }
 
-    /// Received packets, oldest first, until they hold [`MIDI_EVENTS_PER_TURN`] messages (one
-    /// packet more than that is never split). Any left wait for the next call.
-    pub fn take_input(&self) -> Vec<Packet> {
-        let Some(received) = &self.received else {
-            return Vec::new();
-        };
-        // Cleared first: a packet queued from here on wakes the loop again.
-        self.woken.store(false, Ordering::Release);
-        let mut out = Vec::new();
-        let mut events = 0;
-        while events < MIDI_EVENTS_PER_TURN {
-            let Ok(packet) = received.try_recv() else {
-                break;
-            };
-            events += packet.events.len().max(1);
-            out.push(packet);
-        }
-        out
+    /// `n` received messages have come out of the inbox.
+    pub(super) fn taken(&self, n: usize) {
+        self.waiting.fetch_sub(n, Ordering::AcqRel);
     }
 
-    /// Received packets waiting.
-    pub fn waiting(&self) -> usize {
-        self.received.as_ref().map_or(0, Receiver::len)
-    }
-
-    /// Whether received packets wait.
-    pub fn input_waiting(&self) -> bool {
-        self.received.as_ref().is_some_and(|r| !r.is_empty())
+    /// Received messages still in the inbox.
+    pub(super) fn waiting(&self) -> usize {
+        self.waiting.load(Ordering::Acquire)
     }
 
     #[cfg(feature = "test-support")]

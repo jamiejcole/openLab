@@ -23,7 +23,7 @@ use openlab_core::protocol::{
     ClientMessage, DocId, LogLevel, Outcome, Request, RequestId, ServerMessage, TransportAction,
     WorkspaceInfo,
 };
-use openlab_core::{OscAccess, WorkspaceId};
+use openlab_core::{OscAccess, WorkspaceId, may_only_stop};
 use rosc::{OscMessage, OscType};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -1414,9 +1414,9 @@ impl Actor {
         self.start.elapsed()
     }
 
-    /// Sends to the control loop, in the line of the OSC listeners. `Err`: it is gone.
+    /// Sends to the control loop. `Err`: it is gone.
     fn post(&self, msg: Inbox) -> Result<(), ()> {
-        self.inbox.send(Inbox::Osc(Box::new(msg))).map_err(drop)
+        self.inbox.send(msg).map_err(drop)
     }
 
     fn next_id(&mut self) -> RequestId {
@@ -2287,7 +2287,12 @@ impl Actor {
     }
 
     fn forward(&mut self, peer: Peer, doc: DocId, input: OscInput) {
-        if self.inflight.len() >= self.config.max_inflight {
+        // The stops of a flood have as much room again, so no start takes a stop's place.
+        let stop = matches!(&input, OscInput::Transport(action)
+            if may_only_stop(action)
+                || matches!(action, TransportAction::Reset { .. } | TransportAction::ResetAll));
+        let room = self.config.max_inflight * if stop { 2 } else { 1 };
+        if self.inflight.len() >= room {
             self.listener.inputs_dropped += 1;
             return;
         }
@@ -2335,9 +2340,9 @@ impl Actor {
                 ),
             });
         }
-        // To the doc it is for, as a connection bound to it would send it.
-        let sent = self.post(Inbox::Conn {
-            doc: Some(doc),
+        // To the doc it is for, as on a connection bound to it.
+        let sent = self.post(Inbox::Osc {
+            doc,
             message,
             reply: self.reply_tx.clone(),
         });

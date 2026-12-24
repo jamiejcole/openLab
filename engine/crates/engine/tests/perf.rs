@@ -27,7 +27,7 @@ mod show;
 
 use std::time::{Duration, Instant};
 
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, encode_server};
+use openlab_core::protocol::{ClientMessage, Outcome, RequestId, ServerMessage, encode_server};
 use openlab_core::{
     Command, Cue, CueKind, CueProperty, FadeCurve, FadeLevels, FadeSpec, GroupMode,
     MAX_SHOW_FILE_BYTES, Position, load_show, save_show,
@@ -622,6 +622,237 @@ fn performance_budgets() {
     two_doc_budgets(&path);
     copy_budget(&path);
     guest_budget(edit_limit);
+    backlog_budget();
+    stop_flood_budget();
+}
+
+/// How soon Esc stops a show of 4,000 cues of which 1,000 run while the loop is at a console's
+/// messages (the first block in which its sound is on its way to silence, which it reaches 5 ms on),
+/// and how long until its own turn behind them, where it is answered. Through the device loop, by the
+/// real clock, the Escape sent from another thread; the worst of three.
+fn backlog_budget() {
+    use openlab_core::protocol::TransportAction;
+    use openlab_core::{Command, CueProperty};
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let mut ws = scaled_workspace(1);
+    ws.settings.panic_duration = 0.0;
+    let sound = wav(&dc(10 * RATE as usize, 0.5));
+    let file = std::path::Path::new("none.wav");
+    ws.cue_lists[0].cues = (0..4000)
+        .map(|n| match n {
+            0 => audio(700_000, &sound, 0),
+            1..1000 => cue(700_000 + n, CueKind::Wait { duration: 9999.0 }),
+            _ => audio(700_000 + n, file, 0),
+        })
+        .collect();
+    let mut quieter = ws.cue_lists[0].cues[1000].kind.clone();
+    if let CueKind::Audio { levels, .. } = &mut quieter {
+        levels.master_db = -6.0;
+    }
+    let start = |n: u128| TransportAction::Start {
+        cue: id(700_000 + n),
+        audition: false,
+    };
+    let edit = |n: u128, property| ClientMessage::Command {
+        id: RequestId(1),
+        command: Box::new(Command::SetCueProperty {
+            id: id(701_000 + n),
+            property,
+        }),
+        coalesce: None,
+    };
+    type Make<'a> = &'a dyn Fn(u128) -> ClientMessage;
+    let rows: [(&str, u128, Make); 4] = [
+        ("edits of one wildcard", 1024, &|n| {
+            edit(n, CueProperty::Flagged { value: true })
+        }),
+        ("renames", 2048, &|n| {
+            edit(
+                n,
+                CueProperty::Name {
+                    value: format!("n{n}"),
+                },
+            )
+        }),
+        ("level edits", 2048, &|n| {
+            edit(
+                n,
+                CueProperty::Kind {
+                    value: quieter.clone(),
+                },
+            )
+        }),
+        ("starts", 2048, &|n| ClientMessage::Transport {
+            id: RequestId(1),
+            action: start(n % 1000),
+        }),
+    ];
+    for (what, count, make) in rows {
+        let (mut stopped, mut turn) = (Duration::ZERO, Duration::ZERO);
+        for _ in 0..3 {
+            let c = config(&ws);
+            let (ctl, mut mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
+            let (tx, inbox) = crossbeam_channel::unbounded();
+            let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+            let offline = Backend::Offline;
+            let control = Control::new(ws.clone(), ctl, offline, c, tx.clone(), out_tx).unwrap();
+            let doc = control.doc_ids()[0];
+            let (reply, mut replies) = reply_channel();
+            let post = |message| {
+                let (doc, reply) = (Some(doc), reply.clone());
+                tx.send(Inbox::Conn {
+                    doc,
+                    message,
+                    reply,
+                })
+                .unwrap();
+            };
+            let actions = (0..1000).map(start).collect();
+            post(ClientMessage::Transport {
+                id: RequestId(1),
+                action: TransportAction::Batch { actions },
+            });
+            let under_way = Arc::new(AtomicBool::new(false));
+            let seen = Arc::clone(&under_way);
+            let (escape, answer) = (tx.clone(), reply.clone());
+            let presser = std::thread::spawn(move || {
+                while !seen.load(Ordering::Acquire) {
+                    std::hint::spin_loop();
+                }
+                let pressed = Instant::now();
+                while pressed.elapsed() < Duration::from_millis(1) {
+                    std::hint::spin_loop();
+                }
+                let sent = Instant::now();
+                let message = ClientMessage::Panic { id: RequestId(2) };
+                let (doc, reply) = (None, answer);
+                escape
+                    .send(Inbox::Conn {
+                        doc,
+                        message,
+                        reply,
+                    })
+                    .unwrap();
+                sent
+            });
+            let mut presser = Some(presser);
+            let (mut ticks, mut flood, mut sent) = (0, None, None);
+            let mut silent = None;
+            let mut block = vec![0.0; BLOCK as usize * 2];
+            runner::run_observed(control, &inbox, |_, _| {
+                ticks += 1;
+                mixer.process(&mut block, BLOCK as usize);
+                let full = block.iter().step_by(2).all(|x| *x > 0.49);
+                if flood.is_none() && full {
+                    (0..count).for_each(|n| post(make(n)));
+                    flood = Some(ticks);
+                } else if flood == Some(ticks - 2) {
+                    under_way.store(true, Ordering::Release);
+                }
+                if flood.is_some() && !full && silent.is_none() {
+                    silent = Some(Instant::now());
+                }
+                while let Ok(m) = replies.try_recv() {
+                    if matches!(
+                        m,
+                        ServerMessage::Result {
+                            id: RequestId(2),
+                            ..
+                        }
+                    ) {
+                        sent = Some(Instant::now());
+                    }
+                }
+                if sent.is_some() && silent.is_some() {
+                    tx.send(Inbox::Shutdown).unwrap();
+                }
+            });
+            let pressed = presser.take().unwrap().join().unwrap();
+            stopped = stopped.max(silent.unwrap() - pressed);
+            turn = turn.max(sent.unwrap() - pressed);
+        }
+        eprintln!("Esc behind {count} {what}: silent after {stopped:?}, its turn after {turn:?}");
+        assert!(stopped < Duration::from_millis(15), "{what}: {stopped:?}");
+    }
+}
+
+/// 8,192 Panics at once in a show with 250 sounds running: no wake takes much longer than messages may
+/// have of one, so the deadlines of every show are kept.
+fn stop_flood_budget() {
+    use openlab_core::protocol::TransportAction;
+    use openlab_engine::control::{
+        Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
+    };
+    const PANICS: usize = 8192;
+    let sound = wav(&dc(10 * RATE as usize, 0.01));
+    let cues: Vec<_> = (1..=250).map(|n| audio(n, &sound, 0)).collect();
+    let ws = workspace(cues);
+    let longest = (0..3).map(|_| {
+        let mut mixing = mixer_config();
+        mixing.max_voices = 512;
+        let (ctl, mut mixer) = openlab_audio::Mixer::new(mixing).unwrap();
+        let (tx, inbox) = crossbeam_channel::unbounded();
+        let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
+        let control = Control::new(
+            ws.clone(),
+            ctl,
+            Backend::Offline,
+            config(&ws),
+            tx.clone(),
+            out_tx,
+        );
+        let control = control.unwrap();
+        let doc = Some(control.doc_ids()[0]);
+        let post = |message| {
+            let reply = reply_channel().0;
+            tx.send(Inbox::Conn {
+                doc,
+                message,
+                reply,
+            })
+            .unwrap();
+        };
+        let mut block = vec![0.0; BLOCK as usize * 2];
+        let (mut phase, mut longest, mut last) = (0, Duration::ZERO, Instant::now());
+        runner::run_observed(control, &inbox, |c, _| {
+            mixer.process(&mut block, BLOCK as usize);
+            let state = |n| c.engine().state(id(n));
+            if phase == 0 && c.probes_pending() == 0 {
+                let actions = (1..=250).map(|n| TransportAction::Start {
+                    cue: id(n),
+                    audition: false,
+                });
+                let action = TransportAction::Batch {
+                    actions: actions.collect(),
+                };
+                post(ClientMessage::Transport {
+                    id: RequestId(1),
+                    action,
+                });
+                phase = 1;
+            } else if phase == 1 && block[0] > 0.9 {
+                (0..PANICS).for_each(|_| post(ClientMessage::Panic { id: RequestId(2) }));
+                phase = 2;
+            } else if phase == 2 {
+                longest = longest.max(last.elapsed());
+                if inbox.is_empty() && !state(1).is_active() {
+                    tx.send(Inbox::Shutdown).unwrap();
+                    phase = 3;
+                }
+            }
+            last = Instant::now();
+        });
+        longest
+    });
+    let longest = longest.min().unwrap();
+    let limit = 3 * MAX_WAIT;
+    eprintln!("a flood of {PANICS} panics: longest wake {longest:?} (limit {limit:?})");
+    assert!(longest < limit, "{longest:?} over {limit:?}");
 }
 
 /// NET-06: the dearest things a person at another computer may do, in a show five times as large

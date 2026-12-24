@@ -166,7 +166,7 @@ impl CueEngine {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             if let Slot::Active(run) = slot
                 && run.started_in == Some(group)
                 && !inside.contains(id)
@@ -989,6 +989,9 @@ impl CueEngine {
     /// Ends groups whose action has no busy child left although no child told them (duplicate
     /// ids, a runtime dropped without a report): they stop at `now`. Returns whether any did.
     pub(super) fn sweep_groups(&mut self, cx: &mut Ctx) -> bool {
+        if self.slots.groups_settled {
+            return false;
+        }
         let stranded: Vec<CueId> = self
             .slots
             .iter()
@@ -1005,6 +1008,7 @@ impl CueEngine {
             })
             .collect();
         let any = !stranded.is_empty();
+        self.slots.groups_settled = !any;
         for group in stranded {
             self.resolve_group(group, Exit::Stopped, cx.now, cx);
         }

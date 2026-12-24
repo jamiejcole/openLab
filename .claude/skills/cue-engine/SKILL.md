@@ -27,6 +27,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Whole-workspace work (stop deleted cues, move playheads, recount chain limit, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
 - One engine per open workspace. A new engine needs one `handle(ws, Tick, now)` so the playheads are reported.
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
+- `Slots` (`slots.rs`) remembers when the next timer is due and that no group is stranded until a runtime is borrowed mutably or the workspace changes. Read through `&self.slots` where nothing changes: a needless `get_mut` costs the next call a look at every running cue.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger

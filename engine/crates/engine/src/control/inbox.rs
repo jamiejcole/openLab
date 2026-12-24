@@ -55,7 +55,7 @@ pub enum Inbox {
     /// to the outbound channel.
     ///
     /// Addressed to the first open doc: the engine's tests and the offline driver. (The OSC
-    /// listeners send [`Inbox::Conn`], to each doc.)
+    /// listeners send [`Inbox::Osc`], to each doc.)
     Client {
         message: ClientMessage,
         reply: ReplyTx,
@@ -65,6 +65,12 @@ pub enum Inbox {
     /// [`Inbox::Client`] is.
     Conn {
         doc: Option<super::DocId>,
+        message: ClientMessage,
+        reply: ReplyTx,
+    },
+    /// A message for `doc` that came over OSC, answered as [`Inbox::Conn`] is.
+    Osc {
+        doc: super::DocId,
         message: ClientMessage,
         reply: ReplyTx,
     },
@@ -170,9 +176,6 @@ pub enum Inbox {
         message: ClientMessage,
         reply: ReplyTx,
     },
-    /// What an OSC listener sends, whichever of the others it is: the loop handles it after
-    /// everything that is not OSC (`runner`), in the order it was sent.
-    Osc(Box<Inbox>),
     /// Stop the control loop.
     Shutdown,
 }

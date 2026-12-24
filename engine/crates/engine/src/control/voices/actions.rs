@@ -1127,6 +1127,9 @@ impl Voices {
                 let Some(r) = self.recs.get_mut(&id) else {
                     return;
                 };
+                if self.hushed.contains(&run) {
+                    (vs.hushed, r.hushed) = (true, hush::Hushed::Gone);
+                }
                 r.stream = Some(handle);
                 r.fades = Some(Box::new(fades));
                 r.start_at = at;

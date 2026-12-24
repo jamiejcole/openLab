@@ -330,7 +330,7 @@ impl CueEngine {
         let ws = cx.ws;
         let mut wanted: BTreeMap<CueId, f32> = BTreeMap::new();
         let mut live = false;
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             let Slot::Active(run) = slot else { continue };
             if !matches!(run.voice, Voice::Started { .. })
                 || run.stop_end.is_some()
@@ -412,7 +412,7 @@ impl CueEngine {
         // (depth, cue) of every loaded or active cue in scope; only those can be stopped, so the
         // scan costs the cues that hold a slot, not the show.
         let mut targets: Vec<(usize, CueId)> = Vec::new();
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             if mine.contains(id) || !can_be_stopped(slot) {
                 continue;
             }

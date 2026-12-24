@@ -186,7 +186,7 @@ impl Control {
             .map(|outputs| (self.eng.midi.inputs().to_vec(), outputs))
     }
 
-    /// Whether received MIDI waits for the control loop's next turn.
+    /// Whether received MIDI is still in the inbox.
     pub fn midi_input_waiting(&self) -> bool {
         self.midi_waiting()
     }
@@ -413,6 +413,12 @@ impl Control {
     /// Of those, the ones the stage host said it has open.
     pub fn pictures_opened(&self) -> usize {
         self.eng.pictures_opened()
+    }
+
+    /// Test support: the cues of the show whose picture is up, neither stopped nor hushed.
+    #[cfg(feature = "test-support")]
+    pub fn pictures_in_sight(&self) -> Vec<CueId> {
+        self.eng.pictures_in_sight()
     }
 
     /// Pictures opened ahead for cues standing by, and of those the ones the stage host has

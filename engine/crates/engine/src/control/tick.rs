@@ -26,10 +26,7 @@ impl Control {
         self.poll_device();
         self.guests_tick();
         self.inputs_tick();
-        // MIDI left over from a busy turn (or with its wake still on the way).
-        if self.midi_waiting() {
-            self.midi_input();
-        }
+        self.report_lost_midi();
         self.open_outputs();
         self.route_mixer_events();
         self.route_effect_events();

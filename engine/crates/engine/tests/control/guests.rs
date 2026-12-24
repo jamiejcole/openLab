@@ -26,7 +26,7 @@ use openlab_engine::control::guests::{
     JoinRequest, MAX_GUESTS,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocId, DocSource};
+use openlab_engine::control::{ControlConfig, DocId, DocSource, Inbox, reply_channel};
 use openlab_engine::net::collab::{
     Admission, Broadcasts, Bye, Credential, End, Ended, FromGuest, FromHost, Hello, HostState,
     Identity, Joined, Listener, People, Stream, connect,
@@ -681,10 +681,10 @@ fn list_set(property: CueProperty) -> Command {
     }
 }
 
-/// A guest's panic voids the OSC starts sent before it that still waited for their turn,
-/// as a panic made here does: nothing plays after it but what was sent after it.
+/// A guest's panic has its turn among the messages of others: it stops what the OSC starts before it
+/// started, and nothing plays after it but what was sent after it.
 #[test]
-fn a_guests_panic_voids_the_osc_starts_waiting_before_it() {
+fn a_guests_panic_stops_what_the_osc_starts_before_it_started() {
     use openlab_engine::control::{
         Backend, Control, Inbox, OUTBOUND_CAPACITY, outbound_channel, reply_channel, runner,
     };
@@ -715,15 +715,13 @@ fn a_guests_panic_voids_the_osc_starts_waiting_before_it() {
             reply: reply.clone(),
         })
         .unwrap();
-    let osc = |n: u128| {
-        Inbox::Osc(Box::new(Inbox::Conn {
-            doc: Some(doc),
-            message: ClientMessage::Transport {
-                id: RequestId(n as u64),
-                action: start_cue(n),
-            },
-            reply: reply.clone(),
-        }))
+    let osc = |n: u128| Inbox::Osc {
+        doc,
+        message: ClientMessage::Transport {
+            id: RequestId(n as u64),
+            action: start_cue(n),
+        },
+        reply: reply.clone(),
     };
     let door = GuestDoor::new(&guests, inbox_tx.clone());
     let (mut asked, mut guest, mut panicked) = (None, None, 0);
@@ -1249,6 +1247,37 @@ fn a_start_never_overtakes_the_edit_before_it_nor_a_stop_the_start_before_it() {
     let mut results = g.results();
     results.sort_by_key(Result::is_ok);
     assert_eq!(results, [Err(ErrorCode::CommandRefused), Ok(()), Ok(())]);
+}
+
+/// Each stop of the whole show a guest makes has its own place among what is started here: it stops
+/// what came before it, a guest's own stop just before that or not, and nothing that came after it.
+#[test]
+fn every_stop_of_the_show_by_a_guest_has_its_own_place() {
+    use TransportAction::{Panic, PauseAll, StopAll};
+    for (first, second) in [(Panic, Panic), (StopAll, StopAll), (PauseAll, Panic)] {
+        let mut r = rig((1..=2).map(long).collect());
+        let mut g = r.join(1, CollabRights::ALL);
+        let now = Some(r.door.clock().now_ms());
+        // All of it comes while the loop is at something else.
+        let inbox = r.s.inbox();
+        let here = |n| {
+            let (reply, _) = reply_channel();
+            let message = ClientMessage::Transport {
+                id: RequestId(0),
+                action: start_cue(n),
+            };
+            inbox.send(Inbox::Client { message, reply }).unwrap();
+        };
+        let stop =
+            |g: &mut Guest, action| g.send(|id| ClientMessage::Transport { id, action }, now);
+        assert!(stop(&mut g, first.clone()));
+        here(1);
+        assert!(stop(&mut g, second.clone()));
+        here(2);
+        r.s.tick();
+        assert!(!r.active(1) && r.active(2), "{first:?}, {second:?}");
+        assert_eq!(g.results(), [Ok(()), Ok(())]);
+    }
 }
 
 /// A stop is made once, when it is sent: a start of the guest's it was meant for is called off,

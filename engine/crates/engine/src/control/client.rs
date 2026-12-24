@@ -51,11 +51,6 @@ impl Control {
         let Some(msg) = self.hold_while_stepped(msg) else {
             return Flow::Continue;
         };
-        if !matches!(msg, Inbox::Osc(_))
-            && let Some(stopped) = self.stops(&msg)
-        {
-            self.void_midi(stopped);
-        }
         match msg {
             Inbox::Client { message, reply: to } => {
                 let first = self.docs.first().map(|d| d.id);
@@ -72,6 +67,11 @@ impl Control {
             }
             Inbox::Conn {
                 doc: Some(doc),
+                message,
+                reply: to,
+            }
+            | Inbox::Osc {
+                doc,
                 message,
                 reply: to,
             } => return self.client(Addr::Doc(Some(doc)), message, &to),
@@ -161,12 +161,11 @@ impl Control {
                 }
                 self.eng.set_app(false, None);
             }
-            Inbox::Guest(mail) => self.eng.guests.mail(mail),
+            Inbox::Guest(mail) => self.guest_mail(mail),
             Inbox::Hosts(mail) => self.host_mail(mail),
             Inbox::BesideRemote { message, reply: to } => {
                 return self.beside_a_remote_show(message, &to);
             }
-            Inbox::Osc(msg) => return self.handle(*msg),
             Inbox::Shutdown => return Flow::Shutdown,
         }
         Flow::Continue

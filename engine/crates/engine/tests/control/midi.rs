@@ -16,10 +16,7 @@ use openlab_core::{
     MidiControls, MidiCue, MidiMessageType, MidiOverrides, MidiPatch, MidiPatchId, MidiTrigger,
     MscCommand, OscControlAction, TriggerChannel, VoiceMessage, Workspace,
 };
-use openlab_engine::control::Inbox;
-use openlab_engine::control::midi::{
-    MAX_MIDI_WAITING, MIDI_EVENTS_PER_TURN, MidiConfig, MidiNews, VirtualMidi,
-};
+use openlab_engine::control::midi::{MAX_MIDI_WAITING, MidiConfig, VirtualMidi};
 use openlab_engine::control::offline::OfflineShow;
 use uuid::Uuid;
 
@@ -979,9 +976,10 @@ fn midi_log_rows_come_only_while_the_workspace_logs_midi() {
 fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
     let midi = devices();
     let mut s = midi_show(vec![memo(1), triggered(memo(2), 1)], &midi, |_| {});
-    // Far more packets than may wait, none handled meanwhile.
-    for _ in 0..(MAX_MIDI_WAITING * 3) {
-        midi.receive("Keys", &[0x90, 9, 9]);
+    // More than may wait, none handled meanwhile.
+    let packet = [0x90, 9, 9].repeat(1000);
+    for _ in 0..MAX_MIDI_WAITING / 1000 + 2 {
+        midi.receive("Keys", &packet);
     }
     s.tick();
     assert!(
@@ -989,34 +987,18 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
             .iter()
             .any(|e| e.level == LogLevel::Warn && e.message.contains("MIDI message(s) dropped"))
     );
-    // One turn takes a bounded share, so the tick that runs the show comes between turns; the
-    // backlog is worked off over the next ticks and the trigger behind it still fires.
-    for _ in 0..MAX_MIDI_WAITING {
-        midi.receive("Keys", &[0x90, 9, 9]);
-    }
-    s.deliver(Inbox::Midi(MidiNews::Input));
-    assert!(
-        s.control().midi_input_waiting(),
-        "one turn takes a bounded share"
-    );
     play(&mut s, &midi, &[0x90, 1, 127]);
-    let started = |s: &OfflineShow| {
-        log(s)
+    assert!(
+        log(&s)
             .iter()
             .any(|e| e.kind == LogKind::CueStart && e.cue == Some(id(2)))
-    };
-    for _ in 0..MAX_MIDI_WAITING / MIDI_EVENTS_PER_TURN {
-        s.tick();
-    }
-    assert!(started(&s));
-    assert!(!s.control().midi_input_waiting());
+    );
 }
 
-/// A panic or a Stop All from the app voids the MIDI that waited for its turn: a trigger behind a
-/// flood does not start its cue after it, what only moves the playhead still does, and one
-/// played after it starts its cue.
+/// MIDI is carried out in its place among the app's messages, however much of it comes first: a stop
+/// of everything stops what the notes before it started, and leaves the playhead where they moved it.
 #[test]
-fn a_panic_or_stop_all_voids_the_midi_waiting_for_its_turn() {
+fn notes_and_the_apps_stops_are_carried_out_in_the_order_they_came() {
     for panic in [true, false] {
         let midi = devices();
         let next = OscControlAction::PlayheadNext;
@@ -1025,19 +1007,15 @@ fn a_panic_or_stop_all_voids_the_midi_waiting_for_its_turn() {
             ws.settings.midi_controls.musical = true;
             ws.settings.midi_controls.controls = vec![control(next, MidiCommand::NoteOn, 2)];
         });
-        for _ in 0..MIDI_EVENTS_PER_TURN * 3 {
-            midi.receive("Keys", &[0x90, 9, 9]);
-        }
-        midi.receive("Keys", &[0x90, 1, 127]);
-        midi.receive("Keys", &[0x90, 2, 127]);
+        // The last two at the end of one packet longer than what is handed over at once.
+        let mut packet = [0x90, 9, 9].repeat(1000);
+        packet.extend([0x90, 1, 127, 0x90, 2, 127]);
+        midi.receive("Keys", &packet);
         if panic {
-            s.panic_all();
+            let id = s.request_id();
+            s.send_app(ClientMessage::Panic { id });
         } else {
             s.transport(TransportAction::StopAll);
-        }
-        assert!(s.control().midi_input_waiting());
-        while s.control().midi_input_waiting() {
-            s.tick();
         }
         assert_eq!(state(&s, 3), CueState::Idle, "{panic}");
         assert_eq!(playhead(&s), Some(id(2)), "{panic}");

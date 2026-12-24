@@ -27,6 +27,7 @@ mod model;
 mod model_edits;
 mod multi_docs;
 mod network;
+mod order;
 mod output_effects;
 mod patch_mapping;
 mod patch_routing;

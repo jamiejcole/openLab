@@ -7,13 +7,15 @@
 //! every open doc ([`Control::tick`]) and the next wait is the shortest any doc asks for
 //! ([`Control::wait_hint`]), so a doc with a deadline near is never held up by an idle one.
 //!
-//! What has arrived is handled before the tick, so a burst costs one tick, but for no longer
-//! than [`MAX_WAIT`]: a flood of messages never holds back the deadlines of any doc. The rest
-//! waits for the next wake, which comes at once. What the OSC listeners send
-//! ([`Inbox::Osc`]) waits in a line of its own behind everything else, so a GO or a panic from
-//! the app never waits behind a console's flood; each line keeps its order. A message that
-//! stops everything voids the transport actions that wait in the OSC line as its turn comes:
-//! they were sent before it, and must not start a stopped show again.
+//! Every message is carried out in the order it came, whoever sent it; none goes ahead of another
+//! and none is left out for one that came after it. What has arrived is handled before the tick, so
+//! a burst costs one tick, but for no longer than [`MAX_WAIT`]: a flood of messages never holds back
+//! the deadlines of any doc. The rest waits for the next wake, which comes at once.
+//!
+//! A stop of the whole show is besides heard as it arrives, so that no backlog keeps the show
+//! sounding: what sounds and shows then is hushed ([`Control::hush`]), once for each show however many
+//! stops wait, which changes nothing of what the messages before it find. Only one from the app on this
+//! computer is, as nobody can refuse it.
 //!
 //! [`MAX_WAIT`]: super::MAX_WAIT
 
@@ -22,10 +24,25 @@ use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError};
 
-use openlab_core::protocol::{ClientMessage, ErrorCode, LogLevel};
+use super::hush::Hushed;
+use super::{Control, Flow, Inbox, MAX_WAIT};
 
-use super::transport::{Stopped, outlives_a_stop};
-use super::{Control, Flow, Inbox, MAX_WAIT, fail};
+impl Control {
+    fn reads_the_inbox(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.eng.config.virtual_device.is_some();
+        #[cfg(not(feature = "test-support"))]
+        false
+    }
+
+    /// Whether a stop of the whole show is heard before its turn.
+    fn hushes(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        return self.eng.config.hushes && !self.reads_the_inbox();
+        #[cfg(not(feature = "test-support"))]
+        true
+    }
+}
 
 /// One wake of the loop, as [`run_observed`] reports it.
 #[derive(Clone, Copy, Debug)]
@@ -65,31 +82,24 @@ pub fn run_clocked(
     mut clock: impl FnMut() -> Duration,
     mut observe: impl FnMut(&mut Control, Wake),
 ) {
-    let mut osc = OscLine::default();
-    let mut early = None;
+    let mut line = Line::new();
     loop {
-        // Messages left from the last wake: no sleep.
-        let wanted = if early.is_some() {
-            Duration::ZERO
-        } else if osc.0.is_empty() {
+        // Not at all if messages are left from the last wake.
+        let wanted = if line.is_empty() {
             control.wait_hint()
         } else {
             Duration::ZERO
         };
         let began = Instant::now();
-        let first = if early.is_some() {
-            early.take()
-        } else if osc.0.is_empty() {
+        if line.is_empty() {
             match inbox.recv_timeout(wanted) {
-                Ok(msg) => Some(msg),
-                Err(RecvTimeoutError::Timeout) => None,
+                Ok(msg) => queue(&mut line, &mut control, msg),
+                Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
-        } else {
-            None
-        };
-        let timed_out = first.is_none() && osc.0.is_empty();
-        if osc.handle(first, &mut control, inbox, &mut clock) == Flow::Shutdown {
+        }
+        let timed_out = line.is_empty();
+        if handle_arrived(&mut line, &mut control, inbox, &mut clock) == Flow::Shutdown {
             break;
         }
         let wake = Wake {
@@ -98,125 +108,56 @@ pub fn run_clocked(
             timed_out,
         };
         control.tick();
-        early = osc.after_tick(&mut control, inbox);
         observe(&mut control, wake);
     }
     control.shutdown();
 }
 
-/// The OSC listeners' messages ([`Inbox::Osc`]) taken from the inbox and not handled yet. Only
-/// theirs are ever held here: a handler that waits for a worker's answer reads the inbox itself.
-#[derive(Default)]
-struct OscLine(VecDeque<Inbox>);
+/// The messages that have arrived, each with its stops that were hushed as it did.
+type Line = VecDeque<(Inbox, Hushed)>;
 
-impl OscLine {
-    /// Handles `first` and what arrives meanwhile, the OSC messages last, until nothing is left
-    /// or [`MAX_WAIT`] has gone by. At least one OSC message is handled if any waits, whatever
-    /// else there is.
-    fn handle(
-        &mut self,
-        first: Option<Inbox>,
-        control: &mut Control,
-        inbox: &Receiver<Inbox>,
-        clock: &mut impl FnMut() -> Duration,
-    ) -> Flow {
-        let began = clock();
-        let mut had_a_turn = false;
-        let mut next = first.and_then(|msg| self.or_hold(msg));
-        loop {
-            let other = next.take().or_else(|| self.next_other(inbox));
-            had_a_turn |= other.is_none();
-            if let Some(stopped) = other.as_ref().and_then(|msg| control.stops(msg)) {
-                self.void(stopped, control);
-            }
-            let Some(msg) = other.or_else(|| self.0.pop_front()) else {
-                return Flow::Continue;
-            };
-            if control.handle(msg) == Flow::Shutdown {
-                return Flow::Shutdown;
-            }
-            if clock().saturating_sub(began) >= MAX_WAIT {
-                break;
-            }
+/// Handles what is in line and what arrives meanwhile, in order, until nothing is left or
+/// [`MAX_WAIT`] has gone by.
+fn handle_arrived(
+    line: &mut Line,
+    control: &mut Control,
+    inbox: &Receiver<Inbox>,
+    clock: &mut impl FnMut() -> Duration,
+) -> Flow {
+    let began = clock();
+    take_in(line, control, inbox);
+    while let Some((msg, hushed)) = line.pop_front() {
+        if control.handle_hushed(msg, hushed) == Flow::Shutdown {
+            return Flow::Shutdown;
         }
-        match self.0.pop_front() {
-            Some(msg) if !had_a_turn => control.handle(msg),
-            Some(msg) => {
-                self.0.push_front(msg);
-                Flow::Continue
-            }
-            None => Flow::Continue,
+        take_in(line, control, inbox);
+        if clock().saturating_sub(began) >= MAX_WAIT {
+            break;
         }
     }
+    Flow::Continue
+}
 
-    /// Guests stop the whole show in a tick: that voids what the OSC listeners sent before it as any
-    /// other stop does. Gives back a message that is not theirs, if one was met on the way to those
-    /// still in the inbox, to be handled first.
-    fn after_tick(&mut self, control: &mut Control, inbox: &Receiver<Inbox>) -> Option<Inbox> {
-        let stopped = std::mem::take(&mut control.eng.guests.stopped);
-        if stopped.is_empty() {
-            return None;
-        }
-        let other = self.next_other(inbox);
-        for doc in stopped {
-            self.void(Stopped::Doc(doc), control);
-        }
-        other
+/// Puts what is in the inbox now in line, and hushes at once what the stops of the whole show in it
+/// will stop.
+fn take_in(line: &mut Line, control: &mut Control, inbox: &Receiver<Inbox>) {
+    // A stepped virtual device reads the inbox itself while it waits for a worker's answer: what
+    // it finds there must not have older messages in line behind it.
+    let most = if control.reads_the_inbox() {
+        usize::from(line.is_empty())
+    } else {
+        inbox.len()
+    };
+    for msg in inbox.try_iter().take(most) {
+        queue(line, control, msg);
     }
+}
 
-    /// Takes the transport actions for the docs `stopped` out of the line, each with the trigger
-    /// record sent ahead of it, and answers them as refused. The rest keeps its order.
-    fn void(&mut self, stopped: Stopped, control: &mut Control) {
-        let mut kept = VecDeque::with_capacity(self.0.len());
-        let mut voided = 0u64;
-        for msg in std::mem::take(&mut self.0) {
-            if let Inbox::Osc(osc) = &msg
-                && let Inbox::Conn {
-                    doc: Some(doc),
-                    message: ClientMessage::Transport { id, action },
-                    reply,
-                } = &**osc
-                && stopped.covers(*doc)
-                && !outlives_a_stop(action)
-            {
-                let why = "everything was stopped before its turn";
-                fail(reply, *id, ErrorCode::CommandRefused, why);
-                kept.pop_back_if(
-                    |last| matches!(last, Inbox::Osc(m) if matches!(**m, Inbox::Trigger { .. })),
-                );
-                voided += 1;
-            } else {
-                kept.push_back(msg);
-            }
-        }
-        self.0 = kept;
-        if voided > 0 {
-            let text = format!(
-                "{voided} OSC message(s) waiting for their turn not carried out: everything was \
-                 stopped"
-            );
-            control.eng.log(LogLevel::Warn, text);
-        }
-    }
-
-    /// The next message in the inbox that is not OSC; the OSC ones before it join the line. Looks
-    /// at no more than are there now, so a sender cannot hold the loop here.
-    fn next_other(&mut self, inbox: &Receiver<Inbox>) -> Option<Inbox> {
-        for _ in 0..inbox.len() {
-            let msg = inbox.try_recv().ok()?;
-            if let Some(other) = self.or_hold(msg) {
-                return Some(other);
-            }
-        }
-        None
-    }
-
-    /// `msg` back if it is not OSC; an OSC one joins the line.
-    fn or_hold(&mut self, msg: Inbox) -> Option<Inbox> {
-        if matches!(msg, Inbox::Osc(_)) {
-            self.0.push_back(msg);
-            return None;
-        }
-        Some(msg)
-    }
+fn queue(line: &mut Line, control: &mut Control, msg: Inbox) {
+    let hushed = if control.hushes() {
+        control.hush(&msg)
+    } else {
+        Hushed::new()
+    };
+    line.push_back((msg, hushed));
 }
