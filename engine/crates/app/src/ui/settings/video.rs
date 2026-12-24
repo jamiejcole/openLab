@@ -416,7 +416,11 @@ fn remove_button(ui: &mut Ui, rect: Rect, said: &str) -> bool {
 
 /// Opens this computer's display settings.
 fn open_displays_settings(view: &mut View<'_>) {
-    let target = if cfg!(windows) {
+    // A unit test that types and clicks through this page presses its button too: nothing is
+    // to open on the computer it runs on.
+    let target = if cfg!(test) {
+        None
+    } else if cfg!(windows) {
         Some(("explorer", "ms-settings:display"))
     } else if cfg!(target_os = "macos") {
         Some((
