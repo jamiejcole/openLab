@@ -948,7 +948,7 @@ fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again
         seen |= s.shows(headline);
         let app = s.h.state();
         let key = app.windows()[0].key;
-        seen && app.client.is_connected() && app.client.is_bound(key)
+        seen && s.has_engine_after(Some(info.pid)) && app.client.is_bound(key)
     });
     assert!(s.h.state().question().is_none(), "the alarm is no dialog");
     s.until("it says what came back", |s| s.shows(strings::RESTARTED));

@@ -654,6 +654,13 @@ impl Screen {
         }
     }
 
+    /// The app is connected to another engine than `old`, and its windows are bound to it. Being
+    /// connected is not enough after an engine's end: the app may not have noticed that yet.
+    pub fn has_engine_after(&self, old: Option<u32>) -> bool {
+        let now = self.engine_pid();
+        now.is_some() && now != old && !self.h.state().client.is_reattaching()
+    }
+
     /// The app's client counts real time, and a slow machine can take it past its answer
     /// deadline while the engine is still rendering the advance: that is the machine, not a
     /// fault. The engine refuses a second advance until the first is done, so a zero advance it

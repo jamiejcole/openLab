@@ -823,7 +823,10 @@ final class RemoteShowTests: XCTestCase {
         let (host, remote) = try await joined(edit: true)
         _ = await remote.editor.setCell("name", of: intro, text: "Unsaved")
         try booth.pressSpace()
-        await assertEventually { remote.store.cueStates[self.intro]?.state == .running }
+        // Each window hears it on a connection of its own.
+        await assertEventually {
+            remote.store.cueStates[self.intro]?.state == .running && host.store.cueStates[self.intro]?.state == .running
+        }
         let left = await laptop.app.closeWorkspace(remote.store)
         XCTAssertTrue(left)
         XCTAssertEqual(laptop.alerts.log + laptop.alerts.errors, [])
