@@ -702,7 +702,8 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     let osc = osc_to(&mut s);
     click(&mut s, RADIO);
     send(&osc, "/go");
-    in_time(&mut s, "OSC plays in the show", |s| plays(s, RADIO));
+    // The packet comes in its own time, not the device's.
+    s.until("OSC plays in the show", |s| plays(s, RADIO));
     quiet(&mut s);
     midi_row(&mut s, OscControlAction::Go);
     s.plug("Keys", false);
@@ -730,15 +731,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
 
 /// The workspace listening on a port of its own, and where to send to it.
 fn osc_to(s: &mut Screen) -> (std::net::UdpSocket, u16) {
-    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = free.local_addr().unwrap().port();
-    drop(free);
-    s.edit(Command::SetWorkspaceSetting {
-        setting: WorkspaceSetting::OscPort { value: port },
-    });
-    let key = s.window().key;
-    s.h.state_mut().client.tell(key, Request::OscState);
-    s.settle();
+    let port = s.osc_port();
     (std::net::UdpSocket::bind("127.0.0.1:0").unwrap(), port)
 }
 
@@ -841,7 +834,8 @@ fn flow_16_audition_rows_of_the_keyboard_osc_and_midi_pages_audition_in_show_mod
                 "OSC preview" => send(&osc, "/try/preview"),
                 _ => s.play("Keys", &[0x90, 60, 100]),
             }
-            in_time(&mut s, way, |s| auditions(s, RADIO));
+            // An OSC packet comes in its own time, not the device's.
+            s.until(way, |s| auditions(s, RADIO));
             only_in_headphones(&mut s, way);
             quiet(&mut s);
         }
