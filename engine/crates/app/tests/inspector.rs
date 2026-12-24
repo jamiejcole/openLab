@@ -17,7 +17,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::slices;
 use openlab_app::ui::window::MIN_SIZE;
 use openlab_core::{
-    Command, Cue, CueKind, FadePath, GroupMode, MAX_PATH_POINTS, Pair, PathAxis, Position,
+    Command, Cue, CueKind, CueProperty, FadePath, GroupMode, MAX_PATH_POINTS, Pair, PathAxis,
+    Position,
     protocol::{WireCueState, WireProblem},
 };
 
@@ -1540,6 +1541,17 @@ fn the_stage_rows_monitor_and_edit_open_the_stages_monitor_and_editor() {
 fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Video", "I/O");
+    // The format's row, with the clock in it, is left out until there is a file.
+    assert!(!s.shows(strings::VIDEO_FORMAT));
+    let media = |value: Option<&str>| Command::SetCueProperty {
+        id: cue(&s).id,
+        property: CueProperty::Media {
+            value: value.map(openlab_core::MediaRef::new),
+        },
+    };
+    let (gone, none) = (media(Some("gone.mov")), media(None));
+    s.edit(gone);
+    assert!(s.shows(strings::VIDEO_FORMAT));
     assert_eq!(popup(&s, "Stage"), "Stage 1 (Output 1: no display)");
     choose(&mut s, "Clock", strings::CLOCK_AUDIO);
     let clock = |s: &Screen| match &cue(s).kind {
@@ -1549,6 +1561,7 @@ fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     assert_eq!(clock(&s), openlab_core::VideoClock::Audio);
     undo(&mut s);
     assert_eq!(clock(&s), openlab_core::VideoClock::Video);
+    s.edit(none);
 
     press(&mut s, Role::Tab, "Timing & Loops");
     assert!(s.shows("No file"));
@@ -1599,6 +1612,46 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     assert_eq!(values(&s).rotation, 0.0);
     press(&mut s, Role::Button, "Reset the position");
     assert_eq!(values(&s).translation.x, 0.0);
+    // The lock ties the two scales from now on; closing it changes neither.
+    let locked = values(&s).scale_locked;
+    if locked {
+        press(&mut s, Role::Button, strings::SCALE_LOCK);
+    }
+    fill(&mut s, "Scale up", "2");
+    press(&mut s, Role::Button, strings::SCALE_LOCK);
+    let now = values(&s);
+    assert!(now.scale_locked);
+    assert_eq!((now.scale.x, now.scale.y), (1.0, 2.0));
+}
+
+/// A destination the workspace no longer has is said, and chosen, in the pop-up, not left blank
+/// (InspectorNetwork.swift, `renderNetwork`).
+#[test]
+fn a_network_cues_deleted_destination_is_named() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Network", "Settings");
+    let id = s.store().workspace().network_patches[0].id;
+    s.edit(Command::RemoveNetworkPatch {
+        id,
+        even_if_used: true,
+    });
+    assert_eq!(popup(&s, strings::DESTINATION), strings::DESTINATION_GONE);
+    choose(&mut s, strings::DESTINATION, strings::DESTINATION_NONE);
+    assert_eq!(popup(&s, strings::DESTINATION), strings::DESTINATION_NONE);
+}
+
+/// In Show Mode a popped-out inspector still opens a cue's stage and its monitor, which change no
+/// cue; the stage itself is locked (InspectorIO.swift, `renderStageRow`).
+#[test]
+fn the_stage_can_be_watched_in_show_mode() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Video", "I/O");
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.menu(strings::menu::VIEW, strings::menu::SHOW_MODE);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    assert!(!enabled(&s, Role::ComboBox, strings::STAGE));
+    assert!(enabled(&s, Role::Button, strings::STAGE_MONITOR));
+    assert!(enabled(&s, Role::Button, strings::EDIT_STAGE));
 }
 
 /// A Fade on a Text cue, its Geometry tab's Path chosen.
@@ -2480,8 +2533,8 @@ fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
 
 use openlab_app::strings::{self, settings as words};
 use openlab_core::{
-    ByteMatch, CueProperty, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage,
-    SecondTrigger, TriggerChannel,
+    ByteMatch, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage, SecondTrigger,
+    TriggerChannel,
 };
 
 const SYNTH: &str = "Synth";
@@ -3533,6 +3586,13 @@ fn a_still_picture_has_no_rate_to_set() {
     press(&mut s, Role::Button, "Video");
     s.settle();
     let id = cue(&s).id;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Media {
+            value: Some(openlab_core::MediaRef::new("still.png")),
+        },
+    });
+    s.settle();
     // The stage host that probes pictures does not run here: the engine's report is stood in
     // for by the message it would send.
     let key = s.h.state().windows()[0].key;

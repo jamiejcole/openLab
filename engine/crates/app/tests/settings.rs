@@ -1830,6 +1830,52 @@ fn the_controls_pages_have_the_audition_rows() {
     }
 }
 
+/// Ctrl+N adds a MIDI patch; its row let go with Alt held leaves it and puts a copy there, with a
+/// name of its own; spaces round a name are not kept; and what was said of a patch goes when the
+/// patches change (MidiSettingsPane.swift:158-163, 432-447, 383, 251).
+#[test]
+fn midi_patches_are_added_by_a_key_and_copied_with_alt() {
+    let mut s = settings_after_plug(&[("Out A", true)], words::PAGE_MIDI_OUTPUTS);
+    s.key(CTRL, Key::N);
+    s.key(CTRL, Key::N);
+    let out = Some("Out A".to_owned());
+    let all = |names: &[&str]| -> Vec<_> {
+        (names.iter().map(|n| ((*n).to_owned(), out.clone()))).collect()
+    };
+    assert_eq!(midi_patches(&s), all(&["Out A", "Out A 2"]));
+    assert_eq!(s.h.state().windows().len(), 1, "no new workspace");
+    let grips: Vec<_> = (s.h.query_all_by_label(words::MIDI_GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    s.h.event(egui::Event::ModifiersChanged(NONE));
+    assert_eq!(midi_patches(&s), all(&["Out A 2 copy", "Out A", "Out A 2"]));
+    typed(&mut s, "Name 1", "  Desk  ");
+    assert_eq!(midi_patches(&s), all(&["Desk", "Out A", "Out A 2"]));
+
+    let used = s.store().workspace().midi_patches[0].id;
+    s.menu(strings::menu::CUES, strings::kind("midi"));
+    let midi = s.store().workspace().cues().next().unwrap().id;
+    s.edit(Command::SetCueProperty {
+        id: midi,
+        property: CueProperty::Kind {
+            value: CueKind::Midi {
+                patch: Some(used),
+                message: Box::default(),
+            },
+        },
+    });
+    click_nth(&mut s, words::REMOVE, 0);
+    assert!(
+        said(&s).starts_with("Desk cannot be removed"),
+        "{}",
+        said(&s)
+    );
+    s.edit(Command::MoveMidiPatch { id: used, index: 2 });
+    assert_eq!(said(&s), "");
+}
+
 /// The Audio group brings a patch the workspace already has the effects and pairs of its cue
 /// outputs and device outputs with their levels, and takes away what the file does not list.
 #[test]
@@ -3375,14 +3421,14 @@ fn midi_patch_edits() {
     let names = |s: &Screen| midi_patches(s).into_iter().map(|p| p.0).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Out A", "Out B"]);
     // The second row's grip, dragged over the first row, puts it first.
-    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+    let grips: Vec<_> = (s.h.query_all_by_label(words::MIDI_GRIP))
         .map(|n| n.rect().center())
         .collect();
     s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
     assert_eq!(names(&s), ["Out B", "Out A"]);
     // Let go where it was, nothing moves.
     let grip =
-        s.h.query_all_by_label(words::GRIP)
+        s.h.query_all_by_label(words::MIDI_GRIP)
             .next()
             .unwrap()
             .rect()

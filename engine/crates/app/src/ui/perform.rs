@@ -74,7 +74,7 @@ impl App {
                         .client
                         .edit_call(key, Command::SetCartGrid { id: list, grid });
                     if let Some(window) = self.window_mut(key) {
-                        window.grid_asked = Some((call, list));
+                        window.grid_asked = Some((call, list, grid));
                     }
                 }
                 Do::Settings(command) => {

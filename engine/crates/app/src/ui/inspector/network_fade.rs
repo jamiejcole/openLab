@@ -74,7 +74,8 @@ fn graph(
     let ends = common(chosen, |s| s.fade_from).zip(common(chosen, |s| s.fade_to));
     let words = ends.map(|(from, to)| {
         move |t: f64, v: f64| {
-            strings::network_readout(from + (to - from) * v, &crate::times::running(t * duration))
+            let at = (duration > 0.0).then(|| crate::times::running(t * duration));
+            strings::network_readout(from + (to - from) * v, at.as_deref())
         }
     });
     let graph = Graph {

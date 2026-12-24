@@ -447,12 +447,6 @@ enum NewStage {
     OnRoute(RouteId),
 }
 
-/// Ctrl+N on the page opens its add pull-down, as Command-N does on the Mac.
-fn new_key_pressed(ui: &Ui) -> bool {
-    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
-    ui.input_mut(|i| i.consume_shortcut(&shortcut))
-}
-
 /// The add pull-down is named by what it does, not by its key, and opens when the key was
 /// pressed.
 fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed: bool) {
@@ -467,7 +461,7 @@ fn add_key(ui: &Ui, response: &egui::Response, name: &str, title: &str, pressed:
 }
 
 pub fn stages(ui: &mut Ui, view: &mut View<'_>) {
-    let new_key = new_key_pressed(ui);
+    let new_key = super::new_pressed(ui);
     let look = view.look;
     let doc = view.doc;
     let stages = doc.store.workspace().stages.clone();
@@ -725,7 +719,7 @@ enum NewRoute {
 }
 
 pub fn outputs(ui: &mut Ui, view: &mut View<'_>) {
-    let new_key = new_key_pressed(ui);
+    let new_key = super::new_pressed(ui);
     let look = view.look;
     let routes = view.doc.store.workspace().routes.clone();
     let displays = view.win.settings.displays.clone().unwrap_or_default();

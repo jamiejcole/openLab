@@ -203,7 +203,7 @@ pub struct Window {
     /// `new_drag` as the list windows are told of it, and it as a list window is given it.
     pub carried: Option<super::carry::Carried>,
     pub foreign: Option<super::carry::Foreign>,
-    /// Where the Timecode Status window and the template windows float on the screen, and the
+    /// Where the Timecode Status, status and template windows float on the screen, and the
     /// list windows are.
     pub float: Vec<egui::Rect>,
     pub list_rects: Vec<egui::Rect>,
@@ -246,7 +246,7 @@ pub struct Window {
     /// Cues this window asked for: they are selected as soon as the engine has made them.
     pub awaited: super::awaited::Awaited,
     /// A cart's grid size asked for and not answered yet, and of which cart.
-    pub grid_asked: Option<(Call, CueListId)>,
+    pub grid_asked: Option<(Call, CueListId, CartGrid)>,
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
     /// next changes or another list is shown there.
     pub grid_refusal: Option<GridRefusal>,
@@ -437,9 +437,9 @@ impl Window {
             self.select(doc, &came);
             chose = true;
         }
-        if let Some((call, list)) = self.grid_asked.take() {
+        if let Some((call, list, grid)) = self.grid_asked.take() {
             match call.take() {
-                None => self.grid_asked = Some((call, list)),
+                None => self.grid_asked = Some((call, list, grid)),
                 Some(Ok(_)) => {}
                 Some(Err(failure)) => {
                     self.grid_refusal = Some(GridRefusal {

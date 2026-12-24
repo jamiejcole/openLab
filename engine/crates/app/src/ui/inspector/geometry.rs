@@ -74,6 +74,17 @@ pub fn stage_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
     Some((stage.width, stage.height))
 }
 
+/// What a preview says of a cue on no stage.
+pub fn no_stage(painter: &egui::Painter, rect: Rect) {
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        strings::NO_STAGE,
+        ctl::font(Size::Small),
+        Color32::LIGHT_GRAY,
+    );
+}
+
 /// The picture's pixel size: a file's as its probe read it; a Text cue's from its font size and
 /// lines (the stage host lays the text out itself).
 pub fn picture_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
@@ -142,7 +153,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
         Entry::new(width).small().right().high(FIELD_H),
     );
     if f != Field::Layer {
-        scrub::number(ui, view, chosen, &response, |kind, up| {
+        scrub::number(ui, view, chosen, (&response, &name), |kind, up| {
             let mut kind = kind.clone();
             if let Some(g) = geometry::geometry_mut(&mut kind) {
                 *g = f.dragged(g, up);
@@ -510,13 +521,7 @@ fn preview(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, SURROUND);
     let Some(stage) = stage_size(store, cue) else {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            strings::NO_STAGE,
-            ctl::font(Size::Small),
-            Color32::LIGHT_GRAY,
-        );
+        no_stage(&painter, rect);
         return;
     };
     let (area, fit) = stage_area(rect, stage);

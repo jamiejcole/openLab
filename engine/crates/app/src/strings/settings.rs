@@ -1169,6 +1169,7 @@ pub fn input_device(name: &str, inputs: u16) -> String {
 }
 
 pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
+    let (patch, cue) = (short(patch), short(cue));
     format!(
         "{patch} cannot be removed: Mic cue {cue} reads it. Put that cue on another input patch first."
     )
@@ -1177,6 +1178,7 @@ pub fn input_patch_in_use(patch: &str, cue: &str) -> String {
 // MIDI Outputs and the MIDI controls
 pub const MIDI_NOTE: &str =
     "Each patch is a name MIDI cues send to, and the output device it reaches on this computer.";
+pub const MIDI_GRIP: &str = "Drag to move; hold Alt as you let go to make a copy there";
 /// A row grip's name, and its tooltip.
 pub const GRIP: &str = "Drag to move";
 pub const MIDI_PATCH_NAME: &str = "MIDI Patch";
@@ -1184,7 +1186,6 @@ pub const MIDI_UNTITLED: &str = "Untitled patch";
 pub const NEW_MIDI_PATCH: &str = "Add Patch";
 pub const COL_OUTPUT_DEVICE: &str = "Output device";
 pub const MIDI_NO_DEVICE: &str = "No device";
-pub const MIDI_NO_OUTPUTS: &str = "No MIDI output devices are connected.";
 pub const MIDI_BROKEN: &str = "Device not connected";
 pub const MIDI_CHANNEL: &str = "Listen on";
 pub const MIDI_ANY_CHANNEL: &str = "Any channel";
@@ -1219,7 +1220,25 @@ pub fn midi_channel(n: u8) -> String {
     format!("Channel {n}")
 }
 
+pub fn midi_copy(patch: &str) -> String {
+    format!("{patch} copy")
+}
+
+/// A name in a sentence, cut in its middle at 32 characters, so that the sentence's end is seen.
+fn short(name: &str) -> String {
+    const MOST: usize = 32;
+    let count = name.chars().count();
+    if count <= MOST {
+        return name.to_owned();
+    }
+    let head = (MOST - 1) / 2;
+    let start: String = name.chars().take(head).collect();
+    let end: String = name.chars().skip(count - (MOST - 1 - head)).collect();
+    format!("{start}\u{2026}{end}")
+}
+
 pub fn midi_patch_in_use(patch: &str, cue: &str) -> String {
+    let (patch, cue) = (short(patch), short(cue));
     format!(
         "{patch} cannot be removed: MIDI cue {cue} sends through it. Put that cue on another patch first."
     )

@@ -288,6 +288,8 @@ pub struct State {
     /// this thread, since a folder of thousands of backups on a slow disk takes a while.
     pub(super) backups_size: Option<u64>,
     pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
+    /// The MIDI patches as last drawn: what was said of them goes when one changes.
+    midi_shown: Vec<openlab_core::MidiPatch>,
     /// The stage or route whose row on the Video pages is selected.
     video_row: Option<uuid::Uuid>,
     /// An empty stage just added, whose editor opens once the engine has it.
@@ -1178,6 +1180,22 @@ fn view_look(ui: &Ui) -> super::theme::Look {
     super::theme::Look::from(ui)
 }
 
+/// Ctrl+N pressed for a page that adds with it.
+fn new_pressed(ui: &Ui) -> bool {
+    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+    ui.is_enabled() && ui.input_mut(|i| i.consume_shortcut(&shortcut))
+}
+
+impl Page {
+    /// Whether Ctrl+N adds a row there, as Command-N on the Mac.
+    pub(crate) fn takes_new(self) -> bool {
+        matches!(
+            self,
+            Self::Video | Self::VideoOutputs | Self::AudioInputs | Self::MidiOutputs
+        )
+    }
+}
+
 /// A number typed in a field: `None` until typing ends with a number in `range`; anything else
 /// is said and the old value stays.
 pub(super) fn number(
@@ -1373,6 +1391,14 @@ pub(super) fn dropped_at(
     from: usize,
     along: Along,
 ) -> Option<usize> {
+    let gap = dropped_gap(ui, grip, rows, along)?;
+    // A gap after the row itself is one place fewer once it is taken out.
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// [`dropped_at`] as the gap it is let go in: before the row of that index, or after the last.
+pub(super) fn dropped_gap(ui: &Ui, grip: &Response, rows: &[Rect], along: Along) -> Option<usize> {
     if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
         return None;
     }
@@ -1402,9 +1428,7 @@ pub(super) fn dropped_at(
         ui.painter().rect_filled(line, 0, look.accent);
         return None;
     }
-    // A gap after the row itself is one place fewer once it is taken out.
-    let to = if gap > from { gap - 1 } else { gap };
-    (to != from).then_some(to)
+    Some(gap)
 }
 
 /// A list's border, as AppKit's bezel-bordered scroll view: a one-point line round `rect`.
