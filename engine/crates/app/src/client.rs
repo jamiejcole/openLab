@@ -122,6 +122,8 @@ pub struct Doc {
     pub notice_count: u64,
     /// How many edits the engine refused or never answered, those a caller looks after left out.
     pub edits_refused: u64,
+    /// As `edits_refused`, for the settings' edits a caller looks after.
+    pub settings_refused: u64,
     pub(crate) id: DocId,
     pub(crate) conn: ConnId,
     /// The engine it was open in is gone and it is not open in the new one yet.
@@ -156,6 +158,7 @@ impl Doc {
             notices: VecDeque::new(),
             notice_count: 0,
             edits_refused: 0,
+            settings_refused: 0,
             id: DocId(1),
             conn: ConnId(1),
             detached: false,
@@ -259,6 +262,8 @@ pub(crate) enum Report {
     Log,
     /// The footer, and [`Doc::edits_refused`] counts it.
     Edit,
+    /// Somebody looks at the [`Call`], and [`Doc::settings_refused`] counts it.
+    Setting,
 }
 
 /// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
@@ -428,6 +433,24 @@ impl Client {
         })
     }
 
+    /// The number of the last message asked for so far, for [`Self::edits_out`].
+    pub fn last_asked(&self) -> u64 {
+        self.next_id
+    }
+
+    /// Whether an edit of `doc` (with `settings`, one of its settings too) sent up to message
+    /// `last` is not answered yet. Ones sent after it
+    /// do not count, so a wait for them ends; on a connection to this computer's engine each
+    /// fails at its deadline or with the connection.
+    pub fn edits_out(&self, doc: DocKey, last: u64, settings: bool) -> bool {
+        self.doc(doc).is_some_and(|d| {
+            self.pending.iter().any(|((conn, id), p)| {
+                let counts = p.report == Report::Edit || settings && p.report == Report::Setting;
+                *conn == d.conn && id.0 <= last && counts
+            })
+        })
+    }
+
     /// What the app has to act on since the last call.
     pub fn take_events(&mut self) -> Vec<ClientEvent> {
         std::mem::take(&mut self.events)
@@ -511,7 +534,7 @@ impl Client {
         command: Command,
         coalesce: Option<String>,
     ) -> Call {
-        self.ask_doc(doc, Report::No, |id| ClientMessage::Command {
+        self.ask_doc(doc, Report::Setting, |id| ClientMessage::Command {
             id,
             command: Box::new(command),
             coalesce,
@@ -781,7 +804,12 @@ impl Client {
     }
 
     pub(crate) fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
-        if report == Report::No {
+        if report == Report::Setting
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            doc.settings_refused += 1;
+        }
+        if matches!(report, Report::No | Report::Setting) {
             return;
         }
         let text = crate::strings::edit_failure(failure);
@@ -1063,6 +1091,7 @@ impl Client {
                     notices: VecDeque::new(),
                     notice_count: 0,
                     edits_refused: 0,
+                    settings_refused: 0,
                     id,
                     conn,
                     detached: false,

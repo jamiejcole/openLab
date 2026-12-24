@@ -21,13 +21,14 @@ use openlab_app::client::DocKey;
 use openlab_app::strings::{self, settings as words};
 use openlab_app::ui::actions::Action;
 use openlab_app::ui::settings::Page;
+use openlab_app::ui::settings::transfer::Group;
 use openlab_app::ui::tool_window::{Tool, Which};
 use openlab_core::protocol::{
     PatchMappingEntry, Request, ResultData, TransportAction, WireCueState, WireResolution,
 };
 use openlab_core::{
     Command, CueKind, CueProperty, MediaRef, NetworkPatchProperty, OscControlAction, OscRights,
-    Position,
+    Position, WorkspaceSetting,
 };
 
 const NONE: Modifiers = Modifiers::NONE;
@@ -1454,6 +1455,39 @@ fn a_stage_a_cue_is_using_is_refused_without_a_question() {
     assert_eq!(s.store().workspace().stages.len(), 1);
 }
 
+/// Chooses where Import brings settings in from.
+fn import(s: &mut Screen, from: &str) {
+    s.click(words::IMPORT);
+    s.choose_in_menu(&[from]);
+}
+
+/// Ticks a group in the Import sheet: the page behind it may have the same words.
+fn tick(s: &mut Screen, group: Group) {
+    let name = words::group(group);
+    let at = s.h.get_by_role_and_label(Role::CheckBox, name).rect();
+    s.click_at(at.center(), NONE);
+}
+
+/// Exports the settings to a new file of this name.
+fn exported(s: &mut Screen, name: &str) -> PathBuf {
+    let file = s.dir.path().join(format!("{name}.openlabsettings"));
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |_| file.is_file());
+    file
+}
+
+/// The Import sheet up over a file's groups.
+fn offered(s: &mut Screen, file: PathBuf) {
+    s.picks.borrow_mut().push_back(file);
+    import(s, words::FROM_FILE);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+}
+
+fn said(s: &Screen) -> String {
+    s.window().settings.problem.clone().unwrap_or_default()
+}
+
 #[test]
 fn settings_go_to_a_file_and_come_back_from_it() {
     let mut s = settings(words::PAGE_OSC_CONTROLS);
@@ -1461,22 +1495,20 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     let file: PathBuf = s.dir.path().join("house.openlabsettings");
     s.picks.borrow_mut().push_back(file.clone());
     s.click(words::EXPORT);
-    s.until("the file", |s| s.shows(words::EXPORTED));
+    s.until("the file", |_| file.is_file());
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("openlab_settings"));
 
     // Changed here, then brought back from the file in one step.
     typed(&mut s, "GO", "/other");
     s.picks.borrow_mut().push_back(file);
-    s.click(words::IMPORT);
+    import(&mut s, words::FROM_FILE);
     s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
     // Nothing is brought in until a group is ticked.
     s.click(words::IMPORT_GO);
     s.settle();
     assert!(s.shows(words::IMPORT_KEYS));
-    s.click(words::group(
-        openlab_app::ui::settings::transfer::Group::OscControls,
-    ));
+    s.click(words::group(Group::OscControls));
     s.click(words::IMPORT_GO);
     s.settle();
     let go = |s: &Screen| {
@@ -1493,9 +1525,265 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     let bad = s.dir.path().join("bad.openlabsettings");
     std::fs::write(&bad, b"{ not json").unwrap();
     s.picks.borrow_mut().push_back(bad);
-    s.click(words::IMPORT);
+    import(&mut s, words::FROM_FILE);
     s.until("the refusal", |s| s.shows(words::FILE_DAMAGED));
     assert!(!s.shows(words::IMPORT_KEYS));
+}
+
+/// The sheet's list takes the keys (SettingsImportSheet.swift:15-32): Up and Down move the row,
+/// Space ticks it, A ticks all and N none, Return imports and Esc leaves. A cue's hotkey plays
+/// nothing under it, and the window does not close.
+#[test]
+fn the_import_sheet_is_worked_with_the_keys_alone() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    import(&mut s, words::FROM_DEFAULTS);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    let ticked = |s: &Screen| {
+        let import = s.window().settings.import.as_ref();
+        import.map(|i| (i.row, i.ticked.len()))
+    };
+    s.key(NONE, Key::Enter);
+    assert_eq!(ticked(&s), Some((0, 0)), "nothing ticked, nothing imported");
+    s.key(NONE, Key::ArrowDown);
+    s.key(NONE, Key::Space);
+    assert_eq!(ticked(&s), Some((1, 1)));
+    assert!(
+        s.window()
+            .settings
+            .import
+            .as_ref()
+            .unwrap()
+            .ticked
+            .contains(&Group::Keys)
+    );
+    s.key(NONE, Key::A);
+    // Every group but the network's and the video's, which the defaults have none of.
+    assert_eq!(ticked(&s), Some((1, 6)));
+    s.key(NONE, Key::N);
+    s.key(NONE, Key::ArrowUp);
+    s.key(NONE, Key::ArrowUp);
+    assert_eq!(ticked(&s), Some((0, 0)));
+    s.key(NONE, Key::Escape);
+    assert_eq!(ticked(&s), None);
+    assert!(s.window().settings_open);
+}
+
+/// The app's defaults go into the ticked groups alone, as one undo step.
+#[test]
+fn the_defaults_come_in_as_one_undo_step() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    let before = {
+        s.edit(Command::SetWorkspaceSetting {
+            setting: WorkspaceSetting::PanicDuration { value: 7.0 },
+        });
+        s.edit(Command::SetWorkspaceSetting {
+            setting: WorkspaceSetting::CartTileSize {
+                value: openlab_core::RowSize::Large,
+            },
+        });
+        s.edit(Command::SetWorkspaceSetting {
+            setting: WorkspaceSetting::OscPort { value: 53100 },
+        });
+        s.store().workspace().settings.clone()
+    };
+    import(&mut s, words::FROM_DEFAULTS);
+    tick(&mut s, Group::General);
+    s.click(words::IMPORT_GO);
+    s.settle();
+    let now = s.store().workspace().settings.clone();
+    assert_eq!(now.panic_duration, 1.0);
+    assert_eq!(now.cart_tile_size, openlab_core::RowSize::Medium);
+    assert_eq!(now.osc_port, 53100, "not ticked");
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(s.store().workspace().settings, before);
+}
+
+/// Import lists each other open workspace by its name, and says when there is none; what it holds
+/// comes in with where its patches play. In Show Mode it says so and offers nothing, and a sheet
+/// already up brings nothing in; Export goes on.
+#[test]
+fn import_takes_another_open_workspaces_settings_but_nothing_in_show_mode() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.click(words::IMPORT);
+    assert!(s.menu_item(words::FROM_NONE).accesskit_node().is_disabled());
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(words::FROM_NONE));
+    let call = s.h.state_mut().client.new_workspace();
+    drop(call);
+    s.until("the other", |s| s.h.state().windows().len() == 2);
+    s.settle();
+    let (other, name) = {
+        let doc = &s.h.state().client.docs()[1];
+        (doc.key, doc.name().to_owned())
+    };
+    let patch = {
+        let app = s.h.state_mut();
+        let mut patch = app.client.doc(other).unwrap().store.workspace().patches[0].clone();
+        patch.name = "Balcony".to_owned();
+        let property = openlab_core::PatchProperty::Name {
+            value: patch.name.clone(),
+        };
+        let rename = Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        };
+        app.client.edit_settings(other, rename, None);
+        patch
+    };
+    s.settle();
+    // The other's window, drawn inside this one here, lies over the button.
+    s.h.get_by_label(words::IMPORT).click_accesskit();
+    s.frame();
+    s.frame();
+    s.choose_in_menu(&[&words::from_workspace(&name)]);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    assert!(s.shows(&words::import_prompt(&words::quoted(&name))));
+    let audio = words::group(Group::Audio);
+    s.h.get_by_role_and_label(Role::CheckBox, audio)
+        .click_accesskit();
+    s.frame();
+    s.frame();
+    s.h.get_by_label(words::IMPORT_GO).click_accesskit();
+    s.frame();
+    s.settle();
+    let patches = &s.store().workspace().patches;
+    assert_eq!(patches.iter().map(|p| p.id).collect::<Vec<_>>(), [patch.id]);
+    assert_eq!(patches[0].name, "Balcony");
+
+    s.h.state_mut().client.close(other, true);
+    s.until("one window", |s| s.h.state().windows().len() == 1);
+    import(&mut s, words::FROM_DEFAULTS);
+    tick(&mut s, Group::General);
+    let key = s.window().key;
+    let on = Request::SetShowMode { on: true };
+    drop(s.h.state_mut().client.request(key, on));
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    let before = s.store().workspace().clone();
+    s.click(words::IMPORT_GO);
+    s.settle();
+    assert_eq!(said(&s), words::IMPORT_SHOW_MODE);
+    assert_eq!(s.store().workspace(), &before);
+    s.click(words::IMPORT);
+    assert_eq!(said(&s), words::IMPORT_SHOW_MODE);
+    assert!(!s.shows(words::FROM_FILE));
+    exported(&mut s, "show");
+    assert_eq!(said(&s), "");
+}
+
+/// An export holds where the patches play whatever page is shown, and the file's order of the
+/// patches is the workspace's again after an import, those a cue names kept after them and said,
+/// a Fade's target too. A device this computer lacks stays with its patch, and that is said.
+#[test]
+fn an_import_keeps_what_cues_name_and_says_what_it_could_not_place() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    let first = s.store().workspace().patches[0].clone();
+    let added = |s: &mut Screen, n: u128, name: &str| {
+        let mut patch = first.clone();
+        patch.id = openlab_core::PatchId(uuid::Uuid::from_u128(n));
+        patch.name = name.to_owned();
+        let index = s.store().workspace().patches.len();
+        let id = patch.id;
+        s.edit(Command::AddPatch { index, patch });
+        id
+    };
+    let second = added(&mut s, 0x200, "Second");
+    let file = exported(&mut s, "two");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let mapping = &mut json["patch_mappings"][first.id.0.to_string()];
+    assert!(
+        mapping.is_object(),
+        "where it plays is in the file: {mapping}"
+    );
+    *mapping = serde_json::json!({ "device": "Not Here", "channels": [0, 1] });
+    std::fs::write(&file, json.to_string()).unwrap();
+
+    s.edit(Command::MovePatch {
+        id: second,
+        index: 0,
+    });
+    let named = added(&mut s, 0x300, "A Fade's");
+    added(&mut s, 0x400, "Nobody's");
+    s.menu(strings::menu::CUES, strings::kind("fade"));
+    let fade = s.store().workspace().cues().next().unwrap().clone();
+    let mut kind = fade.kind.clone();
+    let CueKind::Fade { target_patch, .. } = &mut kind else {
+        panic!("not a Fade: {kind:?}");
+    };
+    *target_patch = Some(named);
+    s.edit(Command::SetCueProperty {
+        id: fade.id,
+        property: CueProperty::Kind { value: kind },
+    });
+    let before = s.store().workspace().patches.clone();
+    offered(&mut s, file);
+    tick(&mut s, Group::Audio);
+    s.click(words::IMPORT_GO);
+    s.until("what was kept", |s| !said(s).is_empty());
+    let ids: Vec<_> = s.store().workspace().patches.iter().map(|p| p.id).collect();
+    assert_eq!(ids, [first.id, second, named]);
+    let line = format!("{} {}", words::kept_patches(1), words::devices_away(1));
+    assert_eq!(said(&s), line);
+    assert_eq!(first_patch(&mut s).mapping.unwrap().device, "Not Here");
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(s.store().workspace().patches, before);
+}
+
+/// An import the engine refuses changes nothing: the reason stays at the window's foot, and where
+/// the patches play on this computer is as it was.
+#[test]
+fn a_refused_import_leaves_the_devices_as_they_were_and_says_why() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let was = first_patch(&mut s).mapping;
+    let file = exported(&mut s, "refused");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    // The OSC dictionary's own address is the engine's to refuse.
+    json["settings"]["osc_controls"] = serde_json::json!({ "go": "/go" });
+    for (_, mapping) in json["patch_mappings"].as_object_mut().unwrap() {
+        *mapping = serde_json::json!({ "device": "Not Here", "channels": [0, 1] });
+    }
+    std::fs::write(&file, json.to_string()).unwrap();
+    offered(&mut s, file);
+    s.key(NONE, Key::A);
+    s.key(NONE, Key::Enter);
+    s.until("the refusal", |s| !said(s).is_empty());
+    s.settle();
+    assert_ne!(said(&s), "", "it stays");
+    assert_eq!(first_patch(&mut s).mapping, was);
+}
+
+/// Two actions that trade their OSC addresses in the file trade them here.
+#[test]
+fn an_import_trades_two_actions_osc_addresses() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    let set = |s: &mut Screen, action, address: Option<&str>| {
+        s.edit(Command::SetWorkspaceSetting {
+            setting: WorkspaceSetting::OscControl {
+                action,
+                address: address.map(str::to_owned),
+            },
+        });
+    };
+    let (go, panic) = (OscControlAction::Go, OscControlAction::PanicAll);
+    set(&mut s, go, Some("/one"));
+    set(&mut s, panic, Some("/two"));
+    let file = exported(&mut s, "traded");
+    set(&mut s, go, None);
+    set(&mut s, panic, Some("/one"));
+    set(&mut s, go, Some("/two"));
+    offered(&mut s, file);
+    tick(&mut s, Group::OscControls);
+    s.click(words::IMPORT_GO);
+    s.settle();
+    assert_eq!(said(&s), "");
+    let controls = &s.store().workspace().settings.osc_controls;
+    assert_eq!(
+        (controls.get(go), controls.get(panic)),
+        (Some("/one"), Some("/two"))
+    );
 }
 
 /// A settings file from before a key existed still brings its keys in: the missing one gets its
@@ -1506,7 +1794,7 @@ fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
     let file: PathBuf = s.dir.path().join("older.openlabsettings");
     s.picks.borrow_mut().push_back(file.clone());
     s.click(words::EXPORT);
-    s.until("the file", |s| s.shows(words::EXPORTED));
+    s.until("the file", |_| file.is_file());
     let text = std::fs::read_to_string(&file).unwrap();
     let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
     let keys = json["settings"]["hotkeys"].as_object_mut().unwrap();
@@ -1515,11 +1803,9 @@ fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
     keys.insert("pause_all".into(), preview);
     std::fs::write(&file, json.to_string()).unwrap();
     s.picks.borrow_mut().push_back(file);
-    s.click(words::IMPORT);
+    import(&mut s, words::FROM_FILE);
     s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
-    s.click(words::group(
-        openlab_app::ui::settings::transfer::Group::Keys,
-    ));
+    s.click(words::group(Group::Keys));
     s.click(words::IMPORT_GO);
     s.settle();
     let keys = s.store().workspace().settings.hotkeys.clone();
@@ -1544,6 +1830,52 @@ fn the_controls_pages_have_the_audition_rows() {
     }
 }
 
+/// Ctrl+N adds a MIDI patch; its row let go with Alt held leaves it and puts a copy there, with a
+/// name of its own; spaces round a name are not kept; and what was said of a patch goes when the
+/// patches change (MidiSettingsPane.swift:158-163, 432-447, 383, 251).
+#[test]
+fn midi_patches_are_added_by_a_key_and_copied_with_alt() {
+    let mut s = settings_after_plug(&[("Out A", true)], words::PAGE_MIDI_OUTPUTS);
+    s.key(CTRL, Key::N);
+    s.key(CTRL, Key::N);
+    let out = Some("Out A".to_owned());
+    let all = |names: &[&str]| -> Vec<_> {
+        (names.iter().map(|n| ((*n).to_owned(), out.clone()))).collect()
+    };
+    assert_eq!(midi_patches(&s), all(&["Out A", "Out A 2"]));
+    assert_eq!(s.h.state().windows().len(), 1, "no new workspace");
+    let grips: Vec<_> = (s.h.query_all_by_label(words::MIDI_GRIP))
+        .map(|n| n.rect().center())
+        .collect();
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
+    s.h.event(egui::Event::ModifiersChanged(NONE));
+    assert_eq!(midi_patches(&s), all(&["Out A 2 copy", "Out A", "Out A 2"]));
+    typed(&mut s, "Name 1", "  Desk  ");
+    assert_eq!(midi_patches(&s), all(&["Desk", "Out A", "Out A 2"]));
+
+    let used = s.store().workspace().midi_patches[0].id;
+    s.menu(strings::menu::CUES, strings::kind("midi"));
+    let midi = s.store().workspace().cues().next().unwrap().id;
+    s.edit(Command::SetCueProperty {
+        id: midi,
+        property: CueProperty::Kind {
+            value: CueKind::Midi {
+                patch: Some(used),
+                message: Box::default(),
+            },
+        },
+    });
+    click_nth(&mut s, words::REMOVE, 0);
+    assert!(
+        said(&s).starts_with("Desk cannot be removed"),
+        "{}",
+        said(&s)
+    );
+    s.edit(Command::MoveMidiPatch { id: used, index: 2 });
+    assert_eq!(said(&s), "");
+}
+
 /// The Audio group brings a patch the workspace already has the effects and pairs of its cue
 /// outputs and device outputs with their levels, and takes away what the file does not list.
 #[test]
@@ -1555,17 +1887,14 @@ fn an_import_into_an_existing_patch_brings_its_effects() {
     let file: PathBuf = s.dir.path().join("effects.openlabsettings");
     s.picks.borrow_mut().push_back(file.clone());
     s.click(words::EXPORT);
-    s.until("the file", |s| s.shows(words::EXPORTED));
+    s.until("the file", |_| file.is_file());
 
     put_chains(&mut s, 0, 0, -3.0, &chain(2));
     assert_ne!(patches(&s), exported);
     s.picks.borrow_mut().push_back(file);
-    s.click(words::IMPORT);
+    import(&mut s, words::FROM_FILE);
     s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
-    // The page behind the sheet has the group's name too.
-    let group = words::group(openlab_app::ui::settings::transfer::Group::Audio);
-    let tick = s.h.get_by_role_and_label(Role::CheckBox, group).rect();
-    s.click_at(tick.center(), NONE);
+    tick(&mut s, Group::Audio);
     s.click(words::IMPORT_GO);
     s.settle();
     assert_eq!(patches(&s), exported);
@@ -3092,14 +3421,14 @@ fn midi_patch_edits() {
     let names = |s: &Screen| midi_patches(s).into_iter().map(|p| p.0).collect::<Vec<_>>();
     assert_eq!(names(&s), ["Out A", "Out B"]);
     // The second row's grip, dragged over the first row, puts it first.
-    let grips: Vec<_> = (s.h.query_all_by_label(words::GRIP))
+    let grips: Vec<_> = (s.h.query_all_by_label(words::MIDI_GRIP))
         .map(|n| n.rect().center())
         .collect();
     s.drag(grips[1], grips[0] - egui::vec2(0.0, 8.0));
     assert_eq!(names(&s), ["Out B", "Out A"]);
     // Let go where it was, nothing moves.
     let grip =
-        s.h.query_all_by_label(words::GRIP)
+        s.h.query_all_by_label(words::MIDI_GRIP)
             .next()
             .unwrap()
             .rect()
@@ -3614,6 +3943,76 @@ fn the_logs_page_searches_and_empties() {
     assert!(!s.store().log.is_empty());
 }
 
+/// The Logs page is on its newest record in every picture drawn while OSC floods in, more of it
+/// than a page holds; a list scrolled up stays there, and opening the page again goes to the end.
+#[test]
+fn the_logs_page_shows_the_newest_record_while_messages_flood_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-osc".into());
+    let mut s = Screen::starting(launch, common::Look::default(), dir);
+    s.click("New Workspace");
+    s.until("a workspace", |s| !s.h.state().windows().is_empty());
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = {
+        let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        free.local_addr().unwrap().port()
+    };
+    for setting in [
+        openlab_core::WorkspaceSetting::OscPort { value: port },
+        openlab_core::WorkspaceSetting::LogOscIn { value: true },
+    ] {
+        s.edit(Command::SetWorkspaceSetting { setting });
+    }
+    let key = s.window().key;
+    s.h.state_mut().client.tell(key, Request::OscState);
+    s.settle();
+    s.key(CTRL_SHIFT, Key::W);
+    s.click(strings::STATUS_LOGS);
+    s.settle();
+    let flood = |from: u32, to: u32| {
+        for n in from..to {
+            let mut packet = format!("/flood/{n}/end").into_bytes();
+            packet.resize((packet.len() / 4 + 1) * 4, 0);
+            packet.extend_from_slice(b",\0\0\0");
+            socket.send_to(&packet, ("127.0.0.1", port)).unwrap();
+        }
+    };
+    let last = |s: &Screen| s.store().log.back().map(|(_, e)| e.message.clone());
+    let drawn = |s: &Screen, words: &str| s.drawn_words().iter().any(|(w, ..)| w == words);
+    let has = |s: &Screen, n: u32| last(s).is_some_and(|m| m.contains(&format!("/flood/{n}/end")));
+    // Fifty of one sender are logged in ten seconds, and 32 can wait to be.
+    for batch in 0..5 {
+        flood(batch * 8, batch * 8 + 8);
+        s.until("the batch", |s| {
+            let newest = last(s).unwrap();
+            assert!(drawn(s, &newest), "not in view: {newest}");
+            has(s, batch * 8 + 7)
+        });
+    }
+
+    let row =
+        s.h.get_by_role_and_label(Role::Row, &last(&s).unwrap())
+            .rect();
+    s.h.hover_at(row.center());
+    s.h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 600.0),
+        modifiers: NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    s.settle();
+    assert!(!drawn(&s, &last(&s).unwrap()), "scrolled up");
+    flood(40, 45);
+    s.until("more", |s| has(s, 44));
+    assert!(!drawn(&s, &last(&s).unwrap()), "it stays where it was put");
+    s.click(strings::STATUS_INFO);
+    s.click(strings::STATUS_LOGS);
+    s.settle();
+    assert!(drawn(&s, &last(&s).unwrap()), "opened on the newest");
+}
+
 /// The Info page names the workspace, its id with Copy, and says it has no file yet.
 #[test]
 fn the_info_page_shows_and_copies_the_workspace_id() {
@@ -3692,6 +4091,32 @@ fn closing_keeps_what_is_still_typed_in_the_settings_and_stops_once_at_what_is_r
     left_typing(&mut s, "GO", "/show/go");
     close_workspace(&mut s);
     s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
+}
+
+/// An address typed in the settings that only the engine refuses stops a Quit and a Close once too, and
+/// the settings window says why; Save, which takes nothing typed there, goes on.
+#[test]
+fn a_setting_the_engine_refuses_holds_back_close_and_quit() {
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let at = s.store().workspace().network_patches.len() - 1;
+    let field = words::row_field(words::COL_HOST, at);
+    for quit in [true, false] {
+        left_typing(&mut s, &field, &"h".repeat(300));
+        if quit {
+            s.key_unanswered(CTRL, Key::Q);
+        } else {
+            close_workspace(&mut s);
+        }
+        s.settle();
+        s.settle();
+        assert!(!s.h.state().has_ended() && !s.shows(strings::UNSAVED_TEXT));
+        assert_eq!(s.h.state().windows().len(), 1, "quit {quit}");
+        assert!(s.window().settings.problem.is_some(), "it is said");
+    }
+    s.key_unanswered(CTRL, Key::Q);
+    s.until("nothing typed holds it", |s| s.shows(strings::UNSAVED_TEXT));
 }
 
 #[test]

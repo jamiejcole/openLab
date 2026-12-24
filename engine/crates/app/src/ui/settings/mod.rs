@@ -231,6 +231,8 @@ fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
 pub struct State {
     /// The page whose answers were last asked for: they are asked again when another is shown.
     asked: Option<Page>,
+    /// They are asked for again on the same page, whose line stays.
+    stale: bool,
     /// What is being typed in its fields, until typing ends.
     draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
@@ -286,6 +288,8 @@ pub struct State {
     /// this thread, since a folder of thousands of backups on a slow disk takes a while.
     pub(super) backups_size: Option<u64>,
     pub(super) backups_reading: Option<std::sync::mpsc::Receiver<u64>>,
+    /// The MIDI patches as last drawn: what was said of them goes when one changes.
+    midi_shown: Vec<openlab_core::MidiPatch>,
     /// The stage or route whose row on the Video pages is selected.
     video_row: Option<uuid::Uuid>,
     /// An empty stage just added, whose editor opens once the engine has it.
@@ -301,6 +305,8 @@ pub struct State {
     /// The field of a box just ticked takes the keys on its next drawing.
     start_focus: Option<usize>,
     pub import: Option<transfer::Import>,
+    /// This computer's other open workspaces, which Import can take settings from.
+    pub(crate) others: Vec<(crate::client::DocKey, String)>,
     /// A settings file being read or written.
     pub job: Option<transfer::Job>,
     /// The window is to be brought to the front when next drawn.
@@ -448,9 +454,21 @@ impl State {
         self.key_refusal = None;
     }
 
-    /// The page's answers are asked for again when it is next drawn.
+    /// The page's answers are asked for again when it is next drawn. What was said there stays: a
+    /// refusal is often why.
     pub fn refresh(&mut self) {
-        self.asked = None;
+        self.stale = true;
+    }
+
+    /// Whether what is asked for page `page` is to be asked for now.
+    fn asks(&mut self, page: Page) -> bool {
+        let stale = std::mem::take(&mut self.stale);
+        let new = self.asked != Some(page);
+        if new {
+            self.asked = Some(page);
+            self.clear_line();
+        }
+        new || stale
     }
 
     /// Opens the patch's editor, or brings it to the front. The settings window stays as it is.
@@ -590,12 +608,13 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if !view.win.settings_open {
         view.win.settings.capture = None;
         // The dialogs go with the settings window; the patch and stage editors stand without it.
+        view.win.settings.import = None;
+        transfer::poll(ctx, view);
         view.win.settings.route_dialog = None;
         view.win.settings.deleting = None;
         if view.win.settings.patch.is_none() {
             view.win.settings.asked = None;
-        } else if view.win.settings.asked != Some(Page::Audio) {
-            view.win.settings.asked = Some(Page::Audio);
+        } else if view.win.settings.asks(Page::Audio) {
             ask_for(view, Page::Audio);
         }
         patch_editor::window(ctx, view);
@@ -613,7 +632,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
             view.win.settings_open = false;
         }
     });
-    view.win.settings_open &= open;
+    // Under a sheet the window does not close, as on the Mac.
+    let sheet = view.win.settings.import.is_some();
+    view.win.settings_open &= open || sheet;
     if last || !view.win.settings_open {
         view.win.settings_open = !view.win.settings.goes(which);
     }
@@ -623,7 +644,7 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     patch_editor::window(ctx, view);
     stage_editor::window(ctx, view);
     route_dialog::window(ctx, view);
-    transfer::window(ctx, view);
+    transfer::poll(ctx, view);
 }
 
 /// The window's whole inside, under its title bar: the macOS app lays its window out from its
@@ -705,9 +726,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
         }
         top = bar.bottom() + GAP;
     }
-    if view.win.settings.asked != Some(view.win.settings_page) {
-        view.win.settings.asked = Some(view.win.settings_page);
-        view.win.settings.clear_line();
+    if view.win.settings.asks(view.win.settings_page) {
         ask_for(view, view.win.settings_page);
     }
     let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);
@@ -1161,6 +1180,22 @@ fn view_look(ui: &Ui) -> super::theme::Look {
     super::theme::Look::from(ui)
 }
 
+/// Ctrl+N pressed for a page that adds with it.
+fn new_pressed(ui: &Ui) -> bool {
+    let shortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::N);
+    ui.is_enabled() && ui.input_mut(|i| i.consume_shortcut(&shortcut))
+}
+
+impl Page {
+    /// Whether Ctrl+N adds a row there, as Command-N on the Mac.
+    pub(crate) fn takes_new(self) -> bool {
+        matches!(
+            self,
+            Self::Video | Self::VideoOutputs | Self::AudioInputs | Self::MidiOutputs
+        )
+    }
+}
+
 /// A number typed in a field: `None` until typing ends with a number in `range`; anything else
 /// is said and the old value stays.
 pub(super) fn number(
@@ -1356,6 +1391,14 @@ pub(super) fn dropped_at(
     from: usize,
     along: Along,
 ) -> Option<usize> {
+    let gap = dropped_gap(ui, grip, rows, along)?;
+    // A gap after the row itself is one place fewer once it is taken out.
+    let to = if gap > from { gap - 1 } else { gap };
+    (to != from).then_some(to)
+}
+
+/// [`dropped_at`] as the gap it is let go in: before the row of that index, or after the last.
+pub(super) fn dropped_gap(ui: &Ui, grip: &Response, rows: &[Rect], along: Along) -> Option<usize> {
     if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
         return None;
     }
@@ -1385,9 +1428,7 @@ pub(super) fn dropped_at(
         ui.painter().rect_filled(line, 0, look.accent);
         return None;
     }
-    // A gap after the row itself is one place fewer once it is taken out.
-    let to = if gap > from { gap - 1 } else { gap };
-    (to != from).then_some(to)
+    Some(gap)
 }
 
 /// A list's border, as AppKit's bezel-bordered scroll view: a one-point line round `rect`.

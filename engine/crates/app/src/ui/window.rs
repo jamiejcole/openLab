@@ -77,6 +77,9 @@ pub enum Do {
     Tell(Request),
     /// A request, and what to do with its answer.
     Ask(Request, Then),
+    /// What only the app can do for a window: it asks more than one thing of the engine, or of
+    /// another workspace.
+    With(ByApp),
     /// A line for the footer.
     Say(String),
     /// Why something typed or set of a cue was refused: a line at the inspector's foot until the
@@ -88,6 +91,10 @@ pub enum Do {
     Reveal(CueId),
     /// Shows a cue in its list and chooses it as a click on its row: the playhead follows.
     ChooseCue(CueId),
+    /// Copies every cue of a list, chosen or not.
+    CopyList(CueListId),
+    /// Pastes the copied cues at the end of a list, shown or not.
+    PasteIntoList(CueListId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
     /// Asks for a file or folder, and what to do with it.
@@ -105,6 +112,9 @@ pub enum Do {
 
 /// What to do with the answer to a request of a window.
 pub type Then = Box<dyn FnOnce(&mut App, DocKey, Answer)>;
+
+/// What is done with the whole app at hand.
+pub type ByApp = Box<dyn FnOnce(&mut App, DocKey)>;
 
 /// What to do with a file or folder chosen for a window.
 pub type PathThen = Box<dyn FnOnce(&mut App, DocKey, std::path::PathBuf)>;
@@ -197,7 +207,7 @@ pub struct Window {
     /// `new_drag` as the list windows are told of it, and it as a list window is given it.
     pub carried: Option<super::carry::Carried>,
     pub foreign: Option<super::carry::Foreign>,
-    /// Where the Timecode Status window and the template windows float on the screen, and the
+    /// Where the Timecode Status, status and template windows float on the screen, and the
     /// list windows are.
     pub float: Vec<egui::Rect>,
     pub list_rects: Vec<egui::Rect>,
@@ -240,12 +250,14 @@ pub struct Window {
     /// Cues this window asked for: they are selected as soon as the engine has made them.
     pub awaited: super::awaited::Awaited,
     /// A cart's grid size asked for and not answered yet, and of which cart.
-    pub grid_asked: Option<(Call, CueListId)>,
+    pub grid_asked: Option<(Call, CueListId, CartGrid)>,
     /// Why a cart's grid size was last refused, shown in its Grid Size tab until the cart's size
     /// next changes or another list is shown there.
     pub grid_refusal: Option<GridRefusal>,
     /// The clipboard was asked for in this frame, at this time, for Paste Properties.
     pub paste_properties: Option<(u64, f64)>,
+    /// As `paste_properties`, for a paste at the end of this list from its menu in the sidebar.
+    pub paste_into: Option<(u64, f64, CueListId)>,
     /// The playhead the selection was last brought to.
     pub(super) followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected (an undone add): the playhead's move
@@ -363,6 +375,7 @@ impl Window {
             grid_asked: None,
             grid_refusal: None,
             paste_properties: None,
+            paste_into: None,
             followed: None,
             head_removed: false,
             playhead_asked: HashMap::new(),
@@ -431,9 +444,9 @@ impl Window {
             self.select(doc, &came);
             chose = true;
         }
-        if let Some((call, list)) = self.grid_asked.take() {
+        if let Some((call, list, grid)) = self.grid_asked.take() {
             match call.take() {
-                None => self.grid_asked = Some((call, list)),
+                None => self.grid_asked = Some((call, list, grid)),
                 Some(Ok(_)) => {}
                 Some(Err(failure)) => {
                     self.grid_refusal = Some(GridRefusal {

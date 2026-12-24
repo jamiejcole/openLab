@@ -668,7 +668,7 @@ impl App {
     }
 
     /// How many edits of the workspace were refused, by its window or by the engine.
-    fn refusals(&self, key: DocKey) -> u64 {
+    pub(super) fn refusals(&self, key: DocKey) -> u64 {
         let window = self.windows.iter().find(|w| w.key == key);
         window.map_or(0, |w| w.refusals) + self.doc(key).map_or(0, |d| d.edits_refused)
     }

@@ -101,7 +101,8 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
                 &[super::settings::transfer::EXTENSION],
             )
             .set_file_name(name)
-            .save_file(),
+            .save_file()
+            .map(|path| ending_in(path, super::settings::transfer::EXTENSION)),
         Wanted::Settings { save: None } => dialog
             .add_filter(
                 strings::settings::FILES_SETTINGS,
@@ -128,15 +129,19 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
 
 /// A name typed without the extension gets it, whatever dots it has.
 pub fn with_extension(path: PathBuf) -> PathBuf {
+    ending_in(path, EXTENSION)
+}
+
+fn ending_in(path: PathBuf, extension: &str) -> PathBuf {
     if path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
     {
         return path;
     }
     let mut name = path.into_os_string();
     name.push(".");
-    name.push(EXTENSION);
+    name.push(extension);
     name.into()
 }
 

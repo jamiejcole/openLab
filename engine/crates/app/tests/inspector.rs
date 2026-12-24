@@ -17,7 +17,8 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::slices;
 use openlab_app::ui::window::MIN_SIZE;
 use openlab_core::{
-    Command, Cue, CueKind, FadePath, GroupMode, MAX_PATH_POINTS, Pair, PathAxis, Position,
+    Command, Cue, CueKind, CueProperty, FadePath, GroupMode, MAX_PATH_POINTS, Pair, PathAxis,
+    Position,
     protocol::{WireCueState, WireProblem},
 };
 
@@ -575,6 +576,75 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     press(&mut s, Role::Button, "Set Default Levels");
     assert_eq!(level_box(&s, "File channel 2 to output 2"), "0.0");
     assert_eq!(level_box(&s, "File channel 2 to output 1"), "");
+}
+
+/// A fader under the pointer, as AppKit's slider: a press on the track brings the knob there with
+/// the button still down, a knob taken off its middle does not jump, a modifier makes it no finer
+/// and a double click is only two presses (0 dB is typed); each press is one step of undo.
+#[test]
+fn a_level_fader_follows_the_pointer_from_the_press_and_is_one_undo_step() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Levels");
+    type_level(&mut s, "Output 1 level", "-20");
+    let fader = widget(&s, Role::Slider, "Output 1 level fader");
+    let db = |s: &Screen| levels(s).outputs[0].db;
+    let x = fader.center().x;
+    let at = |y: f32| egui::pos2(x, y);
+
+    // The track near its foot: the level comes down at the press, and follows from there.
+    let foot = fader.bottom() - 12.0;
+    s.button(at(foot), true);
+    s.settle();
+    let pressed = db(&s);
+    assert!(pressed < -40.0, "at the press: {pressed}");
+    let chosen =
+        s.h.get_by_role_and_label(Role::SpinButton, "Output 1 level");
+    assert_eq!(
+        chosen.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    s.point(at(foot - 30.0));
+    s.settle();
+    let dragged = db(&s);
+    assert!(dragged > pressed + 5.0, "{pressed} to {dragged}");
+    s.button(at(foot - 30.0), false);
+    s.settle();
+    assert_eq!(db(&s), dragged);
+    undo(&mut s);
+    assert_eq!(db(&s), -20.0, "one step");
+    s.key(CONTROL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(db(&s), dragged);
+
+    // The knob taken 5 points off its middle: nothing moves until the pointer does, and then by
+    // as much as the pointer, whatever key is held.
+    let knob = foot - 30.0;
+    s.button(at(knob + 5.0), true);
+    s.settle();
+    assert_eq!(db(&s), dragged, "a knob taken stays");
+    s.point(at(knob - 5.0));
+    s.settle();
+    let up = db(&s) - dragged;
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    s.point(at(knob - 15.0));
+    s.settle();
+    s.h.event(egui::Event::ModifiersChanged(PLAIN));
+    let more = db(&s) - dragged - up;
+    assert!(up > 0.0 && (more - up).abs() < 0.3, "{up} then {more}");
+    s.button(at(knob - 15.0), false);
+    s.settle();
+    undo(&mut s);
+    assert_eq!(db(&s), dragged);
+
+    // Two clicks near the foot leave the level there; 0 dB is typed in its box.
+    s.double_click_at(at(foot));
+    s.settle();
+    assert_eq!(db(&s), pressed);
+    type_level(&mut s, "Output 1 level", "0");
+    assert_eq!(db(&s), 0.0);
+    undo(&mut s);
+    assert_eq!(db(&s), pressed);
 }
 
 /// The operator's typing: a double-click, the level, Return. The engine has the level typed, not
@@ -1540,6 +1610,17 @@ fn the_stage_rows_monitor_and_edit_open_the_stages_monitor_and_editor() {
 fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Video", "I/O");
+    // The format's row, with the clock in it, is left out until there is a file.
+    assert!(!s.shows(strings::VIDEO_FORMAT));
+    let media = |value: Option<&str>| Command::SetCueProperty {
+        id: cue(&s).id,
+        property: CueProperty::Media {
+            value: value.map(openlab_core::MediaRef::new),
+        },
+    };
+    let (gone, none) = (media(Some("gone.mov")), media(None));
+    s.edit(gone);
+    assert!(s.shows(strings::VIDEO_FORMAT));
     assert_eq!(popup(&s, "Stage"), "Stage 1 (Output 1: no display)");
     choose(&mut s, "Clock", strings::CLOCK_AUDIO);
     let clock = |s: &Screen| match &cue(s).kind {
@@ -1549,6 +1630,7 @@ fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     assert_eq!(clock(&s), openlab_core::VideoClock::Audio);
     undo(&mut s);
     assert_eq!(clock(&s), openlab_core::VideoClock::Video);
+    s.edit(none);
 
     press(&mut s, Role::Tab, "Timing & Loops");
     assert!(s.shows("No file"));
@@ -1599,6 +1681,46 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     assert_eq!(values(&s).rotation, 0.0);
     press(&mut s, Role::Button, "Reset the position");
     assert_eq!(values(&s).translation.x, 0.0);
+    // The lock ties the two scales from now on; closing it changes neither.
+    let locked = values(&s).scale_locked;
+    if locked {
+        press(&mut s, Role::Button, strings::SCALE_LOCK);
+    }
+    fill(&mut s, "Scale up", "2");
+    press(&mut s, Role::Button, strings::SCALE_LOCK);
+    let now = values(&s);
+    assert!(now.scale_locked);
+    assert_eq!((now.scale.x, now.scale.y), (1.0, 2.0));
+}
+
+/// A destination the workspace no longer has is said, and chosen, in the pop-up, not left blank
+/// (InspectorNetwork.swift, `renderNetwork`).
+#[test]
+fn a_network_cues_deleted_destination_is_named() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Network", "Settings");
+    let id = s.store().workspace().network_patches[0].id;
+    s.edit(Command::RemoveNetworkPatch {
+        id,
+        even_if_used: true,
+    });
+    assert_eq!(popup(&s, strings::DESTINATION), strings::DESTINATION_GONE);
+    choose(&mut s, strings::DESTINATION, strings::DESTINATION_NONE);
+    assert_eq!(popup(&s, strings::DESTINATION), strings::DESTINATION_NONE);
+}
+
+/// In Show Mode a popped-out inspector still opens a cue's stage and its monitor, which change no
+/// cue; the stage itself is locked (InspectorIO.swift, `renderStageRow`).
+#[test]
+fn the_stage_can_be_watched_in_show_mode() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Video", "I/O");
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.menu(strings::menu::VIEW, strings::menu::SHOW_MODE);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    assert!(!enabled(&s, Role::ComboBox, strings::STAGE));
+    assert!(enabled(&s, Role::Button, strings::STAGE_MONITOR));
+    assert!(enabled(&s, Role::Button, strings::EDIT_STAGE));
 }
 
 /// A Fade on a Text cue, its Geometry tab's Path chosen.
@@ -2443,6 +2565,74 @@ fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_st
     assert_eq!(pasted(&s), (0.0, 1.0));
 }
 
+/// The fade in and out shape goes between a sound cue and a Fade, either way: a Fade's onto the
+/// built-in fades, unlocked and their lengths kept, and theirs onto a Fade, its scale kept.
+#[test]
+fn a_fade_shape_is_pasted_from_a_fade_onto_a_sound_and_from_a_sound_onto_a_fade() {
+    use openlab_core::{AudioDomain, CurvePoint, CurveShape, CurveType, FadeCueCurve};
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    let sound = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    let drawn = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    let plain = cue(&s).id;
+    let side = |kind, v| CurveShape {
+        kind,
+        points: vec![CurvePoint { t: 0.5, v }],
+        ..CurveShape::default()
+    };
+    let shapes = (side(CurveType::Custom, 0.2), side(CurveType::Linear, 0.7));
+    let curve = FadeCueCurve {
+        audio_domain: AudioDomain::Decibel,
+        rising: shapes.0.clone(),
+        falling: shapes.1.clone(),
+    };
+    let fields = |name: &str, value| [(name.to_owned(), value)].into_iter().collect();
+    s.edit(Command::SetCueProperty {
+        id: drawn,
+        property: CueProperty::KindFields {
+            value: fields("curve", serde_json::to_value(&curve).unwrap()),
+        },
+    });
+    let paste = |s: &mut Screen, from: usize, to: usize| {
+        select(s, &[from]);
+        s.copy();
+        select(s, &[to]);
+        s.menu("Edit", "Paste Properties\u{2026}");
+        s.paste();
+        tick_to_paste(s, "Fade in and out shape");
+        press(s, Role::Button, "Paste");
+        s.settle();
+    };
+    let built_in = |s: &Screen| match &s.store().cue(sound).unwrap().kind {
+        CueKind::Audio {
+            fade_shape,
+            fade_in,
+            ..
+        } => (fade_shape.clone(), fade_in.duration),
+        _ => panic!("not a sound"),
+    };
+    let length = built_in(&s).1;
+    paste(&mut s, 1, 0);
+    let (shape, now) = built_in(&s);
+    let shape = shape.expect("a shape of its own");
+    assert_eq!((&shape.rising, &shape.falling), (&shapes.0, &shapes.1));
+    assert!(!shape.lock);
+    assert_eq!(now, length);
+
+    let of_plain = |s: &Screen| match &s.store().cue(plain).unwrap().kind {
+        CueKind::Fade { curve, .. } => curve.clone(),
+        _ => panic!("not a fade"),
+    };
+    let domain = of_plain(&s).audio_domain;
+    assert_ne!(domain, AudioDomain::Decibel);
+    paste(&mut s, 0, 2);
+    let now = of_plain(&s);
+    assert_eq!((&now.rising, &now.falling), (&shapes.0, &shapes.1));
+    assert_eq!(now.audio_domain, domain);
+}
+
 #[test]
 fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
     let mut s = Screen::workspace();
@@ -2480,8 +2670,8 @@ fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
 
 use openlab_app::strings::{self, settings as words};
 use openlab_core::{
-    ByteMatch, CueProperty, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage,
-    SecondTrigger, TriggerChannel,
+    ByteMatch, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage, SecondTrigger,
+    TriggerChannel,
 };
 
 const SYNTH: &str = "Synth";
@@ -3533,6 +3723,13 @@ fn a_still_picture_has_no_rate_to_set() {
     press(&mut s, Role::Button, "Video");
     s.settle();
     let id = cue(&s).id;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Media {
+            value: Some(openlab_core::MediaRef::new("still.png")),
+        },
+    });
+    s.settle();
     // The stage host that probes pictures does not run here: the engine's report is stood in
     // for by the message it would send.
     let key = s.h.state().windows()[0].key;

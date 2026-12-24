@@ -29,7 +29,7 @@ const QUIT_WAIT: f64 = 5.0;
 
 /// How long another computer may take to answer the last edit sent to it before its window closes
 /// anyway.
-const REMOTE_ANSWER_WAIT: f64 = 3.0;
+pub(super) const REMOTE_ANSWER_WAIT: f64 = 3.0;
 
 /// A workspace's close cue that can be offered, and the number the question names.
 #[derive(Clone)]

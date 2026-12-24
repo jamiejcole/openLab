@@ -173,18 +173,38 @@ impl View {
     }
 }
 
-/// The zoom that shows the box and every point of `path`: the box fitted, or further out.
-fn whole(rect: Rect, path: &FadePath) -> f64 {
+/// The zoom and place a path opens at: the box fitted; where the path runs outside what that
+/// shows, far enough out and across to hold the box and the whole path, past the least zoom too.
+fn whole(rect: Rect, path: &FadePath) -> (f64, [f64; 2]) {
     let view = View::of(rect, path, 1.0, [0.0; 2]);
     let room = room(rect);
+    let track = rules::track(&path.points, path.smooth);
+    let line = track.points().iter().map(|p| Pair { x: p[0], y: p[1] });
     // Kept in from the edges by a mark's size.
-    let half = [room.width(), room.height()].map(|side| f64::from(side / 2.0 - 8.0).max(1.0));
-    let past = path.points.iter().fold(1.0_f64, |past, p| {
-        let [x, y] = view.at(*p);
-        past.max((x - view.middle[0]).abs() / half[0])
-            .max((y - view.middle[1]).abs() / half[1])
+    let near = room.shrink(6.0);
+    if (line.clone()).all(|p| near.contains(point(view.at(p)))) {
+        return (1.0, [0.0; 2]);
+    }
+    let (c, w, h) = (view.centre, path.width / 2.0, path.height / 2.0);
+    let corners = [(-w, -h), (w, h)].map(|(x, y)| Pair {
+        x: c.x + x,
+        y: c.y + y,
     });
-    (1.0 / past).clamp(*ZOOM.start(), *ZOOM.end())
+    let Some((least, most)) = bounds(line.chain(corners)) else {
+        return (1.0, [0.0; 2]);
+    };
+    let fits = |side: f32, share: f64, long: f64| {
+        f64::from(side.max(1.0)) * share / long.max(1.0) / view.scale
+    };
+    let zoom = fits(room.width(), 0.8, most.x - least.x)
+        .min(fits(room.height(), 0.89, most.y - least.y))
+        .min(1.0);
+    let scale = View::of(rect, path, zoom, [0.0; 2]).scale;
+    let pan = [
+        (c.x - (least.x + most.x) / 2.0) * scale,
+        ((least.y + most.y) / 2.0 - c.y) * scale,
+    ];
+    (zoom, pan)
 }
 
 /// Where the chosen points' X and Y boxes stand on the canvas.
@@ -237,8 +257,10 @@ impl Canvas {
         }
     }
 
+    /// A path opened further out than the least zoom steps back in from where it is.
     pub fn zoom_by(&mut self, factor: f64) {
-        self.zoom = (self.zoom * factor).clamp(*ZOOM.start(), *ZOOM.end());
+        let least = ZOOM.start().min(self.zoom);
+        self.zoom = (self.zoom * factor).clamp(least, *ZOOM.end());
     }
 
     /// The chosen points of a path of `count`.
@@ -287,7 +309,7 @@ impl Canvas {
             self.drag = None;
         }
         if std::mem::take(&mut self.fit) {
-            (self.pan, self.zoom) = ([0.0; 2], whole(rect, path));
+            (self.zoom, self.pan) = whole(rect, path);
         }
         if !self.chosen.is_empty() && !super::curve::keeps_keys(ui, response.id) {
             self.chosen.clear();
@@ -1053,6 +1075,33 @@ mod tests {
         );
         // Too short a piece has none.
         assert!(marks(&[[0.0, 9.0], [15.0, 9.0]], false, RECT).is_empty());
+    }
+
+    /// A path that runs far past the box opens with the box and all of it in view, however far out
+    /// that is, and the zoom buttons step in and out from there (Mac: `openIfReady`, `zoomBy`).
+    #[test]
+    fn a_path_opens_whole_and_zooms_from_there() {
+        let mut path = FadePath::default();
+        assert_eq!(whole(RECT, &path), (1.0, [0.0; 2]));
+        path.points = vec![Pair { x: 0.0, y: 0.0 }, Pair { x: 9e4, y: 2e4 }];
+        let (zoom, pan) = whole(RECT, &path);
+        assert!(zoom < *ZOOM.start());
+        let view = View::of(RECT, &path, zoom, pan);
+        let corner = Pair {
+            x: -960.0,
+            y: -540.0,
+        };
+        for p in path.points.iter().copied().chain([corner]) {
+            assert!(room(RECT).contains(point(view.at(p))), "{p:?}");
+        }
+        let mut canvas = Canvas {
+            zoom,
+            ..Canvas::default()
+        };
+        canvas.zoom_by(0.8);
+        assert_eq!(canvas.zoom, zoom);
+        canvas.zoom_by(1.25);
+        assert!((canvas.zoom / zoom - 1.25).abs() < 1e-9);
     }
 
     /// The parts of one line that meet inside the canvas are drawn joined.

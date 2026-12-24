@@ -1415,6 +1415,52 @@ fn closing_the_remote_window_asks_nothing_and_the_hosts_show_plays_on() {
     assert_eq!(pair.booth.h.state().windows().len(), 1);
 }
 
+/// What is typed in a remote window is sent as it closes, and nothing waits for more than that: a
+/// value its host refuses, or this app does, holds back no Close and no Quit.
+#[test]
+fn a_value_refused_in_a_remote_window_holds_back_no_close_and_no_quit() {
+    let long = "n".repeat(openlab_core::MAX_CUE_NAME_BYTES + 1);
+    for (field, text, quit) in [
+        (strings::NAME, long.as_str(), false),
+        (strings::NAME, long.as_str(), true),
+        (strings::PRE_WAIT, "soon", false),
+    ] {
+        let mut pair = Pair::joined(true, false);
+        let row = pair.laptop.row(ONE).center();
+        pair.laptop.click_at(row, NONE);
+        pair.laptop.type_in(field, text);
+        let key = if quit { Key::Q } else { Key::W };
+        pair.laptop.key_unanswered(CTRL, key);
+        pair.until("it closes at the first press", |_, l| {
+            l.h.state().windows().is_empty() || l.h.state().has_ended()
+        });
+        assert_eq!(pair.booth.name_of(1), "cue 1");
+    }
+}
+
+/// A host that says nothing is given three seconds in all, not three for the typing and three more
+/// for the window: counted in the harness's waits of 20 ms each in which nothing came, of which
+/// three seconds hold 150 at the most.
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_silent_host_holds_a_close_and_a_quit_up_for_three_seconds_at_most() {
+    for key in [Key::W, Key::Q] {
+        let mut pair = Pair::joined(true, false);
+        let row = pair.laptop.row(ONE).center();
+        pair.laptop.click_at(row, NONE);
+        let paused = pair.booth.pause_engine();
+        pair.laptop.type_in(strings::NAME, "Overture");
+        let mut quiet = 0;
+        pair.laptop.key_unanswered(CTRL, key);
+        while !pair.laptop.h.state().windows().is_empty() && !pair.laptop.h.state().has_ended() {
+            pair.laptop.frame();
+            quiet += u32::from(!pair.laptop.wait());
+            assert!(quiet <= 160, "{key:?} still waits");
+        }
+        drop(paused);
+    }
+}
+
 #[test]
 fn an_engine_that_crashes_here_joins_the_other_computers_show_again() {
     let mut pair = Pair::joined(true, false);

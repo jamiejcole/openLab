@@ -809,3 +809,50 @@ fn always_audition_is_shown_as_switched_and_put_back_when_refused() {
         assert_eq!(s.always_audition(), !on, "the engine's word again");
     }
 }
+
+/// Records missed while the log was being read are asked for again; what the records of a new
+/// connection hold (perhaps a new engine's, counted from 1) never stands behind the old one's.
+#[test]
+fn the_log_asks_again_for_what_a_read_missed_and_starts_anew_with_a_new_connection() {
+    use openlab_core::protocol::{LogEntry, LogKind, LogLevel};
+    let entry = |n: u64| LogEntry {
+        time_ms: 0,
+        show_time: None,
+        level: LogLevel::Info,
+        kind: LogKind::Engine,
+        source: None,
+        cue: None,
+        message: format!("record {n}"),
+    };
+    let mut store = store(&workspace());
+    let push = |store: &mut Store, seq: u64| {
+        store.apply(ServerMessage::LogEntry {
+            seq,
+            entry: entry(seq),
+        });
+    };
+    let newest = |store: &Store| store.log.back().map(|(_, e)| e.message.clone());
+    push(&mut store, 1);
+    push(&mut store, 4);
+    assert!(store.log_gap);
+    // 6 is missed after the answer was made; 5 came.
+    push(&mut store, 5);
+    push(&mut store, 7);
+    store.set_log((1..=4).map(entry).collect(), 4);
+    assert!(store.log_gap, "6 is still missing");
+    store.set_log((1..=7).map(entry).collect(), 7);
+    assert!(!store.log_gap);
+    assert_eq!(store.log.len(), 7);
+
+    let run = store.log_run;
+    store.apply(ServerMessage::Welcome {
+        protocol_version: 0,
+        doc: None,
+        workspaces: None,
+        snapshot: Some(Box::new(snapshot(&workspace()))),
+        effects: None,
+    });
+    assert_ne!(store.log_run, run);
+    store.set_log((1..=2).map(entry).collect(), 2);
+    assert_eq!(newest(&store).as_deref(), Some("record 2"));
+}

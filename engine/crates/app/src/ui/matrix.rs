@@ -52,6 +52,94 @@ pub fn knob(painter: &egui::Painter, look: &Look, at: egui::Pos2) {
     }
 }
 
+/// Where a fader's knob goes: its centre's place at the least level, the points it travels, and
+/// the levels at both ends.
+#[derive(Clone, Copy)]
+pub struct Travel {
+    pub bottom: f32,
+    pub points: f32,
+    pub low: f64,
+    pub high: f64,
+}
+
+impl Travel {
+    fn span(&self) -> f64 {
+        (self.high - self.low).max(1.0)
+    }
+
+    /// The knob's centre at a level.
+    pub fn place(&self, db: f64) -> f32 {
+        let part = ((db - self.low) / self.span()).clamp(0.0, 1.0) as f32;
+        self.bottom - part * self.points
+    }
+
+    /// The level with the knob's centre at `y`, in tenths; the least level itself at the bottom.
+    fn level(&self, y: f32) -> f64 {
+        let part = f64::from((self.bottom - y) / self.points.max(1.0)).clamp(0.0, 1.0);
+        let db = self.low + part * self.span();
+        ((db * 10.0).round() / 10.0).clamp(self.low, self.high)
+    }
+}
+
+/// The press holding a fader: when it began (one press from another), the pointer's place in
+/// the knob, and where the pointer was last seen.
+#[derive(Clone, Copy)]
+struct Hold {
+    since: Option<f64>,
+    grip: f32,
+    y: f32,
+    moved: bool,
+}
+
+/// What the pointer does to a fader, as AppKit's slider: a press beside the knob brings it there
+/// at once; one on the knob keeps its place in it, and changes nothing until it moves. Gives the
+/// level and whether it is the press's first. `now`: the level shown, none where the cues differ.
+pub fn follow(
+    ui: &Ui,
+    response: &Response,
+    travel: Travel,
+    now: Option<f64>,
+) -> Option<(f64, bool)> {
+    let id = response.id.with("hold");
+    let held = ui.data(|d| d.get_temp::<Hold>(id));
+    let (main, since) = ui.input(|i| (i.pointer.primary_down(), i.pointer.press_start_time()));
+    let down = main && response.is_pointer_button_down_on();
+    let acts = down || response.clicked() || held.is_some() && response.drag_stopped();
+    let pointer = response.interact_pointer_pos().filter(|_| acts);
+    let Some(pointer) = pointer else {
+        ui.data_mut(|d| d.remove::<Hold>(id));
+        return None;
+    };
+    // The button is up in the frame a press ends in, and the press's time with it.
+    let same = held.filter(|h| !down || h.since == since);
+    let (mut hold, follows) = match same {
+        Some(hold) => (hold, hold.y != pointer.y),
+        None => {
+            let off = now.map(|db| pointer.y - travel.place(db));
+            let grip = off.filter(|off| off.abs() <= KNOB.y / 2.0);
+            let hold = Hold {
+                since,
+                grip: grip.unwrap_or(0.0),
+                y: pointer.y,
+                moved: false,
+            };
+            (hold, grip.is_none())
+        }
+    };
+    hold.y = pointer.y;
+    let level = travel.level(pointer.y - hold.grip);
+    let level = (follows && now != Some(level)).then_some((level, !hold.moved));
+    hold.moved |= level.is_some();
+    ui.data_mut(|d| {
+        if down {
+            d.insert_temp(id, hold);
+        } else {
+            d.remove::<Hold>(id);
+        }
+    });
+    level
+}
+
 /// The least height a fader has, room for its knob to travel; a shorter tab scrolls. Low enough
 /// that two input rows stay whole under the faders at the least window.
 pub const LEAST_FADER: f32 = 48.0;
@@ -465,56 +553,26 @@ impl Board<'_> {
             info.value = value.flatten();
             info
         });
-        let (low, high) = (self.limits.min_db, self.limits.max_db);
-        let span = (high - low).max(1.0);
         let groove = Rect::from_x_y_ranges(
             frame.center().x - GROOVE_W / 2.0..=frame.center().x + GROOVE_W / 2.0,
             frame.top() + 1.5..=frame.bottom() + 0.5,
         );
         // The knob's centre runs from half a knob inside one end of the groove to the other.
-        let travel = (groove.height() - KNOB.y).max(1.0);
-        let bottom = groove.bottom() - KNOB.y / 2.0;
-        let per_point = span / f64::from(travel);
-        let start = id.with("start");
-        let round = |db: f64| {
-            if db <= low {
-                SILENCE_DB
-            } else {
-                (db.min(high) * 10.0).round() / 10.0
-            }
+        let travel = Travel {
+            bottom: groove.bottom() - KNOB.y / 2.0,
+            points: (groove.height() - KNOB.y).max(1.0),
+            low: self.limits.min_db,
+            high: self.limits.max_db,
         };
-        if let Some(pointer) = response.interact_pointer_pos() {
-            if response.clicked() {
-                // A click puts the level where it was clicked.
-                let up = f64::from(bottom - pointer.y) * per_point;
-                let db = round(low + up);
-                events.push(Event::Set {
-                    slot,
-                    db,
-                    first: true,
-                });
-            } else if response.drag_started() {
-                let from = value.flatten().unwrap_or(SILENCE_DB).max(low);
-                ui.data_mut(|d| d.insert_temp(start, (from, pointer.y)));
-            } else if response.dragged()
-                && let Some((from, y)) = ui.data(|d| d.get_temp::<(f64, f32)>(start))
-            {
-                // A drag moves it from where it was, as far as the pointer goes.
-                let db = round(from + f64::from(y - pointer.y) * per_point);
-                let first = ui
-                    .data(|d| d.get_temp::<bool>(start.with("moved")))
-                    .is_none();
-                if first || value != Some(Some(db)) {
-                    ui.data_mut(|d| d.insert_temp(start.with("moved"), true));
-                    events.push(Event::Set { slot, db, first });
-                }
-            }
+        if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_pressed()) {
+            events.push(Event::Select(slot));
         }
-        if response.drag_stopped() {
-            ui.data_mut(|d| {
-                d.remove::<(f64, f32)>(start);
-                d.remove::<bool>(start.with("moved"));
-            });
+        let now = value.map(|db| db.unwrap_or(SILENCE_DB).max(travel.low));
+        if self.enabled
+            && let Some((db, first)) = follow(ui, &response, travel, now)
+        {
+            let db = if db <= travel.low { SILENCE_DB } else { db };
+            events.push(Event::Set { slot, db, first });
         }
         let painter = ui.painter();
         // Lighter below the knob, where the level fills the groove.
@@ -529,8 +587,7 @@ impl Board<'_> {
             painter.rect_filled(groove, groove_radius, empty);
             return;
         };
-        let part = db.map_or(0.0, |db| ((db.max(low) - low) / span).clamp(0.0, 1.0)) as f32;
-        let y = bottom - part * travel;
+        let y = travel.place(db.unwrap_or(travel.low));
         painter.rect_filled(groove, groove_radius, empty);
         let mut filled = groove;
         filled.set_top(y);

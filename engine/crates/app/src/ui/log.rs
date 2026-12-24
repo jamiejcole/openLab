@@ -20,13 +20,21 @@ const TAIL: u32 = 1_000;
 /// Reads the engine's newest records when the page is first shown in an opened window, as the
 /// Mac's does, and when some went missing since.
 pub fn read_tail(view: &mut View<'_>) {
+    let run = view.doc.store.log_run;
+    let state = &mut view.win.status;
+    if state.log_run != run {
+        state.log_run = run;
+        state.cleared_up_to = 0;
+        state.tail_failed = false;
+    }
     if view.doc.store.log_gap || !view.win.status.tail_read {
         ask_tail(view);
     }
 }
 
 fn ask_tail(view: &mut View<'_>) {
-    if view.win.status.log_asked || !view.bound {
+    // Another computer keeps its show log to itself.
+    if view.win.status.log_asked || !view.bound || view.doc.is_remote() {
         return;
     }
     view.win.status.log_asked = true;
@@ -34,14 +42,28 @@ fn ask_tail(view: &mut View<'_>) {
     view.out.push(Do::Ask(
         Request::LogTail { max: Some(TAIL) },
         Box::new(|app, key, answer| {
+            let read = match answer.map(|body| body.data) {
+                Ok(Some(ResultData::LogTail {
+                    entries,
+                    seq,
+                    dropped,
+                })) => Some((entries, seq, dropped)),
+                _ => None,
+            };
             if let Some(window) = app.window_mut(key) {
                 window.status.log_asked = false;
+                window.status.tail_failed = read.is_none();
+                if let Some((_, _, dropped)) = &read {
+                    window.status.log_dropped = *dropped;
+                }
             }
-            if let Ok(body) = answer
-                && let Some(ResultData::LogTail { entries, seq, .. }) = body.data
-                && let Some(doc) = app.client.doc_mut(key)
-            {
-                doc.store.set_log(entries, seq);
+            if let Some(doc) = app.client.doc_mut(key) {
+                match read {
+                    Some((entries, seq, _)) => doc.store.set_log(entries, seq),
+                    // What is listed stays, and the foot says so: not asked for again until
+                    // more is missed.
+                    None => doc.store.log_gap = false,
+                }
             }
         }),
     ));
@@ -283,6 +305,14 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
         ],
         egui::Stroke::new(1.0, look.line),
     );
+    let mut at_end = state.log_at_end;
+    let mut notes = Vec::new();
+    if state.tail_failed {
+        notes.push(strings::LOG_TAIL_FAILED.to_owned());
+    }
+    if state.log_dropped > 0 {
+        notes.push(strings::log_dropped(state.log_dropped));
+    }
     let body = Rect::from_min_max(pos2(inner.left(), header.bottom()), inner.max);
     if lines.is_empty() {
         let said = if any_record {
@@ -305,59 +335,73 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     }
     ui.scope_builder(UiBuilder::new().max_rect(body), |ui| {
         ui.set_clip_rect(body.intersect(ui.clip_rect()));
-        ScrollArea::vertical()
+        // Before the rows are counted: a gap they are drawn without would put the newest ones
+        // further out of view with each record.
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        // New records are followed while the list is at its end, as the Mac's: put there before
+        // the rows are drawn, for egui's own `stick_to_bottom` is a frame behind, and asks for
+        // no other.
+        let end = (lines.len() as f32 * ROW - body.height()).max(0.0);
+        let mut area = ScrollArea::vertical()
             .auto_shrink(false)
-            // New records are followed while the list is at its end, as the Mac's.
-            .stick_to_bottom(true)
-            .id_salt("log rows")
-            .show_rows(ui, ROW, lines.len(), |ui, range| {
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                for line in lines.get(range).unwrap_or_default() {
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-                    response
-                        .widget_info(|| WidgetInfo::labeled(egui::Role::Row, true, &line.message));
-                    let p = ui.painter();
-                    let colour = |time: bool| {
-                        if line.level == LogLevel::Error && !time {
-                            look.red
-                        } else {
-                            look.label
-                        }
-                    };
-                    // AppKit sets a row's text high in its row, not centred.
-                    let baseline = rect.top() + 10.5;
-                    let cells = [
-                        (line.time.as_str(), false, true),
-                        (strings::log_level(line.level), true, false),
-                        (line.kind, false, false),
-                        (line.message.as_str(), false, false),
-                    ];
-                    for ((text, strong, time), (l, r)) in cells.iter().zip(&columns) {
-                        let font = if *strong {
-                            super::theme::semibold(11.0)
-                        } else {
-                            egui::FontId::proportional(11.0)
-                        };
-                        let room = (r - l).max(0.0);
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            (*text).to_owned(),
-                            font.clone(),
-                            colour(*time),
-                        );
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-                        let galley = p.layout_job(job);
-                        let at = pos2(*l, baseline);
-                        let first = galley
-                            .rows
-                            .first()
-                            .and_then(|r| r.row.glyphs.first())
-                            .map_or(galley.size().y * 0.8, |g| g.pos.y);
-                        p.galley(pos2(at.x, at.y - first), galley, colour(*time));
-                    }
+            .id_salt("log rows");
+        if at_end {
+            // Past the end of the last frame's rows is no pull past the end, to spring back.
+            ui.spacing_mut().scroll.kinetic.rubber_band = false;
+            area = area.vertical_scroll_offset(end);
+        }
+        let shown = area.show_rows(ui, ROW, lines.len(), |ui, range| {
+            for line in lines.get(range).unwrap_or_default() {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Row, true, &line.message));
+                let message = columns.last().map_or(rect.left(), |(l, _)| *l);
+                if ui.ctx().pointer_hover_pos().is_some_and(|p| p.x >= message) {
+                    response.on_hover_text(&line.message);
                 }
-            });
+                let p = ui.painter();
+                let colour = |time: bool| {
+                    if line.level == LogLevel::Error && !time {
+                        look.red
+                    } else {
+                        look.label
+                    }
+                };
+                // AppKit sets a row's text high in its row, not centred.
+                let baseline = rect.top() + 10.5;
+                let cells = [
+                    (line.time.as_str(), false, true),
+                    (strings::log_level(line.level), true, false),
+                    (line.kind, false, false),
+                    (line.message.as_str(), false, false),
+                ];
+                for ((text, strong, time), (l, r)) in cells.iter().zip(&columns) {
+                    let font = if *strong {
+                        super::theme::semibold(11.0)
+                    } else {
+                        egui::FontId::proportional(11.0)
+                    };
+                    let room = (r - l).max(0.0);
+                    let mut job = egui::text::LayoutJob::simple_singleline(
+                        (*text).to_owned(),
+                        font.clone(),
+                        colour(*time),
+                    );
+                    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                    let galley = p.layout_job(job);
+                    let at = pos2(*l, baseline);
+                    let first = galley
+                        .rows
+                        .first()
+                        .and_then(|r| r.row.glyphs.first())
+                        .map_or(galley.size().y * 0.8, |g| g.pos.y);
+                    p.galley(pos2(at.x, at.y - first), galley, colour(*time));
+                }
+            }
+        });
+        at_end = shown.state.clamped_offset().y >= end - 0.5;
     });
+    view.win.status.log_at_end = at_end;
 
     // Empty Log, the least level shown, Refresh.
     let foot = Rect::from_min_size(
@@ -400,16 +444,26 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                 },
             );
             refresh = Button::new(strings::LOG_REFRESH).show(ui).clicked();
+            if !notes.is_empty() {
+                let room = ui.available_width();
+                controls::label(
+                    ui,
+                    &notes.join("  "),
+                    controls::font(Size::Regular),
+                    look.label_dim,
+                    Some(room),
+                );
+            }
         });
     });
     view.win.status.least_level = least;
     if clear {
-        view.win.status.cleared_up_to = view
-            .doc
-            .store
-            .log
-            .back()
-            .map_or(view.win.status.cleared_up_to, |(seq, _)| *seq);
+        let store = &view.doc.store;
+        let newest = store.log.back().map_or(0, |(seq, _)| *seq);
+        let state = &mut view.win.status;
+        state.cleared_up_to = state.cleared_up_to.max(newest);
+        state.log_dropped = 0;
+        state.tail_failed = false;
     }
     if refresh {
         ask_tail(view);

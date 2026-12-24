@@ -4,7 +4,7 @@
 //! category, and the edits that put them there. A property is offered when the copied cue has
 //! it and every selected cue can take it.
 
-use openlab_core::{Command, Cue, CueKind, CueProperty, Medium, Workspace};
+use openlab_core::{BuiltInFadeShape, Command, Cue, CueKind, CueProperty, Medium, Workspace};
 use serde_json::{Map, Value};
 
 use crate::cues;
@@ -156,7 +156,13 @@ impl Prop {
             Category::Geometry if self == Self::FadeGeometry => same("fade"),
             Category::Geometry => picture(from) && picture(to),
             Category::Text => same("text"),
-            Category::Fade if self == Self::BuiltInFades => file(from) && file(to),
+            // A sound cue's built-in shape and a Fade's go to each other; a Video cue's built-in
+            // fades have no shape of their own, so a Fade's has nothing to go to there.
+            Category::Fade if self == Self::BuiltInFades => {
+                (file(from) || from == "fade")
+                    && (file(to) || to == "fade")
+                    && !(from == "fade" && to == "video")
+            }
             Category::Fade => same("fade"),
             Category::Mode => same("group"),
             Category::LoadTime => same("load"),
@@ -510,6 +516,12 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
         Prop::FadeCurve => kind_fields(&["curve"]),
         Prop::FadeMode => kind_fields(&["mode"]),
         Prop::FadeStopTarget => kind_fields(&["stop_target_when_done"]),
+        Prop::BuiltInFades
+            if matches!(source.kind, CueKind::Fade { .. })
+                || matches!(cue.kind, CueKind::Fade { .. }) =>
+        {
+            fade_shape(source, cue)
+        }
         // A Video cue's built-in fades have lengths and curves but no shape of their own.
         Prop::BuiltInFades if matches!(cue.kind, CueKind::Audio { .. }) => {
             kind_fields(&["fade_in", "fade_out", "fade_shape"])
@@ -552,6 +564,33 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             _ => None,
         },
     }
+}
+
+/// A Fade's rising and falling shapes as an Audio cue's built-in ones (not locked to its trims,
+/// its fades' lengths kept) or another Fade's curve, or an Audio cue's built-in shapes as a
+/// Fade's, which keeps its own level scale. None when the source has no shape of its own.
+fn fade_shape(source: &Cue, cue: &Cue) -> Option<Command> {
+    cues::change(cue, |to| match (&source.kind, to) {
+        (CueKind::Fade { curve: from, .. }, CueKind::Fade { curve, .. }) => *curve = from.clone(),
+        (CueKind::Fade { curve, .. }, CueKind::Audio { fade_shape, .. }) => {
+            *fade_shape = Some(Box::new(BuiltInFadeShape {
+                rising: curve.rising.clone(),
+                falling: curve.falling.clone(),
+                lock: false,
+            }));
+        }
+        (
+            CueKind::Audio {
+                fade_shape: Some(shape),
+                ..
+            },
+            CueKind::Fade { curve, .. },
+        ) => {
+            curve.rising = shape.rising.clone();
+            curve.falling = shape.falling.clone();
+        }
+        _ => {}
+    })
 }
 
 /// The first copied cue, if the text is cues.

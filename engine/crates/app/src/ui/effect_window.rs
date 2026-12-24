@@ -323,49 +323,50 @@ fn set_on(view: &mut View<'_>, of: Holder, effect: EffectId, value: bool) {
     view.edit(of.edit(edit));
 }
 
-/// Takes what is typed in `open`'s window, saying why when it cannot be.
-fn commit(view: &mut View<'_>, open: &mut Open) {
-    let Some((key, text)) = open.draft.take() else {
-        return;
-    };
-    let Some(now) = shown(view, open.of, open.effect) else {
-        return;
-    };
-    let Some((min, max, unit, kind)) = now.effect.kind().and_then(|kind| {
+/// Takes what is typed in `open`'s window, saying why when it cannot be. A refusal its
+/// window alone shows is given back, for where that window is not seen or is about to go.
+fn commit(view: &mut View<'_>, open: &mut Open) -> Option<String> {
+    let (key, text) = open.draft.take()?;
+    let now = shown(view, open.of, open.effect)?;
+    let (min, max, unit, kind) = now.effect.kind().and_then(|kind| {
         let specs = specs_of(view, open.of, kind);
         let spec = specs.iter().find(|s| s.key == key.as_str())?;
         let (min, max, unit) = effects::limits(&spec.range)?;
         Some((min, max, unit, kind))
-    }) else {
-        return;
-    };
+    })?;
     let was = effects::number(&now.effect, &key);
     if text == effects::text(was, unit) || now.locked {
-        return;
+        return None;
     }
     let Some(value) = effects::typed(&text, unit) else {
         let why = words::not_a_number(&words::param(kind, &key));
-        match open.of.medium() {
-            Medium::Sound => open.message = Some(why),
-            Medium::Picture => view.out.push(Do::Refuse(why)),
+        if open.of.medium() == Medium::Picture {
+            view.out.push(Do::Refuse(why));
+            return None;
         }
-        return;
+        view.win.refusals += 1;
+        open.message = Some(why.clone());
+        return Some(why);
     };
     open.message = None;
     let value = ParamValue::Number(value.clamp(min, max));
     change(view, open.of, open.effect, &[(key, value)], None);
+    None
 }
 
-/// Takes what is typed in every window, before something that must have it.
+/// Takes what is typed in every window, before something that must have it. The footer says a
+/// refusal too: it holds that thing back, and the effect's window may go before it is read.
 pub fn commit_now(view: &mut View<'_>) {
     let mut windows = std::mem::take(&mut view.win.effect_windows.open);
     for open in &mut windows {
-        commit(view, open);
+        let why = commit(view, open);
+        view.out.extend(why.map(Do::Say));
     }
     view.win.effect_windows.open = windows;
     let mut held = std::mem::take(&mut view.win.effect_windows.panel);
     for open in &mut held {
-        commit(view, open);
+        let why = commit(view, open);
+        view.out.extend(why.map(Do::Say));
     }
     view.win.effect_windows.panel = held;
 }
@@ -432,8 +433,9 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
             contents(ui, view, open, kind);
         });
         if !stays {
-            // What is typed is taken as the window closes.
-            commit(view, open);
+            // What is typed is taken as the window closes, which cannot say a refusal any more.
+            let why = commit(view, open);
+            view.out.extend(why.map(Do::Say));
         }
         stays
     });

@@ -39,12 +39,13 @@ impl State {
 
 /// A number's field takes drags: up raises it, down lowers it, by `dragged` of the cue as it was at
 /// the press and the points moved up. A press that does not move edits its text, all of it
-/// selected; so does one made while another field is typed in, which ends that typing.
+/// selected; so does one made while another field is typed in, which ends that typing. `name` is
+/// its tooltip.
 pub fn number(
     ui: &Ui,
     view: &mut View<'_>,
     chosen: Chosen<'_>,
-    field: &Response,
+    (field, name): (&Response, &str),
     dragged: impl Fn(&CueKind, f64) -> CueKind,
 ) {
     if !ui.is_enabled() || field.has_focus() {
@@ -53,7 +54,7 @@ pub fn number(
     }
     let id = field.id.with("drag");
     let over = ui.interact(field.rect, id, Sense::click_and_drag());
-    let over = over.on_hover_cursor(CursorIcon::Text);
+    let over = over.on_hover_cursor(CursorIcon::Text).on_hover_text(name);
     if over.is_pointer_button_down_on()
         && ui.input(|i| i.pointer.primary_pressed())
         && view.win.inspector.draft.is_none()
