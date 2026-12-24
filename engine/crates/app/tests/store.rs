@@ -447,10 +447,10 @@ fn the_warnings_list_coalesces_repeats_and_devices() {
     assert_eq!(all.len(), 5, "{titles:?}");
 }
 
-/// A display that cannot keep up is one row of the workspace's however often it comes; effects
-/// not drawn for one cue are that cue's row. The words are the app's, never the engine's.
+/// Effects not drawn for a cue are that cue's rows, one for each reason however often it comes. The
+/// words are the app's, never the engine's.
 #[test]
-fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
+fn video_effects_not_drawn_are_rows_of_their_cue() {
     use openlab_app::ui::warnings::rows;
     let (mut held, ..) = small_show();
     let first = held.workspace().cue_lists[0].cues[0].id;
@@ -464,12 +464,13 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
             "are off because the video output failed",
         ),
         ("video_effects_failed", "are not all drawn"),
+        (
+            "video_effects_overloaded",
+            "The graphics card cannot keep up",
+        ),
     ];
     let mut changes: Vec<_> = own.iter().map(|(c, _)| notice(c, Some(first))).collect();
-    changes.extend([
-        notice("video_effects_overloaded", None),
-        notice("video_effects_overloaded", None),
-    ]);
+    changes.push(notice("video_effects_overloaded", Some(first)));
     runtime(&mut held, changes);
     let all = rows(&held);
     let of = |words: &str| -> Vec<Option<openlab_core::CueId>> {
@@ -478,7 +479,6 @@ fn an_overload_of_video_effects_is_one_workspace_row_and_a_cues_own_are_its() {
             .map(|r| r.cue)
             .collect()
     };
-    assert_eq!(of("A display cannot keep up"), [None], "{all:?}");
     for (code, words) in own {
         assert_eq!(of(words), [Some(first)], "{code}: {all:?}");
     }

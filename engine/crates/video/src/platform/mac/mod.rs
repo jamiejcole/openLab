@@ -63,12 +63,13 @@ use crate::host::{
     EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
     Platform, Presented, Refresh, write_all,
 };
+use crate::load::{CardTimes, target_key};
 use crate::monitor_layout::Frame;
 use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
-use crate::platform::paint::{OnShow, target_key};
+use crate::platform::paint::OnShow;
 use crate::platform::pictures::{self, Shown};
 use openlab_core::stage_link::{Line, read_line};
 
@@ -426,6 +427,10 @@ impl Platform for Mac {
 
     fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
         (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
+    }
+
+    fn take_card_times(&mut self) -> CardTimes {
+        (self.gpu.as_mut()).map_or_else(|_| CardTimes::default(), |g| g.painter.take_times())
     }
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {

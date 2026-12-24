@@ -11,10 +11,11 @@ use std::rc::{Rc, Weak};
 use openlab_core::{Crop, FillStyle, Orientation, Pair, RouteScaling, StageId, VideoGeometry};
 
 use super::native::{Gpu, Texture};
-use super::paint::{Colour, Graphics, Item, OnShow, Painter, Plan, TextureFormat, target_key};
+use super::paint::{Colour, Graphics, Item, OnShow, Painter, Plan, TextureFormat};
 use super::pictures::{self, Shown, given};
 use crate::effects::{BlendMode, Chain, Effect, Range, Screen, Shape, TintMode, ranges as r};
 use crate::host::{CuePicture, Layer, LayerBlend, Picture, PictureEvent, Placement};
+use crate::load::target_key;
 
 mod area;
 

@@ -7,6 +7,8 @@
 //! read a pixel's surroundings (`area`). An effect at its neutral values becomes none, so it
 //! leaves the picture bit for bit.
 
+use crate::load::Shed;
+
 use super::area::{Area, Areas, BlurShape};
 use super::blend::{BlendMode, unit};
 
@@ -566,6 +568,43 @@ impl Chain {
         }
     }
 
+    /// The same without what `shed` leaves out. A key and a shutter stay, and so do the
+    /// operations before a key: another colour there would show what it takes out.
+    pub fn shed(self, shed: Shed) -> Self {
+        if shed == Shed::Nothing {
+            return self;
+        }
+        let mut out = self.without_areas();
+        if shed >= Shed::Colours {
+            let all = self.ops(0, self.bytes.count as usize);
+            let is = |op: &OpBytes, code: f32| op.head.first() == Some(&code);
+            let key = all.ops.iter().rposition(|op| is(op, KEY));
+            let kept = (all.ops.iter().enumerate())
+                .filter(|(at, op)| key.is_some_and(|key| *at <= key) || is(op, SHUTTER));
+            let (mut ops, mut count) = ([OpBytes::default(); MAX_EFFECTS], 0u8);
+            for (slot, (_, op)) in ops.iter_mut().zip(kept) {
+                *slot = *op;
+                count += 1;
+            }
+            out.bytes.ops = ops;
+            out.bytes.count = f32::from(count);
+        }
+        if shed >= Shed::Blend {
+            out = out.unblended();
+        }
+        out
+    }
+
+    /// Whether it has, with its values as they are, what `kind` alone leaves out.
+    pub fn costs(&self, kind: Shed) -> bool {
+        match kind {
+            Shed::Nothing => false,
+            Shed::Areas => self.has_areas(),
+            Shed::Colours => self.shed(Shed::Colours).bytes.count < self.bytes.count,
+            Shed::Blend => self.blends(),
+        }
+    }
+
     pub(super) fn areas(&self) -> Vec<(usize, Area)> {
         let all = self.areas.iter().flatten();
         all.map(|(before, area)| (usize::from(*before), *area))
@@ -954,6 +993,49 @@ mod tests {
         });
         assert_eq!(blue.apply([0.0, 0.0, 1.0, 1.0], MID), [0.0; 4]);
         assert_eq!(blue.apply([0.0, 1.0, 0.0, 1.0], MID), [0.0, 1.0, 0.0, 1.0]);
+    }
+
+    /// What goes for the graphics card's sake never shows what a key or a shutter hides: both stay,
+    /// with the colours the key works on.
+    #[test]
+    fn what_is_shed_never_uncovers_what_a_key_or_a_shutter_hides() {
+        let key = Effect::Key {
+            screen: Screen::Green,
+            threshold: 0.2,
+            softness: 0.1,
+            spill: 1.0,
+        };
+        let shutter = Effect::Shutter {
+            shape: Shape::Rectangle,
+            left: 0.5,
+            right: 0.0,
+            top: 0.0,
+            bottom: 0.0,
+            softness: 0.0,
+        };
+        let (lift, dim) = (
+            Effect::Gamma { power: 0.5 },
+            Effect::Exposure { stops: -1.0 },
+        );
+        let blur = Effect::Blur {
+            shape: BlurShape::Box,
+            radius: 5.0,
+        };
+        let whole = Chain::new(&[lift, blur, key, dim, shutter, dim], BlendMode::Add);
+        assert_eq!(whole.shed(Shed::Nothing), whole);
+        let without = whole.shed(Shed::Areas);
+        assert!(!without.needs_room() && without.blends());
+        assert!(without.costs(Shed::Colours));
+        let colours = whole.shed(Shed::Colours);
+        assert_eq!(colours, Chain::new(&[lift, key, shutter], BlendMode::Add));
+        assert!(!colours.costs(Shed::Colours) && colours.costs(Shed::Blend));
+        let all = whole.shed(Shed::Blend);
+        assert_eq!(all, Chain::new(&[lift, key, shutter], BlendMode::Normal));
+        assert!(
+            Chain::new(&[blur, dim], BlendMode::Add)
+                .shed(Shed::Blend)
+                .is_plain()
+        );
     }
 
     #[test]

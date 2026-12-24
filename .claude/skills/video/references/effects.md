@@ -38,12 +38,25 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - The textures depend on size and kinds, never on values: a Fade or drag makes none (test). The picture is seated in them where the spill has most room (`seat`), and what has none is cut (Q1915). Only a picture whose last effect of these is a wide blur is drawn at a further halving instead (`blurred_away`): a shadow or a glow must never cost the picture itself detail.
 - No side is wider than the card takes (`Graphics::widest`: 16384 on every Mac, 8192 on Direct3D 10 cards). `make` refuses only what is over the largest picture, so no plain picture meets this; Metal ends the process over a wider one.
 - A glow or shadow up to a radius of 1.33 is one pass over a square of the picture; a wider one runs on halved copies, so it needs no third full-size texture (sharpen has one). With a shadow, full HD takes two of 2560 x 1720 and the halved ones, 4K two of 4480 x 2800 (half of the bound in all), 4096 x 4096 two of 4352 x 4352 (three quarters): test `a_4k_shadow_leaves_room_for_a_blended_cue`.
-- One picture's textures leave a 4K display's blend its two (`MOST_PIXELS`). A larger picture is worked on at exactly the size it is shown, in textures of the next sixteenth so that a faded scale seldom changes them; only what is still too large is halved (test `a_photo_larger_than_its_stage_*`).
+- One picture's textures leave a 4K display's blend its two (`MOST_PIXELS`). A larger picture is worked on at exactly the size it is shown, in textures of the next sixteenth so that a faded scale seldom changes them, up to the most sixteenths there is room for: scaled up further it stays at that size and never drops to half of it (tests `a_photo_larger_than_its_stage_*`, `a_large_photo_scaled_up_*`).
 - Room: each picture's are one entry of the blends' order (`Blend` by `picture_key`), the show's before its blend modes, with the same bound, giving way and telling. `Kept::of` keeps them for that picture. All or none of a picture's; without, `Chain::without_areas`.
 - Once a frame for all outputs: `Painter::made`, emptied by `prepare`. A plan's passes count as run only once its draw is `sent`; the next output's plan has them again otherwise.
 - Drawn: the picture's quad turned to the texture (`QuadBytes::of_worked`), grown by the spill in its own plane; not grown when any side is cropped.
 - 8-bit textures: each pass rounds, and the Rust passes (`effects::reference`, tests only) round alike, so pixels are held to 2/255 of them.
 - Tests: `effects/area_tests.rs`, `platform/effect_tests/area.rs`, `video_cues.rs` (`checklist_19_*`, `sharpen_on_*`, `bloom_on_*`, `a_drop_shadow_*`).
+
+## A graphics card that cannot keep up (`load.rs`, `Host::relieve`; Q1960 to Q1963)
+- Measured: the time the card itself says each draw took (`Graphics::times`: a Metal command buffer's GPU times; Direct3D time stamps in a disjoint query, read with no flush and no wait), kept by the `Painter` with what was drawn on and when it was sent, taken by `Platform::take_card_times`. Draws that overlap on the card count once.
+- What is on show needs the sum over the displays of the least of each one's last 3 draws, as a share of its frame (a 60th of a second, or longer on a slower display): they share the card. A frame a display skipped tells nothing. Monitor windows skip frames by themselves, so they count only where no display is drawn (the auditions' stage host).
+- Too much is over 0.9 for 250 ms, draw after draw (`Load::step`). One step then goes, all is measured afresh from the draws sent after it, and so on:
+  - to twice the card's time, one cue's; past that every cue's of that kind;
+  - a display that skipped every frame for 1 s (`STARVED`) while the card is busy (too much by its last draws, or one unfinished for 100 ms): everything of every cue. Its 3 s to failing (`SKIP_LIMIT`) then begin again, as the card still has draws with them to finish; only when something went, so never without end. A display skipping with an idle card (asleep, going) takes no effects.
+- The order (`load::choose`), fixed: first the effects of a pixel's surroundings (`Shed::Areas`), cue by cue; then those of single pixels (`Colours`); in each, auditions before the show, then the lowest cue first (stage stack, then the cue's place on it). A blend mode (`Blend`) goes only for a display that skipped for 1 s: as Normal the cue would cover what is below it.
+- Never: a key and a shutter, which hide what must not be seen, and the operations before a key in the list, which it works on. What is left of a cue then is one draw at a bounded cost.
+- Only cues seen on some output (opacity over 0) whose values cost something now, and only once what draws effects is built.
+- Once gone they stay off for that cue's run (`Pic::shed`), through a pause, a loop, an edit and a faster card: no flicker. A new run has them again. One exception: a stage host started again after a crash leaves out only what goes first of such a cue (`Shed::first`), and measures again before more goes, as the rest may do no harm on its own.
+- Everything else of the picture (opacity, geometry, its place in time, ramps) is untouched, and nothing waits: `relieve` runs before a frame is planned, in `apply`. The textures of passes that went are let go by the next `prepare`.
+- Tests: `load.rs` (virtual time), `host.rs` (`a_card_that_cannot_keep_up_*`, `effects_that_cost_nothing_*`, `heavy_effects_go_*`), `chain.rs` `what_is_shed_*`, `paint.rs` `the_graphics_card_says_*` (a real card), engine `an_overload_is_told_*`.
 
 ## The engine side (`engine/src/stage.rs`, `control/pictures/effects.rs`, `control/pictures.rs`)
 - A picture's `look` is part of its `load`: `Effects::drawable` and the blend mode (`drawn_look`). `follow_picture_geometry` compares and sends it with the geometry after every edit, for loaded, playing, held-back and preview pictures; a picture opened ahead is put right as its run takes it. The cue engine's `SetEffects` and `SwitchEffect` of a picture therefore send nothing.
@@ -57,10 +70,16 @@ The model, maths, ranges, packing, shader and drawing of video effects and blend
 - A look counts while its picture is up: until its stop's fade ends and `GONE_FOR` more, so plain pictures left alone are never put down to effects. A stage host stopped for flooding, its version or no `hello` is no hang.
 - None of it counts a stop an audition may be why of (`by_guest`; `references/auditions.md`, Crashes).
 - `Stopped { crashed }` is false when the crash is theirs: no picture is a suspect for it. After `MAX_UNBUILT` it may be either's, so the pictures stay suspects.
-- `effects_status` is kept (`StageEffects`, `Live::plain`) and told by `tell_effects_not_drawn` each tick: once a run for each reason, an overload once for all the pictures it hits and every GO until they are drawn again or the show is opened again; codes `video_effects_unavailable`, `_off`, `_overloaded`, `_failed`. Changes for the whole stage host have a log line within the report budget. No start waits for any of it.
+- `effects_status` is kept (`StageEffects`, `Live::plain`) and told by `tell_effects_not_drawn` each tick: once a run for each reason, on the cue; an overload is kept in the picture's `load` (`shed`) instead, so that a stage host started later gets it; codes `video_effects_unavailable`, `_off`, `_overloaded`, `_failed`. Changes for the whole stage host have a log line within the report budget. No start waits for any of it.
 - The apps' tabs: skill `mac-app`, `references/effects.md`; skill `windows-app`.
 - Tests: engine `tests/control/video_effects.rs` (a shell stand-in for the stage host, its link read back; runs on Linux).
 
+## The Direct3D tests on Linux
+- `cargo test -p openlab-video --lib --target x86_64-pc-windows-gnu --no-run` (mingw-w64), then the test's `.exe` under Wine with a virtual X display (Xvfb), Mesa's software OpenGL, an `XDG_RUNTIME_DIR` that exists, and Microsoft's own `d3dcompiler_47.dll` in the prefix's `system32` with `WINEDLLOVERRIDES=d3dcompiler_47=n`: Wine's cannot compile the shaders. `effect_tests` and `paint::tests` run; `a_picture_with_an_effect_too_small_to_see_*` fails there by a rounding of its scaled YCoCg.
+- Metal: `cargo check -p openlab-video --lib --bins --features test-support --target aarch64-apple-darwin` checks the types alone.
+
 ## Not proven
+- The bounds of "A graphics card that cannot keep up" on real cards: a card that slows its clock while there is little to do reports longer draws.
+- An audition window of the auditions' own stage host takes the card's time too, which the show's then sees as its own draws taking longer.
 - The passes of blur, sharpen, bloom and shadow on Metal, and what they cost on old graphics (counted: at most 100 texels read for each pixel of the texture, whatever the radius; far fewer at wide ones).
 - On a real Windows graphics card: CI draws with WARP only.

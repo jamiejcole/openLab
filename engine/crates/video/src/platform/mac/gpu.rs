@@ -25,6 +25,8 @@ use openlab_core::video_probe::MAX_VIDEO_PIXELS;
 
 use crate::effects::{self, AreaBytes, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
+#[cfg(feature = "test-support")]
+use crate::load::target_key;
 use crate::platform::building::Building;
 use crate::platform::paint::{
     self, BlendBytes, Clip, CoveredQuad, Graphics, Item, MeshBytes, OnShow, Painter, QuadBytes,
@@ -126,6 +128,10 @@ impl Graphics for Device {
             fence.status(),
             MTLCommandBufferStatus::Completed | MTLCommandBufferStatus::Error
         )
+    }
+
+    fn times(fence: &Self::Fence) -> Option<(f64, f64)> {
+        Some((fence.GPUStartTime(), fence.GPUEndTime()))
     }
 
     fn empty(&self, width: usize, height: usize, format: TextureFormat) -> Result<Texture, String> {
@@ -777,7 +783,7 @@ impl Gpu {
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
             .ok_or("could not create the probe buffer")?;
         self.painter.draw_on("probe");
-        let shown = (paint::target_key("probe"), (w as u32, h as u32), layers);
+        let shown = (target_key("probe"), (w as u32, h as u32), layers);
         self.prepare(&[shown], pictures);
         let cb = self.draw(&target, layers, guides, see_through, pictures)?;
         let blit = cb
@@ -799,6 +805,7 @@ impl Gpu {
             );
         }
         blit.endEncoding();
+        self.painter.sent(cb.clone());
         cb.commit();
         cb.waitUntilCompleted();
         if let Some(e) = cb.error() {

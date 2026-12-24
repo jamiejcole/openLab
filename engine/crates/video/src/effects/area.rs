@@ -4,7 +4,8 @@
 //! draw them into textures of the picture's own, and how large those are.
 //!
 //! The picture is worked on at its own pixels, or at the nearest halving of them that is no
-//! smaller than where it lands (one too large for that, at just the size it lands on), with room around it for what an effect spills past its edge. A
+//! smaller than where it lands (one too large for that, at just the size it lands on, or the largest
+//! there is room for), with room around it for what an effect spills past its edge. A
 //! wide kernel is run on a halved copy, so no pass reads more than a bounded number of texels
 //! whatever the radius: the copy is brought back by a cubic (Catmull-Rom) that spreads nothing, and
 //! what the halvings blur by themselves is taken off the kernel, so the width of the blur is the
@@ -179,8 +180,8 @@ impl Layout {
         if whole.fits(chain) {
             return whole;
         }
-        // As large as it is shown, in textures of the next sixteenth: a scale that is faded needs
-        // others only now and then.
+        // As large as it is shown, or as there is room for, in textures of whole sixteenths of it:
+        // a scale that is faded needs others only now and then, and none past the largest.
         let of = |landed: f64, own: u32| landed / f64::from(own);
         let shown = of(landed[0], picture.0).max(of(landed[1], picture.1));
         let shown = if shown > 0.0 { shown.min(1.0) } else { 1.0 };
@@ -188,14 +189,14 @@ impl Layout {
             let side = |own: u32| ((f64::from(own) * by).round() as u32).clamp(1, own);
             (side(picture.0), side(picture.1))
         };
-        let (mut picture, mut most) = (scaled(shown), scaled((shown * 16.0).ceil() / 16.0));
+        let mut sixteenths = (shown * 16.0).ceil().max(1.0);
         loop {
-            let layout = Self::around(chain, native, picture, most, limit);
-            if layout.fits(chain) || most == (1, 1) {
+            let most = sixteenths / 16.0;
+            let layout = Self::around(chain, native, scaled(shown.min(most)), scaled(most), limit);
+            if layout.fits(chain) || sixteenths <= 1.0 {
                 return layout;
             }
-            let half = |(w, h): (u32, u32)| (halved(w, 1), halved(h, 1));
-            (picture, most) = (half(picture), half(most));
+            sixteenths -= 1.0;
         }
     }
 

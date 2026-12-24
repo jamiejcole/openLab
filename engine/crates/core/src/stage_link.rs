@@ -33,7 +33,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 29;
+pub const LINK_VERSION: u32 = 31;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -137,6 +137,11 @@ pub enum ToStage {
         /// among them. Absent: normal and none.
         #[serde(default, skip_serializing_if = "PictureLook::is_plain")]
         look: PictureLook,
+        /// A stage host said of this run that the graphics card could not keep up with its look
+        /// (`effects_status`, `overloaded`): one started since leaves out from the first frame
+        /// what goes first of it, and does not say so again.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shed: bool,
     },
     /// Which of these fonts (PostScript names) this machine does not have, answered by `fonts`
     /// with the same names. Asked for the fonts Text cues name.
@@ -661,7 +666,8 @@ pub enum FromStage {
     /// Whether pictures can be drawn with their blend modes and effects (VID-10): of the whole
     /// stage host (no `picture`), or of one picture. A stage host whose `hello` has `effects`
     /// says `drawn` or `unavailable` of itself once it has built what draws them, and a crash
-    /// before that counts as the building's; after that, sent when it changes.
+    /// before that counts as the building's; after that, sent when it changes. `overloaded` is
+    /// always of one picture, once for each.
     EffectsStatus {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         picture: Option<u64>,
@@ -878,7 +884,8 @@ pub enum EffectsState {
     Drawn,
     /// They cannot be built or held here: pictures are drawn plain.
     Unavailable,
-    /// Left out while a display skips frames: pictures are drawn plain until `drawn`.
+    /// The graphics card cannot keep up: some or all of the picture's are left out until it goes.
+    /// A key and a shutter never are.
     Overloaded,
 }
 
@@ -1314,6 +1321,11 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
             _ => Ok(()),
         },
         FromStage::EffectsStatus {
+            picture: None,
+            state: EffectsState::Overloaded,
+            ..
+        } => Err(LinkError::Invalid("an overload of no picture")),
+        FromStage::EffectsStatus {
             reason: Some(why), ..
         } if !message_ok(why) => Err(LinkError::Invalid("bad effects reason")),
         FromStage::Log { message, .. } if !message_ok(message) => {
@@ -1435,6 +1447,7 @@ mod tests {
             geometry: VideoGeometry::default(),
             text: Some(Box::new(text)),
             guest: false,
+            shed: false,
         };
         assert!(decode_to_stage(encode(&load(good.clone(), "")).unwrap().as_bytes()).is_ok());
         let bad = [
@@ -1538,6 +1551,7 @@ mod tests {
             geometry: VideoGeometry::default(),
             text: Some(Box::new(text)),
             guest: false,
+            shed: false,
         };
         let line = encode(&load(good.clone())).unwrap();
         assert_eq!(
@@ -1753,6 +1767,7 @@ mod tests {
                 geometry: VideoGeometry::default(),
                 text: None,
                 guest: true,
+                shed: true,
             },
             ToStage::Load {
                 look: Default::default(),
@@ -1764,6 +1779,7 @@ mod tests {
                 geometry: VideoGeometry::default(),
                 text: Some(Box::new(TextPicture::of(&TextStyle::default()).unwrap())),
                 guest: false,
+                shed: false,
             },
             ToStage::CheckFonts {
                 fonts: vec!["Helvetica-Bold".into(), "Zapfino".into()],
@@ -2925,6 +2941,14 @@ mod tests {
         assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);
         let long = line.replace("no memory", &"x".repeat(MAX_TEXT_BYTES + 1));
         assert!(decode_from_stage(long.as_bytes()).is_err());
+        let overload = |picture| FromStage::EffectsStatus {
+            picture,
+            state: EffectsState::Overloaded,
+            reason: None,
+        };
+        let read = |m: &FromStage| decode_from_stage(encode(m).unwrap().as_bytes());
+        assert_eq!(read(&overload(Some(1))).unwrap(), overload(Some(1)));
+        assert!(read(&overload(None)).is_err(), "always of one picture");
     }
 
     /// `hello` has blend modes and effects on unless it says otherwise, and says nothing when on.

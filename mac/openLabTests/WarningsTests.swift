@@ -240,27 +240,22 @@ final class WarningsTests: XCTestCase {
         XCTAssertFalse(side.rows.contains { $0.cue == rain || $0.title.contains(why) }, "\(side.rows)")
     }
 
-    /// A display that cannot keep up is one entry of the whole workspace, in our words, however many cues play
-    /// without their effects; the reasons that are a cue's own are on that cue. None shows the engine's text.
-    func testAnOverloadIsOneWorkspaceEntryAndEffectsNotDrawnForACueAreThatCues() async throws {
+    /// Effects not drawn for a cue are that cue's entries in our words, one for each reason however often it comes.
+    /// None shows the engine's text.
+    func testEffectsNotDrawnForACueAreThatCuesEntries() async throws {
         try await make()
-        let own = ["video_effects_unavailable", "video_effects_off", "video_effects_failed"]
-        let overload =
-            #"{"type":"warning","warning":{"type":"notice","code":"video_effects_overloaded","message":"engine words"}}"#
+        let own = [
+            "video_effects_unavailable", "video_effects_off", "video_effects_failed", "video_effects_overloaded",
+        ]
         try runtime(
-            (own.map {
+            (own + ["video_effects_overloaded"]).map {
                 #"{"type":"warning","warning":{"type":"notice","code":"\#($0)","message":"engine words","cue":"\#(rain)"}}"#
-            } + [overload, overload]).joined(separator: ","))
-        let overloads = side.rows.filter {
-            ($0.title + $0.detail).contains(loc("warning.notice.video_effects_overloaded"))
-        }
-        XCTAssertEqual(overloads.count, 1)
-        XCTAssertNil(overloads.first?.cue, "the workspace's, not one cue's")
+            }.joined(separator: ","))
         for code in own {
             let text = loc("warning.notice.\(code)")
             XCTAssertFalse(text.hasPrefix("warning."), code)
-            let row = try XCTUnwrap(side.rows.first { ($0.title + $0.detail).contains(text) }, code)
-            XCTAssertEqual(row.cue, rain)
+            let rows = side.rows.filter { ($0.title + $0.detail).contains(text) }
+            XCTAssertEqual(rows.map(\.cue), [rain], code)
         }
         XCTAssertFalse(side.rows.contains { ($0.title + $0.detail).contains("engine words") })
     }

@@ -8,7 +8,8 @@
 #[cfg(all(test, feature = "test-support"))]
 use openlab_core::VideoGeometry;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::Hash;
+use std::time::{Duration, Instant};
 
 use openlab_core::stage_link::GridShade;
 use openlab_core::{Quad, RouteScaling, StageId, WarpVertex, quad};
@@ -19,6 +20,7 @@ use crate::effects::{AreaBytes, Chain, ChainBytes, Layout, Part, Pass as Step, S
 use crate::hap::Variant;
 use crate::host::EffectsEvent;
 use crate::host::{CuePicture, Guide, Layer, Picture, Placement, WHOLE_DISPLAY, grid_bars};
+use crate::load::{CardTimes, DrawTime, target_key};
 
 /// How a texture's pixels are stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +63,11 @@ pub trait Graphics {
     type Fence;
     /// Whether that draw is done with it, so the texture may be written again.
     fn done(fence: &Self::Fence) -> bool;
+    /// When the graphics card began and ended the draw of `fence`, which is done, in seconds of
+    /// its own clock; `None` where that is not known. Never waits.
+    fn times(_fence: &Self::Fence) -> Option<(f64, f64)> {
+        None
+    }
     /// A texture of `width` x `height` in `format`, its pixels not yet written.
     fn empty(
         &self,
@@ -942,15 +949,8 @@ enum Held {
     Layer((u32, u32)),
 }
 
-/// What is on show: each target with its key ([`target_key`]), its size and its layers.
+/// What is on show: each target with its key ([`crate::load::target_key`]), its size and its layers.
 pub type OnShow<'a> = (u64, (u32, u32), &'a [Layer]);
-
-/// What [`Painter::prepare`] and [`Painter::plan`] know a target by.
-pub fn target_key(target: impl Hash) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    target.hash(&mut hasher);
-    hasher.finish()
-}
 
 /// What a plan could not be made for want of. No conversion makes one of a graphics device's
 /// error, so whatever makes a texture has to say whose it is.
@@ -1032,7 +1032,9 @@ pub struct Painter<G: Graphics> {
     /// What is drawn on now ([`Painter::draw_on`]).
     target: u64,
     /// The draws the graphics card may still be busy with, numbered, oldest first.
-    sent: Vec<(u64, G::Fence)>,
+    sent: Vec<Sent<G::Fence>>,
+    /// Those done since [`Painter::take_times`] was last asked, the newest [`MAX_TIMES`].
+    times: Vec<(Instant, DrawTime)>,
     /// Draws sent so far.
     draws: u64,
     /// The pictures on show whose effects need passes.
@@ -1047,9 +1049,21 @@ pub struct Painter<G: Graphics> {
 const MAX_UNBLENDED: usize =
     openlab_core::stage_link::MAX_PICTURES + openlab_core::stage_link::GUEST_PICTURES;
 
+/// Most times of draws kept for [`Painter::take_times`]: more than one round of every output's.
+const MAX_TIMES: usize = 256;
+
+/// A draw given to the graphics card.
+struct Sent<F> {
+    number: u64,
+    /// What it was drawn on.
+    target: u64,
+    at: Instant,
+    fence: F,
+}
+
 /// Whether the graphics card is still busy with a draw of `sent` up to number `upto`.
-fn under_way<G: Graphics>(sent: &[(u64, G::Fence)], upto: u64) -> bool {
-    (sent.iter()).any(|(n, draw)| *n <= upto && !G::done(draw))
+fn under_way<G: Graphics>(sent: &[Sent<G::Fence>], upto: u64) -> bool {
+    (sent.iter()).any(|s| s.number <= upto && !G::done(&s.fence))
 }
 
 impl<G: Graphics> Painter<G> {
@@ -1078,6 +1092,7 @@ impl<G: Graphics> Painter<G> {
             tried: Vec::new(),
             target: 0,
             sent: Vec::new(),
+            times: Vec::new(),
             draws: 0,
             worked: Vec::new(),
             made: Vec::new(),
@@ -1093,10 +1108,49 @@ impl<G: Graphics> Painter<G> {
     /// `draw`, made from the last plan, is on its way to the graphics card, which holds every
     /// texture of the plan until it is done.
     pub fn sent(&mut self, draw: G::Fence) {
-        self.sent.retain(|(_, f)| !G::done(f));
+        self.let_go_done();
         self.draws += 1;
-        self.sent.push((self.draws, draw));
+        self.sent.push(Sent {
+            number: self.draws,
+            target: self.target,
+            at: Instant::now(),
+            fence: draw,
+        });
         self.made.append(&mut self.making);
+    }
+
+    /// Forgets the draws that are done, noting how long each took.
+    fn let_go_done(&mut self) {
+        let times = &mut self.times;
+        self.sent.retain(|s| {
+            let done = G::done(&s.fence);
+            if done && let Some((start, end)) = G::times(&s.fence) {
+                let draw = DrawTime {
+                    target: s.target,
+                    age: Duration::ZERO,
+                    start,
+                    end,
+                };
+                times.push((s.at, draw));
+            }
+            !done
+        });
+        let over = self.times.len().saturating_sub(MAX_TIMES);
+        self.times.drain(..over);
+    }
+
+    /// What the graphics card did since the last call.
+    pub fn take_times(&mut self) -> CardTimes {
+        self.let_go_done();
+        CardTimes {
+            done: (self.times.drain(..))
+                .map(|(sent, draw)| DrawTime {
+                    age: sent.elapsed(),
+                    ..draw
+                })
+                .collect(),
+            waiting: self.sent.first().map(|s| s.at.elapsed()),
+        }
     }
 
     /// Whether the plan that just failed waits only for draws the graphics card is still busy
@@ -2641,6 +2695,27 @@ mod tests {
             "between the lines: transparent"
         );
         assert!(see(&name).contains(&CYAN), "the name over nothing");
+    }
+
+    /// Each draw is timed by the graphics card itself, told once with what it was drawn on.
+    #[test]
+    #[cfg(feature = "test-support")]
+    fn the_graphics_card_says_how_long_a_draw_took_it() {
+        let mut gpu = Gpu::new().unwrap();
+        let mut ended = 0.0;
+        for _ in 0..3 {
+            let size = (1024, 1024);
+            (gpu.probe(size, &[], &[], &[[0.5; 2]], &mut given(|_, _| Ok(None)))).unwrap();
+            // The probe has waited for the draw.
+            let CardTimes { done, waiting } = gpu.painter.take_times();
+            assert_eq!((done.len(), waiting), (1, None), "{done:?}");
+            let took = done[0].end - done[0].start;
+            assert!(took > 0.0 && took < 10.0, "{took}");
+            assert!(done[0].start >= ended);
+            assert_eq!(done[0].target, target_key("probe"));
+            ended = done[0].end;
+        }
+        assert_eq!(gpu.painter.take_times(), CardTimes::default());
     }
 
     /// Draws stage-sized pictures over black on a stage of `stage` in a target of `target`,

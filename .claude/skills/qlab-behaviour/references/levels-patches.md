@@ -252,6 +252,10 @@ Q1912 | A drop shadow's angle is where it falls, 0 to the right and anticlockwis
 Q1913 | A shutter after a blur cuts by the picture's own edges, not those of the picture grown by the blur, so any shutter that does something cuts the spill too | assumed 2026-12-24 (searched: shutter after blur)
 Q1914 | With no graphics memory for blur, sharpen, bloom or shadow the cue plays without those alone, its other effects and blend mode kept, and is warned of once as in Q1754. They go before a picture does, and auditions' before the show's | assumed 2026-12-24 from Q1754
 Q1915 | A bloom or shadow never costs the picture detail seen, unless one of some 17 million pixels or more is shown at that size. Its spill is kept to 640 picture pixels along a side of the texture, both ends together (256 for a picture over 8 million pixels, more for a small one), the picture seated away from the shadow; what is past that is cut. A picture blurred wide in any case may be halved instead | assumed 2026-12-24 (openLab's own limit; nothing to match)
+Q1960 | When the graphics card cannot keep up, effects go before the picture suffers and the cue plays on with its opacity, geometry and place in time: first blur, sharpen, bloom and shadow, cue by cue from the lowest in the picture, then the effects of single pixels in the same order | assumed 2026-12-24 (#1006 flow 17; searched: dropped frames, performance, effects)
+Q1961 | A key and a shutter never go, nor what stands before a key in the list: they hide what the audience must not see | assumed 2026-12-24 (#1006 flow 17; nothing to match)
+Q1962 | A blend mode goes only when a display has shown nothing new for a second: drawn as Normal the cue would cover what is below it | assumed 2026-12-24 (differs from #1006's table, which had it go with the effects)
+Q1963 | What went stays off to the end of that cue's run, however fast the card is then (#1006's table had it come back after 5 s: that flickers); the next run has it again. Told once for each cue, as a warning on it and in the show log | assumed 2026-12-24
 
 ## Effects on patch outputs (AUD-16)
 

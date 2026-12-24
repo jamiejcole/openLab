@@ -431,7 +431,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows."
         }
         "video_effects_overloaded" => {
-            "A display cannot keep up, so cues play without their blend modes and video effects for now."
+            "The graphics card cannot keep up, so it plays without some or all of its video effects until it is started again."
         }
         "video_effects_unavailable" => {
             "The video output on this computer cannot draw blend modes and video effects, so it plays without its own."

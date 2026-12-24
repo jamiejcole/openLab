@@ -16,6 +16,7 @@ use openlab_core::stage_link::{
 use std::sync::Arc;
 
 use crate::effects::Chain;
+use crate::load::{self, CardTimes, Load, Shed, Shown, target_key};
 use crate::monitor_layout::{CLONE_STEP, Frame, Report, fit_frame};
 
 use openlab_core::{
@@ -557,6 +558,10 @@ struct Pic {
     chain: Chain,
     /// An audition's ([`CuePicture::guest`]).
     guest: bool,
+    /// What it goes without for the graphics card's sake, to the end of its run.
+    shed: Shed,
+    /// The engine knows that it does.
+    told_shed: bool,
     /// The operator was told that they are still being built ([`BUILD_LATE`]).
     told_unbuilt: bool,
     /// Its integrated fades, as its last play gave them.
@@ -874,7 +879,7 @@ impl Pic {
             pass: place.pass,
             opacity: stopping * faded,
             geometry: self.geometry_at(clock),
-            look: self.chain_at(clock),
+            look: self.chain_at(clock).shed(self.shed),
             guest: self.guest,
             at_refresh,
         })
@@ -1069,6 +1074,11 @@ pub trait Platform {
     /// [`EffectsEvent`]; an error here is one too.
     fn build_effects(&mut self) -> Result<(), String> {
         Err("this computer's openLab has no video output".into())
+    }
+    /// How long the graphics card took for what was drawn since the last call, and since when it
+    /// is busy; never waits for it. Nothing where that is not known.
+    fn take_card_times(&mut self) -> CardTimes {
+        CardTimes::default()
     }
     /// What became of drawing effects and blend modes since the last call.
     fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
@@ -1295,7 +1305,7 @@ pub struct Host<P: Platform> {
     deferring: bool,
     /// Monitor windows the engine asked for, by stage.
     monitors: BTreeMap<StageId, Monitor>,
-    /// The host's own clock for holding back monitor reports: when it was made.
+    /// The host's own clock, for holding back monitor reports and for `load`: when it was made.
     epoch: Instant,
     /// Test support: whether the operator's app is in front, in place of the platform's word.
     #[cfg(feature = "test-support")]
@@ -1313,6 +1323,8 @@ pub struct Host<P: Platform> {
     building: Option<Instant>,
     /// What was last told of them for every picture.
     effects_told: Option<EffectsState>,
+    /// How busy the graphics card is.
+    load: Load,
 }
 
 impl<P: Platform> Host<P> {
@@ -1346,6 +1358,7 @@ impl<P: Platform> Host<P> {
             build_due: false,
             building: None,
             effects_told: None,
+            load: Load::default(),
         }
     }
 
@@ -1432,6 +1445,7 @@ impl<P: Platform> Host<P> {
                 text,
                 look,
                 guest,
+                shed,
             } => {
                 self.drop_picture(picture);
                 if !self.stages.iter().any(|s| s.id == stage) {
@@ -1451,6 +1465,7 @@ impl<P: Platform> Host<P> {
                     };
                     match opened {
                         Ok(()) => {
+                            let chain = Chain::from(&look);
                             self.pics.insert(
                                 picture,
                                 Pic {
@@ -1461,9 +1476,15 @@ impl<P: Platform> Host<P> {
                                     stop: None,
                                     order: (u64::MAX, 0),
                                     geometry,
-                                    chain: Chain::from(&look),
+                                    chain,
                                     look,
                                     guest,
+                                    shed: if shed {
+                                        Shed::first(&chain)
+                                    } else {
+                                        Shed::Nothing
+                                    },
+                                    told_shed: shed,
                                     told_unbuilt: false,
                                     fades: PictureFades::NONE,
                                     ramps: BTreeMap::new(),
@@ -2543,6 +2564,83 @@ impl<P: Platform> Host<P> {
         Ok(())
     }
 
+    /// Leaves effects out, for the rest of their cues' runs, when the graphics card cannot draw
+    /// all that is on show (`load`), at `instant`, before the frame at `clock` is drawn. The
+    /// engine is told once of each cue. A display that showed nothing new for want of them going
+    /// gets its whole [`SKIP_LIMIT`] again: the card has draws under way with them yet.
+    fn relieve(&mut self, instant: Instant, clock: (u64, u32), out: &mut Vec<FromStage>) {
+        let times = self.platform.take_card_times();
+        let frame = |fps: u32| 1.0 / f64::from(if fps == 0 { 60 } else { fps.min(60) });
+        let mut on: Vec<(u64, f64)> = (self.displays.iter())
+            .filter(|d| self.presented.contains(&d.id))
+            .map(|d| (target_key(&d.id), frame(d.fps)))
+            .collect();
+        // Beside a display a monitor window skips frames by itself, and is none's reason to lose
+        // its effects.
+        if on.is_empty() {
+            let windows = (self.monitors.iter())
+                .flat_map(|(stage, m)| m.windows.iter().map(move |w| (*stage, w.id)));
+            on.extend(windows.map(|key: MonitorKey| (target_key(key), frame(0))));
+        }
+        let since = instant.saturating_duration_since(self.epoch);
+        self.load.take(since, times, &on);
+        // What is not built is not drawn, so it costs nothing.
+        if self.effects_told != Some(EffectsState::Drawn) {
+            return;
+        }
+        let starved = (self.skipping.values())
+            .map(|began| instant.saturating_duration_since(*began))
+            .max();
+        let Some(step) = self.load.step(since, starved) else {
+            return;
+        };
+        let shed = load::choose(step, &self.shown(clock));
+        if shed.is_empty() {
+            return;
+        }
+        for (picture, what) in shed {
+            let Some(p) = self.pics.get_mut(&picture) else {
+                continue;
+            };
+            p.shed = what;
+            if !std::mem::replace(&mut p.told_shed, true) {
+                out.push(FromStage::EffectsStatus {
+                    picture: Some(picture),
+                    state: EffectsState::Overloaded,
+                    reason: None,
+                });
+            }
+        }
+        self.load.shed(since);
+        for began in self.skipping.values_mut() {
+            *began = instant;
+        }
+    }
+
+    /// The cues seen on some output, the lowest first: by their stage's place, then by their own
+    /// on it.
+    fn shown(&self, clock: (u64, u32)) -> Vec<Shown> {
+        if !self.app_connected {
+            return Vec::new();
+        }
+        let mut stages: Vec<&StageOutput> = (self.stages.iter())
+            .filter(|s| {
+                self.stage_displays(s.id).next().is_some()
+                    || self.monitors.get(&s.id).is_some_and(|m| !m.closed)
+            })
+            .collect();
+        stages.sort_by_key(|s| s.stack);
+        (stages.iter())
+            .flat_map(|s| self.cues_on(s.id, clock))
+            .filter(|c| f64::from(c.opacity) * c.geometry.opacity > 0.0)
+            .map(|c| Shown {
+                picture: c.picture,
+                guest: c.guest,
+                look: c.look,
+            })
+            .collect()
+    }
+
     /// What every output would show at `now`: each route's state, the layers each display draws
     /// (bottom first: by stage stack, then region order) with the routes drawn there, and each
     /// open monitor's title and layer.
@@ -2674,6 +2772,7 @@ impl<P: Platform> Host<P> {
         let now = self.now();
         self.prune(now);
         self.pace(now, out);
+        self.relieve(Instant::now(), now, out);
         let Plan {
             mut states,
             on,
@@ -3391,6 +3490,8 @@ pub(crate) mod tests {
         fail_probes: u32,
         /// Each frame is skipped (no drawable), the window staying up.
         skip: bool,
+        /// What the graphics card did, not yet taken.
+        card: CardTimes,
         /// Presents asked for, drawn or not.
         presents: u32,
         /// Windows taken down.
@@ -3434,6 +3535,9 @@ pub(crate) mod tests {
         }
         fn take_effects_events(&mut self) -> Vec<EffectsEvent> {
             std::mem::take(&mut self.effects)
+        }
+        fn take_card_times(&mut self) -> CardTimes {
+            std::mem::take(&mut self.card)
         }
         fn display_clock(&mut self, display: &str) -> Refresh {
             self.refresh
@@ -3659,6 +3763,7 @@ pub(crate) mod tests {
                 geometry: VideoGeometry::default(),
                 text: None,
                 guest: false,
+                shed: false,
             },
         )
     }
@@ -4721,6 +4826,182 @@ pub(crate) mod tests {
         assert_eq!(told(&mut h, BUILD_LATE * 4), []);
     }
 
+    /// [`frames`] for a second.
+    fn a_second(h: &mut Host<Fake>, at: &mut Instant, share: f64) -> Vec<u64> {
+        frames(h, at, share, 60)
+    }
+
+    /// Draws so many frames from `at` on that need `share` of the graphics card on each display:
+    /// the pictures it tells of meanwhile.
+    fn frames(h: &mut Host<Fake>, at: &mut Instant, share: f64, count: u32) -> Vec<u64> {
+        let (frame, mut out) = (1.0 / 60.0, Vec::new());
+        for _ in 0..count {
+            let start = at.duration_since(h.epoch).as_secs_f64() + 1.0;
+            let draw = |d: &Display| crate::load::DrawTime {
+                target: target_key(&d.id),
+                age: std::time::Duration::from_secs_f64(frame),
+                start,
+                end: start + share * frame,
+            };
+            // One after the other on the card.
+            let done = (h.displays.iter().map(draw).enumerate())
+                .map(|(n, d)| crate::load::DrawTime {
+                    start: d.start + n as f64 * share * frame,
+                    end: d.end + n as f64 * share * frame,
+                    ..d
+                })
+                .collect();
+            h.platform.card = CardTimes {
+                done,
+                waiting: None,
+            };
+            *at += std::time::Duration::from_secs_f64(frame);
+            let clock = h.now();
+            h.relieve(*at, clock, &mut out);
+        }
+        (out.into_iter())
+            .map(|m| match m {
+                FromStage::EffectsStatus {
+                    picture: Some(p),
+                    state: EffectsState::Overloaded,
+                    reason: None,
+                } => p,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// Stages 1 and 2 on displays of their own, on one graphics card, with cues of these looks
+    /// on stage 1 that play, what draws effects being built.
+    fn on_one_card(looks: &[PictureLook]) -> Host<Fake> {
+        let mut h = greeted(&["D1", "D2"]);
+        let on = |n: u8, d| {
+            let mut s = stage(n, Some(d), true);
+            s.out.stack = u32::from(n);
+            s
+        };
+        send(&mut h, stages_msg(vec![on(1, "D1"), on(2, "D2")]));
+        clock(&mut h, 0);
+        for (picture, look) in (1..).zip(looks) {
+            load_look(&mut h, picture, look.clone());
+            play(&mut h, picture, picture);
+        }
+        clock(&mut h, 100);
+        h.platform.effects = vec![(None, Ok(()))];
+        h.step(None, &mut Vec::new());
+        h
+    }
+
+    /// Two cues share a graphics card that two displays are too much for: the lowest goes without
+    /// its effects first, told once, and stays so to the end of its run however fast the card is
+    /// then and whatever is edited; it plays on where it was. Played again it has them.
+    #[test]
+    fn a_card_that_cannot_keep_up_takes_the_lowest_cues_effects_for_its_run() {
+        let blurred = || {
+            let mut look = look(&[(1, "blur"), (2, "key")]);
+            let id = EffectId(uuid::Uuid::from_u128(1));
+            (look.picture_effects).set_number(id, EffectKind::Blur, "radius", 20.0);
+            look
+        };
+        let mut h = on_one_card(&[blurred(), blurred()]);
+        let mut at = h.epoch;
+        let whole = Chain::from(&blurred());
+        assert!(whole.has_areas());
+        assert_eq!(a_second(&mut h, &mut at, 0.4), [0u64; 0]);
+        let before = drawn(&mut h, 1);
+        // Too much on both together, not on either; without one blur it is enough.
+        assert_eq!(frames(&mut h, &mut at, 0.6, 20), [1]);
+        assert_eq!(a_second(&mut h, &mut at, 0.4), [0u64; 0]);
+        let after = drawn(&mut h, 1);
+        let looks = |on: &[CuePicture]| on.iter().map(|c| c.look).collect::<Vec<_>>();
+        assert_eq!(looks(&after), [whole.shed(Shed::Areas), whole]);
+        let still = |c: &CuePicture| CuePicture {
+            look: Chain::default(),
+            ..*c
+        };
+        assert_eq!(
+            before.iter().map(still).collect::<Vec<_>>(),
+            after.iter().map(still).collect::<Vec<_>>()
+        );
+        send(
+            &mut h,
+            ToStage::Geometry {
+                picture: 1,
+                geometry: VideoGeometry::default(),
+                look: blurred(),
+            },
+        );
+        assert_eq!(a_second(&mut h, &mut at, 0.1), [0u64; 0]);
+        assert_eq!(looks(&drawn(&mut h, 1))[0], whole.shed(Shed::Areas));
+        // Its next run, and one that a stage host before this one said it of.
+        load_look(&mut h, 1, blurred());
+        play(&mut h, 1, 100);
+        assert_eq!(looks(&drawn(&mut h, 1))[1], whole);
+        let mut again = loaded(3, blurred());
+        if let ToStage::Load { shed, .. } = &mut again {
+            *shed = true;
+        }
+        send(&mut h, again);
+        play(&mut h, 3, 100);
+        assert_eq!(looks(&drawn(&mut h, 1))[2], whole.shed(Shed::Areas));
+        // Far too much: the other two go together, and only they are told.
+        assert_eq!(a_second(&mut h, &mut at, 2.0), [2, 1]);
+        assert_eq!(a_second(&mut h, &mut at, 2.0), [0u64; 0]);
+    }
+
+    /// What no effect costs, or what is not seen, is not left out.
+    #[test]
+    fn effects_that_cost_nothing_are_not_taken() {
+        let mut faded = on_one_card(&[look(&[(1, "invert")])]);
+        let mut at = faded.epoch;
+        if let Some(p) = faded.pics.get_mut(&1) {
+            p.geometry.opacity = 0.0;
+        }
+        assert_eq!(a_second(&mut faded, &mut at, 2.0), [0u64; 0]);
+        let mut unbuilt = on_one_card(&[look(&[(1, "invert")])]);
+        unbuilt.effects_told = None;
+        assert_eq!(a_second(&mut unbuilt, &mut at, 2.0), [0u64; 0]);
+        let mut keyed = on_one_card(&[look(&[(1, "key")]), look(&[])]);
+        assert_eq!(a_second(&mut keyed, &mut at, 2.0), [0u64; 0]);
+    }
+
+    /// A display that can show nothing new for the weight of its cues' effects never fails for
+    /// that: they are gone after a second, and it has its whole limit again to come back.
+    #[test]
+    fn heavy_effects_go_before_their_display_fails() {
+        let mut heavy = look(&[(1, "invert")]);
+        heavy.blend_mode = openlab_core::BlendMode::Add;
+        let mut h = on_one_card(&[heavy]);
+        let ms = std::time::Duration::from_millis;
+        h.platform.skip = true;
+        h.step(None, &mut Vec::new());
+        // So much later, the card busy with one draw for `busy`.
+        let later = |h: &mut Host<Fake>, by, busy: Option<u64>| {
+            for began in h.skipping.values_mut() {
+                *began = began.checked_sub(ms(by)).expect("an earlier instant");
+            }
+            h.platform.card.waiting = busy.map(ms);
+            let mut out = Vec::new();
+            h.step(None, &mut out);
+            out
+        };
+        assert_eq!(later(&mut h, 500, Some(500)), []);
+        // Not the card's doing.
+        assert_eq!(later(&mut h, 1000, None), []);
+        let told = FromStage::EffectsStatus {
+            picture: Some(1),
+            state: EffectsState::Overloaded,
+            reason: None,
+        };
+        assert_eq!(later(&mut h, 1000, Some(2500)), [told]);
+        assert!(drawn(&mut h, 1)[0].look.is_plain());
+        assert_eq!(later(&mut h, 2000, Some(4500)), []);
+        assert_eq!(h.skipping.len(), 2, "both up yet");
+        h.platform.skip = false;
+        h.step(None, &mut Vec::new());
+        assert!(h.skipping.is_empty() && h.starved.is_empty());
+    }
+
     /// Effects of these ids and kinds, switched on, at their defaults.
     fn look(effects: &[(u128, &str)]) -> PictureLook {
         let list: Vec<_> = (effects.iter())
@@ -4733,20 +5014,22 @@ pub(crate) mod tests {
     }
 
     fn load_look(h: &mut Host<Fake>, picture: u64, look: PictureLook) {
-        send(
-            h,
-            ToStage::Load {
-                look,
-                picture,
-                stage: id(1),
-                file: "clip.mov".into(),
-                still: false,
-                offset: 0.0,
-                geometry: VideoGeometry::default(),
-                text: None,
-                guest: false,
-            },
-        );
+        send(h, loaded(picture, look));
+    }
+
+    fn loaded(picture: u64, look: PictureLook) -> ToStage {
+        ToStage::Load {
+            look,
+            picture,
+            stage: id(1),
+            file: "clip.mov".into(),
+            still: false,
+            offset: 0.0,
+            geometry: VideoGeometry::default(),
+            text: None,
+            guest: false,
+            shed: false,
+        }
     }
 
     /// `look` with one of its numbers at `value`, as it is drawn.
@@ -4922,6 +5205,7 @@ pub(crate) mod tests {
                 geometry: VideoGeometry::default(),
                 text: None,
                 guest: false,
+                shed: false,
             },
         );
         play(&mut h, 1, 0);
@@ -5141,6 +5425,7 @@ pub(crate) mod tests {
                 geometry: VideoGeometry::default(),
                 text: None,
                 guest: false,
+                shed: false,
             },
         );
         assert_eq!(failed(&out), vec![(1, "cannot open this".to_owned())]);
@@ -5511,6 +5796,7 @@ pub(crate) mod tests {
                     geometry: VideoGeometry::default(),
                     text: None,
                     guest: true,
+                    shed: false,
                 },
             );
             play(&mut h, 3, 0);
@@ -5734,6 +6020,7 @@ pub(crate) mod tests {
             effects: Vec::new(),
             fail_probes: 0,
             skip: false,
+            card: CardTimes::default(),
             presents: 0,
             closes: 0,
             live: false,

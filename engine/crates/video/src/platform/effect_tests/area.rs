@@ -596,7 +596,12 @@ fn a_photo_larger_than_its_stage_is_worked_on_as_it_is_shown_beside_a_blend() {
         amount: 1.0,
         radius: 2.0,
     };
-    for effect in [shadow(), sharpen, blur(6.0)] {
+    // The most of it that there is room for.
+    for (effect, most) in [
+        (shadow(), (4875, 3250)),
+        (sharpen, (4500, 3000)),
+        (blur(6.0), (4875, 3250)),
+    ] {
         let mut painter = Counting::painter(usize::MAX);
         let mut draw = |geometry: VideoGeometry| {
             let cues = [
@@ -629,7 +634,7 @@ fn a_photo_larger_than_its_stage_is_worked_on_as_it_is_shown_beside_a_blend() {
         };
         assert_eq!(draw(fit).0, (3240, 2160), "{effect:?}");
         // At its own size it reaches far past the stage.
-        assert_eq!(draw(own_size()).0, (3000, 2000), "{effect:?}");
+        assert_eq!(draw(own_size()).0, most, "{effect:?}");
         let scaled = |scale: f64| VideoGeometry {
             scale: Pair { x: scale, y: scale },
             ..own_size()
