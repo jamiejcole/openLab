@@ -16684,7 +16684,9 @@ fn a_video_cues_effects_and_blend_mode_are_drawn_on_its_stage() {
 fn pictures_are_shown_plain_while_effects_are_not_built_or_cannot_be() {
     let dir = tempfile::tempdir().unwrap();
     for what in ["held", "broken"] {
-        let mut s = video_show_args(workspace(blended_stills(dir.path())), &["--effects", what]);
+        let mut cues = blended_stills(dir.path());
+        cues.push(audio(3, &wav(&dc(20_000, 0.25)), 0));
+        let mut s = video_show_args(workspace(cues), &["--effects", what]);
         if what == "broken" {
             let logged = s.wait_for(|c| {
                 (c.show_log().tail(30).iter()).any(|e| e.message.contains("effects cannot be"))
@@ -16700,6 +16702,11 @@ fn pictures_are_shown_plain_while_effects_are_not_built_or_cannot_be() {
         let told = notices(&mut s);
         let unavailable = told.iter().any(|c| c == "video_effects_unavailable");
         assert_eq!(unavailable, what != "held", "{what}: {told:?}");
+        // Sound is none of it.
+        let at = start(&mut s, 3) as usize;
+        s.run(samples(0.2));
+        let heard = s.channel(0).get(at + 5..at + 1_000).unwrap().to_vec();
+        assert!(heard.iter().all(|v| (v - 0.25).abs() < 0.001), "{what}");
     }
 }
 
@@ -17115,10 +17122,12 @@ fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_wit
     let unknown = effect(4, "org.example.sparkle", json!({ "a.b": 1.0 }));
     let own = json!({ "picture_effects": [saturation(1.0), unknown] });
     let two = json!({ "picture_effects": [tint(true), invert.clone()] });
+    let clip = make(dir.path(), "clip.mov", "hap", Some((100, 25)));
     let inverted = inverted_card(&card);
     let mut s = video_show(vec![
-        looking(1, &card, 500, own),
+        looking(1, &card, 500, own.clone()),
         looking(2, &card, 500, two),
+        looking(3, &clip, 500, own),
         inverted.clone(),
     ]);
     effects_are_drawn(&mut s, &inverted);
@@ -17147,6 +17156,21 @@ fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_wit
     becomes(&mut s, &at, &QUADRANT_COLOURS, "one undo");
     expect_state(&s, 1, CueState::Running, "through it");
     stop_at_once(&mut s, 1);
+
+    // A movie runs on under the drag, each frame on time: its barcode, black and white, is as
+    // easily read in grey.
+    let at_go = start(&mut s, 3);
+    for (i, v) in [0.9, 0.6, 0.3, 0.0].into_iter().enumerate() {
+        run_to(&mut s, at_go + samples(0.2 * (i + 1) as f64));
+        let id = Uuid::from_u128(1);
+        let edit = json!({ "type": "set_param", "id": id, "param": "saturation", "value": v });
+        dragged(&mut s, effect_edit(3, edit), "a movie's");
+        let played = (s.now() - at_go) as f64 / f64::from(RATE);
+        assert_eq!(on_stage(&mut s, "a frame"), frame_at(played), "{v}");
+    }
+    let grey = colours(&mut s, &at);
+    assert!(grey.iter().all(|c| spread(c) <= 1), "{grey:?}");
+    stop_at_once(&mut s, 3);
 
     start(&mut s, 2);
     s.run(samples(0.1));
@@ -17367,6 +17391,84 @@ fn checklist_7_and_8_a_key_shows_the_cue_below_and_a_shutter_turns_with_its_pict
         // Softness takes the other sides in too, by as much.
         assert_eq!(now[10..14], whole[10..14], "{param}: the rest");
     }
+}
+
+/// Checklist 9 of the video effects: a second Fade halfway through a first takes the number over
+/// from where it is, and where it leaves it it stays, though the first had further to go.
+#[test]
+fn checklist_9_a_second_fade_takes_an_effect_over_from_where_the_first_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let own = json!({ "picture_effects": [effect(1, "exposure", json!({ "stops": 0.0 }))] });
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        looking(1, &card, 500, own),
+        effect_fade(2, 1, 2.0, "exposure", "stops", -4.0),
+        effect_fade(3, 1, 1.0, "exposure", "stops", 0.0),
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    let red = |stops: f64| [[(255.0 * (-stops).exp2()).round() as u8, 0, 0, 255]];
+    let first = start(&mut s, 2);
+    run_to(&mut s, first + samples(1.0));
+    becomes(&mut s, &[CARD_RED], &red(2.0), "the first, halfway");
+    let second = start(&mut s, 3);
+    s.run(BLOCK);
+    // At most a block of the way on: no jump.
+    let now = colour(&mut s, CARD_RED)[0];
+    assert!((62..=68).contains(&now), "{now}");
+    run_to(&mut s, second + samples(0.5));
+    becomes(&mut s, &[CARD_RED], &red(1.0), "the second, halfway");
+    for later in [1.1, 2.0] {
+        run_to(&mut s, second + samples(later));
+        becomes(&mut s, &[CARD_RED], &red(0.0), "it stays");
+    }
+    expect_state(&s, 1, CueState::Running, "through it all");
+}
+
+/// Checklist 10 of the video effects: a Text cue's effect and blend mode are drawn, over the
+/// cue below it.
+#[test]
+fn checklist_10_a_text_cues_effect_and_blend_mode_are_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let mut title = text_cue(1, "H");
+    if let CueKind::Text { picture, .. } = &mut title.kind {
+        let look = json!({ "picture_effects": [effect(1, "invert", json!({}))] });
+        *picture = serde_json::from_value(look).unwrap();
+    }
+    let inverted = inverted_card(&card);
+    let below = looking(2, &card, 100, json!({}));
+    let mut s = video_show(vec![title, below, inverted.clone()]);
+    effects_are_drawn(&mut s, &inverted);
+    start(&mut s, 2);
+    start(&mut s, 1);
+    s.run(samples(0.3));
+    // Green on blue, inverted: magenta on yellow, at the left of the letter in the middle.
+    let ground = [0.32, 0.5];
+    becomes(&mut s, &[ground], &[YELLOW], "its ground");
+    let row = along_x(&mut s, 0.3, 0.7, 0.5, 60);
+    assert!(runs_of(&row, [255, 0, 255, 255]) >= 1, "its letter {row:?}");
+    let under = {
+        stop_at_once(&mut s, 1);
+        let under = colour(&mut s, ground);
+        start(&mut s, 1);
+        s.run(samples(0.3));
+        under
+    };
+    let property = openlab_core::CueProperty::BlendMode {
+        value: openlab_core::BlendMode::Difference,
+    };
+    let id = id(1);
+    edited(
+        &mut s,
+        openlab_core::Command::SetCueProperty { id, property },
+    );
+    let [r, g, b, _] = under;
+    let want = [255 - r, 255 - g, b, 255];
+    becomes(&mut s, &[ground], &[want], "with what is below");
 }
 
 /// Checklist 11 of the video effects: a stage over two displays with an overlap, a mask and a

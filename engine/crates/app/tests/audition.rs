@@ -712,9 +712,10 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
         let node = s.h.get_by_role_and_label(Role::Button, go);
         node.accesskit_node().value().is_some()
     };
-    assert!(!go_hint(&s));
+    assert!(!go_hint(&s) && !go_is_blue(&s));
     always(&mut s, true);
     assert!(go_hint(&s), "the button says it auditions");
+    assert!(go_is_blue(&s));
     let word = |s: &Screen, word: &str| s.drawn_words().iter().any(|w| w.0 == word);
     let go = strings::action(Action::Go);
     assert!(word(&s, strings::GO_TRY) && !word(&s, go), "another word");
@@ -730,6 +731,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     let drawn = s.drawn();
     let (_, at) = drawn.iter().find(|(t, _)| *t == words).expect("whole");
     assert!(at.left() > 0.0 && at.right() < size[0], "{at:?}");
+    assert!(go_is_blue(&s));
     tall(&mut s);
     let warned = warned(&s, "Always audition is on");
     assert_eq!(warned.len(), 1, "{warned:?}");
@@ -775,7 +777,7 @@ fn flow_15_always_audition_turns_go_blue_and_auditions_go_and_preview_but_not_ho
     s.until("closed", |s| s.h.state().windows().is_empty());
     open(&mut s, file);
     assert!(!s.store().document.always_audition);
-    assert!(!go_hint(&s));
+    assert!(!go_hint(&s) && !go_is_blue(&s));
     assert!(word(&s, go) && !word(&s, strings::GO_TRY));
     assert!(!footer(&s, "Headphones"));
     let kept = s.store().workspace().settings.audition.audio;
@@ -1273,6 +1275,16 @@ fn a_key_let_go_ends_what_it_started_where_audition_go_is_the_same_letter_with_a
         s.settle();
         assert_eq!(s.standby().as_deref(), Some(next));
     }
+}
+
+/// Whether the GO button's face is drawn in the blue of auditions.
+fn go_is_blue(s: &Screen) -> bool {
+    use eframe::egui::Shape;
+    let at = s.window().go_button.center();
+    let blue = openlab_app::ui::theme::Look::of(true).go_audition;
+    s.h.output().shapes.iter().any(|clipped| {
+        matches!(&clipped.shape, Shape::Rect(drawn) if drawn.fill == blue && drawn.rect.contains(at))
+    })
 }
 
 /// The GO button reads as auditioning.
