@@ -186,7 +186,7 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 |---|---|---|---|
 | `/go` | none, or a cue number string | Control | GO on the active list. With a number: moves the playhead to that cue, then GO |
 | `/stop` | none | Control | stops every cue at once |
-| `/hardStop` | none | Control | the same as `/stop` |
+| `/hardStop` | none | Control | as `/stop`, and what the cues' effects still sound (an echo, a reverb) is cut too; after `/stop` it dies away |
 | `/panic` | none | Control | fades every cue out over the workspace's panic time; a second panic stops at once |
 | `/pause` | none | Control | pauses every running cue |
 | `/resume` | none | Control | resumes every paused cue |
@@ -278,7 +278,7 @@ All need Control and take no argument unless shown.
 |---|---|
 | `/cue/{number}/start` | starts the cue (a paused cue resumes) |
 | `/cue/{number}/stop` | stops it at once |
-| `/cue/{number}/hardStop` | the same |
+| `/cue/{number}/hardStop` | stops it at once and cuts what its effects still sound, which after `stop` dies away |
 | `/cue/{number}/panic` | fades the cue (and a group's cues) out over the panic time |
 | `/cue/{number}/pause` | pauses it |
 | `/cue/{number}/resume` | resumes it |
