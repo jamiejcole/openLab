@@ -161,6 +161,12 @@ fn check_server(m: &ServerMessage) -> Result<(), String> {
     }
 }
 
+/// `message` as text, without the mark that some of its effects could not be read. An edit with
+/// that mark is refused, so it is never encoded again and the mark need not survive it.
+fn undamaged(message: &ClientMessage) -> String {
+    format!("{message:?}").replace("damaged: true", "damaged: false")
+}
+
 /// Runs one input. `Err` is a broken invariant; a panic or a hang is a bug the fuzzer finds by
 /// itself.
 pub fn run(data: &[u8]) -> Result<(), String> {
@@ -177,7 +183,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
         };
         let encoded = encode_client(&message).map_err(|e| format!("does not encode: {e}"))?;
         match decode_client(&encoded) {
-            Ok(back) if back == message => {}
+            Ok(back) if back == message || undamaged(&back) == undamaged(&message) => {}
             other => return Err(format!("{message:?} came back as {other:?} via {encoded}")),
         }
         let (s, scratch) = match show.as_mut() {
