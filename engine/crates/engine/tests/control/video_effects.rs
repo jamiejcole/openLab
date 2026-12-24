@@ -639,6 +639,80 @@ fn a_fade_and_an_edit_move_an_effects_number_from_where_it_is() {
     near(p.saturation(1, at + 4000), 1.75);
 }
 
+/// A Fade aimed at a cue list, to silence and stopping it, moves sound alone, though its opacity is
+/// ticked: the picture playing there stays as it is on the stage host until the Fade ends, and goes
+/// on that sample; one of another list plays on.
+#[test]
+fn a_fade_that_stops_a_list_takes_its_picture_away_as_it_ends() {
+    let list = openlab_core::CueListId(Uuid::from_u128(951));
+    let mut down = crate::live_levels::master_fade(3, 1, 16_000, openlab_core::SILENCE_DB);
+    if let CueKind::Fade {
+        target,
+        stop_target_when_done,
+        geometry,
+        ..
+    } = &mut down.kind
+    {
+        (*target, *stop_target_when_done) = (Some(list.as_target()), true);
+        *geometry =
+            serde_json::from_value(json!({ "fade_opacity": true, "opacity": 0.0 })).unwrap();
+    }
+    let mut titled = text_cue(2, PictureLook::default());
+    if let CueKind::Text { geometry, .. } = &mut titled.kind {
+        geometry.opacity = 0.5;
+    }
+    let mut rig = Rig::new(vec![text_cue(1, PictureLook::default()), down], true);
+    rig.command(Command::AddCueList {
+        index: 1,
+        id: list,
+        name: "Effects".into(),
+    });
+    let (parent, index) = (None, 0);
+    rig.command(Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent,
+            index,
+        },
+        cue: titled,
+        auto_number: false,
+    });
+    for n in [1, 2] {
+        start(&mut rig.s, n);
+        rig.s.run(BLOCK);
+    }
+    let shown = |sent: &[ToStage], n: u128| {
+        let named = |m: &ToStage| match m {
+            ToStage::Load {
+                picture,
+                text: Some(text),
+                ..
+            } if text.text == format!("cue {n}") => Some(*picture),
+            _ => None,
+        };
+        sent.iter().rev().find_map(named).expect("a picture")
+    };
+    let at = start(&mut rig.s, 3);
+    rig.s.run_until(at + 15_600);
+    let sent = rig.sent();
+    let (other, titled) = (shown(&sent, 1), shown(&sent, 2));
+    let moved = |m: &&ToStage| matches!(m, ToStage::Ramp { .. } | ToStage::Stop { .. });
+    assert_eq!(sent.iter().find(moved), None);
+    assert_eq!(rig.state(2), CueState::Running);
+    let stops = |sent: &[ToStage]| -> Vec<(u64, u64)> {
+        let stop = |m: &ToStage| match m {
+            ToStage::Stop { picture, at, .. } => Some((*picture, *at)),
+            _ => None,
+        };
+        sent.iter().filter_map(stop).collect()
+    };
+    rig.s.run_until(at + 16_400);
+    let stopped = stops(&rig.sent());
+    assert_eq!(stopped, [(titled, at + 16_000)], "not {other}");
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
 /// Effects added, moved or removed under a running Fade: it goes on from where it is, and an
 /// effect removed and put back has its cue's own value, on this side (a stage host started after)
 /// as on the stage host's.

@@ -908,6 +908,31 @@ fn stop() {
     assert_eq!(playhead(&s, effects()), Some(id(11)));
 }
 
+/// "Stop", the effects: what a cue of the list sounded last goes on in its echo, which then dies away.
+#[test]
+fn stop_lets_the_effects_of_the_list_ring_on() {
+    let echoing = with_effects(audio(11, &tone(LEVEL), 0), &[echo(1, 1600, 50.0)]);
+    let mut s = show(with(vec![at(1, "stop", effects())], vec![echoing]));
+    start(&mut s, 11);
+    s.run(8000);
+    let from = go(&mut s) as usize;
+    s.run(u64::from(RATE) * 4);
+    assert_eq!(state(&s, 11), IDLE);
+    let x = s.channel(0);
+    let heard = |at: usize| {
+        x[from + at..from + at + 400]
+            .iter()
+            .fold(0.0_f32, |a, v| a.max(v.abs()))
+    };
+    let (first, second) = (heard(800), heard(2400));
+    assert!(first > 0.1 * LEVEL, "its echo is cut: {first}");
+    assert!(
+        second > 0.0 && second < 0.7 * first,
+        "{second} after {first}"
+    );
+    assert!(heard(30_000) < 0.001, "it dies away");
+}
+
 /// "Cues the list started elsewhere" play on.
 #[test]
 fn cues_the_list_started_elsewhere() {
