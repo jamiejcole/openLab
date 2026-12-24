@@ -118,6 +118,8 @@ pub fn guest_message(message: ServerMessage) -> Option<ServerMessage> {
         | ServerMessage::Meters { .. }
         | ServerMessage::Closed { .. }
         | ServerMessage::MediaCopyProgress { .. }
+        // Its own entry is left out where it is sent (`GuestFeed`).
+        | ServerMessage::Selections { .. }
         | ServerMessage::WaveformPartial { .. }) => message,
         ServerMessage::Log { .. }
         | ServerMessage::LogEntry { .. }

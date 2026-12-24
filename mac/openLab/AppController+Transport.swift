@@ -352,6 +352,10 @@ extension AppController {
             return runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
         }
         guard let list = target ?? wc.goTarget(from: cueList) else { return Task {} }
+        // Another computer moved the playhead as this was pressed: the cue the operator saw standing by starts.
+        if let seen = store.seenHead(list) {
+            return runAll(seen.from.map { [.goFrom(list: list, cue: $0, audition: audition)] } ?? [], on: store)
+        }
         return runAll([.go(list: list, audition: audition)], on: store)
     }
 }

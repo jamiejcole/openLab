@@ -132,6 +132,24 @@ impl From<GuestRefusal> for ErrorBody {
     }
 }
 
+/// What a guest is told of its rights.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuestRights {
+    /// What it may do now.
+    pub now: CollabRights,
+    /// What it was given, which Show Mode does not take away.
+    pub given: CollabRights,
+}
+
+impl GuestRights {
+    pub fn new(given: CollabRights, show_mode: bool) -> Self {
+        Self {
+            now: rights_in_force(given, show_mode),
+            given,
+        }
+    }
+}
+
 /// The rights a guest has now: those it was given, and in Show Mode View alone.
 pub fn rights_in_force(given: CollabRights, show_mode: bool) -> CollabRights {
     CollabRights {
@@ -341,9 +359,11 @@ fn transport_class(action: &TransportAction) -> GuestClass {
 
 fn request_class(request: &Request) -> GuestClass {
     match request {
-        Request::Snapshot | Request::SequenceSpan { .. } | Request::Waveform { .. } => {
-            GuestClass::Watch
-        }
+        Request::Snapshot
+        | Request::SequenceSpan { .. }
+        | Request::Waveform { .. }
+        // What the others see it is at; it changes nothing of the show.
+        | Request::SetSelection { .. } => GuestClass::Watch,
         // A list to choose a cue's file from.
         Request::Save | Request::ListShowFiles { .. } => GuestClass::Edit,
         // Other shows and files of this computer.

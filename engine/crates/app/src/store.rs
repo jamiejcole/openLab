@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::lists::GoList;
 use openlab_core::protocol::{
     CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
-    MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
-    RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus, TimecodeInputState,
-    TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored,
-    WireProblem, WireWait, WireWarning,
+    MediaCopyReport, OutputMeter, PatchLiveLevel, PersonSelection, ProgressItem, RemoteShowState,
+    RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus,
+    TimecodeInputState, TimecodeInputStatus, TransportAction, Upsert, WaitProgress,
+    WireBrokenReason, WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
@@ -69,6 +69,25 @@ pub struct Meters {
 pub struct Copying {
     pub cues: HashSet<CueId>,
     pub on_demand: bool,
+}
+
+/// How long after it was drawn a moved playhead counts as not seen, seconds: a hand on its way
+/// down to GO still comes down.
+const HEAD_SEEN_AFTER: f64 = 0.3;
+
+/// Somebody else on the show who has a cue selected.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Other {
+    /// Which colour stands for them on every computer.
+    pub colour: u8,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct UnseenHead {
+    from: Option<CueId>,
+    /// Once it was drawn where it is now: seen from then.
+    until: Option<f64>,
 }
 
 #[derive(Debug)]
@@ -165,6 +184,11 @@ pub struct Store {
     pub remote: Option<RemoteShowState>,
     /// Who may join this show from another computer (a show of ours), once the engine has said.
     pub collaboration: Option<CollaborationState>,
+    /// What the others on the show have selected, by cue: each person's colour and name, the show
+    /// computer first.
+    pub others_at: HashMap<CueId, Vec<Other>>,
+    /// Playheads another computer moved and the operator may not have seen move.
+    unseen_heads: HashMap<CueListId, Vec<UnseenHead>>,
     /// Counts what the engine said of that: a join code's time counts from the saying.
     pub collaboration_said: u64,
 }
@@ -257,6 +281,8 @@ impl Store {
             host: None,
             remote: None,
             collaboration: None,
+            others_at: HashMap::new(),
+            unseen_heads: HashMap::new(),
             collaboration_said: 0,
         };
         store.tailing = snapshot
@@ -603,6 +629,7 @@ impl Store {
             | ServerMessage::JoinWaiting { .. }
             | ServerMessage::Result { .. }
             | ServerMessage::Error { .. } => return Applied::Ignored,
+            ServerMessage::Selections { people } => self.set_others(people),
             ServerMessage::Collaboration { state } => self.set_collaboration(*state),
             ServerMessage::RemoteShow { state } => self.remote = Some(*state),
         }
@@ -636,6 +663,8 @@ impl Store {
 
     /// The engine is gone: nothing plays any more.
     pub fn clear_runtime(&mut self) {
+        self.others_at.clear();
+        self.unseen_heads.clear();
         self.tailing.clear();
         self.tail_stands.clear();
         self.states.retain(|_, run| !is_active(run.state));
@@ -656,6 +685,77 @@ impl Store {
             count: self.meters.count + 1,
             ..Meters::default()
         };
+    }
+
+    fn set_others(&mut self, people: Vec<PersonSelection>) {
+        self.others_at.clear();
+        for person in people {
+            let name = match person.name {
+                Some(name) => name,
+                None => match &self.host {
+                    Some(host) => host.clone(),
+                    // This computer's own.
+                    None => continue,
+                },
+            };
+            for cue in person.cues {
+                self.others_at.entry(cue).or_default().push(Other {
+                    colour: person.colour,
+                    name: name.clone(),
+                });
+            }
+        }
+    }
+
+    /// The playhead of `list` is about to go elsewhere; `guest`: another computer moved it.
+    fn head_moves(&mut self, list: CueListId, guest: bool) {
+        // Only the show computer's operator is looked after here: it is their GO that the show
+        // follows, and one from elsewhere the engine judges.
+        if !guest || self.host.is_some() {
+            self.unseen_heads.remove(&list);
+            return;
+        }
+        let from = self.playheads.get(&list).copied();
+        let moves = self.unseen_heads.entry(list).or_default();
+        // Two moves with nothing drawn between them are one.
+        if moves.last().is_none_or(|last| last.until.is_some()) {
+            moves.push(UnseenHead { from, until: None });
+        }
+    }
+
+    /// The operator moves a playhead, or goes, themselves: the next GO is not meant for what stood
+    /// by before that.
+    pub(crate) fn playhead_pressed(&mut self, action: &TransportAction) {
+        if let TransportAction::Go { list, .. }
+        | TransportAction::GoFrom { list, .. }
+        | TransportAction::StartList { list }
+        | TransportAction::SetPlayhead { list, .. }
+        | TransportAction::SetPlayheadByNumber { list, .. }
+        | TransportAction::PlayheadNext { list }
+        | TransportAction::PlayheadPrevious { list }
+        | TransportAction::PlayheadNextSequence { list }
+        | TransportAction::PlayheadPreviousSequence { list } = action
+        {
+            self.unseen_heads.remove(list);
+        }
+    }
+
+    /// The window was drawn at `now`: a moved playhead is seen a moment after.
+    pub(crate) fn heads_drawn(&mut self, now: f64) {
+        for head in self.unseen_heads.values_mut().flatten() {
+            head.until.get_or_insert(now + HEAD_SEEN_AFTER);
+        }
+        self.unseen_heads.retain(|_, moves| {
+            moves.retain(|head| head.until.is_none_or(|until| now < until));
+            !moves.is_empty()
+        });
+    }
+
+    /// The cue the operator last saw standing by in `list`, when another computer has moved the
+    /// playhead since: a GO is meant for it. `Some(None)`: none stood by.
+    pub fn seen_head(&self, list: CueListId, now: f64) -> Option<Option<CueId>> {
+        let mut moves = self.unseen_heads.get(&list)?.iter();
+        (moves.find(|head| head.until.is_none_or(|until| now < until))).map(|head| head.from)
     }
 
     fn model_changed(&mut self, revision: u64, upserts: &[Upsert], deletes: &[Delete]) -> Applied {
@@ -783,7 +883,13 @@ impl Store {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, group, warning);
             }
-            RuntimeChange::Playhead { list, cue, active } => {
+            RuntimeChange::Playhead {
+                list,
+                cue,
+                active,
+                guest,
+            } => {
+                self.head_moves(list, guest);
                 match cue {
                     Some(cue) => {
                         self.playheads.insert(list, cue);

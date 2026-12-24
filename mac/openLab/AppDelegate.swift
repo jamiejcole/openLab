@@ -387,6 +387,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         store.setAlwaysAudition(!store.alwaysAudition)
     }
 
+    /// In a window on another computer's show: the playhead follows the selection. Nothing moves until a cue is
+    /// chosen, or the playhead goes on.
+    @MainActor @objc func toggleFollowSelection(_ sender: Any?) {
+        guard let store = appController.frontController?.store, store.isRemote,
+            !store.refuses(store.controlRefusal)
+        else { return }
+        store.setFollowsHere(!store.followsHere)
+    }
+
     @MainActor @objc func findMissingFiles(_ sender: Any?) {
         guard let store = appController.frontController?.store else { return }
         Task { await appController.findMissingFiles(on: store) }
@@ -403,6 +412,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     private static func keyMapCommand(of item: NSMenuItem) -> TransportCommand? {
         switch item.action {
+        case #selector(toggleFollowSelection(_:))?:
+            // In a show of ours it is the show's own setting.
+            let store = appController.frontController?.store
+            item.isHidden = store?.isRemote != true
+            item.state = store?.followsHere == true ? .on : .off
+            return store?.isRemote == true && store?.controlRefusal == nil
         case #selector(auditionGo(_:))?: return .auditionGo
         case #selector(auditionPreview(_:))?: return .auditionPreview
         default: return nil

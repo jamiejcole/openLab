@@ -20,13 +20,14 @@ use std::time::Duration;
 
 use crossbeam_channel::Sender;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorBody, ErrorCode, LogLevel, OkBody, Outcome, PROTOCOL_VERSION,
-    RemoteEnd, RemoteLink, RemoteShowState, Request, RequestId, ResultData, ServerMessage,
-    SharedShow, Snapshot, WorkspaceInfo, encode_client,
+    ClientMessage, DocId, ErrorBody, ErrorCode, LogLevel, MAX_SHOWN_SELECTION, OkBody, Outcome,
+    PROTOCOL_VERSION, PersonSelection, RemoteEnd, RemoteLink, RemoteShowState, Request, RequestId,
+    ResultData, ServerMessage, SharedShow, Snapshot, WorkspaceInfo, encode_client,
 };
 use openlab_core::{
     CollabAddress, CollabCode, CollabHost, CollabKey, CollabRights, GuestClass, GuestRefusal,
-    NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, guest_message, message_class, workspace_shown_name,
+    GuestRights, NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, guest_message, message_class,
+    workspace_shown_name,
 };
 use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
@@ -37,8 +38,10 @@ use super::keys::{Identity, KeyFile};
 use super::link::{Credential, Ended, HostInfo, JoinError, LinkError, connect};
 use super::outbox::{Asked, NOT_SENT, Outbox};
 use super::peer::{Peer, Said};
-use super::wire::{Bye, End, FromGuest, Hello, Refusal, Stream, WireError, fit};
-use crate::control::guests::ASK_WAIT;
+use super::wire::{
+    Bye, End, FromGuest, Hello, Refusal, Stream, WireError, fit, shown_computer_name,
+};
+use crate::control::guests::{ASK_WAIT, MAX_GUESTS};
 use crate::control::hosts::HostMail;
 use crate::control::{Inbox, Outgoing, ReplyTx, reply};
 use crate::lock;
@@ -494,6 +497,7 @@ impl Shared {
             outbox: Outbox::default(),
             from_app,
             tried: 0,
+            selections: Vec::new(),
             snapshot_asked: false,
             list_at: None,
         };
@@ -595,7 +599,7 @@ struct Way {
 struct Up {
     peer: Peer,
     host: HostInfo,
-    rights: CollabRights,
+    rights: GuestRights,
     snapshot: Snapshot,
 }
 
@@ -700,7 +704,7 @@ async fn take_place(
     let (mut placed, mut asked, mut waits) = (false, false, false);
     let mut until = Instant::now() + limits.0;
     // Until it says more.
-    let mut rights = NEW_GUEST_RIGHTS;
+    let mut rights = GuestRights::new(NEW_GUEST_RIGHTS, false);
     loop {
         if placed && !asked && peer.room() {
             asked = true;
@@ -845,13 +849,15 @@ struct Show {
     way: Way,
     copy: Copy,
     /// What the show computer said last.
-    rights: CollabRights,
+    rights: GuestRights,
     /// The link is up.
     up: bool,
     outbox: Outbox,
     from_app: mpsc::UnboundedReceiver<FromApp>,
     /// Tries since a link last held.
     tried: usize,
+    /// What the others there have selected.
+    selections: Vec<PersonSelection>,
     /// The copy is behind until the snapshot asked for is there.
     snapshot_asked: bool,
     /// When the changed entry of the list is told.
@@ -883,6 +889,9 @@ impl Show {
             self.snapshot_asked = false;
             self.outbox.fail();
             self.tell();
+            // Who is at what there is not known any more.
+            self.selections.clear();
+            self.tell_selections();
             // No warning: nothing of this computer's shows is wrong. The show's window says it.
             self.log(format!("the link to {} dropped: {ended}", self.listed.host));
             peer = match self.link_again().await {
@@ -1031,6 +1040,10 @@ impl Show {
         let snapshot = Box::new(self.copy.snapshot());
         reply(&asked.to, ServerMessage::Snapshot { snapshot });
         reply(&asked.to, self.state_message());
+        if !self.selections.is_empty() {
+            let people = self.selections.clone();
+            reply(&asked.to, ServerMessage::Selections { people });
+        }
         asked.answer(Outcome::Ok(OkBody::default()));
         if let Some(message) = self.copy.timecode_again() {
             self.listed.deliver(message);
@@ -1069,6 +1082,10 @@ impl Show {
                 self.copy.grew(length)?;
                 self.listed.deliver(ServerMessage::Document { document });
                 self.list_later();
+            }
+            ServerMessage::Selections { people } => {
+                self.selections = shown_people(people);
+                self.tell_selections();
             }
             ServerMessage::Warnings { warnings } => {
                 self.copy.warnings.clone_from(&warnings);
@@ -1146,9 +1163,9 @@ impl Show {
 
     fn state(&self, link: RemoteLink) -> ServerMessage {
         let rights = match link {
-            RemoteLink::Connected => self.rights,
+            RemoteLink::Connected => self.rights.now,
             _ => CollabRights {
-                view: self.rights.view,
+                view: self.rights.now.view,
                 ..CollabRights::NONE
             },
         };
@@ -1157,6 +1174,8 @@ impl Show {
                 host: self.listed.host.clone(),
                 address: self.address.clone(),
                 rights,
+                given: (link == RemoteLink::Connected && self.rights.given != rights)
+                    .then_some(self.rights.given),
                 link,
             }),
         }
@@ -1164,6 +1183,11 @@ impl Show {
 
     fn state_message(&self) -> ServerMessage {
         self.state(self.link())
+    }
+
+    fn tell_selections(&self) {
+        let people = self.selections.clone();
+        self.listed.deliver(ServerMessage::Selections { people });
     }
 
     fn tell(&self) {
@@ -1239,6 +1263,16 @@ impl Show {
             message.too_late();
         }
     }
+}
+
+/// What a show computer says others have selected, held to what an engine sends.
+fn shown_people(mut people: Vec<PersonSelection>) -> Vec<PersonSelection> {
+    people.truncate(MAX_GUESTS);
+    for person in &mut people {
+        person.cues.truncate(MAX_SHOWN_SELECTION);
+        person.name = (person.name.take()).map(|name| shown_computer_name(&name));
+    }
+    people
 }
 
 /// Resolves at `at`; never, if there is none.

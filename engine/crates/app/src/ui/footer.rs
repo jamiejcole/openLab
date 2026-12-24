@@ -321,9 +321,13 @@ fn middle(view: &View<'_>) -> Vec<Part> {
         opens_warnings: false,
     }];
     if view.doc.is_remote() {
-        let rights = strings::collab::rights(store.remote.as_ref(), view.doc.show_mode());
+        let mut rights =
+            strings::collab::rights(store.remote.as_ref(), view.doc.show_mode()).to_owned();
+        if view.doc.locks_playhead() {
+            rights.push_str(strings::collab::FOLLOWING);
+        }
         parts.push(Part {
-            text: rights.to_owned(),
+            text: rights,
             colour: look.label,
             icon: None,
             font: semibold(SMALL),

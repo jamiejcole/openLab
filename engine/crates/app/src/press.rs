@@ -200,6 +200,9 @@ impl Client {
     /// A transport action of the operator's, in the order pressed. A refusal goes to the window's
     /// footer. A stop of the whole workspace goes at once and calls off what waits to act there.
     pub fn transport(&mut self, doc: DocKey, action: TransportAction) -> Call {
+        if let Some(d) = self.doc_mut(doc) {
+            d.store.playhead_pressed(&action);
+        }
         if stops_everything(&action) {
             self.call_off(Some(doc));
         } else if !self.presses.is_settled()

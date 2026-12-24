@@ -33,6 +33,7 @@ extension WorkspaceWindowController {
         if isOnGoButton(event) { goView = keyList }
         _ = goTarget(from: keyList)
         syncMasthead()
+        tellSelection()
     }
 
     /// Whether `event` is a press on this window's GO button.

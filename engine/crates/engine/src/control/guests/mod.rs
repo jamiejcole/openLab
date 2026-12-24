@@ -13,8 +13,10 @@
 
 mod asking;
 mod files;
+pub(super) mod heads;
 mod link;
 mod seat;
+pub(super) mod selections;
 pub(crate) mod stops;
 mod work;
 
@@ -29,9 +31,9 @@ use openlab_core::protocol::{
     RemoteEnd, Request, RequestId, ResultData, ServerMessage, SharedShow,
 };
 use openlab_core::{
-    COLLAB_PORT, CollabKey, CollabRights, CueId, Editor, GuestId, GuestRefusal, MachineSettings,
+    COLLAB_PORT, CollabKey, CueId, Editor, GuestId, GuestRefusal, GuestRights, MachineSettings,
     MediaRef, RunId, ShowFileKind, ShowFiles, WorkspaceId, computer_name_problem, may_only_stop,
-    rights_in_force, workspace_shown_name,
+    workspace_shown_name,
 };
 use tokio::sync::mpsc;
 
@@ -187,8 +189,8 @@ struct Seat {
     to: ReplyTx,
     notices: mpsc::UnboundedSender<GuestNotice>,
     shared: Arc<Shared>,
-    /// The rights in force it was last told.
-    told: Option<CollabRights>,
+    /// The rights it was last told.
+    told: Option<GuestRights>,
     /// What waits (`work` says in which order it is done): stops, what changes the show or what
     /// plays, and what reads or saves it.
     stops: VecDeque<Waiting>,
@@ -198,6 +200,12 @@ struct Seat {
     called_off: u64,
     checking: Option<Checking>,
     listing: Option<Listing>,
+    /// Which colour stands for it on every computer.
+    colour: u8,
+    /// The cues it has selected, what it asked to be told in their place, and when it may next.
+    selected: Vec<CueId>,
+    selecting: Option<Waiting>,
+    select_at: Option<Instant>,
     /// The cues it started that letting go of the trigger stops, with the run it started.
     held: BTreeMap<CueId, RunId>,
 }
@@ -319,7 +327,19 @@ impl Guests {
                     answered,
                     wakes: 0,
                 };
+                let selects = matches!(
+                    waiting.message,
+                    ClientMessage::Request {
+                        request: Request::SetSelection { .. },
+                        ..
+                    }
+                );
                 if let Some(seat) = self.seat(guest) {
+                    // Only the latest means anything, and it waits for nothing.
+                    if selects {
+                        seat.selecting = Some(waiting);
+                        return;
+                    }
                     seat.queue_of(&waiting.message).push_back(waiting);
                 }
             }
@@ -448,6 +468,7 @@ impl Control {
             self.guest_work(&mut wake);
         }
         self.guest_lists(&clock);
+        self.guest_selections(&clock);
         self.follow_sharing();
         self.announce_shows();
         if let Some(new) = self.eng.guests.remembers.pop_front() {
@@ -542,6 +563,7 @@ impl Control {
             let _ = seat.notices.send(GuestNotice::Ended(why));
         }
         if let Some(mut cx) = self.cx_of(seat.doc) {
+            cx.doc.selections.changed = true;
             cx.doc.history.leave(guest);
             cx.doc.waveforms.let_go(&seat.to);
             cx.log(
@@ -571,7 +593,7 @@ impl Control {
                 continue;
             }
             if let (Some(doc), Some(rights)) = (doc, rights) {
-                let now = rights_in_force(rights, doc.show_mode);
+                let now = GuestRights::new(rights, doc.show_mode);
                 if seat.told != Some(now) {
                     seat.told = Some(now);
                     let _ = seat.notices.send(GuestNotice::Rights(now));
@@ -642,6 +664,10 @@ impl Control {
             ));
         }
         let guests = &mut self.eng.guests;
+        let taken: Vec<u8> = (guests.seats.iter().filter(|s| s.doc == doc))
+            .map(|s| s.colour)
+            .collect();
+        let colour = (1..=u8::MAX).find(|c| !taken.contains(c)).unwrap_or(1);
         guests.next_id += 1;
         let id = GuestId(guests.next_id);
         let (to, replies) = reply_channel();
@@ -662,6 +688,10 @@ impl Control {
             called_off: 0,
             checking: None,
             listing: None,
+            colour,
+            selected: Vec::new(),
+            selecting: None,
+            select_at: None,
             held: BTreeMap::new(),
         });
         guests.changed = true;
@@ -729,6 +759,14 @@ impl Control {
                         return Some(Flow::Continue);
                     }
                 }
+            }
+            Request::SetSelection { cues } => {
+                let Some(doc) = self.docs.iter_mut().find(|d| Some(d.id) == doc) else {
+                    fail(to, id, ErrorCode::NoWorkspace, "no workspace is open");
+                    return Some(Flow::Continue);
+                };
+                doc.selections.own(to, cues);
+                Ok(())
             }
             Request::SetGuestRights { key, rights } => self.eng.change_guest(key, |machine| {
                 machine

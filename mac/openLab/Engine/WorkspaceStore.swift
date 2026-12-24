@@ -423,6 +423,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     func press(
         _ actions: [TransportAction], after text: (@MainActor () async -> Bool)? = nil
     ) -> Task<[Result<OkBody, EngineError>]?, Never> {
+        actions.forEach(playheadPressed)
         let (answers, answer) = AsyncStream.makeStream(of: [Result<OkBody, EngineError>].self)
         // Counted from the press, not from its turn: a list the operator goes to while it waits is a later
         // choice than what it fires (`goTo`).
@@ -586,6 +587,82 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// window to say.
     let refused = PassthroughSubject<RemoteRefusal, Never>()
 
+    /// What the others on the show have selected, by cue, the show computer's operator first.
+    private(set) var othersAt: [ModelID: [Other]] = [:]
+    /// Somebody came or went, or selected something else: the cues to draw again.
+    let othersChanged = PassthroughSubject<Set<ModelID>, Never>()
+    /// The selection of one of this workspace's lists may have changed.
+    let selectionMoved = PassthroughSubject<Void, Never>()
+    /// Another computer's show: the playhead follows what is selected here, and it the playhead, while
+    /// Control allows it. Of this window alone, never kept.
+    private(set) var followsHere = false
+    /// Playheads another computer moved and the operator may not have seen move, the first first.
+    private var unseenHeads: [ModelID: [UnseenHead]] = [:]
+    /// Seconds since the Mac started (tests: the clock they move).
+    var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    private func setOthers(_ people: [PersonSelection]) {
+        var now: [ModelID: [Other]] = [:]
+        for person in people {
+            // The show computer's operator is this one in a show of ours.
+            guard let name = person.name ?? remote?.host else { continue }
+            for cue in person.cues { now[cue, default: []].append(Other(colour: person.colour, name: name)) }
+        }
+        let was = othersAt
+        othersAt = now
+        othersChanged.send(Set(was.keys).union(now.keys).filter { was[$0] != now[$0] })
+    }
+
+    func setFollowsHere(_ on: Bool) {
+        guard on != followsHere else { return }
+        followsHere = on
+        rightsChanged.send()
+    }
+
+    /// Following ends with the right to run cues or the link, and has to be chosen again: nothing that comes
+    /// back by itself moves a show's playhead. In Show Mode it rests.
+    func endFollowing() {
+        // By what was given: Show Mode and the rights in force are told one after the other.
+        guard isLinkDown || (remote?.given ?? remote?.rights)?.control != true else { return }
+        followsHere = false
+    }
+
+    /// The playhead of `list` is about to go elsewhere. Only the show computer's operator is looked after
+    /// here: a GO from elsewhere the engine judges.
+    private func headMoves(_ list: ModelID, byGuest: Bool) {
+        guard byGuest, !isRemote else {
+            unseenHeads[list] = nil
+            return
+        }
+        let now = uptime()
+        var moves = (unseenHeads[list] ?? []).filter { now < $0.until }
+        moves.append(UnseenHead(from: playheads[list], until: now + UnseenHead.seenAfter))
+        unseenHeads[list] = moves
+    }
+
+    /// The cue the operator last saw standing by in `list`, when another computer has moved the playhead
+    /// since: a GO is meant for it.
+    func seenHead(_ list: ModelID) -> UnseenHead? {
+        let now = uptime()
+        return unseenHeads[list]?.first { now < $0.until }
+    }
+
+    /// The operator moves a playhead, or goes, themselves: the next GO is not meant for what stood by before.
+    private func playheadPressed(_ action: TransportAction) {
+        switch action {
+        case .go(let list, _), .goFrom(let list, _, _), .startList(let list), .setPlayhead(let list, _),
+            .setPlayheadByNumber(let list, _), .playheadNext(let list), .playheadPrevious(let list),
+            .playheadNextSequence(let list), .playheadPreviousSequence(let list):
+            unseenHeads[list] = nil
+        default: break
+        }
+    }
+
+    /// Tells the others on the show what is selected here.
+    func tellSelection(_ cues: [ModelID]) async {
+        _ = await client.send { .request(id: $0, .setSelection(cues: cues)) }
+    }
+
     /// The show is another computer's. Its requests wait as long as the engine's link to that computer
     /// does: a slow one is no sign that our engine is gone.
     func markJoined() {
@@ -608,7 +685,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     func refreshCollaboration() async -> EngineError? {
         switch await client.send({ .request(id: $0, .collaboration) }) {
         case .success(let ok):
-            if case .collaboration(let state)? = ok.data { collaboration = state }
+            if case .collaboration(let state)? = ok.data {
+                collaboration = state
+                othersChanged.send([])
+            }
             return nil
         case .failure(let e): return e
         }
@@ -964,6 +1044,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             break
         case .collaboration(let state):
             collaboration = state
+            othersChanged.send([])
+        case .selections(let people): setOthers(people)
         case .remoteShow(let state):
             markJoined()
             guard state != remote else { break }
@@ -989,6 +1071,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         livePatchLevels = [:]
         playheads = Dictionary(s.playheads.compactMap { e in e.cue.map { (e.list, $0) } }, uniquingKeysWith: { $1 })
         engineHeads = playheads
+        unseenHeads = [:]
         movesInFlight = [:]
         answeredSeq = [:]
         settleAt = [:]
@@ -1199,7 +1282,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .groupWarning(let group, let on):
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
-            case .playhead(let list, let cue, let active):
+            case .playhead(let list, let cue, let active, let guest):
+                headMoves(list, byGuest: guest)
                 engineHeads[list] = cue
                 if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown

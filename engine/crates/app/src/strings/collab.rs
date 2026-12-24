@@ -112,6 +112,15 @@ pub const PASTE_FILES: &str =
     "These cues have files on another computer, so they cannot be pasted into this show.";
 const LINK_DOWN: &str = "Not connected";
 
+/// In the View menu of such a window, and after the rights in its footer while it is on.
+pub const FOLLOW: &str = "Playhead Follows My Selection";
+pub const FOLLOWING: &str = ", playhead follows your selection";
+
+/// Who else has a cue selected, over its dots.
+pub fn selected_by(names: &[&str]) -> String {
+    format!("Selected by {}", names.join(", "))
+}
+
 /// The workspace's name in titles.
 pub fn on_host(name: &str, host: &str) -> String {
     format!("{name} (on {host})")

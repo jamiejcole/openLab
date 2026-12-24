@@ -23,6 +23,8 @@ extension WorkspaceWindowController {
         remoteSubs = [
             store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.remoteChanged() } },
             store.refused.sink { [weak self] refusal in MainActor.assumeIsolated { self?.sayRefused(refusal) } },
+            store.selectionMoved.sink { [weak self] in MainActor.assumeIsolated { self?.tellSelection() } },
+            store.othersChanged.sink { [weak self] _ in MainActor.assumeIsolated { self?.tellSelection() } },
             // Published before it changes: the delivered value is the new one.
             store.$collaboration.sink { [weak self] state in
                 MainActor.assumeIsolated { self?.showAsking(state?.asking ?? []) }
@@ -31,6 +33,27 @@ extension WorkspaceWindowController {
         askStrip.onAnswer = { [weak self] key, rights in self?.answer(key, rights) }
         if store.isRemote { remoteChanged() }
     }
+
+    /// Tells the others on the show what is selected in the window the keys are in: only while there are any,
+    /// only when it changed, and one telling at a time.
+    func tellSelection() {
+        guard store.othersHere else {
+            toldSelection = nil
+            return
+        }
+        guard telling == nil else { return }
+        let cues = Array(keyList.selectedIDs().prefix(Self.mostSelected))
+        guard cues != toldSelection else { return }
+        toldSelection = cues
+        telling = Task { [weak self, store] in
+            await store.tellSelection(cues)
+            self?.telling = nil
+            self?.tellSelection()
+        }
+    }
+
+    /// The most cues of a selection the others are told of (docs/protocol.md "Collaboration").
+    static let mostSelected = 200
 
     // MARK: A new computer asks to join
 
@@ -51,6 +74,8 @@ extension WorkspaceWindowController {
 
     private func remoteChanged() {
         guard store.isRemote else { return }
+        store.endFollowing()
+        tellSelection()
         applyLocks()
         inspector.syncFileButtons()
         if remoteStrip.isHidden {
@@ -59,7 +84,8 @@ extension WorkspaceWindowController {
         }
         dropUntrueRefusals()
         remoteStrip.show(store.remote)
-        footer.showRemote(RemoteText.rights(store.remote, showMode: store.document?.showMode == true))
+        let rights = RemoteText.rights(store.remote, showMode: store.document?.showMode == true)
+        footer.showRemote(rights + (store.locksPlayhead ? loc("collab.following") : ""))
         refreshTitle()
     }
 

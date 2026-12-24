@@ -54,7 +54,7 @@ enum RuntimeChange: Sendable, Decodable {
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
-    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
+    case playhead(list: ModelID, cue: ModelID?, active: Bool = false, guest: Bool = false)
     /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
     case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
@@ -92,7 +92,8 @@ enum RuntimeChange: Sendable, Decodable {
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
                 cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
-                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false,
+                guest: try c.decodeIfPresent(Bool.self, forKey: "guest") ?? false)
         case "preview":
             self = .preview(
                 cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
@@ -1509,6 +1510,8 @@ enum ServerMessage: Sendable, Decodable {
     case remoteShow(RemoteShowState)
     /// NET-06: the `joinShow` with the id `join` waits: the operator of `host` is asked whether to let us in.
     case joinWaiting(join: UInt64, host: String)
+    /// NET-06: what everybody else on this show has selected now, whoever has nothing left out.
+    case selections([PersonSelection])
     /// A `type` this client does not know: logged and dropped by the client.
     case unknown(type: String)
 
@@ -1564,6 +1567,7 @@ enum ServerMessage: Sendable, Decodable {
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         case "collaboration": self = .collaboration(try d("state"))
         case "remote_show": self = .remoteShow(try d("state"))
+        case "selections": self = .selections(try d("people"))
         case "join_waiting": self = .joinWaiting(join: try d("join"), host: try d("host"))
         default: self = .unknown(type: type)
         }

@@ -1,6 +1,6 @@
 # Collaboration in the Windows app (NET-06)
 
-As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992 and Q1997 to Q2001. What differs is where it lives.
+As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same surfaces, words, rules and "must not break" list. The decisions are skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992 and Q1997 to Q2008. What differs is where it lives.
 
 ## Pieces
 - `collab.rs`: what is allowed in a show (`edit_locked`, `notes_locked`, `edit_refusal`, `control_refusal`, `link_down`, `shares_editing`), all "yes" for a show of this computer. `Store::host` names the show computer (from the `workspaces` list, kept across snapshots); `Store::remote` and `Store::collaboration` are the engine's last word.
@@ -14,6 +14,9 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
   - It asks the engine what shows it has found (`find_shows`) once a second while it is open, which is also what keeps the engine looking; `State::take_found` keeps the chosen show by its tag and address, never by its row or the tag alone, which anybody can repeat.
   - The list of shows found has one height whatever is in it, so the fields under it never move.
 - `ui/ask_strip.rs`: whether a new computer may join, a panel over the footer and a row of the Collaboration page. Its buttons have ids of the computer's key, give the keys back, and are off for `SETTLES`, on egui's time so that tests step it.
+- Who else has what selected: `Store::others_at` by cue; the list's last column (`cue_list::draw_others`, `Columns::others`) is there only while `Doc::others_here`. `Window::selection_to_tell` says what to tell the others of this window's: the list the keys are in, when it changed, one telling at a time.
+- Following: `Doc::follows_here` (the View menu's `FollowSelection`), `Doc::locks_playhead` for both kinds of show, `Doc::end_following` when the right or the link goes.
+- `Store::seen_head`: the cue that stood by before another computer moved the playhead, until 0.3 s after the move was drawn (egui's time, stepped by tests); `App::as_seen` turns a GO into a `go_from` it. `Client::transport` ends that for any move or GO of the operator's own (`Store::playhead_pressed`).
 - `ui/show_files.rs` (`Tool::ShowFiles`, state in `settings::State::show_files`): choosing a cue's file from the show computer's folder, reached from `App::choose_file` for a remote show, so every way to choose one leads there and never to the system's dialog. `why_not` says why none can be chosen; it greys Choose in the inspector and the open window alike.
   - Its table is Find Missing Files' (`missing_files::table_ground`, `cell_text`), only the rows in view made. Each asking has a number (`State::asked`), so an answer for a window closed or asked anew meanwhile is dropped; a list that could not be used for a while (`stale`) is read again before it can be.
 - `ui/leave.rs`: a remote window closes with no question once the last edit is answered (3 s at most); a quit waits as long. `Kind::DeleteForGood` and `DeleteList { last }` are the questions before a final delete; `App::take_in` takes them away when the show locks.
@@ -25,5 +28,5 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
 - Finding shows uses UDP port 5353, which the same answer covers. With nothing found for 5 s the window says to look at the firewall (`strings/collab.rs` `finding`).
 
 ## Tests and pictures
-- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does (`flow_a_` to `flow_f_`: choosing files; `ask_1_` to `ask_5_`: asking first, which `share` switches off elsewhere). `Pair::until` draws both. `pair_on_a_network` gives the two a port of their own on the loopback to find each other by; without it an engine under test finds nothing (`FindState::Unavailable`).
+- `tests/collab.rs`: the app on two real engines, a test for each flow by what the operator does (`flow_a_` to `flow_f_`: choosing files; `ask_1_` to `ask_5_`: asking first, which `share` switches off elsewhere; `dots_1_` to `dots_3_`: who has what selected; `lock_1_` to `lock_3_`: following, and GO). `Pair::until` draws both. `pair_on_a_network` gives the two a port of their own on the loopback to find each other by; without it an engine under test finds nothing (`FindState::Unavailable`).
 - `--example shots -- <folder> remote` draws a real join, a refusal, choosing a file and the end; `--example twins` runs the Mac's scenarios `remote-show*`, `settings-collaboration*` and `connect-to-show*` (`examples/twins/remote.rs`).

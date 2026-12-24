@@ -1,0 +1,225 @@
+{
+  "about": "Who else has which cue selected on a shared show (#949): dots at the right end of the rows for one, three and seven people, and in the least window.",
+  "show": "Demo",
+  "steps": [
+    {
+      "receive": {
+        "type": "collaboration",
+        "state": {
+          "sharing": true,
+          "addresses": [
+            "192.168.1.20:53100"
+          ],
+          "guests": [
+            {
+              "key": "1111111111111111111111111111111111111111111111111111111111111111",
+              "name": "Laptop",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.31"
+            },
+            {
+              "key": "2222222222222222222222222222222222222222222222222222222222222222",
+              "name": "The rehearsal room's old computer beside the piano, the one with the sticker",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.32"
+            },
+            {
+              "key": "3333333333333333333333333333333333333333333333333333333333333333",
+              "name": "Front of house",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.33"
+            },
+            {
+              "key": "4444444444444444444444444444444444444444444444444444444444444444",
+              "name": "Desk",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.34"
+            },
+            {
+              "key": "5555555555555555555555555555555555555555555555555555555555555555",
+              "name": "Wings",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.35"
+            },
+            {
+              "key": "6666666666666666666666666666666666666666666666666666666666666666",
+              "name": "Dimmer room",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.36"
+            },
+            {
+              "key": "7777777777777777777777777777777777777777777777777777777777777777",
+              "name": "Office",
+              "rights": {
+                "view": true,
+                "edit": false,
+                "control": false
+              },
+              "address": "192.168.1.37"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "receive": {
+        "type": "selections",
+        "people": [
+          {
+            "person": 1,
+            "name": "Laptop",
+            "colour": 1,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "shot": "one"
+    },
+    {
+      "receive": {
+        "type": "selections",
+        "people": [
+          {
+            "person": 1,
+            "name": "Laptop",
+            "colour": 1,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 2,
+            "name": "The rehearsal room's old computer beside the piano, the one with the sticker",
+            "colour": 2,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 3,
+            "name": "Front of house",
+            "colour": 3,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "shot": "three"
+    },
+    {
+      "receive": {
+        "type": "selections",
+        "people": [
+          {
+            "person": 1,
+            "name": "Laptop",
+            "colour": 1,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 2,
+            "name": "The rehearsal room's old computer beside the piano, the one with the sticker",
+            "colour": 2,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 3,
+            "name": "Front of house",
+            "colour": 3,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 4,
+            "name": "Desk",
+            "colour": 4,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 5,
+            "name": "Wings",
+            "colour": 5,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 6,
+            "name": "Dimmer room",
+            "colour": 6,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          },
+          {
+            "person": 7,
+            "name": "Office",
+            "colour": 7,
+            "cues": [
+              "00000000-0000-0000-0000-00000000000a",
+              "00000000-0000-0000-0000-00000000000b"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "shot": "seven"
+    },
+    {
+      "resize": [
+        800,
+        521
+      ]
+    },
+    {
+      "shot": "seven-least"
+    }
+  ]
+}

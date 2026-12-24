@@ -743,6 +743,10 @@ pub enum RuntimeChange {
         /// stays the one it was.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         active: bool,
+        /// Another computer moved it (NET-06), so the operator may not have seen it go. Absent:
+        /// `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        guest: bool,
     },
     /// The cue started or stopped being previewed. `fading` (absent: false): a panic is fading it
     /// out, so it still sounds and can be previewed afresh.
@@ -939,6 +943,7 @@ impl RuntimeChange {
                 list: *list,
                 cue: *cue,
                 active: false,
+                guest: false,
             },
             Action::GoIgnored { list, reason } => Self::Warning {
                 warning: WireWarning::GoIgnored {

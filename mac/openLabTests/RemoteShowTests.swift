@@ -953,6 +953,173 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(remote.isEditLocked)
     }
 
+    // MARK: Who has what selected, and a playhead that follows it
+
+    /// The dots at the end of a cue's row; nil: the column is not there.
+    private func dots(_ cue: ModelID, _ wc: WorkspaceWindowController) -> [Other]? {
+        let table = wc.cueList.outlineView
+        let column = table.column(withIdentifier: OthersCell.column)
+        guard column >= 0, let node = wc.cueList.node(cue) else { return nil }
+        let cell = table.view(atColumn: column, row: table.row(forItem: node), makeIfNecessary: true)
+        return (cell as? OthersCell)?.others
+    }
+
+    /// The View menu's command, as the menu shows it, then chosen.
+    private func chooseFollow(_ computer: Computer) throws -> (offered: Bool, ticked: Bool) {
+        let delegate = AppDelegate()
+        delegate.appController = computer.app
+        let item = NSMenuItem(
+            title: loc("menu.view.followSelection"), action: #selector(AppDelegate.toggleFollowSelection(_:)),
+            keyEquivalent: "")
+        let offered = delegate.validateMenuItem(item)
+        let ticked = item.state == .on
+        if offered { delegate.toggleFollowSelection(item) }
+        return (offered, ticked)
+    }
+
+    func testDots1EachSeesWhatTheOtherHasSelected() async throws {
+        let (host, remote) = try await joined()
+        await assertEventually("the column is there") { self.dots(self.intro, host) != nil }
+        await assertEventually { self.dots(self.intro, remote) != nil }
+        let dirty = host.store.document?.dirty
+        host.cueList.selectAsUser([act])
+        remote.cueList.selectAsUser([intro])
+        await assertEventually("Laptop's dot") { self.dots(self.intro, host)?.map(\.name) == ["Laptop"] }
+        await assertEventually("Booth's dot") { self.dots(self.act, remote)?.map(\.name) == ["Booth"] }
+        XCTAssertEqual(dots(act, host), [], "nobody sees their own")
+        XCTAssertEqual(dots(intro, remote), [])
+        XCTAssertNotEqual(dots(intro, host)?.first?.colour, dots(act, remote)?.first?.colour)
+        await host.requestShowMode(true)
+        await assertEventually { remote.isEditLocked }
+        try booth.pressSpace()
+        remote.cueList.selectAsUser([intro, act])
+        await assertEventually("in Show Mode, while a cue plays") {
+            self.dots(self.act, host)?.map(\.name) == ["Laptop"]
+        }
+        XCTAssertEqual(host.store.document?.dirty, dirty)
+        let left = await laptop.app.closeWorkspace(remote.store)
+        XCTAssertTrue(left)
+        await assertEventually("the column goes with it") { self.dots(self.intro, host) == nil }
+        XCTAssertEqual(host.cueList.outlineView.tableColumns.count, CueListViewController.columns.count)
+    }
+
+    func testDots2ALostNetworkTakesTheDotsAndBringsThemBack() async throws {
+        let (host, remote) = try await joined()
+        host.cueList.selectAsUser([intro])
+        await assertEventually { self.dots(self.intro, remote)?.count == 1 }
+        try link(remote, up: false)
+        XCTAssertNil(dots(intro, remote), "nothing old is shown")
+        try link(remote, up: true)
+        XCTAssertNotNil(dots(intro, remote))
+        laptop.engine.kill()
+        await assertEventually("Laptop is gone") { self.dots(self.intro, host) == nil }
+    }
+
+    func testDots3ManyPeopleInANarrowWindow() async throws {
+        let host = try await booth.open("Demo")
+        host.window?.setContentSize(NSSize(width: 800, height: 521))
+        let long = "The rehearsal room's computer \(String(repeating: "very ", count: 20))old"
+        let names = [long, "B", "C", "D", "E", "F", "G"]
+        func tell(_ many: Int) throws {
+            let guests = names.enumerated().map {
+                #"{"key": "\#(String(repeating: "\($0.offset + 1)", count: 64))", "name": "\#($0.element)", "#
+                    + #""rights": {"view": true, "edit": false, "control": false}, "address": "192.0.2.20"}"#
+            }.joined(separator: ", ")
+            try receive(
+                host.store,
+                #"{"type": "collaboration", "state": {"sharing": true, "guests": [\#(guests)]}}"#)
+            let people = names.prefix(many).enumerated().map {
+                #"{"person": \#($0.offset + 1), "name": "\#($0.element)", "colour": \#($0.offset + 1), "#
+                    + #""cues": ["\#(intro.raw)"]}"#
+            }.joined(separator: ", ")
+            try receive(host.store, #"{"type": "selections", "people": [\#(people)]}"#)
+            host.window?.layoutIfNeeded()
+        }
+        try tell(3)
+        let table = host.cueList.outlineView
+        let column = table.column(withIdentifier: OthersCell.column)
+        XCTAssertEqual(column, table.tableColumns.count - 1, "at the right end")
+        let row = table.row(forItem: try XCTUnwrap(host.cueList.node(intro)))
+        func cell() throws -> OthersCell {
+            try XCTUnwrap(table.view(atColumn: column, row: row, makeIfNecessary: true) as? OthersCell)
+        }
+        XCTAssertEqual(try cell().shown.dots, 3)
+        try tell(7)
+        XCTAssertEqual(try cell().shown.dots, 2)
+        XCTAssertEqual(try cell().shown.more, 5)
+        XCTAssertEqual(try cell().toolTip, RemoteText.selected(by: names.map { Other(colour: 0, name: $0) }))
+        let end = try cell().convert(try cell().bounds, to: nil).maxX
+        XCTAssertLessThanOrEqual(end, 800, "inside the least window")
+    }
+
+    func testLock1ThePlayheadFollowsTheRemoteSelectionOnceToldTo() async throws {
+        let (host, remote) = try await joined(control: true)
+        remote.cueList.selectAsUser([act])
+        let stands = host.store.engineHeads[list]
+        let offer = try chooseFollow(laptop)
+        XCTAssertTrue(offer.offered && !offer.ticked)
+        await remote.store.client.sendAndWait()
+        XCTAssertEqual(laptop.transports, [], "the tick alone moves nothing")
+        XCTAssertEqual(host.store.engineHeads[list], stands)
+        XCTAssertEqual(
+            remote.footer.rightsLabel.stringValue, loc("collab.rights.control") + loc("collab.following"))
+        remote.cueList.selectAsUser([intro])
+        remote.cueList.selectAsUser([act])
+        await assertEventually("it stands by on the show computer") { host.store.engineHeads[self.list] == self.act }
+        remote.cueList.selectAsUser([intro])
+        await assertEventually("and back") { host.store.engineHeads[self.list] == self.intro }
+        XCTAssertTrue(try chooseFollow(laptop).ticked)
+        remote.cueList.selectAsUser([act])
+        await remote.store.client.sendAndWait()
+        XCTAssertEqual(host.store.engineHeads[list], intro, "off again it moves nothing")
+    }
+
+    func testLock2ItNeedsControlRestsInShowModeAndEndsWithTheRightOrTheLink() async throws {
+        let (host, remote) = try await joined()
+        XCTAssertFalse(try chooseFollow(laptop).offered, "not without Control")
+        try await give(host, edit: false, control: true, seenBy: remote)
+        _ = try chooseFollow(laptop)
+        XCTAssertTrue(remote.store.locksPlayhead)
+        let stands = host.store.engineHeads[list]
+        await host.requestShowMode(true)
+        await assertEventually("it rests") { !remote.store.locksPlayhead }
+        remote.cueList.selectAsUser([act])
+        await host.requestShowMode(false)
+        await assertEventually("it goes on") { remote.store.locksPlayhead }
+        await remote.store.client.sendAndWait()
+        XCTAssertEqual(host.store.engineHeads[list], stands, "and nothing jumps")
+        try await give(host, edit: false, control: false, seenBy: remote)
+        try await give(host, edit: false, control: true, seenBy: remote)
+        XCTAssertFalse(remote.store.locksPlayhead, "it is chosen anew")
+        _ = try chooseFollow(laptop)
+        try link(remote, up: false)
+        try link(remote, up: true)
+        XCTAssertFalse(remote.store.locksPlayhead)
+    }
+
+    func testLock3GoStartsTheCueTheOperatorSawStandingBy() async throws {
+        let (host, remote) = try await joined(control: true)
+        var clock: TimeInterval = 100
+        host.store.uptime = { clock }
+        _ = try chooseFollow(laptop)
+        let saw = try XCTUnwrap(host.store.engineHeads[list])
+        XCTAssertEqual(saw, intro)
+        remote.cueList.selectAsUser([act])
+        await assertEventually { host.store.engineHeads[self.list] == self.act }
+        clock += 0.2
+        booth.wire.forgetSent()
+        try booth.pressSpace()
+        await assertEventually("the cue it saw") { host.store.cueStates[self.intro]?.state == .running }
+        XCTAssertNotEqual(host.store.cueStates[act]?.state, .running)
+        XCTAssertTrue(booth.transports.contains(.goFrom(list: list, cue: intro)))
+        // A moment later the new one is seen, and GO is for that.
+        remote.cueList.selectAsUser([intro])
+        await assertEventually { host.store.engineHeads[self.list] == self.intro }
+        XCTAssertNotNil(host.store.seenHead(list))
+        clock += 0.4
+        XCTAssertNil(host.store.seenHead(list))
+    }
+
     // MARK: Losing and ending
 
     func testALostConnectionGreysTheRemoteWindowSaysSoAndSendsNothingPressedMeanwhile() async throws {

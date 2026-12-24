@@ -72,6 +72,17 @@ struct GuestEntry: Hashable, Sendable, Decodable {
     let address: String?
 }
 
+/// What one person on a shared show has selected.
+struct PersonSelection: Hashable, Sendable, Decodable {
+    /// 0 is the show computer's operator.
+    let person: UInt64
+    /// The name that person's computer gave itself; nil: the show computer.
+    let name: String?
+    /// Which colour stands for them, the same on every computer.
+    let colour: UInt8
+    let cues: [ModelID]
+}
+
 /// A computer whose show this one has joined.
 struct CollabHost: Hashable, Sendable, Decodable {
     let key: String
@@ -129,6 +140,8 @@ struct RemoteShowState: Hashable, Sendable, Decodable {
     /// What we may do now: Edit and Control are off in Show Mode and while the link is down.
     let rights: CollabRights
     let link: RemoteLink
+    /// What we were given, where that is more: Show Mode has not taken it away for good.
+    var given: CollabRights?
 }
 
 /// How the link to the show computer is.

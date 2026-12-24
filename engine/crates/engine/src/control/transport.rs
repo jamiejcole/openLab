@@ -104,6 +104,10 @@ impl DocCx<'_> {
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
         self.observe_transport(&action);
+        if press == Press::Operator {
+            self.before_unseen_moves(&action, now);
+        }
+        let moving = self.guest_move_begins(&action);
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
             _ => None,
@@ -119,6 +123,7 @@ impl DocCx<'_> {
             };
             self.feed(input, now);
         }
+        self.guest_move_ends(moving, now);
         if let Some(list) = started {
             self.observe_cart_load(list);
         }

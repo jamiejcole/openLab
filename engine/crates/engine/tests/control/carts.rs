@@ -727,7 +727,7 @@ fn a_lists_hotkey_is_a_go_on_it_and_the_active_list_stays() {
     assert_eq!(state(&s, 1), CueState::Idle);
     let moved = s.take_outbound().iter().any(|m| match m {
         ServerMessage::Runtime { changes, .. } => changes.iter().any(|c| {
-            matches!(c, RuntimeChange::Playhead { list, cue, active: false }
+            matches!(c, RuntimeChange::Playhead { list, cue, active: false, .. }
                 if *list == second() && *cue == Some(id(12)))
         }),
         _ => false,

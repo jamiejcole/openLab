@@ -36,6 +36,7 @@ final class ProtocolFixtureTests: XCTestCase {
         case .collaboration: return "collaboration"
         case .remoteShow: return "remote_show"
         case .joinWaiting: return "join_waiting"
+        case .selections: return "selections"
         case .unknown(_): return "?"
         }
     }
@@ -793,6 +794,14 @@ final class ProtocolFixtureTests: XCTestCase {
         else { return XCTFail("join_waiting") }
         XCTAssertEqual(join, 7)
         XCTAssertEqual(host, "Booth")
+        guard case .selections(let people) = try ServerMessage.decode(try Fixtures.text("server", "selections"))
+        else { return XCTFail("selections") }
+        XCTAssertEqual(people.map(\.name), [nil, "Front of house"])
+        XCTAssertEqual(people.map(\.colour), [0, 1])
+        XCTAssertEqual(people.map(\.cues.count), [1, 2])
+        guard case .remoteShow(let shown) = try ServerMessage.decode(try Fixtures.text("server", "remote_show"))
+        else { return XCTFail("remote_show") }
+        XCTAssertEqual(shown.given, CollabRights(view: true, edit: true, control: true))
         for (fixture, link) in [
             ("remote_show", RemoteLink.connected), ("remote_show_retrying", .retrying),
             ("remote_show_show_closed", .ended(.showClosed)), ("remote_show_access_ended", .ended(.accessEnded)),

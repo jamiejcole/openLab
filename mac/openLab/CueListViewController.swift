@@ -903,7 +903,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         max(column.minWidth, (widestTimeWidth() + 5).rounded(.up))
     }
 
-    private var measuredExtra: CGFloat?
+    var measuredExtra: CGFloat?
+    /// Who else is on the show and what they have selected (`othersChanged`).
+    var othersSub: AnyCancellable?
 
     /// What the table adds to its columns' widths (cell spacing and its own insets, which depend on the
     /// system's table style): measured once, with the Name column made wide enough that the table's frame
@@ -1041,6 +1043,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         view = scroll
+        let rights = store.rightsChanged.map { _ in Set<ModelID>() }
+        othersSub = store.othersChanged.merge(with: rights).sink { [weak self] cues in
+            MainActor.assumeIsolated { self?.othersChanged(cues) }
+        }
+        othersChanged([])
         emptyLabel = EmptyState.label(loc("cuelist.empty"), over: scroll, top: 56, identifier: "cuelist-empty")
         installCart(over: scroll)
         outlineView.reloadData()
@@ -1244,6 +1251,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let previous = lastSelection
         lastSelection = Set(selected)
         if !rebuilding, !batching { onSelectionDrawn?() }
+        store.selectionMoved.send()
         let lastRow = outlineView.selectedRow >= 0 ? outlineView.selectedRow : nil
         let latest = lastRow.flatMap { (outlineView.item(atRow: $0) as? CueNode)?.id }
         guard !restoringSelection, !batching, !followingPlayhead, locksPlayhead,
@@ -1316,8 +1324,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// Workspace Settings, General, "lock playhead to selection" (on by default): the selection and
     /// the playhead move together. Off, a click or an arrow key moves only the selection and a GO
     /// or an OSC move of the playhead only the playhead. A new workspace window still opens on the
-    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing.
-    private var locksPlayhead: Bool { !store.isRemote && store.isOn(.lockPlayhead) != false }
+    /// playhead's cue. In another computer's show the selection is this computer's own and moves nothing, unless
+    /// this window was told to have them follow each other (`WorkspaceStore.followsHere`).
+    private var locksPlayhead: Bool { store.locksPlayhead }
 
     /// Moves the playhead to `id` for the selection. Compared only with what was last sent: A, B, A
     /// within one round trip must still end on A, and the store's playhead can be behind the engine's
@@ -1780,7 +1789,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     // MARK: Runtime display
 
     /// Redraws only the rows of `ids`, only `columns` of them.
-    private func refresh(_ ids: Set<ModelID>, columns: [String]? = nil) {
+    func refresh(_ ids: Set<ModelID>, columns: [String]? = nil) {
         var rows = IndexSet()
         func add(_ node: CueNode) {
             let row = outlineView.row(forItem: node)
@@ -2463,6 +2472,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? CueNode, let id = tableColumn?.identifier else { return nil }
+        if id == OthersCell.column {
+            let cell = (outlineView.makeView(withIdentifier: id, owner: nil) as? OthersCell) ?? OthersCell()
+            cell.show(store.othersAt[node.id] ?? [])
+            return cell
+        }
         let cell = (outlineView.makeView(withIdentifier: id, owner: nil) as? CueCell) ?? CueCell(identifier: id)
         fill(cell, column: id.rawValue, node: node)
         return cell

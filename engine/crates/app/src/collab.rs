@@ -4,7 +4,9 @@
 //! from here, and why not. The show computer decides; what it is known to refuse is not sent, so
 //! the operator is told at once and nothing asked for while the link is down can happen later.
 
-use openlab_core::protocol::{ClientMessage, ErrorCode, RemoteLink, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, RemoteLink, RemoteShowState, TransportAction,
+};
 use openlab_core::{CollabRight, CollabRights, message_class};
 
 use crate::client::Doc;
@@ -112,6 +114,35 @@ impl Doc {
             }
             Some(right) => self.lacks(right),
         }
+    }
+
+    /// Whether the playhead and the selection move together in this window: by the show's setting
+    /// on the show computer, by this window's own choice elsewhere, while it may run cues.
+    pub fn locks_playhead(&self) -> bool {
+        if self.is_remote() {
+            self.follows_here && self.control_refusal().is_none()
+        } else {
+            self.store.workspace().settings.lock_playhead
+        }
+    }
+
+    /// Following ends with the right to run cues or the link, and has to be chosen again: nothing
+    /// that comes back by itself moves a show's playhead. In Show Mode it rests.
+    pub(crate) fn end_following(&mut self) {
+        // By what was given: Show Mode and the rights in force are told one after the other.
+        let given = |state: &RemoteShowState| state.given.unwrap_or(state.rights).control;
+        if self.link_down() || !self.store.remote.as_ref().is_some_and(given) {
+            self.follows_here = false;
+        }
+    }
+
+    /// Somebody at another computer is on this show, so who has what selected matters.
+    pub fn others_here(&self) -> bool {
+        if self.is_remote() {
+            return !self.link_down();
+        }
+        let guests = self.store.collaboration.iter().flat_map(|c| &c.guests);
+        guests.clone().any(|g| g.address.is_some())
     }
 
     /// Another person can edit this show now, so what is deleted cannot be undone for sure. In

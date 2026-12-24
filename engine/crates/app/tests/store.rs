@@ -308,6 +308,7 @@ fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_s
         list,
         cue: Some(cue_id(cue)),
         active: true,
+        guest: false,
     };
     runtime(&mut held, vec![playhead(1)]);
     let by = |held: &Store, next| transport::playhead_by_sequence(held, list, next);

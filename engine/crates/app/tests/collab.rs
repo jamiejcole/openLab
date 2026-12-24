@@ -279,6 +279,7 @@ fn link(s: &mut Screen, link: RemoteLink) {
             edit: up,
             control: up,
         },
+        given: None,
         link,
     };
     let key = s.window().key;
@@ -2413,4 +2414,324 @@ fn ask_5_the_question_is_on_the_page_with_the_code_too() {
         guests(&pair.booth),
         [("Laptop".to_owned(), openlab_core::NEW_GUEST_RIGHTS)]
     );
+}
+
+// Who has which cue selected, and a playhead that follows another computer's selection (QLab 5
+// manual, "Collaboration" and "Workspace Settings").
+
+/// The dots drawn at the right end of a cue's row, by colour and place.
+fn dots(s: &Screen, title: &str) -> Vec<(egui::Color32, egui::Rect)> {
+    fn find(shape: &egui::Shape, out: &mut Vec<(egui::Color32, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().for_each(|s| find(s, out)),
+            egui::Shape::Circle(c) if c.radius == 4.0 && c.fill.a() > 0 => {
+                out.push((c.fill, c.visual_bounding_rect()));
+            }
+            _ => {}
+        }
+    }
+    let row = s.row(title);
+    let mut out = Vec::new();
+    for clipped in &s.h.output().shapes {
+        find(&clipped.shape, &mut out);
+    }
+    out.retain(|(_, at)| at.left() > row.right() - 70.0 && row.contains_rect(*at));
+    out.sort_by(|a, b| a.1.left().total_cmp(&b.1.left()));
+    out
+}
+
+fn selected_by(s: &Screen, names: &[&str]) -> usize {
+    s.h.query_all_by_label(&words::selected_by(names)).count()
+}
+
+fn head(s: &Screen) -> Option<CueId> {
+    s.store().playhead(s.window().list)
+}
+
+fn set_show_mode(pair: &mut Pair, on: bool) {
+    let key = pair.booth.window().key;
+    let request = Request::SetShowMode { on };
+    pair.booth.h.state_mut().client.tell(key, request);
+    pair.until("Show Mode", |b, l| {
+        b.store().document.show_mode == on && l.doc().show_mode() == on
+    });
+}
+
+/// Whether the menu's command to have the playhead follow can be chosen.
+fn follow_item(s: &mut Screen) -> bool {
+    s.click(menu::VIEW);
+    s.frame();
+    let on = {
+        let mut items = s.h.query_all_by_label_contains(words::FOLLOW);
+        !items.next().unwrap().accesskit_node().is_disabled()
+    };
+    s.click(menu::VIEW);
+    on
+}
+
+/// Two people on a show → a cue chosen by one has a dot in their colour in the other's list,
+/// while it plays and in Show Mode too, never in their own. Nobody else there: no column.
+#[test]
+fn dots_1_each_sees_what_the_other_has_selected() {
+    let mut pair = Pair::new();
+    // Where the column after the name begins.
+    let after_name = |s: &Screen| {
+        let row = s.row(TWO);
+        let mut times = s.drawn();
+        times.retain(|(text, at)| text == "00:00.00" && row.contains(at.center()));
+        times[0].1.left()
+    };
+    let alone = after_name(&pair.booth);
+    let (address, code) = pair.share();
+    pair.connect(&address, &code);
+    pair.until("the remote window", |_, l| {
+        !l.h.state().windows().is_empty() && l.doc().store.remote.is_some()
+    });
+    pair.booth.click(strings::settings::DONE);
+    pair.booth.settle();
+    assert!(after_name(&pair.booth) < alone, "the column makes room");
+    let dirty = pair.booth.store().document.clone();
+    let row = pair.booth.row(TWO).center();
+    pair.booth.click_at(row, NONE);
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    pair.until("each other's dots", |b, l| {
+        dots(b, ONE).len() == 1 && dots(l, TWO).len() == 1
+    });
+    assert_eq!(selected_by(&pair.booth, &["Laptop"]), 1);
+    assert_eq!(selected_by(&pair.laptop, &["Booth"]), 1);
+    assert!(dots(&pair.booth, TWO).is_empty() && dots(&pair.laptop, ONE).is_empty());
+    let (colours, at) = (dots(&pair.booth, ONE), dots(&pair.laptop, TWO));
+    assert_ne!(colours[0].0, at[0].0, "a colour for each person");
+    // It plays, in Show Mode, and another cue is chosen.
+    set_show_mode(&mut pair, true);
+    pair.booth.key(NONE, Key::Space);
+    let all = CTRL;
+    pair.laptop.key(all, Key::A);
+    pair.until("both cues have its dot", |b, _| {
+        dots(b, ONE).len() == 1 && dots(b, TWO).len() == 1
+    });
+    set_show_mode(&mut pair, false);
+    let now = &pair.booth.store().document;
+    assert_eq!((now.dirty, &now.undo_name), (dirty.dirty, &dirty.undo_name));
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.until("the column goes with it", |b, _| {
+        dots(b, ONE).is_empty() && after_name(b) == alone
+    });
+    assert_eq!(selected_by(&pair.booth, &["Laptop"]), 0);
+}
+
+/// The network between them goes → each forgets the other's dots, and has them again after.
+#[test]
+fn dots_2_a_lost_network_takes_the_dots_and_brings_them_back() {
+    let mut pair = Pair::joined(false, false);
+    select(&mut pair.laptop, cue_id(1));
+    select(&mut pair.booth, cue_id(1));
+    pair.until("dots", |b, l| {
+        dots(b, ONE).len() == 1 && dots(l, ONE).len() == 1
+    });
+    kill(&pair.laptop);
+    pair.booth
+        .until("the dot goes", |b| dots(b, ONE).is_empty());
+    pair.until("joined again", |_, l| {
+        !l.h.state().windows().is_empty()
+            && !l.doc().link_down()
+            && l.h.query_all_by_label_contains(ONE).count() > 0
+    });
+    pair.until("Booth's is back", |_, l| dots(l, ONE).len() == 1);
+    pair.until("Laptop's is back", |b, _| dots(b, ONE).len() == 1);
+    link(&mut pair.laptop, RemoteLink::Retrying);
+    assert!(dots(&pair.laptop, ONE).is_empty(), "nothing old is shown");
+}
+
+/// Seven people on one cue, one with a very long name, in the narrowest window and a scrolled
+/// list → the dots stay inside their column, how many more there are is said, and all are named.
+#[test]
+fn dots_3_many_people_in_a_narrow_window_with_the_list_scrolled() {
+    use openlab_core::protocol::{CollaborationState, GuestEntry, PersonSelection};
+    let mut booth = computer("Booth");
+    open_show(&mut booth, "Demo");
+    booth.add_waits(&[1.0; 30]);
+    booth.h.set_size(egui::vec2(800.0, 560.0));
+    let key = booth.window().key;
+    let long = format!("The rehearsal room's computer {}old", "very ".repeat(20));
+    let names = [&long, "B", "C", "D", "E", "F", "G"];
+    let guests = (0u8..).zip(names).map(|(i, name)| GuestEntry {
+        key: openlab_core::CollabKey::from_hash([i + 1; 32]),
+        name: name.to_owned(),
+        rights: CollabRights {
+            view: true,
+            edit: false,
+            control: false,
+        },
+        address: Some("192.0.2.20".into()),
+    });
+    let state = CollaborationState {
+        sharing: true,
+        guests: guests.collect(),
+        ..Default::default()
+    };
+    let tell = |s: &mut Screen, cues: &[CueId], many: usize| {
+        let people = (1u8..)
+            .zip(names)
+            .take(many)
+            .map(|(i, name)| PersonSelection {
+                person: u64::from(i),
+                name: Some(name.to_owned()),
+                colour: i,
+                cues: cues.to_vec(),
+            });
+        let people = people.collect();
+        let doc = s.h.state_mut().client.doc_mut(key).unwrap();
+        doc.receive(ServerMessage::Collaboration {
+            state: Box::new(state.clone()),
+        });
+        doc.receive(ServerMessage::Selections { people });
+        s.frame();
+        s.frame();
+    };
+    let last = booth.store().index().len();
+    let id = *booth.window().rows.all().last().map(|r| &r.cue).unwrap();
+    select(&mut booth, id);
+    booth.h.state_mut().window_mut(key).unwrap().scroll_to = Some(id);
+    booth.settle();
+    let title = booth.selected()[0].clone();
+    assert!(last > 30 && booth.row(&title).top() > 0.0);
+    tell(&mut booth, &[id], 3);
+    assert_eq!(dots(&booth, &title).len(), 3, "three have room");
+    tell(&mut booth, &[id], 7);
+    let shown = dots(&booth, &title);
+    assert_eq!(shown.len(), 2);
+    let more = booth.drawn();
+    let row = booth.row(&title);
+    let (_, more) = (more.iter())
+        .find(|(text, at)| text == "+5" && row.contains_rect(*at))
+        .expect("how many more");
+    assert!(more.left() > shown[1].1.right() && more.right() <= 800.0);
+    assert_eq!(selected_by(&booth, &names), 1, "all are named");
+    // A cue that is no longer in the show, or not in this list, is nothing to draw.
+    tell(&mut booth, &[cue_id(9999)], 7);
+    assert!(dots(&booth, &title).is_empty());
+}
+
+/// Control given, the command ticked in the remote window → nothing moves by that alone; a cue
+/// chosen there is standing by on the show computer, and a GO there takes the selection along.
+#[test]
+fn lock_1_the_playhead_follows_the_remote_selection_once_told_to() {
+    let mut pair = Pair::joined(false, true);
+    select(&mut pair.laptop, cue_id(2));
+    let stands = head(&pair.booth);
+    assert_eq!(stands, Some(cue_id(1)));
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), stands, "the tick alone moves nothing");
+    assert!(
+        pair.laptop
+            .shows("View and control, playhead follows your selection")
+    );
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    let row = pair.laptop.row(TWO).center();
+    pair.laptop.click_at(row, NONE);
+    pair.until("it stands by on both", |b, l| {
+        head(b) == Some(cue_id(2)) && head(l) == Some(cue_id(2))
+    });
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    pair.until("back", |b, _| head(b) == Some(cue_id(1)));
+    pair.booth.h.run_steps(30);
+    pair.booth.key(NONE, Key::Space);
+    pair.until("the selection goes along", |b, l| {
+        b.state_of(1) == WireCueState::Running && l.selected() == [TWO]
+    });
+    // Off again it is as before.
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    let row = pair.laptop.row(ONE).center();
+    pair.laptop.click_at(row, NONE);
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), Some(cue_id(2)));
+}
+
+/// Only who may run cues; Show Mode rests it and Control taken or the network lost ends it, and
+/// none of them coming back moves the playhead.
+#[test]
+fn lock_2_it_needs_control_rests_in_show_mode_and_ends_with_the_right_or_the_link() {
+    let mut pair = Pair::joined(false, false);
+    assert!(!follow_item(&mut pair.laptop), "not without Control");
+    let rights = |control| CollabRights {
+        view: true,
+        edit: false,
+        control,
+    };
+    let given = |pair: &mut Pair, control: bool| {
+        give(pair, rights(control));
+        pair.until("the rights", |_, l| {
+            l.doc().control_refusal().is_none() == control
+        });
+    };
+    given(&mut pair, true);
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    assert!(pair.laptop.doc().locks_playhead());
+    set_show_mode(&mut pair, true);
+    assert!(!pair.laptop.doc().locks_playhead());
+    let row = pair.laptop.row(TWO).center();
+    pair.laptop.click_at(row, NONE);
+    set_show_mode(&mut pair, false);
+    pair.until("it goes on", |_, l| l.doc().locks_playhead());
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), Some(cue_id(1)), "and nothing jumps");
+    given(&mut pair, false);
+    given(&mut pair, true);
+    assert!(!pair.laptop.doc().locks_playhead(), "it is chosen anew");
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    assert!(pair.laptop.doc().locks_playhead());
+    link(&mut pair.laptop, RemoteLink::Retrying);
+    link(&mut pair.laptop, RemoteLink::Connected);
+    assert!(!pair.laptop.doc().locks_playhead());
+    pair.laptop.settle();
+    pair.booth.settle();
+    assert_eq!(head(&pair.booth), Some(cue_id(1)));
+    // Whoever moved it leaves: the playhead stays, and so does the show.
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.until("it left", |_, l| l.h.state().windows().is_empty());
+    assert_eq!(head(&pair.booth), Some(cue_id(1)));
+}
+
+/// The playhead goes elsewhere under the operator's hand → GO starts the cue they saw standing
+/// by; a moment later the new one is seen, and GO starts that.
+#[test]
+fn lock_3_go_starts_the_cue_the_operator_saw_standing_by() {
+    let mut pair = Pair::joined(false, true);
+    pair.booth.add_waits(&[30.0]);
+    pair.until("three cues", |_, l| l.store().index().len() == 3);
+    let first = pair.booth.window().rows.all()[0].cue;
+    let go_to = |pair: &mut Pair, cue: CueId| {
+        let cue_there = pair.laptop.store().cue(cue).unwrap();
+        let (number, name) = (cue_there.number.clone().unwrap(), cue_there.name.clone());
+        let row = pair.laptop.row(&format!("{number} \u{b7} {name}")).center();
+        pair.laptop.click_at(row, NONE);
+        pair.until("the move", |b, _| head(b) == Some(cue));
+    };
+    let list = pair.booth.window().list;
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    go_to(&mut pair, cue_id(2));
+    pair.booth.h.run_steps(30);
+    go_to(&mut pair, first);
+    let state = |b: &Screen, cue| b.store().state(cue).state;
+    pair.booth.key(NONE, Key::Space);
+    pair.booth.until("the cue it saw", |b| {
+        state(b, cue_id(2)) == WireCueState::Running
+    });
+    assert_eq!(state(&pair.booth, first), WireCueState::Idle);
+    // The playhead goes on from the cue that started.
+    assert_ne!(pair.booth.store().playhead(list), Some(first));
+    go_to(&mut pair, first);
+    pair.booth.advance(0.5);
+    pair.booth.h.run_steps(30);
+    pair.booth.key(NONE, Key::Space);
+    pair.booth.until("the cue it sees now", |b| {
+        state(b, first) == WireCueState::Running
+    });
 }

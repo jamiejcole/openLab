@@ -1,6 +1,6 @@
 # Collaboration in the macOS app (NET-06)
 
-The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992 and Q1997 to Q2001.
+The messages are `docs/protocol.md`, "Collaboration"; the show computer decides everything. The app says what is allowed, greys the rest, and words every refusal. Decisions: skill `qlab-behaviour`, Q1820 to Q1829 and Q1967 to Q1973, Q1986 to Q1992 and Q1997 to Q2008.
 Words here: **ours** is a show open on this Mac's engine; **remote** is one joined on another computer (`WorkspaceStore.isRemote`).
 
 ## Must not break
@@ -24,6 +24,9 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - `AskStrip`: whether a new computer may join, over the footer of the show's window and on the Collaboration page (which is in front while the code is read out). Never an alert or a sheet: a show runs on whatever is asked.
   - Its buttons refuse the keys and are off for `settles` after it comes or the asker changes, so no click under way answers for another. Its place is where nothing of the GO area or the list's rows moves. One question at a time, the others counted.
   - It asks about joining alone. What a joined computer may not do is refused there (`collab.refused.*`), and nobody here is asked.
+- `OthersCell`: who else has a row's cue selected, a last column of the cue list that is there only while `othersHere` (`CueListViewController.othersChanged` adds and removes it). It is not in `CueListViewController.columns`.
+  - `WorkspaceWindowController.tellSelection` tells the others what is selected in the window with the keys: only while there are any, when it changed, one telling at a time. `selectionMoved` and `othersChanged` of the store call it.
+- **A GO starts the cue that was seen.** `WorkspaceStore.seenHead` holds the cue that stood by before another computer moved the playhead, for 0.3 s; `AppController.go` then sends `goFrom` it. Any move or GO of the operator's own ends that (`playheadPressed`), or a click and Space would start the cue before the one clicked.
 - `ShowFilesWindowController` (`WorkspaceWindowController.showFiles`, opened by `chooseShowFile` from every way to choose a cue's file, list windows included): the show computer's `show_files` in a window laid out as Find Missing Files, never an open panel. `filesRefusal` says why nothing can be chosen (Edit, Show Mode, the link, no show folder); it greys Choose (`syncFileButtons`, its tip) and the open window alike.
   - A list that could not be used for a while (`isStale`) is read again before it can be. The choice is an ordinary `media` edit with the path as listed: the show computer checks it again, and `file_outside_show` then means that the file has gone since.
   - Lengths come from `mediaDurations` of the cues that have the file; nothing is asked for them.
@@ -38,7 +41,7 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 - The engine is started with `--collaboration <Mac name>` (`shippingArguments`).
 
 ## Where a remote show differs
-- The selection moves no playhead (`locksPlayhead`); a press in the status column does, with Control.
+- The selection moves no playhead; a press in the status column does, with Control. View > Playhead Follows My Selection (`followsHere`, only in such a window, needs Control, never kept) has the two follow each other: `locksPlayhead` is the one answer for both kinds of show. `endFollowing` ends it with the right or the link; Show Mode only rests it. The footer says it after the rights.
 - Cue hotkeys, Show Mode, settings, patches, stages, templates, Save As, Find Missing Files, copying media and live fade preview are the show computer's: greyed, or refused with the reason (`refusesSettings`).
 - Save needs Edit and a show that has a file. A cue's file is chosen from the show's folder (`ShowFilesWindowController`, below); a drop is refused (`refusesFiles`); a file from outside that folder cannot be cleared (`clearRefusal`), as it could not be chosen again; the file is named, a picture is its named outline (`previewLabel`).
 - Its stages, status, overrides and logs never feed anything about this Mac (backstop, Override Controls, Logs page).
@@ -46,6 +49,6 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 
 ## Tests and shots
 `RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does.
-The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`, those of asking first `testAsk1…` to `testAsk5…` (elsewhere `share` switches it off).
-Scenarios `ask-to-join`, `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
+The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`, those of asking first `testAsk1…` to `testAsk5…` (elsewhere `share` switches it off), who has what selected `testDots1…` to `testDots3…`, following and GO `testLock1…` to `testLock3…`.
+Scenarios `ask-to-join`, `selection-dots`, `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
 `Computer(name, finder:)` with one port for two lets them find each other over the loopback; without it an engine under test finds nothing.

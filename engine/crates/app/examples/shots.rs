@@ -247,11 +247,16 @@ fn remote(folder: &Path, name: &str, theme: Theme) {
     }
     shot(&mut booth, "asks");
     shot(&mut laptop, "waits");
-    booth.click(&let_in);
+    // It is on the page and over the footer.
+    let at = booth.h.query_all_by_label(&let_in).next().unwrap();
+    let at = at.rect().center();
+    booth.click_at(at, Modifiers::NONE);
     laptop.until("the show", |s| !s.h.state().windows().is_empty());
     booth.until("the computer", |s| s.shows("Laptop"));
     shot(&mut booth, "page");
     shot(&mut laptop, "window");
+    dots(&mut laptop);
+    shot(&mut laptop, "dots");
     laptop.key(Modifiers::NONE, Key::Space);
     shot(&mut laptop, "refused");
     show_files(&mut booth, &mut laptop, shot);
@@ -259,6 +264,26 @@ fn remote(folder: &Path, name: &str, theme: Theme) {
     booth.h.state_mut().client.end(true);
     laptop.until("the show is closed", |s| s.h.state().windows().is_empty());
     shot(&mut laptop, "ended");
+}
+
+/// Seven people with the first cue selected, chosen here too, and three with the second.
+fn dots(laptop: &mut Screen) {
+    use openlab_core::protocol::{PersonSelection, ServerMessage};
+    let row = laptop.row("1 \u{b7} cue 1").center();
+    laptop.click_at(row, Modifiers::NONE);
+    let ids = laptop.window().rows.all().iter().map(|r| r.cue);
+    let ids: Vec<_> = ids.collect();
+    let people = (0u8..7).map(|i| PersonSelection {
+        person: u64::from(i),
+        name: (i > 0).then(|| format!("Computer {i}")),
+        colour: i,
+        cues: ids[..if i < 3 { 2 } else { 1 }].to_vec(),
+    });
+    let people = people.collect();
+    let key = laptop.window().key;
+    let doc = laptop.h.state_mut().client.doc_mut(key).unwrap();
+    doc.receive(ServerMessage::Selections { people });
+    laptop.frame();
 }
 
 /// Choosing a sound cue's file from the show folder: nothing there, the list, and the list while

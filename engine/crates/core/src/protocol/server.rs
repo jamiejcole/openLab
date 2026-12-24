@@ -48,6 +48,7 @@ pub const SERVER_TYPES: &[&str] = &[
     "collaboration",
     "remote_show",
     "join_waiting",
+    "selections",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -235,6 +236,12 @@ pub enum ServerMessage {
     RemoteShow {
         state: Box<RemoteShowState>,
     },
+    /// To the connections bound to a workspace several computers are on (NET-06): which cues each
+    /// of the others has selected. After every snapshot, and when it changes; replaces the
+    /// previous one. The show computer's own app is sent its own entry too, a guest never.
+    Selections {
+        people: Vec<PersonSelection>,
+    },
     /// To the connection whose `join_show` `join` is under way: its code was right, and the
     /// operator of the show computer `host` is asked whether to let this computer in.
     JoinWaiting {
@@ -266,6 +273,21 @@ pub struct CollaborationState {
     /// The computers that wait for `answer_guest` to join this show, the first first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub asking: Vec<AskingGuest>,
+}
+
+/// The cues one person on a show has selected; who has none is not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonSelection {
+    /// The same for as long as that computer is joined; 0: the show computer.
+    pub person: u64,
+    /// The computer's name; absent: it is the show computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Which colour stands for it, the same on every computer: 0 the show computer's, the others'
+    /// from 1, the lowest nobody has.
+    pub colour: u8,
+    /// Those of the show, at most [`MAX_SHOWN_SELECTION`](super::MAX_SHOWN_SELECTION).
+    pub cues: Vec<CueId>,
 }
 
 /// A computer that gave the right code and waits to be let in. Nothing of it is kept.
@@ -309,6 +331,10 @@ pub struct RemoteShowState {
     /// What this computer may do now. Edit and Control are off while the show is in Show Mode
     /// (`document.show_mode` says so) and while the link is not `connected`.
     pub rights: crate::CollabRights,
+    /// What it was given, where that is more: Show Mode has not taken it away for good. Absent
+    /// while the link is not `connected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<crate::CollabRights>,
     pub link: RemoteLink,
 }
 
@@ -1609,6 +1635,7 @@ impl ServerMessage {
             Self::Collaboration { .. } => "collaboration",
             Self::RemoteShow { .. } => "remote_show",
             Self::JoinWaiting { .. } => "join_waiting",
+            Self::Selections { .. } => "selections",
         }
     }
 }

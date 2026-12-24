@@ -86,6 +86,17 @@ extension WorkspaceStore {
         return true
     }
 
+    /// The playhead and the selection move together: by the show's setting on the show computer, by this
+    /// window's own choice elsewhere, while it may run cues.
+    var locksPlayhead: Bool {
+        isRemote ? followsHere && controlRefusal == nil : isOn(.lockPlayhead) != false
+    }
+
+    /// Somebody at another computer is on this show, so who has what selected matters.
+    var othersHere: Bool {
+        isRemote ? !isLinkDown : collaboration?.guests.contains { $0.address != nil } == true
+    }
+
     /// Another person can edit this show now, so what is added, deleted or moved cannot be undone. In
     /// another computer's show its own operator always can.
     var sharesEditing: Bool {
@@ -93,8 +104,28 @@ extension WorkspaceStore {
     }
 }
 
+/// Somebody else on the show who has a cue selected.
+struct Other: Equatable {
+    let colour: UInt8
+    let name: String
+}
+
+/// A playhead another computer moved.
+struct UnseenHead: Equatable {
+    /// How long a move counts as not seen: a hand on its way down to GO still comes down.
+    static let seenAfter: TimeInterval = 0.3
+    /// The cue that stood by before; nil: none did.
+    let from: ModelID?
+    let until: TimeInterval
+}
+
 /// The words of collaboration.
 enum RemoteText {
+    /// Who else has a cue selected, over its dots.
+    static func selected(by others: [Other]) -> String {
+        String(format: loc("collab.selectedBy"), others.map(\.name).joined(separator: ", "))
+    }
+
     /// This openLab's version, as the engine it carries says it to another computer.
     private static var ownVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev"

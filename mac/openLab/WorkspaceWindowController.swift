@@ -134,6 +134,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var answering: Task<Void, Never>?
     /// What the window follows of such a show, and of who else is on ours (`+Remote`).
     var remoteSubs: [AnyCancellable] = []
+    /// What the others on the show were told is selected here, and the telling under way.
+    var toldSelection: [ModelID]?
+    var telling: Task<Void, Never>?
     /// The question before a delete nobody can undo, while it is up.
     weak var finalQuestion: NSWindow?
     /// The window that question is asked over, when it is not this one.

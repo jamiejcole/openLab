@@ -82,6 +82,8 @@ pub enum Action {
     AuditionPreview,
     /// The app's own GO and Preview audition, until switched off again.
     AlwaysAudition,
+    /// In a window on another computer's show: the playhead follows the selection.
+    FollowSelection,
 
     LoadToTime,
     Renumber,

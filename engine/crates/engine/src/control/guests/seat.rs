@@ -19,7 +19,7 @@ use openlab_core::protocol::{
     TransportAction,
 };
 use openlab_core::{
-    CollabKey, CollabRights, GuestId, StepName, WorkspaceId, guest_message, may_only_stop,
+    CollabKey, GuestId, GuestRights, StepName, WorkspaceId, guest_message, may_only_stop,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -32,6 +32,7 @@ use super::{GuestConfig, GuestMail};
 const MAX_STARTS: usize = 8;
 const MAX_WAVEFORMS: usize = 2;
 const MAX_LISTS: usize = 1;
+const MAX_SELECTIONS: usize = 1;
 const MAX_OTHERS: usize = 8;
 /// A stop is never refused for these limits. Past this many of a guest's whose answers it has not
 /// read, the next ones are carried out and not answered.
@@ -204,6 +205,8 @@ pub(crate) enum Lane {
     Waveform,
     /// A list of the show folder's files.
     List,
+    /// Its selection, for the others to see.
+    Selection,
     Other,
 }
 
@@ -220,6 +223,10 @@ impl Lane {
                 request: Request::ListShowFiles { .. },
                 ..
             } => Self::List,
+            ClientMessage::Request {
+                request: Request::SetSelection { .. },
+                ..
+            } => Self::Selection,
             _ => Self::Other,
         }
     }
@@ -230,6 +237,7 @@ impl Lane {
             Self::Start => MAX_STARTS,
             Self::Waveform => MAX_WAVEFORMS,
             Self::List => MAX_LISTS,
+            Self::Selection => MAX_SELECTIONS,
             Self::Other => MAX_OTHERS,
         }
     }
@@ -326,7 +334,7 @@ pub(super) fn stopped_cues(stop: &TransportAction) -> usize {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GuestNotice {
     /// What it may do from now on.
-    Rights(CollabRights),
+    Rights(GuestRights),
     /// Its place is gone; nothing follows.
     Ended(RemoteEnd),
 }
@@ -358,6 +366,7 @@ pub(super) fn seat(
         shared: Arc::clone(&shared),
     };
     let feed = GuestFeed {
+        id,
         doc,
         shared: Arc::clone(&shared),
         replies,
@@ -465,6 +474,7 @@ impl Drop for GuestLine {
 
 /// Gives what a guest is sent: nothing of the engine's reaches it another way.
 pub struct GuestFeed {
+    id: GuestId,
     doc: DocId,
     shared: Arc<Shared>,
     replies: ReplyRx,
@@ -547,6 +557,9 @@ impl GuestFeed {
             document.can_redo = own.can_redo;
             document.undo_name = own.undo_name;
             document.redo_name = own.redo_name;
+        }
+        if let ServerMessage::Selections { people } = &mut message {
+            people.retain(|p| p.person != self.id.0);
         }
         guest_message(message)
     }

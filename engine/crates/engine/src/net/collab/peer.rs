@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use openlab_core::CollabRights;
+use openlab_core::GuestRights;
 use openlab_core::protocol::{ServerMessage, decode_server};
 use tokio::time::{Instant, sleep_until};
 
@@ -104,7 +104,7 @@ impl Allowance {
 pub(super) enum Said {
     /// There is room for a part ([`Peer::room`]).
     Room,
-    Rights(CollabRights),
+    Rights(GuestRights),
     /// Its operator is asked whether to let this computer in.
     Asked,
     /// A message, and its length.
@@ -200,7 +200,10 @@ impl Peer {
                     None
                 }
                 FromHost::Bye(why) => return Err(Ended::Bye(why)),
-                FromHost::Rights(rights) => Some(Said::Rights(rights.consistent())),
+                FromHost::Rights(rights) => Some(Said::Rights(GuestRights {
+                    now: rights.now.consistent(),
+                    given: rights.given.consistent(),
+                })),
                 FromHost::Asked => Some(Said::Asked),
                 FromHost::Part { end, bytes } => {
                     match self.parts.add(end, &bytes).map_err(broken)? {

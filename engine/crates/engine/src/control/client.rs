@@ -386,6 +386,7 @@ impl Control {
                         None => no_doc(message, to),
                     };
                     self.push_doc_video_outputs(doc);
+                    self.selections_again(doc);
                     flow
                 }
                 message => match self.cx_of(doc) {
@@ -631,6 +632,7 @@ impl Control {
                 | Request::SetGuestRights { .. }
                 | Request::ForgetGuest { .. }
                 | Request::SetAskFirst { .. }
+                | Request::SetSelection { .. }
                 | Request::AnswerGuest { .. }) => {
                     let doc = match from {
                         Addr::Doc(doc) => doc,

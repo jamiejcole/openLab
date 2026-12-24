@@ -145,7 +145,7 @@ impl ListWindow {
     /// With the playhead locked to the selection, the selection goes where the list's playhead
     /// moves (a GO, another window's choice), as the workspace window's does; not while a cell is
     /// edited or a move of it is on its way (`asked`), nor past an undone add.
-    fn follow(&mut self, store: &Store, asked: bool) {
+    fn follow(&mut self, store: &Store, asked: bool, locked: bool) {
         let head = store.playhead(self.list);
         if !self.placed {
             self.placed = true;
@@ -160,10 +160,7 @@ impl ListWindow {
             return;
         }
         self.followed = head;
-        if std::mem::take(&mut self.head_removed)
-            || !store.workspace().settings.lock_playhead
-            || store.host.is_some()
-        {
+        if std::mem::take(&mut self.head_removed) || !locked {
             return;
         }
         if let Some(cue) = head {
@@ -202,7 +199,7 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         lw.rows.update(&view.doc.store, lw.list);
         lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
         let asked = view.win.playhead_asked.contains_key(&lw.list);
-        lw.follow(&view.doc.store, asked);
+        lw.follow(&view.doc.store, asked, view.doc.locks_playhead());
         if lw.select_made(&view.doc.store) {
             view.out.push(Do::ChooseIn(lw.id));
         }

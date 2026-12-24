@@ -1344,6 +1344,7 @@
 "paste.property.integratedFade" = "Fade in and out shape";
 "menu.view.playheadNext" = "Move Playhead to Next Cue";
 "menu.view.playheadPrevious" = "Move Playhead to Previous Cue";
+"menu.view.followSelection" = "Playhead Follows My Selection";
 "cue.prompt.number" = "Number of the cue:";
 "cue.prompt.playhead" = "Use the Playhead's Cue";
 "cue.prompt.or" = "or";
@@ -2476,6 +2477,10 @@
 "collab.rights.edit" = "View and edit";
 "collab.rights.control" = "View and control";
 "collab.rights.all" = "View, edit and control";
+/* After the rights in the footer, while the playhead follows the selection. */
+"collab.following" = ", playhead follows your selection";
+/* The names of those who have the cue selected. */
+"collab.selectedBy" = "Selected by %@";
 "collab.refused.host_only" = "Only the show computer can do that.";
 "collab.refused.no_access" = "Not done: this computer needs View. Have it ticked on the show computer.";
 "collab.refused.needs_edit" = "Not changed: this computer needs Edit. Have it ticked on the show computer.";

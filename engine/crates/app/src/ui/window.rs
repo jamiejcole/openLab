@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
-use openlab_core::protocol::Request;
+use openlab_core::protocol::{MAX_SHOWN_SELECTION, Request};
 use openlab_core::{CartGrid, CartPosition, Command, CueId, CueListId};
 
 use super::actions::Action;
@@ -292,6 +292,9 @@ pub struct Window {
     pub code_ends: Option<f64>,
     /// The computer that waits to be let in, as drawn, and since when (`ask_strip`).
     pub asked: Option<(openlab_core::CollabKey, f64)>,
+    /// What the others on the show were told is selected here, and the telling under way.
+    pub told_selection: Option<Vec<CueId>>,
+    pub telling: Option<Call>,
     /// It came while a show here was in Show Mode: it opens behind, and takes no keys from it.
     pub behind: bool,
 }
@@ -389,6 +392,8 @@ impl Window {
             collab_seen: 0,
             code_ends: None,
             asked: None,
+            told_selection: None,
+            telling: None,
             behind: false,
         }
     }
@@ -458,8 +463,9 @@ impl Window {
         self.playhead_asked
             .retain(|_, (_, call)| !call.is_answered());
         let playhead = store.playhead(self.list);
-        // Another computer's playhead is the show's: the selection here and it leave each other be.
-        let locked = store.workspace().settings.lock_playhead && !doc.is_remote();
+        // Another computer's playhead is the show's: the selection here and it leave each other
+        // be, unless this window was told to have them follow each other.
+        let locked = doc.locks_playhead();
         if !self.placed {
             self.placed = true;
             self.head_removed = false;
@@ -517,6 +523,35 @@ impl Window {
             }
         }
         chose
+    }
+
+    /// What the others on the show are to be told is selected here now: in the window the keys are
+    /// in, only when it changed, and one telling at a time.
+    pub fn selection_to_tell(&mut self, doc: &Doc) -> Option<Vec<CueId>> {
+        if !doc.others_here() {
+            self.told_selection = None;
+            self.telling = None;
+            return None;
+        }
+        if self
+            .telling
+            .as_ref()
+            .is_some_and(|call| !call.is_answered())
+        {
+            return None;
+        }
+        self.telling = None;
+        let list_window =
+            (self.keys_in).and_then(|id| self.list_windows.iter().find(|w| w.id == id));
+        let selection =
+            list_window.map_or(&self.selection, super::list_window::ListWindow::selection);
+        let mut now = selection.in_order(&doc.store);
+        now.truncate(MAX_SHOWN_SELECTION);
+        if self.told_selection.as_ref() == Some(&now) {
+            return None;
+        }
+        self.told_selection = Some(now.clone());
+        Some(now)
     }
 
     /// Notes that `list`'s playhead was asked to go to `cue`, and `call` will answer.
@@ -1103,6 +1138,7 @@ pub(super) mod head_tests {
                 list,
                 cue,
                 active: true,
+                guest: false,
             }];
             doc.store.apply(ServerMessage::Runtime { seq, changes });
         };
@@ -1166,6 +1202,7 @@ pub(super) mod head_tests {
                     list,
                     cue,
                     active: true,
+                    guest: false,
                 }];
                 doc.store.apply(ServerMessage::Runtime { seq, changes });
             };

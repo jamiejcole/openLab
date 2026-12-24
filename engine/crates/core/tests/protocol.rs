@@ -48,6 +48,10 @@ fn workspace_id(n: u128) -> WorkspaceId {
     WorkspaceId(uuid::Uuid::from_u128(n))
 }
 
+fn cue_id(n: u128) -> CueId {
+    CueId(uuid::Uuid::from_u128(n))
+}
+
 fn rid(n: u64) -> RequestId {
     RequestId(n)
 }
@@ -685,6 +689,12 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             },
         ),
         ("forget_guest", Request::ForgetGuest { key: collab_key(1) }),
+        (
+            "set_selection",
+            Request::SetSelection {
+                cues: vec![cue_id(1), cue_id(2)],
+            },
+        ),
         ("set_ask_first", Request::SetAskFirst { on: false }),
         (
             "answer_guest",
@@ -1947,6 +1957,25 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "selections",
+        server(ServerMessage::Selections {
+            people: vec![
+                PersonSelection {
+                    person: 0,
+                    name: None,
+                    colour: 0,
+                    cues: vec![cue_id(2)],
+                },
+                PersonSelection {
+                    person: 3,
+                    name: Some("Front of house".into()),
+                    colour: 1,
+                    cues: vec![cue_id(1), cue_id(2)],
+                },
+            ],
+        }),
+    );
+    add(
         "join_waiting",
         server(ServerMessage::JoinWaiting {
             join: rid(7),
@@ -2026,6 +2055,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     host: "Booth".into(),
                     address: "192.0.2.10".into(),
                     rights: NEW_GUEST_RIGHTS,
+                    given: (name == "remote_show").then_some(CollabRights::ALL),
                     link,
                 }),
             }),
@@ -2252,11 +2282,13 @@ fn fixtures() -> Vec<(String, Sample)> {
                     list: list(),
                     cue: None,
                     active: true,
+                    guest: false,
                 },
                 RuntimeChange::Playhead {
                     list: list_id(2),
                     cue: Some(cue_id(10)),
                     active: false,
+                    guest: false,
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
@@ -3672,7 +3704,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 75);
+    assert_eq!(all_requests().len(), 76);
 }
 
 #[test]
@@ -4570,7 +4602,8 @@ fn engine_actions_map_to_runtime_changes() {
         Some(RuntimeChange::Playhead {
             list: list(),
             cue: None,
-            active: false
+            active: false,
+            guest: false,
         })
     );
     assert_eq!(
@@ -7238,6 +7271,14 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
         any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
         any::<bool>().prop_map(|on| Request::SetAskFirst { on }),
+        proptest::collection::btree_set(any::<u128>(), 0..5).prop_map(|ids| {
+            Request::SetSelection {
+                cues: ids
+                    .into_iter()
+                    .map(|c| CueId(uuid::Uuid::from_u128(c)))
+                    .collect(),
+            }
+        }),
         any::<u64>().prop_map(|join| Request::CancelJoin {
             join: RequestId(join)
         }),
@@ -8130,6 +8171,7 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("request snapshot", Watch),
         ("request sequence_span", Watch),
         ("request waveform", Watch),
+        ("request set_selection", Watch),
         ("request save", Edit),
         ("request list_show_files", Edit),
         ("transport go", Run),

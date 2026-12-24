@@ -1094,9 +1094,14 @@ impl Screen {
         out
     }
 
+    fn others_here(&self) -> bool {
+        let doc = self.h.state().client.doc(self.window().key);
+        doc.is_some_and(openlab_app::client::Doc::others_here)
+    }
+
     /// The words drawn in a cell of the list.
     pub fn cell_words(&self, title: &str, column: Field) -> String {
-        let cell = openlab_app::ui::cue_list::column(self.row(title), column);
+        let cell = openlab_app::ui::cue_list::column(self.row(title), column, self.others_here());
         let words = self.drawn_words().into_iter();
         words
             .filter(|(_, at, _)| cell.contains(*at))
@@ -1107,7 +1112,9 @@ impl Screen {
     /// The middle of a cell: the row of a title, under a column's heading.
     pub fn cell(&self, title: &str, column: Field) -> Pos2 {
         let row = self.row(title);
-        let x = openlab_app::ui::cue_list::column(row, column).center().x;
+        let x = openlab_app::ui::cue_list::column(row, column, self.others_here())
+            .center()
+            .x;
         egui::pos2(x, row.center().y)
     }
 

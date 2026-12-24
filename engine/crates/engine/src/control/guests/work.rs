@@ -383,9 +383,9 @@ impl Control {
             let starts: Vec<CueId> = (starts.into_iter())
                 .filter(|cue| !engine.state(*cue).is_active())
                 .collect();
-            cx.doc.guest_acts = true;
+            cx.doc.guest_acts = Some(guest);
             cx.client(Some(guest), message, to);
-            cx.doc.guest_acts = false;
+            cx.doc.guest_acts = None;
             let model = &cx.doc.model;
             let index = cx.doc.media.index();
             held.extend(starts.into_iter().filter_map(|cue| {
@@ -402,7 +402,7 @@ impl Control {
     }
 
     /// Where a guest's message is for and where its answer goes.
-    fn sender(
+    pub(super) fn sender(
         &mut self,
         guest: GuestId,
         message: &ClientMessage,
@@ -412,7 +412,7 @@ impl Control {
     }
 
     /// Whether the message may be carried out now, and the files whose place is to be checked.
-    fn admit_guest_message(
+    pub(super) fn admit_guest_message(
         &mut self,
         guest: GuestId,
         message: ClientMessage,
@@ -762,6 +762,7 @@ impl Control {
             }
             Request::Snapshot => {
                 self.pace(guest, now, |p| p.snapshot = after(SNAPSHOT_EVERY));
+                self.selections_again(doc);
                 self.guest_message(guest, doc, message, &to);
             }
             Request::SequenceSpan { .. } | Request::Waveform { .. } => {

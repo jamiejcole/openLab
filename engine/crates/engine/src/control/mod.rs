@@ -796,8 +796,12 @@ struct Doc {
     /// same word (`follow_active`). The main list as the show was opened, until the operator goes
     /// to another.
     active_list: Option<openlab_core::CueListId>,
-    /// What is being carried out was sent by a guest.
-    guest_acts: bool,
+    /// The guest that sent what is being carried out.
+    guest_acts: Option<openlab_core::GuestId>,
+    /// The playhead moves of guests the operator may not have seen (NET-06).
+    heads: guests::heads::Heads,
+    /// What the show computer's window has selected, and what the others were told (NET-06).
+    selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
     clashes_told: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
@@ -1593,7 +1597,9 @@ impl Doc {
             midi_capture: None,
             midi_capture_serial: 0,
             active_list: main_list,
-            guest_acts: false,
+            guest_acts: None,
+            heads: guests::heads::Heads::default(),
+            selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
@@ -1885,6 +1891,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetSharing { .. } => "set_sharing",
         Request::SetGuestRights { .. } => "set_guest_rights",
         Request::ForgetGuest { .. } => "forget_guest",
+        Request::SetSelection { .. } => "set_selection",
         Request::SetAskFirst { .. } => "set_ask_first",
         Request::AnswerGuest { .. } => "answer_guest",
         Request::JoinShow { .. } => "join_show",

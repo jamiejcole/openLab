@@ -281,12 +281,13 @@ impl DocCx<'_> {
                 if let Some(mut change) =
                     RuntimeChange::from_action(action, self.doc.model.engine())
                 {
-                    if let RuntimeChange::Playhead { active, .. } = &mut change {
+                    if let RuntimeChange::Playhead { active, guest, .. } = &mut change {
+                        *guest = self.doc.heads.guest_moves;
                         *active = follow_active(
                             &mut self.doc.active_list,
                             self.doc.model.engine(),
                             action,
-                            self.doc.guest_acts,
+                            self.doc.guest_acts.is_some(),
                         );
                     }
                     changes.push(change);

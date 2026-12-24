@@ -899,6 +899,14 @@ pub enum Request {
     ForgetGuest {
         key: crate::CollabKey,
     },
+    /// The cues selected in the connection's window, for the other computers on the show to see
+    /// (`selections`); each replaces the last, and none is `[]`. At most
+    /// [`MAX_SHOWN_SELECTION`](super::MAX_SHOWN_SELECTION), none twice (else `bad_request`). It
+    /// is no part of the show: not saved, no undo step, forgotten with the connection. Answers
+    /// `ok`. Workspace-bound.
+    SetSelection {
+        cues: Vec<CueId>,
+    },
     /// Whether a computer that is new here and gave the right code still waits until it is let in
     /// (`answer_guest`), or is let in at once to watch. On until switched off. Those that wait
     /// already go on waiting. Kept on this machine, for every show shared here. Answers `ok` or
@@ -1090,6 +1098,16 @@ impl ClientMessage {
             {
                 Err(ProtocolError::OutOfRange {
                     field: "request.display",
+                })
+            }
+            Self::Request {
+                request: Request::SetSelection { cues },
+                ..
+            } if cues.len() > super::MAX_SHOWN_SELECTION
+                || cues.iter().collect::<std::collections::HashSet<_>>().len() != cues.len() =>
+            {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.cues",
                 })
             }
             Self::Request {

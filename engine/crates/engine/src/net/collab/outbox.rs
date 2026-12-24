@@ -129,7 +129,7 @@ impl Sent {
         match self.lane {
             Lane::Waveform => MAX_WAVEFORM,
             Lane::List => MAX_LIST,
-            Lane::Stop | Lane::Start | Lane::Other => MAX_ANSWER,
+            Lane::Stop | Lane::Start | Lane::Selection | Lane::Other => MAX_ANSWER,
         }
     }
 }

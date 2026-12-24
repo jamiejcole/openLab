@@ -26,7 +26,7 @@ use openlab_engine::control::guests::{
     JoinRequest, Joining, MAX_GUESTS, files_inside,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, DocId, DocSource};
+use openlab_engine::control::{ControlConfig, DocId, DocSource, Inbox, reply_channel};
 use openlab_engine::net::collab::{
     Admission, Broadcasts, Bye, Credential, End, Ended, FromGuest, FromHost, Hello, HostState,
     Identity, Joined, Listener, People, Stream, connect,
@@ -219,6 +219,15 @@ impl Rig {
         }
     }
 
+    fn answer_made(
+        &mut self,
+        guest: &mut Guest,
+        make: &impl Fn(RequestId) -> ClientMessage,
+    ) -> Result<(), ErrorCode> {
+        let id = guest.id();
+        self.answer(guest, make(id))
+    }
+
     fn edit(&mut self, guest: &mut Guest, command: Command) -> Result<(), ErrorCode> {
         let id = guest.id();
         self.answer(guest, edit(id, command))
@@ -407,7 +416,10 @@ fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
     r.s.tick();
     assert_eq!(
         g.notices(),
-        [GuestNotice::Rights(openlab_core::NEW_GUEST_RIGHTS)]
+        [GuestNotice::Rights(openlab_core::GuestRights::new(
+            openlab_core::NEW_GUEST_RIGHTS,
+            false
+        ))]
     );
     assert_eq!(r.edit(&mut g, rename(1, "x")), Err(ErrorCode::NeedsEdit));
     let flag = set(1, CueProperty::Flagged { value: true });
@@ -416,7 +428,12 @@ fn a_computer_joins_with_a_code_once_and_may_watch_until_it_is_given_more() {
         key: key(1),
         rights: EDIT,
     });
-    assert_eq!(g.notices(), [GuestNotice::Rights(EDIT)]);
+    assert_eq!(
+        g.notices(),
+        [GuestNotice::Rights(openlab_core::GuestRights::new(
+            EDIT, false
+        ))]
+    );
     assert_eq!(r.edit(&mut g, rename(1, "x")), Ok(()));
     let Some(ResultData::Collaboration(state)) = r.host(Request::Collaboration) else {
         panic!("no state");
@@ -3032,4 +3049,166 @@ fn no_answer_is_never_a_yes() {
     let answer = joining.answer.try_recv().unwrap();
     assert_eq!(refusal(answer), ErrorCode::NoAccess);
     assert_eq!(r.asking(), Vec::<String>::new());
+}
+
+fn select(cues: &[u128]) -> impl Fn(RequestId) -> ClientMessage {
+    let cues: Vec<_> = cues.iter().map(|n| id(*n)).collect();
+    move |id| ClientMessage::Request {
+        id,
+        request: Request::SetSelection { cues: cues.clone() },
+    }
+}
+
+/// Whose selections were told last, as each of `guests` and the show computer's own app are sent
+/// them: colour and cues.
+type Told = Option<Vec<(u8, Vec<openlab_core::CueId>)>>;
+
+fn told(r: &mut Rig, guests: &[&Guest]) -> Vec<Told> {
+    let all = r.s.take_outbound_tagged();
+    let last = |sent: &dyn Fn(&openlab_engine::control::Outgoing) -> Option<ServerMessage>| {
+        (all.iter().filter_map(sent))
+            .filter_map(|m| match m {
+                ServerMessage::Selections { people } => {
+                    Some(people.into_iter().map(|p| (p.colour, p.cues)).collect())
+                }
+                _ => None,
+            })
+            .next_back()
+    };
+    let mut told: Vec<Told> = guests
+        .iter()
+        .map(|g| last(&|out| g.feed.broadcast(out)))
+        .collect();
+    told.push(last(&|out| Some(out.message.clone())));
+    told
+}
+
+/// The show computer's window says what is selected in it; it is told as long as the window is
+/// there.
+fn select_here(r: &mut Rig, n: u128) -> tokio::sync::mpsc::UnboundedReceiver<ServerMessage> {
+    let (reply, answers) = reply_channel();
+    let message = ClientMessage::Request {
+        id: r.s.request_id(),
+        request: Request::SetSelection { cues: vec![id(n)] },
+    };
+    r.s.deliver(Inbox::Client { message, reply });
+    answers
+}
+
+/// What each person has selected is told to all the others, never to themselves; it is no part of
+/// the show, holds only cues of it, is not told faster than ten times a second, and goes with the
+/// person. A show nobody joined is told nothing.
+#[test]
+fn everybody_is_told_what_the_others_have_selected() {
+    let mut r = rig(memos(3));
+    let _window = select_here(&mut r, 1);
+    r.wait(1000);
+    r.s.tick();
+    assert_eq!(told(&mut r, &[]), [None], "nobody is there");
+
+    let mut a = r.join(1, openlab_core::NEW_GUEST_RIGHTS);
+    let mut b = r.join(2, openlab_core::NEW_GUEST_RIGHTS);
+    r.host(Request::SetShowMode { on: true });
+    r.wait(1000);
+    r.s.tick();
+    told(&mut r, &[]);
+    let _window = select_here(&mut r, 1);
+    let revision = r.s.control().revision();
+    let message = select(&[2, 3, 77]);
+    assert_eq!(r.answer_made(&mut a, &message), Ok(()));
+    r.wait(100);
+    r.s.tick();
+    let (own, of_a) = ((0, vec![id(1)]), (1, vec![id(2), id(3)]));
+    assert_eq!(
+        told(&mut r, &[&a, &b]),
+        [
+            Some(vec![own.clone()]),
+            Some(vec![own.clone(), of_a.clone()]),
+            Some(vec![own.clone(), of_a.clone()])
+        ],
+        "in Show Mode too"
+    );
+    assert_eq!(r.s.control().revision(), revision);
+
+    // One at a time from each, and no more than ten in a second.
+    let mut done = 0;
+    for ms in 0..1000 {
+        if a.send(select(&[1 + u128::from(ms % 3 == 0)]), None) {
+            done += 1;
+        }
+        r.s.tick();
+        a.outputs();
+        r.wait(1);
+    }
+    assert!((9..=12).contains(&done), "{done}");
+    r.wait(200);
+    r.s.tick();
+    told(&mut r, &[]);
+
+    // Too many, or one twice, is no selection.
+    let many: Vec<u128> = (1..=201).collect();
+    for cues in [&many[..], &[1, 1]] {
+        let message = select(cues);
+        assert_eq!(r.answer_made(&mut b, &message), Err(ErrorCode::BadRequest));
+    }
+    // Whoever comes with a snapshot is told; whoever leaves takes theirs along.
+    drop(a);
+    r.wait(200);
+    r.s.tick();
+    assert_eq!(
+        told(&mut r, &[&b]),
+        [Some(vec![own.clone()]), Some(vec![own])]
+    );
+    drop(b);
+    r.wait(200);
+    r.s.tick();
+    assert_eq!(told(&mut r, &[]), [Some(vec![])]);
+}
+
+/// The operator presses GO as another computer moves the playhead away under their hand: the cue
+/// they saw standing by starts. Later, or by whoever moved it, a GO starts the one it is on.
+#[test]
+fn a_go_starts_the_cue_seen_standing_by_when_another_computer_just_moved_the_playhead() {
+    let mut r = rig((1..=8).map(long).collect());
+    let mut a = r.join(1, CONTROL);
+    let mut b = r.join(2, CONTROL);
+    let to = |n: u128| TransportAction::SetPlayhead {
+        list: list_id(),
+        cue: Some(id(n)),
+    };
+    let go = || TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    };
+    let head = |r: &Rig| r.s.control().engine().playhead(list_id());
+    // Two moves in a row, by two people: back to before the first.
+    assert_eq!(r.transport(&mut a, to(5)), Ok(()));
+    assert_eq!(r.transport(&mut b, to(6)), Ok(()));
+    r.s.transport(go());
+    assert!(r.active(1) && !r.active(5) && !r.active(6));
+    assert_eq!(head(&r), Some(id(2)));
+    // The next GO at once is the next cue's: nothing moved since.
+    r.s.transport(go());
+    assert!(r.active(2));
+    // The move is seen by now.
+    assert_eq!(r.transport(&mut a, to(5)), Ok(()));
+    r.s.run(48_000 / 2);
+    r.s.transport(go());
+    assert!(r.active(5) && !r.active(3));
+    assert_eq!(head(&r), Some(id(6)));
+    // Their own GO is meant for where they put it, and not for the one before.
+    assert_eq!(r.transport(&mut a, to(8)), Ok(()));
+    assert_eq!(r.transport(&mut a, go()), Ok(()));
+    assert!(r.active(8) && !r.active(6));
+    // A move from here after it is what the operator sees.
+    r.s.transport(to(3));
+    assert_eq!(r.transport(&mut a, to(7)), Ok(()));
+    r.s.transport(to(4));
+    r.s.transport(go());
+    assert!(r.active(4) && !r.active(7) && !r.active(3));
+    // The start of the list, as by its hotkey, is a GO too.
+    assert_eq!(r.transport(&mut a, to(7)), Ok(()));
+    let list = list_id();
+    r.s.transport(TransportAction::StartList { list });
+    assert!(!r.active(7), "cue 5 was standing by and plays");
 }

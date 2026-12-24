@@ -26,6 +26,9 @@ use serde::{Deserialize, Serialize};
 /// 3: the key map lost `playhead_next` and `playhead_previous` (show-file format 6).
 /// 6: `go`, `go_from`, `start` and `preview` carry `audition`; an engine that ignored it would
 /// start the cue in the show.
+/// The most cues of one person's selection the others are shown.
+pub const MAX_SHOWN_SELECTION: usize = 200;
+
 pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Longest frame the engine reads from a client. Commands and requests are small; a big paste is

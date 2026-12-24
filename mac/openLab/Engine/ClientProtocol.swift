@@ -391,6 +391,8 @@ enum Request: Hashable, Sendable, Codable {
     case setAskFirst(on: Bool)
     /// Lets the computer `key`, one of `CollaborationState.asking`, in with `rights`; nil turns it away. App-scope.
     case answerGuest(key: String, rights: CollabRights?)
+    /// The cues selected in the window in front, for the others on a shared show: at most `mostSelected`.
+    case setSelection(cues: [ModelID])
     /// Gives up the `joinShow` sent with the id `join`: it is answered `cancelled`. App-scope.
     case cancelJoin(join: UInt64)
     /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
@@ -566,6 +568,7 @@ enum Request: Hashable, Sendable, Codable {
             f.append(("key", key))
             opt(&f, "rights", rights)
             return ("answer_guest", f)
+        case .setSelection(let cues): return ("set_selection", [("cues", cues)])
         case .cancelJoin(let join): return ("cancel_join", [("join", join)])
         case .joinShow(let address, let code, let workspace, let found):
             f.append(("address", address))
@@ -752,6 +755,7 @@ enum Request: Hashable, Sendable, Codable {
             self = .answerGuest(
                 key: try c.decode(String.self, forKey: "key"),
                 rights: try c.decodeIfPresent(CollabRights.self, forKey: "rights"))
+        case "set_selection": self = .setSelection(cues: try c.decode([ModelID].self, forKey: "cues"))
         case "cancel_join": self = .cancelJoin(join: try c.decode(UInt64.self, forKey: "join"))
         case "join_show":
             self = .joinShow(

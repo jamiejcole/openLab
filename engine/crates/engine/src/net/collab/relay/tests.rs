@@ -476,7 +476,11 @@ impl Line {
         self.say(&ok(LINK_ID, None)).await;
         let clock_ms = 50_000;
         self.put(FromHost::Ping { seq: 1, clock_ms }).await;
-        self.put(FromHost::Rights(CollabRights::ALL)).await;
+        self.put(FromHost::Rights(openlab_core::GuestRights::new(
+            CollabRights::ALL,
+            false,
+        )))
+        .await;
     }
 
     async fn whole(&mut self, workspace: Workspace) {

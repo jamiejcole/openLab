@@ -437,7 +437,7 @@ impl App {
     /// The operator chose cues: a locked playhead goes to the one chosen last.
     fn choose(&mut self, key: DocKey) {
         let to = self.with(key, |doc, window| {
-            let locked = doc.store.workspace().settings.lock_playhead && !doc.is_remote();
+            let locked = doc.locks_playhead();
             let lead = window.selection.lead()?;
             // With one move on its way, the next is compared with it and not with where the
             // playhead still shows: a choice, another and the first again must end on the first.
@@ -1324,6 +1324,19 @@ impl App {
                     };
                 }
             }
+            Action::FollowSelection => {
+                let Some(doc) = self.client.doc_mut(key).filter(|d| d.is_remote()) else {
+                    return;
+                };
+                match doc.control_refusal() {
+                    // Nothing moves until a cue is chosen, or the playhead goes on.
+                    None => doc.follows_here = !doc.follows_here,
+                    Some(code) => {
+                        let text = strings::collab::refused_for(code);
+                        doc.refuse(text, Some(code));
+                    }
+                }
+            }
             _ if self.in_window(key, action) => {}
             _ => {
                 let selected = self.selected(key);
@@ -1335,6 +1348,7 @@ impl App {
                         Some(transport::messages(store, list, &selected, action))
                     })
                     .unwrap_or_default();
+                let messages = self.as_seen(key, messages, ctx.input(|i| i.time));
                 // Previews are stopped with messages of their own: a batch names a cue once.
                 let (previews, rest): (Vec<_>, Vec<_>) = messages
                     .into_iter()
@@ -1347,6 +1361,31 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A GO starts the cue the operator saw standing by, also when another computer moved the
+    /// playhead as they pressed it.
+    fn as_seen(
+        &self,
+        key: DocKey,
+        messages: Vec<TransportAction>,
+        now: f64,
+    ) -> Vec<TransportAction> {
+        let Some(doc) = self.client.doc(key) else {
+            return messages;
+        };
+        let seen = |message| match message {
+            TransportAction::Go { list, audition } => match doc.store.seen_head(list, now) {
+                Some(cue) => cue.map(|cue| TransportAction::GoFrom {
+                    list,
+                    cue,
+                    audition,
+                }),
+                None => Some(TransportAction::Go { list, audition }),
+            },
+            message => Some(message),
+        };
+        messages.into_iter().filter_map(seen).collect()
     }
 
     /// The commands that change only what the window shows.

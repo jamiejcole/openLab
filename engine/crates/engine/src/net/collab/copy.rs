@@ -321,7 +321,9 @@ impl Copy {
             RuntimeChange::GroupWarning { group, warning } => {
                 set(&mut self.group_warnings, *group, *warning);
             }
-            RuntimeChange::Playhead { list, cue, active } => {
+            RuntimeChange::Playhead {
+                list, cue, active, ..
+            } => {
                 self.playheads.insert(*list, *cue);
                 if *active {
                     self.active_list = Some(*list);

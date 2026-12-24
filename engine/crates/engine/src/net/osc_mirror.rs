@@ -316,9 +316,9 @@ impl Mirror {
                     }
                 },
                 // Only a move is news: the insert says what was there.
-                RuntimeChange::Playhead { list, cue, active }
-                    if self.playheads.get(list) != Some(cue) =>
-                {
+                RuntimeChange::Playhead {
+                    list, cue, active, ..
+                } if self.playheads.get(list) != Some(cue) => {
                     self.playheads.insert(*list, *cue);
                     if *active {
                         self.active = Some(*list);
@@ -1225,6 +1225,7 @@ mod tests {
             list: list_id(),
             cue,
             active: true,
+            guest: false,
         };
         let moved = |cue| {
             Applied::Updates(vec![
@@ -1294,6 +1295,7 @@ mod tests {
             list: list_id(),
             cue: Some(cue_id(2)),
             active: true,
+            guest: false,
         };
         assert_eq!(
             m.runtime(
@@ -1401,6 +1403,7 @@ mod tests {
                 list: second,
                 cue: Some(cue_id(20)),
                 active: true,
+                guest: false,
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
@@ -1431,7 +1434,12 @@ mod tests {
         ws.apply(add.clone()).unwrap();
         let (upserts, deletes) = openlab_core::model_changes(&ws, &add.footprint());
         m.model_changed(1, &upserts, &deletes);
-        let head = |list, cue, active| RuntimeChange::Playhead { list, cue, active };
+        let head = |list, cue, active| RuntimeChange::Playhead {
+            list,
+            cue,
+            active,
+            guest: false,
+        };
         m.runtime(1, &[head(new, None, false)]);
         m.runtime(2, &[head(second, Some(cue_id(20)), false)]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));

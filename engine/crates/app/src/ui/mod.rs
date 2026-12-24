@@ -76,6 +76,7 @@ use eframe::egui::{
     self, CentralPanel, Context, Frame, UserAttentionType, ViewportCommand, ViewportId,
 };
 use openlab_core::CueId;
+use openlab_core::protocol::Request;
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
@@ -837,7 +838,7 @@ impl App {
         self.note_modifiers(&ctx);
 
         let mut out = Vec::new();
-        let (presses, main_front) = {
+        let (presses, main_front, tell) = {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
@@ -851,6 +852,7 @@ impl App {
             if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
+            let tell = window.selection_to_tell(doc);
             let front = tool_window::Front::Main {
                 typing,
                 list: !window.inspector.has_keys(&ctx),
@@ -877,8 +879,14 @@ impl App {
             } else {
                 keys::take(&ctx, Some(doc), place)
             };
-            (presses, focused.then_some(front))
+            (presses, focused.then_some(front), tell)
         };
+        if let Some(cues) = tell {
+            let call = self.client.request(key, Request::SetSelection { cues });
+            if let Some(window) = self.windows.get_mut(at) {
+                window.telling = Some(call);
+            }
+        }
         self.go_with_pick(key);
         self.carry_out(&ctx, key, out);
         if focused && !ctx.embed_viewports() {
@@ -1018,6 +1026,9 @@ impl App {
             self.prefs.set_ask_open_cue(own.ask_open_cue);
         }
         self.carry_out(&ctx, key, out);
+        if let Some(doc) = self.client.doc_mut(key) {
+            doc.store.heads_drawn(ctx.input(|i| i.time));
+        }
         if ends_typing {
             self.typed_drawn(&ctx, key);
         }

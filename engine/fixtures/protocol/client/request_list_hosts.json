@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 109,
+  "id": 110,
   "request": {
     "type": "list_hosts"
   }

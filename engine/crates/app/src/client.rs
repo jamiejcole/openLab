@@ -154,6 +154,9 @@ pub struct Doc {
     /// What that refusal rests on: it goes once that is over (`Doc::drop_untrue_refusal`).
     pub(crate) refused_for: Option<ErrorCode>,
     pub refused_count: u64,
+    /// Another computer's show: the playhead follows what is selected here, and it the playhead,
+    /// while Control allows it. Of this window alone, never kept.
+    pub follows_here: bool,
     /// This app asked for it to be closed: its end is no news.
     closing: bool,
 }
@@ -180,6 +183,7 @@ impl Doc {
             refused: None,
             refused_for: None,
             refused_count: 0,
+            follows_here: false,
             closing: false,
         }
     }
@@ -193,6 +197,7 @@ impl Doc {
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
             self.drop_untrue_refusal();
+            self.end_following();
         }
         applied
     }
@@ -1093,6 +1098,7 @@ impl Client {
                     refused: None,
                     refused_for: None,
                     refused_count: 0,
+                    follows_here: false,
                     closing: false,
                 });
             }
