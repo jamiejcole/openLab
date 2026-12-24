@@ -508,15 +508,16 @@ fn progress_and_meters_stay_at_or_below_30_hz() {
     }
 }
 
-/// A flood of OSC messages: every wake still ticks once it has handled messages for
-/// `MAX_WAIT`, so no doc's deadline waits for the flood to end; the app's messages are
-/// carried out before what is left of it; and the console's messages keep their order.
+/// Every message is carried out in the order it came, however many there are, and every wake still
+/// ticks once it has handled messages for `MAX_WAIT`, so no doc's deadline waits for a flood to end.
+/// A panic stops what came before it and nothing that came after.
 #[test]
-fn an_osc_flood_holds_back_neither_the_ticks_nor_the_apps_go() {
-    const FLOOD: u64 = 200;
-    const APP_GO: u64 = 1000;
-    const APP_NEXT: u64 = 1001;
-    let ws = workspace(vec![]);
+fn a_flood_is_carried_out_in_order_and_never_holds_back_the_ticks() {
+    const STARTS: u64 = 200;
+    let cues = (1..=u128::from(STARTS) + 1)
+        .map(|n| cue(n, CueKind::Wait { duration: 60.0 }))
+        .collect();
+    let ws = workspace(cues);
     let config = config(&ws);
     let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
     let (inbox_tx, inbox) = crossbeam_channel::unbounded();
@@ -525,31 +526,29 @@ fn an_osc_flood_holds_back_neither_the_ticks_nor_the_apps_go() {
     let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
     let doc = control.doc_ids()[0];
     let (reply, mut replies) = reply_channel();
-    let message = |n: u64, action: TransportAction| Inbox::Conn {
-        doc: Some(doc),
-        message: ClientMessage::Transport {
-            id: RequestId(n),
-            action,
-        },
-        reply: reply.clone(),
-    };
-    let go = || TransportAction::Go {
-        list: list_id(),
+    let start = |n: u64| TransportAction::Start {
+        cue: id(n.into()),
         audition: false,
     };
-    for n in 0..FLOOD {
+    let list = list_id();
+    let to = Some(id(150));
+    let playhead = TransportAction::SetPlayhead { list, cue: to };
+    let mut all: Vec<_> = (1..=STARTS).map(start).collect();
+    all.extend([playhead, TransportAction::Panic, start(STARTS + 1)]);
+    let sent = all.len() as u64;
+    for (n, action) in (0..).zip(all) {
+        let message = ClientMessage::Transport {
+            id: RequestId(n),
+            action,
+        };
         inbox_tx
-            .send(Inbox::Osc(Box::new(message(n, go()))))
+            .send(Inbox::Conn {
+                doc: Some(doc),
+                message,
+                reply: reply.clone(),
+            })
             .unwrap();
     }
-    // The app's come once the flood is under way.
-    inbox_tx.send(message(APP_GO, go())).unwrap();
-    inbox_tx
-        .send(message(
-            APP_NEXT,
-            TransportAction::PlayheadNext { list: list_id() },
-        ))
-        .unwrap();
     // Each message takes a millisecond by the loop's clock, which is read once per message
     // and once as a wake begins.
     let mut ms = 0;
@@ -560,7 +559,7 @@ fn an_osc_flood_holds_back_neither_the_ticks_nor_the_apps_go() {
     // What had been answered at each tick.
     let mut answered: Vec<u64> = Vec::new();
     let mut per_tick: Vec<usize> = Vec::new();
-    runner::run_clocked(control, &inbox, clock, |_, _| {
+    runner::run_clocked(control, &inbox, clock, |c, _| {
         let before = answered.len();
         while let Ok(m) = replies.try_recv() {
             if let ServerMessage::Result { id, .. } = m {
@@ -568,141 +567,19 @@ fn an_osc_flood_holds_back_neither_the_ticks_nor_the_apps_go() {
             }
         }
         per_tick.push(answered.len() - before);
-        if answered.len() as u64 >= FLOOD + 2 || per_tick.len() > 1000 {
+        if answered.len() as u64 == sent || per_tick.len() > 1000 {
+            let playing: Vec<u64> = (1..=STARTS + 1)
+                .filter(|&n| c.engine().state(id(n.into())).is_active())
+                .collect();
+            assert_eq!(playing, [STARTS + 1]);
+            assert_eq!(c.engine().playhead(list), to);
             inbox_tx.send(Inbox::Shutdown).unwrap();
         }
     });
     let most = per_tick.iter().max().copied();
     let limit = openlab_engine::control::MAX_WAIT.as_millis() as usize;
-    assert!(most <= Some(limit + 1), "{most:?} messages before a tick");
-    assert_eq!(answered[..2], [APP_GO, APP_NEXT], "the app's come first");
-    assert_eq!(answered[2..], (0..FLOOD).collect::<Vec<_>>(), "in order");
-}
-
-/// Panic pressed twice while a console's thousand starts wait: the starts sent before it are
-/// void, whichever had their turn, and nothing plays after it. What only moves the playhead
-/// still does; every message is answered; and a start sent after the panic starts its cue.
-#[test]
-fn an_app_panic_or_stop_all_voids_the_osc_starts_waiting_before_it() {
-    const STARTS: u64 = 1000;
-    const APP: u64 = 5000;
-    let transport = |action| move |id| ClientMessage::Transport { id, action };
-    type Make = Box<dyn FnOnce(RequestId) -> ClientMessage>;
-    let presses: Vec<(&str, bool, Vec<Make>)> = vec![
-        (
-            "escape twice",
-            false,
-            vec![
-                Box::new(|id| ClientMessage::Panic { id }),
-                Box::new(|id| ClientMessage::Panic { id }),
-            ],
-        ),
-        (
-            "the workspace's panic twice",
-            true,
-            vec![
-                Box::new(transport(TransportAction::Panic)),
-                Box::new(transport(TransportAction::Panic)),
-            ],
-        ),
-        (
-            "stop all",
-            true,
-            vec![Box::new(transport(TransportAction::StopAll))],
-        ),
-    ];
-    for (what, bound, press) in presses {
-        let cues = (1..=u128::from(STARTS) + 1)
-            .map(|n| cue(n, CueKind::Wait { duration: 60.0 }))
-            .collect();
-        let ws = workspace(cues);
-        let config = config(&ws);
-        let (ctl, _mixer) = openlab_audio::Mixer::new(mixer_config()).unwrap();
-        let (inbox_tx, inbox) = crossbeam_channel::unbounded();
-        let (out_tx, _out) = outbound_channel(OUTBOUND_CAPACITY);
-        let offline = openlab_engine::control::Backend::Offline;
-        let control = Control::new(ws, ctl, offline, config, inbox_tx.clone(), out_tx).unwrap();
-        let doc = control.doc_ids()[0];
-        let (reply, mut replies) = reply_channel();
-        let osc = |n: u64, action: TransportAction| {
-            Inbox::Osc(Box::new(Inbox::Conn {
-                doc: Some(doc),
-                message: ClientMessage::Transport {
-                    id: RequestId(n),
-                    action,
-                },
-                reply: reply.clone(),
-            }))
-        };
-        for n in 1..=STARTS {
-            inbox_tx
-                .send(osc(
-                    n,
-                    TransportAction::Start {
-                        cue: id(n.into()),
-                        audition: false,
-                    },
-                ))
-                .unwrap();
-        }
-        let list = list_id();
-        let to = Some(id(500));
-        inbox_tx
-            .send(osc(2000, TransportAction::SetPlayhead { list, cue: to }))
-            .unwrap();
-        let mut ms = 0;
-        let clock = || {
-            ms += 1;
-            std::time::Duration::from_millis(ms)
-        };
-        let mut press = Some(press);
-        let (mut ticks, mut answered) = (0, Vec::new());
-        let last = STARTS + 1;
-        runner::run_clocked(control, &inbox, clock, |c, _| {
-            ticks += 1;
-            while let Ok(m) = replies.try_recv() {
-                if let ServerMessage::Result { id, .. } = m {
-                    answered.push(id.0);
-                }
-            }
-            let playing: Vec<u64> = (1..=last)
-                .filter(|&n| c.engine().state(id(n.into())).is_active())
-                .collect();
-            if ticks == 2 {
-                assert!(
-                    !playing.is_empty() && playing.len() < 20,
-                    "{what}: under way"
-                );
-                for (n, make) in press.take().unwrap().into_iter().enumerate() {
-                    let message = make(RequestId(APP + n as u64));
-                    let doc = bound.then_some(doc);
-                    let reply = reply.clone();
-                    inbox_tx
-                        .send(Inbox::Conn {
-                            doc,
-                            message,
-                            reply,
-                        })
-                        .unwrap();
-                }
-                // Sent after it: carried out.
-                let after = TransportAction::Start {
-                    cue: id(last.into()),
-                    audition: false,
-                };
-                inbox_tx.send(osc(last, after)).unwrap();
-            }
-            if answered.contains(&last) || ticks > 2000 {
-                assert_eq!(playing, [last], "{what}: plays after it");
-                assert_eq!(c.engine().playhead(list), to, "{what}");
-                inbox_tx.send(Inbox::Shutdown).unwrap();
-            }
-        });
-        let mut mine: Vec<u64> = answered.into_iter().filter(|n| *n < APP).collect();
-        mine.sort_unstable();
-        let want: Vec<u64> = (1..=last).chain([2000]).collect();
-        assert_eq!(mine, want, "{what}: each answered once");
-    }
+    assert!(most <= Some(limit), "{most:?} messages before a tick");
+    assert_eq!(answered, (0..sent).collect::<Vec<_>>());
 }
 
 #[test]

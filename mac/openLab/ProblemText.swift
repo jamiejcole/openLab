@@ -182,18 +182,18 @@ enum ProblemText {
     static let idQuotingNotices: Set<String> = ["load_repair"]
 
     /// Notice codes whose engine text names what the app's words cannot (a file, a drive, a
-    /// patch, a destination and the system's reason, what an audio fault hit and did): shown as
+    /// patch, a destination and the system's reason, what an audio fault hit and did, when a cue was due): shown as
     /// a second line under ours.
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
         "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed", "effects_over_budget",
         "effects_failed", "effect_fault", "template_unavailable", "audition_failed", "always_audition",
-        "audition_output_missing",
+        "audition_output_missing", "wall_clock_missed",
     ]
 
     /// Notice codes that, with no cue, are about a cue list or cart named only in the engine's text: that
     /// text is their second line, so the row says which one.
-    static let listNamingNotices: Set<String> = ["wall_clock_missed", "list_trigger_clash"]
+    static let listNamingNotices: Set<String> = ["list_trigger_clash"]
 
     /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
     /// quotes names.
@@ -296,7 +296,24 @@ enum WarningRows {
     @MainActor
     static func make(store: WorkspaceStore) -> [WarningRow] {
         let model = store.model
-        let label = labeler(model)
+        // Each broken cue asks for others by id: searched for in the show each time, a show whose drive or
+        // device is gone would hold the keys up for the square of its cues at every message about one.
+        var byID: [ModelID: Cue] = [:]
+        func index(_ cues: [Cue]) {
+            for cue in cues {
+                byID[cue.id] = cue
+                index(cue.children)
+            }
+        }
+        for list in model?.cueLists ?? [] { index(list.cues) }
+        // A cue may be aimed at a cue list or cart: found as `WorkspaceModel.targetCue` finds it.
+        for list in model?.cueLists ?? [] where byID[list.id] == nil {
+            guard var stand = ListAsCue.cue(list) else { continue }
+            stand.children = list.cues
+            byID[list.id] = stand
+        }
+        let find = { [byID] (id: ModelID) in byID[id] }
+        let label = labeler(model, find: find)
         let notices = [("w", store.warnings), ("r", store.runtimeWarnings)].flatMap { prefix, list in
             list.map { (prefix, $0) }
         }
@@ -323,8 +340,12 @@ enum WarningRows {
                 let run = store.cueStates[cue.id]
                 let reason = run?.reason
                 if !problems.isEmpty || reason != nil {
+                    var tabs: [String] = []
+                    if let model, cue.kindType == "fade", !problems.isEmpty {
+                        tabs = InspectorTabs.ticking(cue, model: model, media: store.mediaDurations, find: find)
+                    }
                     var reasons = problems.map {
-                        ProblemText.problem($0, label: label, kind: cue.kindType, tabs: store.tickingTabs(cue.id))
+                        ProblemText.problem($0, label: label, kind: cue.kindType, tabs: tabs)
                     }
                     if reason == .decodeFailed, let why = pictureFailures[cue.id] {
                         reasons.append(why)
@@ -342,7 +363,7 @@ enum WarningRows {
                     rows.append(
                         WarningRow(
                             id: "c:\(cue.id.raw)", cue: cue.id,
-                            title: cueTitle(cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                            title: cueTitle(cue, name: cue.listName(lookup: find)),
                             detail: reasons.joined(separator: "\n"),
                             canRelink: problems.contains { $0.type == "media_missing" },
                             inspectorTab: problems.contains { basicsProblems.contains($0.type) } ? "basics" : nil,
@@ -363,8 +384,7 @@ enum WarningRows {
                         rows.append(
                             WarningRow(
                                 id: "t:\(cue.id.raw)", cue: cue.id,
-                                title: cueTitle(
-                                    cue, name: model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)),
+                                title: cueTitle(cue, name: cue.listName(lookup: find)),
                                 detail: String(
                                     format: loc("warnings.timecode"), list.name, TimecodeInputText.problem(problem)),
                                 canRelink: false, inspectorTab: "triggers"))
@@ -556,13 +576,18 @@ enum WarningRows {
     }
 
     /// Names an id in problem and warning text: a cue's number and name, a patch or list name.
-    static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
-        { id in
-            if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
+    /// `find`: how a cue, or a cue list as a stand-in, is found by its id, for a caller that names many (nil:
+    /// searched for in the show).
+    static func labeler(_ model: WorkspaceModel?, find: ((ModelID) -> Cue?)? = nil) -> ProblemText.Label {
+        let find = find ?? { model?.targetCue($0) }
+        return { id in
+            if let cue = find(id), !ListAsCue.isList(cue) {
+                return cueLabel(cue, name: cue.listName(lookup: find))
+            }
             let patches =
                 (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
                 + (model?.inputPatches ?? [])
-            if let name = patches.first(where: { $0.id == id })?.raw["name"]?.stringValue { return name }
+            if let patch = patches.first(where: { $0.id == id }) { return PatchTarget.name(patch) }
             if let list = model?.cueLists.first(where: { $0.id == id }) { return list.name }
             if let stage = model?.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue { return stage }
             if let stage = model?.formerStageNames[id] { return stage }

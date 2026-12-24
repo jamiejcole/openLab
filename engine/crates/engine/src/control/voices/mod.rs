@@ -365,6 +365,7 @@ pub struct VoiceRec {
     rack: Option<Box<chains::Rack>>,
     /// It was told to stop, its effects ringing on.
     released: bool,
+    hushed: hush::Hushed,
     /// The mixer lists it as only ringing, though its end was not reported yet.
     rings_untold: bool,
 }
@@ -905,6 +906,8 @@ pub struct Voices {
     next_step: SampleTime,
     /// The voices are auditions' ([`Voices::for_auditions`]).
     auditions: bool,
+    /// Runs a hush has reached: a voice they get is not heard ([`Voices::hush`]).
+    hushed: BTreeSet<RunId>,
     /// Where the voices the action under way makes go ([`Voices::apply_audition`]).
     outlet: AuditionOutput<PatchId>,
 }
@@ -1094,6 +1097,7 @@ mod actions;
 mod chains;
 mod end_time;
 mod events;
+mod hush;
 mod priming;
 mod queries;
 mod rate;
@@ -1104,6 +1108,7 @@ pub(super) use chains::{
     ChainCommand, EFFECT_FAULT, EFFECTS_FAILED, EFFECTS_OVER_BUDGET, Installed, Rack, dsp_kind,
 };
 pub(super) use end_time::{Planned, new_end};
+pub(super) use hush::Hush;
 pub(super) use replan::replanned;
 
 impl VoiceRec {
@@ -1406,6 +1411,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         channels: 0,
         rack: None,
         released: false,
+        hushed: hush::Hushed::No,
         rings_untold: false,
     }
 }
@@ -1700,8 +1706,8 @@ fn signed_diff(a: u64, b: u64) -> i64 {
     i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
 }
 
-fn cue_media(ws: &Workspace, cue: CueId) -> Option<String> {
-    match &ws.find_cue(cue)?.kind {
+fn cue_media(env: &Env<'_>, cue: CueId) -> Option<String> {
+    match &cue_of(env, cue)?.kind {
         CueKind::Audio { media: Some(m), .. } | CueKind::Video { media: Some(m), .. } => {
             Some(m.as_str().to_owned())
         }
@@ -1890,7 +1896,7 @@ impl Fades {
     /// `cue`'s fades as the model has them now for a run at `speed`, with its fade-in or
     /// (`fade_in` false) without.
     fn of(env: &Env<'_>, cue: CueId, fade_in: bool, speed: Speed) -> Option<Self> {
-        let c = env.ws.find_cue(cue)?;
+        let c = cue_of(env, cue)?;
         let (_, cue_fade_in, fade_out) = sound_of(&c.kind)?;
         let envelope = fade_envelope(env, &c.kind, speed);
         let start = match &c.kind {
@@ -1924,7 +1930,7 @@ fn voice_start(
     fades: &Fades,
     (first, crossfade, gliding): (u64, Fade, bool),
 ) -> Option<(Box<VoiceStart>, StreamHandle)> {
-    let c = env.ws.find_cue(cue)?;
+    let c = cue_of(env, cue)?;
     let (levels, _, _) = sound_of(&c.kind)?;
     let to = place(env.patches, env.doc, &c.kind, outlet)?;
     let patch_outputs = to.outputs;

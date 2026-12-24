@@ -603,7 +603,6 @@ extension VideoCueTests {
     private func formatMenu() -> (delegate: AppDelegate, format: [TextFormat: NSMenuItem], pasteMatch: NSMenuItem) {
         let delegate = AppDelegate()
         delegate.appController = app
-        app.keyWindow = { [weak self] in self?.wc.window }
         let edit = MainMenu.make().edit
         func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
         let items = all(edit)
@@ -1175,6 +1174,10 @@ extension VideoCueTests {
         let path = engine.folder.appendingPathComponent("styled-\(UUID().uuidString).openlab").path
         guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
         _ = await app.session.close(doc: doc, discardChanges: true)
+        // The reopened show's window can become key before `open` returns, and the app asks then which window
+        // is key: with `doc` still the closed show that is none.
+        await assertEventually("the closed show's window goes") { self.app.windows.isEmpty }
+        XCTAssertNil(app.keyWindow(), "no window is key between the two")
         guard case .success(let opened) = await app.session.open(path: path) else { return XCTFail("open") }
         doc = opened
         await assertEventually("the window shows the workspace") {

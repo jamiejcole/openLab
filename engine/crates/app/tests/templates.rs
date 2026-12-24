@@ -1114,12 +1114,50 @@ fn a_refusal_for_want_of_an_engine_goes_when_it_is_back() {
     // Asked for as the engine goes: the request dies with it.
     SystemProcesses::new(launch).end(info.pid);
     press(&mut s, words::SELECT);
-    s.until("the engine is back", |s| {
-        s.h.state().client.is_connected() && !s.h.state().client.is_reattaching()
-    });
+    s.until("a new engine", |s| s.has_engine_after(Some(info.pid)));
     s.settle();
     s.frame();
     assert!(!s.shows(&said));
+}
+
+/// The same, whatever was asked for: the engine goes with the request, or with the list of the
+/// templates, unanswered, and one frame takes in that failure and the new engine's connection.
+#[test]
+#[cfg_attr(not(unix), ignore = "needs Unix signals")]
+fn a_refusal_that_comes_with_the_new_engine_is_not_left_standing() {
+    for listing in [false, true] {
+        let mut s = Screen::workspace();
+        save_as(&mut s, "House");
+        if !listing {
+            s.key(CTRL_SHIFT, Key::N);
+            pick(&mut s, "House");
+        }
+        let launch = common::launch(s.dir.path());
+        let info = read_info(&launch.info_path()).unwrap();
+        let paused = s.pause_engine();
+        if listing {
+            s.key_unanswered(CTRL_SHIFT, Key::N);
+        } else {
+            press(&mut s, words::SELECT);
+        }
+        assert!(s.h.state().client.waiting() > 0, "it is not answered");
+        SystemProcesses::new(launch).end(info.pid);
+        drop(paused);
+        // The engines' log, one after the other, says when the app has reached the new one.
+        let log = s.dir.path().join("openLab/Logs/openlab.log");
+        s.wait_unframed("the app has reached a new engine", |_| {
+            let log = std::fs::read_to_string(&log).unwrap_or_default();
+            log.matches("the app is connected").count() == 2
+        });
+        s.frame();
+        let new = s.engine_pid();
+        assert!(new.is_some_and(|n| n != info.pid), "in one frame: {new:?}");
+        s.until("a new engine", |s| s.has_engine_after(Some(info.pid)));
+        s.settle();
+        let said = strings::failure(&openlab_app::client::Failure::NotConnected);
+        assert!(!s.shows(&said), "listing: {listing}");
+        s.until("the template is listed", |s| s.shows("House"));
+    }
 }
 
 /// An unreadable Templates folder is said for as long as it is, and never as an empty list alone.

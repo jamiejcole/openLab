@@ -27,8 +27,12 @@ final class EffectEdits {
     private var waiting: [Waiting] = []
     private var inFlight: [Int: Task<Void, Never>] = [:]
     private var sent = 0
-    /// Edits refused so far, so a caller that waits for the answers knows whether one was.
+    /// Edits refused so far, by the engine or as they were typed, so a caller that waits for the answers knows
+    /// whether one was.
     private(set) var refusals = 0
+
+    /// A value typed that is none, so it was never sent.
+    func countRefusal() { refusals += 1 }
     /// Template types whose first edit, which also stores the template, is not answered yet.
     private var templateSetups = Set<String>()
 

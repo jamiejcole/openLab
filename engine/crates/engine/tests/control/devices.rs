@@ -1792,6 +1792,29 @@ fn a_sleep_gives_the_stream_one_loss_limit_to_wake_up() {
     assert!(idle_ms_until_down(&mut s, 3200, true));
 }
 
+/// A computer whose own clock counts the sleep too, as Windows does in some of its sleeps: a device that
+/// comes back within the same time is not even warned of, and one that never does is lost after it.
+#[test]
+fn a_sleep_that_the_steady_clock_counts_gives_the_stream_the_same_time_to_wake_up() {
+    let mut s = running_cue_show();
+    s.take_outbound();
+    s.fake.stall();
+    s.advance(Duration::from_secs(60));
+    idle_ms(&mut s, 2900);
+    assert!(!s.control().device_down());
+    assert_eq!(stalled_warning(&s.take_outbound()), None);
+    s.fake.unstall();
+    s.run(BLOCK);
+    idle_ms(&mut s, 5000);
+    assert!(!s.control().device_down());
+    assert_eq!(stalled_warning(&s.take_outbound()), None);
+
+    let mut s = running_cue_show();
+    s.fake.stall();
+    s.advance(Duration::from_secs(60));
+    assert!(idle_ms_until_down(&mut s, 3200, true));
+}
+
 #[test]
 fn a_stream_that_is_not_up_is_not_watched() {
     // Closing: the host still holds the callback, the mixer is polled for.
@@ -7627,6 +7650,68 @@ fn a_patch_never_mapped_says_it_has_no_device_until_one_comes_and_is_mapped_to_i
     go(&mut s);
     s.run(300);
     assert!(first_nonzero(&s.device_channel(DEV, 0)).is_some());
+}
+
+/// With no output device the show's waits run on the wall clock, which stands while the computer sleeps
+/// (`devices::system_clock`). Asleep, a show stands as it does on a device: a wait goes on where it was,
+/// and nothing that follows it starts by itself as the computer wakes, a GO being the first thing heard.
+#[test]
+fn a_computer_that_slept_with_no_output_device_wakes_with_its_waits_where_they_were() {
+    let mut first = cue(1, CueKind::Wait { duration: 10.0 });
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = no_device_show(vec![
+        first,
+        cue(2, CueKind::Wait { duration: 10.0 }),
+        cue(3, CueKind::Wait { duration: 10.0 }),
+    ]);
+    let second = u64::from(RATE);
+    start(&mut s, 1);
+    s.play(5 * second);
+    let before = s.control().rendered();
+    // Its lid is shut for an hour, and a cue started as it opens.
+    s.sleep(Duration::from_secs(3600));
+    start(&mut s, 3);
+    assert_eq!(s.control().rendered(), before);
+    s.play(second);
+    let states = |s: &mut DeviceShow| [1, 2, 3].map(|n| s.control().engine().state(id(n)));
+    assert_eq!(
+        states(&mut s),
+        [CueState::Running, CueState::Idle, CueState::Running]
+    );
+    s.play(5 * second);
+    assert_eq!(
+        states(&mut s),
+        [CueState::Idle, CueState::Running, CueState::Running],
+        "ten seconds awake"
+    );
+}
+
+/// The loop is held up for three seconds (a disk, a busy computer) while the primary is away and another
+/// device plays: that device played on, and so did the show. Only a sleep stands still.
+#[test]
+fn a_loop_held_up_while_another_device_plays_finds_the_show_as_far_on_as_that_device() {
+    let mut s = two_device_show(vec![cue(1, CueKind::Wait { duration: 2.0 })]);
+    unplug(&mut s, DEV);
+    assert!(s.control().clock_on_wall());
+    start(&mut s, 1);
+    s.play(BLOCK);
+    let at = |s: &DeviceShow| {
+        (
+            s.control().rendered(),
+            s.device_channel(DEV2, 0).len() as u64,
+        )
+    };
+    let before = at(&s);
+    let blocks = 3 * u64::from(RATE) / BLOCK;
+    for _ in 0..blocks {
+        s.advance(Duration::from_secs_f64(BLOCK as f64 / f64::from(RATE)));
+    }
+    s.play(BLOCK);
+    let after = at(&s);
+    let (show, device) = (after.0 - before.0, after.1 - before.1);
+    assert_eq!(device, (blocks + 1) * BLOCK);
+    assert!(show.abs_diff(device) <= 1, "{show} against {device}");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
 }
 
 /// Started with no device, the engine opens the device chosen in settings when it comes, not

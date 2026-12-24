@@ -75,7 +75,7 @@ extension WorkspaceSettingsModel {
         case .reserved: return loc("settings.keys.refused.reserved")
         // The key map takes a menu command's key: `validate` never gives `.menuKey` for it.
         case .unsupported, .menuKey: return loc("settings.keys.refused.unsupported")
-        case .duplicate(let other): return String(format: loc("settings.keys.refused.action"), loc(other.titleKey))
+        case .duplicate(let other): return String(format: loc("settings.keys.refused.action"), loc(other.pageTitleKey))
         case .cueHotkey, .listHotkey, .editKey:
             let id = store.model?.storedCueHotkeys.first { $0.chord == chord }?.cue
             if let list = store.model?.cueLists.first(where: { $0.id == id }) {

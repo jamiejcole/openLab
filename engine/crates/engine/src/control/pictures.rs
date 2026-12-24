@@ -153,6 +153,8 @@ struct Live {
     /// Its `stop`, likewise, sent after `now`: a stop never takes the place of the play or
     /// pause before it, so a stopping picture comes back where it was (a pause counted).
     stop: Option<ToStage>,
+    /// Its `hush`, likewise.
+    hush: Option<ToStage>,
     /// The last ramp of each value of its geometry (VID-05) and of its effects (VID-10) that
     /// Fade cues move, likewise: each starts from where the one before it is on its sample, as
     /// the mixer starts a gain's.
@@ -324,6 +326,7 @@ impl Live {
             .chain(ramps)
             .chain(self.first.clone())
             .chain(now.cloned())
+            .chain(self.hush.clone())
             .chain(self.stop.clone())
             .collect()
     }
@@ -446,6 +449,18 @@ impl Live {
         let key = primes::prime_key(&self.load).unwrap_or_default();
         (key, self.file.clone())
     }
+}
+
+/// About how many bytes a picture of `file` (none: a Text cue's) takes on a stage host while it is
+/// up: a still's pixels and its texture, a movie's six frames.
+fn picture_bytes(file: Option<&Arc<PictureReady>>) -> u64 {
+    let (width, height, frames) = match file.map(|f| &f.report) {
+        Some(ProbeReport::Video { width, height, .. }) => (*width, *height, 6),
+        Some(ProbeReport::Still { width, height, .. }) => (*width, *height, 2),
+        // A text as large as a stage often is.
+        _ => (1920, 1080, 2),
+    };
+    u64::from(width) * u64::from(height) * 4 * frames
 }
 
 /// The stage a Video or Text cue shows its picture on.
@@ -596,6 +611,49 @@ impl Pictures {
             .collect()
     }
 
+    /// Those of auditions that are seen on their stage: played, and with `window` there, that
+    /// one open.
+    fn seen<'a>(
+        &'a mut self,
+        window: impl Fn(DocId, StageId) -> bool + 'a,
+    ) -> impl Iterator<Item = (u64, &'a mut Live)> {
+        (self.live.iter_mut()).filter_map(move |(id, l)| {
+            let stage = l.stage()?;
+            (l.motion.is_some() && window(l.doc, stage)).then_some((*id, l))
+        })
+    }
+
+    /// Whether any of [`Self::seen`] is.
+    pub(super) fn any_seen(&mut self, window: impl Fn(DocId, StageId) -> bool) -> bool {
+        self.seen(window).next().is_some()
+    }
+
+    /// Those of [`Self::seen`] with an effect that is costly for the graphics card go without it
+    /// from now on, to the end of their run: which these are.
+    pub(super) fn shed_seen(&mut self, window: impl Fn(DocId, StageId) -> bool) -> Vec<u64> {
+        let mut gone = Vec::new();
+        for (id, l) in self.seen(window) {
+            if let ToStage::Load { look, shed, .. } = &mut l.load
+                && !*shed
+                && look.reads_around()
+            {
+                *shed = true;
+                gone.push(id);
+            }
+        }
+        gone
+    }
+
+    /// Whether run `run` plays with its picture on a stage whose window is not open.
+    pub(super) fn is_unseen(
+        &mut self,
+        run: RunId,
+        window: impl Fn(DocId, StageId) -> bool,
+    ) -> bool {
+        let up = |l: &Live| l.run == run && l.motion.is_some();
+        self.live.values().any(up) && !self.seen(window).any(|(_, l)| l.run == run)
+    }
+
     /// Lets go of every picture up, its stage host gone: their runs, and whether their start still
     /// waited (nothing seen or heard), and what may be why it is gone.
     /// `effects`: it drew blend modes and effects.
@@ -624,6 +682,18 @@ impl Pictures {
     pub(super) fn may_crash(&self) -> bool {
         let runs = |l: &Live| decoding(l) && !l.held_back;
         self.let_go || self.primes.opening() || self.live.values().any(runs)
+    }
+
+    /// No picture of a run is opening, on trial or waiting for its file's probe.
+    pub(super) fn settled(&self) -> bool {
+        let settled = |l: &Live| l.opened && !l.held_back && l.trial.is_none();
+        self.held.is_empty() && self.live.values().all(settled)
+    }
+
+    /// About how many bytes these take, those opened ahead too.
+    pub(super) fn bytes(&self) -> u64 {
+        let live = (self.live.values()).map(|l| picture_bytes(l.file.as_ref()));
+        live.chain(self.primes.bytes()).sum()
     }
 
     /// Whether one of these may be why their stage host stopped: by a decoder, or by the blend modes
@@ -981,7 +1051,7 @@ fn edited_plans(
 
 impl Engine {
     /// Sends a picture message to the stage host, if one runs.
-    fn picture(&self, message: ToStage) {
+    pub(super) fn picture(&self, message: ToStage) {
         // One of the auditions' that is not known to be up is sent every picture once it is: what
         // reached it between its `hello` and the word of it here would be opened twice.
         if self.place() == Place::Windows && !self.stages.link.up {
@@ -996,6 +1066,58 @@ impl Engine {
             }
             host.picture(message);
         }
+    }
+
+    /// The pictures of `doc` that have started go from sight over `fade` samples from `now`, for good,
+    /// and play on ([`ToStage::Hush`]); one that is not up yet never comes up. Returns the runs
+    /// that have started.
+    pub(super) fn hush_pictures(
+        &mut self,
+        doc: DocId,
+        now: SampleTime,
+        fade: SampleTime,
+    ) -> Vec<RunId> {
+        let started = (self.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc && (l.first.is_some() || l.wait.is_some()))
+            .map(|(id, l)| (*id, l.run, if l.first.is_some() { fade } else { 0 }));
+        let started: Vec<_> = started.collect();
+        let held = (self.pictures.held.iter())
+            .filter(|h| h.doc == doc && (h.start.is_some() || h.paused))
+            .map(|h| h.run);
+        let runs = held.chain(started.iter().map(|s| s.1)).collect();
+        for (picture, _, fade) in started {
+            self.hush_picture(picture, now, fade);
+        }
+        runs
+    }
+
+    /// See [`Control::pictures_in_sight`](super::Control::pictures_in_sight).
+    #[cfg(feature = "test-support")]
+    pub(super) fn pictures_in_sight(&self) -> Vec<CueId> {
+        let up = |l: &&Live| l.first.is_some() && l.stop.is_none() && l.hush.is_none();
+        let mut cues: Vec<CueId> = (self.pictures.live.values())
+            .filter(up)
+            .map(|l| l.cue)
+            .collect();
+        cues.sort_unstable();
+        cues
+    }
+
+    fn hush_picture(&mut self, picture: u64, at: SampleTime, fade: SampleTime) {
+        let Some(l) = self.pictures.live.get_mut(&picture) else {
+            return;
+        };
+        let end = |at: SampleTime, fade| at.saturating_add(fade);
+        if let Some(ToStage::Hush {
+            at: was, fade: f, ..
+        }) = l.hush
+            && end(was, f) <= end(at, fade)
+        {
+            return;
+        }
+        let hush = ToStage::Hush { picture, at, fade };
+        l.hush = Some(hush.clone());
+        self.picture(hush);
     }
 
     /// The clock the stage host draws by: the sample the listener hears now
@@ -2714,6 +2836,7 @@ impl DocCx<'_> {
             text: plays.text.take(),
             look: self.drawn_look(cue),
             guest: self.eng.place() == Place::Outputs,
+            shed: false,
         };
         Ok((load, plays))
     }
@@ -2798,6 +2921,7 @@ impl DocCx<'_> {
                 place: None,
                 now: None,
                 stop: None,
+                hush: None,
                 ramps: BTreeMap::new(),
                 ends: None,
                 opened,
@@ -2836,6 +2960,10 @@ impl DocCx<'_> {
                 }
             }
             _ => self.eng.picture(load),
+        }
+        if self.doc.voices.is_hushed(run) {
+            let now = self.now();
+            self.eng.hush_picture(id, now, 0);
         }
         self.seed_picture_ramps(id, cue);
         Ok(())

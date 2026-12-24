@@ -35,7 +35,11 @@ enum StoreChange: Sendable {
 /// methods; they never see the socket.
 @MainActor
 final class WorkspaceStore: ObservableObject, EngineClientDelegate {
-    @Published private(set) var model: WorkspaceModel?
+    @Published private(set) var model: WorkspaceModel? {
+        didSet { cuesByID = nil }
+    }
+    /// Every cue of `model` by its id, made at the first look-up after the model changed.
+    private var cuesByID: [ModelID: Cue]?
     /// Counts the patch mappings this app changed (the engine sends nothing for one), so views showing
     /// where a patch plays read it again.
     @Published private(set) var patchMappingRevision = 0
@@ -230,6 +234,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         self.client = client
         self.line = line
         client.delegate = self
+        client.onConnected = { [weak self] in self?.standsByAgain() }
         connectionState = client.state
         stateSub = client.$state.sink { [weak self] state in
             self?.connectionState = state
@@ -248,10 +253,34 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         progress[cue] ?? previews[cue]
     }
 
+    /// The cue with `id` anywhere in any list, as `model.cue(_:)` finds it by searching the show: for views
+    /// that look up each running cue at every message about them.
+    func cueByID(_ id: ModelID) -> Cue? {
+        if let cuesByID { return cuesByID[id] }
+        var found: [ModelID: Cue] = [:]
+        func index(_ cues: [Cue]) {
+            for cue in cues {
+                // Ids are unique; were they not, the first in the show is the one, as in a search.
+                if found[cue.id] == nil { found[cue.id] = cue }
+                index(cue.children)
+            }
+        }
+        for list in model?.cueLists ?? [] { index(list.cues) }
+        cuesByID = found
+        return found[id]
+    }
+
+    /// What a cue's target `id` names, as `model.targetCue(_:)` finds it: the cue, else the cue list or cart as a
+    /// stand-in cue.
+    func targetByID(_ id: ModelID) -> Cue? {
+        if let cue = cueByID(id) { return cue }
+        return model?.cueLists.first { $0.id == id }.flatMap { ListAsCue.cue($0) }
+    }
+
     /// The rate `cue` plays its file at now: what its progress shows, or until that is read the rate it
     /// had when its run was first reported; a cue not reported, its own rate (1 for one without).
     func playRate(_ cue: ModelID) -> Double {
-        rateGauges[cue]?.rate ?? PlaybackRate.of(model?.cue(cue)?.raw["kind"]?["rate"])
+        rateGauges[cue]?.rate ?? PlaybackRate.of(cueByID(cue)?.raw["kind"]?["rate"])
     }
 
     /// Reads each reported cue's rate from where its file and its time have moved since the last report.
@@ -260,7 +289,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         for item in items where item.position != nil {
             // A time gone back is a new run (the gauge outlives the last report of the one before).
             let kept = rateGauges[item.cue].flatMap { g in item.elapsed < (g.elapsed ?? 0) ? nil : g }
-            var gauge = kept ?? RateGauge(seed: PlaybackRate.of(model?.cue(item.cue)?.raw["kind"]?["rate"]))
+            var gauge = kept ?? RateGauge(seed: PlaybackRate.of(cueByID(item.cue)?.raw["kind"]?["rate"]))
             gauge.take(elapsed: item.elapsed, position: item.position)
             next[item.cue] = gauge
         }
@@ -373,6 +402,38 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         guard goList != id else { return false }
         goList = id
         return true
+    }
+
+    /// Where the lists stood by in an engine run that is gone: the next one opens the show with them
+    /// (`EngineSession.rebind`). Kept until this store is connected to one that did, as engines can go one
+    /// after the other.
+    private(set) var standbyBefore: Standby?
+    /// The list this app's GO fired then.
+    private var goListBefore: ModelID?
+    /// When the engine last said anything about this workspace (UTC, ms since 1970). The app's own log lines
+    /// (`receive(.log)`) are none of it: a GO that fails once the engine is gone writes one.
+    private var lastHeardMs: Int64?
+
+    /// The engine run is gone. Another computer's playheads are that computer's.
+    func keepStandby() {
+        guard standbyBefore == nil, !isRemote, let model else { return }
+        // A list with no cues has not run past its last: it is left out, or it would stand by on nothing if
+        // the show opens with cues in it again (their removal was lost).
+        let lists = model.cueLists.filter { !$0.isCart && !$0.cues.isEmpty }.map(\.id)
+        // The active one first, so that a show with more lists than can be named keeps it.
+        let sorted = lists.filter { $0 == activeList } + lists.filter { $0 != activeList }
+        standbyBefore = Standby(
+            playheads: sorted.prefix(Standby.maxLists).map { PlayheadEntry(list: $0, cue: playheads[$0]) },
+            activeList: activeList, lastHeardMs: lastHeardMs)
+        goListBefore = goList
+    }
+
+    /// The first state of a new run is in: it has the lists where they stood.
+    private func standsByAgain() {
+        guard standbyBefore != nil else { return }
+        standbyBefore = nil
+        if let list = goListBefore { goTo(list: list) }
+        goListBefore = nil
     }
 
     /// A transport message is sent and not answered yet.
@@ -822,6 +883,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     func engineClient(_ client: EngineClient, didReceive message: ServerMessage) -> ApplyOutcome {
         applyingEngineMessage = true
         defer { applyingEngineMessage = false }
+        lastHeardMs = Int64(Date().timeIntervalSince1970 * 1000)
         return receive(message)
     }
 

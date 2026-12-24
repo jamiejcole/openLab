@@ -63,11 +63,13 @@ use crate::host::{
     EffectsEvent, Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent,
     Platform, Presented, Refresh, write_all,
 };
+use crate::load::{CardTimes, target_key};
 use crate::monitor_layout::Frame;
 use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
+use crate::platform::paint::OnShow;
 use crate::platform::pictures::{self, Shown};
 use openlab_core::stage_link::{Line, read_line};
 
@@ -305,9 +307,6 @@ impl Platform for Mac {
         if let Some(w) = self.windows.as_mut().and_then(|w| w.open.remove(display)) {
             w.window.close();
         }
-        if let Ok(gpu) = &mut self.gpu {
-            gpu.painter.target_gone(display);
-        }
     }
 
     #[cfg(feature = "test-support")]
@@ -364,7 +363,6 @@ impl Platform for Mac {
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
         let began = std::time::Instant::now();
-        gpu.painter.draw_on("probe");
         let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, 0.0, true);
         let drawn = gpu.probe(size, layers, guides, points, &mut shown);
         // The main thread answers no ping while a probe draws, so a long one can get this
@@ -415,11 +413,11 @@ impl Platform for Mac {
     }
 
     fn close_picture(&mut self, picture: u64) {
-        if self.media.remove(&picture).is_some()
-            && let Ok(gpu) = &mut self.gpu
-        {
-            gpu.painter.picture_gone();
-        }
+        self.media.remove(&picture);
+    }
+
+    fn graphics_memory(&self) -> Option<u64> {
+        self.gpu.as_ref().ok()?.device().memory()
     }
 
     fn draws_effects(&self) -> bool {
@@ -435,26 +433,44 @@ impl Platform for Mac {
         (self.gpu.as_mut()).map_or_else(|_| Vec::new(), Gpu::take_effects_events)
     }
 
+    fn take_card_times(&mut self) -> CardTimes {
+        (self.gpu.as_mut()).map_or_else(|_| CardTimes::default(), |g| g.painter.take_times())
+    }
+
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         let mut events = std::mem::take(&mut self.failed);
         // One that is over is let go: its decode thread ends (or, stuck, is left to end by
         // itself).
-        let before = self.media.len();
         self.media.retain(|id, picture| {
             let (became, over) = picture.events(*id);
             events.extend(became);
             !over
         });
-        if self.media.len() < before
-            && let Ok(gpu) = &mut self.gpu
-        {
-            gpu.painter.picture_gone();
-        }
         events
     }
 
     fn live(&self) -> bool {
         self.windows.is_some()
+    }
+
+    fn prepare(&mut self, displays: &[(&Display, &[Layer])], monitors: &[(MonitorKey, &Layer)]) {
+        let (Ok(gpu), Some(windows)) = (&mut self.gpu, &self.windows) else {
+            return;
+        };
+        let mut on: Vec<OnShow<'_>> = (displays.iter())
+            .map(|(d, layers)| (target_key(&d.id), (d.width, d.height), *layers))
+            .collect();
+        for (key, layer) in monitors {
+            if let Some(m) = windows.monitors.get(key) {
+                m.fit();
+                let size = m.layer().drawableSize();
+                let size = (size.width as u32, size.height as u32);
+                on.push((target_key(key), size, std::slice::from_ref(*layer)));
+            }
+        }
+        let device = gpu.device().clone();
+        let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, 0.0, false);
+        gpu.prepare(&on, &mut shown);
     }
 
     fn present_monitor(
@@ -532,9 +548,6 @@ impl Platform for Mac {
     fn close_monitor(&mut self, key: MonitorKey) {
         if let Some(m) = self.windows.as_mut().and_then(|w| w.monitors.remove(&key)) {
             m.window.close();
-        }
-        if let Ok(gpu) = &mut self.gpu {
-            gpu.painter.target_gone(key);
         }
     }
 

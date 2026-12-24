@@ -93,6 +93,23 @@ impl Engine {
 }
 
 impl DocCx<'_> {
+    /// The cues with a picture that an audition GO reaches next, the nearest first.
+    pub(super) fn next_pictures(&self) -> Vec<CueId> {
+        let (ws, engine) = (self.doc.model.ws(), self.doc.model.engine());
+        let index = self.doc.media.index();
+        let mut wanted = Wanted::new(pictures);
+        let list = self.doc.active_list.or_else(|| ws.main_list());
+        let near = list.map(|l| near_playhead(l, engine, index, self.eng.config.prime_cues));
+        for cue in near
+            .into_iter()
+            .flatten()
+            .filter_map(|id| index.locate(ws, id))
+        {
+            wanted.add(cue, engine);
+        }
+        wanted.list
+    }
+
     /// Keeps the cues near each playhead primed.
     pub(super) fn prime(&mut self, now: SampleTime) {
         let pictured = prime_set(
@@ -204,17 +221,7 @@ fn prime_set(
     let mut wanted = Wanted::new(keep);
     let mut targets = Vec::new();
     for list in &ws.cue_lists {
-        let Some(head) = engine.playhead(list.id) else {
-            continue;
-        };
-        let in_list = index.contains(head) && index.list_of(head) == Some(list.id);
-        let mut at = if in_list {
-            Some(head)
-        } else {
-            index.kids(CueContainer::List(list.id)).first().copied()
-        };
-        for _ in 0..per_list {
-            let Some(id) = at else { break };
+        for id in near_playhead(list.id, engine, index, per_list) {
             if let Some(cue) = index.locate(ws, id) {
                 wanted.add(cue, engine);
                 // What it acts on now: a Target cue may have given it a temporary target.
@@ -222,7 +229,6 @@ fn prime_set(
                     targets.push(t);
                 }
             }
-            at = index.next_in_list(id);
         }
     }
     for t in targets {
@@ -269,6 +275,24 @@ fn prime_set_walk(ws: &Workspace, engine: &CueEngine, per_list: usize) -> Vec<Cu
     wanted.add_triggered(ws, engine);
     wanted.add_carts(ws, engine);
     wanted.list
+}
+
+/// The next `most` cues of `list` from its playhead, in its order, those in groups too.
+fn near_playhead(
+    list: openlab_core::CueListId,
+    engine: &CueEngine,
+    index: &CueIndex,
+    most: usize,
+) -> impl Iterator<Item = CueId> {
+    let head = engine.playhead(list).and_then(|head| {
+        let in_list = index.contains(head) && index.list_of(head) == Some(list);
+        if in_list {
+            Some(head)
+        } else {
+            index.kids(CueContainer::List(list)).first().copied()
+        }
+    });
+    std::iter::successors(head, |id| index.next_in_list(*id)).take(most)
 }
 
 /// Which kinds of cue a prime set takes.

@@ -244,6 +244,8 @@
 
 "masthead.go" = "GO";
 "masthead.go.label" = "Go";
+/* the GO button, and the cue it fires */
+"masthead.go.fires" = "%1$@: %2$@";
 "masthead.standby.none" = "No cue standing by";
 "masthead.standby.otherList" = "GO on %1$@: %2$@";
 "go.elsewhere" = "GO is on the list “%@”";
@@ -664,7 +666,8 @@
 "keymap.action.edit_post_wait" = "Edit post-wait";
 "keymap.action.cycle_continue" = "Continue mode";
 "keymap.action.toggle_flag" = "Flag or unflag";
-"keymap.action.cycle_target_type" = "Switch target type";
+"keymap.action.cycle_target_type" = "Target type";
+"keymap.action.pause_resume_selected" = "Toggle Selected Pause";
 "cuelist.target.noPatch" = "No output patch to aim at: add one in Workspace Settings > Audio.";
 "settings.tab.audio" = "Audio";
 "settings.tab.osc" = "OSC";
@@ -869,7 +872,7 @@
 "warning.output.effect_fault" = "Effects on an output of patch “{patch}” failed and were taken out; the sound goes on without them. Untick one there and tick it again to have them back.";
 "warning.notice.underrun" = "The disk could not keep up, so it went silent for a moment and plays on late from there.";
 "warning.notice.disk_behind" = "Disk reads are falling behind: cues playing from disk may drop out or play late.";
-"warning.notice.wall_clock_missed" = "Its time-of-day trigger did not start it: the time passed while the computer was asleep, the clock was set, or the time changed. It is not started late.";
+"warning.notice.wall_clock_missed" = "Its time-of-day trigger did not start it, and it is not started late. Start it yourself if it is still wanted.";
 "warning.notice.wall_clock_missed.list" = "The time of day set for a cue list or cart passed without starting it.";
 "warning.notice.list_trigger_clash" = "The MIDI trigger of a cue list or cart is also a MIDI control of this workspace, which wins.";
 "warning.notice.midi_send_failed" = "Its MIDI message could not be sent: the device refused it or is gone.";
@@ -2026,7 +2029,7 @@
 "warning.notice.video_decode_failed" = "Its picture could not be decoded, so the cue stopped. Try a different copy of the file.";
 "warning.notice.video_effects_failed" = "Its blend mode and video effects are not all drawn, so it plays without what is missing.";
 "warning.notice.video_effects_off" = "Blend modes and video effects are off because the video output failed, so it plays without its own. Restart openLab when the show allows.";
-"warning.notice.video_effects_overloaded" = "A display cannot keep up, so cues play without their blend modes and video effects for now.";
+"warning.notice.video_effects_overloaded" = "The graphics card cannot keep up, so it plays without some or all of its video effects until it is started again.";
 "warning.notice.video_effects_unavailable" = "The video output on this computer cannot draw blend modes and video effects, so it plays without its own.";
 "warning.notice.video_unplayable" = "openLab cannot show this file. Try a different copy of it.";
 "cuelist.empty" = "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
@@ -2216,6 +2219,7 @@
 "settings.transfer.group.audio" = "Audio";
 "settings.transfer.group.network" = "Network destinations";
 "settings.transfer.group.osc" = "OSC access";
+"settings.transfer.group.audition" = "Audition";
 "settings.transfer.includes.audio" = "Includes the output patches and the devices they play on this Mac.";
 "settings.transfer.includes.network" = "Includes each destination's address and the network interface it sends from.";
 "settings.transfer.includes.osc" = "Includes the OSC and plain-text ports, the passcode table and each passcode's rights.";
@@ -2326,8 +2330,9 @@
 "footer.count.listsAndCarts" = "%1$@ and %2$@";
 "masthead.preview" = "Preview";
 "cart.grid.label" = "Cart tiles";
-"cart.tile.empty" = "Empty tile";
+"cart.tile.empty" = "Empty tile, row %1$@, column %2$@";
 "cart.tile.start" = "Start this cue";
+"cart.tile.start.cue" = "Start %@";
 "edit.error.groupInCart" = "A cart cannot hold a Group cue. Put the group in a cue list and start it from the cart with a Start cue.";
 "inspector.cart.tab.grid" = "Grid Size";
 "inspector.cart.gridSize" = "Tiles in this cart:";
@@ -2424,6 +2429,7 @@
 "settings.audition.patchCues.act" = "Change the patch, in the show too";
 "settings.audition.patchCues.none" = "Change nothing";
 "settings.audition.note" = "A chosen output that is missing or disconnected is never replaced by the show’s: its cues are skipped, and Warnings says so.";
+"settings.transfer.auditionsSilenced" = "Audition outputs whose patch or stage is not in this workspace were set to no output (%ld).";
 "settings.transfer.keysLeft" = "Actions whose usual key is a cue’s hotkey here were left without a key (%ld).";
 "warning.notice.always_audition" = "Always audition is on: GO and Preview in this app try cues on the audition outputs. Turn it off before a performance in the Tools menu on the computer that runs the show.";
 "warning.notice.audition_in_show" = "It is playing in the show, so the audition left it as it is.";
@@ -2432,6 +2438,7 @@
 "warning.notice.audition_output_missing" = "The audition output “{patch}” cannot be used now, so what is auditioned there is skipped. Check that its device is connected, or choose another in Workspace Settings > Audition.";
 "warning.notice.audition_output_missing.noPatch" = "An audition output cannot be used now, so what is auditioned there is skipped. Choose another in Workspace Settings > Audition.";
 "warning.notice.audition_failed" = "Its audition did not start or ended early. The show was not touched.";
+"warning.notice.audition_overloaded" = "Its audition was ended: the graphics card cannot keep up with the show and its picture beside it. The show was not touched. You can audition it again.";
 /* Collaboration (NET-06): shows shared with and joined on other computers. */
 "menu.file.connect" = "Connect to Show…";
 "launcher.connect" = "Connect to Show";
@@ -2586,6 +2593,10 @@
 "effect.kind.temperature" = "Temperature";
 "effect.kind.key" = "Green or Blue Key";
 "effect.kind.shutter" = "Shutter";
+"effect.kind.blur" = "Blur";
+"effect.kind.sharpen" = "Sharpen";
+"effect.kind.bloom" = "Bloom";
+"effect.kind.shadow" = "Drop Shadow";
 "effect.graph.eq" = "What the equaliser does to each frequency";
 "effect.graph.compressor" = "Level out for level in";
 "effect.graph.delay" = "The echoes of a short sound";
@@ -2693,12 +2704,25 @@
 "effect.param.shutter.top" = "Top";
 "effect.param.shutter.bottom" = "Bottom";
 "effect.param.shutter.softness" = "Edge softness";
+"effect.param.blur.shape" = "Shape";
+"effect.param.blur.radius" = "Radius";
+"effect.param.sharpen.amount" = "Amount";
+"effect.param.sharpen.radius" = "Radius";
+"effect.param.bloom.intensity" = "Strength";
+"effect.param.bloom.radius" = "Radius";
+"effect.param.shadow.distance" = "Distance";
+"effect.param.shadow.angle" = "Angle";
+"effect.param.shadow.blur" = "Blur";
+"effect.param.shadow.opacity" = "Opacity";
 "effect.choice.tint.mode.0" = "Sepia";
 "effect.choice.tint.mode.1" = "Colour";
 "effect.choice.key.screen.0" = "Green";
 "effect.choice.key.screen.1" = "Blue";
 "effect.choice.shutter.shape.0" = "Rectangle";
 "effect.choice.shutter.shape.1" = "Ellipse";
+"effect.choice.blur.shape.0" = "Box";
+"effect.choice.blur.shape.1" = "Disc";
+"effect.choice.blur.shape.2" = "Gaussian";
 
 /* Blend modes: how a picture combines with the cues below it on its stage */
 "blend.label" = "Blend:";
@@ -2735,3 +2759,38 @@
 "fade.effects.take" = "Take Settings from Target";
 "fade.effects.take.tip" = "Sets every effect here to what the target’s has now. The ticks stay as they are.";
 "fade.effects.gone" = "no longer on the target";
+
+/* What a screen reader says of a cue's row or tile, and is told */
+"spoken.state.loaded" = "loaded";
+"spoken.state.preWaiting" = "in its pre-wait";
+"spoken.state.running" = "playing";
+"spoken.state.postWaiting" = "in its post-wait";
+"spoken.state.paused" = "paused";
+"spoken.state.stopping" = "stopping";
+"spoken.state.broken" = "broken";
+"spoken.standingBy" = "standing by";
+"spoken.heldBack" = "output switched off";
+"spoken.ringing" = "ringing on";
+"spoken.auditioning" = "auditioning";
+"spoken.disarmed" = "disarmed";
+"spoken.skipped" = "disarmed and skipped";
+"spoken.flagged" = "flagged";
+"spoken.flaggedInside" = "a cue inside is flagged";
+"spoken.file" = "file %@";
+"spoken.noFile" = "no file";
+"spoken.target" = "target %@";
+"spoken.noTarget" = "no target";
+"spoken.preWait" = "pre-wait %@";
+"spoken.duration" = "duration %@";
+"spoken.postWait" = "post-wait %@";
+"spoken.level" = "level %@";
+"spoken.time.hour" = "%@ hours";
+"spoken.time.hour.one" = "1 hour";
+"spoken.time.minute" = "%@ minutes";
+"spoken.time.minute.one" = "1 minute";
+"spoken.time.second" = "%@ seconds";
+"spoken.time.second.one" = "1 second";
+"spoken.showModeOn" = "Show Mode on";
+"spoken.showModeOff" = "Show Mode off";
+"spoken.broken" = "Cue broken: %1$@. %2$@";
+"spoken.manyBroken" = "%@ cues broken";

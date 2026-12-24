@@ -170,7 +170,8 @@ extension InspectorViewController {
             let paths = Set(
                 cues.map { c -> String in
                     let media = c.raw["kind"]?["media"]?.stringValue ?? ""
-                    return CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path ?? RemoteText.fileName(media)
+                    return CueRowMenu.mediaURL(media, showPath: store.document?.path)?.path
+                        ?? RemoteText.fileName(media)
                 })
             targetField.stringValue = paths.count == 1 ? paths.first ?? "" : ""
             targetField.placeholderString = paths.count == 1 ? nil : loc("inspector.mixed")

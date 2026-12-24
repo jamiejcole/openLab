@@ -10,10 +10,11 @@ use super::actions::{self, Action};
 use super::files::Wanted;
 use super::inspector;
 use super::keys::Press;
+use super::leave::REMOTE_ANSWER_WAIT;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
-use super::{AfterTyping, App, Purpose, sent, transport};
+use super::{AfterAnswers, AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
 use crate::{cues, paste, strings};
@@ -32,6 +33,11 @@ fn window_command(ctx: &Context, id: ViewportId, action: Action) {
     ctx.send_viewport_cmd_to(id, command);
 }
 
+/// The actions that close workspaces, which end what is typed in the settings too.
+fn leaves(action: Action) -> bool {
+    matches!(action, Action::Close | Action::CloseAll | Action::Quit)
+}
+
 /// How long the clipboard's text may take after it was asked for: a frame, or for a list window,
 /// whose own drawing passes the request on, two, however long another program holds the clipboard;
 /// and this many seconds, however many frames are drawn.
@@ -44,6 +50,18 @@ impl App {
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
+                Do::CopyList(list) => {
+                    self.copy_list(ctx, key, list);
+                }
+                Do::PasteIntoList(list) => {
+                    let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
+                    let now = self.now();
+                    if let Some(window) = self.window_mut(key) {
+                        window.paste_properties = None;
+                        window.paste_into = Some((frame, now, list));
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+                }
                 Do::ActIn(id, action) => self.in_list_window(ctx, key, id, |app, ctx, key| {
                     app.act(ctx, Some(key), action);
                 }),
@@ -74,7 +92,7 @@ impl App {
                         .client
                         .edit_call(key, Command::SetCartGrid { id: list, grid });
                     if let Some(window) = self.window_mut(key) {
-                        window.grid_asked = Some((call, list));
+                        window.grid_asked = Some((call, list, grid));
                     }
                 }
                 Do::Settings(command) => {
@@ -112,6 +130,7 @@ impl App {
                     let call = self.client.request(key, request);
                     self.then(call, move |app, answer| then(app, key, answer));
                 }
+                Do::With(then) => then(self, key),
                 Do::Say(text) => self.say(key, text),
                 Do::Refuse(text) => {
                     refused = true;
@@ -357,11 +376,16 @@ impl App {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
                 let frame = ctx.cumulative_frame_nr_for(ViewportId::ROOT);
                 let now = self.now();
-                let asked = self.window_mut(key).and_then(|w| w.paste_properties.take());
-                if asked.is_some_and(|(at, since)| {
-                    frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT
-                }) {
+                let (asked, into) = self.window_mut(key).map_or((None, None), |w| {
+                    (w.paste_properties.take(), w.paste_into.take())
+                });
+                let current =
+                    |at: u64, since: f64| frame <= at + PASTE_FRAMES || now - since < PASTE_WAIT;
+                if asked.is_some_and(|(at, since)| current(at, since)) {
                     self.paste_properties(key, &text);
+                } else if let Some((.., list)) = into.filter(|(at, since, _)| current(*at, *since))
+                {
+                    self.paste_into(key, list, &text);
                 } else {
                     self.paste(key, &text);
                 }
@@ -369,6 +393,7 @@ impl App {
             Press::PasteProperties(text) => {
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = None;
+                    window.paste_into = None;
                 }
                 self.paste_properties(key, &text);
             }
@@ -761,6 +786,28 @@ impl App {
         }
     }
 
+    /// Pastes at the end of a list, shown or not: nothing is selected by it, as on the Mac.
+    fn paste_into(&mut self, key: DocKey, list: CueListId, text: &str) {
+        if self.locked(key) {
+            return;
+        }
+        let Some(doc) = self.doc(key) else {
+            return;
+        };
+        if cues::is_foreign_files(&doc.store, text) {
+            self.say(key, strings::collab::PASTE_FILES);
+            return;
+        }
+        // The list may have gone while its cues were asked for.
+        if doc.store.list(list).is_none() {
+            return;
+        }
+        match cues::paste(&doc.store, list, &[], text, None) {
+            Some((command, ..)) => self.edit(key, command, None),
+            None => self.say(key, strings::NOTHING_TO_PASTE),
+        }
+    }
+
     /// Asks which properties of the copied cue go onto the selected cues.
     fn paste_properties(&mut self, key: DocKey, text: &str) {
         if self.locked(key) {
@@ -800,9 +847,18 @@ impl App {
 
     fn copy(&mut self, ctx: &Context, key: DocKey) -> bool {
         let selected = self.selected(key);
-        let text = self
-            .doc(key)
-            .and_then(|doc| cues::copy(&doc.store, &selected));
+        self.copy_cues(ctx, key, &selected)
+    }
+
+    fn copy_list(&mut self, ctx: &Context, key: DocKey, list: CueListId) -> bool {
+        let list = self.doc(key).and_then(|doc| doc.store.list(list));
+        let cues: Vec<CueId> =
+            list.map_or_else(Vec::new, |l| l.cues.iter().map(|c| c.id).collect());
+        self.copy_cues(ctx, key, &cues)
+    }
+
+    fn copy_cues(&mut self, ctx: &Context, key: DocKey, cues: &[CueId]) -> bool {
+        let text = self.doc(key).and_then(|doc| cues::copy(&doc.store, cues));
         let copied = text.is_some();
         if let Some(text) = text {
             ctx.copy_text(text);
@@ -810,6 +866,7 @@ impl App {
             // A paste from now on is of these cues, not the one asked for before.
             if let Some(window) = self.window_mut(key) {
                 window.paste_properties = None;
+                window.paste_into = None;
             }
         }
         copied
@@ -922,12 +979,18 @@ impl App {
     ) -> bool {
         let mut waiting = Vec::new();
         let mut refused = false;
+        let since: Vec<_> = (keys.iter())
+            .filter(|k| self.holds(**k, action))
+            .map(|k| (*k, self.refusals_for(*k, action)))
+            .collect();
         // An action that has had its wait is not asked for another.
         if self.waited {
             for &key in keys {
-                refused |= self.finish_typing(ctx, key);
+                refused |= self.finish_typing(ctx, key) && self.holds(key, action);
             }
-            return refused;
+            // Only drawn so far: the engine has still to answer.
+            let since = std::mem::take(&mut self.typed_since);
+            return refused || self.answers_first(since, of, action);
         }
         for &key in keys {
             // As on the Mac, Save leaves what is typed in Workspace Settings and the editors
@@ -944,7 +1007,7 @@ impl App {
                     waiting.push(key);
                 }
             }
-            refused |= self.finish_typing(ctx, key);
+            refused |= self.finish_typing(ctx, key) && self.holds(key, action);
         }
         // A refused value stops the action, and says why.
         if refused {
@@ -955,9 +1018,10 @@ impl App {
             return true;
         }
         if waiting.is_empty() {
-            return false;
+            return self.answers_first(since, of, action);
         }
         self.after_typing = Some(AfterTyping {
+            since,
             waiting,
             key: of,
             action,
@@ -971,9 +1035,11 @@ impl App {
     /// why and stays, as the macOS app stops a close once.
     pub(super) fn typed_drawn(&mut self, ctx: &Context, key: DocKey) {
         let mut refused = false;
+        let action = self.after_typing.as_ref().map(|a| a.action);
+        let holds = action.is_none_or(|action| self.holds(key, action));
         if let Some(window) = self.window_mut(key) {
             window.inspector.list_ended();
-            refused = window.settings.ended();
+            refused = window.settings.ended() && holds;
         }
         let open: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
         let Some(after) = &mut self.after_typing else {
@@ -990,18 +1056,109 @@ impl App {
         } else if after.waiting.is_empty()
             && let Some(after) = self.after_typing.take()
         {
-            // At most one wait: what could not be ended does not put the action off again.
-            self.waited = true;
-            self.act(ctx, after.key, after.action);
-            self.waited = false;
+            // At most one drawing: what could not be ended does not put the action off again.
+            self.typed_since = after.since;
+            self.act_typed(ctx, after.key, after.action);
         }
         ctx.request_repaint();
+    }
+
+    /// Carries out an action whose typing has been sent before.
+    fn act_typed(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
+        self.waited = true;
+        self.act(ctx, key, action);
+        self.waited = false;
+    }
+
+    /// Whether what is typed in `key`'s windows can hold `action` back. Another computer's show
+    /// goes on there: its window closes whatever its host says of the last edit, and `leave.rs`
+    /// alone gives the host its time to answer (the Mac's `leave` and `prepareToQuit`).
+    fn holds(&self, key: DocKey, action: Action) -> bool {
+        !leaves(action) || !self.doc(key).is_some_and(Doc::is_remote)
+    }
+
+    /// [`Self::refusals`], and the settings' for what ends the typing there too.
+    fn refusals_for(&self, key: DocKey, action: Action) -> u64 {
+        let settings = self.doc(key).map_or(0, |d| d.settings_refused);
+        self.refusals(key) + if leaves(action) { settings } else { 0 }
+    }
+
+    /// Holds a Save, Close or Quit back until the engine has answered the edits sent before it;
+    /// for good when one was refused `since` its typing was ended, as the Mac's does
+    /// (`commitPendingEdits`). True: it is not to be carried out now.
+    fn answers_first(
+        &mut self,
+        since: Vec<(DocKey, u64)>,
+        key: Option<DocKey>,
+        action: Action,
+    ) -> bool {
+        if !leaves(action) && !matches!(action, Action::Save | Action::SaveAs) {
+            return false;
+        }
+        let refused = |(k, before): &(DocKey, u64)| self.refusals_for(*k, action) > *before;
+        if since.iter().any(refused) {
+            return true;
+        }
+        let (last, at) = (self.client.last_asked(), self.now());
+        let held = &mut self.after_answers;
+        // Asked for again while it waits, it is still one.
+        if let Some(same) = held.iter_mut().find(|h| h.key == key && h.action == action) {
+            same.last = last;
+            return true;
+        }
+        let settings = leaves(action);
+        if !(since.iter()).any(|(k, _)| self.client.edits_out(*k, last, settings)) {
+            return false;
+        }
+        held.push(AfterAnswers {
+            since,
+            last,
+            at,
+            key,
+            action,
+        });
+        true
+    }
+
+    /// Carries out what [`Self::answers_first`] held back, in the order asked for, once its edits
+    /// are answered. One refused drops it, and the refusal is in the workspace's footer.
+    pub(super) fn typed_answered(&mut self, ctx: &Context) {
+        let now = self.now();
+        while let Some(first) = self.after_answers.first() {
+            let out = first.since.iter().any(|(key, _)| {
+                // A Save in another computer's show has no deadline of its own.
+                let gives_up = self.doc(*key).is_some_and(|d| {
+                    d.is_remote() && (d.link_down() || now - first.at >= REMOTE_ANSWER_WAIT)
+                });
+                !gives_up
+                    && self
+                        .client
+                        .edits_out(*key, first.last, leaves(first.action))
+            });
+            if out {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                return;
+            }
+            let after = self.after_answers.remove(0);
+            let gone = after.key.is_some_and(|key| self.doc(key).is_none());
+            // A workspace gone meanwhile has none.
+            let refused = (after.since.iter())
+                .any(|(key, before)| self.refusals_for(*key, after.action) > *before);
+            if !gone && !refused {
+                self.act_typed(ctx, after.key, after.action);
+            }
+        }
     }
 
     /// Sends what is being typed in the inspector, a cell or the notes, which need no drawing.
     /// True when what was typed was refused.
     fn finish_typing(&mut self, ctx: &Context, key: DocKey) -> bool {
         let mut out = Vec::new();
+        let refusals = |app: &Self| {
+            let window = app.windows.iter().find(|w| w.key == key);
+            window.map_or(0, |w| w.refusals)
+        };
+        let before = refusals(self);
         if let (Some(doc), Some(window)) = (
             self.client.doc(key),
             self.windows.iter_mut().find(|w| w.key == key),
@@ -1020,9 +1177,8 @@ impl App {
             inspector::commit_now(&mut view);
             super::effect_window::commit_now(&mut view);
         }
-        let refused = out.iter().any(|d| matches!(d, Do::Refuse(_)));
         self.carry_out(ctx, key, out);
-        refused
+        refusals(self) > before
     }
 
     pub(super) fn act(&mut self, ctx: &Context, key: Option<DocKey>, action: Action) {
@@ -1182,6 +1338,9 @@ impl App {
                 }
             }
             Action::Paste => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_into = None;
+                }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
                     ViewportCommand::RequestPaste,
@@ -1192,6 +1351,7 @@ impl App {
                 let now = self.now();
                 if let Some(window) = self.window_mut(key) {
                     window.paste_properties = Some((frame, now));
+                    window.paste_into = None;
                 }
                 ctx.send_viewport_cmd_to(
                     self.paste_viewport(ctx, key),
@@ -1611,8 +1771,9 @@ impl App {
                     self.edit(key, command, None);
                 }
             }
-            Kind::DeleteList { list, .. } => {
-                if let Some(key) = doc {
+            Kind::DeleteList { list, cut, .. } => {
+                // Nothing copied, nothing cut: the list stays.
+                if let Some(key) = doc.filter(|key| !cut || self.copy_list(ctx, *key, *list)) {
                     let command = Command::RemoveCueList { id: *list };
                     self.edit(key, command, None);
                 }

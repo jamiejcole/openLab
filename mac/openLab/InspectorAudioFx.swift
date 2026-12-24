@@ -117,7 +117,7 @@ extension InspectorViewController {
         p.list.onHold = { [weak self] in self?.gestureHold($0) }
         p.list.onEdit = { [weak self] id in self?.openEffect(id) }
         effectEdits.refused.sink { [weak self] refusal in
-            // The patch editor says an output's.
+            // The patch editor and the footer say an output's.
             if case .cue = refusal.holder { self?.showRefusal(refusal.text) }
         }.store(in: &effectSubs)
         effectEdits.changed.sink { [weak self] holder in

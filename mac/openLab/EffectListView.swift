@@ -63,7 +63,13 @@ final class EffectListView: NSView {
     let chooses: Bool
     var onChoose: ((String) -> Void)?
     var chosen: String? { didSet { if chosen != oldValue { rowViews.forEach(apply) } } }
-    var isLocked = false { didSet { if isLocked != oldValue { if isLocked { letGo() }; rowViews.forEach(apply) } } }
+    var isLocked = false {
+        didSet {
+            guard isLocked != oldValue else { return }
+            if isLocked { letGo() }
+            rowViews.forEach(apply)
+        }
+    }
 
     private(set) var rows: [Row] = []
     private(set) var rowViews: [EffectRowView] = []
@@ -171,7 +177,7 @@ final class EffectListView: NSView {
             content.addSubview(view)
             return view
         }
-        old.forEach { $0.removeFromSuperview() }
+        for view in old { view.removeFromSuperview() }
         for (n, (view, row)) in zip(rowViews, new).enumerated() {
             view.row = row
             view.place = n + 1
@@ -497,7 +503,7 @@ final class EffectRowView: NSView {
     private var isChosen: Bool { list?.chooses == true && list?.chosen == row.id }
 
     override func accessibilityPerformPress() -> Bool {
-        guard list?.chooses == true else { return false }
+        guard list?.chooses == true, !isUnderQuestion else { return false }
         list?.choose(self)
         return true
     }

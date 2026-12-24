@@ -30,9 +30,9 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
     var engine: TestEngine!
     private let sessionScheduler = ManualScheduler()
     var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
     private var log: DrawLog!
     private var hooks: [MethodHook] = []
     private var observers: [CFRunLoopObserver] = []
@@ -59,7 +59,9 @@ final class SelectionResponsivenessBenchmark: XCTestCase {
         await assertEventually {
             self.app.windows[new]?.store.model != nil && self.app.windows[new]?.cueList.listID != nil
         }
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isTextEditing = { [unowned self] in
+            (app.windows[doc]?.window?.firstResponder as? NSText)?.isEditable == true
+        }
     }
 
     override func tearDown() async throws {

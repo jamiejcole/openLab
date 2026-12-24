@@ -130,6 +130,8 @@ final class EngineClient: ObservableObject {
     var onPress: ((UInt64, PressEvent) -> Void)?
     /// The connection ended, after its requests have failed: what the engine had not read is gone.
     var onLost: (() -> Void)?
+    /// The connection is up and its first state applied.
+    var onConnected: (() -> Void)?
     /// The last thing the operator fired on this connection (a transport action, a hotkey, the panic).
     private var lastPress: UInt64?
     /// The engine has not answered it yet, so it may still have to read it.
@@ -422,6 +424,7 @@ final class EngineClient: ObservableObject {
                         if workspace != nil, runToken == nil { runToken = info.token }
                         _ = delegate?.engineClient(self, didReceive: message)
                         state = .connected
+                        onConnected?()
                     case .error(let code, let detail, let engineVersion):
                         engineErrors.send(ErrorBody(code: code, message: detail))
                         if code == .badToken { return (.badToken, false) }

@@ -1,0 +1,1 @@
+{"type": "command", "id": 3, "command": {"type": "set_cue_property", "id": "00000000-0000-0000-0000-00000000000a", "property": {"type": "effects", "list": "picture", "value": [{"id": "00000000-0000-0000-0000-000000000001", "on": true, "kin": 1}]}}}

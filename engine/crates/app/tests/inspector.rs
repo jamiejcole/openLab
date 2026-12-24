@@ -18,8 +18,8 @@ use openlab_app::cues::Field;
 use openlab_app::slices;
 use openlab_app::ui::window::MIN_SIZE;
 use openlab_core::{
-    Command, Cue, CueKind, CueListId, FadePath, GroupMode, MAX_PATH_POINTS, Pair, PathAxis,
-    Position,
+    Command, Cue, CueKind, CueListId, CueProperty, FadePath, GroupMode, MAX_PATH_POINTS, Pair,
+    PathAxis, Position,
     protocol::{WireCueState, WireProblem},
 };
 
@@ -577,6 +577,75 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     press(&mut s, Role::Button, "Set Default Levels");
     assert_eq!(level_box(&s, "File channel 2 to output 2"), "0.0");
     assert_eq!(level_box(&s, "File channel 2 to output 1"), "");
+}
+
+/// A fader under the pointer, as AppKit's slider: a press on the track brings the knob there with
+/// the button still down, a knob taken off its middle does not jump, a modifier makes it no finer
+/// and a double click is only two presses (0 dB is typed); each press is one step of undo.
+#[test]
+fn a_level_fader_follows_the_pointer_from_the_press_and_is_one_undo_step() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Tab, "Levels");
+    type_level(&mut s, "Output 1 level", "-20");
+    let fader = widget(&s, Role::Slider, "Output 1 level fader");
+    let db = |s: &Screen| levels(s).outputs[0].db;
+    let x = fader.center().x;
+    let at = |y: f32| egui::pos2(x, y);
+
+    // The track near its foot: the level comes down at the press, and follows from there.
+    let foot = fader.bottom() - 12.0;
+    s.button(at(foot), true);
+    s.settle();
+    let pressed = db(&s);
+    assert!(pressed < -40.0, "at the press: {pressed}");
+    let chosen =
+        s.h.get_by_role_and_label(Role::SpinButton, "Output 1 level");
+    assert_eq!(
+        chosen.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
+    s.point(at(foot - 30.0));
+    s.settle();
+    let dragged = db(&s);
+    assert!(dragged > pressed + 5.0, "{pressed} to {dragged}");
+    s.button(at(foot - 30.0), false);
+    s.settle();
+    assert_eq!(db(&s), dragged);
+    undo(&mut s);
+    assert_eq!(db(&s), -20.0, "one step");
+    s.key(CONTROL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(db(&s), dragged);
+
+    // The knob taken 5 points off its middle: nothing moves until the pointer does, and then by
+    // as much as the pointer, whatever key is held.
+    let knob = foot - 30.0;
+    s.button(at(knob + 5.0), true);
+    s.settle();
+    assert_eq!(db(&s), dragged, "a knob taken stays");
+    s.point(at(knob - 5.0));
+    s.settle();
+    let up = db(&s) - dragged;
+    s.h.event(egui::Event::ModifiersChanged(Modifiers::ALT));
+    s.point(at(knob - 15.0));
+    s.settle();
+    s.h.event(egui::Event::ModifiersChanged(PLAIN));
+    let more = db(&s) - dragged - up;
+    assert!(up > 0.0 && (more - up).abs() < 0.3, "{up} then {more}");
+    s.button(at(knob - 15.0), false);
+    s.settle();
+    undo(&mut s);
+    assert_eq!(db(&s), dragged);
+
+    // Two clicks near the foot leave the level there; 0 dB is typed in its box.
+    s.double_click_at(at(foot));
+    s.settle();
+    assert_eq!(db(&s), pressed);
+    type_level(&mut s, "Output 1 level", "0");
+    assert_eq!(db(&s), 0.0);
+    undo(&mut s);
+    assert_eq!(db(&s), pressed);
 }
 
 /// The operator's typing: a double-click, the level, Return. The engine has the level typed, not
@@ -1542,6 +1611,17 @@ fn the_stage_rows_monitor_and_edit_open_the_stages_monitor_and_editor() {
 fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Video", "I/O");
+    // The format's row, with the clock in it, is left out until there is a file.
+    assert!(!s.shows(strings::VIDEO_FORMAT));
+    let media = |value: Option<&str>| Command::SetCueProperty {
+        id: cue(&s).id,
+        property: CueProperty::Media {
+            value: value.map(openlab_core::MediaRef::new),
+        },
+    };
+    let (gone, none) = (media(Some("gone.mov")), media(None));
+    s.edit(gone);
+    assert!(s.shows(strings::VIDEO_FORMAT));
     assert_eq!(popup(&s, "Stage"), "Stage 1 (Output 1: no display)");
     choose(&mut s, "Clock", strings::CLOCK_AUDIO);
     let clock = |s: &Screen| match &cue(s).kind {
@@ -1551,6 +1631,7 @@ fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     assert_eq!(clock(&s), openlab_core::VideoClock::Audio);
     undo(&mut s);
     assert_eq!(clock(&s), openlab_core::VideoClock::Video);
+    s.edit(none);
 
     press(&mut s, Role::Tab, "Timing & Loops");
     assert!(s.shows("No file"));
@@ -1601,6 +1682,46 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     assert_eq!(values(&s).rotation, 0.0);
     press(&mut s, Role::Button, "Reset the position");
     assert_eq!(values(&s).translation.x, 0.0);
+    // The lock ties the two scales from now on; closing it changes neither.
+    let locked = values(&s).scale_locked;
+    if locked {
+        press(&mut s, Role::Button, strings::SCALE_LOCK);
+    }
+    fill(&mut s, "Scale up", "2");
+    press(&mut s, Role::Button, strings::SCALE_LOCK);
+    let now = values(&s);
+    assert!(now.scale_locked);
+    assert_eq!((now.scale.x, now.scale.y), (1.0, 2.0));
+}
+
+/// A destination the workspace no longer has is said, and chosen, in the pop-up, not left blank
+/// (InspectorNetwork.swift, `renderNetwork`).
+#[test]
+fn a_network_cues_deleted_destination_is_named() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Network", "Settings");
+    let id = s.store().workspace().network_patches[0].id;
+    s.edit(Command::RemoveNetworkPatch {
+        id,
+        even_if_used: true,
+    });
+    assert_eq!(popup(&s, strings::DESTINATION), strings::DESTINATION_GONE);
+    choose(&mut s, strings::DESTINATION, strings::DESTINATION_NONE);
+    assert_eq!(popup(&s, strings::DESTINATION), strings::DESTINATION_NONE);
+}
+
+/// In Show Mode a popped-out inspector still opens a cue's stage and its monitor, which change no
+/// cue; the stage itself is locked (InspectorIO.swift, `renderStageRow`).
+#[test]
+fn the_stage_can_be_watched_in_show_mode() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Video", "I/O");
+    press(&mut s, Role::Button, strings::POP_OUT);
+    s.menu(strings::menu::VIEW, strings::menu::SHOW_MODE);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    assert!(!enabled(&s, Role::ComboBox, strings::STAGE));
+    assert!(enabled(&s, Role::Button, strings::STAGE_MONITOR));
+    assert!(enabled(&s, Role::Button, strings::EDIT_STAGE));
 }
 
 /// A Fade on a Text cue, its Geometry tab's Path chosen.
@@ -2445,6 +2566,74 @@ fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_st
     assert_eq!(pasted(&s), (0.0, 1.0));
 }
 
+/// The fade in and out shape goes between a sound cue and a Fade, either way: a Fade's onto the
+/// built-in fades, unlocked and their lengths kept, and theirs onto a Fade, its scale kept.
+#[test]
+fn a_fade_shape_is_pasted_from_a_fade_onto_a_sound_and_from_a_sound_onto_a_fade() {
+    use openlab_core::{AudioDomain, CurvePoint, CurveShape, CurveType, FadeCueCurve};
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    let sound = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    let drawn = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    let plain = cue(&s).id;
+    let side = |kind, v| CurveShape {
+        kind,
+        points: vec![CurvePoint { t: 0.5, v }],
+        ..CurveShape::default()
+    };
+    let shapes = (side(CurveType::Custom, 0.2), side(CurveType::Linear, 0.7));
+    let curve = FadeCueCurve {
+        audio_domain: AudioDomain::Decibel,
+        rising: shapes.0.clone(),
+        falling: shapes.1.clone(),
+    };
+    let fields = |name: &str, value| [(name.to_owned(), value)].into_iter().collect();
+    s.edit(Command::SetCueProperty {
+        id: drawn,
+        property: CueProperty::KindFields {
+            value: fields("curve", serde_json::to_value(&curve).unwrap()),
+        },
+    });
+    let paste = |s: &mut Screen, from: usize, to: usize| {
+        select(s, &[from]);
+        s.copy();
+        select(s, &[to]);
+        s.menu("Edit", "Paste Properties\u{2026}");
+        s.paste();
+        tick_to_paste(s, "Fade in and out shape");
+        press(s, Role::Button, "Paste");
+        s.settle();
+    };
+    let built_in = |s: &Screen| match &s.store().cue(sound).unwrap().kind {
+        CueKind::Audio {
+            fade_shape,
+            fade_in,
+            ..
+        } => (fade_shape.clone(), fade_in.duration),
+        _ => panic!("not a sound"),
+    };
+    let length = built_in(&s).1;
+    paste(&mut s, 1, 0);
+    let (shape, now) = built_in(&s);
+    let shape = shape.expect("a shape of its own");
+    assert_eq!((&shape.rising, &shape.falling), (&shapes.0, &shapes.1));
+    assert!(!shape.lock);
+    assert_eq!(now, length);
+
+    let of_plain = |s: &Screen| match &s.store().cue(plain).unwrap().kind {
+        CueKind::Fade { curve, .. } => curve.clone(),
+        _ => panic!("not a fade"),
+    };
+    let domain = of_plain(&s).audio_domain;
+    assert_ne!(domain, AudioDomain::Decibel);
+    paste(&mut s, 0, 2);
+    let now = of_plain(&s);
+    assert_eq!((&now.rising, &now.falling), (&shapes.0, &shapes.1));
+    assert_eq!(now.audio_domain, domain);
+}
+
 #[test]
 fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
     let mut s = Screen::workspace();
@@ -2482,8 +2671,8 @@ fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
 
 use openlab_app::strings::{self, settings as words};
 use openlab_core::{
-    ByteMatch, CueProperty, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage,
-    SecondTrigger, TriggerChannel,
+    ByteMatch, MidiCommand, MidiPatch, MidiPatchId, MscCommand, MscMessage, SecondTrigger,
+    TriggerChannel,
 };
 
 const SYNTH: &str = "Synth";
@@ -3535,6 +3724,13 @@ fn a_still_picture_has_no_rate_to_set() {
     press(&mut s, Role::Button, "Video");
     s.settle();
     let id = cue(&s).id;
+    s.edit(Command::SetCueProperty {
+        id,
+        property: CueProperty::Media {
+            value: Some(openlab_core::MediaRef::new("still.png")),
+        },
+    });
+    s.settle();
     // The stage host that probes pictures does not run here: the engine's report is stood in
     // for by the message it would send.
     let key = s.h.state().windows()[0].key;
@@ -3909,6 +4105,44 @@ fn a_click_on_a_built_in_fades_line_adds_a_point_and_never_moves_the_playing_cue
     assert!(after >= before, "moved from {before} to {after}");
     let shape = timing(&s).shape.flatten().expect("a shape of its own");
     assert_eq!(shape.rising.points.len(), 1, "a point on the line");
+}
+
+/// The log and a hotkey have connections of their own, and the workspace's is behind here: device
+/// time is still read from a record made now, not from the GO's.
+#[test]
+fn device_time_is_read_from_a_record_made_after_it_moved() {
+    let mut s = Screen::workspace();
+    audio_cue_of(&mut s, 20.0);
+    let cue = cue(&s).id;
+    s.key(PLAIN, Key::Space);
+    s.advance(1.0);
+    let doc = s.window().key;
+    for n in 0..400 {
+        let name = openlab_core::CueProperty::Name {
+            value: format!("take {n}"),
+        };
+        let client = &mut s.h.state_mut().client;
+        client.edit(doc, openlab_app::cues::set(cue, name), None);
+    }
+    let (reached, log) = s.device_time();
+    assert_eq!(reached, Some(common::RATE), "{log}");
+}
+
+/// Seven slow advances in a few seconds of show time are each checked, more than the triggers the
+/// engine logs in that time; then one that rendered nothing is found out.
+#[test]
+fn a_slow_advance_that_rendered_nothing_is_found_out_after_many() {
+    let mut s = Screen::workspace();
+    let engine = s.engine_pid();
+    for _ in 0..7 {
+        s.advance(0.5);
+        s.slow_advance_ended(engine);
+    }
+    s.asked += common::RATE;
+    let checked = std::panic::AssertUnwindSafe(|| s.slow_advance_ended(engine));
+    let said = std::panic::catch_unwind(checked).expect_err("it passed");
+    let said = said.downcast_ref::<String>().expect("a message");
+    assert!(said.contains("did not finish its frames"), "{said}");
 }
 
 /// A press on a menu that lies over the graph is the menu's.
@@ -4469,6 +4703,315 @@ fn t5_esc_ends_the_drag_of_a_list() {
     s.button(to, false);
     s.settle();
     assert_eq!(aimed_at(&s, 0), None);
+}
+
+/// The lists' and carts' names in the workspace's order, as the sidebar's rows are read down it.
+fn list_order(s: &Screen) -> Vec<String> {
+    let lists = &s.store().workspace().cue_lists;
+    let names: Vec<_> = lists.iter().map(|l| l.name.clone()).collect();
+    let tops: Vec<_> = names.iter().map(|n| list_row(s, n).y).collect();
+    assert!(tops.is_sorted(), "drawn in that order: {tops:?}");
+    names
+}
+
+/// The height of the line that shows where a carried list goes; `None` with none drawn.
+fn place_line(s: &Screen) -> Option<f32> {
+    let left = s.at(strings::NEW_LIST).left() - 1.0;
+    s.h.output()
+        .shapes
+        .iter()
+        .find_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, stroke } => (stroke.width == 2.0
+                && points[0].x > left
+                && points[0].y == points[1].y
+                && points[1].x - points[0].x > 100.0)
+                .then_some(points[0].y),
+            _ => None,
+        })
+}
+
+/// Picks a sidebar list up and holds it at `to`.
+fn hold_list(s: &mut Screen, name: &str, to: egui::Pos2) {
+    let from = list_row(s, name);
+    s.point(from);
+    s.button(from, true);
+    for part in [0.3, 0.6, 1.0] {
+        s.point(from + (to - from) * part);
+    }
+    s.frame();
+}
+
+/// A list or cart is dragged up or down the sidebar to where the line shows, the ends too: one
+/// undo step. The list on screen, the playheads, GO's list and what plays stay.
+#[test]
+fn a_list_is_dragged_to_another_place_in_the_sidebar() {
+    let mut s = with_lists(&["Wait", "Memo"]);
+    let waiting = row(&s, 0).id;
+    s.edit(Command::SetCueProperty {
+        id: waiting,
+        property: CueProperty::Duration { value: 60.0 },
+    });
+    let main = s.window().list;
+    let first = s.store().list(main).unwrap().name.clone();
+    select(&mut s, &[0]);
+    s.key(PLAIN, Key::Space);
+    s.advance(1.0);
+    assert_eq!(s.store().state(waiting).state, WireCueState::Running);
+    let kept = |s: &Screen| {
+        let store = s.store();
+        assert_eq!(store.state(waiting).state, WireCueState::Running);
+        let heads = [main, EFFECTS, SPOTS].map(|l| store.playhead(l));
+        (s.window().list, store.go_from(main), heads, s.selected())
+    };
+    let before = kept(&s);
+    let half = egui::vec2(0.0, 9.0);
+
+    // Up to the top.
+    let top = list_row(&s, &first) - half;
+    hold_list(&mut s, "Spots", top);
+    let line = place_line(&s).expect("a line shows where");
+    assert!((line - top.y).abs() < 4.0, "{line} for {top:?}");
+    s.button(top, false);
+    s.settle();
+    assert_eq!(list_order(&s), ["Spots", first.as_str(), "Effects"]);
+    assert_eq!(kept(&s), before);
+    assert_eq!(place_line(&s), None);
+
+    // Down one, and to the end, in the empty room under the last.
+    let below = list_row(&s, &first) + half;
+    carry_list(&mut s, "Spots", below);
+    assert_eq!(list_order(&s), [first.as_str(), "Spots", "Effects"]);
+    let end = list_row(&s, "Effects") + egui::vec2(0.0, 60.0);
+    carry_list(&mut s, &first, end);
+    assert_eq!(list_order(&s), ["Spots", "Effects", first.as_str()]);
+    assert_eq!(kept(&s), before);
+
+    // Each was one step.
+    undo(&mut s);
+    s.settle();
+    assert_eq!(list_order(&s), [first.as_str(), "Spots", "Effects"]);
+    undo(&mut s);
+    undo(&mut s);
+    s.settle();
+    assert_eq!(list_order(&s), [first.as_str(), "Effects", "Spots"]);
+    s.key(CONTROL | Modifiers::SHIFT, Key::Z);
+    s.settle();
+    assert_eq!(list_order(&s), ["Spots", first.as_str(), "Effects"]);
+    assert_eq!(kept(&s), before);
+}
+
+/// A list's menu acts on the list it came up on once that was put in another place, and a cue aimed
+/// at a list is copied and pasted with that target.
+#[test]
+fn a_moved_lists_menu_copies_and_pastes_a_cue_aimed_at_a_list() {
+    use openlab_app::ui::actions::Action;
+    let mut s = with_lists(&["Start"]);
+    type_target(&mut s, 0, Some("S"));
+    let main = s.window().list;
+    let first = s.store().list(main).unwrap().name.clone();
+    let end = list_row(&s, "Spots") + egui::vec2(0.0, 60.0);
+    carry_list(&mut s, &first, end);
+    assert_eq!(list_order(&s), ["Effects", "Spots", first.as_str()]);
+    let at = list_row(&s, &first);
+    s.right_click_at(at);
+    s.choose_in_menu(&[strings::action(Action::Copy)]);
+    let at = list_row(&s, "Effects");
+    s.right_click_at(at);
+    s.choose_in_menu(&[strings::action(Action::Paste)]);
+    // The system answers the menu's paste with what is on the clipboard.
+    s.paste();
+    s.settle();
+    let targets = |s: &Screen, list| -> Vec<_> {
+        let list = s.store().list(list).unwrap();
+        list.cues.iter().map(|c| c.kind.target()).collect()
+    };
+    assert_eq!(targets(&s, EFFECTS), [Some(SPOTS.as_target())]);
+    assert_eq!(targets(&s, main), [Some(SPOTS.as_target())]);
+    assert_eq!(list_order(&s), ["Effects", "Spots", first.as_str()]);
+}
+
+/// Let go where it stands, outside the lists, after Esc, or with the other button, a list stays;
+/// nothing is an edit. In Show Mode it is not picked up, and one held as Show Mode comes on is
+/// let go.
+#[test]
+fn a_carried_list_that_lands_nowhere_changes_nothing() {
+    use openlab_app::ui::actions::Action;
+    let mut s = with_lists(&["Memo"]);
+    let before = s.store().workspace().clone();
+    let revision = s.store().revision();
+    let same = |s: &Screen, what: &str| {
+        assert_eq!(*s.store().workspace(), before, "{what}");
+        assert_eq!(s.store().revision(), revision, "{what}");
+        assert!(s.window().new_drag.is_none(), "{what}");
+        assert_eq!(place_line(s), None, "{what}");
+    };
+    let effects = list_row(&s, "Effects");
+    let up = list_row(&s, "Spots") + egui::vec2(0.0, 8.0);
+    for dy in [-9.0, 9.0] {
+        let at = effects + egui::vec2(0.0, dy);
+        carry_list(&mut s, "Effects", at);
+        same(&s, "where it stands");
+    }
+    let tabs = s.at(strings::NEW_LIST).center();
+    for at in [tabs, cell_at(&s, 0, Field::Name)] {
+        hold_list(&mut s, "Effects", at);
+        assert_eq!(place_line(&s), None, "{at:?}");
+        s.button(at, false);
+        s.settle();
+        same(&s, "outside the lists");
+    }
+
+    hold_list(&mut s, "Effects", up);
+    assert!(place_line(&s).is_some());
+    s.key(PLAIN, Key::Escape);
+    assert_eq!(place_line(&s), None);
+    s.button(up, false);
+    s.settle();
+    same(&s, "Esc");
+
+    hold_list(&mut s, "Effects", up);
+    for pressed in [true, false] {
+        s.h.event(egui::Event::PointerButton {
+            pos: up,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: PLAIN,
+        });
+        s.frame();
+    }
+    assert!(!s.shows(strings::RENAME), "no menu while it is carried");
+    assert!(place_line(&s).is_some(), "still held");
+    s.key(PLAIN, Key::Escape);
+    s.button(up, false);
+    s.settle();
+    same(&s, "the other button");
+
+    // Show Mode comes on under the drag, from elsewhere.
+    hold_list(&mut s, "Effects", up);
+    let on = openlab_core::protocol::Request::SetShowMode { on: true };
+    let key = s.window().key;
+    s.h.state_mut().client.tell(key, on);
+    s.until("Show Mode", |s| s.store().document.show_mode);
+    s.frame();
+    assert_eq!(place_line(&s), None);
+    s.button(up, false);
+    s.settle();
+    same(&s, "Show Mode came on");
+    hold_list(&mut s, "Effects", up);
+    assert_eq!(place_line(&s), None);
+    s.button(up, false);
+    s.settle();
+    same(&s, "in Show Mode");
+    s.click(strings::action(Action::EditMode));
+    s.settle();
+    carry_list(&mut s, "Effects", up);
+    assert_eq!(list_order(&s)[2], "Effects", "and in Edit Mode it moves");
+}
+
+/// An open list goes with the cues shown under it: a place is above it or below its last cue,
+/// never between them. A cue dragged from the list or a type over the lists moves none.
+#[test]
+fn a_list_is_put_above_or_below_an_open_list_never_in_it() {
+    let mut s = with_lists(&["Memo", "Memo", "Memo", "Memo"]);
+    let main = s.window().list;
+    let first = s.store().list(main).unwrap().name.clone();
+    s.click(&strings::sidebar_open_list(&first));
+    s.settle();
+    let head = list_row(&s, &first);
+    let cue_row = |n: f32| head + egui::vec2(0.0, 20.0 * n);
+    assert!((list_row(&s, "Effects").y - cue_row(5.0).y).abs() < 1.0);
+    for (at, line) in [(1.0, -10.0), (4.0, 90.0)] {
+        hold_list(&mut s, "Spots", cue_row(at));
+        let shown = place_line(&s).unwrap();
+        assert!((shown - (head.y + line)).abs() < 2.0, "{shown} at {at}");
+        s.key(PLAIN, Key::Escape);
+        s.button(cue_row(at), false);
+        s.settle();
+    }
+    carry_list(&mut s, "Spots", cue_row(1.0));
+    assert_eq!(list_order(&s), ["Spots", first.as_str(), "Effects"]);
+    // The open one itself, with its cues.
+    let end = list_row(&s, "Effects") + egui::vec2(0.0, 8.0);
+    carry_list(&mut s, &first, end);
+    assert_eq!(list_order(&s), ["Spots", "Effects", first.as_str()]);
+    assert_eq!(s.store().list(main).unwrap().cues.len(), 4);
+    assert!(s.window().sidebar_open.contains(&main));
+
+    let before = s.store().workspace().clone();
+    let to = list_row(&s, "Effects");
+    s.drag(cell_at(&s, 1, Field::Name), to);
+    assert_eq!(*s.store().workspace(), before, "a cue is no list");
+    assert_eq!(place_line(&s), None);
+}
+
+/// Another person's edits to the lists while one is carried: it goes where the line is among the
+/// lists there are now, and one deleted meanwhile goes nowhere.
+#[test]
+fn the_lists_change_while_one_is_carried() {
+    let mut s = with_lists(&["Memo"]);
+    let first = s.store().workspace().cue_lists[0].name.clone();
+    let at = list_row(&s, "Effects") - egui::vec2(0.0, 9.0);
+    hold_list(&mut s, "Spots", at);
+    let new = CueListId(uuid::Uuid::from_u128(77));
+    s.edit(Command::AddCueList {
+        index: 0,
+        id: new,
+        name: "Preset".into(),
+    });
+    s.frame();
+    let line = place_line(&s).expect("still carried");
+    let (above, below) = (list_row(&s, "Preset"), list_row(&s, &first));
+    assert!(above.y < line && line < below.y, "{line}");
+    s.button(at, false);
+    s.settle();
+    let order = ["Preset", "Spots", first.as_str(), "Effects"];
+    assert_eq!(list_order(&s), order);
+
+    let top = list_row(&s, "Preset") - egui::vec2(0.0, 9.0);
+    hold_list(&mut s, "Spots", top);
+    s.edit(Command::RemoveCueList { id: SPOTS });
+    s.frame();
+    assert_eq!(place_line(&s), None);
+    let before = s.store().workspace().clone();
+    s.button(top, false);
+    s.settle();
+    assert_eq!(*s.store().workspace(), before);
+}
+
+/// More lists than the sidebar shows, in the least window: held at the foot the lists scroll until
+/// the last, held at the top until the first, and a list goes to either end.
+#[test]
+fn the_sidebar_scrolls_while_a_list_is_carried_in_the_least_window() {
+    let mut s = with_lists(&["Memo"]);
+    for n in 0..30u128 {
+        s.edit(Command::AddCueList {
+            index: 3,
+            id: CueListId(uuid::Uuid::from_u128(500 + n)),
+            name: format!("Extra {n}"),
+        });
+    }
+    s.h.set_size(MIN_SIZE);
+    s.frame();
+    s.settle();
+    let first = s.store().workspace().cue_lists[0].name.clone();
+    let foot = s.at(strings::NEW_LIST).top() - 8.0;
+    let top = s.at(&strings::lists_tab(32, 1)).bottom() + 8.0;
+    let x = list_row(&s, "Effects").x;
+    for (name, y, last) in [("Effects", foot - 6.0, true), ("Effects", top + 6.0, false)] {
+        let to = egui::pos2(x, y);
+        hold_list(&mut s, name, to);
+        for _ in 0..240 {
+            s.frame();
+        }
+        let line = place_line(&s).expect("the end's line");
+        assert!((top - 1.0..=foot + 1.0).contains(&line), "{line}");
+        s.button(to, false);
+        s.settle();
+        let lists = &s.store().workspace().cue_lists;
+        let end = if last { lists.last() } else { lists.first() };
+        assert_eq!(end.unwrap().name, name);
+    }
+    assert_eq!(s.store().workspace().cue_lists[1].name, first);
 }
 
 #[test]

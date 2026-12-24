@@ -10,9 +10,10 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{Cue, CueId, CueListId, ListActCame};
+use openlab_core::{Cue, CueId, CueListId, CueState, ListActCame};
 
 use super::devices::OutputKey;
+use super::wall_clock::Missed;
 use super::{Control, ControlConfig, DocCx, DocId, Engine};
 use crate::diag::health::{DiskWatch, DropoutChange, Dropouts, LoadWatch};
 use crate::diag::{Counters, Peek, StatusReporter, outputs_fingerprint};
@@ -727,9 +728,7 @@ impl DocCx<'_> {
     }
 
     pub(super) fn cue_label(&self, id: CueId) -> String {
-        let ws = self.doc.model.ws();
-        // By the index: a stop of very many cues logs a line for each.
-        match (self.doc.media.index().locate(ws, id)).or_else(|| ws.find_cue(id)) {
+        match self.doc.cue(id) {
             Some(cue) => cue_label_of(cue),
             None => format!("cue {id}"),
         }
@@ -739,6 +738,19 @@ impl DocCx<'_> {
     /// with the cue it names. Described from the action's wire form, so a new action is logged
     /// without a change here.
     pub(super) fn observe_transport(&mut self, action: &TransportAction) {
+        if let TransportAction::StartList { list }
+        | TransportAction::Go {
+            list,
+            audition: false,
+        }
+        | TransportAction::GoFrom {
+            list,
+            audition: false,
+            ..
+        } = action
+        {
+            self.missed_time_made_up(Missed::List(*list));
+        }
         let value = serde_json::to_value(action).unwrap_or_default();
         let name = value
             .get("type")
@@ -811,6 +823,13 @@ impl DocCx<'_> {
     /// What cues of the last call did to the lists they start or load.
     pub(super) fn observe_list_acts(&mut self) {
         for act in self.doc.model.engine().list_acts().to_vec() {
+            // A GO there by a cue makes up for the list's time of day, as any other start of it; an
+            // audition, whose cue does not run in the show, does not.
+            if let ListActCame::Go { cue } = act.came
+                && self.doc.model.engine().state(cue) != CueState::Idle
+            {
+                self.missed_time_made_up(Missed::List(act.list));
+            }
             let (by, label) = (self.cue_label(act.by), self.list_label(act.list));
             let (level, came, cue) = match act.came {
                 ListActCame::Go { cue } => (
@@ -912,13 +931,21 @@ impl DocCx<'_> {
                                 );
                             }
                         }
-                        (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => self.record(
-                            LogKind::CueStart,
-                            LogLevel::Info,
-                            format!("{label} started"),
-                            Some(*cue),
-                            None,
-                        ),
+                        (PreWaiting | Running, None | Some(Idle | Loaded | Broken)) => {
+                            let engine = self.doc.model.engine();
+                            // An audition makes up for nothing.
+                            if !engine.is_auditioning(*cue) || engine.state(*cue) != CueState::Idle
+                            {
+                                self.missed_time_made_up(Missed::Cue(*cue));
+                            }
+                            self.record(
+                                LogKind::CueStart,
+                                LogLevel::Info,
+                                format!("{label} started"),
+                                Some(*cue),
+                                None,
+                            );
+                        }
                         (
                             Idle,
                             Some(PreWaiting | Running | Paused | PostWaiting | Fading | Stopping),

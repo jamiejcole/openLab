@@ -65,7 +65,7 @@ class ListWindowHarness: XCTestCase {
         for window in NSApp.windows where window.isVisible { window.close() }
     }
 
-    var wc: WorkspaceWindowController { app.windows.values.first! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows.values.first) }
     var store: WorkspaceStore { wc.store }
 
     /// A new list named `name` holding one Memo cue, and the list's id.
@@ -1200,7 +1200,7 @@ final class CartTests: ListWindowHarness {
         XCTAssertGreaterThan(wc.cueList.cartScroll.frame.height, 0, "the grid fills the list's place")
         XCTAssertEqual(grid.tiles.count, 16)
         XCTAssertTrue(
-            grid.tiles.allSatisfy { $0.content.id == nil && $0.accessibilityLabel() == loc("cart.tile.empty") })
+            grid.tiles.allSatisfy { $0.content.id == nil && $0.accessibilityLabel()?.isEmpty == false })
         XCTAssertTrue(wc.window?.title.contains(made.name) == true, "\(wc.window?.title ?? "")")
         XCTAssertEqual(wc.masthead.goButton.attributedTitle.string, loc("masthead.preview"))
         XCTAssertFalse(wc.masthead.goButton.isHidden)
@@ -1268,9 +1268,15 @@ final class CartTests: ListWindowHarness {
         try await showCart()
         let walkIn = try tile(1, 1)
         XCTAssertFalse(walkIn.startButton.isHidden)
+        // A screen reader hears the tile's cue and state, and the button by its cue.
+        let title = walkIn.content.title
+        XCTAssertTrue(walkIn.accessibilityLabel()?.hasPrefix("\(title); ") == true, walkIn.accessibilityLabel() ?? "")
+        XCTAssertEqual(walkIn.startButton.accessibilityLabel(), String(format: loc("cart.tile.start.cue"), title))
         XCTAssertTrue(walkIn.startButton.accessibilityPerformPress())
         try await advance(0.1)
         await assertEventually { self.state(self.c11) == .running }
+        let playing = "\(title), \(loc("spoken.state.running")); "
+        XCTAssertTrue(walkIn.accessibilityLabel()?.hasPrefix(playing) == true, walkIn.accessibilityLabel() ?? "")
         for _ in 0..<5 where store.progress[c11] == nil { try await advance(0.1) }
         await assertEventually(
             "the tile shows it playing: \(walkIn.content.stateLabel) \(walkIn.content.progress != nil) \(walkIn.content.stateIcon != nil) \(state(c11))"

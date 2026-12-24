@@ -218,6 +218,8 @@ pub struct State {
     /// Only the newest listing is shown.
     asked: u64,
     connected: bool,
+    /// The newest listing went with its engine: the next one is asked, and what was said goes.
+    unlisted: bool,
     /// The workspaces in Show Mode in the last pass.
     showing: Vec<DocKey>,
     /// The launcher was drawn in the last pass, so its lists are followed.
@@ -314,7 +316,11 @@ impl App {
                     }
                 }
                 Ok(_) => {}
-                Err(failure) => app.templates.listing.warning = Some(strings::failure(&failure)),
+                Err(failure) => {
+                    app.templates.unlisted =
+                        matches!(failure, Failure::NotConnected | Failure::Disconnected);
+                    app.templates.listing.warning = Some(strings::failure(&failure));
+                }
             }
         });
     }
@@ -328,6 +334,10 @@ impl App {
         self.templates.connected = connected;
         // Whenever there is one, not as it comes: it can go and be back between two passes.
         if connected {
+            let unlisted = std::mem::take(&mut self.templates.unlisted);
+            if unlisted {
+                self.templates.listing.warning = None;
+            }
             let gone = |said: &mut Option<Said>| {
                 said.take_if(|s| s.until_connected);
             };
@@ -351,7 +361,9 @@ impl App {
             // The settings page names the default.
             let page = super::settings::Page::SavedTemplates;
             let named = |w: &super::window::Window| w.settings_open && w.settings_page == page;
-            if came && (saving || self.templates.shown() || self.windows.iter().any(named)) {
+            if (came || unlisted)
+                && (saving || self.templates.shown() || self.windows.iter().any(named))
+            {
                 self.list_templates();
             }
         }
@@ -668,7 +680,7 @@ impl App {
     }
 
     /// How many edits of the workspace were refused, by its window or by the engine.
-    fn refusals(&self, key: DocKey) -> u64 {
+    pub(super) fn refusals(&self, key: DocKey) -> u64 {
         let window = self.windows.iter().find(|w| w.key == key);
         window.map_or(0, |w| w.refusals) + self.doc(key).map_or(0, |d| d.edits_refused)
     }

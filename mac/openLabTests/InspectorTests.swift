@@ -877,10 +877,10 @@ final class NetworkInspectorTests: XCTestCase {
     private let wire = WireTap()
     private let sessionScheduler = ManualScheduler()
     private var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
     var inspector: InspectorViewController { wc.inspector }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
     var one: UDPListener!
     private var two: UDPListener!
     var net: ModelID = "none"
@@ -907,7 +907,9 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually {
             self.app.windows[new]?.store.model != nil && self.app.windows[new]?.cueList.listID != nil
         }
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isTextEditing = { [unowned self] in
+            (app.windows[doc]?.window?.firstResponder as? NSText)?.isEditable == true
+        }
         wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 900), display: false)
         wc.window?.makeKeyAndOrderFront(nil)
         // The workspace has the patches "Network 1" and "Network 2", each to one of the test's sockets.
@@ -2372,6 +2374,10 @@ extension CueTargetFlowTests {
             await assertEventually { self.targetCell(start) == number && !self.broken(start) }
             XCTAssertEqual(target(start), id.raw)
             XCTAssertTrue(nameCell(start).hasSuffix(name), nameCell(start))
+            // Active Cues names it the same way.
+            let active = ActiveCueCell()
+            wc.sidebar.fill(active, start)
+            XCTAssertTrue(active.title.stringValue.hasSuffix(name), active.title.stringValue)
             await wc.editor.undo()
             await assertEventually { self.targetCell(start) == "?" && self.broken(start) }
             XCTAssertEqual(nameCell(start), "")
@@ -2706,6 +2712,17 @@ extension CueTargetFlowTests {
         let rate = JSONValue.object(["on": .bool(true), "to": .double(2)])
         await send(.setProperty(Self.fade, .kindFields(["levels": levels, "rate": rate])))
         await assertEventually { self.broken(Self.fade) }
+        // Its row in Warnings has the name the cue list shows, and names the one tab it has to tick in.
+        let model = try XCTUnwrap(rig.store.model)
+        let row = try XCTUnwrap(WarningRows.make(store: rig.store).first { $0.cue == Self.fade })
+        XCTAssertTrue(row.title.hasSuffix(model.listName(try XCTUnwrap(model.cue(Self.fade)))), row.title)
+        let why = try XCTUnwrap(rig.store.problems[Self.fade]?.first { $0.type == "nothing_to_fade" })
+        let levelsTab = [loc("inspector.tab.levels")]
+        XCTAssertEqual(rig.store.tickingTabs(Self.fade), levelsTab)
+        let words = ProblemText.problem(why, label: WarningRows.labeler(model), kind: "fade", tabs: levelsTab)
+        XCTAssertTrue(row.detail.contains(words), row.detail)
+        // Named in a sentence a list is its name alone.
+        XCTAssertEqual(WarningRows.labeler(model)(Self.effects), "Effects")
     }
 
     /// X1: Show Mode sets no target; the show command still goes to the list.

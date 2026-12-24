@@ -6,7 +6,6 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
-use crate::cue_index::CueContainer;
 use crate::model::{CueId, Workspace};
 use crate::tree;
 
@@ -83,38 +82,24 @@ fn group_mode(cue: &Cue) -> Option<GroupMode> {
     }
 }
 
+/// Whether a cue in `parent` (none: at the top level) has its continue mode trigger its next
+/// sibling: always at the top level, in the
+/// "start first" modes and in random groups (QLab 5: the chosen child's own continue fires);
+/// timeline and playlist groups run their children themselves and ignore the children's
+/// continue modes.
+pub(super) fn continues_siblings(parent: Option<&Cue>) -> bool {
+    match parent.and_then(group_mode) {
+        None
+        | Some(
+            GroupMode::StartFirstAndEnter
+            | GroupMode::StartFirstAndGoToNext
+            | GroupMode::StartRandom,
+        ) => true,
+        Some(GroupMode::Timeline | GroupMode::Playlist { .. }) => false,
+    }
+}
+
 impl CueEngine {
-    /// The groups around `cue`, innermost first: [`ancestors`], by the cue index.
-    pub(super) fn groups_of(&self, ws: &Workspace, cue: CueId) -> Vec<CueId> {
-        self.place_of(ws, cue).map_or_else(Vec::new, |p| p.1)
-    }
-
-    /// Whether a cue's continue mode triggers its next sibling: always at the top level, in the
-    /// "start first" modes and in random groups (QLab 5: the chosen child's own continue fires);
-    /// timeline and playlist groups run their children themselves and ignore the children's
-    /// continue modes.
-    pub(super) fn chains_siblings(&self, ws: &Workspace, cue: CueId) -> bool {
-        let parent = (self.groups_of(ws, cue).first()).and_then(|g| self.cue_in(ws, *g));
-        match parent.and_then(group_mode) {
-            None
-            | Some(
-                GroupMode::StartFirstAndEnter
-                | GroupMode::StartFirstAndGoToNext
-                | GroupMode::StartRandom,
-            ) => true,
-            Some(GroupMode::Timeline | GroupMode::Playlist { .. }) => false,
-        }
-    }
-
-    /// The continue mode that applies to `model` where it stands.
-    pub(super) fn effective_continue(&self, ws: &Workspace, model: &Cue) -> ContinueMode {
-        if self.chains_siblings(ws, model.id) {
-            model.continue_mode
-        } else {
-            ContinueMode::DoNotContinue
-        }
-    }
-
     /// Whether the cue has a runtime that keeps its group running: active, paused, stopping, or
     /// broken with a continue still pending.
     pub(super) fn busy(&self, cue: CueId) -> bool {
@@ -127,10 +112,7 @@ impl CueEngine {
     /// id (a duplicate id in an invalid workspace) does not count, or the group would keep
     /// itself running.
     pub(super) fn any_busy_child(&self, group: CueId) -> bool {
-        if self.runs_no_children(group) {
-            return false;
-        }
-        self.slots.any_started_in(group)
+        !self.runs_no_children(group) && self.slots.has_child(group, &[])
     }
 
     /// The run of `cue` is no group's, so no run started in it. Told without looking at the other
@@ -151,34 +133,17 @@ impl CueEngine {
         Some((tree::find_path(ws, cue)?.list, ancestors(ws, cue)))
     }
 
-    /// The cues after `cue` among its siblings; by the index, as every continue asks.
-    pub(super) fn after<'w>(&self, ws: &'w Workspace, cue: CueId) -> &'w [Cue] {
-        let tree = self.problems.tree();
-        let by_index = || {
-            let siblings = match tree.container(cue)? {
-                CueContainer::List(id) => &ws.cue_lists.iter().find(|l| l.id == id)?.cues,
-                CueContainer::Group(id) => tree.locate(ws, id)?.children(),
-            };
-            let at = tree.position(cue)?;
-            // A record out of date names another cue there.
-            let here = !tree.has_duplicates() && siblings.get(at)?.id == cue;
-            siblings.get(at.checked_add(1)?..).filter(|_| here)
-        };
-        let by_search = || {
-            let path = tree::find_path(ws, cue)?;
-            let (parents, index) = path.split()?;
-            tree::container(ws, path.list, parents)?.get(index.checked_add(1)?..)
-        };
-        by_index().or_else(by_search).unwrap_or_default()
-    }
-
     /// Lets go of the runs that started in `group` but whose cues have been moved out of it: the
     /// group stops waiting on them and their ends no longer reach it. Called when the group is
     /// stopped (a stop or panic reaches only its own tree, so it must not wait on cues outside
     /// it), and when its run starts or ends (so a run of the group never waits on cues moved out
     /// before it).
     pub(super) fn release_moved_runs(&mut self, group: CueId, ws: &Workspace) {
-        if self.runs_no_children(group) || !self.slots.any_started_in(group) {
+        if self.runs_no_children(group) {
+            return;
+        }
+        let children = self.slots.children(group);
+        if children.is_empty() {
             return;
         }
         let inside: HashSet<CueId> = self
@@ -187,7 +152,7 @@ impl CueEngine {
             .unwrap_or_default()
             .into_iter()
             .collect();
-        for id in self.slots.started_in(group) {
+        for id in children {
             if !inside.contains(&id)
                 && let Some(Slot::Active(run)) = self.slots.get_mut(&id)
             {
@@ -343,7 +308,6 @@ impl CueEngine {
         else {
             return;
         };
-        let ids: Vec<CueId> = children.iter().map(|c| c.id).collect();
         let mut state = match self.slots.get_mut(&group) {
             Some(Slot::Active(Run {
                 group: Some(g),
@@ -355,7 +319,7 @@ impl CueEngine {
         };
         // A pass began in this call: ending it again means a whole pass in which nothing started.
         let mut wrapped = false;
-        let mut attempts = ids.len().saturating_mul(2).saturating_add(2);
+        let mut attempts = children.len().saturating_mul(2).saturating_add(2);
         let mut playing = None;
         while attempts > 0 {
             attempts -= 1;
@@ -366,9 +330,9 @@ impl CueEngine {
                     // the child that took its place.
                     let index = p
                         .current
-                        .and_then(|(c, _)| ids.iter().position(|i| *i == c))
+                        .and_then(|(c, _)| self.position_in(children, c))
                         .map_or(p.index, |i| i.saturating_add(1));
-                    ids.get(index).map(|id| (*id, index))
+                    children.get(index).map(|c| (c.id, index))
                 }
                 Some(p) => {
                     let start = if p.current.is_some() {
@@ -380,7 +344,7 @@ impl CueEngine {
                         .iter()
                         .enumerate()
                         .skip(start)
-                        .find(|(_, id)| ids.contains(id))
+                        .find(|(_, id)| self.position_in(children, **id).is_some())
                         .map(|(pos, id)| (*id, pos))
                 }
             };
@@ -389,13 +353,13 @@ impl CueEngine {
                 None => {
                     // Start of the run, or the end of a pass.
                     let first_pass = state.is_none();
-                    if ids.is_empty() || (!first_pass && (!loop_ || wrapped)) {
+                    if children.is_empty() || (!first_pass && (!loop_ || wrapped)) {
                         break;
                     }
                     wrapped = true;
                     let mut order = Vec::new();
                     if *shuffle {
-                        order = ids.clone();
+                        order = children.iter().map(|c| c.id).collect();
                         self.rng.shuffle(&mut order);
                         // A new pass never opens with the child that closed the last one.
                         let last = state.as_ref().and_then(|p| p.current).map(|(c, _)| c);
@@ -581,7 +545,7 @@ impl CueEngine {
             return;
         };
         let fresh = run.seq;
-        if let Some(&parent) = ancestors(cx.ws, cue).first()
+        if let Some(parent) = self.parent_of(cx.ws, cue)
             && let Some(Slot::Active(Run {
                 group: Some(GroupRun {
                     playlist: Some(p), ..
@@ -824,7 +788,7 @@ impl CueEngine {
         else {
             return;
         };
-        let Some(index) = children.iter().position(|c| c.id == cue) else {
+        let Some(index) = self.position_in(children, cue) else {
             return;
         };
         let after = index.saturating_add(1);
@@ -857,7 +821,6 @@ impl CueEngine {
 
     /// A child of `group` stopped being busy on `at`.
     fn child_left(&mut self, group: CueId, exit: Exit, at: SampleTime, cx: &mut Ctx) {
-        self.slots.settle();
         let any_busy = self.any_busy_child(group);
         let Some(Slot::Active(run)) = self.slots.get_mut(&group) else {
             return;
@@ -992,21 +955,24 @@ impl CueEngine {
     /// Ends groups whose action has no busy child left although no child told them (duplicate
     /// ids, a runtime dropped without a report): they stop at `now`. Returns whether any did.
     pub(super) fn sweep_groups(&mut self, cx: &mut Ctx) -> bool {
-        let stranded: Vec<CueId> = self
-            .slots
-            .iter()
-            .filter_map(|(id, slot)| match slot {
-                // A halted playlist waiting for its broken child's nominal end has an end of its
-                // own and no busy child: it is not stranded.
-                Slot::Active(Run {
+        let mut stranded = self.slots.unsettled();
+        stranded.retain(|id| {
+            // A halted playlist waiting for its broken child's nominal end has an end of its
+            // own and no busy child: it is not stranded.
+            let stranded = matches!(
+                self.slots.get(id),
+                Some(Slot::Active(Run {
                     group: Some(_),
                     phase: Phase::Action { end: None, .. },
                     paused_at: None,
                     ..
-                }) if !self.any_busy_child(*id) => Some(*id),
-                _ => None,
-            })
-            .collect();
+                }))
+            ) && !self.any_busy_child(*id);
+            if !stranded {
+                self.slots.settled(*id);
+            }
+            stranded
+        });
         let any = !stranded.is_empty();
         for group in stranded {
             self.resolve_group(group, Exit::Stopped, cx.now, cx);
@@ -1021,7 +987,7 @@ impl CueEngine {
     /// ends: it stops waiting and ends now (its other children finish their own panic fades), and
     /// so do the groups around it fading out in the panic.
     pub(super) fn release_panicking_parents(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        for group in self.groups_of(cx.ws, cue) {
+        for group in self.groups_around(cx.ws, cue) {
             let panicking = matches!(
                 self.slots.get(&group),
                 Some(Slot::Active(run)) if run.panicked && run.group.is_some()
@@ -1072,7 +1038,7 @@ impl CueEngine {
     pub(super) fn silence_tree(&mut self, cue: CueId, end: Option<SampleTime>, cx: &mut Ctx) {
         if !self.tails.is_empty() {
             let ringing: BTreeSet<CueId> = (self.tails.values().map(|t| t.cue))
-                .filter(|c| *c == cue || self.groups_of(cx.ws, *c).contains(&cue))
+                .filter(|c| *c == cue || self.groups_around(cx.ws, *c).contains(&cue))
                 .collect();
             self.silence_tails(|_, t| ringing.contains(&t.cue), end, cx);
         }
@@ -1268,7 +1234,8 @@ impl CueEngine {
             out.end = None;
             return out;
         };
-        let mut rest = (self.after(ws, cue).iter()).filter(|c| !self.is_skipped(c));
+        let rest = self.after(ws, cue).unwrap_or_default();
+        let mut rest = rest.iter().filter(|c| !self.is_skipped(c));
         let mut current = model;
         let mut at: SampleTime = 0;
         loop {

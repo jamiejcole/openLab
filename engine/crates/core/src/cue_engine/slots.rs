@@ -1,97 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Every cue's runtime, with what each step of a call asks of all of them kept ready: whose
-//! deadline comes first, and whether a run that started in a group is busy. Looking at every run
-//! for each made a cycle of cues beside thousands that run cost seconds.
+//! The cues' runtimes, with an index of them ([`SlotIndex`]) that follows every change. Reading is
+//! as of a map; a runtime is changed only through the methods here, which note which one it was,
+//! so that no change can pass by the index, the `news` the marks go by, or the call's `changes`, by
+//! which what is done to many cues again looks only at what has changed since (`repeats.rs`), and so
+//! that the work of a call is counted (`queue.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 
 use crate::model::CueId;
 
-use super::run::Slot;
+use super::run::{Run, Slot};
+use super::slot_index::{SlotFacts, SlotIndex};
 use super::time::SampleTime;
 
-/// The runtimes by cue, read as the map they are in. A runtime lent out for writing, put in or
-/// taken out is noted (`stale`) and looked at again before the next answer.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Slots {
-    map: BTreeMap<CueId, Slot>,
-    stale: BTreeSet<CueId>,
-    /// What `due` and `children` hold of each cue that is not stale.
-    known: BTreeMap<CueId, Known>,
-    /// The deadlines, earliest first; of equal ones the older run's first.
-    due: BTreeSet<(SampleTime, u64, CueId)>,
-    /// Each group with the busy cues whose runs started in it.
-    children: BTreeSet<(CueId, CueId)>,
-    /// Every cue whose runtime may have changed in this call, in order (`repeats.rs`).
+    all: BTreeMap<CueId, Slot>,
+    /// As of before the change of `touched`.
+    index: SlotIndex,
+    /// The one runtime that may have changed since, and what the index knows of it.
+    touched: Option<(CueId, SlotFacts)>,
+    /// The groups that may be running with no busy child ([`Self::unsettled`]).
+    unsettled: BTreeSet<CueId>,
+    /// The cues that may have changed since [`Self::take_news`] and had or have a voice, or had
+    /// failed or have ([`SlotFacts::is_news`]).
+    news: BTreeSet<CueId>,
+    /// Every cue whose runtime may have changed in this call, in order.
     changes: Vec<CueId>,
     /// How many of them somebody has seen ([`Self::mark`]).
     marked: usize,
     /// How many times a runtime has been touched in this call, what was only looked at counting less.
-    touched: usize,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Known {
-    due: Option<(SampleTime, u64)>,
-    started_in: Option<CueId>,
-}
-
-impl Known {
-    fn of(slot: Option<&Slot>) -> Self {
-        let Some(Slot::Active(run)) = slot else {
-            return Self::default();
-        };
-        Self {
-            due: run.next_deadline().map(|at| (at, run.seq)),
-            started_in: run.started_in,
-        }
-    }
+    work: usize,
 }
 
 impl Deref for Slots {
     type Target = BTreeMap<CueId, Slot>;
 
     fn deref(&self) -> &Self::Target {
-        &self.map
+        &self.all
     }
 }
 
 impl Slots {
-    pub fn get_mut(&mut self, cue: &CueId) -> Option<&mut Slot> {
-        if self.map.contains_key(cue) {
-            self.note(*cue);
+    pub fn get_mut(&mut self, id: &CueId) -> Option<&mut Slot> {
+        if self.all.contains_key(id) {
+            self.touch(*id);
         }
-        self.map.get_mut(cue)
+        self.all.get_mut(id)
     }
 
-    pub fn insert(&mut self, cue: CueId, slot: Slot) -> Option<Slot> {
-        self.note(cue);
-        self.map.insert(cue, slot)
+    pub fn insert(&mut self, id: CueId, slot: Slot) -> Option<Slot> {
+        self.touch(id);
+        self.all.insert(id, slot)
     }
 
-    pub fn remove(&mut self, cue: &CueId) -> Option<Slot> {
-        let slot = self.map.remove(cue)?;
-        self.note(*cue);
-        Some(slot)
+    pub fn remove(&mut self, id: &CueId) -> Option<Slot> {
+        if self.all.contains_key(id) {
+            self.touch(*id);
+        }
+        self.all.remove(id)
     }
 
-    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&CueId, &mut Slot)> {
-        self.stale.extend(self.map.keys());
-        self.changes.extend(self.map.keys());
-        self.look(self.map.len());
-        self.map.iter_mut()
+    /// The runs for which `those` holds as it is called, in id order, to change one after another
+    /// ([`Walk::next`]). The others cost a look, which a change of each would not be.
+    pub fn walk(&mut self, those: impl Fn(CueId, &Run) -> bool) -> Walk<'_> {
+        let ids = (self.all.iter())
+            .filter(|(id, slot)| matches!(slot, Slot::Active(run) if those(**id, run)))
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        self.look(self.all.len());
+        Walk {
+            slots: self,
+            ids: ids.into_iter(),
+        }
     }
 
-    /// Notes that something kept of `cue` beside its runtime has changed, or that may.
-    pub fn note(&mut self, cue: CueId) {
-        self.touched = self.touched.saturating_add(1);
-        self.stale.insert(cue);
+    /// The runtime of `id`, or something kept beside it, may be about to change.
+    pub fn touch(&mut self, id: CueId) {
+        self.work = self.work.saturating_add(1);
         // One entry for changes in a row, but for those after a mark.
-        if self.changes.len() == self.marked || self.changes.last() != Some(&cue) {
-            self.changes.push(cue);
+        if self.changes.len() == self.marked || self.changes.last() != Some(&id) {
+            self.changes.push(id);
         }
+        if self.touched.is_some_and(|(touched, _)| touched == id) {
+            return;
+        }
+        self.settle();
+        self.touched = Some((id, SlotFacts::of(self.all.get(&id))));
     }
 
     /// The place in the changes from which the next ones come.
@@ -100,24 +97,9 @@ impl Slots {
         self.marked
     }
 
-    /// The changes from the `from`th on.
+    /// The changes of this call from the `from`th on.
     pub fn changes(&self, from: usize) -> &[CueId] {
         self.changes.get(from..).unwrap_or_default()
-    }
-
-    pub fn touched(&self) -> usize {
-        self.touched
-    }
-
-    /// `cues` have been looked at: an eighth of the work of touching them.
-    pub fn look(&mut self, cues: usize) {
-        self.touched = self.touched.saturating_add(cues / 8);
-    }
-
-    /// A new call begins.
-    pub fn new_call(&mut self) {
-        self.touched = 0;
-        self.forget_changes();
     }
 
     pub fn forget_changes(&mut self) {
@@ -125,63 +107,141 @@ impl Slots {
         self.marked = 0;
     }
 
-    /// Looks again at the runtimes that may have changed.
-    pub fn settle(&mut self) {
-        for cue in std::mem::take(&mut self.stale) {
-            let new = Known::of(self.map.get(&cue));
-            let old = self.known.get(&cue).copied().unwrap_or_default();
-            if new == old {
-                continue;
-            }
-            if let Some((at, seq)) = old.due {
-                self.due.remove(&(at, seq, cue));
-            }
-            if let Some(group) = old.started_in {
-                self.children.remove(&(group, cue));
-            }
-            if let Some((at, seq)) = new.due {
-                self.due.insert((at, seq, cue));
-            }
-            if let Some(group) = new.started_in {
-                self.children.insert((group, cue));
-            }
-            if new == Known::default() {
-                self.known.remove(&cue);
-            } else {
-                self.known.insert(cue, new);
-            }
+    /// The work of this call so far.
+    pub fn work(&self) -> usize {
+        self.work
+    }
+
+    /// `cues` have been looked at: an eighth of the work of touching them.
+    pub fn look(&mut self, cues: usize) {
+        self.work = self.work.saturating_add(cues / 8);
+    }
+
+    /// A new call begins.
+    pub fn new_call(&mut self) {
+        self.work = 0;
+        self.forget_changes();
+    }
+
+    /// Brings the index up to date.
+    fn settle(&mut self) {
+        let Some((id, old)) = self.touched.take() else {
+            return;
+        };
+        let new = SlotFacts::of(self.all.get(&id));
+        let unsettled = self.index.change(id, &old, &new);
+        self.unsettled.extend(unsettled.into_iter().flatten());
+        if old.is_news() || new.is_news() {
+            self.news.insert(id);
         }
     }
 
-    /// The earliest deadline and whose it is; of equal ones the older run's.
-    pub fn first_due(&self) -> Option<(SampleTime, CueId)> {
-        let settled = (self.due.iter()).find(|(_, _, cue)| !self.stale.contains(cue));
-        let changed = self.stale.iter().filter_map(|cue| {
-            let (at, seq) = Known::of(self.map.get(cue)).due?;
-            Some((at, seq, *cue))
-        });
-        (changed.chain(settled.copied()).min()).map(|(at, _, cue)| (at, cue))
+    /// The touched runtime, which the index does not know as it is now.
+    fn now(&self) -> (Option<CueId>, SlotFacts) {
+        let id = self.touched.map(|(id, _)| id);
+        (id, SlotFacts::of(id.and_then(|id| self.all.get(&id))))
     }
 
-    /// Whether a cue other than `group` is busy with a run that started in it.
-    pub fn any_started_in(&self, group: CueId) -> bool {
-        self.of_group(group).any(|cue| cue != group)
+    /// The earliest deadline of all runs and its cue; of several on one sample the one whose run
+    /// was made first, so causes come before effects.
+    pub fn next_deadline(&self) -> Option<(SampleTime, CueId)> {
+        let (touched, now) = self.now();
+        let live = touched
+            .zip(now.deadline())
+            .map(|(id, (at, seq))| (at, seq, id));
+        let next = self.index.first_deadline(touched).into_iter().chain(live);
+        next.min().map(|(at, _, id)| (at, id))
     }
 
-    /// The busy cues whose runs started in `group`.
-    pub fn started_in(&mut self, group: CueId) -> Vec<CueId> {
+    /// [`Self::next_deadline`], for the deadline loop.
+    pub fn due(&mut self) -> Option<(SampleTime, CueId)> {
         self.settle();
-        self.of_group(group).collect()
+        let first = self.index.first_deadline(None);
+        first.map(|(at, _, id)| (at, id))
     }
 
-    fn of_group(&self, group: CueId) -> impl Iterator<Item = CueId> + '_ {
-        let first = CueId(uuid::Uuid::nil());
-        let settled = (self.children.range((group, first)..))
-            .take_while(move |(of, _)| *of == group)
-            .map(|(_, cue)| *cue)
-            .filter(|cue| !self.stale.contains(cue));
-        let changed = (self.stale.iter().copied())
-            .filter(move |cue| Known::of(self.map.get(cue)).started_in == Some(group));
-        settled.chain(changed)
+    /// Whether a run that started in `group`, other than its own and those of `but`, is active.
+    pub fn has_child(&self, group: CueId, but: &[CueId]) -> bool {
+        let (touched, now) = self.now();
+        let other = |id: &CueId| *id != group && !but.contains(id);
+        let mut known = self.index.children(group).filter(|id| Some(*id) != touched);
+        (now.parent() == Some(group) && touched.as_ref().is_some_and(other))
+            || known.any(|id| other(&id))
+    }
+
+    /// The runs that started in `group`, by cue.
+    pub fn children(&mut self, group: CueId) -> Vec<CueId> {
+        self.settle();
+        self.index.children(group).collect()
+    }
+
+    /// The groups to look at for one left running with no busy child: those whose run changed, or
+    /// whose last child left, since they were last found settled ([`Self::settled`]). In id order.
+    pub fn unsettled(&mut self) -> Vec<CueId> {
+        self.settle();
+        self.unsettled.iter().copied().collect()
+    }
+
+    /// `group` is not left running with no busy child.
+    pub fn settled(&mut self, group: CueId) {
+        self.unsettled.remove(&group);
+    }
+
+    /// The groups with a run.
+    pub fn groups(&mut self) -> impl Iterator<Item = CueId> + '_ {
+        self.settle();
+        self.index.groups()
+    }
+
+    /// The cues that may have changed since they were last taken and had or have a voice, or had
+    /// failed or have.
+    pub fn take_news(&mut self) -> BTreeSet<CueId> {
+        self.settle();
+        std::mem::take(&mut self.news)
+    }
+
+    pub fn loaded_count(&self) -> usize {
+        match self.touched {
+            Some((id, old)) => (self.index.loaded())
+                .saturating_add(usize::from(matches!(
+                    self.all.get(&id),
+                    Some(Slot::Loaded(_))
+                )))
+                .saturating_sub(usize::from(old.is_loaded())),
+            None => self.index.loaded(),
+        }
+    }
+
+    /// Whether the index is what a look at every runtime gives (the reference).
+    pub fn index_matches(&self) -> bool {
+        let mut kept = self.clone();
+        kept.settle();
+        let plain = (self.all.iter())
+            .filter_map(|(id, slot)| match slot {
+                Slot::Active(run) => run.next_deadline().map(|at| (at, run.seq, *id)),
+                Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+            })
+            .min();
+        let settled = (self.all.iter()).all(|(id, slot)| {
+            !SlotFacts::of(Some(slot)).waits()
+                || kept.unsettled.contains(id)
+                || kept.index.busy_child(*id).is_some()
+        });
+        settled
+            && kept.index == SlotIndex::of(&self.all)
+            && self.next_deadline() == plain.map(|(at, _, id)| (at, id))
+    }
+}
+
+/// See [`Slots::walk`].
+pub(super) struct Walk<'a> {
+    slots: &'a mut Slots,
+    ids: std::vec::IntoIter<CueId>,
+}
+
+impl Walk<'_> {
+    pub fn next(&mut self) -> Option<(CueId, &mut Slot)> {
+        let id = self.ids.next()?;
+        self.slots.get_mut(&id).map(|slot| (id, slot))
     }
 }

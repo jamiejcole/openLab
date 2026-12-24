@@ -12,6 +12,8 @@ struct CartTileContent {
     var stateIcon: NSImage?
     var stateTint: NSColor?
     var stateLabel = ""
+    /// The tile in words (`spokenRow`), asked for only by a screen reader.
+    var spoken: (() -> String)?
     /// The broken mark's reason (the tile's tooltip names it); nil: not broken.
     var broken: String?
     /// The Duration column's text: the cue's duration, or while it runs the time gone.
@@ -307,13 +309,19 @@ final class CartTileView: NSView {
             brokenMark.isHidden = id == nil || content.broken == nil
             brokenMark.toolTip = content.broken
             toolTip = content.broken.map { "\(content.title)\n\($0)" }
-            setAccessibilityLabel(id == nil ? loc("cart.tile.empty") : content.title)
-            setAccessibilityValue(id == nil ? nil : content.stateLabel)
-            setAccessibilitySelected(content.selected)
+            startButton.cueTitle = content.title
             needsDisplay = true
         }
     }
     var isChosen = false { didSet { if isChosen != oldValue { needsDisplay = true } } }
+
+    override func accessibilityLabel() -> String? {
+        if content.id != nil, let spoken = content.spoken { return spoken() }
+        return String(format: loc("cart.tile.empty"), String(position.row), String(position.column))
+    }
+
+    override func isAccessibilitySelected() -> Bool { content.id == nil ? isChosen : content.selected }
+
     var isDropTarget = false { didSet { if isDropTarget != oldValue { needsDisplay = true } } }
 
     init(position: CartPosition) {
@@ -322,7 +330,6 @@ final class CartTileView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityIdentifier("cart-tile-\(position.row)-\(position.column)")
-        setAccessibilityLabel(loc("cart.tile.empty"))
         startButton.setAccessibilityIdentifier("cart-tile-start-\(position.row)-\(position.column)")
         startButton.onPress = { [weak self] in
             if let id = self?.content.id { self?.grid?.onStart?(id) }
@@ -375,6 +382,7 @@ final class CartTileView: NSView {
     override func menu(for event: NSEvent) -> NSMenu? { grid?.menuFor?(position) }
 
     override func accessibilityPerformPress() -> Bool {
+        guard !isUnderQuestion else { return false }
         grid?.onPress?(position, [])
         return true
     }
@@ -474,13 +482,14 @@ final class CartTileView: NSView {
 final class CartStartButton: NSView {
     var onPress: (() -> Void)?
     var onRelease: (() -> Void)?
+    /// The cue it starts, which a screen reader names it by.
+    var cueTitle = ""
     private var down = false { didSet { needsDisplay = true } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-        setAccessibilityLabel(loc("cart.tile.start"))
         toolTip = loc("cart.tile.start")
     }
 
@@ -503,10 +512,13 @@ final class CartStartButton: NSView {
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard !isUnderQuestion else { return false }
         onPress?()
         onRelease?()
         return true
     }
+
+    override func accessibilityLabel() -> String? { String(format: loc("cart.tile.start.cue"), cueTitle) }
 
     override func draw(_ dirtyRect: NSRect) {
         let circle = NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))

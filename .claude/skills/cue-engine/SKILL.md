@@ -27,6 +27,9 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Whole-workspace work (stop deleted cues, move playheads, rebuild problems) happens only on the first call after `model_changed()` (see `references/broken-and-edits.md`).
 - One engine per open workspace. A new engine needs one `handle(ws, Tick, now)` so the playheads are reported.
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
+- `Slots` (`slots.rs`) holds the runtimes with an index of them (`slot_index.rs`): deadlines in order, the runs of each group, groups with a run, how many are loaded. No call looks at every running cue for these.
+  - A runtime is changed only through `Slots`' methods, which note the one touched; `CueEngine::runs_match` compares the index with a look at every run, and the property tests ask it after every call. A new fact of a run that each call needs goes into `SlotFacts`, not into a scan.
+  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the call while no duck, limit or place has.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger
@@ -68,14 +71,16 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
   - An operator GO on a cue that is cut is `GoIgnored { reason: chain_limit }`: no start, no playhead move, double-GO interval not restarted.
   - The report that a sound has ended counts `EACH_END` more: a cycle can come back call after call by sounds that end where they start.
   - Cut, not deferred: a cycle never goes on at later ticks. One that moves time (a wait, a duration) is a timed loop, not a hang; Stop, Reset and Panic end it.
-- A second act of a kind on one target in a call looks only at what has changed since (`act_again` in `repeats.rs`, by the log in `slots.rs`). A new act on many cues goes through it. Whatever an act goes by that is not in the cue's slot must be noted there (`Slots::note`), and an act that finds nothing to do on a cue must not take it by `get_mut`, which counts as a change.
-- Deadlines and the busy children of groups are kept by `slots.rs`, so a step costs no look at every run. Never scan `self.slots` on a path taken once a step or once a start. A cue is found with `cue_in` (the index), not `ws.find_cue`, on any path taken once per cue. Many triggers at one moment go in one input (`Input::Each`).
+- A second act of a kind on one target in a call looks only at what has changed since (`act_again` in `repeats.rs`, by the log in `slots.rs`). A new act on many cues goes through it. Whatever an act goes by that is not in the cue's slot must be noted there (`Slots::touch`), and an act that finds nothing to do on a cue must not take it by `get_mut`, which counts as a change.
+- Deadlines, the busy children of groups and which groups run are kept by `slots.rs` (its index in `slot_index.rs`; `runs_match` holds it against a look at every run), so a step costs no look at every run. Never scan `self.slots` on a path taken once a step or once a start.
+- A start, an end and a report cost what they touch, not the number of cues that run or are in the show: a GO on thousands of cues takes as many calls as its work asks for, no more (`start_budget` in `tests/perf.rs`).
+  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`. Triggers at one moment that need no call of their own go in one input (`Input::Each`).
 - A cue acting while its own action is under way ignores a trigger back to itself (`TriggerIgnored`).
 - A test that needs all of what comes of an input calls again while `is_behind` (`handle_all` in `tests/common`), applying what Arm and Disarm cues did in between. The property `what_waits_for_its_turn_does_what_it_does_all_at_once` compares every action and date with an engine that has no bound, over a moving clock.
 
 ## Wall-clock triggers (single home)
 - `WallClockWatch::advance(ws, WallTime { utc, local })` (`wall_clock.rs`) takes whole seconds of real (UTC) and local time (UTC plus the zone's offset) and returns the lists (`start_lists`) and the cues to start (workspace order, children included), the cues passed over (`missed`) and any step where local time did not move with real time (`jump`). The binary starts them with `Input::Start`, so rule 1 and the playhead rules of a hotkey apply.
-- The first look only notes the time. Real time decides whether a step counts: 0 to `MAX_GAP_SECS` (2) real seconds; longer or back fires nothing and reports what local time passed (sleep, a held-up loop, the clock set by hand).
+- The first look only notes the time. Real time decides whether a step counts: 0 to `MAX_GAP_SECS` (2) real seconds; longer or back fires nothing and reports what local time passed (sleep, a held-up loop, the clock set by hand), with when each was due. `take_over` is the first look in a workspace another engine had open until a given second: whatever fell due since is missed, however short the gap (Q2009).
 - Local time decides what fires in a counting step: only its last `real` local seconds (daylight saving starting or a zone change fires the first second after the skip and reports the skipped times missed); local time going back fires nothing. A cue never fires twice for one local instant (`fired`), so the hour daylight saving repeats fires once.
 - A trigger whose time is out of range or with no day never fires; validation switches it off and commands refuse it.
 

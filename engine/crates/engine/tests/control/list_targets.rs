@@ -311,6 +311,34 @@ fn reorder_lists() {
     assert_eq!(state(&s, 12), RUNS);
 }
 
+/// The list GO is on is deleted, which gives GO to the main list: another list put before that one
+/// leaves GO where it is.
+#[test]
+fn reorder_lists_once_the_list_go_was_on_is_gone() {
+    let mut s = show(with(vec![long(1)], three()));
+    let active = |s: &OfflineShow| {
+        let doc = s.control().doc(openlab_engine::control::DocId(0));
+        doc.unwrap().snapshot().active_list
+    };
+    let third = CueListId(Uuid::from_u128(952));
+    let add = Command::AddCueList {
+        index: 3,
+        id: third,
+        name: "Third".into(),
+    };
+    ok(&mut s, add);
+    s.transport(TransportAction::SetPlayhead {
+        list: effects(),
+        cue: Some(id(12)),
+    });
+    assert_eq!(active(&s), Some(effects()));
+    ok(&mut s, Command::RemoveCueList { id: effects() });
+    let id = third;
+    ok(&mut s, Command::MoveCueList { id, index: 0 });
+    s.run(BLOCK);
+    assert_eq!(active(&s), Some(list_id()));
+}
+
 /// "Delete the list, and Undo": its cue stops, the cues aimed at it are broken as their target is
 /// gone and say so to the clients, and an undo puts it right.
 #[test]

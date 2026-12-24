@@ -753,6 +753,8 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { panics().count == 1 }
         XCTAssertEqual(panics(), [nil], "on the app's own connection")
         XCTAssertTrue(transports(.panic).isEmpty)
+        // The clock moves on another connection: not before the engine has the panic.
+        await assertEventually("the panic is answered") { !app.session.appClient.awaitsPress }
         try await real.advance(seconds: 1)
         await assertEventually("the other workspace stops too") {
             store.cueStates[self.intro]?.state ?? .idle == .idle
@@ -1330,6 +1332,7 @@ final class AppControllerTests: XCTestCase {
 
     /// V on a cue whose preview a panic is fading out previews it afresh.
     func testPreviewPressedDuringAPanicsFadePreviewsAfresh() async throws {
+        keyDoc = "1"
         let store = try XCTUnwrap(app.session.stores["1"])
         try XCTUnwrap(app.windows["1"]).cueList.select([intro])
         XCTAssertNil(app.handleKeyDown(try keyEvent("v")))
@@ -4832,7 +4835,7 @@ final class AppControllerTests: XCTestCase {
         }
     }
 
-    private var demo: WorkspaceWindowController { app.windows["1"]! }
+    private var demo: WorkspaceWindowController { openWindow(app?.windows["1"]) }
 
     /// Door slam and Rain lose their files too (Radio's is missing in the test show): three cues
     /// broken by a missing file.
@@ -5366,7 +5369,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(app.windows["0"]?.store.model?.name, "Demo")
         XCTAssertEqual(app.windows["1"]?.store.model?.name, "A")
         let reopened = engine.sentOn.compactMap { m -> String? in
-            if case .request(_, .open(let path, _)) = m.message { return path }
+            if case .request(_, .open(let path, _, _)) = m.message { return path }
             return nil
         }
         XCTAssertEqual(reopened, [a.path, demoPath, a.path], "\(alerts.log) \(alerts.errors)")
@@ -6019,11 +6022,14 @@ final class AppControllerTests: XCTestCase {
         deadline.invalidate()
         XCTAssertTrue(seen.pressed, "the alert was up")
         XCTAssertEqual(seen.panics, 1, "the panic was sent by the press, with the alert still up")
+        await assertEventually("the panic is answered") { !app.session.appClient.awaitsPress }
         try await real.advance(seconds: 1)  // past the show's 0.5 s panic time
         await assertEventually { wc.store.cueStates[self.intro]?.state ?? .idle == .idle }
     }
 
-    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on.
+    /// GO in two workspaces, the engine having read neither, then Esc: neither cue plays on. The panic goes
+    /// again behind the GO the engine carried out after the Esc, and behind no other: a second panic during
+    /// the fade would stop that show hard.
     func testEscStopsTheUnansweredGosOfTwoWorkspaces() async throws {
         let (first, window) = try keyWindow { $0.cueList.outlineView }
         let doc = try await addWorkspace()
@@ -6055,6 +6061,9 @@ final class AppControllerTests: XCTestCase {
         try pressEsc(in: window)
         await assertEventually { left == 0 }
         for wc in [first, other] { _ = await wc.store.client.send { .request(id: $0, .listPatchMappings) } }
+        await assertEventually("every press is answered, a panic behind one too") {
+            !([self.app.session.appClient, first.store.client, other.store.client].contains { $0.awaitsPress })
+        }
         try await advance(1.5)
         await settle()
         for (wc, cue) in [(first, intro), (other, memo)] {
@@ -6064,7 +6073,14 @@ final class AppControllerTests: XCTestCase {
             }
         }
         XCTAssertEqual(panics(), [nil])
-        XCTAssertEqual(transports(.panic).count, 2, "one behind each GO")
+        let esc = engine.places.filter { if case .panic = $0.message { return true } else { return false } }
+        let gos = engine.places.filter { if case .transport(_, .go) = $0.message { return true } else { return false } }
+        XCTAssertEqual(Set(gos.map(\.doc)), ["1", doc])
+        XCTAssertEqual(Set(esc.map(\.doc)), ["1", doc], "one Esc, in both")
+        let overtaken = gos.filter { go in esc.contains { $0.doc == go.doc && $0.seq <= go.seq } }.map(\.doc)
+        XCTAssertTrue(overtaken.contains(doc), "the other's GO, behind 600 edits, came after the Esc")
+        XCTAssertEqual(Set(transports(.panic)), Set(overtaken))
+        XCTAssertEqual(transports(.panic).count, overtaken.count, "once each")
     }
 
     func testDoubleEscStopsAtOnceWithoutABeep() async throws {

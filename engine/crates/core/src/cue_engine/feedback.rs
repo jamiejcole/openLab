@@ -5,7 +5,6 @@
 use crate::cue::{CueKind, GroupMode};
 use crate::model::{CueId, Workspace};
 
-use super::group;
 use super::run::{BrokePaused, DevampWait, Exit, Lost, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::timers::Timer;
@@ -381,10 +380,10 @@ fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
         Some(Slot::Active(run)) => run.started_in,
         _ => None,
     };
-    group::ancestors(ws, cue).first().is_some_and(|parent| {
-        started_in == Some(*parent)
-            && !matches!(engine.slots.get(parent), Some(Slot::Active(_)))
-            && is_playlist(engine, ws, *parent)
+    engine.parent_of(ws, cue).is_some_and(|parent| {
+        started_in == Some(parent)
+            && !matches!(engine.slots.get(&parent), Some(Slot::Active(_)))
+            && is_playlist(engine, ws, parent)
     })
 }
 
@@ -395,7 +394,7 @@ fn in_playlist(engine: &CueEngine, ws: &Workspace, cue: CueId, started_in: Optio
     started_in.is_some_and(|g| {
         is_playlist(engine, ws, g)
             && (matches!(engine.slots.get(&g), Some(Slot::Active(_)))
-                || engine.groups_of(ws, cue).first() == Some(&g))
+                || engine.parent_of(ws, cue) == Some(g))
     })
 }
 

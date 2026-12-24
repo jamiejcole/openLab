@@ -229,7 +229,7 @@ impl Voices {
                 offset,
                 file,
                 shown: offset,
-                media: cue_media(env.ws, cue),
+                media: cue_media(env, cue),
                 rack,
                 outlet: self.outlet,
                 ..rec(cue, run, false)
@@ -329,7 +329,7 @@ impl Voices {
             _ => None,
         };
         let mut gave_up = 0;
-        let cue_file = cue_media(env.ws, cue);
+        let cue_file = cue_media(env, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), started, false);
         let mut fades = None;
         let (mut speed, line) = match &to {
@@ -789,7 +789,7 @@ impl Voices {
                         },
                         offset,
                         shown: offset,
-                        media: cue_media(env.ws, cue),
+                        media: cue_media(env, cue),
                         rack,
                         outlet: self.outlet,
                         ..rec(cue, run, preview)
@@ -933,7 +933,7 @@ impl Voices {
                         // The file read now, which a relink since the record was made may
                         // have changed: a failure probes this one. A move reads its voice's.
                         if reads.own.is_none() {
-                            r.media = cue_media(env.ws, cue);
+                            r.media = cue_media(env, cue);
                         }
                     }
                 }
@@ -1127,6 +1127,9 @@ impl Voices {
                 let Some(r) = self.recs.get_mut(&id) else {
                     return;
                 };
+                if self.hushed.contains(&run) {
+                    (vs.hushed, r.hushed) = (true, hush::Hushed::Gone);
+                }
                 r.stream = Some(handle);
                 r.fades = Some(Box::new(fades));
                 r.start_at = at;
@@ -1162,8 +1165,8 @@ impl Voices {
                 r.start_id = Some(id);
                 r.slot = Some(vs.patch);
                 r.on_primary = env.patches.slot_output(vs.patch).unwrap_or(0) == 0;
-                if let Some(to) = (env.ws.find_cue(cue))
-                    .and_then(|c| place(env.patches, env.doc, &c.kind, outlet))
+                if let Some(to) =
+                    cue_of(env, cue).and_then(|c| place(env.patches, env.doc, &c.kind, outlet))
                 {
                     r.patch = to.patch;
                     r.levelled = to.outputs;
@@ -1403,9 +1406,7 @@ impl Voices {
             });
         }
         if failed && before == 0 {
-            let name = env
-                .ws
-                .find_cue(r.cue)
+            let name = cue_of(env, r.cue)
                 .map(|c| c.number.clone().unwrap_or_else(|| c.name.clone()))
                 .unwrap_or_default();
             let cause = match why {
@@ -1486,7 +1487,7 @@ impl Voices {
             (Some(old), Other::Same(source)) if !seek => {
                 self.give_up_move(id, GiveUp::Reread, env, fx);
                 if let Some(o) = self.recs.get_mut(&old) {
-                    o.media = cue_media(env.ws, o.cue);
+                    o.media = cue_media(env, o.cue);
                     o.source = Some(source);
                 }
             }
@@ -1499,7 +1500,7 @@ impl Voices {
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
                 {
                     *prepared = None;
-                    r.media = cue_media(env.ws, r.cue);
+                    r.media = cue_media(env, r.cue);
                     r.source = Some(source);
                 }
             }

@@ -155,7 +155,11 @@ pub(in crate::control) fn dsp_kind(kind: EffectKind) -> Option<dsp::EffectKind> 
         | EffectKind::Invert
         | EffectKind::Temperature
         | EffectKind::Key
-        | EffectKind::Shutter => return None,
+        | EffectKind::Shutter
+        | EffectKind::Blur
+        | EffectKind::Sharpen
+        | EffectKind::Bloom
+        | EffectKind::Shadow => return None,
     })
 }
 
@@ -581,6 +585,7 @@ pub(super) struct Ring {
     pub(super) levelled: usize,
     /// See [`VoiceRec::on_primary`].
     pub(super) on_primary: bool,
+    pub(super) hushed: super::hush::Hushed,
 }
 
 /// A run whose own voice is over: the cue engine is told when what it left ringing is too.
@@ -1204,6 +1209,7 @@ impl Voices {
             slots: r.slot.iter().chain(&r.former).copied().collect(),
             levelled: r.levelled,
             on_primary: r.on_primary,
+            hushed: r.hushed,
         };
         self.rings.insert(voice, ring);
     }

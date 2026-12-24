@@ -186,6 +186,7 @@ fn staged(
         pid: 7,
         video: true,
         effects: draws,
+        memory: Some(8 << 30),
     });
     std::fs::write(dir.join("hello"), hello + more).unwrap();
     let mut ws = workspace(cues);
@@ -776,8 +777,7 @@ fn one_fade_moves_the_effects_of_a_video_cues_sound_and_picture() {
 }
 
 /// What the stage host says of effects it cannot draw reaches the operator once a run, naming the
-/// cue or, for an overload, once for all; the cues play on, and it changing its mind over and
-/// over says no more.
+/// cue; the cues play on, and it changing its mind over and over says no more.
 #[test]
 fn effects_the_stage_host_leaves_out_are_told_once() {
     let some = || look(BlendMode::Normal, json!([invert(1, true)]));
@@ -814,9 +814,9 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
     // The stage host may still draw its effects: the words must not say that they are gone.
     assert!(told[0].1.contains("not all drawn"), "{}", told[0].1);
 
-    let flap =
-        status(None, EffectsState::Overloaded, None) + &status(None, EffectsState::Drawn, None);
-    rig.say(&(flap.repeat(100) + &status(None, EffectsState::Overloaded, None)));
+    let unavailable = status(None, EffectsState::Unavailable, Some("no shader"));
+    let flap = unavailable.clone() + &status(None, EffectsState::Drawn, None);
+    rig.say(&(flap.repeat(100) + &unavailable));
     let messages = rig.s.take_outbound();
     let lines = messages
         .iter()
@@ -830,34 +830,112 @@ fn effects_the_stage_host_leaves_out_are_told_once() {
     let mut told: Vec<_> = (warnings(&messages).into_iter())
         .filter_map(|w| match w {
             WireWarning::Notice { code, cue, .. } if code.starts_with("video_effects") => {
-                Some((code, cue))
+                Some((code, cue.map(|c| c.0.as_u128())))
             }
             _ => None,
         })
         .collect();
-    told.extend(rig.told().into_iter().map(|(code, _, _)| (code, None)));
-    assert_eq!(told, vec![("video_effects_overloaded".to_owned(), None)]);
+    told.extend(rig.told().into_iter().map(|(code, _, cue)| (code, cue)));
+    told.sort_by_key(|t| t.1);
+    let code = "video_effects_unavailable".to_owned();
+    assert_eq!(told, vec![(code.clone(), Some(1)), (code, Some(2))]);
     rig.say(&flap.repeat(100));
     assert_eq!(rig.told(), vec![]);
-
-    rig.say(&status(None, EffectsState::Overloaded, None));
-    let mut starts = Vec::new();
-    for _ in 0..3 {
-        rig.s.transport(TransportAction::HardStop { cue: id(1) });
-        rig.s.run(BLOCK);
-        start(&mut rig.s, 1);
-        starts.extend(rig.told().into_iter().map(|t| (t.0, t.2)));
-    }
-    let overloaded = ("video_effects_overloaded".to_owned(), None);
-    assert_eq!(starts, vec![overloaded], "once, not at every GO");
-
-    rig.say(&status(None, EffectsState::Unavailable, Some("no shader")));
-    let mut told = rig.told();
-    told.sort_by_key(|t| t.2);
-    let of: Vec<_> = told.iter().map(|t| (t.0.as_str(), t.2)).collect();
-    let code = "video_effects_unavailable";
-    assert_eq!(of, vec![(code, Some(1)), (code, Some(2))]);
     assert!((1..=3).all(|n| rig.state(n) == CueState::Running));
+}
+
+/// The graphics card cannot keep up: each cue the stage host leaves effects out of is told once a
+/// run, in the show log too, beside whatever else was told of it. It plays on, its Fade moves and
+/// a GO and a stop go out as ever, and a stage host started since is told to leave them out from
+/// the first frame. The cue's next run has them again.
+#[test]
+fn an_overload_is_told_once_for_each_cue_and_lasts_its_run() {
+    let some = || look(BlendMode::Normal, json!([colour(1, 1.0, 0.0)]));
+    let mut cues: Vec<Cue> = (1..=3).map(|n| text_cue(n, some())).collect();
+    cues.push(fade(4, 0.0, 1.0));
+    let mut rig = Rig::new(cues, true);
+    for n in 1..=2 {
+        start(&mut rig.s, n);
+        rig.s.run(BLOCK);
+    }
+    let plays = |rig: &mut Rig| -> Vec<u64> {
+        let sent = rig.sent();
+        (sent.iter())
+            .filter_map(|m| match m {
+                ToStage::Play { picture, .. } => Some(*picture),
+                _ => None,
+            })
+            .collect()
+    };
+    // Whether the stage host that is up was told of each picture at its load.
+    let sheds = |rig: &mut Rig| -> Vec<bool> {
+        let (sent, played) = (rig.sent(), plays(rig));
+        let shed = |id: &u64| {
+            (sent.iter()).find_map(|m| match m {
+                ToStage::Load { picture, shed, .. } if picture == id => Some(*shed),
+                _ => None,
+            })
+        };
+        played.iter().filter_map(shed).collect()
+    };
+    let [first, second] = plays(&mut rig)[..] else {
+        panic!("two pictures")
+    };
+    let overloaded = |p| status(Some(p), EffectsState::Overloaded, None);
+    rig.s.take_outbound();
+    // With another reason at once: neither hides the other.
+    let failed = status(Some(first), EffectsState::Unavailable, Some("no memory"));
+    rig.say(&(overloaded(first) + &failed + &overloaded(first)));
+    let messages = rig.s.take_outbound();
+    let mut codes: Vec<_> = (warnings(&messages).into_iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, cue, .. } if code.starts_with("video_effects") => {
+                Some((code, cue.map(|c| c.0.as_u128())))
+            }
+            _ => None,
+        })
+        .collect();
+    codes.extend(rig.told().into_iter().map(|t| (t.0, t.2)));
+    codes.sort();
+    let of = |code: &str, cue| (format!("video_effects_{code}"), Some(cue));
+    assert_eq!(codes, vec![of("failed", 1), of("overloaded", 1)]);
+    rig.say(&(overloaded(first) + &overloaded(second)));
+    let told = rig.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!((told[0].0.clone(), told[0].2), of("overloaded", 2));
+    let logged = (rig.s.control().show_log().tail(200).iter())
+        .filter(|e| e.message.contains("the graphics card cannot keep up"))
+        .count();
+    assert_eq!(logged, 2, "a line in the show log for each cue");
+
+    // Its Fade and the next GO go out at once.
+    start(&mut rig.s, 4);
+    start(&mut rig.s, 3);
+    rig.s.run(BLOCK);
+    let sent = rig.sent();
+    assert!(
+        (sent.iter())
+            .any(|m| matches!(m, ToStage::EffectRamp { picture, .. } if *picture == first))
+    );
+    assert_eq!(plays(&mut rig).len(), 3);
+    let (fading, running) = (CueState::Fading, CueState::Running);
+    assert_eq!([1, 2, 3].map(|n| rig.state(n)), [fading, running, running]);
+
+    rig.crash();
+    rig.say("");
+    assert!(asked(&mut rig));
+    assert_eq!(sheds(&mut rig), [true, true, false]);
+    assert_eq!(rig.told(), vec![], "told already");
+
+    rig.s.transport(TransportAction::HardStop { cue: id(1) });
+    rig.s.run(BLOCK);
+    assert!(
+        (rig.sent().iter())
+            .any(|m| matches!(m, ToStage::Stop { picture, .. } if *picture == first))
+    );
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    assert_eq!(sheds(&mut rig), [true, true, false, false], "its next run");
 }
 
 /// A second crash within a minute with effects in use, or one while they are being built: the

@@ -4,7 +4,7 @@
 
 use openlab_core::{EffectKind, ParamValue, PictureLook};
 
-use super::{BlendMode, Chain, Effect, Screen, Shape, TintMode};
+use super::{BlendMode, BlurShape, Chain, Effect, Screen, Shape, TintMode};
 
 impl From<openlab_core::BlendMode> for BlendMode {
     fn from(mode: openlab_core::BlendMode) -> Self {
@@ -62,6 +62,16 @@ impl Shape {
     }
 }
 
+impl BlurShape {
+    pub(super) fn of(stored: f64) -> Self {
+        if stored >= 1.5 {
+            Self::Gaussian
+        } else {
+            choice(stored, Self::Box, Self::Disc)
+        }
+    }
+}
+
 impl Effect {
     /// `effect` with its stored values ([`Chain::new`] fits them); `None` when it is switched
     /// off or no picture's.
@@ -108,6 +118,24 @@ impl Effect {
                 top: n("top"),
                 bottom: n("bottom"),
                 softness: n("softness"),
+            },
+            EffectKind::Blur => Self::Blur {
+                shape: BlurShape::of(n("shape")),
+                radius: n("radius"),
+            },
+            EffectKind::Sharpen => Self::Sharpen {
+                amount: n("amount"),
+                radius: n("radius"),
+            },
+            EffectKind::Bloom => Self::Bloom {
+                intensity: n("intensity"),
+                radius: n("radius"),
+            },
+            EffectKind::Shadow => Self::Shadow {
+                distance: n("distance"),
+                angle: n("angle"),
+                blur: n("blur"),
+                opacity: n("opacity"),
             },
             EffectKind::Eq | EffectKind::Compressor | EffectKind::Delay | EffectKind::Reverb => {
                 return None;

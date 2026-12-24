@@ -2675,3 +2675,102 @@ fn sequence_steps_inside_groups_and_from_past_the_end() {
     set(&mut rig, Some(id(1)));
     assert_eq!(step(&rig, false), None);
 }
+
+fn a_playlist(n: u128, loop_: bool, children: Vec<Cue>) -> Cue {
+    let mode = playlist(loop_, false);
+    cue(n, CueKind::Group { mode, children })
+}
+
+/// The operator loads a playlist to a time, starts its first child on its own and then leaves that
+/// child nothing to play: the time is past the playlist's end now, so its start plays no child and it
+/// marks none, before and after it.
+#[test]
+fn a_playlist_loaded_past_its_end_by_an_edit_of_a_playing_child_marks_none() {
+    let kids = vec![sound(11), memo(12)];
+    let mut rig = Rig::new(vec![a_playlist(1, false, kids)]);
+    let lengths = vec![(id(11), Some(5000))];
+    rig.at(0, Input::CueLengths { lengths });
+    let load = Input::Load {
+        cue: id(1),
+        time: 0.02,
+    };
+    rig.at(0, load);
+    rig.start(0, 11);
+    assert_eq!(rig.engine.next_in_playlist(id(1)), Some(id(11)));
+    let cues = vec![(id(11), Some(SliceProblem::NothingPlays))];
+    rig.at(10, Input::SliceProblems { cues });
+    assert_eq!(rig.state(11), CueState::Running);
+    assert_eq!(rig.engine.next_in_playlist(id(1)), None);
+    let started = starts(&rig.start(20, 1));
+    assert_eq!(started, [(id(1), 20)], "no child");
+    assert_eq!(rig.state(1), CueState::Running, "while its child sounds");
+    assert_eq!(rig.engine.next_in_playlist(id(1)), None);
+}
+
+/// A playlist whose first child is a playlist playing on its own, with "play next" or "play previous"
+/// as its second trigger: a start of the outer one moves the inner one on, or ends it if it has no
+/// child to go on to, and then the next child plays. The mark names the one that plays.
+#[test]
+fn a_playlists_mark_foresees_that_play_next_ends_a_playlist_inside_it() {
+    use SecondTrigger::{PlayNext, PlayPrevious};
+    // The trigger, the inner one's children, whether it loops, whether it has moved on to its second
+    // child, and the child marked and then played.
+    for (option, count, loop_, moved, plays) in [
+        (PlayNext, 1, false, false, 12),
+        (PlayNext, 2, false, false, 10),
+        (PlayNext, 2, false, true, 12),
+        (PlayNext, 1, true, false, 10),
+        (PlayPrevious, 1, false, false, 12),
+        (PlayPrevious, 2, false, true, 10),
+        (PlayPrevious, 1, true, false, 10),
+    ] {
+        let kids = (0..count).map(|n| sound(20 + n)).collect();
+        let mut inner = a_playlist(10, loop_, kids);
+        inner.second_trigger = option;
+        let mut rig = Rig::new(vec![a_playlist(
+            1,
+            false,
+            vec![inner, sound(12), sound(13)],
+        )]);
+        rig.start(0, 10);
+        if moved {
+            rig.ended(10, 20, 10);
+            assert_eq!(rig.state(21), CueState::Running);
+        }
+        let what = format!("{option:?} {count} {loop_} {moved}");
+        let marked = rig.engine.next_in_playlist(id(1));
+        assert_eq!(marked, Some(id(plays)), "{what}");
+        rig.start(100, 1);
+        assert_eq!(rig.state(plays), CueState::Running, "{what}");
+        let after = if plays == 10 { 12 } else { 13 };
+        let marked = rig.engine.next_in_playlist(id(1));
+        assert_eq!(marked, Some(id(after)), "{what}: after it");
+    }
+}
+
+/// A child with no media, started on its own, only keeps its timing, and a start of the playlist takes
+/// that run as the child playing. Once a stop has ended the run the start passes over the child, which
+/// shows as broken before and after.
+#[test]
+fn the_mark_moves_on_when_a_stop_ends_the_run_of_a_child_with_static_problems() {
+    for stop in [
+        Input::Panic,
+        Input::HardStopAll,
+        Input::Reset { cue: id(10) },
+    ] {
+        let mut broken = timed(sound(10), 1.0, 0.0, DNC);
+        if let CueKind::Audio { media, .. } = &mut broken.kind {
+            *media = None;
+        }
+        let children = vec![broken, wait(11, 1.0)];
+        let mut rig = Rig::new(vec![grp(1, playlist(false, false), children)]);
+        rig.start(0, 10);
+        assert_eq!(rig.engine.next_in_playlist(id(1)), Some(id(10)));
+        let stopped = rig.at(20, stop.clone());
+        assert!(changes(&stopped, 10).is_empty(), "{stop:?}");
+        assert_eq!(marks(&stopped), vec![(id(1), Some(id(11)))], "{stop:?}");
+        // The start plays that one, once the broken child's pre-wait is over.
+        rig.start(30, 1);
+        assert_eq!(running_at(&rig.tick(1030), 11), Some(1030), "{stop:?}");
+    }
+}

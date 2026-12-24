@@ -74,7 +74,10 @@ final class EffectWindowController: NSWindowController, NSWindowDelegate {
         window.setContentSize(
             NSSize(width: least.width + 40, height: least.height + (editor.graphIsBeside ? 0 : 20)))
         editor.onEdit = { [weak self] values, phase in self?.edit(values, phase) }
-        editor.onInvalid = { [weak self] in self?.say($0) }
+        editor.onInvalid = { [weak self] in
+            self?.edits.countRefusal()
+            self?.say($0)
+        }
         subs = [
             edits.store.changes.sink { [weak self] change in
                 switch change {

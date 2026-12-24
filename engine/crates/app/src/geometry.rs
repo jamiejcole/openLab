@@ -188,11 +188,8 @@ impl Field {
                 Some(f64::from(MAX_CUE_LAYER))
             }
             Self::Layer if text.eq_ignore_ascii_case(strings::LAYER_BOTTOM) => Some(0.0),
-            _ => text
-                .replace(',', ".")
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite()),
+            // A comma is no number, as on the Mac: read as a point, "1,500" would be 1.5.
+            _ => text.parse::<f64>().ok().filter(|v| v.is_finite()),
         };
         let mut v = parsed.ok_or(strings::NOT_A_NUMBER)?;
         // Whole percents, as QLab takes them.
@@ -399,10 +396,7 @@ pub fn fade_typed(
         if t.is_empty() {
             return Ok(None);
         }
-        let v: f64 = t
-            .replace(',', ".")
-            .parse()
-            .map_err(|_| strings::NOT_A_NUMBER)?;
+        let v: f64 = t.parse().map_err(|_| strings::NOT_A_NUMBER)?;
         if !v.is_finite() || v.abs() > MAX_ROTATION {
             return Err(strings::RANGE_ROTATION);
         }
@@ -561,6 +555,7 @@ mod tests {
         assert_eq!(Field::Layer.typed(&g, "bottom").unwrap().unwrap().layer, 0);
         assert_eq!(Field::Layer.text(&g), strings::LAYER_TOP);
         assert_eq!(Field::X.typed(&g, "x"), Err(strings::NOT_A_NUMBER));
+        assert_eq!(Field::X.typed(&g, "1,500"), Err(strings::NOT_A_NUMBER));
         assert_eq!(Field::X.typed(&g, "0"), Ok(None));
         let scaled = Field::ScaleY.typed(&g, "2").unwrap().unwrap();
         assert_eq!((scaled.scale.x, scaled.scale.y), (2.0, 2.0));

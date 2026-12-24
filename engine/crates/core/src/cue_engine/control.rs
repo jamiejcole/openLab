@@ -160,7 +160,7 @@ impl CueEngine {
         else {
             return;
         };
-        let Some(new_model) = ws.target(new) else {
+        let Some(new_model) = self.target_in(ws, new) else {
             return cx.warn(EngineWarning::TargetMissing {
                 cue: by,
                 target: new,
@@ -172,7 +172,7 @@ impl CueEngine {
             return cx.warn(EngineWarning::TargetWrongKind { cue: by, target });
         }
         // A Reset of it has something to do again.
-        self.slots.note(target);
+        self.slots.touch(target);
         if target_model.kind.target() == Some(new) {
             self.drop_temp_target(target);
         } else if self.temp_targets.insert(target, new) != Some(new) {
@@ -247,7 +247,7 @@ impl CueEngine {
 
     /// GoTo cue `by`, in the show or auditioned, moves `list`'s playhead.
     pub(super) fn note_go_to(&mut self, by: CueId, list: CueListId, ws: &Workspace) {
-        let from = self.place_of(ws, by).and_then(|p| ws.cue_lists.get(p.0));
+        let from = self.list_at(ws, by).and_then(|at| ws.cue_lists.get(at));
         self.moved_by
             .entry(list)
             .or_insert(PlayheadMove::GoTo(from.map(|l| l.id)));
@@ -256,8 +256,11 @@ impl CueEngine {
     /// GoTo: the playhead of the target's list moves to the target; nothing starts.
     fn go_to(&mut self, by: CueId, target: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let list = (self.place_of(ws, target)).and_then(|p| ws.cue_lists.get(p.0));
-        let Some(list) = list.map(|l| l.id) else {
+        let Some(list) = self
+            .list_at(ws, target)
+            .and_then(|at| ws.cue_lists.get(at))
+            .map(|l| l.id)
+        else {
             return;
         };
         if let Some(side) = &mut self.side {

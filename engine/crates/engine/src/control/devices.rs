@@ -59,8 +59,8 @@ pub const STALL_WINDOW_MIN: Duration = Duration::from_secs(8);
 /// The least gap between two supervisor samples that is no evidence (the process was frozen,
 /// the thread starved); the bound is the longer of this and an eighth of the warning limit.
 pub const STALL_MAX_GAP: Duration = Duration::from_millis(100);
-/// How much further the system clock (which counts sleep) may move than the monotonic one
-/// between two samples before the Mac is taken to have slept.
+/// How much further the system clock (which counts sleep) may move than the monotonic one, or
+/// the monotonic one itself, between two samples before the computer is taken to have slept.
 pub const SLEEP_SLACK: Duration = Duration::from_secs(1);
 /// An open or close the device thread has not finished, or a mixer the host library has not
 /// handed back, after this long makes the device unrecoverable until openLab restarts (a late
@@ -80,13 +80,21 @@ pub type OutputKey = usize;
 /// their own.
 pub type WallClock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// The system's monotonic clock.
+/// The system's monotonic clock, which stands while the computer sleeps: the master clock runs on it
+/// while the primary device is away, and a show stands still in a sleep as it does on a device.
+/// `Instant` is that clock on macOS and Linux; on Windows it counts sleep.
 pub fn system_clock() -> WallClock {
+    #[cfg(windows)]
+    {
+        let (start, awake) = (Instant::now(), openlab_adapters::time_awake());
+        Arc::new(move || start + openlab_adapters::time_awake().saturating_sub(awake))
+    }
+    #[cfg(not(windows))]
     Arc::new(Instant::now)
 }
 
-/// A clock that keeps counting while the Mac sleeps (the monotonic [`WallClock`] stops, on
-/// macOS): compared with it between two samples, it shows a sleep. Tests inject their own.
+/// A clock that keeps counting while the computer sleeps (the monotonic [`WallClock`] stops,
+/// [`system_clock`]): compared with it between two samples, it shows a sleep. Tests inject their own.
 pub type SleepClock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 /// The system clock.
@@ -1249,8 +1257,8 @@ impl Device {
     /// an unplug at `loss_limit`. Only silence the supervisor watched counts: a gap between two
     /// samples above `max(STALL_MAX_GAP, warn_limit / 8)` (the process was frozen, a thread
     /// starved) is no evidence and starts the window over, a stage needs `STALL_MIN_SAMPLES`
-    /// samples in the window, and a sleep of the Mac (the system clock moved on further than
-    /// the monotonic one) gives a post-wake grace of one loss limit. The intermittent loss
+    /// samples in the window, and a sleep of the computer (the system clock moved on further than
+    /// the monotonic one, or both by more than `SLEEP_SLACK`) gives a post-wake grace of one loss limit. The intermittent loss
     /// compares watched time with the audio delivered in it (`DeviceMonitor::frames_delivered`
     /// at the stream's rate), so the size and spacing of callbacks do not matter: a stream that
     /// delivered half its audio or less over the window is lost. An empty callback delivers
@@ -1292,7 +1300,9 @@ impl Device {
                 st.steady_since = Some(now);
             }
         }
-        if sys_gap > gap.saturating_add(SLEEP_SLACK) {
+        // A clock that counts the sleep itself (Windows, in some of its sleeps) jumps with the other: a step
+        // that long is as good as a sleep.
+        if sys_gap > gap.saturating_add(SLEEP_SLACK) || gap > SLEEP_SLACK {
             st.since = now;
             st.samples = 0;
             st.quiet_until = Some(now + st.loss_limit);

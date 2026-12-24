@@ -6,8 +6,9 @@
 //! Capture. Esc is panic and cannot be taken. The engine refuses a key another action or a cue
 //! already has; the refusal is said under the action's name and the old key stays.
 
-use crate::ui::theme::semibold;
-use eframe::egui::{Align2, Role, Sense, Ui, WidgetInfo, pos2, vec2};
+use crate::ui::icons::{self, Icon};
+use crate::ui::theme::{Look, semibold};
+use eframe::egui::{Align2, Response, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use openlab_core::{Command, Hotkey, TransportKey, WorkspaceSetting};
 
 use super::Form;
@@ -17,10 +18,14 @@ use crate::ui::controls::{self, Bezel, Button, Size};
 use crate::ui::window::{Do, Then, View};
 
 /// The key's box, the room between a row's parts and between rows, and between the columns.
-const KEY_BOX: f32 = 84.0;
-const SPACING: f32 = 6.0;
+const KEY_BOX: f32 = 82.0;
+const SPACING: f32 = 4.0;
 const ROW_GAP: f32 = 2.0;
-const COLUMN_GAP: f32 = 16.0;
+const COLUMN_GAP: f32 = 12.0;
+/// What the workspace actions' column has over the other: they have the longer names.
+const LONG_NAME_EXTRA: f32 = 50.0;
+/// The cross that takes a key away.
+const CROSS: f32 = 16.0;
 /// Between an action's name and why its last key was refused.
 const REASON_GAP: f32 = 1.0;
 
@@ -29,11 +34,14 @@ pub fn key_of(name: &str) -> Option<TransportKey> {
     serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
 }
 
-/// A column's width and what is left of it beside a key box. Never negative: on a window's
-/// first frame there is no room yet, and egui refuses a cell of negative size.
-fn columns(width: f32) -> (f32, f32) {
-    let column = ((width - COLUMN_GAP) / 2.0).floor().max(0.0);
-    (column, (column - KEY_BOX - SPACING).max(0.0))
+/// The two columns' widths. Never negative: on a window's first frame there is no room yet,
+/// and egui refuses a cell of negative size.
+fn columns(width: f32) -> [f32; 2] {
+    let editing = ((width - COLUMN_GAP - LONG_NAME_EXTRA) / 2.0)
+        .floor()
+        .max(0.0);
+    let workspace = (width - COLUMN_GAP - editing).max(0.0);
+    [workspace, editing]
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
@@ -57,7 +65,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         workspace.insert(at.map_or(workspace.len(), |i| i + 1), slot);
     }
     let width = ui.available_width();
-    let (column, room) = columns(width);
+    let widths = columns(width);
+    // What is left of the first column beside a key box, for Esc's two rows.
+    let room = (widths[0] - KEY_BOX - SPACING).max(0.0);
     let mut bottom = 0.0_f32;
     for (i, (title, part)) in [
         (words::KEYS_WORKSPACE, workspace),
@@ -66,7 +76,12 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     .into_iter()
     .enumerate()
     {
-        let x = i as f32 * (column + COLUMN_GAP);
+        let [first, second] = widths;
+        let (x, column) = if i == 0 {
+            (0.0, first)
+        } else {
+            (first + COLUMN_GAP, second)
+        };
         let mut form = Form::new(ui);
         let line = Size::Regular.line();
         let mut cell = form.cell(ui, x, column, line);
@@ -191,18 +206,15 @@ fn row(
         view.win.settings.end_capture();
     }
     bx += capture_w + SPACING;
-    let clear = Button::new(words::CLEAR)
-        .size(Size::Small)
-        .bezel(Bezel::RoundRect);
-    let clear_w = clear.fitting(ui).x;
-    let mut cell = form.cell(ui, bx, clear_w, small);
+    form.y += (small - CROSS) / 2.0;
+    let mut cell = form.cell(ui, bx, CROSS, CROSS);
     let cleared = cell
-        .add_enabled_ui(hotkey.is_some(), |ui| clear.show(ui))
+        .add_enabled_ui(hotkey.is_some(), |ui| cross(ui, &look))
         .inner
         .on_hover_text(words::clear_for(name))
         .clicked();
-    form.y -= by;
-    bx += clear_w + SPACING;
+    form.y -= by + (small - CROSS) / 2.0;
+    bx += CROSS + SPACING;
     if toggle {
         view.win.settings.end_capture();
         view.win.settings.capture = (!waiting).then_some(key);
@@ -247,6 +259,20 @@ fn row(
     said.widget_info(|| WidgetInfo::labeled(Role::Label, true, why));
     cell.painter().galley(rect.min, galley, look.red);
     (height + REASON_GAP + size.y).max(field_h)
+}
+
+/// The clear button, a small cross as the Mac's.
+fn cross(ui: &mut Ui, look: &Look) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(CROSS, CROSS), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, words::CLEAR));
+    let colour = if enabled {
+        look.label
+    } else {
+        look.label.gamma_multiply(0.3)
+    };
+    icons::draw(ui.painter(), rect, Icon::Close, colour);
+    response
 }
 
 /// What is done with the engine's answer to an edit of an action's key: a refusal is said under
@@ -300,9 +326,12 @@ mod tests {
     #[test]
     fn a_window_with_no_room_yet_asks_for_no_negative_size() {
         for width in [0.0, 1.0, COLUMN_GAP, 100.0, 900.0] {
-            let (column, room) = columns(width);
-            assert!(column >= 0.0 && room >= 0.0, "{width}: {column} {room}");
+            let [workspace, editing] = columns(width);
+            assert!(
+                workspace >= 0.0 && editing >= 0.0,
+                "{width}: {workspace} {editing}"
+            );
         }
-        assert_eq!(columns(0.0), (0.0, 0.0));
+        assert_eq!(columns(0.0), [0.0, 0.0]);
     }
 }
