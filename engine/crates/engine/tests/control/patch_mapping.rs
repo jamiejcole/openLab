@@ -5,7 +5,7 @@
 //! machine. Validated against the device list, stored in the machine settings, applied live.
 //! Offline driver, virtual clock, settings in a temp folder.
 
-use crate::common::{Env, env, test_port};
+use crate::common::{Env, env, port_listened_on, test_port};
 use crate::show::device::{DeviceShow, device, listed};
 use crate::show::*;
 use openlab_core::protocol::{
@@ -868,13 +868,17 @@ fn osc_server() -> std::sync::Arc<openlab_engine::net::OscServer> {
 fn a_workspace_osc_port_is_read_opened_and_reported_when_in_use() {
     let env = env();
     let server = osc_server();
-    let mut c = from_disk(&env, vec![device("Offline", 4)]);
-    c.osc = Some(server.clone());
-    let free = test_port(false).port;
-    let mut ws = workspace(vec![]);
-    ws.settings.osc_port = free;
-    let mut s = start_show(ws, c);
-    s.tick();
+    let mut started = None;
+    let free = port_listened_on(|port| {
+        let mut c = from_disk(&env, vec![device("Offline", 4)]);
+        c.osc = Some(server.clone());
+        let mut ws = workspace(vec![]);
+        ws.settings.osc_port = port;
+        let s = started.insert(start_show(ws, c));
+        s.tick();
+        osc_data(&ask(s, Request::OscState)).2.map_or(Ok(()), Err)
+    });
+    let mut s = started.unwrap();
     let (port, open, error) = osc_data(&ask(&mut s, Request::OscState));
     assert_eq!((port, open, error), (free, true, None));
 
@@ -923,8 +927,6 @@ fn a_workspace_osc_port_is_read_opened_and_reported_when_in_use() {
 fn a_workspace_plain_text_port_is_read_opened_refused_and_reported_when_in_use() {
     let env = env();
     let server = osc_server();
-    let mut c = from_disk(&env, vec![device("Offline", 4)]);
-    c.osc = Some(server.clone());
     let text = |outcome: &Outcome| match outcome {
         Outcome::Ok(ok) => match &ok.data {
             Some(ResultData::Osc { text, .. }) => text.clone(),
@@ -933,22 +935,33 @@ fn a_workspace_plain_text_port_is_read_opened_refused_and_reported_when_in_use()
         Outcome::Error(e) => panic!("refused: {e:?}"),
     };
     let set = |s: &mut OfflineShow, setting| edit(s, Command::SetWorkspaceSetting { setting });
-    let free = test_port(false).port;
-    let mut ws = workspace(vec![]);
-    ws.settings.osc_text_port = free;
-    let mut s = start_show(ws, c);
-    s.tick();
+    let mut started = None;
+    let free = port_listened_on(|port| {
+        let mut c = from_disk(&env, vec![device("Offline", 4)]);
+        c.osc = Some(server.clone());
+        let mut ws = workspace(vec![]);
+        ws.settings.osc_text_port = port;
+        let s = started.insert(start_show(ws, c));
+        s.tick();
+        let now = text(&ask(s, Request::OscState)).expect("its own port is reported");
+        now.error.map_or(Ok(()), Err)
+    });
+    let mut s = started.unwrap();
     let now = text(&ask(&mut s, Request::OscState)).expect("its own port is reported");
     assert_eq!((now.port, now.open, now.error), (free, true, None));
     let reader = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, free));
     assert!(reader.is_err(), "the engine holds the port");
 
     // Port 0 and the workspace's own OSC port are refused; the port in use stays.
-    let osc_port = test_port(false).port;
-    assert_eq!(
-        set(&mut s, WorkspaceSetting::OscPort { value: osc_port }),
-        Ok(())
-    );
+    let osc_port = port_listened_on(|port| {
+        assert_eq!(
+            set(&mut s, WorkspaceSetting::OscPort { value: port }),
+            Ok(())
+        );
+        s.tick();
+        let (_, _, error) = osc_data(&ask(&mut s, Request::OscState));
+        error.map_or(Ok(()), Err)
+    });
     for bad in [0, osc_port] {
         assert!(
             set(&mut s, WorkspaceSetting::OscTextPort { value: bad }).is_err(),
