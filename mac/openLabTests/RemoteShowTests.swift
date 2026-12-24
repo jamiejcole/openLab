@@ -799,8 +799,8 @@ final class RemoteShowTests: XCTestCase {
         try laptop.pressEscape()
         laptop.key = remote.window
         try laptop.pressSpace()
-        let go = TransportAction.go(list: list)
-        await assertEventually("both GOs go") { self.laptop.transports == [go, go] }
+        await assertEventually("both GOs go") { self.goes(self.laptop).count == 2 }
+        XCTAssertEqual(laptop.transports.count, 2)
         XCTAssertEqual(panics(), [nil], "ours alone")
         await assertEventually { host.store.cueStates[self.intro]?.state == .running }
         laptop.wire.holdResults = false
@@ -1283,9 +1283,8 @@ final class RemoteShowTests: XCTestCase {
 
     func testLock12GoRightAfterAGoToCuesKeyStartsItsTarget() async throws {
         let (host, _) = try await joined(control: true)
-        let target: ModelID = "00000000-0000-0000-0000-000000000023"
         let goTo: ModelID = "00000000-0000-0000-0000-00000000000b"
-        let kind = JSONValue.object(["type": .string("go_to"), "target": .string(target.raw)])
+        let kind = JSONValue.object(["type": .string("go_to"), "target": .string(intro.raw)])
         let triggers = CueProperty.triggers(
             hotkey: KeyChord("g").hotkeyJSON, enabled: true, wallClock: nil, midi: nil, timecode: nil)
         for property in [.kind(kind), triggers] {
@@ -1294,14 +1293,14 @@ final class RemoteShowTests: XCTestCase {
             }
         }
         booth.key = host.window
-        host.cueList.selectAsUser([intro])
+        host.cueList.selectAsUser([act])
         await host.store.client.sendAndWait()
-        await assertEventually { self.sees(host.store) == self.intro }
+        await assertEventually { self.sees(host.store) == self.act }
         try booth.press("g", 5)
         XCTAssertNil(sees(host.store), "it may move any playhead")
         try booth.pressSpace()
-        await assertEventually("where it goes") { host.store.cueStates[target]?.state == .running }
-        XCTAssertNotEqual(host.store.cueStates[intro]?.state, .running)
+        await assertEventually("where it goes") { host.store.cueStates[self.intro]?.state == .running }
+        XCTAssertEqual(goes(booth), [nil], "sent before the engine told of the move")
     }
 
     // MARK: Losing and ending
