@@ -33,8 +33,8 @@ pub struct ListAct {
 /// What came of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ListActCame {
-    /// A GO on the list: what stood by there started.
-    Go { cue: CueId },
+    /// A GO on the list: what stood by there started, in the show or as an `audition`.
+    Go { cue: CueId, audition: bool },
     /// The cue that stood by is skipped while it is disarmed: the playhead moved on from it, and
     /// nothing started.
     Skipped { cue: CueId },
@@ -429,7 +429,7 @@ impl CueEngine {
         if plays && stops.enabled {
             self.as_of(at, cx, |e, cx| e.stop_other_lists(by, list, cx));
         }
-        let stood = self.stood_by(list.id, cx.ws);
+        let stood = self.stood_by(list.id, false, cx.ws);
         let pressed = self.pressed(cx);
         match (self.go_on(list.id, at, Route::Show, cx), by) {
             (Err(reason), None) => {
@@ -459,14 +459,15 @@ impl CueEngine {
         }
     }
 
-    /// What a GO on `list` comes to if it is made, by the cue at the playhead.
-    fn stood_by(&self, list: CueListId, ws: &Workspace) -> Option<ListActCame> {
+    /// What a GO on `list` (in the show or as an `audition`) comes to if it is made, by the cue at the
+    /// playhead.
+    fn stood_by(&self, list: CueListId, audition: bool, ws: &Workspace) -> Option<ListActCame> {
         let cue = self.playhead(list)?;
         let skipped = self.cue_in(ws, cue).is_some_and(|c| self.is_skipped(c));
         Some(if skipped {
             ListActCame::Skipped { cue }
         } else {
-            ListActCame::Go { cue }
+            ListActCame::Go { cue, audition }
         })
     }
 
@@ -502,7 +503,7 @@ impl CueEngine {
                 outputs,
                 paused,
             } => {
-                let stood = self.stood_by(list, cx.ws);
+                let stood = self.stood_by(list, true, cx.ws);
                 let went = self.go_on(list, at, Route::Audition(outputs), cx);
                 let Some(cue) = self.begun.take().filter(|_| went.is_ok()) else {
                     match went {
@@ -517,7 +518,8 @@ impl CueEngine {
                     }
                     return None;
                 };
-                self.note_act(by, list, ListActCame::Go { cue });
+                let audition = true;
+                self.note_act(by, list, ListActCame::Go { cue, audition });
                 Some(Begin {
                     cue,
                     at,

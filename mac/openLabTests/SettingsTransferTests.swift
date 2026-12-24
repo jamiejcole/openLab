@@ -149,7 +149,8 @@ extension WorkspaceSettingsTests {
         let url = try await export(wcA)
         let sc = wcB.settingsWindow
         let sheet = try await importFile(url, into: sc)
-        XCTAssertEqual(sheet.groups, [.general, .keys, .oscControls, .templates, .audio, .network, .video, .osc])
+        XCTAssertEqual(
+            sheet.groups, [.general, .keys, .oscControls, .templates, .audio, .network, .video, .osc, .audition])
         XCTAssertFalse(sheet.importButton.isEnabled, "nothing is replaced until it is ticked")
         key("a", in: sheet.table)
         XCTAssertEqual(sheet.ticked, Set(SettingsGroup.allCases))

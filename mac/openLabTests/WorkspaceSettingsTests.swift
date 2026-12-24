@@ -2600,7 +2600,13 @@ final class WorkspaceSettingsTests: XCTestCase {
         let (_, sc) = try await open()
         let window = try XCTUnwrap(sc.window)
         window.contentView?.layoutSubtreeIfNeeded()
-        func fits(_ popup: NSPopUpButton) -> Bool { popup.cell!.cellSize.width <= popup.bounds.width + 0.5 }
+        /// The pop-up's own size is that of its longest item, not of the one it shows.
+        func fits(_ popup: NSPopUpButton) -> Bool {
+            let shown = NSPopUpButton(frame: .zero, pullsDown: false)
+            shown.addItem(withTitle: popup.titleOfSelectedItem ?? "")
+            return shown.cell!.cellSize.width <= popup.bounds.width + 0.5
+        }
+        XCTAssertFalse(sc.patchDevicePopups[0].titleOfSelectedItem?.isEmpty ?? true)
         XCTAssertTrue(fits(sc.patchDevicePopups[0]), "the whole device name shows at the default width")
         let narrow = sc.patchDevicePopups[0].bounds.width
         let editX = sc.patchEditButtons[0].convert(sc.patchEditButtons[0].bounds, to: nil).minX
