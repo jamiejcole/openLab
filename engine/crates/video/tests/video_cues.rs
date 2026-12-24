@@ -17069,6 +17069,516 @@ fn a_drop_shadow_falls_on_the_cue_below_and_moves_as_its_angle_is_dragged() {
     assert_eq!(notices(&mut s), Vec::<String>::new());
 }
 
+/// Command `command`, one step of the drag `drag`, and the 10 ms a number gets there in.
+fn dragged(s: &mut OfflineShow, command: openlab_core::Command, drag: &str) {
+    let id = s.request_id();
+    s.send(ClientMessage::Command {
+        id,
+        command: Box::new(command),
+        coalesce: Some(drag.into()),
+    });
+    s.run(samples(0.05));
+    s.settle_stages();
+}
+
+/// The edit `edit` of the effects of cue `n`'s picture.
+fn effect_edit(n: u128, edit: serde_json::Value) -> openlab_core::Command {
+    let list = openlab_core::Medium::Picture;
+    let edit = serde_json::from_value(edit).unwrap();
+    let property = openlab_core::CueProperty::EditEffects { list, edit };
+    let id = id(n);
+    openlab_core::Command::SetCueProperty { id, property }
+}
+
+/// What the card shows with the effects `list`, by the maths.
+fn card_with(card: &Path, list: &[serde_json::Value]) -> Vec<[u8; 4]> {
+    let cue = looking(99, card, 500, json!({ "picture_effects": list }));
+    worked(&cue, &QUADRANT_COLOURS, &quadrants(), None)
+}
+
+/// Checklist 2, 3 and 14 (an effect openLab lacks) of the video effects: a playing cue's
+/// saturation is dragged to 0, greyer at each step, and one undo brings the colour back; of two
+/// effects one is unticked, then the other dragged above it, and the picture is the one before
+/// or the new one at every look, never black. The effect openLab lacks changes nothing.
+#[test]
+fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_with_no_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let saturation = |v: f64| effect(1, "colour", json!({ "saturation": v }));
+    let tint = |on: bool| {
+        let params = json!({ "mode": 1, "red": 1.0, "green": 0.5, "blue": 0.1, "amount": 1.0 });
+        let mut tint = effect(2, "tint", params);
+        tint["on"] = on.into();
+        tint
+    };
+    let invert = effect(3, "invert", json!({}));
+    let unknown = effect(4, "org.example.sparkle", json!({ "a.b": 1.0 }));
+    let own = json!({ "picture_effects": [saturation(1.0), unknown] });
+    let two = json!({ "picture_effects": [tint(true), invert.clone()] });
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        looking(1, &card, 500, own),
+        looking(2, &card, 500, two),
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    let at = quadrants();
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    becomes(&mut s, &at, &QUADRANT_COLOURS, "as it is");
+    let spread = |c: &[u8; 4]| c[..3].iter().max().unwrap() - c[..3].iter().min().unwrap();
+    let mut before = 255;
+    for v in [0.8, 0.5, 0.2, 0.0] {
+        let id = Uuid::from_u128(1);
+        let edit = json!({ "type": "set_param", "id": id, "param": "saturation", "value": v });
+        dragged(&mut s, effect_edit(1, edit), "saturation");
+        let now = colours(&mut s, &at);
+        let widest = now.iter().map(spread).max().unwrap();
+        assert!(widest < before, "{v}: {now:?}");
+        assert!(
+            now.iter().all(|c| c[..3].iter().any(|v| *v > 10)),
+            "{now:?}"
+        );
+        before = widest;
+    }
+    assert!(before <= 1, "grey: {before}");
+    stepped(&mut s, true);
+    s.run(samples(0.05));
+    becomes(&mut s, &at, &QUADRANT_COLOURS, "one undo");
+    expect_state(&s, 1, CueState::Running, "through it");
+    stop_at_once(&mut s, 1);
+
+    start(&mut s, 2);
+    s.run(samples(0.1));
+    let mut shown = card_with(&card, &[tint(true), invert.clone()]);
+    becomes(&mut s, &at, &shown, "tint, then invert");
+    let moved = json!({ "type": "move", "id": Uuid::from_u128(3), "index": 0 });
+    let tick = |v: bool| json!({ "type": "set_on", "id": Uuid::from_u128(2), "value": v });
+    for (what, edit, list) in [
+        ("tint off", tick(false), [tint(false), invert.clone()]),
+        ("on again", tick(true), [tint(true), invert.clone()]),
+        ("invert first", moved, [invert.clone(), tint(true)]),
+    ] {
+        let want = card_with(&card, &list);
+        assert_ne!(want, shown, "{what}");
+        edited(&mut s, effect_edit(2, edit));
+        let near = |got: &[[u8; 4]], want: &[[u8; 4]]| {
+            (got.iter().flatten().zip(want.iter().flatten())).all(|(a, b)| a.abs_diff(*b) <= 2)
+        };
+        for _ in 0..6 {
+            let now = colours(&mut s, &at);
+            assert!(near(&now, &shown) || near(&now, &want), "{what}: {now:?}");
+            s.run(BLOCK);
+        }
+        assert!(near(&colours(&mut s, &at), &want), "{what}");
+        shown = want;
+    }
+    expect_state(&s, 2, CueState::Running, "through it all");
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+}
+
+/// Checklist 5 and 6 of the video effects: the upper of two playing cues is set to multiply and
+/// combines at once; where it is white the lower is seen unchanged, and off the lower's edge it
+/// combines with black. In difference its opacity fades to 0: the lower returns evenly, with no
+/// jump at the end. With the lower stopped, it combines with black.
+#[test]
+fn checklist_5_and_6_a_blend_mode_set_while_two_cues_play_and_a_fade_of_its_opacity() {
+    use openlab_core::{BlendMode, Command, CueProperty};
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    // All white while its effect is on.
+    let white = effect(1, "colour", json!({ "brightness": 1.0 }));
+    let mut fade = opacity_fade(3, 1.0, 0.0);
+    if let CueKind::Fade { target, .. } = &mut fade.kind {
+        *target = Some(id(2));
+    }
+    let mut lower = looking(1, &card, 500, json!({}));
+    if let CueKind::Video { geometry, .. } = &mut lower.kind {
+        // The left half of the stage only.
+        geometry.fill_stage = false;
+        geometry.scale = openlab_core::Pair {
+            x: 960.0 / (openlab_video::card::WIDTH as f64),
+            y: 1080.0 / (openlab_video::card::HEIGHT as f64),
+        };
+        geometry.translation.x = -480.0;
+    }
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        lower,
+        looking(2, &card, 600, json!({ "picture_effects": [white] })),
+        fade,
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    // The lower's quadrants, then the stage's right half, where the lower is not.
+    let on = quadrants().map(|[x, y]| [x / 2.0, y]);
+    let mut points = on.to_vec();
+    points.extend([[0.75, 0.33], [0.75, 0.78]]);
+    start(&mut s, 1);
+    start(&mut s, 2);
+    s.run(samples(0.1));
+    becomes(&mut s, &points, &[[255; 4]; 6], "white over all, as Normal");
+    let set = |value| {
+        let property = CueProperty::BlendMode { value };
+        let id = id(2);
+        Command::SetCueProperty { id, property }
+    };
+    edited(&mut s, set(BlendMode::Multiply));
+    let mut lone = QUADRANT_COLOURS.to_vec();
+    lone.extend([BLACK; 2]);
+    becomes(&mut s, &points, &lone, "white in multiply");
+    // The card itself: the upper's red (left) and blue half over the lower's quadrants.
+    let off = json!({ "type": "set_on", "id": Uuid::from_u128(1), "value": false });
+    edited(&mut s, effect_edit(2, off));
+    let over = [RED, RED, BLUE, BLUE];
+    let both = |f: fn(u8, u8) -> u8| -> Vec<[u8; 4]> {
+        let on = QUADRANT_COLOURS.iter().zip(over);
+        on.map(|(a, b)| [f(a[0], b[0]), f(a[1], b[1]), f(a[2], b[2]), 255])
+            .collect()
+    };
+    let mut want = both(u8::min);
+    want.extend([BLACK; 2]);
+    becomes(&mut s, &points, &want, "the card in multiply");
+    for n in [1, 2] {
+        expect_state(&s, n, CueState::Running, "both play on");
+    }
+
+    edited(&mut s, set(BlendMode::Difference));
+    let mut want = both(u8::abs_diff);
+    want.extend([GREEN, YELLOW]);
+    becomes(&mut s, &points, &want, "difference");
+    let at = start(&mut s, 3);
+    let mut before = colours(&mut s, &points);
+    // A tenth of a second of the Fade moves a number a tenth of the way.
+    for step in 1..=11 {
+        run_to(&mut s, at + samples(0.1 * f64::from(step)));
+        let now = colours(&mut s, &points);
+        let jump = (now.iter().flatten().zip(before.iter().flatten()))
+            .map(|(a, b)| a.abs_diff(*b))
+            .max();
+        assert!(jump.unwrap() <= 34, "step {step}: {before:?} to {now:?}");
+        before = now;
+    }
+    assert_eq!(before, lone, "the lower alone");
+    stop_at_once(&mut s, 2);
+    start(&mut s, 2);
+    s.run(samples(0.1));
+    becomes(&mut s, &points, &want, "again");
+    stop_at_once(&mut s, 1);
+    let alone = [over.to_vec(), vec![GREEN, YELLOW]].concat();
+    becomes(&mut s, &points, &alone, "difference with black");
+    edited(&mut s, set(BlendMode::Multiply));
+    becomes(&mut s, &points, &[BLACK; 6], "multiply with black");
+}
+
+/// Checklist 7 and 8 of the video effects: a movie with a green part plays over a still; the key
+/// is added and the still is seen through the green alone, which has no dark line where it
+/// meets the rest. A cue scaled and turned gets the shutter: its left side brought in, soft,
+/// takes the side of the picture that is its left, wherever that is on the stage.
+#[test]
+fn checklist_7_and_8_a_key_shows_the_cue_below_and_a_shutter_turns_with_its_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let movie = make(dir.path(), "screen.mov", "hap", Some((100, 25)));
+    let mut keyed = timed_cue(1, &movie, |_| {});
+    let mut turned = looking(3, &card, 500, json!({}));
+    if let CueKind::Video { geometry, .. } = &mut keyed.kind {
+        *geometry = stretched(600);
+    }
+    if let CueKind::Video { geometry, .. } = &mut turned.kind {
+        // Half the stage high, a quarter turn anticlockwise.
+        geometry.fill_stage = false;
+        let scale = 960.0 / (openlab_video::card::WIDTH as f64);
+        geometry.scale = openlab_core::Pair { x: scale, y: scale };
+        geometry.orientation = openlab_core::Orientation::about_axis(openlab_core::Axis::Z, 90.0);
+    }
+    let white = json!({ "picture_effects": [effect(9, "colour", json!({ "brightness": 1.0 }))] });
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        keyed,
+        looking(2, &card, 500, white),
+        turned,
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    let at = quadrants();
+    start(&mut s, 2);
+    start(&mut s, 1);
+    s.run(samples(0.2));
+    let own = colours(&mut s, &at);
+    assert!(near_colours(&own, &QUADRANT_COLOURS), "{own:?}");
+    let add = |kind: &str, params: serde_json::Value| json!({ "type": "add", "index": 0, "effect": effect(1, kind, params) });
+    edited(&mut s, effect_edit(1, add("key", json!({ "spill": 0.0 }))));
+    let through = colours(&mut s, &at);
+    let mut want = own.clone();
+    want[1] = [255; 4];
+    let near =
+        (through.iter().flatten().zip(want.iter().flatten())).all(|(a, b)| a.abs_diff(*b) <= 3);
+    assert!(near, "{through:?}, not {want:?}");
+    // Across the edge between red and green, a fifth of a picture pixel at a time: over white,
+    // no part of it is darker than the movie's own pixel there.
+    let edge: Vec<[f32; 2]> = (-25..=25)
+        .map(|i| [0.5 + i as f32 * 0.0004, 0.33])
+        .collect();
+    let across = colours(&mut s, &edge);
+    let key = json!({ "type": "set_on", "id": Uuid::from_u128(1), "value": false });
+    edited(&mut s, effect_edit(1, key));
+    let unkeyed = colours(&mut s, &edge);
+    let darker =
+        |(a, b): (&[u8; 4], &[u8; 4])| a.iter().zip(b).any(|(a, b)| a.saturating_add(3) < *b);
+    assert!(
+        !across.iter().zip(&unkeyed).any(darker),
+        "{across:?}, {unkeyed:?}"
+    );
+    assert!(across[0][1] < 60 && across[50][1] > 250, "{across:?}");
+    assert!(unkeyed[50][0] < 60, "{unkeyed:?}");
+    expect_state(&s, 1, CueState::Running, "through it");
+    stop_at_once(&mut s, 1);
+    stop_at_once(&mut s, 2);
+
+    start(&mut s, 3);
+    s.run(samples(0.1));
+    // Down the middle of the picture's red and blue halves, along what is its left to right.
+    let h = 960.0 * (openlab_video::card::HEIGHT as f64) / (openlab_video::card::WIDTH as f64);
+    let along = |i: u32| -> [f32; 2] {
+        let from_left = f64::from(i) / 20.0;
+        [
+            (0.5 - 0.17 * h / 1920.0) as f32,
+            (0.5 + (0.5 - from_left) * 960.0 / 1080.0) as f32,
+        ]
+    };
+    let points: Vec<[f32; 2]> = (1..20).map(along).collect();
+    let whole = colours(&mut s, &points);
+    assert_eq!((whole[4], whole[14]), (RED, GREEN), "{whole:?}");
+    edited(
+        &mut s,
+        effect_edit(3, add("shutter", json!({ "softness": 0.0 }))),
+    );
+    for (param, v) in [("left", 0.3), ("softness", 0.2)] {
+        let id = Uuid::from_u128(1);
+        let edit = json!({ "type": "set_param", "id": id, "param": param, "value": v });
+        dragged(&mut s, effect_edit(3, edit), param);
+        let now = colours(&mut s, &points);
+        let red: Vec<u8> = now.iter().take(9).map(|c| c[0]).collect();
+        assert!(red[0] == 0 && red[8] > 180, "{param}: {red:?}");
+        assert!(red.is_sorted(), "{param}: {red:?}");
+        let between = red.iter().filter(|v| (20..235).contains(*v)).count();
+        assert_eq!(between > 1, param == "softness", "{param}: {red:?}");
+        // Softness takes the other sides in too, by as much.
+        assert_eq!(now[10..14], whole[10..14], "{param}: the rest");
+    }
+}
+
+/// Checklist 11 of the video effects: a stage over two displays with an overlap, a mask and a
+/// warp. A white cue in difference over a card is there, on each display and on the monitor,
+/// what the card inverted by an effect is: as dark in the overlap, the mask and the warp.
+#[test]
+fn checklist_11_a_blended_cue_across_two_regions_is_as_a_plain_one_on_each_and_the_monitor() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let mask = make(dir.path(), "mask.png", "wide-png", None);
+    let white = effect(1, "colour", json!({ "brightness": 1.0 }));
+    let look = json!({ "picture_effects": [white], "blend_mode": "difference" });
+    let mut ws = split_workspace(vec![
+        looking(1, &card, 500, json!({})),
+        looking(2, &card, 600, look),
+        inverted_card(&card),
+    ]);
+    let inverted = ws.cue_lists[0].cues[2].clone();
+    // 640 pixels are on both.
+    let mut stage = regioned_stage(3200, &[(0, 1920, Some(1)), (1280, 1920, Some(2))]);
+    stage.regions[1].warp = Some(pulled(3, [900_000, 100_000]));
+    ws.stages = vec![stage];
+    let mut s = routed_show(ws, "V1:1920x1080,V2:1920x1080", &[(1, "V1"), (2, "V2")]);
+    set_monitor(&mut s, stage_id(), true);
+    effects_are_drawn(&mut s, &inverted);
+    let value = Some(MediaRef::new(mask.to_str().unwrap()));
+    let property = openlab_core::StageProperty::Mask { value };
+    let id = stage_id();
+    edited(
+        &mut s,
+        openlab_core::Command::SetStageProperty { id, property },
+    );
+    let points: Vec<[f32; 2]> = (0..4)
+        .flat_map(|y| (0..12).map(move |x| [x as f32 / 12.0 + 0.04, y as f32 / 4.0 + 0.12]))
+        .collect();
+    let look = |s: &mut OfflineShow| {
+        [
+            display_shows(s, "V1", &points).1,
+            display_shows(s, "V2", &points).1,
+            monitor_shows(s, stage_id(), &points).1,
+        ]
+    };
+    start(&mut s, 90);
+    s.run(samples(0.1));
+    // The mask's first band is red, so dark: seen once its file is read.
+    let dimmed = |s: &mut OfflineShow| display_shows(s, "V1", &[[0.1, 0.5]]).1[0][2] < 100;
+    let masked = (0..3_000).any(|_| {
+        s.wait_step();
+        dimmed(&mut s)
+    });
+    assert!(masked, "no mask\n{}", seen(&s));
+    let want = look(&mut s);
+    // The overlap is darker than the rest, and the two displays share its light.
+    let light = |c: [u8; 4]| c[..3].iter().map(|v| u32::from(*v)).sum::<u32>();
+    assert!(want.iter().all(|w| w.iter().any(|c| light(*c) > 100)));
+    stop_at_once(&mut s, 90);
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    let lower = look(&mut s);
+    assert_ne!(lower, want);
+    start(&mut s, 2);
+    s.run(samples(0.1));
+    let got = look(&mut s);
+    for (what, (got, want)) in ["V1", "V2", "the monitor"]
+        .iter()
+        .zip(got.iter().zip(&want))
+    {
+        for ((g, w), at) in got.iter().zip(want).zip(&points) {
+            let near = g.iter().zip(w).all(|(a, b)| a.abs_diff(*b) <= 4);
+            assert!(near, "{what} at {at:?}: {g:?}, not {w:?}");
+        }
+    }
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+}
+
+/// Checklist 12 of the video effects: a looping HAP Alpha movie with an effect: at every look
+/// across its loop points the picture has its effect.
+#[test]
+fn checklist_12_a_looping_movie_never_shows_a_frame_without_its_effect() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let movie = make(dir.path(), "loop.mov", "hap-alpha", Some((10, 25)));
+    let mut looping = timed_cue(1, &movie, |t| t.last_slice_play_count = 0.into());
+    if let CueKind::Video { picture, .. } = &mut looping.kind {
+        let look = json!({ "picture_effects": [effect(1, "invert", json!({}))] });
+        *picture = serde_json::from_value(look).unwrap();
+    }
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![looping, inverted.clone()]);
+    effects_are_drawn(&mut s, &inverted);
+    let at = start(&mut s, 1);
+    let points = [CARD_RED, CARD_YELLOW];
+    run_to(&mut s, at + samples(0.02));
+    let first = colours(&mut s, &points);
+    // The red left of the card, and its yellow, are cyan and blue.
+    let [red, yellow] = first[..] else { panic!() };
+    assert!(red[0] < 40 && red[2] > 60, "{first:?}");
+    assert!(
+        yellow[0] < 40 && yellow[1] < 40 && yellow[2] > 60,
+        "{first:?}"
+    );
+    // Three passes of 0.4 s, 10 ms at a time.
+    for step in 1..=120 {
+        run_to(&mut s, at + samples(0.02 + 0.01 * f64::from(step)));
+        let now = colours(&mut s, &points);
+        assert!(
+            near_colours(&now, &first),
+            "step {step}: {now:?}, not {first:?}"
+        );
+    }
+    expect_state(&s, 1, CueState::Running, "looping");
+}
+
+/// Checklist 16 of the video effects: the stage host killed while a Fade moves an effect: the
+/// picture is back with the effect where the Fade has it, and the Fade goes on to its end.
+#[test]
+fn checklist_16_a_stage_host_killed_mid_fade_has_the_effect_where_the_fade_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let own = json!({ "picture_effects": [effect(1, "exposure", json!({ "stops": 0.0 }))] });
+    let inverted = inverted_card(&card);
+    let mut s = video_show(vec![
+        looking(1, &card, 500, own),
+        effect_fade(2, 1, 4.0, "exposure", "stops", -4.0),
+        inverted.clone(),
+    ]);
+    effects_are_drawn(&mut s, &inverted);
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    let red = |stops: f64| [[(255.0 * (-stops).exp2()).round() as u8, 0, 0, 255]];
+    let at = start(&mut s, 2);
+    run_to(&mut s, at + samples(1.0));
+    becomes(&mut s, &[CARD_RED], &red(1.0), "a quarter in");
+    kill_stage_host(&mut s);
+    let played = |s: &OfflineShow| (s.now() - at) as f64 / f64::from(RATE);
+    let now = played(&s);
+    assert!((1.0..3.5).contains(&now), "{now} s in");
+    becomes(&mut s, &[CARD_RED], &red(now), "back");
+    run_to(&mut s, at + samples(3.0).max(samples(now) + BLOCK));
+    let now = played(&s);
+    becomes(&mut s, &[CARD_RED], &red(now), "the Fade goes on");
+    expect_state(&s, 2, CueState::Running, "the Fade");
+    run_to(&mut s, at + samples(4.2));
+    becomes(&mut s, &[CARD_RED], &red(4.0), "to its end");
+    expect_state(&s, 1, CueState::Running, "the cue");
+}
+
+/// Checklist 13 and 14 of auditions (#692), with the stage hosts as they ship: a still plays on
+/// the show's display; a movie auditioned beside it plays in a window of another stage host,
+/// whose decoder crashes it. At every look the display shows the still; the audition ends with
+/// a notice and the show's stage host is the one it was.
+#[test]
+fn an_auditioned_movie_that_crashes_its_decoder_never_changes_the_shows_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let good = movie!(dir.path(), "good.mov", (250, 25));
+    let bomb = faulty(dir.path(), &good, "openlab-test-crash-decode");
+    let ws = workspace(vec![
+        looking(1, &card, 500, json!({})),
+        video_cue(2, Some(&good)),
+        video_cue(3, Some(&bomb)),
+    ]);
+    let mut s = two_stage_show(ws, [true, true]);
+    start(&mut s, 1);
+    s.run(samples(0.1));
+    let at = quadrants();
+    let still = |s: &mut OfflineShow, what: &str| {
+        let now = display_shows(s, "V1", &at).1;
+        assert_eq!(now, QUADRANT_COLOURS, "{what}\n{}", seen(s));
+    };
+    still(&mut s, "in the show");
+    let show = s.control().stage_host_pid().unwrap();
+    let audition = |s: &mut OfflineShow, n: u128| {
+        let cue = id(n);
+        s.transport(TransportAction::Start {
+            cue,
+            audition: true,
+        });
+        assert!(s.wait_for(|c| c.audition_window_open(stage_id()) && c.audition_pictures() > 0));
+    };
+    audition(&mut s, 2);
+    for _ in 0..10 {
+        s.run(samples(0.05));
+        still(&mut s, "beside a good movie");
+    }
+    assert_eq!(notices(&mut s), Vec::<String>::new());
+    let trial = s.control().audition_host_pid().unwrap();
+    assert_ne!(trial, show);
+    audition(&mut s, 3);
+    let mut told = Vec::new();
+    for _ in 0..200 {
+        s.run(samples(0.05));
+        // Its window is on no display here: this has it drawn, and the movie decoded.
+        s.control().send_audition_picture(ToStage::Probe {
+            stage: stage_id(),
+            points: vec![[0.5, 0.5]],
+        });
+        still(&mut s, "beside a bad one");
+        told.extend(notices(&mut s));
+        if !told.is_empty() {
+            break;
+        }
+        s.wait_step();
+    }
+    assert!(told.iter().all(|c| c == "audition_failed"), "{told:?}");
+    assert!(!told.is_empty(), "no notice\n{}", seen(&s));
+    still(&mut s, "after it");
+    assert!(s.control().engine().auditioning().next().is_none());
+    assert_eq!(s.control().stage_host_pid(), Some(show));
+    expect_state(&s, 1, CueState::Running, "the show's");
+}
+
 /// A stage host that crashes twice with effects shown is started again without them: the cues
 /// run on and are seen plain, the operator is told, and the next GO is seen.
 #[cfg(unix)]

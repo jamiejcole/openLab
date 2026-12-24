@@ -440,9 +440,7 @@ fn flow_6_auditioned_control_cues_leave_a_cue_of_the_show_alone_with_a_notice() 
             "{control}: {now} for {before}"
         );
         assert!(plays(&s, RAIN), "{control}");
-        if control != ANNOUNCEMENT {
-            assert!(notices(&s, "audition_in_show") > told, "{control}");
-        }
+        assert!(notices(&s, "audition_in_show") > told, "{control}");
     }
     let rows = warned(&s, "playing in the show, so the audition left it");
     assert!(
@@ -515,6 +513,21 @@ fn flow_8_with_its_output_gone_an_audition_is_skipped_with_a_notice_naming_the_p
         "the audition output \u{201c}Headphones\u{201d} cannot be used",
     );
     assert!(rows.len() == 1 && rows[0].contains("Radio"), "{rows:?}");
+
+    // A sequence of three is passed over whole, a notice for each.
+    let told = notices(&s, "audition_output_unusable");
+    click(&mut s, THUNDER);
+    s.key(ALT, Key::Space);
+    in_time(&mut s, "a notice for each", |s| {
+        notices(s, "audition_output_unusable") >= told + 2
+    });
+    assert_eq!(s.standby().as_deref(), Some(STOP_RAIN), "past the sequence");
+    let (now, _) = heard(&mut s);
+    assert!((now - before).abs() < 0.001, "nor of these");
+    assert!(plays(&s, RAIN));
+    for row in [THUNDER, DOOR, RADIO] {
+        assert_eq!(said(&s, row), "", "{row}");
+    }
 }
 
 #[test]
@@ -599,14 +612,57 @@ fn flow_10_with_no_outputs_an_audition_runs_its_times_and_sends_nothing() {
             value: openlab_core::ContinueMode::AutoContinue,
         },
     });
+    // A Network cue before it, to a destination that is there to hear it.
+    let desk = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    desk.set_nonblocking(true).unwrap();
+    let destination = openlab_core::NetworkPatchId(uuid(901));
+    s.edit(Command::AddNetworkPatch {
+        index: 0,
+        patch: openlab_core::NetworkPatch {
+            id: destination,
+            name: "Rig".into(),
+            host: "127.0.0.1".into(),
+            port: desk.local_addr().unwrap().port(),
+            protocol: openlab_core::NetworkProtocol::Udp,
+            interface: None,
+        },
+    });
+    click(&mut s, RAIN);
+    s.menu(menu::CUES, &menu::new_cue("network"));
+    s.settle();
+    let network = s.store().workspace().cue_lists[0].cues[1].clone();
+    let mut kind = serde_json::to_value(&network.kind).unwrap();
+    kind["destination"] = serde_json::json!(destination);
+    kind["address"] = "/lights/go".into();
+    for property in [
+        openlab_core::CueProperty::Kind {
+            value: serde_json::from_value(kind).unwrap(),
+        },
+        openlab_core::CueProperty::ContinueMode {
+            value: openlab_core::ContinueMode::AutoContinue,
+        },
+    ] {
+        let id = network.id;
+        s.edit(Command::SetCueProperty { id, property });
+    }
+    let title = openlab_app::cues::title(s.store(), s.store().cue(network.id).unwrap());
+    let mut packet = [0; 64];
+    let mut arrived = || desk.recv(&mut packet).is_ok();
     s.sent();
-    let title = openlab_app::cues::title(s.store(), s.store().cue(made).unwrap());
     click(&mut s, &title);
     s.key(ALT, Key::Space);
     in_time(&mut s, "past the MIDI cue", |s| auditions(s, THUNDER));
     assert_eq!(heard(&mut s).0, 0.0);
     in_time(&mut s, "on its own times", |s| auditions(s, RADIO));
     assert!(s.sent().is_empty(), "nothing went to the desk");
+    assert!(!arrived(), "nor to the lights");
+    // In the show both do.
+    quiet(&mut s);
+    click(&mut s, &title);
+    s.key(NONE, Key::Space);
+    in_time(&mut s, "the lights hear of it", |_| arrived());
+    s.advance(0.2);
+    assert_eq!(s.sent().len(), 1);
 }
 
 #[test]

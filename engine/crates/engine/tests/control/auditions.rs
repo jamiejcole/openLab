@@ -507,6 +507,43 @@ fn an_audition_whose_patch_plays_nowhere_never_falls_back_to_the_house() {
     assert!(same(&s.channel(0), &alone.channel(0)[..s.channel(0).len()]));
 }
 
+/// #692 flow 8: the first cue of a sequence skipped for its output, its post-wait still counts: the
+/// cue after it, which needs no output, runs from and to the samples it does in the show.
+#[test]
+fn a_cue_skipped_for_its_output_leaves_the_rest_of_its_audition_on_time() {
+    let a = tone(6000);
+    let run = |audition: bool| {
+        let mut first = then(audio(1, &a, 0), ContinueMode::AutoContinue);
+        first.post_wait = secs(2000);
+        let wait = CueKind::Wait {
+            duration: secs(1000),
+        };
+        let mut s = rig(vec![first, then(cue(2, wait), ContinueMode::AutoFollow)]);
+        if audition {
+            map(&mut s, patch_b(), None);
+        }
+        s.run(BLOCK);
+        let list = list_id();
+        s.transport(TransportAction::Go { list, audition });
+        let mut states = Vec::new();
+        for _ in 0..70 {
+            s.run(BLOCK);
+            let engine = s.control().engine();
+            states.push(match audition {
+                true => engine.audition_state(id(2)),
+                false => engine.state(id(2)),
+            });
+        }
+        (s, states)
+    };
+    let ((mut tried, times), (_, shown)) = (run(true), run(false));
+    assert!(shown.contains(&CueState::Running) && shown.last() == Some(&CueState::Idle));
+    assert_eq!(times, shown);
+    assert!(!heard(&tried, HOUSE) && !heard(&tried, PHONES));
+    let told = notices(&tried.take_outbound());
+    assert_eq!(told, vec!["audition_output_unusable"]);
+}
+
 /// While always audition is on, a patch auditions are sent to that plays nowhere is named in the
 /// warnings, once for all that goes there and with its id, until it plays again. The notice of
 /// always audition itself says which kinds go out in the show.
