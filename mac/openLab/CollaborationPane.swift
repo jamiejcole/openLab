@@ -52,11 +52,16 @@ final class CollaborationPane: NSObject, SettingsPane {
         let id: Int
         let key: String
         let rights: CollabRights
+        /// How many words the engine had said when it was given: those tell nothing of it.
+        let words: Int
+        /// The engine has taken it.
+        var answered = false
         /// When its word is waited for no longer, on `now`'s clock.
         let until: TimeInterval
     }
     private var given: [Given] = []
     private var givenCount = 0
+    private var words = 0
     private static let givenWait: TimeInterval = 10
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
@@ -227,7 +232,8 @@ final class CollaborationPane: NSObject, SettingsPane {
         // the moment in which one code is replaced by the next.
         codeTitle.isHidden = state?.code == nil
         howTo.row(at: 1).isHidden = state?.code == nil && state?.error != nil
-        if fresh { heard(state?.guests ?? []) }
+        if fresh { words += 1 }
+        letGo(state?.guests ?? [])
         if fresh { codeEnds = state?.code.map { now() + TimeInterval($0.expiresIn) } }
         showTime()
         let problem = (sharing ? state?.error : nil).map(Self.problem)
@@ -245,6 +251,11 @@ final class CollaborationPane: NSObject, SettingsPane {
         codeTimeLabel.stringValue = String(format: loc("settings.collab.codeTime"), RemoteText.minutes(left))
     }
 
+    /// With no word from the engine the boxes go back to what it said last as the wait ends.
+    func endWaits() {
+        if given.contains(where: { $0.until <= now() }) { show(store.collaboration) }
+    }
+
     /// Counts the code's time down, only while the page is in a window on screen.
     private func startTicking() {
         guard ticker == nil else { return }
@@ -256,18 +267,25 @@ final class CollaborationPane: NSObject, SettingsPane {
                     return timer.invalidate()
                 }
                 self.showTime()
+                self.endWaits()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         ticker = timer
     }
 
-    /// The engine tells of each change in the order given.
-    private func heard(_ guests: [GuestEntry]) {
-        given.removeAll { $0.until <= now() }
+    /// Lets go of the rights that the engine's last word settles. One word can tell of several changes, so one
+    /// that has any of those given settles it and all before it. One that has none of them, with every request
+    /// answered, tells of a change made since, elsewhere.
+    private func letGo(_ guests: [GuestEntry]) {
+        given.removeAll { one in one.until <= now() || !guests.contains { $0.key == one.key } }
         for guest in guests {
-            guard let first = given.firstIndex(where: { $0.key == guest.key }) else { continue }
-            if given[first].rights == guest.rights { given.remove(at: first) }
+            let mine = given.filter { $0.key == guest.key }
+            if let told = mine.last(where: { $0.words < words && $0.rights == guest.rights }) {
+                given.removeAll { $0.key == guest.key && $0.id <= told.id }
+            } else if mine.allSatisfy({ $0.answered && $0.words < words }) {
+                given.removeAll { $0.key == guest.key }
+            }
         }
     }
 
@@ -352,6 +370,10 @@ final class CollaborationPane: NSObject, SettingsPane {
                 show(store.collaboration)
             } else {
                 messageLabel.stringValue = ""
+                if let i = given.firstIndex(where: { $0.id == giving }) {
+                    given[i].answered = true
+                    show(store.collaboration)
+                }
             }
         }
     }
@@ -378,7 +400,8 @@ final class CollaborationPane: NSObject, SettingsPane {
         editBoxes[row].state = rights.edit ? .on : .off
         controlBoxes[row].state = rights.control ? .on : .off
         givenCount += 1
-        given.append(Given(id: givenCount, key: key, rights: rights, until: now() + Self.givenWait))
+        given.append(
+            Given(id: givenCount, key: key, rights: rights, words: words, until: now() + Self.givenWait))
         ask(giving: givenCount) { await $0.setGuestRights(key, rights) }
     }
 
