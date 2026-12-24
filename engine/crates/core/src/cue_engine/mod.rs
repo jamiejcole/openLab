@@ -35,11 +35,13 @@ mod second;
 mod seek;
 mod send;
 mod shape;
+mod slots;
 mod tails;
 mod time;
 mod timers;
 mod transport;
 mod types;
+mod work;
 
 #[cfg(test)]
 mod tests;
@@ -60,6 +62,7 @@ pub use time::*;
 pub use timers::{Timer, TimerProgress};
 pub use transport::PANIC_CURVE;
 pub use types::*;
+pub use work::WORK_LIMIT;
 
 use crate::cue::{Cue, CueKind, LevelLimits};
 use crate::model::{CueId, CueListId, Workspace};
@@ -89,7 +92,7 @@ pub struct CueEngine {
     limits: LevelLimits,
     config: EngineConfig,
     /// Ordered maps so every scan, and so the order of actions, is deterministic.
-    slots: BTreeMap<CueId, Slot>,
+    slots: slots::Slots,
     playheads: BTreeMap<CueListId, Playhead>,
     last_go: Option<SampleTime>,
     /// When double-GO protection ends, while it is in force (reported as `GoProtection`).
@@ -201,6 +204,8 @@ pub struct CueEngine {
     /// handled at (a zero-length voice ends on its start sample) could otherwise carry a cycle
     /// into call after call at one `now`, each with a fresh budget.
     spent: (SampleTime, usize),
+    /// The same for what the calls at that `now` did to many cues at once (`work.rs`).
+    work: work::Work,
     /// The same for the starts and loads of whole lists by cues (`list_target.rs`).
     list_starts: (SampleTime, usize),
     /// What those of the last call came to, for the show log.
@@ -235,6 +240,8 @@ struct Ctx<'w> {
     limit: usize,
     /// The limit was recounted this call (see `CueEngine::budget_left`).
     limit_verified: bool,
+    /// What this `now` has had of the work budget (`work.rs`).
+    work: work::Work,
     out: Vec<Action>,
     /// Runtimes that ended since groups last looked: `(the group the run started in, at, how)`.
     vacated: Vec<(Option<CueId>, SampleTime, Exit)>,
@@ -250,6 +257,7 @@ impl<'w> Ctx<'w> {
             budget: 0,
             limit: 0,
             limit_verified: false,
+            work: work::Work::default(),
             out: Vec::new(),
             vacated: Vec::new(),
         }
@@ -269,7 +277,7 @@ impl CueEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self {
             config,
-            slots: BTreeMap::new(),
+            slots: slots::Slots::default(),
             playheads: BTreeMap::new(),
             last_go: None,
             go_protect_until: None,
@@ -322,6 +330,7 @@ impl CueEngine {
             model_syncs: 0,
             whole_show_passes: 0,
             spent: (0, 0),
+            work: work::Work::default(),
             shape: shape::Shape::default(),
             // Debug builds count the edits nobody signalled, so tests find a missed signal; the
             // check only counts, so behaviour is that of a release build.
@@ -398,6 +407,12 @@ impl CueEngine {
         }
     }
 
+    /// What the calls at the last `now` did to many cues at once, against [`WORK_LIMIT`] (a cost
+    /// measure).
+    pub fn work_done(&self) -> usize {
+        self.work.done()
+    }
+
     /// How many times the whole-workspace passes triggered by [`Self::model_changed`] have run
     /// (a cost measure: a call with nothing signalled adds none).
     pub fn model_syncs(&self) -> u64 {
@@ -464,6 +479,10 @@ impl CueEngine {
             budget: 0,
             limit: self.limit,
             limit_verified: follow_edits,
+            work: match self.spent {
+                (at, _) if at == now => self.work,
+                _ => work::Work::default(),
+            },
             out: Vec::new(),
             vacated: Vec::new(),
         };
@@ -534,6 +553,8 @@ impl CueEngine {
         // `limit - budget` is what this call and the earlier ones at `now` started (a raised
         // limit raises the budget by as much, see `budget_left`).
         self.spent = (now, cx.limit.saturating_sub(cx.budget));
+        self.work = cx.work;
+        self.slots.settle();
         let out = cx.out;
         self.cross_check_edits(ws, signalled, counted_at_start);
         out
@@ -548,7 +569,7 @@ impl CueEngine {
         if self.go_protect_until.is_some() {
             self.go_protect_until = Some(now);
         }
-        for slot in self.slots.values_mut() {
+        for (_, slot) in self.slots.iter_mut() {
             let Slot::Active(run) = slot else { continue };
             run.committed = run.committed.min(now);
             run.paused_on_old_clock |= run.paused_at.is_some_and(|at| at > now);
@@ -595,12 +616,7 @@ impl CueEngine {
 
     /// The earliest sample at which a timer of a cue expires or a tail is over, if any.
     pub fn next_deadline(&self) -> Option<SampleTime> {
-        self.slots
-            .values()
-            .filter_map(|slot| match slot {
-                Slot::Active(run) => run.next_deadline(),
-                Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
-            })
+        (self.slots.first_due().map(|(at, _)| at).into_iter())
             .chain(self.next_preview_end())
             .chain(self.next_preview_point())
             .chain(self.next_tail_end())

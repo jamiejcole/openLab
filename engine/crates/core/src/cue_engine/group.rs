@@ -6,6 +6,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use crate::cue::{ContinueMode, Cue, CueKind, GroupMode};
+use crate::cue_index::CueContainer;
 use crate::model::{CueId, Workspace};
 use crate::tree;
 
@@ -128,9 +129,7 @@ impl CueEngine {
         if self.runs_no_children(group) {
             return false;
         }
-        self.slots.iter().any(|(id, slot)| {
-            *id != group && matches!(slot, Slot::Active(run) if run.started_in == Some(group))
-        })
+        self.slots.any_started_in(group)
     }
 
     /// The run of `cue` is no group's, so no run started in it. Told without looking at the other
@@ -151,30 +150,45 @@ impl CueEngine {
         Some((tree::find_path(ws, cue)?.list, ancestors(ws, cue)))
     }
 
+    /// The cues after `cue` among its siblings; by the index, as every continue asks.
+    pub(super) fn after<'w>(&self, ws: &'w Workspace, cue: CueId) -> &'w [Cue] {
+        let tree = self.problems.tree();
+        let by_index = || {
+            let siblings = match tree.container(cue)? {
+                CueContainer::List(id) => &ws.cue_lists.iter().find(|l| l.id == id)?.cues,
+                CueContainer::Group(id) => tree.locate(ws, id)?.children(),
+            };
+            let at = tree.position(cue)?;
+            // A record out of date names another cue there.
+            let here = !tree.has_duplicates() && siblings.get(at)?.id == cue;
+            siblings.get(at.checked_add(1)?..).filter(|_| here)
+        };
+        let by_search = || {
+            let path = tree::find_path(ws, cue)?;
+            let (parents, index) = path.split()?;
+            tree::container(ws, path.list, parents)?.get(index.checked_add(1)?..)
+        };
+        by_index().or_else(by_search).unwrap_or_default()
+    }
+
     /// Lets go of the runs that started in `group` but whose cues have been moved out of it: the
     /// group stops waiting on them and their ends no longer reach it. Called when the group is
     /// stopped (a stop or panic reaches only its own tree, so it must not wait on cues outside
     /// it), and when its run starts or ends (so a run of the group never waits on cues moved out
     /// before it).
     pub(super) fn release_moved_runs(&mut self, group: CueId, ws: &Workspace) {
-        if self.runs_no_children(group)
-            || !self
-                .slots
-                .values()
-                .any(|s| matches!(s, Slot::Active(r) if r.started_in == Some(group)))
-        {
+        if self.runs_no_children(group) || !self.slots.any_started_in(group) {
             return;
         }
-        let inside: HashSet<CueId> = ws
-            .find_cue(group)
+        let inside: HashSet<CueId> = self
+            .cue_in(ws, group)
             .map(descendants)
             .unwrap_or_default()
             .into_iter()
             .collect();
-        for (id, slot) in &mut self.slots {
-            if let Slot::Active(run) = slot
-                && run.started_in == Some(group)
-                && !inside.contains(id)
+        for id in self.slots.started_in(group) {
+            if !inside.contains(&id)
+                && let Some(Slot::Active(run)) = self.slots.get_mut(&id)
             {
                 run.started_in = None;
             }
@@ -187,7 +201,8 @@ impl CueEngine {
     /// auto-following (QLab 5); only a child that breaks while it runs does (`child_left`).
     pub(super) fn start_children(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(CueKind::Group { mode, children }) = ws.find_cue(group).map(|g| &g.kind) else {
+        let Some(CueKind::Group { mode, children }) = self.cue_in(ws, group).map(|g| &g.kind)
+        else {
             return;
         };
         // A stopping group never starts children (a stop before the action ends the run at
@@ -323,7 +338,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, shuffle },
             children,
-        }) = ws.find_cue(group).map(|g| &g.kind)
+        }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return;
         };
@@ -345,10 +360,7 @@ impl CueEngine {
             attempts -= 1;
             // Leave a few starts for the group's own continue (see `PLAYLIST_RESERVE`).
             if cx.budget <= super::PLAYLIST_RESERVE {
-                cx.warn(EngineWarning::ChainLimit {
-                    cue: group,
-                    limit: cx.limit,
-                });
+                cx.warn_cut(group, cx.limit);
                 break;
             }
             let next = match state.as_mut() {
@@ -448,7 +460,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
-        }) = ws.find_cue(group).map(|g| &g.kind)
+        }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return cx.warn(EngineWarning::TriggerIgnored { cue: group, state });
         };
@@ -470,10 +482,7 @@ impl CueEngine {
         // The child playing is stopped only if the next one can be started (see
         // `PLAYLIST_RESERVE`), so a cut chain leaves the playlist as it was.
         if !self.budget_left(cx) || cx.budget <= super::PLAYLIST_RESERVE {
-            return cx.warn(EngineWarning::ChainLimit {
-                cue: group,
-                limit: cx.limit,
-            });
+            return cx.warn_cut(group, cx.limit);
         }
         let loop_ = *loop_;
         // Children a start would refuse at once (static problems, disarmed, broken): going back
@@ -666,7 +675,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
-        }) = ws.find_cue(parent).map(|g| &g.kind)
+        }) = self.cue_in(ws, parent).map(|g| &g.kind)
         else {
             return;
         };
@@ -823,7 +832,7 @@ impl CueEngine {
         let Some(CueKind::Group {
             mode: GroupMode::Playlist { loop_, .. },
             children,
-        }) = ws.find_cue(group).map(|g| &g.kind)
+        }) = self.cue_in(ws, group).map(|g| &g.kind)
         else {
             return;
         };
@@ -860,6 +869,7 @@ impl CueEngine {
 
     /// A child of `group` stopped being busy on `at`.
     fn child_left(&mut self, group: CueId, exit: Exit, at: SampleTime, cx: &mut Ctx) {
+        self.slots.settle();
         let any_busy = self.any_busy_child(group);
         let Some(Slot::Active(run)) = self.slots.get_mut(&group) else {
             return;
@@ -1172,6 +1182,10 @@ impl CueEngine {
             } else {
                 vec![(first, 0)]
             };
+            // How long a group in it lasts goes by the cues it holds.
+            let inside = |(id, _): &(CueId, SampleTime)| self.inside(*id, cx).len();
+            let looked_at = cues.iter().map(inside).sum::<usize>();
+            cx.charge(looked_at.saturating_add(cues.len()));
             for (id, start) in cues {
                 let time = time - self.seconds(start);
                 if !done.insert(id) {
@@ -1182,7 +1196,7 @@ impl CueEngine {
                     // loaded, but the time carries on past it; one already running or broken at
                     // run time ends what the load reaches. Quietly: only the cue asked for warns.
                     if self.has_problems(id)
-                        || cx.ws.find_cue(id).is_some_and(|c| !self.is_armed(c))
+                        || self.cue_in(cx.ws, id).is_some_and(|c| !self.is_armed(c))
                     {
                         continue;
                     }
@@ -1200,11 +1214,12 @@ impl CueEngine {
                 if !matches!(self.slots.get(&id), Some(Slot::Loaded(_))) {
                     break;
                 }
-                let Some(CueKind::Group { mode, children }) = cx.ws.find_cue(id).map(|m| &m.kind)
+                let Some(CueKind::Group { mode, children }) =
+                    self.cue_in(cx.ws, id).map(|m| &m.kind)
                 else {
                     continue;
                 };
-                let pre_wait = cx.ws.find_cue(id).map_or(0.0, |m| m.pre_wait);
+                let pre_wait = self.cue_in(cx.ws, id).map_or(0.0, |m| m.pre_wait);
                 let inner = (time - pre_wait).max(0.0);
                 let starts = match mode {
                     GroupMode::Timeline => children.len(),
@@ -1241,17 +1256,11 @@ impl CueEngine {
             cues: Vec::new(),
             end: Some(0),
         };
-        let Some(model) = ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(ws, cue) else {
             out.end = None;
             return out;
         };
-        let rest: &[Cue] = tree::find_path(ws, cue)
-            .and_then(|path| {
-                let (parents, index) = path.split()?;
-                tree::container(ws, path.list, parents)?.get(index.checked_add(1)?..)
-            })
-            .unwrap_or_default();
-        let mut rest = rest.iter().filter(|c| !self.is_skipped(c));
+        let mut rest = (self.after(ws, cue).iter()).filter(|c| !self.is_skipped(c));
         let mut current = model;
         let mut at: SampleTime = 0;
         loop {

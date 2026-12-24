@@ -12,9 +12,8 @@ use std::collections::{BTreeMap, HashSet};
 use crate::cue::{FadeSpec, LevelLimits, MAX_DB, OthersScope, SILENCE_DB};
 use crate::fade_curve::RampCurve;
 use crate::model::{CueId, CueListId};
-use crate::tree;
 
-use super::group::{ancestors, descendants};
+use super::group::descendants;
 use super::level::{self, LevelParam, db_to_gain};
 use super::operations::StopHow;
 use super::run::{DuckLevel, Phase, Run, Slot, Voice};
@@ -304,15 +303,14 @@ impl CueEngine {
         self.ducks
             .iter()
             .filter_map(|(cue, d)| {
-                let path = tree::find_path(ws, *cue)?;
-                let mut own: HashSet<CueId> = ws
-                    .find_cue(*cue)
+                let (list, _) = self.place_of(ws, *cue)?;
+                let mut own: HashSet<CueId> = self
+                    .cue_in(ws, *cue)
                     .map(descendants)
                     .unwrap_or_default()
                     .into_iter()
                     .collect();
                 own.insert(*cue);
-                let list = path.list;
                 Some((DuckScope::Cue { list, own }, d.db))
             })
             .chain(lists)
@@ -325,13 +323,14 @@ impl CueEngine {
     /// duck where it was), so a duck coming off never brings up a sound that is going away.
     pub(super) fn apply_ducks(&mut self, at: SampleTime, frames: SampleTime, cx: &mut Ctx) {
         let scopes = self.duck_scopes(cx);
+        cx.charge(self.slots.len());
         let limits = cx.ws.settings.limits();
         let cap = level::db_to_gain(limits.max_db);
         let rate = self.config.sample_rate().get();
         let ws = cx.ws;
         let mut wanted: BTreeMap<CueId, f32> = BTreeMap::new();
         let mut live = false;
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             let Slot::Active(run) = slot else { continue };
             if !matches!(run.voice, Voice::Started { .. })
                 || run.stop_end.is_some()
@@ -341,8 +340,10 @@ impl CueEngine {
                 live |= run.duck.to != 1.0;
                 continue;
             }
-            let gain = match tree::find_path(ws, *id) {
-                Some(path) => self.duck_for(*id, path.list, &scopes, run, limits),
+            // Where it is matters to a duck only: the last one going costs no lookups.
+            let list = (!scopes.is_empty()).then(|| self.place_of(ws, *id));
+            let gain = match list.flatten() {
+                Some((list, _)) => self.duck_for(*id, list, &scopes, run, limits),
                 None => 1.0,
             };
             live |= gain != 1.0;
@@ -367,7 +368,7 @@ impl CueEngine {
         }
         let scopes = self.duck_scopes(cx);
         let limits = cx.ws.settings.limits();
-        let Some(list) = tree::find_path(cx.ws, cue).map(|p| p.list) else {
+        let Some((list, _)) = self.place_of(cx.ws, cue) else {
             return;
         };
         let Some(Slot::Active(run)) = self.slots.get(&cue) else {
@@ -397,15 +398,14 @@ impl CueEngine {
     /// already fading out (a stop with a fade, a panic) keeps its own fade.
     pub(super) fn fade_and_stop_others(&mut self, cue: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(model) = ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(ws, cue) else {
             return;
         };
         let settings = model.fade_and_stop_others;
-        let Some(path) = tree::find_path(ws, cue) else {
+        let Some((list_at, around)) = self.place_of(ws, cue) else {
             return;
         };
         self.warn_others_in_show(cue, settings.scope, cx);
-        let around = ancestors(ws, cue);
         let mut mine: HashSet<CueId> = descendants(model).into_iter().collect();
         mine.insert(cue);
         mine.extend(around.iter().copied());
@@ -413,14 +413,14 @@ impl CueEngine {
         // (depth, cue) of every loaded or active cue in scope; only those can be stopped, so the
         // scan costs the cues that hold a slot, not the show.
         let mut targets: Vec<(usize, CueId)> = Vec::new();
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             if mine.contains(id) || !can_be_stopped(slot) {
                 continue;
             }
             let Some((list, groups)) = self.place_of(ws, *id) else {
                 continue;
             };
-            if in_scope(settings.scope, list == path.list, parent, &groups) {
+            if in_scope(settings.scope, list == list_at, parent, &groups) {
                 targets.push((groups.len(), *id));
             }
         }

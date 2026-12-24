@@ -89,7 +89,7 @@ impl CueEngine {
                 look.extend(self.playlist_marks.keys().copied());
             }
         }
-        for (id, slot) in &self.slots {
+        for (id, slot) in self.slots.iter() {
             match slot {
                 Slot::Active(Run { group: Some(_), .. }) => {
                     look.insert(*id);

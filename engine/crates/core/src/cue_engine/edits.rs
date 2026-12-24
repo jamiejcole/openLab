@@ -95,7 +95,7 @@ impl CueEngine {
         let ws = cx.ws;
         let tree = self.problems.tree();
         let duplicates = tree.has_duplicates();
-        for (id, slot) in &mut self.slots {
+        for (id, slot) in self.slots.iter_mut() {
             let Slot::Active(run) = slot else { continue };
             let (
                 Some(old),

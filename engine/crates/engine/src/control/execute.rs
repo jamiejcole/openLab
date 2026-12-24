@@ -335,13 +335,15 @@ impl DocCx<'_> {
                     }
                 }
                 Action::SetListArmed { list, armed: value } => {
-                    // The guard tells the engine: the lists changed.
                     let mut edit = self.doc.model.edit();
                     let found = edit.cue_lists.iter_mut().find(|l| l.id == *list);
                     if let Some(found) = found.filter(|l| l.settings.armed != *value) {
                         found.settings.armed = *value;
                         armed.lists.changed.insert(*list);
                     }
+                    // No cue changed, and the engine keeps nothing that goes by whether a list is
+                    // armed: it reads that where a list starts. A rebuild would hold up the next GO.
+                    edit.touched(&Footprint::default());
                 }
                 Action::SendOsc {
                     cue,

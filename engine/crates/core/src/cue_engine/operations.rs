@@ -5,6 +5,7 @@
 
 use crate::cue::{Cue, CueKind, FadeSpec, SecondTrigger};
 use crate::model::{CueId, CueListId};
+use crate::tree;
 
 use super::audition::Route;
 use super::run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
@@ -34,6 +35,10 @@ impl CueEngine {
     pub(super) fn budget_left(&mut self, cx: &mut Ctx) -> bool {
         if cx.budget > 0 {
             return true;
+        }
+        // Not a limit that was too low (`work.rs`).
+        if cx.work_spent() {
+            return false;
         }
         if !cx.limit_verified {
             cx.limit_verified = true;
@@ -73,14 +78,17 @@ impl CueEngine {
         match self.start_path(model) {
             StartPath::Refused => return cx.warn(EngineWarning::CueBroken { cue }),
             StartPath::Skipped => return,
-            StartPath::Trigger(option) => return self.second_trigger(cue, option, at, cx),
+            StartPath::Trigger(option) => {
+                let many = option != SecondTrigger::Nothing && !model.children().is_empty();
+                if !(many && cx.overworked(cue)) {
+                    self.second_trigger(cue, option, at, cx);
+                }
+                return;
+            }
             StartPath::Resume | StartPath::Fresh => {}
         }
         if !self.budget_left(cx) {
-            return cx.warn(EngineWarning::ChainLimit {
-                cue,
-                limit: cx.limit,
-            });
+            return cx.warn_cut(cue, cx.limit);
         }
         cx.budget -= 1;
         if panicked {
@@ -93,7 +101,8 @@ impl CueEngine {
             }
             // Also a broken one: its frozen timers (a pending auto-continue) run again.
             Some(Slot::Active(run)) if run.paused_at.is_some() => {
-                return self.resume_tree(cue, at, cx);
+                let many = tree::descendants(model.children()).count();
+                return self.counted(many, cx, |e, cx| e.resume_tree(cue, at, cx));
             }
             Some(Slot::Active(run)) if run.is_broken() => {
                 return cx.warn(EngineWarning::CueBroken { cue });
@@ -199,7 +208,7 @@ impl CueEngine {
     /// A list set to auto-load does so for whichever cue it is.
     pub(super) fn auto_load_at_playhead(&mut self, list: CueListId, cx: &mut Ctx) {
         let ws = cx.ws;
-        let Some(next) = self.playhead(list).and_then(|id| ws.find_cue(id)) else {
+        let Some(next) = self.playhead(list).and_then(|id| self.cue_in(ws, id)) else {
             return;
         };
         let whole_list = (ws.cue_lists.iter()).any(|l| l.id == list && l.settings.auto_load);

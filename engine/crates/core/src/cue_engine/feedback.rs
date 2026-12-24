@@ -183,9 +183,8 @@ impl CueEngine {
         }
         let before = self.state(cue);
         // A group owns no voice, so no feedback can concern it.
-        let group = cx
-            .ws
-            .find_cue(cue)
+        let group = self
+            .cue_in(cx.ws, cue)
             .is_some_and(|c| matches!(c.kind, CueKind::Group { .. }));
         let current = match self.slots.get(&cue) {
             // Nor a running fade (it owns no voice either).
@@ -385,7 +384,7 @@ fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
     group::ancestors(ws, cue).first().is_some_and(|parent| {
         started_in == Some(*parent)
             && !matches!(engine.slots.get(parent), Some(Slot::Active(_)))
-            && is_playlist(ws, *parent)
+            && is_playlist(engine, ws, *parent)
     })
 }
 
@@ -394,15 +393,15 @@ fn in_runless_playlist(engine: &CueEngine, cue: CueId, ws: &Workspace) -> bool {
 /// its child (`follow_through`).
 fn in_playlist(engine: &CueEngine, ws: &Workspace, cue: CueId, started_in: Option<CueId>) -> bool {
     started_in.is_some_and(|g| {
-        is_playlist(ws, g)
+        is_playlist(engine, ws, g)
             && (matches!(engine.slots.get(&g), Some(Slot::Active(_)))
-                || group::ancestors(ws, cue).first() == Some(&g))
+                || engine.groups_of(ws, cue).first() == Some(&g))
     })
 }
 
-fn is_playlist(ws: &Workspace, group: CueId) -> bool {
+fn is_playlist(engine: &CueEngine, ws: &Workspace, group: CueId) -> bool {
     matches!(
-        ws.find_cue(group).map(|g| &g.kind),
+        engine.cue_in(ws, group).map(|g| &g.kind),
         Some(CueKind::Group {
             mode: GroupMode::Playlist { .. },
             ..

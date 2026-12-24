@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Every cue's runtime, with what each step of a call asks of all of them kept ready: whose
+//! deadline comes first, and whether a run that started in a group is busy. Looking at every run
+//! for each made a cycle of cues beside thousands that run cost seconds.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
+
+use crate::model::CueId;
+
+use super::run::Slot;
+use super::time::SampleTime;
+
+/// The runtimes by cue, read as the map they are in. A runtime lent out for writing, put in or
+/// taken out is noted (`stale`) and looked at again before the next answer.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Slots {
+    map: BTreeMap<CueId, Slot>,
+    stale: BTreeSet<CueId>,
+    /// What `due` and `children` hold of each cue that is not stale.
+    known: BTreeMap<CueId, Known>,
+    /// The deadlines, earliest first; of equal ones the older run's first.
+    due: BTreeSet<(SampleTime, u64, CueId)>,
+    /// Each group with the busy cues whose runs started in it.
+    children: BTreeSet<(CueId, CueId)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Known {
+    due: Option<(SampleTime, u64)>,
+    started_in: Option<CueId>,
+}
+
+impl Known {
+    fn of(slot: Option<&Slot>) -> Self {
+        let Some(Slot::Active(run)) = slot else {
+            return Self::default();
+        };
+        Self {
+            due: run.next_deadline().map(|at| (at, run.seq)),
+            started_in: run.started_in,
+        }
+    }
+}
+
+impl Deref for Slots {
+    type Target = BTreeMap<CueId, Slot>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl Slots {
+    pub fn get_mut(&mut self, cue: &CueId) -> Option<&mut Slot> {
+        let slot = self.map.get_mut(cue)?;
+        self.stale.insert(*cue);
+        Some(slot)
+    }
+
+    pub fn insert(&mut self, cue: CueId, slot: Slot) -> Option<Slot> {
+        self.stale.insert(cue);
+        self.map.insert(cue, slot)
+    }
+
+    pub fn remove(&mut self, cue: &CueId) -> Option<Slot> {
+        let slot = self.map.remove(cue)?;
+        self.stale.insert(*cue);
+        Some(slot)
+    }
+
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&CueId, &mut Slot)> {
+        self.stale.extend(self.map.keys());
+        self.map.iter_mut()
+    }
+
+    /// Looks again at the runtimes that may have changed.
+    pub fn settle(&mut self) {
+        for cue in std::mem::take(&mut self.stale) {
+            let new = Known::of(self.map.get(&cue));
+            let old = self.known.get(&cue).copied().unwrap_or_default();
+            if new == old {
+                continue;
+            }
+            if let Some((at, seq)) = old.due {
+                self.due.remove(&(at, seq, cue));
+            }
+            if let Some(group) = old.started_in {
+                self.children.remove(&(group, cue));
+            }
+            if let Some((at, seq)) = new.due {
+                self.due.insert((at, seq, cue));
+            }
+            if let Some(group) = new.started_in {
+                self.children.insert((group, cue));
+            }
+            if new == Known::default() {
+                self.known.remove(&cue);
+            } else {
+                self.known.insert(cue, new);
+            }
+        }
+    }
+
+    /// The earliest deadline and whose it is; of equal ones the older run's.
+    pub fn first_due(&self) -> Option<(SampleTime, CueId)> {
+        let settled = (self.due.iter()).find(|(_, _, cue)| !self.stale.contains(cue));
+        let changed = self.stale.iter().filter_map(|cue| {
+            let (at, seq) = Known::of(self.map.get(cue)).due?;
+            Some((at, seq, *cue))
+        });
+        (changed.chain(settled.copied()).min()).map(|(at, _, cue)| (at, cue))
+    }
+
+    /// Whether a cue other than `group` is busy with a run that started in it.
+    pub fn any_started_in(&self, group: CueId) -> bool {
+        self.of_group(group).any(|cue| cue != group)
+    }
+
+    /// The busy cues whose runs started in `group`.
+    pub fn started_in(&mut self, group: CueId) -> Vec<CueId> {
+        self.settle();
+        self.of_group(group).collect()
+    }
+
+    fn of_group(&self, group: CueId) -> impl Iterator<Item = CueId> + '_ {
+        let first = CueId(uuid::Uuid::nil());
+        let settled = (self.children.range((group, first)..))
+            .take_while(move |(of, _)| *of == group)
+            .map(|(_, cue)| *cue)
+            .filter(|cue| !self.stale.contains(cue));
+        let changed = (self.stale.iter().copied())
+            .filter(move |cue| Known::of(self.map.get(cue)).started_in == Some(group));
+        settled.chain(changed)
+    }
+}

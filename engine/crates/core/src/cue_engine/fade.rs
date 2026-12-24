@@ -22,6 +22,7 @@ use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
+use super::work::PER_ACTION;
 use super::{Ctx, CueEngine};
 
 impl CueEngine {
@@ -44,7 +45,7 @@ impl CueEngine {
             effects,
             picture_effects,
             ..
-        }) = ws.find_cue(cue).map(|c| &c.kind)
+        }) = self.cue_in(ws, cue).map(|c| &c.kind)
         else {
             return;
         };
@@ -87,8 +88,8 @@ impl CueEngine {
             };
         }
         // Aimed at an output patch: its levels move, no cue's.
-        if ws
-            .find_cue(cue)
+        if self
+            .cue_in(ws, cue)
             .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
         {
             // Told to leave the patches alone, an audition runs out its time and moves none.
@@ -130,6 +131,11 @@ impl CueEngine {
                 true
             }
         };
+        // What moves the levels of many cues.
+        if aimed_at.holds_cues() && cx.overworked(cue) {
+            return;
+        }
+        let told = cx.out.len();
         let relative = aimed_at.holds_cues() || *mode == crate::cue::FadeMode::Relative;
         let limits = ws.settings.limits();
         // Audio levels move in the Fade's audio domain, down to the workspace's minimum; a
@@ -150,7 +156,7 @@ impl CueEngine {
                 _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
             },
             // As a list does.
-            Target::List(list) => (self.running_in(cue, list.id, ws).into_iter())
+            Target::List(list) => (self.running_in(cue, list.id, |_| true, ws).into_iter())
                 .filter_map(|id| self.cue_in(ws, id))
                 .filter(|c| c.kind.levels().is_some())
                 .collect(),
@@ -166,6 +172,7 @@ impl CueEngine {
             taken_over: false,
         };
         let now = cx.now;
+        let looked_at = candidates.len();
         let mut seen = BTreeSet::new();
         let mut follows_path = false;
         for c in candidates {
@@ -414,6 +421,12 @@ impl CueEngine {
                 run.faders.insert(cue);
             }
             self.report(c.id, before, at, cx);
+        }
+        if aimed_at.holds_cues() {
+            // A level is less to tell than a stop, and a cue may have hundreds.
+            let moved = fade.targets.len().saturating_mul(PER_ACTION);
+            let told = cx.out.len().saturating_sub(told);
+            cx.charge(looked_at.saturating_add(moved).saturating_add(told));
         }
         if fade.targets.is_empty() && !quiet {
             cx.warn(EngineWarning::TargetNotRunning { cue, target });
@@ -722,10 +735,10 @@ impl CueEngine {
 
 /// Whether a cue of `kind` is a Fade that goes round its path until stopped: a looping path it
 /// can follow, aimed at a Video cue (no other target follows a path).
-pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
+pub(super) fn loops_forever(engine: &CueEngine, ws: &Workspace, kind: &CueKind) -> bool {
     matches!(kind, CueKind::Fade { path, target: Some(target), .. }
         if path.loops()
-            && matches!(ws.find_cue(*target).map(|c| &c.kind), Some(CueKind::Video { .. } | CueKind::Text { .. })))
+            && matches!(engine.cue_in(ws, *target).map(|c| &c.kind), Some(CueKind::Video { .. } | CueKind::Text { .. })))
 }
 
 /// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or

@@ -28,6 +28,15 @@ impl CueEngine {
         }
     }
 
+    /// Everything is paused (or resumed): so is what those lists start, once they do.
+    fn hold_waiting_starts(&mut self, on: bool) {
+        for ask in self.side.iter_mut().flat_map(|side| &mut side.asks) {
+            if let Ask::Go { paused, .. } = ask {
+                *paused = on;
+            }
+        }
+    }
+
     /// Every cue of every list, by top-level cue: each top-level cue's tree depth-first (a group
     /// before its children), each id once. Walks the model itself, so even a group whose id is
     /// duplicated (an invalid workspace) has its children reached.
@@ -334,6 +343,7 @@ impl CueEngine {
     /// Pause All: pauses every active cue, groups before their children (as Pause does), and
     /// every preview (QLab check V4).
     pub(super) fn pause_all(&mut self, cx: &mut Ctx) {
+        self.hold_waiting_starts(true);
         for cue in Self::trees(cx).into_iter().flatten() {
             self.pause_one(cue, cx);
         }
@@ -343,6 +353,7 @@ impl CueEngine {
     /// Resume All: resumes every paused cue, however it was paused (QLab), outermost first so a
     /// group resumes with its children.
     pub(super) fn resume_all(&mut self, cx: &mut Ctx) {
+        self.hold_waiting_starts(false);
         for cue in Self::trees(cx).into_iter().flatten() {
             // A group resumed earlier in this loop has already resumed this one.
             if matches!(

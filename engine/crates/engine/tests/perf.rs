@@ -625,6 +625,115 @@ fn performance_budgets() {
     copy_budget(&path);
     guest_budget(edit_limit);
     list_round_budget(edit_limit);
+    many_cues_budget(edit_limit);
+}
+
+/// Cues that act on many cues, in a show of 10,550: 10,000 of them run in a list or in a group, and
+/// a cycle with no waits pauses them, resumes them, or only goes round beside them. Without a bound
+/// on its work that took half a minute. One act on them all is one piece, so it has twice the limit
+/// of an edit, as Stop All of 4,096 has. The cycle that does nothing to them starts as many cues as
+/// the show has, 12,000, before it is cut, and has twice that. Then a list disarmed by a cue, and the
+/// GO after it.
+fn many_cues_budget(limit: Duration) {
+    use openlab_core::ContinueMode::AutoContinue;
+    const RUNNING: u128 = 10_000;
+    let list = openlab_core::CueListId(uuid::Uuid::from_u128(0x2_0000));
+    let on = |n: u128, kind: CueKind| {
+        let mut c = cue(n, kind);
+        c.continue_mode = AutoContinue;
+        c
+    };
+    let waits = (0..RUNNING).map(|i| cue(1_000_000 + i, CueKind::Wait { duration: 9999.0 }));
+    let waits: Vec<_> = waits.collect();
+    for grouped in [false, true] {
+        let held = if grouped {
+            let (mode, children) = (GroupMode::Timeline, waits.clone());
+            vec![cue(900_100, CueKind::Group { mode, children })]
+        } else {
+            waits.clone()
+        };
+        let whole = if grouped {
+            id(900_100)
+        } else {
+            list.as_target()
+        };
+        let target = Some(whole);
+        let cycles = [
+            ("pause", vec![CueKind::Pause { target }]),
+            (
+                "pause, start",
+                vec![CueKind::Pause { target }, CueKind::Start { target }],
+            ),
+            ("nothing", vec![CueKind::Memo]),
+        ];
+        for (name, acts) in cycles {
+            let limit = if name == "nothing" {
+                limit * 4
+            } else {
+                limit * 2
+            };
+            let mut ws = scaled_workspace(1);
+            let mut second = ws.cue_lists[0].clone();
+            (second.id, second.cues) = (list, held.clone());
+            ws.cue_lists.push(second);
+            let mut cues: Vec<_> = (900_001..).zip(acts).map(|(n, k)| on(n, k)).collect();
+            let first = Some(id(900_001));
+            cues.push(cue(900_010, CueKind::Start { target: first }));
+            ws.cue_lists[0].cues.splice(0..0, cues);
+            let mut s = show(ws);
+            let took = best(RUNS, || {
+                s.transport(TransportAction::ResetAll);
+                s.run(BLOCK * 2);
+                if grouped {
+                    s.transport(TransportAction::Start {
+                        cue: whole,
+                        audition: false,
+                    });
+                } else {
+                    let inputs = waits.iter().map(|c| c.id);
+                    for cue in inputs {
+                        s.transport(TransportAction::Start {
+                            cue,
+                            audition: false,
+                        });
+                    }
+                }
+                s.run(BLOCK * 2);
+                let t = Instant::now();
+                s.transport(TransportAction::Go {
+                    list: list_id(),
+                    audition: false,
+                });
+                s.tick();
+                t.elapsed()
+            });
+            eprintln!("10,000 run, grouped {grouped}, cycle of {name}: {took:?} (limit {limit:?})");
+            assert!(took < limit, "cycle of {name}: {took:?}");
+        }
+    }
+
+    let mut ws = scaled_workspace(5);
+    let target = Some(list_id().as_target());
+    let acts = [CueKind::Disarm { target }, CueKind::Arm { target }];
+    let acts = (900_001..).zip(acts).map(|(n, k)| cue(n, k));
+    ws.cue_lists[0].cues.splice(0..0, acts);
+    let mut s = show(ws);
+    let took = best(RUNS, || {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        let t = Instant::now();
+        s.transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        });
+        s.transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        });
+        t.elapsed()
+    });
+    eprintln!("10,550 cues, a list disarmed by a cue and the next GO: {took:?} (limit {limit:?})");
+    assert!(took < limit, "disarming a list: {took:?}");
 }
 
 /// Two lists that start each other for ever with no waits, in a show of over 10,000 cues, with every
