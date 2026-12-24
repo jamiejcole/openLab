@@ -47,13 +47,9 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 - Room for textures (`Painter::plan`): auditions give way first; on their own stage host they are no guests.
 - Whose a texture is has one answer, given where it is made: the show's, if it is needed without the auditions.
   - A picture's: `Picture::of_guest`, from its `load`. The platform's `media` holds every one (`Shown`, the one source a plan asks), drawn or not, so one on an unplugged display is found too.
-  - A stage's (what it is drawn into, its mask, what it blends with): `Kept::guest`, `KeptMask::guest`, from `Room::guests`. A layer is there for auditions alone (`Layer::guest`, set in `host.rs`) if its stage keeps no black, shows no grid or card and has no cue of the show.
-  - A new kind cannot be forgotten: a graphics device's error does not turn into a `Missing` by itself, so it does not compile until it says whose it is (`Missing::of_show`, `of_layer`); one kept between draws goes in `guests_hold` and `end_guests`, and in `KINDS` of the test `with_auditions_the_show_draws_what_it_draws_alone`.
-- For want of a texture, in this order:
-  - the blend modes of auditions go off (`guests_off`); what they blended with is the show's to take;
-  - one that only auditions need: those are over, and a layer there for them alone goes with them;
-  - one the show needs: every audition that holds graphics memory is over (`end_guests`), but not for a blend past `MAX_WARP_KEPT_PIXELS`, which that would not help;
-  - then the rule for the show's own blends. Draws under way are waited for before an audition ends and after.
+  - A stage's (what it is drawn into, its mask): `Kept::guest`, `KeptMask::guest`. A layer is there for auditions alone (`Layer::guest`, set in `host.rs`) if its stage keeps no black, shows no grid or card and has no cue of the show.
+  - A new kind cannot be forgotten: a graphics device's error does not turn into a `Missing` by itself, so it does not compile until it says whose it is (`Missing::of_show`, `of_layer`); one kept between draws goes in `there` and `drop_guests`, and in `KINDS` of the test `with_auditions_the_show_draws_what_it_draws_alone`.
+- One that only auditions need and there is no room for: those are over, and a layer there for them alone goes with them. For anything of the show's they are over too, wherever they are (`references/effects.md`, Room for textures): also as a blend of the show has no room, so none starts beside it.
 - They never make a picture of the show smaller (`rooms`, `guests_crowd`): layers there for auditions alone are fitted into what the show's leave of `MAX_WARP_DRAW_PIXELS`, however little, and blend there; on a layer of the show's they are blended as Normal, told once, where their blending would.
 
 ## Windows

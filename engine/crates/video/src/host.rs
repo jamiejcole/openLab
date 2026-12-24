@@ -1092,6 +1092,10 @@ pub trait Platform {
     ) -> Result<(), String> {
         Ok(())
     }
+    /// Told of all that is about to be drawn, before any of it: what is to be on each display and
+    /// in each monitor window, in an order that never changes. Which blend modes there is room
+    /// for is worked out from that.
+    fn prepare(&mut self, _displays: &[(&Display, &[Layer])], _monitors: &[(MonitorKey, &Layer)]) {}
     /// Brings the monitor window to the front, if it is open.
     fn raise_monitor(&mut self, _key: MonitorKey) {}
     /// Takes the monitor window down, if it is open.
@@ -2672,7 +2676,7 @@ impl<P: Platform> Host<P> {
         self.pace(now, out);
         let Plan {
             mut states,
-            mut on,
+            on,
             mut guides,
             watched,
         } = self.plan(now);
@@ -2685,8 +2689,25 @@ impl<P: Platform> Host<P> {
         let presented = &self.presented;
         self.skipping.retain(|d, _| presented.contains(d));
         let instant = Instant::now();
+        let mut on: BTreeMap<String, (BTreeSet<RouteId>, Vec<Layer>)> = (on.into_iter())
+            .map(|(id, drawn)| {
+                let routes = drawn.iter().map(|(_, r, _)| *r).collect();
+                (id, (routes, drawn.into_iter().map(|(.., l)| l).collect()))
+            })
+            .collect();
+        // In one order, whatever came first: displays by their id, then the monitors.
+        let shown: Vec<(&Display, &[Layer])> = (on.iter())
+            .filter_map(|(id, (_, layers))| {
+                let display = self.displays.iter().find(|d| d.id == *id)?;
+                Some((display, layers.as_slice()))
+            })
+            .collect();
+        let mut monitors: Vec<(MonitorKey, &Layer)> =
+            watched.iter().map(|(key, _, l, _)| (*key, l)).collect();
+        monitors.sort_by_key(|(key, _)| *key);
+        self.platform.prepare(&shown, &monitors);
         for display in self.displays.clone() {
-            let Some(drawn) = on.remove(&display.id) else {
+            let Some((mut routes, layers)) = on.remove(&display.id) else {
                 self.starved.remove(&display.id);
                 if self.presented.remove(&display.id) {
                     self.platform.close(&display.id);
@@ -2694,10 +2715,7 @@ impl<P: Platform> Host<P> {
                 continue;
             };
             let guides = guides.remove(&display.id).unwrap_or_default();
-            let routes: BTreeSet<RouteId> = (drawn.iter().map(|(_, r, _)| *r))
-                .chain(guides.iter().map(|g| g.route))
-                .collect();
-            let layers: Vec<Layer> = drawn.into_iter().map(|(.., l)| l).collect();
+            routes.extend(guides.iter().map(|g| g.route));
             let tried = self.starved.get(&display.id).copied();
             let presented = match tried {
                 // Starved of drawables, not due a try: still failed, nothing presented.
@@ -3349,6 +3367,8 @@ pub(crate) mod tests {
         places: HashMap<String, Vec<Placement>>,
         /// Whether each of those layers was there for auditions alone.
         theirs: HashMap<String, Vec<bool>>,
+        /// What it was last told is about to be drawn: displays, then monitors.
+        prepared: (Vec<String>, Vec<MonitorKey>),
         /// The auditioned pictures opened.
         guests: Vec<u64>,
         /// How many triangles each of those layers was warped by (0: unwarped).
@@ -3485,6 +3505,16 @@ pub(crate) mod tests {
         }
         fn live(&self) -> bool {
             self.live
+        }
+        fn prepare(
+            &mut self,
+            displays: &[(&Display, &[Layer])],
+            monitors: &[(MonitorKey, &Layer)],
+        ) {
+            self.prepared = (
+                displays.iter().map(|(d, _)| d.id.clone()).collect(),
+                monitors.iter().map(|(key, _)| *key).collect(),
+            );
         }
         fn open_picture(
             &mut self,
@@ -5434,6 +5464,26 @@ pub(crate) mod tests {
         assert_eq!(out, vec![FromStage::StoodBack { seq: 3 }]);
     }
 
+    /// The platform is told of everything about to be drawn, in one order whatever came first: a
+    /// display that shows something now and each monitor, and no longer one that shows nothing.
+    #[test]
+    fn the_platform_is_told_of_all_that_is_on_show_in_one_order() {
+        let mut h = greeted(&["B", "A"]);
+        let watched = |n, display| {
+            let mut s = stage(n, Some(display), true);
+            s.out.monitor = Some("stage".into());
+            s
+        };
+        send(&mut h, stages_msg(vec![watched(2, "B"), watched(1, "A")]));
+        let monitors = vec![(id(1), 0), (id(2), 0)];
+        let on = |ids: &[&str]| ids.iter().map(|d| d.to_string()).collect::<Vec<_>>();
+        assert_eq!(h.platform.prepared, (on(&["A", "B"]), monitors));
+        send(&mut h, stages_msg(vec![watched(2, "B")]));
+        assert_eq!(h.platform.prepared, (on(&["B"]), vec![(id(2), 0)]));
+        send(&mut h, stages_msg(vec![]));
+        assert_eq!(h.platform.prepared, (on(&[]), vec![]));
+    }
+
     /// An audition on a stage that would draw nothing without it: the layer is there for it alone,
     /// and is the show's as soon as a cue of the show plays on the stage, while the stage keeps
     /// black or while a region's grid shows. Its picture is opened as an audition's.
@@ -5671,6 +5721,7 @@ pub(crate) mod tests {
             shown: HashMap::new(),
             places: HashMap::new(),
             theirs: HashMap::new(),
+            prepared: Default::default(),
             guests: Vec::new(),
             warps: HashMap::new(),
             guides: HashMap::new(),

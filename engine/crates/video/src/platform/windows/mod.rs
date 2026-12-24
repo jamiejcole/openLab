@@ -72,6 +72,7 @@ use crate::platform::first_frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
 use crate::platform::pacing::{FRAME_EVERY, frame_due};
+use crate::platform::paint::{OnShow, target_key};
 use crate::platform::pictures::{self, Shown};
 
 #[cfg(test)]
@@ -506,9 +507,6 @@ impl Platform for Win {
             w.open.remove(display);
             w.keep_awake();
         }
-        if let Ok(gpu) = &mut self.gpu {
-            gpu.painter.target_gone(display);
-        }
     }
 
     fn mask_decoder(&self) -> Option<crate::mask::Decoder> {
@@ -528,7 +526,6 @@ impl Platform for Win {
         let device = gpu.device().clone();
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
-        gpu.painter.draw_on("probe");
         let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, 0.0, true);
         gpu.probe(size, layers, guides, points, &mut shown)
     }
@@ -616,11 +613,7 @@ impl Platform for Win {
     }
 
     fn close_picture(&mut self, picture: u64) {
-        if self.media.remove(&picture).is_some()
-            && let Ok(gpu) = &mut self.gpu
-        {
-            gpu.painter.picture_gone();
-        }
+        self.media.remove(&picture);
     }
 
     fn draws_effects(&self) -> bool {
@@ -642,22 +635,34 @@ impl Platform for Win {
         let mut events = std::mem::take(&mut self.failed);
         // One that is over is let go: its decode thread ends (or, stuck, is left to end by
         // itself).
-        let before = self.media.len();
         self.media.retain(|id, held| {
             let (became, over) = held.picture.events(*id);
             events.extend(became);
             !over
         });
-        if self.media.len() < before
-            && let Ok(gpu) = &mut self.gpu
-        {
-            gpu.painter.picture_gone();
-        }
         events
     }
 
     fn live(&self) -> bool {
         self.windows.is_some()
+    }
+
+    fn prepare(&mut self, displays: &[(&Display, &[Layer])], monitors: &[(MonitorKey, &Layer)]) {
+        self.revive();
+        let (Ok(gpu), Some(windows)) = (&mut self.gpu, &self.windows) else {
+            return;
+        };
+        let mut on: Vec<OnShow<'_>> = (displays.iter())
+            .map(|(d, layers)| (target_key(&d.id), (d.width, d.height), *layers))
+            .collect();
+        for (key, layer) in monitors {
+            if let Some(m) = windows.shown.get(key) {
+                on.push((target_key(key), m.size(), std::slice::from_ref(*layer)));
+            }
+        }
+        let device = gpu.device().clone();
+        let mut shown = Shown::new(&device, &mut self.media, &mut self.failed, 0.0, false);
+        gpu.prepare(&on, &mut shown);
     }
 
     fn present_monitor(
@@ -699,9 +704,6 @@ impl Platform for Win {
             && let (Some(monitors), Some(m)) = (&w.monitors, w.shown.remove(&key))
         {
             monitors.close(m);
-        }
-        if let Ok(gpu) = &mut self.gpu {
-            gpu.painter.target_gone(key);
         }
     }
 
