@@ -262,9 +262,10 @@ fn target_width(ui: &Ui, store: &Store, list: openlab_core::CueListId, size: Row
             .target_patch()
             .and_then(|id| patches.iter().find(|p| p.id == id))
         {
+            let shown = strings::settings::shown_patch(&patch.name).to_owned();
             let w = ui
                 .painter()
-                .layout_no_wrap(patch.name.clone(), font.clone(), Color32::WHITE)
+                .layout_no_wrap(shown, font.clone(), Color32::WHITE)
                 .size()
                 .x;
             widest = widest.max(w);
@@ -1552,7 +1553,8 @@ fn draw_target(
     } else {
         cue.kind.target_patch().and_then(|id| {
             let patches = &store.workspace().patches;
-            patches.iter().find(|p| p.id == id).map(|p| p.name.clone())
+            let patch = patches.iter().find(|p| p.id == id);
+            patch.map(|p| strings::settings::shown_patch(&p.name).to_owned())
         })
     };
     let (text, colour) = match &shown {

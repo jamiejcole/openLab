@@ -126,7 +126,7 @@ fn target(store: &Store, cue: &Cue) -> Option<String> {
     } else {
         let patches = &store.workspace().patches;
         let patch = (kind.target_patch()).and_then(|id| patches.iter().find(|p| p.id == id));
-        patch.map(|p| p.name.clone())
+        patch.map(|p| strings::settings::shown_patch(&p.name).to_owned())
     };
     Some(name.map_or_else(|| words::NO_TARGET.to_owned(), |n| words::target(&n)))
 }

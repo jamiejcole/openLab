@@ -12726,6 +12726,7 @@ fn a_row_says_its_cue_its_state_type_target_and_times() {
     let kind = openlab_app::cues::new_cue("fade", s.store().workspace(), None);
     let mut fade = common::cue(20, kind.unwrap().kind);
     fade.kind.set_target(Some(sound));
+    let down = fade.id;
     fade.name = "down".into();
     fade.continue_mode = ContinueMode::AutoContinue;
     fade.post_wait = 1.25;
@@ -12767,6 +12768,28 @@ fn a_row_says_its_cue_its_state_type_target_and_times() {
         said.contains("post-wait 1.25 seconds, Auto-continue"),
         "{said}"
     );
+    // Aimed at a patch with no name, it is called what the settings call that patch.
+    let patch = s.store().workspace().patches[0].id;
+    let property = openlab_core::PatchProperty::Name {
+        value: String::new(),
+    };
+    s.edit(Command::SetPatchProperty {
+        id: patch,
+        property,
+    });
+    let mut kind = s.store().cue(down).unwrap().kind.clone();
+    if let openlab_core::CueKind::Fade {
+        target_type,
+        target_patch,
+        ..
+    } = &mut kind
+    {
+        (*target_type, *target_patch) = (openlab_core::TargetType::Patch, Some(patch));
+    }
+    s.edit(set(down, CueProperty::Kind { value: kind }));
+    let said = said_of(&s, "down");
+    let untitled = format!("target {}", strings::settings::UNTITLED_PATCH);
+    assert!(said.contains(&untitled), "{said}");
     let said = said_of(&s, &last);
     assert!(said.starts_with(", broken"), "{said}");
     let why = openlab_app::ui::cue_list::state_detail(s.store(), empty);
