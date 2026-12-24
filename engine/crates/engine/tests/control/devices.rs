@@ -351,6 +351,16 @@ fn a_listed_device_no_open_finds_is_tried_at_once_only_once() {
     assert!(at.len() <= 14, "{at:?}");
 }
 
+/// Any other failure of a device that stays listed is retried with the backoff alone, whatever the
+/// lists say meanwhile.
+#[test]
+fn a_listed_device_that_will_not_open_is_tried_with_the_backoff_alone() {
+    let at = opens_of_a_listed_device(openlab_audio::OpenErrorKind::Busy);
+    let mut due = vec![250, 750, 1_750, 3_750];
+    due.extend((7_750..40_000).step_by(4_000));
+    assert_eq!(at, due);
+}
+
 #[test]
 fn a_slow_device_open_does_not_hold_up_the_inbox() {
     let path = wav(&dc(400, 0.5));
