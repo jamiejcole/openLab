@@ -796,7 +796,8 @@ impl OscShow for MirrorShow<'_> {
     }
 
     fn audition_windows(&self) -> Option<bool> {
-        (self.0.video != Some(false)).then(|| self.0.all_windows_open())
+        // Not told yet, or never: with no stage host the engine would refuse without a word here.
+        (self.0.video == Some(true)).then(|| self.0.all_windows_open())
     }
 
     fn list_auditions(&self, list: CueListId) -> bool {
@@ -1730,7 +1731,7 @@ mod tests {
         );
         let told = Applied::Updates(vec![Update::AuditionMonitors]);
         let quiet = || Applied::Updates(vec![]);
-        assert_eq!(MirrorShow(&m).audition_windows(), Some(false));
+        assert_eq!(MirrorShow(&m).audition_windows(), None);
         assert_eq!(m.video_outputs(Some(true), &one), quiet());
         assert_eq!(MirrorShow(&m).audition_windows(), Some(false));
         assert_eq!(m.video_outputs(Some(true), &both), told);

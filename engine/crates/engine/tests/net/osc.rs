@@ -25,6 +25,7 @@ use openlab_core::protocol::{
     ClientMessage, DocumentState, OkBody, Outcome, Request, RequestId, RuntimeChange,
     ServerMessage, Snapshot, TransportAction, Upsert, WireCueState,
 };
+use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
     Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
@@ -35,6 +36,7 @@ use openlab_engine::net::{
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
 use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::stage::StageHostConfig;
 use rosc::{OscMessage, OscType};
 use serde_json::{Value, json};
 use tokio::net::{TcpStream, UdpSocket};
@@ -1848,6 +1850,15 @@ impl RealLoop {
 
     /// As [`RealLoop::start`], with an application folder in `dir` (what Save As and Open need).
     async fn start_in(ws: Workspace, dir: Option<&std::path::Path>) -> Self {
+        Self::start_on(ws, dir, None).await
+    }
+
+    /// As [`RealLoop::start_in`], with `stage` for the show's stage host and the auditions'.
+    async fn start_on(
+        ws: Workspace,
+        dir: Option<&std::path::Path>,
+        stage: Option<StageHostConfig>,
+    ) -> Self {
         let (ctl, mixer) = Mixer::new(show::mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
@@ -1872,6 +1883,7 @@ impl RealLoop {
         config.app_dirs = dir.map(|d| openlab_engine::persist::AppDirs::new(d.join("support")));
         // As the engine does: the control loop opens the workspaces' own ports.
         config.osc = server.osc_server();
+        config.stage_host = stage;
         let control = Control::new(
             ws.clone(),
             ctl,
@@ -2295,6 +2307,94 @@ async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_
         .await;
     assert_eq!(real.read("23", "isAuditioning").await["data"], false);
     real.stop();
+}
+
+/// A stand-in stage host that says whether it has video output and answers pings.
+fn stage_host(video: bool) -> StageHostConfig {
+    let hello = encode(&FromStage::Hello {
+        version: LINK_VERSION,
+        pid: 7,
+        video,
+        effects: false,
+        memory: None,
+    })
+    .unwrap();
+    let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    '{"type":"hello"'*) printf '%s\n' "$1" ;;
+    '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
+    '{"type":"quit"'*) exit 0 ;;
+  esac
+done
+"#;
+    let mut host = StageHostConfig::new(crate::show::process::shell());
+    host.args = ["-c", script, "sh", hello.trim_end()]
+        .map(str::to_owned)
+        .to_vec();
+    host
+}
+
+/// The audition windows over OSC, from the control loop through the OSC side's own feed: a toggle
+/// opens the window of every stage, which a listener is told and a read says, and the next closes
+/// them; an app that closes them is heard of too. With no video output, or no stage host at all, a
+/// remote is told why nothing opens.
+#[tokio::test]
+async fn the_audition_windows_are_read_and_switched_over_the_wire() {
+    let mut ws = test_workspace();
+    ws.stages = [0xF1, 0xF2]
+        .map(|n| {
+            let id = openlab_core::StageId(uuid::Uuid::from_u128(n));
+            openlab_core::Stage::new(id, "Stage", 640, 360)
+        })
+        .to_vec();
+    let ws_id = ws.id.to_string().to_uppercase();
+    let changed = format!("/update/workspace/{ws_id}/auditionMonitors");
+    let real = RealLoop::start_on(ws.clone(), None, Some(stage_host(true))).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let read = async || {
+        real.send(msg("/auditionMonitors", vec![])).await;
+        body(&real.recv_at("/reply/auditionMonitors").await)["data"].clone()
+    };
+    assert_eq!(read().await, false);
+    // Refused until the stage host has said that it has video output; a refusal may be lost to the
+    // peer's reply budget, so the message is sent again after a while.
+    guard("the windows to open", async {
+        loop {
+            real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+                .await;
+            let told = real.recv_at(&changed);
+            if (tokio::time::timeout(Duration::from_millis(200), told).await).is_ok() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert_eq!(read().await, true);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, true);
+    real.ask(Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    })
+    .await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.stop();
+
+    for stage in [Some(stage_host(false)), None] {
+        let real = RealLoop::start_on(ws.clone(), None, stage).await;
+        real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+            .await;
+        let reply = body(&real.recv_at("/reply/auditionMonitors").await);
+        assert_eq!(reply["status"], "error");
+        assert!(reply["warning"].as_str().unwrap().contains("no video"));
+        real.stop();
+    }
 }
 
 /// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read
