@@ -216,7 +216,23 @@ fn the_show(file: &std::path::Path) -> Workspace {
 }
 
 /// What is left of the show: the cues there are with their states, and the playhead.
-type Left = (Vec<(CueId, CueState)>, Option<CueId>);
+type Left = (Vec<(CueId, CueState)>, Option<Stands>);
+
+/// Where a playhead stands.
+#[derive(Debug, PartialEq)]
+enum Stands {
+    On(CueId),
+    /// On a cue the script pasted, which has another id in every run: on the so manyth of its list.
+    Place(usize),
+}
+
+fn stands(ws: &Workspace, cue: CueId) -> Stands {
+    if (1..100).contains(&cue.0.as_u128()) {
+        return Stands::On(cue);
+    }
+    let place = ws.cues().position(|c| c.id == cue);
+    Stands::Place(place.unwrap())
+}
 
 /// How a script comes in.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -461,7 +477,8 @@ fn perceived(
         }
         (quiet, since) = (0, 0);
         if done == script.len() {
-            left = Some((cues, c.engine().playhead(list_id())));
+            let playhead = c.engine().playhead(list_id());
+            left = Some((cues, playhead.map(|cue| stands(ws, cue))));
             inbox_tx.send(Inbox::Shutdown).unwrap();
             return;
         }
@@ -508,7 +525,11 @@ fn what_comes_together_is_done_one_after_another() {
         (4, vec![go(), go(), stop_all()]),
         (3, vec![next(), Note(NEXT), reset(), go()]),
     ] {
-        assert_eq!(assert_same(&script).1, Some(id(end)), "{script:?}");
+        assert_eq!(
+            assert_same(&script).1,
+            Some(Stands::On(id(end))),
+            "{script:?}"
+        );
     }
     // The GO fires the cue that is deleted after it, not the next.
     let left = assert_same(&[next(), next(), next(), go(), Delete(4)]);
@@ -540,7 +561,11 @@ fn the_messages_before_a_stop_find_what_it_will_stop() {
     ] {
         for how in [OneByOne, Unhushed, Together] {
             let ((cues, playhead), _) = play(std::slice::from_ref(&first), &script, how, true);
-            assert_eq!(playhead, Some(id(stands_by)), "{script:?} {how:?}");
+            assert_eq!(
+                playhead,
+                Some(Stands::On(id(stands_by))),
+                "{script:?} {how:?}"
+            );
             assert!(cues.iter().all(|c| c.1 == CueState::Idle), "{cues:?}");
         }
     }
