@@ -96,6 +96,8 @@ struct HeadAsked {
     /// Its number in the [`GoList`].
     sent: u64,
     list: CueListId,
+    /// The cue it puts the playhead on, where that is known.
+    to: Option<CueId>,
     /// A move: the operator who made it needs to be told of no unseen one up to this.
     knows: Option<u64>,
     /// The runtime message that holds what it did.
@@ -760,21 +762,22 @@ impl Store {
     /// A transport action goes to the engine; the number [`Store::transport_answered`] names it by.
     pub(crate) fn transport_sent(&mut self, action: &TransportAction) -> u64 {
         let sent = self.go_list.sent();
-        let (list, moves) = match action {
+        let (list, moves, to) = match action {
             TransportAction::Go { list, .. }
             | TransportAction::GoFrom { list, .. }
-            | TransportAction::StartList { list } => (*list, false),
-            TransportAction::SetPlayhead { list, .. }
-            | TransportAction::SetPlayheadByNumber { list, .. }
+            | TransportAction::StartList { list } => (*list, false, None),
+            TransportAction::SetPlayhead { list, cue } => (*list, true, *cue),
+            TransportAction::SetPlayheadByNumber { list, .. }
             | TransportAction::PlayheadNext { list }
             | TransportAction::PlayheadPrevious { list }
             | TransportAction::PlayheadNextSequence { list }
-            | TransportAction::PlayheadPreviousSequence { list } => (*list, true),
+            | TransportAction::PlayheadPreviousSequence { list } => (*list, true, None),
             _ => return sent,
         };
         self.heads_asked.push(HeadAsked {
             sent,
             list,
+            to,
             knows: moves.then_some(self.head_nr),
             answered: None,
         });
@@ -817,9 +820,7 @@ impl Store {
 
     /// The operator chose the cue `list` stands on, wherever another computer put the playhead.
     pub(crate) fn head_chosen(&mut self, list: CueListId) {
-        for head in self.unseen_heads.get_mut(&list).into_iter().flatten() {
-            head.until = Some(0.0);
-        }
+        self.unseen_heads.remove(&list);
     }
 
     /// The window was drawn at `now`: a moved playhead is seen a moment after.
@@ -827,24 +828,39 @@ impl Store {
         for head in self.unseen_heads.values_mut().flatten() {
             head.until.get_or_insert(now + HEAD_SEEN_AFTER);
         }
-        for moves in self.unseen_heads.values_mut() {
-            // The last stays, to say that another computer put the playhead where it is.
-            let seen = |head: &UnseenHead| head.until.is_some_and(|until| until <= now);
-            let first = moves.iter().position(|head| !seen(head));
-            moves.drain(..first.unwrap_or(moves.len().saturating_sub(1)));
-        }
+        self.unseen_heads.retain(|_, moves| {
+            moves.retain(|head| head.until.is_none_or(|until| now < until));
+            !moves.is_empty()
+        });
     }
 
-    /// The cue the operator last saw standing by in `list`, when another computer moved the
-    /// playhead last: a GO names it, which alone decides. `Some(None)`: none stood by.
-    pub fn seen_head(&self, list: CueListId, now: f64) -> Option<Option<CueId>> {
-        // What this app has asked for comes first, and nobody here knows yet where it leads.
-        if self.asks_head(list) {
-            return None;
-        }
-        let mut moves = self.unseen_heads.get(&list)?.iter();
+    /// The operator's GO on `list` as it is sent beside other people: naming the cue they believe
+    /// stands by. `None`: none does, and nothing is meant to start.
+    pub fn go_as(&self, list: CueListId, audition: bool, now: f64) -> Option<TransportAction> {
+        // What they asked for last comes first. Where a GO or a step leads nobody here knows yet:
+        // the engine works in order, so the GO is for what stands by after it.
+        let asked = self.heads_asked.iter().rev().find(|a| a.list == list);
+        let cue = match asked {
+            Some(asked) => match asked.to {
+                Some(cue) => cue,
+                None => return Some(TransportAction::Go { list, audition }),
+            },
+            None => self.seen_head(list, now)?,
+        };
+        Some(TransportAction::GoFrom {
+            list,
+            cue,
+            audition,
+            believed: true,
+        })
+    }
+
+    /// The cue drawn as standing by in `list`, for as long as a new one needs to be seen after
+    /// another person moved the playhead.
+    fn seen_head(&self, list: CueListId, now: f64) -> Option<CueId> {
+        let mut moves = self.unseen_heads.get(&list).into_iter().flatten();
         let unseen = moves.find(|head| head.until.is_none_or(|until| now < until));
-        Some(unseen.map_or_else(|| self.playhead(list), |head| head.from))
+        unseen.map_or_else(|| self.playhead(list), |head| head.from)
     }
 
     fn model_changed(&mut self, revision: u64, upserts: &[Upsert], deletes: &[Delete]) -> Applied {

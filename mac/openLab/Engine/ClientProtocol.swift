@@ -57,7 +57,9 @@ enum TransportAction: Hashable, Sendable, Codable {
     case listTriggerReleased(list: ModelID)
     case preview(cue: ModelID, audition: Bool = false)
     case stopPreview(cue: ModelID?)
-    case goFrom(list: ModelID, cue: ModelID, audition: Bool = false)
+    /// `believed`: the cue is what the operator believes stands by, beside other people on the show; one that a
+    /// GO was for already is refused (`already_started`).
+    case goFrom(list: ModelID, cue: ModelID, audition: Bool = false, believed: Bool = false)
     case stopAll
     case hardStopAll
     case panicCue(cue: ModelID)
@@ -133,7 +135,10 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .listTriggerReleased(let l): return ("list_trigger_released", [("list", l)])
         case .preview(let c, let a): return ("preview", auditioned([("cue", c)], a))
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
-        case .goFrom(let l, let c, let a): return ("go_from", auditioned([("list", l), ("cue", c)], a))
+        case .goFrom(let l, let c, let a, let believed):
+            var f = auditioned([("list", l), ("cue", c)], a)
+            if believed { f.append(("believed", true)) }
+            return ("go_from", f)
         case .stopAll: return ("stop_all", [])
         case .hardStopAll: return ("hard_stop_all", [])
         case .panicCue(let c): return ("panic_cue", [("cue", c)])
@@ -176,7 +181,10 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "list_trigger_released": self = .listTriggerReleased(list: try list())
         case "preview": self = .preview(cue: try cue(), audition: try audition())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
-        case "go_from": self = .goFrom(list: try list(), cue: try cue(), audition: try audition())
+        case "go_from":
+            self = .goFrom(
+                list: try list(), cue: try cue(), audition: try audition(),
+                believed: try c.decodeIfPresent(Bool.self, forKey: "believed") ?? false)
         case "stop_all": self = .stopAll
         case "hard_stop_all": self = .hardStopAll
         case "panic_cue": self = .panicCue(cue: try cue())

@@ -1366,8 +1366,8 @@ impl App {
         }
     }
 
-    /// A GO starts the cue the operator saw standing by, also when another computer moved the
-    /// playhead as they pressed it.
+    /// Beside other people a GO says which cue its operator believes stands by, as somebody else
+    /// may have moved the playhead, or pressed GO, as they did.
     fn as_seen(
         &self,
         key: DocKey,
@@ -1377,18 +1377,15 @@ impl App {
         let Some(doc) = self.client.doc(key) else {
             return messages;
         };
-        let seen = |message| match message {
-            TransportAction::Go { list, audition } => match doc.store.seen_head(list, now) {
-                Some(cue) => cue.map(|cue| TransportAction::GoFrom {
-                    list,
-                    cue,
-                    audition,
-                }),
-                None => Some(TransportAction::Go { list, audition }),
-            },
+        // With nobody else about there is nothing to mistake.
+        if !doc.others_here() {
+            return messages;
+        }
+        let names = |message| match message {
+            TransportAction::Go { list, audition } => doc.store.go_as(list, audition, now),
             message => Some(message),
         };
-        messages.into_iter().filter_map(seen).collect()
+        messages.into_iter().filter_map(names).collect()
     }
 
     /// The commands that change only what the window shows.

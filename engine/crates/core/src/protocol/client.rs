@@ -144,6 +144,11 @@ pub enum TransportAction {
         /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
         #[serde(default, skip_serializing_if = "is_false")]
         audition: bool,
+        /// `cue` is what its operator believes stands by, beside other people on the show
+        /// (NET-06): one that a GO was for already is refused (`already_started`). Absent: they
+        /// chose to go from it, however often.
+        #[serde(default, skip_serializing_if = "is_false")]
+        believed: bool,
     },
     /// Stops every cue and preview at once (`Input::StopAll`).
     StopAll,

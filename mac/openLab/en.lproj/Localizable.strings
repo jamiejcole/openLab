@@ -2492,6 +2492,7 @@
 "collab.refused.wrong_code" = "That code is not right. It may have been used or replaced: type the one the show computer shows now.";
 "collab.refused.code_needed" = "Type the code the show computer shows. It is needed the first time, and again after this computer was forgotten there.";
 "collab.refused.not_let_in" = "The show computer did not let this computer in. To ask again, type the new code it shows.";
+"collab.refused.already_started" = "Not started again: somebody else had just pressed GO for that cue.";
 "collab.refused.nobody_answered" = "Nobody at the show computer answered, so this computer was not let in. To ask again, type the new code it shows.";
 "collab.refused.join_locked" = "Too many wrong codes. Wait half a minute, then try again.";
 "collab.refused.host_changed" = "Another computer than before answers at that address. If that is right, type the code it shows.";

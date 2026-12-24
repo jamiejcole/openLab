@@ -863,6 +863,18 @@ impl DocCx<'_> {
         let now = self.now();
         match message {
             ClientMessage::Transport { id, action } => {
+                if let TransportAction::GoFrom {
+                    list,
+                    cue,
+                    audition,
+                    believed: true,
+                } = action
+                    && self.doc.model.engine().go_was_for(list, cue, audition)
+                {
+                    let text = "somebody had just pressed GO for that cue";
+                    fail(to, id, ErrorCode::AlreadyStarted, text);
+                    return Flow::Continue;
+                }
                 self.transport(action, now);
                 reply(
                     to,

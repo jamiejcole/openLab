@@ -335,6 +335,7 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
             list,
             cue,
             audition,
+            ..
         } if audition => Input::AuditionGoFrom { list, cue },
         TransportAction::Start { cue, audition } if audition => Input::AuditionStart { cue },
         TransportAction::Preview { cue, audition } if audition => Input::AuditionPreview { cue },

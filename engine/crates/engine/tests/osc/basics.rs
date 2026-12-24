@@ -2380,7 +2380,8 @@ fn go_with_a_string_goes_from_that_cue_and_numbers_are_ignored() {
         vec![transport(TransportAction::GoFrom {
             list: LIST,
             cue: CUE_7,
-            audition: false
+            audition: false,
+            believed: false,
         }),]
     );
     // A cue in the other list goes from that list's playhead.
@@ -2390,7 +2391,8 @@ fn go_with_a_string_goes_from_that_cue_and_numbers_are_ignored() {
         vec![transport(TransportAction::GoFrom {
             list: LIST_B,
             cue: CUE_20,
-            audition: false
+            audition: false,
+            believed: false,
         }),]
     );
     // Integer and float arguments are ignored: a plain GO.

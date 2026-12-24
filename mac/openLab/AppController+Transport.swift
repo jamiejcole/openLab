@@ -226,9 +226,15 @@ extension AppController {
             let failures = (await answers.value ?? []).compactMap { r -> EngineError? in
                 if case .failure(let e) = r { return e } else { return nil }
             }
-            guard !failures.isEmpty else { return }
+            guard let first = failures.first else { return }
+            // A second press for one cue is no fault, and nobody in the house needs to hear of it.
+            if case .engine(let code, _) = first, code == .alreadyStarted {
+                if store.isRemote { return store.tellRefusal(first) }
+                controllers[ObjectIdentifier(store)]?.quietNotice(first.detailText, error: false)
+                return
+            }
             beep()
-            if store.isRemote, let first = failures.first { return store.tellRefusal(first) }
+            if store.isRemote { return store.tellRefusal(first) }
             for e in failures { log(e, on: store) }
         }
     }
@@ -352,10 +358,6 @@ extension AppController {
             return runAll(cueList.selectedIDs().map { .start(cue: $0, audition: audition) }, on: store)
         }
         guard let list = target ?? wc.goTarget(from: cueList) else { return Task {} }
-        // Another computer moved the playhead as this was pressed: the cue the operator saw standing by starts.
-        if let seen = store.seenHead(list) {
-            return runAll(seen.from.map { [.goFrom(list: list, cue: $0, audition: audition)] } ?? [], on: store)
-        }
-        return runAll([.go(list: list, audition: audition)], on: store)
+        return runAll(store.go(on: list, audition: audition).map { [$0] } ?? [], on: store)
     }
 }

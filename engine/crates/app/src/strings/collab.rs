@@ -184,6 +184,9 @@ pub fn refused(body: &ErrorBody) -> Option<String> {
         ErrorCode::ShowModeViewOnly => {
             "Not done: the show computer is in Show Mode, and other computers only watch."
         }
+        ErrorCode::AlreadyStarted => {
+            "Not started again: somebody else had just pressed GO for that cue."
+        }
         ErrorCode::TooLate => "Not started: it reached the show computer too late.",
         ErrorCode::FileOutsideShow => {
             "Not changed: a file has to be in the show\u{2019}s own folder on the show computer."

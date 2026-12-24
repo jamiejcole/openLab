@@ -5,6 +5,7 @@
     "type": "go_from",
     "list": "00000000-0000-0000-0000-000000000001",
     "cue": "00000000-0000-0000-0000-00000000000a",
-    "audition": true
+    "audition": true,
+    "believed": true
   }
 }

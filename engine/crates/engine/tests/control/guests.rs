@@ -3224,6 +3224,7 @@ fn go_seen(n: u128) -> TransportAction {
         list: list_id(),
         cue: id(n),
         audition: false,
+        believed: true,
     }
 }
 
@@ -3362,4 +3363,111 @@ fn everybody_is_told_whose_move_of_the_playhead_it_is() {
     told(&mut r, &a, &b);
     r.host_edit(Command::RemoveCue { id: id(5) });
     assert_eq!(told(&mut r, &a, &b), [Some(None); 3]);
+}
+
+/// Two press GO for the cue that stands by: it starts once, also when it was called off or
+/// everything was stopped meanwhile, and the second is told. By hand it can be gone to again.
+#[test]
+fn a_second_go_for_a_cue_a_go_was_for_starts_nothing() {
+    let started = Err(ErrorCode::AlreadyStarted);
+    let mut cues: Vec<Cue> = (1..=6).map(long).collect();
+    cues[0].second_trigger = SecondTrigger::HardStop;
+    // It takes 2 along, and the playhead past it.
+    cues[2].continue_mode = openlab_core::ContinueMode::AutoContinue;
+    cues[2].kind = CueKind::Memo;
+    let mut r = rig(cues);
+    let mut a = r.join(1, CONTROL);
+    r.s.transport(go_seen(1));
+    assert_eq!(r.transport(&mut a, go_seen(1)), started);
+    assert_eq!((r.plays(1..=6), r.head()), (vec![1], Some(id(2))));
+    // It is still so once it was stopped.
+    r.s.transport(TransportAction::StopAll);
+    assert_eq!(r.transport(&mut a, go_seen(1)), started);
+    assert_eq!(r.plays(1..=6), [0u128; 0]);
+    // The next is another matter, and both are counted.
+    assert_eq!(r.transport(&mut a, go_seen(2)), Ok(()));
+    r.s.transport(go_seen(3));
+    assert_eq!(r.head(), Some(id(5)), "past what 3 took along");
+    for n in [1, 2, 3] {
+        assert_eq!(r.transport(&mut a, go_seen(n)), started);
+    }
+    assert_eq!(r.head(), Some(id(5)));
+    // One that chose to go from it, as by OSC, does.
+    let from = TransportAction::GoFrom {
+        list: list_id(),
+        cue: id(1),
+        audition: false,
+        believed: false,
+    };
+    r.s.transport(from);
+    assert_eq!((r.active(1), r.head()), (true, Some(id(2))));
+    // Moved by hand, whatever was before says nothing.
+    r.s.transport(TransportAction::StopAll);
+    r.s.transport(head_to(5));
+    assert_eq!(r.transport(&mut a, go_seen(1)), Ok(()));
+    assert!(r.active(1));
+    // Everything reset is a new beginning.
+    r.s.transport(TransportAction::ResetAll);
+    r.s.transport(head_to(4));
+    assert_eq!(r.transport(&mut a, go_seen(2)), Ok(()));
+}
+
+/// A group that is entered: a second GO for it is one for the group, not for the cue inside the
+/// playhead has gone to. A GO held off was for nothing. An undone delete changes nothing of it.
+#[test]
+fn a_second_go_for_a_group_one_held_off_and_a_cue_brought_back() {
+    let started = Err(ErrorCode::AlreadyStarted);
+    let group = cue(
+        1,
+        CueKind::Group {
+            mode: GroupMode::StartFirstAndEnter,
+            children: vec![long(11), long(12)],
+        },
+    );
+    let mut r = rig(vec![group, long(2), long(3), long(4)]);
+    let mut a = r.join(1, CONTROL);
+    r.s.transport(go_seen(1));
+    assert_eq!(r.head(), Some(id(12)));
+    assert_eq!(r.transport(&mut a, go_seen(1)), started);
+    assert!(!r.active(12));
+    assert_eq!(r.transport(&mut a, go_seen(12)), Ok(()));
+    assert!(r.active(12));
+
+    r.s.transport(go_seen(2));
+    r.host_edit(Command::RemoveCue { id: id(2) });
+    r.host_undo();
+    assert_eq!(r.transport(&mut a, go_seen(2)), started);
+    r.host_edit(Command::RemoveCue { id: id(2) });
+    assert_eq!(r.transport(&mut a, go_seen(2)), started);
+
+    let setting = WorkspaceSetting::MinGoInterval { value: 0.5 };
+    r.host_edit(Command::SetWorkspaceSetting { setting });
+    r.s.run(48_000);
+    r.s.transport(go_seen(3));
+    r.s.transport(go_seen(4));
+    assert_eq!((r.active(4), r.head()), (false, Some(id(4))), "held off");
+    r.s.run(48_000);
+    assert_eq!(r.transport(&mut a, go_seen(4)), Ok(()));
+    assert!(r.active(4));
+}
+
+/// A GO beside the show and one in it are not for the same thing.
+#[test]
+fn an_auditions_go_and_the_shows_are_counted_apart() {
+    let mut r = rig((1..=4).map(long).collect());
+    let mut a = r.join(1, CONTROL);
+    let tries = |n| TransportAction::GoFrom {
+        list: list_id(),
+        cue: id(n),
+        audition: true,
+        believed: true,
+    };
+    r.s.transport(tries(1));
+    assert_eq!(r.head(), Some(id(2)));
+    assert_eq!(
+        r.transport(&mut a, tries(1)),
+        Err(ErrorCode::AlreadyStarted)
+    );
+    assert_eq!(r.transport(&mut a, go_seen(1)), Ok(()));
+    assert!(r.active(1), "in the show it was not started yet");
 }

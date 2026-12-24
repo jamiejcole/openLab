@@ -417,6 +417,7 @@ extension ErrorCode {
     static let notLetIn: ErrorCode = "not_let_in"
     /// or did not answer in time.
     static let nobodyAnswered: ErrorCode = "nobody_answered"
+    static let alreadyStarted: ErrorCode = "already_started"
     /// `cancelJoin` gave it up.
     static let cancelled: ErrorCode = "cancelled"
     /// Too many wrong codes: wait and try again.

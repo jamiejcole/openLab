@@ -3,6 +3,8 @@
 //! GO and the playheads: GO, double-GO protection, moving a list's playhead, and which groups a
 //! playhead is visiting.
 
+use std::collections::VecDeque;
+
 use crate::cue::Cue;
 use crate::model::{CueId, CueListId, Workspace};
 
@@ -10,6 +12,39 @@ use super::audition::Route;
 use super::playhead::{self, Playhead};
 use super::types::{Action, EngineWarning, GoIgnoredReason};
 use super::{Ctx, CueEngine, PlayheadMove};
+
+/// Most cues of one list remembered as what GOs were for: a second press is never that late.
+const MOST_GONE: usize = 32;
+
+/// The cues that stood by as GOs of a list were made, the latest last, since its playhead was
+/// last moved by hand.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Went {
+    show: VecDeque<CueId>,
+    auditions: VecDeque<CueId>,
+}
+
+impl Went {
+    fn of(&self, audition: bool) -> &VecDeque<CueId> {
+        if audition {
+            &self.auditions
+        } else {
+            &self.show
+        }
+    }
+
+    fn add(&mut self, cue: CueId, route: Route) {
+        let cues = match route {
+            Route::Show => &mut self.show,
+            Route::Audition(_) => &mut self.auditions,
+        };
+        cues.retain(|c| *c != cue);
+        if cues.len() >= MOST_GONE {
+            cues.pop_front();
+        }
+        cues.push_back(cue);
+    }
+}
 
 impl CueEngine {
     // ----- GO and playheads -----
@@ -22,8 +57,12 @@ impl CueEngine {
         if self.double_go(list, cx) {
             return ignored(GoIgnoredReason::DoubleGo, cx);
         }
+        let stood_by = self.playhead(list);
         if let Err(reason) = self.go_on(list, cx.now, route, cx) {
             return ignored(reason, cx);
+        }
+        if let Some(cue) = stood_by {
+            self.went.entry(list).or_default().add(cue, route);
         }
         self.last_go = Some(cx.now);
         if let Some(playhead) = self.playheads.get_mut(&list) {
@@ -109,6 +148,7 @@ impl CueEngine {
             && step(playhead, cues)
         {
             self.moved_by.insert(list, PlayheadMove::Operator);
+            self.went.remove(&list);
             cx.out.push(Action::PlayheadChanged {
                 list,
                 cue: playhead.cue,
@@ -163,8 +203,25 @@ impl CueEngine {
         {
             return cx.warn(EngineWarning::NotInList { list, cue: id });
         }
+        self.put_playhead(list, cue, cx);
+    }
+
+    /// An operator moves the playhead: what GOs were for before says nothing any more. Put where
+    /// it stands it did not move.
+    fn put_playhead(&mut self, list: CueListId, cue: Option<CueId>, cx: &mut Ctx) {
         self.moved_by.insert(list, PlayheadMove::Operator);
+        if self.playhead(list) != cue {
+            self.went.remove(&list);
+        }
         self.move_playhead(list, cue, cx);
+    }
+
+    /// Whether `cue`, which does not stand by, is one that a GO on `list` was for since its
+    /// playhead was last moved by hand: a second press for it comes too late to mean anything.
+    /// `audition`: of the auditions' GOs, which are counted apart.
+    pub fn go_was_for(&self, list: CueListId, cue: CueId, audition: bool) -> bool {
+        self.playhead(list) != Some(cue)
+            && (self.went.get(&list)).is_some_and(|went| went.of(audition).contains(&cue))
     }
 
     pub(super) fn set_playhead_by_number(&mut self, list: CueListId, number: String, cx: &mut Ctx) {
@@ -180,8 +237,7 @@ impl CueEngine {
         let numbered = |c: &&Cue| c.number.as_deref() == Some(number.as_str());
         match playhead::position_cues(cues).into_iter().find(numbered) {
             Some(cue) => {
-                self.moved_by.insert(list, PlayheadMove::Operator);
-                self.move_playhead(list, Some(cue.id), cx);
+                self.put_playhead(list, Some(cue.id), cx);
             }
             None => cx.warn(EngineWarning::NumberNotFound { list, number }),
         }

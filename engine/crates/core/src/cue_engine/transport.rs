@@ -107,6 +107,7 @@ impl CueEngine {
     /// playhead goes back to its first cue, as when the workspace was opened. Priming the cue
     /// now standing by is the binary's job, as after any playhead move.
     pub(super) fn reset_all(&mut self, cx: &mut Ctx) {
+        self.went.clear();
         self.stop_all(StopHow::Cut, cx);
         if !self.slots.is_empty() {
             for tree in Self::trees(cx) {

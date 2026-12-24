@@ -259,6 +259,7 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
                 list: list(),
                 cue: c,
                 audition: false,
+                believed: true,
             },
         ),
         // Start/Pause Selected: items in selection order, one scheduling time.
@@ -315,6 +316,7 @@ fn audition_actions() -> Vec<(&'static str, TransportAction)> {
                 list,
                 cue,
                 audition,
+                believed: audition,
             },
         ),
         ("start", TransportAction::Start { cue, audition }),
@@ -4983,7 +4985,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 35;
+const ERROR_CODE_COUNT: usize = 36;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -5021,6 +5023,7 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::NotLetIn => 32,
         ErrorCode::NobodyAnswered => 33,
         ErrorCode::Cancelled => 34,
+        ErrorCode::AlreadyStarted => 35,
     }
 }
 
@@ -5564,6 +5567,7 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::NotLetIn,
         ErrorCode::NobodyAnswered,
         ErrorCode::Cancelled,
+        ErrorCode::AlreadyStarted,
     ]
 }
 
@@ -7139,6 +7143,7 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
                 list,
                 cue,
                 audition,
+                believed: audition,
             }
         }),
         Just(TransportAction::StopAll),

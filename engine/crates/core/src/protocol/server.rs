@@ -1222,6 +1222,8 @@ pub enum ErrorCode {
     ShowModeViewOnly,
     /// A start or a playhead move that took over a second to arrive.
     TooLate,
+    /// Somebody's GO was for that cue a moment ago (`go_from` with `believed`): nothing starts.
+    AlreadyStarted,
     /// The edit names a file that is not inside the show folder.
     FileOutsideShow,
     /// `join_show`: nothing at that address answers as a computer sharing a show. Of a joined

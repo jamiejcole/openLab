@@ -124,6 +124,8 @@ struct UnseenHead: Equatable {
 struct HeadAsked {
     let sent: Int
     let list: ModelID
+    /// The cue it puts the playhead on, where that is known.
+    let to: ModelID?
     /// A move: the operator who made it needs to be told of no unseen one up to this.
     let knows: Int?
     /// The runtime message that holds what it did.

@@ -110,6 +110,8 @@ pub struct CueEngine {
     ducks: BTreeMap<CueId, others::Duck>,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
+    /// What GOs on each list were for.
+    went: BTreeMap<CueListId, go::Went>,
     /// The cues the incoming event under way has started, or stopped by a list's second trigger
     /// (`event.rs`).
     event: Option<BTreeSet<CueId>>,
@@ -271,6 +273,7 @@ impl CueEngine {
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
             moved_by: BTreeMap::new(),
+            went: BTreeMap::new(),
             event: None,
             cart_left: 0,
             list_ducks: BTreeMap::new(),

@@ -1056,7 +1056,7 @@ mod fit_tests {
 }
 
 #[cfg(test)]
-pub(super) mod head_tests {
+pub(crate) mod head_tests {
     use openlab_core::protocol::{
         Delete, DocumentState, Mover, RuntimeChange, ServerMessage, Snapshot, TransportAction,
         Upsert,
@@ -1065,7 +1065,7 @@ pub(super) mod head_tests {
 
     use super::*;
 
-    pub(in crate::ui) fn workspace(list: CueListId) -> Workspace {
+    pub(crate) fn workspace(list: CueListId) -> Workspace {
         let id = uuid::Uuid::from_u128;
         Workspace::new_empty(
             WorkspaceId(id(1)),
@@ -1075,7 +1075,7 @@ pub(super) mod head_tests {
         )
     }
 
-    pub(in crate::ui) fn store(workspace: Workspace) -> Store {
+    pub(crate) fn store(workspace: Workspace) -> Store {
         Store::new(Snapshot {
             revision: 1,
             runtime_seq: 0,
@@ -1096,7 +1096,7 @@ pub(super) mod head_tests {
         })
     }
 
-    /// A list whose playhead stands on cue 1, as this app's store has it; what comes from the
+    /// A list whose playhead stands on cue 1, as this app's store has it, other people about; what comes from the
     /// engine and what is sent there, in the order the test says.
     struct Heads {
         store: Store,
@@ -1136,49 +1136,65 @@ pub(super) mod head_tests {
             })
         }
 
-        /// The cue a GO names at `now`; `None`: none, it is for what stands by.
-        fn names(&self, now: f64) -> Option<CueId> {
-            self.store.seen_head(Self::LIST, now).flatten()
+        /// The number of the cue a GO names at `now`; `None`: none, it is for what stands by.
+        fn names(&self, now: f64) -> Option<u128> {
+            match self.store.go_as(Self::LIST, false, now) {
+                Some(TransportAction::GoFrom { cue, .. }) => Some(cue.0.as_u128()),
+                Some(TransportAction::Go { .. }) => None,
+                other => panic!("{other:?}"),
+            }
         }
     }
 
     /// Another person's move, by itself or by a GO, is not known here until it was drawn a
     /// moment; one made here, or by nobody, surprises no one.
     #[test]
-    fn a_go_names_the_cue_drawn_after_another_persons_move_alone() {
+    fn a_go_names_the_cue_drawn_as_standing_by() {
         let mut heads = Heads::new();
         for by in [None, Some(Mover::You)] {
             heads.told(2, by);
-            assert_eq!(heads.names(0.0), None);
+            assert_eq!(heads.names(0.0), Some(2));
         }
         heads.told(3, Some(Mover::Person(0)));
-        assert_eq!(heads.names(0.0), Some(Heads::cue(2)));
+        assert_eq!(heads.names(0.0), Some(2));
         heads.store.heads_drawn(1.0);
-        assert_eq!(heads.names(1.2), Some(Heads::cue(2)));
-        assert_eq!(heads.names(1.4), Some(Heads::cue(3)), "seen by now");
-        heads.told(4, Some(Mover::You));
-        assert_eq!(heads.names(1.4), None);
+        assert_eq!(heads.names(1.2), Some(2));
+        assert_eq!(heads.names(1.4), Some(3), "seen by now");
+        heads.told(4, Some(Mover::Person(0)));
+        heads.store.head_chosen(Heads::LIST);
+        assert_eq!(heads.names(1.4), Some(4), "clicked");
     }
 
-    /// While a move of one's own is on its way a GO names none, whatever comes meanwhile; its
-    /// answer can overtake the change it made.
+    /// The last cue chosen here is meant, whatever comes while that is on its way; its answer can
+    /// overtake the change it made. After a GO or a step of one's own nobody knows here.
     #[test]
-    fn a_go_names_no_cue_while_a_move_of_ones_own_is_on_its_way() {
+    fn a_go_names_the_cue_chosen_last_and_none_after_a_go_or_a_step() {
         let mut heads = Heads::new();
+        heads.asks(3);
         let sent = heads.asks(4);
         heads.told(3, Some(Mover::Person(7)));
-        assert_eq!(heads.names(0.0), None);
+        assert_eq!(heads.names(0.0), Some(4));
+        let list = Heads::LIST;
+        for action in [
+            TransportAction::PlayheadNext { list },
+            heads.store.go_as(list, false, 0.0).unwrap(),
+        ] {
+            let after = heads.store.transport_sent(&action);
+            assert_eq!(heads.names(0.0), None);
+            heads.store.transport_answered(after, None);
+        }
+        heads.store.transport_answered(sent - 1, Some(heads.seq));
         heads.store.transport_answered(sent, Some(heads.seq + 1));
-        assert_eq!(heads.names(0.0), None, "answered, and not applied");
+        assert_eq!(heads.names(0.0), Some(4), "answered, and not applied");
         heads.told(4, Some(Mover::You));
-        assert_eq!(heads.names(0.0), None);
+        assert_eq!(heads.names(0.0), Some(4));
         // Another's after it is news again.
         heads.told(2, Some(Mover::Person(7)));
-        assert_eq!(heads.names(0.0), Some(Heads::cue(4)));
+        assert_eq!(heads.names(0.0), Some(4));
         // Put where it stands already: no change comes, and it is what the operator wants.
         let sent = heads.asks(2);
         heads.store.transport_answered(sent, Some(heads.seq));
-        assert_eq!(heads.names(0.0), None);
+        assert_eq!(heads.names(0.0), Some(2));
     }
 
     /// Refused, or lost with the link, it changed nothing: what is not known here still is not.
@@ -1187,9 +1203,9 @@ pub(super) mod head_tests {
         let mut heads = Heads::new();
         heads.told(3, Some(Mover::Person(7)));
         let sent = heads.asks(4);
-        assert_eq!(heads.names(0.0), None);
+        assert_eq!(heads.names(0.0), Some(4));
         heads.store.transport_answered(sent, None);
-        assert_eq!(heads.names(0.0), Some(Heads::cue(1)));
+        assert_eq!(heads.names(0.0), Some(1));
     }
 
     /// A cue asked for long ago, which GO has passed since, goes with the playhead's: the

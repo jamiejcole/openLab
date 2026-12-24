@@ -651,23 +651,39 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         unseenHeads[list] = moves
     }
 
-    /// The cue the operator last saw standing by in `list`, when another person moved the playhead last: a GO
-    /// names it, which alone decides. Nil while something this app asked for is on its way: that comes first,
-    /// and nobody here knows yet where it leads.
-    func seenHead(_ list: ModelID) -> UnseenHead? {
-        guard !headsAsked.contains(where: { $0.list == list }), let moves = unseenHeads[list] else { return nil }
+    /// The operator's GO on `list` as it is sent: beside other people it names the cue they believe stands by,
+    /// as somebody else may have moved the playhead, or pressed GO, as they did. Nil: none stands by for them,
+    /// and nothing is meant to start.
+    func go(on list: ModelID, audition: Bool) -> TransportAction? {
+        // With nobody else about there is nothing to mistake.
+        guard othersHere else { return .go(list: list, audition: audition) }
+        // What they asked for last comes first. Where a GO or a step leads nobody here knows yet: the engine
+        // works in order, so the GO is for what stands by after it.
+        if let asked = headsAsked.last(where: { $0.list == list }) {
+            guard let cue = asked.to else { return .go(list: list, audition: audition) }
+            return .goFrom(list: list, cue: cue, audition: audition, believed: true)
+        }
+        return seenHead(list).map { .goFrom(list: list, cue: $0, audition: audition, believed: true) }
+    }
+
+    /// The cue drawn as standing by in `list`, for as long as a new one needs to be seen after another person
+    /// moved the playhead.
+    func seenHead(_ list: ModelID) -> ModelID? {
         let now = uptime()
-        return moves.first { now < $0.until } ?? UnseenHead(from: playheads[list], until: now)
+        guard let unseen = unseenHeads[list]?.first(where: { now < $0.until }) else { return playheads[list] }
+        return unseen.from
     }
 
     /// A transport action goes to the engine, by its number.
     private func headAsked(_ sent: Int, _ action: TransportAction) {
         switch action {
-        case .go(let list, _), .goFrom(let list, _, _), .startList(let list):
-            headsAsked.append(HeadAsked(sent: sent, list: list, knows: nil))
-        case .setPlayhead(let list, _), .setPlayheadByNumber(let list, _), .playheadNext(let list),
+        case .go(let list, _), .goFrom(let list, _, _, _), .startList(let list):
+            headsAsked.append(HeadAsked(sent: sent, list: list, to: nil, knows: nil))
+        case .setPlayhead(let list, let cue):
+            headsAsked.append(HeadAsked(sent: sent, list: list, to: cue, knows: headNr))
+        case .setPlayheadByNumber(let list, _), .playheadNext(let list),
             .playheadPrevious(let list), .playheadNextSequence(let list), .playheadPreviousSequence(let list):
-            headsAsked.append(HeadAsked(sent: sent, list: list, knows: headNr))
+            headsAsked.append(HeadAsked(sent: sent, list: list, to: nil, knows: headNr))
         default: break
         }
     }

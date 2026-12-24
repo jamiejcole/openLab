@@ -2906,21 +2906,57 @@ fn lock_8_go_in_a_remote_window_beside_the_show_computers_moves() {
     pair.until_plays(&[4, 5]);
 }
 
-/// Both press GO for the cue that stands by, one a moment after the other → it plays, and the
-/// next one does not start under the second press.
+/// Both press GO for the cue that stands by, one a moment after the other → it plays once, though
+/// a second trigger would stop it, the next does not start, and the second is told why.
 #[test]
 fn lock_9_two_who_press_go_for_one_cue_start_one() {
     let mut pair = Pair::following();
+    pair.booth.edit(Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::SecondTrigger {
+            value: openlab_core::SecondTrigger::HardStop,
+        },
+    });
     pair.booth.key_unanswered(NONE, Key::Space);
     pair.laptop
         .until("the news", |l| head(l) == Some(cue_id(2)));
     pair.laptop.key_unanswered(NONE, Key::Space);
-    pair.until("it is done", |b, l| {
-        l.h.state().client.waiting() == 0 && head(b) == Some(cue_id(2))
+    pair.until("it is told", |_, l| {
+        l.strip() == refused(ErrorCode::AlreadyStarted)
     });
     pair.until_plays(&[1]);
+    assert_eq!(head(&pair.booth), Some(cue_id(2)));
+    // The other way round it is said in the show computer's footer.
+    pair.laptop.h.run_steps(30);
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    pair.booth.until("the news", |b| head(b) == Some(cue_id(3)));
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.until("it is told", |b, _| {
+        b.shows(&refused(ErrorCode::AlreadyStarted))
+    });
+    pair.until_plays(&[1, 2]);
     // Whoever pressed goes on at once.
+    pair.booth.h.run_steps(30);
     pair.booth.key_unanswered(NONE, Key::Space);
     pair.booth.key_unanswered(NONE, Key::Space);
-    pair.until_plays(&[1, 2, 3]);
+    pair.until_plays(&[1, 2, 3, 4]);
+}
+
+/// A remote window shows cue 4 standing by; the show computer's operator moves to 3, and the news
+/// is on its way as GO is pressed there → 4 plays.
+#[test]
+fn lock_10_go_names_the_cue_shown_when_the_news_of_a_move_is_on_its_way() {
+    let mut pair = Pair::following();
+    pair.head_from_laptop(4);
+    pair.until("it stands by there", |_, l| head(l) == Some(cue_id(4)));
+    pair.laptop.settle();
+    let held = pair.laptop.pause_engine();
+    let row = pair.booth.row("3 \u{b7} cue 3").center();
+    pair.booth.click_at(row, NONE);
+    pair.booth
+        .until("Booth's move", |b| head(b) == Some(cue_id(3)));
+    assert_eq!(head(&pair.laptop), Some(cue_id(4)));
+    pair.laptop.key_unanswered(NONE, Key::Space);
+    drop(held);
+    pair.until_plays(&[4]);
 }
