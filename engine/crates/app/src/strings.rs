@@ -428,6 +428,7 @@ pub fn action(action: Action) -> &'static str {
         Action::AuditionGo => "Audition GO",
         Action::AuditionPreview => "Audition Preview",
         Action::AlwaysAudition => menu::ALWAYS_AUDITION,
+        Action::FollowSelection => collab::FOLLOW,
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",

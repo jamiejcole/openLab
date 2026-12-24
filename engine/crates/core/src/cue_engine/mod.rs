@@ -114,6 +114,8 @@ pub struct CueEngine {
     patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
+    /// The number of the last change of any playhead.
+    head_rev: u64,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
     /// The cues the incoming event under way has started, or stopped by a list's second trigger
@@ -288,6 +290,7 @@ impl CueEngine {
             marks_near: playlist_mark::MarksNear::default(),
             patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
+            head_rev: config.heads_from,
             moved_by: BTreeMap::new(),
             event: None,
             cart_left: 0,

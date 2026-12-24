@@ -403,6 +403,10 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
     /// arrive while one is on its way are folded into the latest.
     private func dragged(_ i: Int, _ w: RegionWarp, moved: (from: CGPoint, to: CGPoint)?, final: Bool) {
         guard shown.indices.contains(i) else { return }
+        // Another computer's show may only be looked at.
+        if let code = editor.store.editRefusal {
+            return editor.refuse(EngineError.engine(code: code, message: "").detailText)
+        }
         let region = shown[i]
         if dragKey == nil {
             dragCounter += 1

@@ -425,7 +425,7 @@ fn perceived(
         while let Ok(m) = replies.try_recv() {
             answered += usize::from(matches!(m, ServerMessage::Result { .. }));
         }
-        if let Ok(JoinAnswer::Joined(line, feed)) = joins.try_recv() {
+        if let Ok(JoinAnswer::Joined(line, feed)) = joins.answer.try_recv() {
             desk = Some((line, feed));
         }
         while let Some(out) = desk.as_mut().and_then(|(_, feed)| feed.try_next()) {

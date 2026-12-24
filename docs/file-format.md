@@ -216,7 +216,7 @@ Windows absolute paths written with backslashes (`C:\Show\a.wav`, `\\server\shar
 converted to forward slashes on load. Any other backslash is kept as part of a file name, because
 macOS allows it (`"sfx/Door\\Slam.wav"` in JSON is the file `Door\Slam.wav`).
 
-openLab writes the paths it creates in Unicode NFC (macOS reports names decomposed). Storing a path relative is literal: a path whose folders differ from the show folder's only in case or Unicode form stays absolute. The cost is only an absolute path where a relative one would have worked, never a relative path naming another file. Matching two spellings of one file (Relink, telling whether two show paths are one file) ignores NFC/NFD, case and `.`/`..`. A native Windows relative path (`media\a.wav`) becomes forward slashes when created; paths already in a file are read as written. Algorithms: skill `media-files`, `persistence`.
+openLab writes the paths it creates in Unicode NFC (macOS reports names decomposed), but for a file chosen from another computer that only its decomposed name opens; a relative path keeps the form it has, when it is sent back and when the show is saved elsewhere. Storing a path relative is literal: a path whose folders differ from the show folder's only in case or Unicode form stays absolute. The cost is only an absolute path where a relative one would have worked, never a relative path naming another file. Matching two spellings of one file (Relink, telling whether two show paths are one file) ignores NFC/NFD, case and `.`/`..`. A native Windows relative path (`media\a.wav`) becomes forward slashes when created; paths already in a file are read as written. Algorithms: skill `media-files`, `persistence`.
 
 ### 4.4 Output patches
 

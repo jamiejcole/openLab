@@ -51,6 +51,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var timecodeSerial = 0
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
+    /// The pictures of another computer's files.
+    let remoteStills = RemoteStills()
     let cueListView = CueListInspectorView()
     /// The notes being shown: the list's own while one is.
     var shownNotes: NotesTextView { shownCueList == nil ? notesView : cueListView.notesView }
@@ -78,6 +80,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     private var inputsRedrawSub: AnyCancellable?
     /// A list's Timecode tab follows what the list reads and the sources this Mac has.
     private var timecodeSub: AnyCancellable?
+    private var remoteSub: AnyCancellable?
     /// The Timecode tab's status button: the app opens the Timecode Status window.
     var onShowTimecodeStatus: (() -> Void)?
     var patchReading: Task<Void, Never>?
@@ -853,6 +856,16 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 }
             }
         }
+        // The picture of another computer's file waits for the link and for the show to leave Show Mode.
+        remoteSub = store.$remote.map { _ in () }.merge(with: store.$document.map { _ in () })
+            .dropFirst().sink { [weak self] _ in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.store.isRemote else { return }
+                        self.loadGeometryPicture()
+                    }
+                }
+            }
         // A MIDI cue's patch menu lists this Mac's outputs, and its red line says why it cannot send.
         midiRedrawSub = store.$midiDevices.map { _ in () }.merge(with: store.$problems.map { _ in () })
             .dropFirst().sink { [weak self] _ in

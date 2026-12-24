@@ -305,6 +305,7 @@ impl CueEngine {
         let Some(cue) = path.last().and_then(|&(level, index)| level.get(index)) else {
             return Err(GoIgnoredReason::NoCue);
         };
+        let before = self.head_rev;
         // A GO standing on a skipped cue starts nothing: the playhead moves on to the next cue
         // that is there, which this GO does not start (QLab 5.6.5, measured). With none left the
         // GO is ignored as past the end of the list. So in every state of the cue: one still
@@ -319,7 +320,9 @@ impl CueEngine {
                 .last()
                 .and_then(|&(level, index)| level.get(index))
                 .map(|c| c.id);
+            let skipped = cue.id;
             self.move_playhead_after(list, next, None, cx);
+            self.note_go(list, skipped, route, before, cx);
             if route == Route::Show {
                 self.auto_load_at_playhead(list, cx);
             }
@@ -354,6 +357,7 @@ impl CueEngine {
         // (Not by the show's own GO on the group: what an earlier run of it fired is forgotten.)
         let gone = (route == Route::Show).then_some(cue.id);
         self.move_playhead_after(list, next, gone, cx);
+        self.note_go(list, cue.id, route, before, cx);
         // A cue loaded ahead is loaded for the show: an audition's GO leaves it be.
         if route == Route::Show {
             self.auto_load_at_playhead(list, cx);
@@ -375,10 +379,7 @@ impl CueEngine {
             .unwrap_or_else(|| tree.list_order(list));
         let (edited, moved) = playhead.follow(&old, playhead::positions(cues));
         if moved {
-            cx.out.push(Action::PlayheadChanged {
-                list,
-                cue: playhead.cue,
-            });
+            self.playhead_changed(list, cx);
         }
         // (Also when the order is the same: a cue moved into the group just before it.)
         self.forget_continues(cx.ws, list, None);

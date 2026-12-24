@@ -49,6 +49,8 @@ pub const SERVER_TYPES: &[&str] = &[
     "error",
     "collaboration",
     "remote_show",
+    "join_waiting",
+    "selections",
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -236,6 +238,18 @@ pub enum ServerMessage {
     RemoteShow {
         state: Box<RemoteShowState>,
     },
+    /// To the connections bound to a workspace several computers are on (NET-06): which cues each
+    /// of the others has selected. After every snapshot, and when it changes; replaces the
+    /// previous one. The show computer's own app is sent its own entry too, a guest never.
+    Selections {
+        people: Vec<PersonSelection>,
+    },
+    /// To the connection whose `join_show` `join` is under way: its code was right, and the
+    /// operator of the show computer `host` is asked whether to let this computer in.
+    JoinWaiting {
+        join: RequestId,
+        host: String,
+    },
 }
 
 /// Who may join a workspace from another computer (NET-06). The rights and the list are this
@@ -255,6 +269,37 @@ pub struct CollaborationState {
     pub code: Option<JoinCode>,
     /// Every computer that has joined a show here and was not forgotten, by name.
     pub guests: Vec<GuestEntry>,
+    /// Whether a new computer waits to be let in (`set_ask_first`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_first: bool,
+    /// The computers that wait for `answer_guest` to join this show, the first first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asking: Vec<AskingGuest>,
+}
+
+/// The cues one person on a show has selected; who has none is not listed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonSelection {
+    /// The same for as long as that computer is joined; 0: the show computer.
+    pub person: u64,
+    /// The computer's name; absent: it is the show computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Which colour stands for it, the same on every computer: 0 the show computer's, the others'
+    /// from 1, the lowest nobody has.
+    pub colour: u8,
+    /// Those of the show, at most [`MAX_SHOWN_SELECTION`](super::MAX_SHOWN_SELECTION).
+    pub cues: Vec<CueId>,
+}
+
+/// A computer that gave the right code and waits to be let in. Nothing of it is kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskingGuest {
+    /// What `answer_guest` names.
+    pub key: crate::CollabKey,
+    /// The name it gave itself.
+    pub name: String,
+    pub address: String,
 }
 
 /// The join code now, good for one computer.
@@ -288,6 +333,10 @@ pub struct RemoteShowState {
     /// What this computer may do now. Edit and Control are off while the show is in Show Mode
     /// (`document.show_mode` says so) and while the link is not `connected`.
     pub rights: crate::CollabRights,
+    /// What it was given, where that is more: Show Mode has not taken it away for good. Absent
+    /// while the link is not `connected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub given: Option<crate::CollabRights>,
     pub link: RemoteLink,
 }
 
@@ -507,9 +556,18 @@ pub enum ResultData {
     /// `join_show` reached a computer that shares several shows, and joined none: send it again
     /// with a `workspace`. The code is used by then and is not needed again.
     SharedShows { shows: Vec<SharedShow> },
+    /// Answer to `list_show_files`. Boxed, as the reports are.
+    ShowFiles(Box<crate::ShowFiles>),
+    /// Answer to `cue_still`.
+    CueStill(Box<crate::StillPiece>),
     /// Answer to `list_hosts`: the computers whose shows this one has joined, the latest first.
     Hosts {
         hosts: Vec<crate::settings::CollabHost>,
+    },
+    /// Answer to `find_shows`.
+    FoundShows {
+        shows: Vec<crate::FoundShow>,
+        state: crate::FindState,
     },
 }
 
@@ -1168,6 +1226,11 @@ pub enum ErrorCode {
     ShowModeViewOnly,
     /// A start or a playhead move that took over a second to arrive.
     TooLate,
+    /// `go_seen`: a GO was for that cue since it was seen to stand by; nothing starts.
+    AlreadyStarted,
+    /// `go_seen`: the cue seen to stand by cannot be gone to any more, or it is not known what
+    /// came since; nothing starts.
+    GoOutdated,
     /// The edit names a file that is not inside the show folder.
     FileOutsideShow,
     /// `join_show`: nothing at that address answers as a computer sharing a show. Of a joined
@@ -1177,6 +1240,12 @@ pub enum ErrorCode {
     WrongCode,
     /// `join_show`: the show computer does not know this one, and no code was given.
     CodeNeeded,
+    /// `join_show`: the show computer's operator turned this computer away.
+    NotLetIn,
+    /// `join_show`: the operator did not answer in time. That is no yes, and no no either.
+    NobodyAnswered,
+    /// `join_show`: `cancel_join` gave it up.
+    Cancelled,
     /// `join_show`: too many wrong codes from here; wait and try again.
     JoinLocked,
     /// `join_show`: another computer than the one joined before answers at that address.
@@ -1389,6 +1458,8 @@ pub struct PlaylistNextEntry {
 pub struct PlayheadEntry {
     pub list: CueListId,
     pub cue: Option<CueId>,
+    /// The number of the change that put it there.
+    pub rev: u64,
 }
 
 /// Seconds. `remaining` is `null` when there is no end (an infinite loop, a cue waiting for a
@@ -1575,6 +1646,8 @@ impl ServerMessage {
             Self::Error { .. } => "error",
             Self::Collaboration { .. } => "collaboration",
             Self::RemoteShow { .. } => "remote_show",
+            Self::JoinWaiting { .. } => "join_waiting",
+            Self::Selections { .. } => "selections",
         }
     }
 }

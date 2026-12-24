@@ -394,6 +394,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         if let shown = playheads[list] { heads.insert(shown) }
         if let engine = engineHeads[list] { heads.insert(engine) }
         playheads[list] = engineHeads[list]
+        // Another person's move held back until now is drawn from now.
+        for at in (unseenHeads[list] ?? []).indices {
+            unseenHeads[list]?[at].until = uptime() + UnseenHead.seenAfter
+        }
         return heads
     }
 
@@ -432,7 +436,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         // The active one first, so that a show with more lists than can be named keeps it.
         let sorted = lists.filter { $0 == activeList } + lists.filter { $0 != activeList }
         standbyBefore = Standby(
-            playheads: sorted.prefix(Standby.maxLists).map { PlayheadEntry(list: $0, cue: playheads[$0]) },
+            playheads: sorted.prefix(Standby.maxLists).map { StandbyHead(list: $0, cue: playheads[$0]) },
             activeList: activeList, lastHeardMs: lastHeardMs)
         goListBefore = goList
     }
@@ -461,18 +465,22 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return seq > chosenAtSeq && setGoList(list)
     }
 
-    private func beginTransport() -> Int {
+    private func beginTransport(_ action: TransportAction) -> Int {
         transportsSent += 1
         transportsOpen.insert(transportsSent)
+        headAsked(transportsSent, action)
         return transportsSent
     }
 
     private func endTransport(_ sent: Int, _ result: Result<OkBody, EngineError>) {
         transportsOpen.remove(sent)
+        var carriedOut: UInt64?
         if case .success(let ok) = result, case .transport(let seq)? = ok.data {
+            carriedOut = seq
             answeredTransportSeq = max(answeredTransportSeq, seq)
             if sent <= chosenAfter { chosenAtSeq = max(chosenAtSeq, seq) }
         }
+        headAnswered(.transport(sent), seq: carriedOut)
         guard let held = heldActive, !choiceUnsettled else { return }
         heldActive = nil
         if held.seq > chosenAtSeq, setGoList(held.list) { changes.send(.runtime(cues: [], playheads: [])) }
@@ -480,7 +488,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     @discardableResult
     func transport(_ action: TransportAction) async -> Result<OkBody, EngineError> {
-        let sent = beginTransport()
+        let sent = beginTransport(action)
         let result = await client.send { .transport(id: $0, action) }
         endTransport(sent, result)
         return result
@@ -496,13 +504,16 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         let (answers, answer) = AsyncStream.makeStream(of: [Result<OkBody, EngineError>].self)
         // Counted from the press, not from its turn: a list the operator goes to while it waits is a later
         // choice than what it fires (`goTo`).
-        let sent = actions.map { _ in beginTransport() }
+        let sent = actions.map(beginTransport)
         let end: (Bool) -> Void = { [self] goes in
             guard goes else {
                 for id in sent { endTransport(id, .failure(.notConnected)) }
                 return answer.finish()
             }
-            client.sendAllNow(actions.map { action in { .transport(id: $0, action) } }) { [self] results in
+            let messages: [(UInt64) -> ClientMessage] = actions.map { action in
+                { .transport(id: $0, action) }
+            }
+            client.sendAllNow(messages) { [self] results in
                 for (id, result) in zip(sent, results) { endTransport(id, result) }
                 answer.yield(results)
                 answer.finish()
@@ -578,6 +589,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     func searchMissingFiles(in folder: String) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .relink(folder: folder, preview: true)) }
     }
+    /// NET-06: the files in another computer's show folder that a cue of `kind` plays. `cut`: there are more.
+    func listShowFiles(kind: String) async -> Result<(files: [String], cut: Bool), EngineError> {
+        switch await client.send({ .request(id: $0, .listShowFiles(kind: kind)) }) {
+        case .success(let ok):
+            guard case .showFiles(let files, let cut)? = ok.data else { return .success((files: [], cut: false)) }
+            return .success((files: files, cut: cut))
+        case .failure(let e): return .failure(e)
+        }
+    }
     /// WS-04: copies every file the cues target that is not in the show folder into it. Answered as
     /// the copy starts; `copyingMedia` and `mediaCopied` follow it (the engine refuses a second
     /// while one runs).
@@ -647,6 +667,150 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// window to say.
     let refused = PassthroughSubject<RemoteRefusal, Never>()
 
+    /// What the others on the show have selected, by cue, the show computer's operator first.
+    private(set) var othersAt: [ModelID: [Other]] = [:]
+    /// Somebody came or went, or selected something else: the cues to draw again.
+    let othersChanged = PassthroughSubject<Set<ModelID>, Never>()
+    /// The selection of one of this workspace's lists may have changed.
+    let selectionMoved = PassthroughSubject<Void, Never>()
+    /// Another computer's show: the playhead follows what is selected here, and it the playhead, while
+    /// Control allows it. Of this window alone, never kept.
+    private(set) var followsHere = false
+    /// Playheads another computer moved and the operator may not have seen move, the first first.
+    private var unseenHeads: [ModelID: [UnseenHead]] = [:]
+    /// The number of the change that put each playhead where the engine last reported it.
+    private var headRevs: [ModelID: UInt64] = [:]
+    /// What this app sent that may move a playhead and is not known to be carried out.
+    private var headsAsked: [HeadAsked] = []
+    /// What this app sent, from the first that is not known to be carried out, with the runtime message that
+    /// holds what it did (0: none, it was refused).
+    private var pressesSent: [(press: HeadPress, answered: UInt64?)] = []
+    /// Seconds since the Mac started (tests: the clock they move).
+    var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+
+    private func setOthers(_ people: [PersonSelection]) {
+        var now: [ModelID: [Other]] = [:]
+        for person in people {
+            // The show computer's operator is this one in a show of ours.
+            guard let name = person.name ?? remote?.host else { continue }
+            for cue in person.cues { now[cue, default: []].append(Other(colour: person.colour, name: name)) }
+        }
+        let was = othersAt
+        othersAt = now
+        othersChanged.send(Set(was.keys).union(now.keys).filter { was[$0] != now[$0] })
+    }
+
+    func setFollowsHere(_ on: Bool) {
+        guard on != followsHere else { return }
+        followsHere = on
+        rightsChanged.send()
+    }
+
+    /// Following ends with the right to run cues or the link, and has to be chosen again: nothing that comes
+    /// back by itself moves a show's playhead. In Show Mode it rests.
+    func endFollowing() {
+        // By what was given: Show Mode and the rights in force are told one after the other.
+        guard isLinkDown || (remote?.given ?? remote?.rights)?.control != true else { return }
+        followsHere = false
+    }
+
+    /// The playhead of `list` is about to go elsewhere, by whose action.
+    private func headMoves(_ list: ModelID, by: HeadMover?) {
+        guard case .person? = by else {
+            unseenHeads[list] = nil
+            return
+        }
+        let now = uptime()
+        var moves = (unseenHeads[list] ?? []).filter { now < $0.until }
+        moves.append(
+            UnseenHead(from: engineHeads[list], since: headRevs[list] ?? 0, until: now + UnseenHead.seenAfter))
+        unseenHeads[list] = moves
+    }
+
+    /// The operator's GO on `list` as it is sent: beside other people it says what they see standing by, as
+    /// somebody else may have moved the playhead, or pressed GO, as they did, and how much of what they pressed
+    /// before is not known here to be done: the engine knows what that did. Nil: a step before it was refused,
+    /// so nobody can say what it is for, and it is not sent.
+    func go(on list: ModelID, audition: Bool) -> TransportAction? {
+        // With nobody else about there is nothing to mistake.
+        guard othersHere else { return .go(list: list, audition: audition) }
+        guard lastAsked(list)?.lost != true else { return nil }
+        let (cue, rev) = headShown(list)
+        return .goSeen(
+            list: list, cue: cue, rev: rev, pending: UInt32(clamping: pressesSent.count), audition: audition)
+    }
+
+    /// The cue a step of the playhead goes from: the one the operator put it on last, or saw it on. Unknown: a
+    /// GO of theirs, or a cue started, is on its way.
+    func stepFrom(_ list: ModelID) -> HeadLeaves { lastAsked(list)?.leaves ?? .known(headShown(list).cue) }
+
+    /// Where the playhead of `list` was put last here, if the engine has not said yet that it is there.
+    func headOnItsWay(_ list: ModelID) -> HeadLeaves? { lastAsked(list)?.leaves }
+
+    /// A step from where nobody knows was refused: so is what the operator presses next for it.
+    func loseHead(_ list: ModelID) {
+        guard let at = headsAsked.lastIndex(where: { $0.list == list }) else { return }
+        headsAsked[at].lost = true
+    }
+
+    private func lastAsked(_ list: ModelID) -> HeadAsked? { headsAsked.last { $0.list == list } }
+
+    /// The playhead of `list` as the operator has seen it, and the number of the change that put it there: one
+    /// another person made takes a moment to be seen.
+    private func headShown(_ list: ModelID) -> (cue: ModelID?, rev: UInt64) {
+        let now = uptime()
+        if let unseen = unseenHeads[list]?.first(where: { now < $0.until }) { return (unseen.from, unseen.since) }
+        return (engineHeads[list], headRevs[list] ?? 0)
+    }
+
+    /// A transport action is on its way to the engine, by its number.
+    private func headAsked(_ sent: Int, _ action: TransportAction) {
+        var heads: [(list: ModelID, leaves: HeadLeaves)] = []
+        switch action {
+        case .setPlayhead(let list, let cue): heads = [(list, .known(cue))]
+        case .resetAll: heads = headsLeft { .known($0.cues.first?.id) }
+        default: if action.starts { heads = headsLeft { _ in .unknown } }
+        }
+        headsGo(.transport(sent), heads)
+    }
+
+    /// A cue hotkey is on its way to the engine, by its number.
+    func hotkeyAsked(_ nr: Int) { headsGo(.hotkey(nr), headsLeft { _ in .unknown }) }
+
+    /// Whatever starts may go to a cue of any list; which, only the engine knows.
+    private func headsLeft(_ leaves: (CueList) -> HeadLeaves) -> [(list: ModelID, leaves: HeadLeaves)] {
+        (model?.cueLists ?? []).filter { !$0.isCart }.map { ($0.id, leaves($0)) }
+    }
+
+    private func headsGo(_ press: HeadPress, _ heads: [(list: ModelID, leaves: HeadLeaves)]) {
+        pressesSent.append((press: press, answered: nil))
+        headsAsked += heads.map { HeadAsked(press: press, list: $0.list, leaves: $0.leaves) }
+    }
+
+    /// The engine answered: `seq` names the runtime message that holds what the press did; nil: it was refused
+    /// or never got there.
+    func headAnswered(_ press: HeadPress, seq: UInt64?) {
+        if let seq {
+            for at in headsAsked.indices where headsAsked[at].press == press { headsAsked[at].answered = seq }
+        } else {
+            headsAsked.removeAll { $0.press == press }
+        }
+        for at in pressesSent.indices where pressesSent[at].press == press { pressesSent[at].answered = seq ?? 0 }
+        settleHeads()
+    }
+
+    /// Lets go of what was carried out and is applied here.
+    private func settleHeads() {
+        // The engine counts back from the GO, so one refused stays as long as one before it does.
+        while let seq = pressesSent.first?.answered, seq <= runtimeSeq { pressesSent.removeFirst() }
+        headsAsked.removeAll { asked in asked.answered.map { $0 <= runtimeSeq } ?? false }
+    }
+
+    /// Tells the others on the show what is selected here.
+    func tellSelection(_ cues: [ModelID]) async {
+        _ = await client.send { .request(id: $0, .setSelection(cues: cues)) }
+    }
+
     /// The show is another computer's. Its requests wait as long as the engine's link to that computer
     /// does: a slow one is no sign that our engine is gone.
     func markJoined() {
@@ -667,9 +831,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     /// Asks who may join; later changes come by themselves.
     func refreshCollaboration() async -> EngineError? {
+        guard !isRemote else { return nil }  // who may join there is that computer's
         switch await client.send({ .request(id: $0, .collaboration) }) {
         case .success(let ok):
-            if case .collaboration(let state)? = ok.data { collaboration = state }
+            if case .collaboration(let state)? = ok.data {
+                collaboration = state
+                othersChanged.send([])
+            }
             return nil
         case .failure(let e): return e
         }
@@ -678,6 +846,19 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Lets other computers join this show, or lets all of them go.
     func setSharing(_ on: Bool) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setSharing(on: on)) }
+    }
+
+    /// Whether a new computer waits until it is let in.
+    func setAskFirst(_ on: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setAskFirst(on: on)) }
+    }
+
+    /// Lets a computer that waits in with `rights`; nil turns it away. One that is not waiting any more is no
+    /// failure: the question went with it.
+    func answerGuest(_ key: String, _ rights: CollabRights?) async -> Result<OkBody, EngineError> {
+        let result = await client.send { .request(id: $0, .answerGuest(key: key, rights: rights)) }
+        if case .failure(.engine(.notFound, _)) = result { return .success(OkBody()) }
+        return result
     }
 
     func setGuestRights(_ key: String, _ rights: RightsChange) async -> Result<OkBody, EngineError> {
@@ -842,8 +1023,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// This Mac's audio devices. In another computer's show they are not asked for: that show never plays on them.
     func listDevices() async -> Result<OkBody, EngineError> {
-        await client.send { .request(id: $0, .listDevices) }
+        guard !isRemote else { return .failure(.engine(code: .hostOnly, message: "")) }
+        return await client.send { .request(id: $0, .listDevices) }
     }
 
     /// The port this workspace listens on for OSC and whether it is open.
@@ -923,12 +1106,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             return applyRuntime(seq: seq, changes: changes)
         case .document(let d):
             let engineChanged = d.showMode != (document?.showMode ?? false)
+            // Another computer's show got a folder with its first save: files can be chosen.
+            let folderChanged = (d.path == nil) != (document?.path == nil)
             document = d
             if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             if alwaysAuditionUnanswered == 0, d.alwaysAudition != alwaysAudition { alwaysAudition = d.alwaysAudition }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
-            if engineChanged, isRemote { rightsChanged.send() }
+            if engineChanged || folderChanged, isRemote { rightsChanged.send() }
         case .progress(let items, let w, let moved):
             let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
             if patchLevels != livePatchLevels { livePatchLevels = patchLevels }
@@ -1006,11 +1191,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             setMidiDevices(inputs: inputs, outputs: outputs)
         case .inputDevices(let devices, let access):
             setInputDevices(devices, access: access)
-        case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
+        case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial, .joinWaiting:
             // These belong to the client or session.
             break
         case .collaboration(let state):
             collaboration = state
+            othersChanged.send([])
+        case .selections(let people): setOthers(people)
         case .remoteShow(let state):
             markJoined()
             guard state != remote else { break }
@@ -1036,6 +1223,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         livePatchLevels = [:]
         playheads = Dictionary(s.playheads.compactMap { e in e.cue.map { (e.list, $0) } }, uniquingKeysWith: { $1 })
         engineHeads = playheads
+        headRevs = Dictionary(s.playheads.map { ($0.list, $0.rev) }, uniquingKeysWith: { $1 })
+        unseenHeads = [:]
+        // One answered is in the snapshot.
+        headsAsked.removeAll { $0.answered != nil }
+        for at in pressesSent.indices where pressesSent[at].answered != nil { pressesSent[at].answered = 0 }
+        settleHeads()
         movesInFlight = [:]
         answeredSeq = [:]
         settleAt = [:]
@@ -1246,8 +1439,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .groupWarning(let group, let on):
                 if on { groupWarnings.insert(group) } else { groupWarnings.remove(group) }
                 cues.insert(group)
-            case .playhead(let list, let cue, let active):
+            case .playhead(let list, let cue, let rev, let active, let by):
+                headMoves(list, by: by)
                 engineHeads[list] = cue
+                headRevs[list] = rev
                 if active, takeActive(list, seq: seq) { goMoved = true }
                 // While a move is unanswered, or answered with its echo still to come, the head shown
                 // ahead stays (an earlier move's echo must not pull it back); the settle reconciles.
@@ -1319,6 +1514,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             settleAt[list] = nil
             if let moved = reconcilePlayhead(list: list) { heads.formUnion(moved) }
         }
+        settleHeads()
         // A refusal to start a broken cue is past once the cue can play again: a later break
         // counts its own refusals afresh. The show log keeps every one.
         let playable = cues.filter { problems[$0] == nil && cueStates[$0]?.reason == nil }

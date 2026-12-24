@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 67,
+  "id": 68,
   "request": {
     "type": "restore_device",
     "device": "openlab:virtual-2"

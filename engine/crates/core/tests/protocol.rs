@@ -60,6 +60,10 @@ fn workspace_id(n: u128) -> WorkspaceId {
     WorkspaceId(uuid::Uuid::from_u128(n))
 }
 
+fn cue_id(n: u128) -> CueId {
+    CueId(uuid::Uuid::from_u128(n))
+}
+
 fn rid(n: u64) -> RequestId {
     RequestId(n)
 }
@@ -127,6 +131,7 @@ fn snapshot() -> Snapshot {
         playheads: vec![PlayheadEntry {
             list: list(),
             cue: Some(cue_id(11)),
+            rev: 7,
         }],
         active_list: Some(list()),
         previewing: vec![cue_id(10)],
@@ -312,6 +317,16 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             "list_trigger_released",
             TransportAction::ListTriggerReleased { list: list() },
         ),
+        (
+            "go_seen",
+            TransportAction::GoSeen {
+                list: list(),
+                cue: Some(c),
+                rev: 7,
+                pending: 0,
+                audition: false,
+            },
+        ),
     ]
 }
 
@@ -325,6 +340,16 @@ fn audition_actions() -> Vec<(&'static str, TransportAction)> {
             TransportAction::GoFrom {
                 list,
                 cue,
+                audition,
+            },
+        ),
+        (
+            "go_seen",
+            TransportAction::GoSeen {
+                list,
+                cue: None,
+                rev: 7,
+                pending: 2,
                 audition,
             },
         ),
@@ -702,11 +727,27 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         ("forget_guest", Request::ForgetGuest { key: collab_key(1) }),
         (
+            "set_selection",
+            Request::SetSelection {
+                cues: vec![cue_id(1), cue_id(2)],
+            },
+        ),
+        ("set_ask_first", Request::SetAskFirst { on: false }),
+        (
+            "answer_guest",
+            Request::AnswerGuest {
+                key: collab_key(4),
+                rights: Some(NEW_GUEST_RIGHTS),
+            },
+        ),
+        ("cancel_join", Request::CancelJoin { join: rid(7) }),
+        (
             "join_show",
             Request::JoinShow {
                 address: "192.0.2.10".into(),
                 code: CollabCode::parse("7KQ2M9XTB4"),
                 workspace: None,
+                found: None,
             },
         ),
         ("list_hosts", Request::ListHosts),
@@ -722,6 +763,21 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 every: false,
             },
         ),
+        ("find_shows", Request::FindShows),
+        (
+            "list_show_files",
+            Request::ListShowFiles {
+                kind: ShowFileKind::Audio,
+            },
+        ),
+        (
+            "cue_still",
+            Request::CueStill {
+                cue: cue_id(1),
+                have: Some("00112233445566778899aabbccddeeff".into()),
+                from: 0,
+            },
+        ),
     ]
 }
 
@@ -733,11 +789,11 @@ fn collab_key(n: u8) -> CollabKey {
 fn standby() -> Standby {
     Standby {
         playheads: vec![
-            PlayheadEntry {
+            StandbyHead {
                 list: list_id(1),
                 cue: Some(cue_id(2)),
             },
-            PlayheadEntry {
+            StandbyHead {
                 list: list_id(2),
                 cue: None,
             },
@@ -750,6 +806,14 @@ fn standby() -> Standby {
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
 fn request_variants() -> Vec<(&'static str, Request)> {
     vec![
+        (
+            "cue_still_next",
+            Request::CueStill {
+                cue: cue_id(1),
+                have: None,
+                from: 12_000,
+            },
+        ),
         (
             "open_restore",
             Request::Open {
@@ -834,6 +898,16 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 address: "booth.local:53101".into(),
                 code: None,
                 workspace: Some(workspace_id(7)),
+                found: None,
+            },
+        ),
+        (
+            "join_show_found",
+            Request::JoinShow {
+                address: "192.0.2.10".into(),
+                code: None,
+                workspace: None,
+                found: Some(ShowTag::from_bytes([7; ShowTag::BYTES])),
             },
         ),
         (
@@ -1977,6 +2051,32 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "selections",
+        server(ServerMessage::Selections {
+            people: vec![
+                PersonSelection {
+                    person: 0,
+                    name: None,
+                    colour: 0,
+                    cues: vec![cue_id(2)],
+                },
+                PersonSelection {
+                    person: 3,
+                    name: Some("Front of house".into()),
+                    colour: 1,
+                    cues: vec![cue_id(1), cue_id(2)],
+                },
+            ],
+        }),
+    );
+    add(
+        "join_waiting",
+        server(ServerMessage::JoinWaiting {
+            join: rid(7),
+            host: "Booth".into(),
+        }),
+    );
+    add(
         "result_collaboration",
         server(ServerMessage::Result {
             id: rid(3),
@@ -2049,6 +2149,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     host: "Booth".into(),
                     address: "192.0.2.10".into(),
                     rights: NEW_GUEST_RIGHTS,
+                    given: (name == "remote_show").then_some(CollabRights::ALL),
                     link,
                 }),
             }),
@@ -2070,6 +2171,40 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_show_files",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::ShowFiles(Box::new(ShowFiles {
+                    files: vec!["rain.wav".into(), "act 2/thunder.aif".into()],
+                    cut: true,
+                }))),
+            }),
+        }),
+    );
+    for (name, pixels) in [
+        ("result_cue_still", "/wAA/wAAgIA="),
+        ("result_cue_still_same", ""),
+    ] {
+        add(
+            name,
+            server(ServerMessage::Result {
+                id: rid(3),
+                outcome: Outcome::Ok(OkBody {
+                    revision: None,
+                    data: Some(ResultData::CueStill(Box::new(StillPiece {
+                        still: "00112233445566778899aabbccddeeff".into(),
+                        width: 2,
+                        height: 1,
+                        from: 0,
+                        pixels: pixels.into(),
+                    }))),
+                }),
+            }),
+        );
+    }
+    add(
         "result_hosts",
         server(ServerMessage::Result {
             id: rid(3),
@@ -2081,6 +2216,26 @@ fn fixtures() -> Vec<(String, Sample)> {
                         name: "Booth".into(),
                         address: "192.0.2.10".into(),
                     }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_found_shows",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::FoundShows {
+                    shows: vec![FoundShow {
+                        tag: ShowTag::from_bytes([7; ShowTag::BYTES]),
+                        name: "Hamlet".into(),
+                        computer: "Booth".into(),
+                        address: "192.0.2.10".into(),
+                        known: true,
+                        other_version: false,
+                    }],
+                    state: FindState::Looking,
                 }),
             }),
         }),
@@ -2241,12 +2396,16 @@ fn fixtures() -> Vec<(String, Sample)> {
                 RuntimeChange::Playhead {
                     list: list(),
                     cue: None,
+                    rev: 9,
                     active: true,
+                    by: Some(Mover::You),
                 },
                 RuntimeChange::Playhead {
                     list: list_id(2),
                     cue: Some(cue_id(10)),
+                    rev: 9,
                     active: false,
+                    by: Some(Mover::Person(3)),
                 },
                 RuntimeChange::Preview {
                     cue: cue_id(10),
@@ -3289,6 +3448,12 @@ fn collaboration_sample() -> CollaborationState {
                 address: None,
             },
         ],
+        ask_first: true,
+        asking: vec![AskingGuest {
+            key: collab_key(4),
+            name: "Production desk".into(),
+            address: "192.0.2.21".into(),
+        }],
     }
 }
 
@@ -3629,6 +3794,7 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::HardStopAll
             | TransportAction::PanicCue { .. }
             | TransportAction::GoFrom { .. }
+            | TransportAction::GoSeen { .. }
             | TransportAction::PauseAll
             | TransportAction::ResumeAll
             | TransportAction::ResetAll
@@ -3655,8 +3821,8 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 70);
+    assert_eq!(all_actions().len(), 31);
+    assert_eq!(all_requests().len(), 77);
 }
 
 #[test]
@@ -4032,7 +4198,7 @@ fn a_waveform_request_out_of_range_is_bad_request() {
 fn an_open_with_more_lists_than_the_limit_is_bad_request() {
     let with = |lists: usize| Standby {
         playheads: (0..lists as u128)
-            .map(|n| PlayheadEntry {
+            .map(|n| StandbyHead {
                 list: list_id(n),
                 cue: Some(cue_id(n)),
             })
@@ -4674,12 +4840,15 @@ fn engine_actions_map_to_runtime_changes() {
     assert_eq!(
         map(Action::PlayheadChanged {
             list: list(),
-            cue: None
+            cue: None,
+            rev: 9,
         }),
         Some(RuntimeChange::Playhead {
             list: list(),
             cue: None,
-            active: false
+            rev: 9,
+            active: false,
+            by: None,
         })
     );
     assert_eq!(
@@ -5059,7 +5228,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 32;
+const ERROR_CODE_COUNT: usize = 37;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -5094,6 +5263,11 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::HostChanged => 29,
         ErrorCode::OtherVersion => 30,
         ErrorCode::OutcomeUnknown => 31,
+        ErrorCode::NotLetIn => 32,
+        ErrorCode::NobodyAnswered => 33,
+        ErrorCode::Cancelled => 34,
+        ErrorCode::AlreadyStarted => 35,
+        ErrorCode::GoOutdated => 36,
     }
 }
 
@@ -5646,6 +5820,11 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::HostChanged,
         ErrorCode::OtherVersion,
         ErrorCode::OutcomeUnknown,
+        ErrorCode::NotLetIn,
+        ErrorCode::NobodyAnswered,
+        ErrorCode::Cancelled,
+        ErrorCode::AlreadyStarted,
+        ErrorCode::GoOutdated,
     ]
 }
 
@@ -7231,6 +7410,15 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
                 audition,
             }
         }),
+        (arb_list(), arb_cue(), any::<u64>(), any::<bool>()).prop_map(|(list, cue, rev, on)| {
+            TransportAction::GoSeen {
+                list,
+                cue: on.then_some(cue),
+                rev,
+                pending: u32::from(on),
+                audition: !on,
+            }
+        }),
         Just(TransportAction::StopAll),
         Just(TransportAction::HardStopAll),
         arb_cue().prop_map(|cue| TransportAction::Pause { cue }),
@@ -7273,7 +7461,7 @@ fn arb_standby() -> impl Strategy<Value = Standby> {
         .prop_map(|(heads, active, last_heard_ms)| Standby {
             playheads: heads
                 .into_iter()
-                .map(|(list, cue)| PlayheadEntry {
+                .map(|(list, cue)| StandbyHead {
                     list: list_id(list),
                     cue: cue.map(cue_id),
                 })
@@ -7370,6 +7558,19 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::Collaboration),
         Just(Request::ListHosts),
+        Just(Request::FindShows),
+        prop_oneof![Just(ShowFileKind::Audio), Just(ShowFileKind::Video)]
+            .prop_map(|kind| Request::ListShowFiles { kind }),
+        (
+            any::<u128>(),
+            proptest::option::of("[0-9a-f]{32}"),
+            0..34u32
+        )
+            .prop_map(|(cue, have, piece)| Request::CueStill {
+                cue: CueId(uuid::Uuid::from_u128(cue)),
+                have,
+                from: piece * 12_000,
+            }),
         any::<bool>().prop_map(|on| Request::SetSharing { on }),
         (
             any::<u8>(),
@@ -7387,15 +7588,39 @@ fn arb_request() -> impl Strategy<Value = Request> {
             }),
         any::<u8>().prop_map(|k| Request::ForgetGuest { key: collab_key(k) }),
         any::<u8>().prop_map(|k| Request::ForgetHost { key: collab_key(k) }),
+        any::<bool>().prop_map(|on| Request::SetAskFirst { on }),
+        proptest::collection::btree_set(any::<u128>(), 0..5).prop_map(|ids| {
+            Request::SetSelection {
+                cues: ids
+                    .into_iter()
+                    .map(|c| CueId(uuid::Uuid::from_u128(c)))
+                    .collect(),
+            }
+        }),
+        any::<u64>().prop_map(|join| Request::CancelJoin {
+            join: RequestId(join)
+        }),
+        (any::<u8>(), proptest::option::of(any::<(bool, bool)>())).prop_map(|(k, rights)| {
+            Request::AnswerGuest {
+                key: collab_key(k),
+                rights: rights.map(|(edit, control)| CollabRights {
+                    view: true,
+                    edit,
+                    control,
+                }),
+            }
+        }),
         (
             "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
             proptest::option::of(any::<[u8; 10]>()),
             proptest::option::of(any::<u128>()),
+            proptest::option::of(any::<[u8; ShowTag::BYTES]>()),
         )
-            .prop_map(|(address, code, id)| Request::JoinShow {
+            .prop_map(|(address, code, id, tag)| Request::JoinShow {
                 address,
                 code: code.map(CollabCode::from_random),
                 workspace: id.map(workspace_id),
+                found: tag.map(ShowTag::from_bytes),
             }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),
@@ -7999,6 +8224,7 @@ fn worst_snapshot(ws: &Workspace, media: &MediaRef) -> Snapshot {
             .map(|l| PlayheadEntry {
                 list: l.id,
                 cue: Some(cue_id(u128::MAX)),
+                rev: 7,
             })
             .collect(),
         active_list: Some(list()),
@@ -8231,6 +8457,7 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
         r#"{"type":"join_show","address":"http://booth/x"}"#.to_owned(),
         r#"{"type":"join_show","address":"booth","code":"SECRETCODE!"}"#.to_owned(),
         r#"{"type":"forget_guest","key":"00"}"#.to_owned(),
+        r#"{"type":"join_show","address":"booth","found":"../x"}"#.to_owned(),
         format!(
             r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true}}}}"#,
             key.as_str()
@@ -8250,13 +8477,14 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
             address: "booth".into(),
             code: CollabCode::parse("7KQ2M9XTB4"),
             workspace: None,
+            found: None,
         },
     );
     assert!(!format!("{join:?}").contains("7KQ2"), "{join:?}");
 }
 
 /// NET-06: what a guest may send is this list and nothing else. Every message, request, action,
-/// command and cue property the protocol has a sample of is looked up, so one given a class by
+/// command, cue property and setting the protocol has a sample of is looked up, so one given a class by
 /// mistake shows here (one with no class does not compile).
 #[test]
 fn a_guest_may_send_only_what_is_listed_here() {
@@ -8268,9 +8496,15 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("request snapshot", Watch),
         ("request sequence_span", Watch),
         ("request waveform", Watch),
+        ("request cue_still", Watch),
+        ("request set_selection", Watch),
+        ("request list_patch_mappings", Watch),
+        ("request list_route_displays", Watch),
         ("request save", Edit),
+        ("request list_show_files", Edit),
         ("transport go", Run),
         ("transport go_from", Run),
+        ("transport go_seen", Run),
         ("transport resume_all", Run),
         ("transport reset_all", Run),
         ("transport set_playhead", Run),
@@ -8318,6 +8552,64 @@ fn a_guest_may_send_only_what_is_listed_here() {
         ("command set_cart_grid", Edit),
         ("command move_cart_cue", Edit),
         ("command swap_cart_cues", Edit),
+        ("command rename_workspace", Edit),
+        ("command set_cue_template", Edit),
+        ("command set_cue_template_property", Edit),
+        ("command add_patch", Edit),
+        ("command remove_patch", Edit),
+        ("command move_patch", Edit),
+        ("command set_patch_property", Edit),
+        ("command add_network_patch", Edit),
+        ("command remove_network_patch", Edit),
+        ("command move_network_patch", Edit),
+        ("command add_midi_patch", Edit),
+        ("command remove_midi_patch", Edit),
+        ("command move_midi_patch", Edit),
+        ("command add_input_patch", Edit),
+        ("command remove_input_patch", Edit),
+        ("command move_input_patch", Edit),
+        ("command add_stage", Edit),
+        ("command remove_stage", Edit),
+        ("command move_stage", Edit),
+        ("command add_route", Edit),
+        ("command remove_route", Edit),
+        ("command move_route", Edit),
+        ("command set_route_property", Edit),
+        ("command add_region", Edit),
+        ("command remove_region", Edit),
+        ("command set_region_property", Edit),
+        // Of these, by what they set: the rest is the show computer's.
+        ("command set_workspace_setting min_go_interval", Edit),
+        ("command set_workspace_setting panic_duration", Edit),
+        ("command set_workspace_setting output_max_db", Edit),
+        ("command set_workspace_setting output_min_db", Edit),
+        ("command set_workspace_setting hotkey", Edit),
+        ("command set_workspace_setting hotkeys", Edit),
+        ("command set_workspace_setting osc_control", Edit),
+        ("command set_workspace_setting midi_controls", Edit),
+        ("command set_workspace_setting auto_number_increment", Edit),
+        ("command set_workspace_setting new_cues_auto_load", Edit),
+        ("command set_workspace_setting auto_number_new_cues", Edit),
+        ("command set_workspace_setting lock_playhead", Edit),
+        ("command set_workspace_setting go_needs_key_up", Edit),
+        ("command set_workspace_setting active_cues_newest_top", Edit),
+        ("command set_workspace_setting cue_list_row_size", Edit),
+        ("command set_workspace_setting cart_tile_size", Edit),
+        ("command set_workspace_setting toolbox_order", Edit),
+        ("command set_workspace_setting open_cue", Edit),
+        ("command set_workspace_setting close_cue", Edit),
+        ("command set_workspace_setting audition", Edit),
+        ("command set_network_patch_property name", Edit),
+        ("command set_network_patch_property host", Edit),
+        ("command set_network_patch_property port", Edit),
+        ("command set_network_patch_property protocol", Edit),
+        ("command set_midi_patch_property name", Edit),
+        ("command set_input_patch_property name", Edit),
+        ("command set_stage_property name", Edit),
+        ("command set_stage_property size", Edit),
+        ("command set_stage_property keep_black", Edit),
+        ("command set_stage_property layer", Edit),
+        ("command set_stage_property blend_gamma", Edit),
         ("property flagged", Annotate),
         ("property notes", Annotate),
         ("property name", Edit),
@@ -8407,6 +8699,33 @@ fn a_guest_may_send_only_what_is_listed_here() {
         set(CueProperty::SecondTriggerOnRelease { value: true }),
         set(CueProperty::Target { value: None }),
     ]);
+    let id = uuid::Uuid::from_u128(9);
+    messages.extend(
+        [
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "auto_number_new_cues", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "lock_playhead", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "go_needs_key_up", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "osc_enabled", "value": true } }),
+            serde_json::json!({ "type": "set_workspace_setting",
+                "setting": { "type": "copy_media_on_add", "value": true } }),
+            serde_json::json!({ "type": "set_stage_property", "id": id,
+                "property": { "type": "blend_gamma", "value": 2.0 } }),
+            serde_json::json!({ "type": "set_stage_property", "id": id,
+                "property": { "type": "mask", "value": "mask.png" } }),
+            serde_json::json!({ "type": "add_network_patch", "index": 0, "patch": { "id": id,
+                "name": "Desk", "host": "10.0.0.2", "port": 53000, "protocol": "udp" } }),
+            serde_json::json!({ "type": "add_midi_patch", "index": 0,
+                "patch": { "id": id, "name": "Desk" } }),
+            serde_json::json!({ "type": "add_input_patch", "index": 0,
+                "patch": { "id": id, "name": "Mic", "device": { "type": "none" } } }),
+        ]
+        .into_iter()
+        .map(|json| command(serde_json::from_value(json).unwrap())),
+    );
     let ws = snapshot().workspace;
     let mut seen = BTreeSet::new();
     for message in messages {
@@ -8419,11 +8738,32 @@ fn a_guest_may_send_only_what_is_listed_here() {
                 "set_cue_property" => format!("property {}", kind(&json["command"]["property"])),
                 // Judged by the commands in it: core's own tests.
                 "transaction" => continue,
-                other => format!("command {other}"),
+                other => {
+                    let command = &json["command"];
+                    let sets = ["setting", "property"]
+                        .iter()
+                        .find_map(|field| command[field]["type"].as_str());
+                    let whole = format!("command {other}");
+                    match sets {
+                        Some(sets) if !allowed.contains_key(whole.as_str()) => {
+                            format!("{whole} {sets}")
+                        }
+                        _ => whole,
+                    }
+                }
             },
             other => other.to_owned(),
         };
         let class = message_class(&message, &ws);
+        // A new patch with one of the show computer's devices chosen, as their samples have.
+        let chosen = &json["command"]["patch"];
+        if ["device", "interface"]
+            .iter()
+            .any(|f| !chosen[f].is_null() && chosen[f]["type"] != "none")
+        {
+            assert_eq!(class, HostOnly, "{name}");
+            continue;
+        }
         if message == (ClientMessage::Goodbye { shutdown: true }) {
             assert_eq!(class, HostOnly);
             continue;

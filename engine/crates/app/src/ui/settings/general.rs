@@ -78,8 +78,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             form.next(field_h, 0.0);
             typed
         };
+    // What is kept, copied and deleted on the show computer's disk is ticked there.
+    let elsewhere = view.doc.is_remote();
     let tick = |form: &mut Form, ui: &mut Ui, on: bool, text: &str| -> bool {
         let mut cell = form.cell(ui, 0.0, check_width(ui, text), line);
+        if elsewhere && ON_ITS_DISK.contains(&text) {
+            cell.disable();
+        }
         let clicked =
             controls::check(&mut cell, tick_of(on), text, controls::Size::Regular).clicked();
         form.next(line, 0.0);
@@ -254,6 +259,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     );
 }
 
+/// The settings of the General page that are about the show computer's disk.
+const ON_ITS_DISK: [&str; 5] = [
+    words::AUTOSAVE_THIS,
+    words::BACKUP_COPIES,
+    words::BACKUP_BEFORE_SAVING,
+    words::ROTATE_BACKUPS,
+    words::COPY_MEDIA_ON_ADD,
+];
+
 /// The backups folder beside a saved show file, as the engine names it: `<name> backups`.
 fn backups_folder(show: &Path) -> Option<PathBuf> {
     let stem = show.file_stem()?;
@@ -272,6 +286,7 @@ pub(super) fn read_backups_size(view: &mut View<'_>) {
         .document
         .path
         .as_deref()
+        .filter(|_| !view.doc.is_remote())
         .and_then(|p| backups_folder(Path::new(p)))
     else {
         state.backups_size = None;
@@ -333,7 +348,8 @@ fn backups_row(form: &mut Form, ui: &mut Ui, view: &mut View<'_>, box_x: f32) {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => state.backups_reading = None,
         }
     }
-    let show = view.doc.store.document.path.clone();
+    // Another computer's folder cannot be shown here.
+    let show = (view.doc.store.document.path.clone()).filter(|_| !view.doc.is_remote());
     let height = controls::Size::Regular.height();
     let button = controls::Button::new(words::REVEAL_BACKUPS);
     let w = button.fitting(ui).x;

@@ -439,7 +439,7 @@ fn a_value_from_another_version_costs_that_part_alone() {
         { "type": "cue_state", "cue": cue(11), "state": "hovering" },
         { "type": "beam", "cue": cue(11), "on": true },
         { "type": "problems", "cue": cue(11), "problems": [{ "type": "beam_missing" }] },
-        { "type": "playhead", "list": list, "cue": cue(10) },
+        { "type": "playhead", "list": list, "cue": cue(10), "rev": 7 },
         { "type": "cue_state", "cue": cue(10), "state": "broken", "reason": "beam_lost" }
     ]});
     let progress = serde_json::json!({ "type": "progress", "items": [], "waits": [

@@ -27,6 +27,8 @@ crossbeam-channel = "0.5.17"
 dirs = "7.0.0"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink"] }
 getrandom = "0.4"
+# This computer's network addresses, for finding shared shows on each network it is on (std has no such list).
+if-addrs = "0.15"
 openlab-audio = { version = "0.1.0", path = "../audio" }
 openlab-core = { version = "0.1.0", path = "../core" }
 # Collaboration's link between two engines: the key pair, the code's key derivation and proofs. Also

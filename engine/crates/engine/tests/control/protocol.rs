@@ -99,8 +99,10 @@ fn collaboration_requests_are_refused_until_the_engine_can_share_a_show() {
             address: "192.0.2.10".into(),
             code: None,
             workspace: None,
+            found: None,
         },
         Request::ListHosts,
+        Request::FindShows,
         Request::ForgetHost { key },
     ] {
         let id = s.request_id();

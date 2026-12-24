@@ -208,6 +208,7 @@ impl<'a> Run<'a> {
                 "set_media",
                 "remove_stage",
                 "receive",
+                "find_state",
             ];
             keys.iter()
                 .find_map(|k| o.get(*k).map(|v| (k.to_string(), v.clone())))

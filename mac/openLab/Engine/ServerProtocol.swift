@@ -93,7 +93,8 @@ enum RuntimeChange: Sendable, Decodable {
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
     /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
-    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
+    /// `rev`: the number of the change, higher than any before it; a GO has one also where it leaves the playhead.
+    case playhead(list: ModelID, cue: ModelID?, rev: UInt64, active: Bool = false, by: HeadMover? = nil)
     /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
     case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
@@ -132,7 +133,9 @@ enum RuntimeChange: Sendable, Decodable {
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
                 cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
-                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
+                rev: try c.decodeIfPresent(UInt64.self, forKey: "rev") ?? 0,
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false,
+                by: try c.decodeIfPresent(HeadMover.self, forKey: "by"))
         case "preview":
             self = .preview(
                 cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
@@ -290,20 +293,12 @@ struct PlaylistNextEntry: Sendable, Decodable {
     let cue: ModelID
 }
 
-struct PlayheadEntry: Hashable, Sendable, Codable {
+struct PlayheadEntry: Sendable, Decodable {
     let list: ModelID
     /// Nil: past the list's last cue.
     let cue: ModelID?
-    enum CodingKeys: String, CodingKey { case list, cue }
-}
-
-extension PlayheadEntry {
-    /// `cue` is written as null when there is none, as the engine writes it.
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(list, forKey: .list)
-        try c.encode(cue, forKey: .cue)
-    }
+    /// The number of the change that put it there.
+    let rev: UInt64
 }
 
 struct Snapshot: Sendable, Decodable {
@@ -485,6 +480,15 @@ extension ErrorCode {
     static let hostUnreachable: ErrorCode = "host_unreachable"
     static let wrongCode: ErrorCode = "wrong_code"
     static let codeNeeded: ErrorCode = "code_needed"
+    /// The show computer's operator turned this computer away,
+    static let notLetIn: ErrorCode = "not_let_in"
+    /// or did not answer in time.
+    static let nobodyAnswered: ErrorCode = "nobody_answered"
+    static let alreadyStarted: ErrorCode = "already_started"
+    /// The cue seen to stand by cannot be gone to any more, or it is not known what came since.
+    static let goOutdated: ErrorCode = "go_outdated"
+    /// `cancelJoin` gave it up.
+    static let cancelled: ErrorCode = "cancelled"
     /// Too many wrong codes: wait and try again.
     static let joinLocked: ErrorCode = "join_locked"
     /// Another computer than the one joined before answers at that address.
@@ -1299,8 +1303,14 @@ enum ResultData: Sendable, Equatable, Decodable {
     case collaboration(CollaborationState)
     /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
     case sharedShows([SharedShow])
+    /// The files a cue of a remote show can be given, each by its path in the show folder. `cut`: there are more.
+    case showFiles([String], cut: Bool)
+    /// A part of the small picture of a remote show's cue's file.
+    case cueStill(StillPiece)
     /// The computers whose shows this one has joined, the latest first.
     case hosts([CollabHost])
+    /// The shows found on the local network by now, and how the search goes.
+    case foundShows([FoundShow], ShowFindState)
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
@@ -1382,7 +1392,15 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
         case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
         case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
+        case "show_files":
+            self = .showFiles(
+                try c.decode([String].self, forKey: "files"),
+                cut: try c.decodeIfPresent(Bool.self, forKey: "cut") ?? false)
+        case "cue_still": self = .cueStill(try StillPiece(from: decoder))
         case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
+        case "found_shows":
+            self = .foundShows(
+                try c.decode([FoundShow].self, forKey: "shows"), try c.decode(ShowFindState.self, forKey: "state"))
         #if DEBUG
             case "stage_probe":
                 self = .stageProbe(
@@ -1563,6 +1581,10 @@ enum ServerMessage: Sendable, Decodable {
     case collaboration(CollaborationState)
     /// NET-06: this workspace is another computer's: what we may do in it and how the link is.
     case remoteShow(RemoteShowState)
+    /// NET-06: the `joinShow` with the id `join` waits: the operator of `host` is asked whether to let us in.
+    case joinWaiting(join: UInt64, host: String)
+    /// NET-06: what everybody else on this show has selected now, whoever has nothing left out.
+    case selections([PersonSelection])
     /// A `type` this client does not know: logged and dropped by the client.
     case unknown(type: String)
 
@@ -1621,6 +1643,8 @@ enum ServerMessage: Sendable, Decodable {
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         case "collaboration": self = .collaboration(try d("state"))
         case "remote_show": self = .remoteShow(try d("state"))
+        case "selections": self = .selections(try d("people"))
+        case "join_waiting": self = .joinWaiting(join: try d("join"), host: try d("host"))
         default: self = .unknown(type: type)
         }
     }

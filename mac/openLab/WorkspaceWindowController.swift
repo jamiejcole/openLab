@@ -89,6 +89,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// Find Missing Files was asked for from a Warnings row.
     var onRelink: (() -> Void)?
+    /// A step in one of its lists was not done, as nobody knew from where.
+    var onNotKnown: (() -> Void)?
     /// A list's Timecode tab asked for the Timecode Status window.
     var onShowTimecodeStatus: (() -> Void)?
     /// A transport command from the cue row menu of a list window, with that window's list.
@@ -128,8 +130,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// The strip over a show on another computer (`+Remote`): whose it is, its link, and why something was refused.
     let remoteStrip = RemoteStrip()
+    /// The question whether a new computer may join this show.
+    let askStrip = AskStrip(id: "ask-strip")
+    /// The last answer to it (tests wait for it).
+    var answering: Task<Void, Never>?
     /// What the window follows of such a show, and of who else is on ours (`+Remote`).
     var remoteSubs: [AnyCancellable] = []
+    /// What the others on the show were told is selected here, and the telling under way.
+    var toldSelection: [ModelID]?
+    var telling: Task<Void, Never>?
     /// The question before a delete nobody can undo, while it is up.
     weak var finalQuestion: NSWindow?
     /// The window that question is asked over, when it is not this one.
@@ -213,6 +222,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let mc = MissingFilesWindowController(store: store, title: workspaceName)
         missingFilesController = mc
         return mc
+    }
+    /// A file of another computer's show is being chosen. It closes with this window.
+    var showFiles: ShowFilesWindowController?
+    /// Puts that window up (tests keep it off screen).
+    var presentShowFiles: @MainActor (ShowFilesWindowController) -> Void = {
+        $0.window?.center()
+        $0.showWindow(nil)
     }
     /// Tools > Find Missing Files can be chosen: Edit Mode and a cue whose file is missing.
     var canFindMissingFiles: Bool {
@@ -368,9 +384,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             }
         }
         let chooseFile: (ModelID) -> Void = { [weak self] id in
-            guard let self, let cue = self.store.model?.cue(id), cue.takesFile, !self.store.refusesFiles(),
-                let url = self.pickFile(cue.kindType == "video" ? .video : .audio)
-            else { return }
+            guard let self, let cue = self.store.model?.cue(id), cue.takesFile else { return }
+            // The file has to be on that computer, where no panel of this Mac looks.
+            if self.store.isRemote { return self.chooseShowFile(for: cue) }
+            guard let url = self.pickFile(cue.kindType == "video" ? .video : .audio) else { return }
             Task { await self.editor.replaceFile(of: id, with: url) }
         }
         inspector.effectWindows.beside = { [weak self] in self?.window }
@@ -383,8 +400,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onJumpToTarget = { [weak self] id in self?.jumpToTarget(id) }
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
         inspector.onEditStage = { [weak self] id in
-            guard let self, !refusesSettings() else { return }
-            settingsWindow.openStageEditor(id)
+            _ = self?.settingsWindow.openStageEditor(id)
         }
         inspector.onOpenVideoSettings = { [weak self] in _ = self?.showSettings(page: .video) }
         inspector.onOpenMidiSettings = { [weak self] in _ = self?.showSettings(page: .midi) }
@@ -402,8 +418,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         toolbox.onAdd = cueToolbar.onAdd
         toolbox.onReorder = { [weak self] order in
             guard let self else { return }
-            // The order is a setting of the show, which another computer's keeps to itself.
-            if refusesSettings() { return syncToolbox() }
+            // The order is a setting of the show, which takes the right to edit it.
+            if store.refuses(store.editRefusal) { return syncToolbox() }
             toolbox.show(order)
             Task {
                 // A refused move (or a lost engine) puts the rows back to what the workspace holds.
@@ -470,6 +486,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.onOpenInWindow = { [weak self] in self?.openListWindow($0) }
         sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
         cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
+        cueList.onNotKnown = { [weak self] in self?.onNotKnown?() }
         sidebar.onChooseList = { [weak self] id in
             // Also a click on the row of the list already shown: GO comes back to it.
             self?.store.goTo(list: id)
@@ -570,7 +587,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Opens the workspace settings (the footer gear, File > Workspace Settings).
     @discardableResult
     func showSettings(page: SettingsPage? = nil) -> Task<Void, Never> {
-        if refusesSettings() { return Task {} }
         let sc = settingsWindow
         sc.window?.title = String(format: loc("settings.title.workspace"), workspaceName)
         if let page { sc.show(page: page) }
@@ -589,7 +605,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// Not in Show Mode.
     @discardableResult
     func editTemplateOfSelectedCue() -> Task<Void, Never>? {
-        guard !isShowMode, !refusesSettings(), let kind = selectedTemplateKind else { return nil }
+        guard !isShowMode, let kind = selectedTemplateKind else { return nil }
         let task = showSettings(page: .cueTemplates)
         settingsWindow.templatesPane.select(kind)
         return task
@@ -599,7 +615,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// itself left closed. Not in Show Mode, where the inspector's controls are locked.
     @discardableResult
     func editPatch(_ patch: ModelID) -> PatchEditorWindowController? {
-        guard !isShowMode, !refusesSettings() else { return nil }
+        guard !isShowMode else { return nil }
         return settingsWindow.openPatchEditor(patch)
     }
 
@@ -635,7 +651,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// in the inspector and in the settings window, so neither takes effect during the show; if that is
     /// invalid or refused the window stays in Edit Mode with the field's message showing.
     func requestShowMode(_ on: Bool) async {
-        if refusesSettings() { return footer.setShowMode(isShowMode) }
+        if refusesShowMode() { return footer.setShowMode(isShowMode) }
         enteringShowMode = on
         defer { enteringShowMode = false }
         if on, !isShowMode {
@@ -953,8 +969,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
         let least = Self.minCueListHeight + extra
         if cueListMinHeight?.constant != least { cueListMinHeight?.constant = least }
-        // The strip over another computer's show takes its room beside them, not from them.
-        let strip = remoteStrip.isHidden ? 0 : RemoteStrip.height
+        // The strip over another computer's show, and the one that asks, take their room beside them, not from them.
+        let strip =
+            (remoteStrip.isHidden ? 0 : RemoteStrip.height) + (askStrip.isHidden ? 0 : AskStrip.height)
         window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra + strip)
         if cueList.showsCart { makeRoomForCartRow() } else { restoreInspectorHeightAfterCart() }
     }
@@ -1141,6 +1158,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.effectWindows.closeAll()
         settingsController?.close()
         missingFilesController?.close()
+        showFiles?.close()
         closeListWindows()
         closeInspectorWindow()
     }
@@ -1291,11 +1309,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspectorHeightConstraint = inspectorHeight
 
         remoteStrip.isHidden = true
-        let stack = NSStackView(views: [remoteStrip, verticalSplit, footer])
+        let stack = NSStackView(views: [remoteStrip, verticalSplit, askStrip, footer])
         stack.orientation = .vertical
         stack.spacing = 0
         stack.distribution = .fill
-        for v in [remoteStrip, verticalSplit, footer] {
+        for v in [remoteStrip, verticalSplit, askStrip, footer] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         footer.heightAnchor.constraint(equalToConstant: 36).isActive = true

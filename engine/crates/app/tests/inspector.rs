@@ -967,22 +967,6 @@ fn a_cue_keeps_its_play_count_through_an_infinite_loop() {
     assert_eq!((last(&s, 0), last(&s, 1)), (times(3), times(2)));
 }
 
-/// How many columns of a waveform are drawn inside `wave`: upright lines of any height.
-fn wave_columns(s: &Screen, wave: Rect) -> usize {
-    fn walk(shape: &eframe::egui::Shape, wave: Rect) -> usize {
-        match shape {
-            eframe::egui::Shape::Vec(all) => all.iter().map(|s| walk(s, wave)).sum(),
-            eframe::egui::Shape::LineSegment { points: [a, b], .. } => {
-                let inside = wave.shrink(8.0).contains(*a) && wave.shrink(8.0).contains(*b);
-                usize::from(a.x == b.x && inside)
-            }
-            _ => 0,
-        }
-    }
-    let shapes = &s.h.output().shapes;
-    shapes.iter().map(|c| walk(&c.shape, wave)).sum()
-}
-
 /// A Video cue whose movie has sound shows that sound's waveform, as an Audio cue does.
 #[test]
 fn a_video_cue_with_sound_shows_its_waveform() {
@@ -999,7 +983,9 @@ fn a_video_cue_with_sound_shows_its_waveform() {
     select(&mut s, &[0]);
     press(&mut s, Role::Tab, "Timing & Loops");
     let wave = widget(&s, Role::Image, "Waveform");
-    s.until("the sound's waveform", |s| wave_columns(s, wave) > 200);
+    s.until("the sound's waveform", |s| {
+        common::wave_columns(s, wave) > 200
+    });
 }
 
 /// Two Video cues' I/O tab: the picture and sound formats they share are said, those that differ
@@ -4309,7 +4295,7 @@ fn last_waveform_comes(n: usize) -> bool {
     let wave = widget(&s, Role::Image, "Waveform");
     for _ in 0..100 {
         s.settle();
-        if wave_columns(&s, wave) > 200 {
+        if common::wave_columns(&s, wave) > 200 {
             return true;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -4348,7 +4334,7 @@ fn show_mode_reads_no_waveform() {
         s.settle();
         s.advance(0.05);
     }
-    let columns = wave_columns(&s, wave);
+    let columns = common::wave_columns(&s, wave);
     assert!(
         columns < 50,
         "{columns} columns of a file read in Show Mode"
@@ -5132,7 +5118,7 @@ fn t12_a_long_list_name_is_cut_at_the_least_window() {
         "{cell}"
     );
     let title = title_of(&s, 0);
-    let column = openlab_app::ui::cue_list::column(s.row(&title), Field::Target);
+    let column = openlab_app::ui::cue_list::column(s.row(&title), Field::Target, false);
     let beside = widget(&s, Role::TextInput, "Target");
     let clear = widget(&s, Role::Button, strings::CLEAR_TARGET);
     let drawn = s.drawn();

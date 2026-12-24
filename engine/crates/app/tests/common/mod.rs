@@ -77,10 +77,85 @@ pub fn launch(app_support: &Path) -> EngineLaunch {
 /// As [`launch`], for an engine that may share its shows and join others' as the computer `name`:
 /// over the loopback alone, on a port the system picks.
 pub fn launch_as(name: &str, app_support: &Path) -> EngineLaunch {
+    launch_on(name, app_support, 0)
+}
+
+/// As [`launch_as`] on this port, which one started again after a crash has too.
+pub fn launch_on(name: &str, app_support: &Path, port: u16) -> EngineLaunch {
     let mut launch = launch(app_support);
-    let more = ["--collaboration", name, "--collaboration-port", "0"];
+    let port = port.to_string();
+    let more = ["--collaboration", name, "--collaboration-port", &port];
     launch.arguments.extend(more.map(String::from));
     launch
+}
+
+/// As [`launch_as`], and the engine finds shows on the network: the loopback alone, on the UDP
+/// port that the computers of one test share.
+pub fn launch_finding(name: &str, app_support: &Path, port: u16) -> EngineLaunch {
+    let mut launch = launch_as(name, app_support);
+    let more = ["--collaboration-finder".to_owned(), port.to_string()];
+    launch.arguments.extend(more);
+    launch
+}
+
+/// As [`launch_as`], beside a stage host that shows nothing but reads the files of
+/// [`picture_file`]: a script, where none can be built. Each small picture it makes for a joined
+/// computer is a line of `starts` in `app_support`.
+#[cfg(unix)]
+pub fn launch_with_pictures(name: &str, app_support: &Path) -> EngineLaunch {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mut launch = launch_as(name, app_support);
+    let programs = app_support.join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let engine = programs.join("openlab-engine");
+    // The engine starts the stage host that is beside it.
+    if std::fs::hard_link(&launch.program, &engine).is_err() {
+        std::fs::copy(&launch.program, &engine).unwrap();
+    }
+    launch.program = engine;
+    let script = format!(
+        r#"#!/bin/sh
+case "$1" in
+--probe)
+  if [ -f "$2" ]; then head -n 1 "$2"; else echo '{{"type":"missing"}}'; fi ;;
+--frame)
+  if [ "$4" = 320 ]; then echo "$3" >> '{starts}'; fi
+  tail -n +2 "$3" ;;
+*)
+  echo '{{"type":"hello","version":{version},"pid":1,"video":false}}'
+  while read -r line; do
+    case "$line" in
+    '{{"type":"ping"'*) echo "$line" | sed 's/ping/pong/' ;;
+    '{{"type":"quit"'*) exit ;;
+    esac
+  done ;;
+esac
+"#,
+        starts = app_support.join("starts").display(),
+        version = openlab_core::stage_link::LINK_VERSION,
+    );
+    let host = programs.join("openlab-stage");
+    std::fs::write(&host, script).unwrap();
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let displays = ["--virtual-displays", "none"];
+    launch.arguments.extend(displays.map(String::from));
+    launch
+}
+
+/// A file the stage host of [`launch_with_pictures`] reads: what it is, then its small picture.
+#[cfg(unix)]
+pub fn picture_file(
+    path: &Path,
+    report: &openlab_core::video_probe::ProbeReport,
+    picture: &openlab_core::first_frame::FirstFrame,
+) {
+    let mut bytes = report.to_line().unwrap().into_bytes();
+    bytes.push(b'\n');
+    bytes.extend(picture.to_bytes());
+    // Whole at once: nobody reads half of it.
+    let made = path.with_extension("made");
+    std::fs::write(&made, bytes).unwrap();
+    std::fs::rename(made, path).unwrap();
 }
 
 pub struct Rig {
@@ -332,6 +407,7 @@ impl Screen {
         let wake = Arc::new(move || {
             let _ = wake.send(());
         });
+        let engine = launch.program.clone();
         let session = Session::start(launch, wake.clone()).unwrap();
         let picks: Rc<RefCell<VecDeque<PathBuf>>> = Rc::default();
         let (handed, from_others) = mpsc::channel();
@@ -350,7 +426,7 @@ impl Screen {
         let h = builder.build_eframe(move |cc| {
             assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
             cc.egui_ctx.set_theme(look.theme);
-            ui::first_frames::set_host(&cc.egui_ctx, &engine_program());
+            ui::first_frames::set_host(&cc.egui_ctx, &engine);
             App::new(Setup {
                 client: Client::new(session),
                 prefs,
@@ -1023,6 +1099,11 @@ impl Screen {
             openlab_app::processes::read_info(&self.dir.path().join("openLab").join("engine.json"))
                 .unwrap();
         assert!(hold(info.pid, true), "the engine could not be stopped");
+        // It goes on for a moment, on a busy computer for longer than a request needs.
+        assert!(
+            (0..PAUSE_LOOKS).any(|_| at_rest(info.pid)),
+            "the engine did not stop"
+        );
         PausedEngine(info.pid)
     }
 
@@ -1175,9 +1256,14 @@ impl Screen {
         out
     }
 
+    fn others_here(&self) -> bool {
+        let doc = self.h.state().client.doc(self.window().key);
+        doc.is_some_and(openlab_app::client::Doc::others_here)
+    }
+
     /// The words drawn in a cell of the list.
     pub fn cell_words(&self, title: &str, column: Field) -> String {
-        let cell = openlab_app::ui::cue_list::column(self.row(title), column);
+        let cell = openlab_app::ui::cue_list::column(self.row(title), column, self.others_here());
         let words = self.drawn_words().into_iter();
         words
             .filter(|(_, at, _)| cell.contains(*at))
@@ -1188,7 +1274,9 @@ impl Screen {
     /// The middle of a cell: the row of a title, under a column's heading.
     pub fn cell(&self, title: &str, column: Field) -> Pos2 {
         let row = self.row(title);
-        let x = openlab_app::ui::cue_list::column(row, column).center().x;
+        let x = openlab_app::ui::cue_list::column(row, column, self.others_here())
+            .center()
+            .x;
         egui::pos2(x, row.center().y)
     }
 
@@ -1258,6 +1346,106 @@ impl Drop for PausedEngine {
         // Not checked: a panic here, while a failed test unwinds, would abort the run.
         let _ = hold(self.0, false);
     }
+}
+
+/// How often a pause looks whether the engine has stopped.
+const PAUSE_LOOKS: usize = 100_000;
+
+/// Whether every thread of the stopped process `pid` is at rest: `kill` does not wait for that, and
+/// each thread stops only as it gets the processor next.
+#[cfg(target_os = "linux")]
+fn at_rest(pid: u32) -> bool {
+    std::thread::yield_now();
+    let threads = std::fs::read_dir(format!("/proc/{pid}/task")).unwrap();
+    let stopped = |stat: String| (stat.rsplit_once(") ")).is_some_and(|(_, s)| s.starts_with('T'));
+    // A thread that ended meanwhile has no file any more.
+    let mut stats =
+        threads.filter_map(|t| std::fs::read_to_string(t.ok()?.path().join("stat")).ok());
+    stats.all(stopped)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn at_rest(pid: u32) -> bool {
+    let ps = std::process::Command::new("ps")
+        .args(["-o", "state=", "-p", &pid.to_string()])
+        .output();
+    ps.is_ok_and(|out| out.stdout.trim_ascii_start().starts_with(b"T"))
+}
+
+/// Suspending a thread only asks for it, too. Reading its registers waits until it has left the
+/// program for the system, which holds it there: the documented way to know that it is suspended.
+#[cfg(windows)]
+fn at_rest(pid: u32) -> bool {
+    use std::ffi::c_void;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+
+    /// `THREADENTRY32`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Entry {
+        size: u32,
+        usage: u32,
+        thread: u32,
+        owner: u32,
+        priorities: [i32; 2],
+        flags: u32,
+    }
+    /// `CONTEXT`, with room to spare; what is wanted of it is set at a place of each processor's.
+    #[repr(C, align(16))]
+    struct Registers([u32; 1024]);
+    #[link(name = "kernel32", kind = "raw-dylib")]
+    unsafe extern "system" {
+        fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> *mut c_void;
+        fn Thread32First(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn Thread32Next(snapshot: *mut c_void, entry: *mut Entry) -> i32;
+        fn OpenThread(access: u32, inherit: i32, thread: u32) -> *mut c_void;
+        fn GetThreadContext(thread: *mut c_void, registers: *mut Registers) -> i32;
+    }
+    const SNAP_THREADS: u32 = 4;
+    const THREAD_GET_CONTEXT: u32 = 8;
+    /// `ContextFlags`' place in units of 4 bytes, and `CONTEXT_CONTROL`.
+    const WANTED: (usize, u32) = if cfg!(target_arch = "aarch64") {
+        (0, 0x0040_0001)
+    } else {
+        (12, 0x0010_0001)
+    };
+
+    let mut entry = Entry {
+        size: size_of::<Entry>() as u32,
+        ..Entry::default()
+    };
+    // SAFETY: takes plain numbers, and gives a new handle or -1.
+    let threads = unsafe { CreateToolhelp32Snapshot(SNAP_THREADS, 0) };
+    if threads.is_null() || threads as isize == -1 {
+        return false;
+    }
+    // SAFETY: the handle was opened just now and is owned by nothing else.
+    let threads = unsafe { OwnedHandle::from_raw_handle(threads) };
+    let mut seen = false;
+    // SAFETY: the handle is open until the end of this function, and the entry says its size.
+    let mut more = unsafe { Thread32First(threads.as_raw_handle(), &mut entry) } != 0;
+    while more {
+        if entry.owner == pid {
+            // SAFETY: takes plain numbers, and gives a new handle or null.
+            let thread = unsafe { OpenThread(THREAD_GET_CONTEXT, 0, entry.thread) };
+            if thread.is_null() {
+                return false;
+            }
+            // SAFETY: as above.
+            let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+            let mut registers = Registers([0; 1024]);
+            registers.0[WANTED.0] = WANTED.1;
+            // SAFETY: the handle is open with the right this needs, and the registers are larger
+            // and at least as aligned as any processor's.
+            if unsafe { GetThreadContext(thread.as_raw_handle(), &mut registers) } == 0 {
+                return false;
+            }
+            seen = true;
+        }
+        // SAFETY: as for the first.
+        more = unsafe { Thread32Next(threads.as_raw_handle(), &mut entry) } != 0;
+    }
+    seen
 }
 
 /// Stops every thread of process `pid`, or lets them go on. Whether it could.
@@ -1527,4 +1715,20 @@ fn run_tool(mut tool: std::process::Command) -> Result<std::process::Output, Str
             Err("the media tool hung".into())
         }
     }
+}
+
+/// How many columns of a waveform are drawn inside `wave`: upright lines of any height.
+pub fn wave_columns(s: &Screen, wave: egui::Rect) -> usize {
+    fn walk(shape: &egui::Shape, wave: egui::Rect) -> usize {
+        match shape {
+            egui::Shape::Vec(all) => all.iter().map(|s| walk(s, wave)).sum(),
+            egui::Shape::LineSegment { points: [a, b], .. } => {
+                let inside = wave.shrink(8.0).contains(*a) && wave.shrink(8.0).contains(*b);
+                usize::from(a.x == b.x && inside)
+            }
+            _ => 0,
+        }
+    }
+    let shapes = &s.h.output().shapes;
+    shapes.iter().map(|c| walk(&c.shape, wave)).sum()
 }

@@ -444,7 +444,7 @@ fn notice_text(code: &str) -> Option<&'static str> {
             "Put the default template back, or choose another in File > Saved Templates > Organize Templates."
         }
         "undo_left_out" => {
-            "Part of that undo or redo was left out, as somebody else has changed the same cues since."
+            "Part of that undo or redo was left out, as somebody else has changed or used the same things since."
         }
         "video_unplayable" => "openLab cannot show this file. Try a different copy of it.",
         _ => return None,

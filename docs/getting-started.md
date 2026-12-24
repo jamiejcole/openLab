@@ -115,7 +115,9 @@ from this project's release page, then choose More info and Run anyway. Nothing 
 The first time openLab listens for OSC, Windows Defender Firewall asks whether `openlab-engine.exe` may use the
 network. Allow it on the networks your control surfaces use (usually Private); if you choose Cancel, OSC from other
 computers does not reach openLab until you allow it in the firewall's settings. The same answer decides whether other
-computers can join a show you share (Workspace Settings > Collaboration, off until you turn it on).
+computers can join a show you share (Workspace Settings > Collaboration, off until you turn it on). While a show is
+shared, its name and the computer's name can be seen by everybody on the local network, where File > Connect to Show
+lists it.
 
 ### What differs
 

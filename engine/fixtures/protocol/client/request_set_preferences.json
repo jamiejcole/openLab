@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 69,
+  "id": 70,
   "request": {
     "type": "set_preferences",
     "autosave_interval": 5,

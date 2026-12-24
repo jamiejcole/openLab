@@ -14,6 +14,7 @@ let inverse = workspace.apply(command)?;   // Result<Inverse, CommandError>
 `Inverse` is a `Command`: applying it undoes the original, applying that result redoes it. `History` holds the undo and redo stacks of inverses and is the **only** thing that changes a workspace in the engine (`execute`, `execute_coalescing`, `undo`, `redo`). Undo is unlimited. Call `History::clear` when the workspace changes behind its back.
 
 A doc holds `Histories` (`histories.rs`): one `History` for the show computer and one per collaboration guest.
+A step beside others is fitted when it is applied: `each_slot` (cues, lists) and `each_setting` (settings, patches, stages, routes, regions) name the values a command sets, so what somebody else set since stays, and `takes_what_is_used` keeps an undone add from removing a patch, stage or route in use. A new setting or patch property goes into `each_setting`; one that writes several values names each.
 
 `execute` returns `Ok(true)` if it recorded a change and `Ok(false)` if it changed nothing.
 

@@ -1307,14 +1307,7 @@ fn remove_patch(
     even_if_used: bool,
 ) -> Result<Inverse, CommandError> {
     let at = patch_index(ws, id)?;
-    if !even_if_used
-        && let Some(cue) = first_cue(ws, |k| {
-            matches!(
-                k,
-                CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Mic { .. }
-            ) && k.sound_patch() == Some(id)
-        })
-    {
+    if !even_if_used && let Some(cue) = patch_user(ws, id) {
         return Err(CommandError::PatchInUse { patch: id, cue });
     }
     let patch = ws.patches.remove(at);
@@ -1467,12 +1460,7 @@ fn remove_network_patch(
     even_if_used: bool,
 ) -> Result<Inverse, CommandError> {
     let at = network_index(ws, id)?;
-    if !even_if_used
-        && let Some(cue) = first_cue(
-            ws,
-            |k| matches!(k, CueKind::Network { destination, .. } if *destination == id),
-        )
-    {
+    if !even_if_used && let Some(cue) = network_patch_user(ws, id) {
         return Err(CommandError::NetworkPatchInUse { patch: id, cue });
     }
     let patch = ws.network_patches.remove(at);
@@ -1623,12 +1611,7 @@ fn remove_midi_patch(
     even_if_used: bool,
 ) -> Result<Inverse, CommandError> {
     let at = midi_index(ws, id)?;
-    if !even_if_used
-        && let Some(cue) = first_cue(
-            ws,
-            |k| matches!(k, CueKind::Midi { patch: Some(p), .. } if *p == id),
-        )
-    {
+    if !even_if_used && let Some(cue) = midi_patch_user(ws, id) {
         return Err(CommandError::MidiPatchInUse { patch: id, cue });
     }
     let patch = ws.midi_patches.remove(at);
@@ -1746,12 +1729,7 @@ fn remove_input_patch(
     even_if_used: bool,
 ) -> Result<Inverse, CommandError> {
     let at = input_index(ws, id)?;
-    if !even_if_used
-        && let Some(cue) = first_cue(
-            ws,
-            |k| matches!(k, CueKind::Mic { input_patch: Some(p), .. } if *p == id),
-        )
-    {
+    if !even_if_used && let Some(cue) = input_patch_user(ws, id) {
         return Err(CommandError::InputPatchInUse { patch: id, cue });
     }
     let patch = ws.input_patches.remove(at);
@@ -2505,6 +2483,45 @@ fn reposition<T>(items: &mut Vec<T>, from: usize, index: usize) -> Result<bool, 
     let item = items.remove(from);
     items.insert(index, item);
     Ok(true)
+}
+
+/// The first cue that plays through output patch `id`.
+pub(crate) fn patch_user(ws: &Workspace, id: PatchId) -> Option<CueId> {
+    first_cue(ws, |k| {
+        matches!(
+            k,
+            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Mic { .. }
+        ) && k.sound_patch() == Some(id)
+    })
+}
+
+pub(crate) fn network_patch_user(ws: &Workspace, id: NetworkPatchId) -> Option<CueId> {
+    first_cue(
+        ws,
+        |k| matches!(k, CueKind::Network { destination, .. } if *destination == id),
+    )
+}
+
+pub(crate) fn midi_patch_user(ws: &Workspace, id: MidiPatchId) -> Option<CueId> {
+    first_cue(
+        ws,
+        |k| matches!(k, CueKind::Midi { patch: Some(p), .. } if *p == id),
+    )
+}
+
+pub(crate) fn input_patch_user(ws: &Workspace, id: InputPatchId) -> Option<CueId> {
+    first_cue(
+        ws,
+        |k| matches!(k, CueKind::Mic { input_patch: Some(p), .. } if *p == id),
+    )
+}
+
+/// The first cue whose picture goes to stage `id`.
+pub(crate) fn stage_cue(ws: &Workspace, id: StageId) -> Option<CueId> {
+    first_cue(
+        ws,
+        |k| matches!(k, CueKind::Video { stage: Some(s), .. } | CueKind::Text { stage: Some(s), .. } if *s == id),
+    )
 }
 
 fn first_cue(ws: &Workspace, uses: impl Fn(&CueKind) -> bool) -> Option<CueId> {

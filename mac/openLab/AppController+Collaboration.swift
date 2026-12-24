@@ -22,9 +22,14 @@ extension AppController {
     var connectWindow: ConnectWindowController {
         if let existingConnectWindow { return existingConnectWindow }
         let made = ConnectWindowController(
-            join: { [session] in await session.joinShow(address: $0, code: $1, workspace: $2) },
+            join: { [session] in await session.joinShow(address: $0, code: $1, workspace: $2, found: $3) },
+            findShows: { [session] in await session.findShows() },
             listHosts: { [session] in await session.listHosts() },
             forgetHost: { [session] in await session.forgetHost($0) })
+        made.cancelJoin = { [session] in await session.cancelJoin() }
+        joinWaitsSub = session.appClient.joinWaits.sink { [weak made] waits in
+            MainActor.assumeIsolated { made?.waits(for: waits.host) }
+        }
         made.onJoined = { [weak self] doc, wanted in
             // Joined after the operator gave up on it: it is left again.
             if wanted { self?.show(doc) } else { Task { await self?.closeWorkspace(doc) } }
@@ -52,15 +57,17 @@ extension AppController {
         return true
     }
 
-    /// The other computer's show whose windows the keys are in, its status window included, or a sheet or
-    /// popover on one of them: where Esc acts beside the shows open here. An alert that holds the whole app
-    /// belongs to the window it came up over.
+    /// The other computer's show whose windows the keys are in, its status window and the one that lists its
+    /// files included, or a sheet or popover on one of them: where Esc acts beside the shows open here. An
+    /// alert that holds the whole app belongs to the window it came up over.
     var remoteInFront: WorkspaceStore? {
         guard let front = isModalUp() ? mainWindow() : keyWindow() else { return nil }
         let windows = front.withHosts()
         return controllers.values.first { wc in
             wc.store.isRemote
-                && windows.contains { wc.ownsKeys(of: $0) || wc.existingStatusWindow?.window === $0 }
+                && windows.contains {
+                    wc.ownsKeys(of: $0) || wc.existingStatusWindow?.window === $0 || wc.showFiles?.window === $0
+                }
         }?.store
     }
 

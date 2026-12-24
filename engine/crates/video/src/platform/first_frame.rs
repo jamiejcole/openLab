@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! A small picture of a file for a Geometry preview (`openlab-stage --frame still|movie <file>`):
-//! the still, or the movie's first frame, as the stage shows it, scaled to fit
-//! `first_frame::MAX_FRAME_SIDE` and written on the output (`FirstFrame::to_bytes`).
+//! A small picture of a file for a Geometry preview (`openlab-stage --frame still|movie <file>
+//! [<side>]`): the still, or the movie's first frame, as the stage shows it, scaled to fit `side`
+//! pixels (`first_frame::MAX_FRAME_SIDE`, the most, without) and written on the output
+//! (`FirstFrame::to_bytes`).
 //!
 //! The process does nothing else and exits: a decoder that crashes or hangs on a hostile file
-//! takes only this process with it, and the app kills one that does not answer in time (it ends
-//! itself soon after that, should the app be gone). It ends as failed, its reason on its error
+//! takes only this process with it, and whoever started it (the Windows app for its own preview,
+//! the engine for a joined computer's) kills one that does not answer in time (it ends
+//! itself soon after that, should that be gone). It ends as failed, its reason on its error
 //! output, when there is no picture; a HAP movie gives none (its frames are textures only the
 //! stage's drawing unpacks).
 
@@ -14,17 +16,26 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use openlab_core::first_frame::{FirstFrame, frame_size};
+use openlab_core::first_frame::{FirstFrame, MAX_FRAME_SIDE, frame_size};
 
 use super::pictures::{Frame, Source};
 
-/// Longer than the app waits for an answer (`first_frames::LIMIT` there).
+/// Longer than either waits for an answer (`first_frames::LIMIT` in the app, `still_reader::LIMIT`
+/// in the engine).
 const LONGEST: Duration = Duration::from_secs(25);
 
-/// Writes the picture of the `kind` (`still` or `movie`) of file at `path`. `end_now` ends the
-/// process whatever its main thread is stuck in.
-pub fn write<S: Source>(kind: &str, path: &str, end_now: fn() -> !) -> ExitCode {
-    // The app that would kill a hung one may have quit: none is left behind holding the file.
+/// Writes the picture of the `kind` (`still` or `movie`) of file at `path`, no `side` of it longer
+/// than said. `end_now` ends the process whatever its main thread is stuck in.
+pub fn write<S: Source>(kind: &str, path: &str, side: &[String], end_now: fn() -> !) -> ExitCode {
+    let side = match side {
+        [] => Some(MAX_FRAME_SIDE),
+        [side] => (side.parse().ok()).filter(|side| (1..=MAX_FRAME_SIDE).contains(side)),
+        _ => None,
+    };
+    let Some(side) = side else {
+        return ExitCode::from(super::USAGE_EXIT);
+    };
+    // Whoever would kill a hung one may be gone: none is left behind holding the file.
     std::thread::spawn(move || {
         std::thread::sleep(LONGEST);
         end_now()
@@ -34,7 +45,7 @@ pub fn write<S: Source>(kind: &str, path: &str, end_now: fn() -> !) -> ExitCode 
         "movie" => first_of::<S>(path),
         _ => return ExitCode::from(super::USAGE_EXIT),
     };
-    match frame.and_then(|f| small(&f)) {
+    match frame.and_then(|f| small(&f, side)) {
         Ok(picture) => {
             let mut out = std::io::stdout().lock();
             match (out.write_all(&picture.to_bytes())).and_then(|()| out.flush()) {
@@ -67,14 +78,14 @@ fn first_of<S: Source>(path: &str) -> Result<Frame, String> {
     found
 }
 
-/// `frame` scaled down to fit, each pixel the mean of those it stands for.
-fn small(frame: &Frame) -> Result<FirstFrame, String> {
+/// `frame` scaled down to fit `side`, each pixel the mean of those it stands for.
+fn small(frame: &Frame, side: u32) -> Result<FirstFrame, String> {
     if frame.hap.is_some() {
         return Err("a HAP movie's frames are not drawn small".into());
     }
     let whole = || "the frame is damaged (its pixels are not as many as its size says)".to_owned();
     let (w, h) = (frame.size.0 as usize, frame.size.1 as usize);
-    let (to_w, to_h) = frame_size(frame.size).ok_or("the picture has no size")?;
+    let (to_w, to_h) = frame_size(frame.size, side).ok_or("the picture has no size")?;
     let (wide, high) = (to_w as usize, to_h as usize);
     let mut rgba = Vec::with_capacity(wide * high * 4);
     for y in 0..high {
@@ -137,7 +148,7 @@ mod tests {
             }
         }
         let mut wide = frame((1280, 2), stride, pixels);
-        let made = small(&wide).unwrap();
+        let made = small(&wide, 640).unwrap();
         assert_eq!(made.size(), (640, 1));
         assert!(
             made.rgba()
@@ -147,7 +158,7 @@ mod tests {
                 .all(|p| *p == [50, 0, 100, 155])
         );
         wide.opaque = true;
-        let made = small(&wide).unwrap();
+        let made = small(&wide, 640).unwrap();
         assert!(
             made.rgba()
                 .as_chunks()
@@ -155,8 +166,9 @@ mod tests {
                 .iter()
                 .all(|p| *p == [50, 0, 100, 255])
         );
+        assert_eq!(small(&wide, 320).unwrap().size(), (320, 1));
         // Fewer pixels than its size says: refused, nothing read past them.
         wide.pixels.truncate(stride);
-        assert!(small(&wide).is_err());
+        assert!(small(&wide, 640).is_err());
     }
 }

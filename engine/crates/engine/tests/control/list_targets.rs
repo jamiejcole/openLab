@@ -822,6 +822,7 @@ fn go_to_a_list() {
                 list,
                 cue,
                 active: true,
+                ..
             } => Some((list, cue)),
             _ => None,
         })

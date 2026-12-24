@@ -50,7 +50,7 @@ use crate::control::{
 use crate::diag::crash::{self, CrashConfig};
 use crate::diag::run_marker::{self, RunInfo};
 use crate::diag::{LogLimits, LogWriter, ShowLog, StatusConfig};
-use crate::net::collab::{Listener, RelayConfig, shown_computer_name};
+use crate::net::collab::{Finder, Lan, Listener, RelayConfig, shown_computer_name};
 use crate::net::{NetError, OscConfig, Relaunch, RelaunchFn, ServerConfig, Stopping, WsServer};
 use crate::persist::{AppDirs, load_machine_settings_checked};
 use crate::platform::{exit, power, relaunch, signals};
@@ -110,6 +110,11 @@ pub struct Options {
     /// only): 0 is one the system picks, which the show log says.
     #[cfg(feature = "test-support")]
     pub collaboration_port: Option<u16>,
+    /// Shows are announced and found on the loopback alone, on this UDP port
+    /// (`--collaboration-finder`; test-support builds only). With a `collaboration_port` and
+    /// without this they are not: test engines run side by side.
+    #[cfg(feature = "test-support")]
+    pub collaboration_finder: Option<u16>,
     /// Play on the virtual device instead of the host's (`--virtual-device`; test-support
     /// builds only).
     #[cfg(feature = "test-support")]
@@ -643,6 +648,15 @@ fn run_with(
         }
         config.guests = Some(collaboration.guests.clone());
         config.joins_shows = true;
+        #[cfg(feature = "test-support")]
+        let lan = match (options.collaboration_finder, options.collaboration_port) {
+            (Some(port), _) => Some(Lan::loopback(port)),
+            (None, Some(_)) => None,
+            (None, None) => Some(Lan::default()),
+        };
+        #[cfg(not(feature = "test-support"))]
+        let lan = Some(Lan::default());
+        config.finder = lan.map(|lan| Arc::new(Finder::new(inbox_tx.clone(), lan)));
     }
     let net_config = ServerConfig {
         osc,
@@ -660,7 +674,7 @@ fn run_with(
         let loopback = options.collaboration_port.is_some();
         #[cfg(not(feature = "test-support"))]
         let loopback = false;
-        collaboration.serve(&inbox_tx, &server, loopback);
+        collaboration.serve(&inbox_tx, &server, config.finder.clone(), loopback);
     }
     let control = Control::empty(
         ctl,
@@ -858,10 +872,18 @@ impl Collaboration {
     }
 
     /// Has the control loop's link listen when it says so. `loopback`: for this computer alone.
-    fn serve(&self, inbox: &crossbeam_channel::Sender<Inbox>, server: &WsServer, loopback: bool) {
+    /// `finder` announces the shows then.
+    fn serve(
+        &self,
+        inbox: &crossbeam_channel::Sender<Inbox>,
+        server: &WsServer,
+        finder: Option<Arc<Finder>>,
+        loopback: bool,
+    ) {
         let door = GuestDoor::new(&self.guests, inbox.clone());
         let (key_file, name) = (self.key_file.clone(), self.name.clone());
         let mut listener = door.listener_config(key_file, name, server.broadcasts());
+        listener.finder = finder;
         if loopback {
             listener.bind = std::net::Ipv4Addr::LOCALHOST.into();
         }

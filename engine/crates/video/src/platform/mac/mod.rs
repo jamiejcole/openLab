@@ -73,14 +73,30 @@ use crate::platform::paint::OnShow;
 use crate::platform::pictures::{self, Shown};
 use openlab_core::stage_link::{Line, read_line};
 
+/// Has everything else go first, on the processor and on the disk: this process makes a picture
+/// that nobody in the show waits for. Refused, it goes on as it is.
+fn give_way() {
+    const PRIO_DARWIN_PROCESS: i32 = 4;
+    const PRIO_DARWIN_BG: i32 = 0x1000;
+    unsafe extern "C" {
+        fn setpriority(which: i32, who: u32, priority: i32) -> i32;
+    }
+    // SAFETY: a plain call of the C library with the system's own constants; 0 is this process.
+    let _ = unsafe { setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG) };
+}
+
 pub fn run(args: Vec<String>) -> ExitCode {
     match args.as_slice() {
         [] => windowed(),
         [flag, path] if flag == "--probe" => {
             super::print_probe(&probe::probe(std::path::Path::new(path)))
         }
-        [flag, kind, path] if flag == "--frame" => {
-            first_frame::write::<media::Movie>(kind, path, end_now)
+        [flag, kind, path, side @ ..] if flag == "--frame" => {
+            // Made for another computer. Without a side it is this one's own app that waits for it.
+            if !side.is_empty() {
+                give_way();
+            }
+            first_frame::write::<media::Movie>(kind, path, side, end_now)
         }
         #[cfg(feature = "test-support")]
         [flag, rest @ ..] if flag == "--make-test-media" => match testmedia::make(rest) {

@@ -7,18 +7,21 @@
 
 use futures_util::StreamExt as _;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorCode, GuestEntry, LogLevel, Outcome, RemoteLink, RemoteShowState,
-    Request, RequestId, ResultData, ServerMessage, Snapshot, TransportAction, WireCueState,
-    WorkspaceInfo,
+    ClientMessage, DocId, ErrorCode, GuestEntry, LogLevel, OkBody, Outcome, RemoteLink,
+    RemoteShowState, Request, RequestId, ResultData, ServerMessage, Snapshot, TransportAction,
+    WireCueState, WorkspaceInfo,
 };
-use openlab_core::{CollabCode, CollabRights, Command, CueProperty, guest_message};
+use openlab_core::{
+    CollabCode, CollabRights, Command, CueProperty, FoundShow, MediaRef, ShowFileKind,
+    guest_message,
+};
 
 use crate::common::{Cable, Engine, cable};
 use crate::session::{
     App, VRATE, Ws, advance_by, elapsed, end, go, ok_call, open_show, rename, request,
     spawn_virtual_with, three_cue_show,
 };
-use crate::show::id;
+use crate::show::{dc, id, wav};
 
 /// An engine with a show open, an app connection and a window onto the show.
 struct Computer {
@@ -33,7 +36,12 @@ struct Computer {
 
 impl Computer {
     async fn start(name: &str) -> Self {
-        let more = ["--collaboration", name, "--collaboration-port", "0"];
+        Self::start_with(name, &[]).await
+    }
+
+    async fn start_with(name: &str, options: &[&str]) -> Self {
+        let mut more = vec!["--collaboration", name, "--collaboration-port", "0"];
+        more.extend(options);
         let (engine, support, port, token) = spawn_virtual_with("stepped", &more);
         let shows = tempfile::tempdir().unwrap();
         let (mut app, _) = App::connect_to(port, &token).await;
@@ -65,6 +73,8 @@ impl Computer {
 
     /// Shares its show: the port and the code to join with.
     async fn share(&mut self) -> (u16, CollabCode) {
+        // Asking first has a test of its own.
+        self.ask(Request::SetAskFirst { on: false }).await;
         ok_call(&mut self.window, |id| {
             request(id, Request::SetSharing { on: true })
         })
@@ -108,6 +118,7 @@ impl Computer {
             address: format!("127.0.0.1:{port}"),
             code: Some(code),
             workspace: None,
+            found: None,
         })
         .await
     }
@@ -230,6 +241,16 @@ fn refused(outcome: Outcome) -> ErrorCode {
     match outcome {
         Outcome::Error(e) => e.code,
         Outcome::Ok(ok) => panic!("{ok:?}"),
+    }
+}
+
+fn opened(outcome: Outcome) -> DocId {
+    match outcome {
+        Outcome::Ok(OkBody {
+            data: Some(ResultData::Opened { doc }),
+            ..
+        }) => doc,
+        other => panic!("{other:?}"),
     }
 }
 
@@ -580,6 +601,68 @@ async fn four_computers_work_on_one_show_and_two_of_them_fail() {
     }
 }
 
+/// The files in the show folder are told to the other computer by name, one of them becomes a
+/// cue's there and here with its waveform, and its undo takes it back. One gone since is refused.
+#[tokio::test]
+async fn a_file_of_the_show_folder_is_chosen_from_the_other_computer() {
+    let (mut booth, _laptop, mut remote, _) = two().await;
+    let folder = booth._dirs[1].path().join("act 2");
+    std::fs::create_dir(&folder).unwrap();
+    let tone = wav(&dc(16_000, 0.25));
+    for name in ["rain.wav", "gone.wav"] {
+        std::fs::copy(&tone, folder.join(name)).unwrap();
+    }
+    let listed = |id| {
+        let kind = ShowFileKind::Audio;
+        request(id, Request::ListShowFiles { kind })
+    };
+    let Outcome::Ok(OkBody {
+        data: Some(ResultData::ShowFiles(list)),
+        ..
+    }) = remote.call(listed).await
+    else {
+        panic!("no list")
+    };
+    assert_eq!(list.files, ["act 2/gone.wav", "act 2/rain.wav"]);
+    let media = |s: &Snapshot| {
+        let cue = &s.workspace.cue_lists.first().unwrap().cues[0];
+        cue.kind.media().unwrap().as_str().to_owned()
+    };
+    let before = media(&whole(&mut booth.window).await);
+    let choose = |file: &str| Command::SetCueProperty {
+        id: id(1),
+        property: CueProperty::Media {
+            value: Some(MediaRef::new(file)),
+        },
+    };
+    let chosen = remote.command(choose("act 2/rain.wav")).await;
+    assert!(matches!(chosen, Outcome::Ok(_)), "{chosen:?}");
+    booth.advance(0).await;
+    for ws in [&mut booth.window, &mut remote] {
+        assert_eq!(media(&whole(ws).await), "act 2/rain.wav");
+        let waves = |id| {
+            let (cue, start, end, buckets) = (crate::show::id(1), 0.0, 1.0, 8);
+            let asked = Request::Waveform {
+                cue,
+                start,
+                end,
+                buckets,
+            };
+            request(id, asked)
+        };
+        match ws.call(waves).await {
+            Outcome::Ok(ok) => assert!(matches!(ok.data, Some(ResultData::Waveform(_)))),
+            Outcome::Error(e) => panic!("{e:?}"),
+        }
+    }
+    std::fs::remove_file(folder.join("gone.wav")).unwrap();
+    let gone = remote.command(choose("act 2/gone.wav")).await;
+    assert_eq!(refused(gone), ErrorCode::FileOutsideShow);
+    ok_call(&mut remote, |id| ClientMessage::Undo { id }).await;
+    booth.advance(0).await;
+    assert_eq!(media(&whole(&mut booth.window).await), before);
+}
+
 /// Nothing is open or answered unless the engine is started for it.
 #[tokio::test]
 async fn without_the_option_nothing_is_shared_or_joined() {
@@ -589,14 +672,241 @@ async fn without_the_option_nothing_is_shared_or_joined() {
         address: "127.0.0.1:9".into(),
         code: CollabCode::parse("0000000000"),
         workspace: None,
+        found: None,
     };
-    for (n, asked) in [join, Request::ListHosts, Request::Collaboration]
-        .into_iter()
-        .enumerate()
+    for (n, asked) in [
+        join,
+        Request::ListHosts,
+        Request::FindShows,
+        Request::Collaboration,
+    ]
+    .into_iter()
+    .enumerate()
     {
         let id = n as u64 + 1;
         let answer = app.call(id, request(RequestId(id), asked)).await;
         assert_eq!(refused(answer), ErrorCode::Unsupported);
     }
     end(engine);
+}
+
+/// Two computers that hear each other's announcements, on this computer alone, and nobody else's.
+async fn two_that_find() -> (Computer, Computer) {
+    // A UDP port nobody has now: both engines share it.
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port().to_string();
+    drop(free);
+    let find = ["--collaboration-finder", port.as_str()];
+    let booth = Computer::start_with("Booth", &find).await;
+    (booth, Computer::start_with("Laptop", &find).await)
+}
+
+/// Asks what is found, as an open connect window does, until `done`.
+async fn found(laptop: &mut Computer, done: impl Fn(&[FoundShow]) -> bool) -> Vec<FoundShow> {
+    // As many as a hang takes: each waits for nothing but the engine's answer and a moment.
+    for _ in 0..6_000 {
+        match laptop.ask(Request::FindShows).await {
+            Outcome::Ok(ok) => match ok.data {
+                Some(ResultData::FoundShows { shows, .. }) if done(&shows) => return shows,
+                Some(ResultData::FoundShows { .. }) => {}
+                other => panic!("{other:?}"),
+            },
+            Outcome::Error(e) => panic!("{e:?}"),
+        }
+        laptop.advance(0).await;
+    }
+    panic!("never found");
+}
+
+/// Flows A and D (#949, finding shows): sharing on -> the other computer lists the show by its
+/// name and its computer's with nothing typed -> chosen, with the code -> it opens. Afterwards
+/// its entry is known and joins with none.
+#[tokio::test]
+async fn a_shared_show_is_found_and_joined_with_its_code_and_later_without() {
+    let (mut booth, mut laptop) = two_that_find().await;
+    let (port, code) = booth.share().await;
+    let shows = found(&mut laptop, |s| !s.is_empty()).await;
+    let [show] = shows.as_slice() else {
+        panic!("{shows:?}");
+    };
+    let name = booth.list().await[0].name.clone();
+    assert_eq!((&show.name, show.computer.as_str()), (&name, "Booth"));
+    assert_eq!(show.address, format!("127.0.0.1:{port}"));
+    assert!(!show.known && !show.other_version);
+    let join = |show: &FoundShow, code| Request::JoinShow {
+        address: show.address.clone(),
+        code,
+        workspace: None,
+        found: Some(show.tag.clone()),
+    };
+    let no_code = laptop.ask(join(show, None)).await;
+    assert_eq!(refused(no_code), ErrorCode::CodeNeeded);
+    let doc = opened(laptop.ask(join(show, Some(code))).await);
+    let again = found(&mut laptop, |s| s.iter().any(|s| s.known)).await;
+    assert_eq!(opened(laptop.ask(join(&again[0], None)).await), doc);
+    end(booth.engine);
+    end(laptop.engine);
+}
+
+/// Flow B: nothing is announced before sharing is on; sharing switched off, the show closed or
+/// the engine quit, the entry goes.
+#[tokio::test]
+async fn an_entry_goes_when_sharing_ends_the_show_closes_or_the_engine_quits() {
+    for how in ["sharing off", "closed", "quit"] {
+        let (mut booth, mut laptop) = two_that_find().await;
+        assert_eq!(found(&mut laptop, |_| true).await, []);
+        booth.share().await;
+        found(&mut laptop, |s| s.len() == 1).await;
+        match how {
+            "sharing off" => {
+                let off = |id| request(id, Request::SetSharing { on: false });
+                ok_call(&mut booth.window, off).await;
+            }
+            "closed" => {
+                let doc = booth.list().await[0].doc;
+                let close = ClientMessage::Close {
+                    id: RequestId(900),
+                    doc: Some(doc),
+                    discard_changes: true,
+                };
+                let closed = booth.app.call(900, close).await;
+                assert!(matches!(closed, Outcome::Ok(_)), "{closed:?}");
+            }
+            _ => {
+                end(booth.engine);
+                found(&mut laptop, |s| s.is_empty()).await;
+                end(laptop.engine);
+                continue;
+            }
+        }
+        found(&mut laptop, |s| s.is_empty()).await;
+        end(booth.engine);
+        end(laptop.engine);
+    }
+}
+
+/// Flow C: two shows on one computer are two entries, the one chosen is the one opened, and
+/// ones own are not listed.
+#[tokio::test]
+async fn of_two_shows_on_one_computer_the_chosen_one_opens_and_ones_own_are_not_listed() {
+    let (mut booth, mut laptop) = two_that_find().await;
+    let other = tempfile::tempdir().unwrap();
+    // Another show, so of another id.
+    let text = std::fs::read_to_string(three_cue_show(other.path())).unwrap();
+    let mut show: serde_json::Value = serde_json::from_str(&text).unwrap();
+    show["workspace"]["id"] = uuid::Uuid::from_u128(77).to_string().into();
+    let path = other.path().join("Second.openlab");
+    std::fs::write(&path, show.to_string()).unwrap();
+    let doc = open_show(&mut booth.app, 800, &path).await;
+    let (mut second, _) = Ws::connect_to(booth.port, &booth.token, doc).await;
+    ok_call(&mut second, |id| {
+        request(id, Request::SetSharing { on: true })
+    })
+    .await;
+    let (_, code) = booth.share().await;
+    laptop.share().await;
+    let shows = found(&mut laptop, |s| s.len() == 2).await;
+    assert!(shows.iter().all(|s| s.computer == "Booth"), "{shows:?}");
+    assert_ne!(shows[0].name, shows[1].name);
+    let wanted = shows.iter().find(|s| s.name == "Second").unwrap();
+    let join = Request::JoinShow {
+        address: wanted.address.clone(),
+        code: Some(code),
+        workspace: None,
+        found: Some(wanted.tag.clone()),
+    };
+    let joined = opened(laptop.ask(join).await);
+    let list = laptop.list().await;
+    let joined = list.iter().find(|w| w.doc == joined).unwrap();
+    assert_eq!(joined.name, "Second");
+    end(booth.engine);
+    end(laptop.engine);
+}
+
+/// What an engine says on the app connection while its `join_show` waits to be let in.
+async fn waits(laptop: &mut Computer) -> (RequestId, String) {
+    loop {
+        if let ServerMessage::JoinWaiting { join, host } = laptop.app.next().await {
+            return (join, host);
+        }
+    }
+}
+
+/// A new computer's join waits, and says so, until the operator there answers: let in, it has the
+/// show with the rights they gave it; given up from here, or turned away, neither computer keeps
+/// anything of it.
+#[tokio::test]
+async fn a_new_computer_is_let_in_by_the_operator_there() {
+    let (mut booth, mut laptop) = tokio::join!(Computer::start("Booth"), Computer::start("Laptop"));
+    let (port, mut code) = booth.share().await;
+    booth.ask(Request::SetAskFirst { on: true }).await;
+    let edit = CollabRights {
+        view: true,
+        edit: true,
+        control: false,
+    };
+    for answer in [None, Some(None), Some(Some(edit))] {
+        let address = format!("127.0.0.1:{port}");
+        laptop.next += 1;
+        let join = RequestId(laptop.next);
+        let request_ = Request::JoinShow {
+            address,
+            code: Some(code.clone()),
+            workspace: None,
+            found: None,
+        };
+        laptop.app.send(&request(join, request_)).await;
+        assert_eq!(waits(&mut laptop).await, (join, "Booth".into()));
+        let asking = loop {
+            if let ServerMessage::Collaboration { state } = booth.window.next().await
+                && let [asking] = state.asking.as_slice()
+            {
+                break asking.clone();
+            }
+        };
+        assert_eq!(asking.name, "Laptop");
+        match answer {
+            None => {
+                let given_up = laptop.ask(Request::CancelJoin { join }).await;
+                assert!(matches!(given_up, Outcome::Ok(_)));
+            }
+            Some(rights) => {
+                let key = asking.key;
+                let answered = booth.ask(Request::AnswerGuest { key, rights }).await;
+                assert!(matches!(answered, Outcome::Ok(_)), "{answered:?}");
+            }
+        }
+        let outcome = laptop.app.result(join.0).await;
+        if answer == Some(Some(edit)) {
+            let doc = opened(outcome);
+            let (mut remote, _) = Ws::connect_to(laptop.port, &laptop.token, doc).await;
+            let state = state_when(&mut remote, |s| s.link == RemoteLink::Connected).await;
+            assert_eq!(state.rights, edit);
+            break;
+        }
+        let expected = match answer {
+            None => ErrorCode::Cancelled,
+            _ => ErrorCode::NotLetIn,
+        };
+        assert_eq!(refused(outcome), expected);
+        // Nobody is asked any more, and there is a new code.
+        code = loop {
+            if let ServerMessage::Collaboration { state } = booth.window.next().await
+                && state.asking.is_empty()
+                && let Some(new) = state.code
+                && new.code != code
+            {
+                assert!(state.guests.is_empty());
+                break new.code;
+            }
+        };
+        let hosts = laptop.ask(Request::ListHosts).await;
+        let Outcome::Ok(OkBody { data, .. }) = hosts else {
+            panic!("no list");
+        };
+        assert_eq!(data, Some(ResultData::Hosts { hosts: vec![] }));
+    }
+    quiet(&laptop);
+    end(booth.engine);
+    end(laptop.engine);
 }

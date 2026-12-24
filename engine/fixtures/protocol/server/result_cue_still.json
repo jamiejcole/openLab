@@ -1,0 +1,14 @@
+{
+  "type": "result",
+  "id": 3,
+  "ok": {
+    "data": {
+      "type": "cue_still",
+      "still": "00112233445566778899aabbccddeeff",
+      "width": 2,
+      "height": 1,
+      "from": 0,
+      "pixels": "/wAA/wAAgIA="
+    }
+  }
+}

@@ -198,6 +198,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             .map(|l| openlab_core::protocol::PlayheadEntry {
                 list: l.id,
                 cue: None,
+                rev: 1,
             })
             .collect(),
         active_list: None,
@@ -1196,7 +1197,9 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1216,7 +1219,9 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1227,7 +1232,9 @@ async fn updates_report_cue_edits_and_playhead_moves() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: None,
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1329,7 +1336,9 @@ async fn updates_go_to_the_ip_on_the_reply_port_whatever_port_the_subscriber_sen
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -1351,7 +1360,9 @@ async fn updates_over_tcp_arrive_on_that_connection_only() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -4158,7 +4169,9 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
             changes: vec![RuntimeChange::Playhead {
                 list: second,
                 cue: Some(id(20)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await
@@ -4271,7 +4284,9 @@ async fn updates_follow_the_reply_port() {
             changes: vec![RuntimeChange::Playhead {
                 list: list_id(),
                 cue: Some(id(2)),
+                rev: 1,
                 active: true,
+                by: None,
             }],
         })
         .await

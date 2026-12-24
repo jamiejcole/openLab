@@ -465,7 +465,8 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         let outputs = patch["outputs"]?.arrayValue ?? []
         let row = self.row
         let state = Drawn(
-            patch: patch, catalogue: store.effects, isShowMode: store.showMode, limits: limits,
+            patch: patch, catalogue: store.effects, isShowMode: store.showMode || store.editRefusal != nil,
+            limits: limits,
             main: patch["master_db"]?.doubleValue ?? 0,
             levels: outputs.map { $0["level_db"]?.doubleValue ?? 0 },
             names: outputs.map { $0["name"]?.stringValue ?? "" }, name: patch["name"]?.stringValue ?? "",
@@ -479,14 +480,14 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         drawn = state
         let shownName = state.name.isEmpty ? loc("settings.audio.untitledPatch") : state.name
         window?.title = String(format: loc("patchEditor.title"), shownName)
-        let editable = store.model != nil
+        let editable = store.model != nil && store.editRefusal == nil
         set(nameField, state.name, enabled: editable)
         set(countField, String(state.levels.count), enabled: editable)
 
         if let row {
             model.fillDevicePopupItems(devicePopup, for: row)
         }
-        devicePopup.isEnabled = state.loaded && row != nil
+        devicePopup.isEnabled = state.loaded && row != nil && !store.isRemote
         problemLabel.stringValue = row.flatMap { model.problem(of: $0) }.map(model.problemText) ?? ""
         problemLabel.isHidden = problemLabel.stringValue.isEmpty
 
@@ -542,7 +543,8 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             notes.append(String(format: loc("patchEditor.usable"), state.usable, channels))
         }
         // A device not connected now has no outputs to count: say that, not that it has none.
-        let connected = device.map { name in state.devices.contains { $0.name == name } } ?? false
+        let connected =
+            store.isRemote || device.map { name in state.devices.contains { $0.name == name } } ?? false
         let beyond = row?.mapping != nil && state.routing.namedDeviceOutputs > state.usable
         let beyondNote =
             connected
@@ -1052,11 +1054,18 @@ extension WorkspaceSettingsModel {
         popup.addItem(withTitle: loc("settings.audio.noDevice"))
         popup.lastItem?.representedObject = nil
         popup.menu?.addItem(.separator())
-        popup.addItem(withTitle: systemOutputTitle)
+        let remote = store.isRemote
+        // Another computer's system output is named by what plays there now.
+        let there = row.mapping?.system == true ? deviceName(of: row) : nil
+        popup.addItem(
+            withTitle: remote
+                ? there.map { String(format: loc("settings.audio.systemOutput"), $0) }
+                    ?? loc("settings.audio.systemOutputNone")
+                : systemOutputTitle)
         popup.lastItem?.representedObject = SystemOutputChoice.shared
         popup.menu?.addItem(.separator())
         for name in deviceChoices(for: row) {
-            let listed = devices.contains { $0.name == name }
+            let listed = remote ? problem(of: row) != .deviceMissing(name) : devices.contains { $0.name == name }
             popup.addItem(withTitle: listed ? name : String(format: loc("settings.audio.notConnected"), name))
             popup.lastItem?.representedObject = name
         }

@@ -469,9 +469,7 @@ fn open_monitor(view: &mut View<'_>, stage: StageId) {
 
 /// Opens the stage's editor.
 fn edit_stage(view: &mut View<'_>, stage: StageId) {
-    if !view.refuses_settings() {
-        view.win.settings.open_stage(stage);
-    }
+    view.win.settings.open_stage(stage);
 }
 
 fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, labels: f32) {
@@ -544,10 +542,7 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
             .add_enabled_ui(shared.is_some(), |ui| edit.show(ui))
             .inner
             .clicked();
-        if clicked
-            && let Some(id) = shared
-            && !view.refuses_settings()
-        {
+        if clicked && let Some(id) = shared {
             view.win.settings.open_patch(id);
         }
     });
@@ -560,8 +555,11 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
             .status
             .as_ref()
             .map_or(&[][..], |s| &s.outputs[..]);
-        if let (Some(listed), Some(mappings)) = (&devices.listed, &devices.mappings)
-            && let Some((text, dim)) = output_format(patch, mappings, listed, open)
+        let theirs = view.doc.is_remote();
+        let none = Vec::new();
+        let listed = devices.listed.as_ref().or(theirs.then_some(&none));
+        if let (Some(listed), Some(mappings)) = (listed, &devices.mappings)
+            && let Some((text, dim)) = output_format(patch, mappings, listed, open, theirs)
         {
             row(ui, labels, strings::OUTPUT_FORMAT, 16.0, |ui| {
                 let look = Look::from(ui);
@@ -616,17 +614,20 @@ fn ask_devices(view: &mut View<'_>) {
         return;
     }
     view.win.inspector.devices.asked = Some(now);
-    view.out.push(Do::Ask(
-        Request::ListDevices,
-        Box::new(|app, key, answer| {
-            if let Ok(body) = answer
-                && let Some(ResultData::Devices { devices, .. }) = body.data
-                && let Some(window) = app.window_mut(key)
-            {
-                window.inspector.devices.listed = Some(devices);
-            }
-        }),
-    ));
+    // Another computer's show never plays on this one's devices.
+    if !view.doc.is_remote() {
+        view.out.push(Do::Ask(
+            Request::ListDevices,
+            Box::new(|app, key, answer| {
+                if let Ok(body) = answer
+                    && let Some(ResultData::Devices { devices, .. }) = body.data
+                    && let Some(window) = app.window_mut(key)
+                {
+                    window.inspector.devices.listed = Some(devices);
+                }
+            }),
+        ));
+    }
     view.out.push(Do::Ask(
         Request::ListPatchMappings,
         Box::new(|app, key, answer| {
@@ -643,12 +644,14 @@ fn ask_devices(view: &mut View<'_>) {
 /// The output-format line under the patch, as the Mac's (InspectorIO.swift:456 and :510): the
 /// outputs and rate of the device `patch` plays on here, dimmed "not connected" for a device
 /// missing or lost, dimmed "no device" for a patch with none here; `None` for a patch the
-/// engine has not named, whose row is left out.
+/// engine has not named, whose row is left out. `theirs`: another computer's show, of whose device
+/// only that it is not connected is told.
 fn output_format(
     patch: PatchId,
     mappings: &[PatchMappingEntry],
     listed: &[DeviceEntry],
     open: &[OutputStatus],
+    theirs: bool,
 ) -> Option<(String, bool)> {
     let entry = mappings.iter().find(|e| e.patch == patch)?;
     let gone =
@@ -670,6 +673,9 @@ fn output_format(
     let up = device.and_then(|name| open.iter().find(|o| o.name == name));
     if missing || gone(up.map(|o| o.state)) {
         return Some((strings::OUTPUT_FORMAT_NOT_CONNECTED.to_owned(), true));
+    }
+    if theirs {
+        return None;
     }
     let outputs = up.map(|o| o.channels).filter(|&n| n > 0).or_else(|| {
         device.and_then(|name| {
@@ -757,7 +763,7 @@ mod tests {
         let desk = [listed("Desk", 8, Some(OutputState::Up))];
         let open = [up("Desk", OutputState::Up, 2, 48_000)];
         let line = |r, l: &[DeviceEntry], o: &[OutputStatus]| {
-            output_format(patch, &[entry(patch, r)], l, o)
+            output_format(patch, &[entry(patch, r)], l, o, false)
         };
         assert_eq!(
             line(mapped("Desk"), &desk, &open),
@@ -789,7 +795,11 @@ mod tests {
             line(Some(WireResolution::Unmapped), &desk, &open),
             Some((strings::OUTPUT_FORMAT_NO_DEVICE.to_owned(), true))
         );
-        assert_eq!(output_format(patch, &[], &desk, &open), None);
+        assert_eq!(output_format(patch, &[], &desk, &open, false), None);
+        let theirs = |r| output_format(patch, &[entry(patch, r)], &[], &[], true);
+        assert_eq!(theirs(mapped("Desk")), None);
+        assert_eq!(theirs(Some(WireResolution::Unmapped)), None);
+        assert_eq!(theirs(missing("Desk")), not_connected);
         assert_eq!(
             strings::output_format(Some(1), Some(44_100)),
             "1 output, 44.1 kHz"

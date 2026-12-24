@@ -23,20 +23,69 @@ extension WorkspaceWindowController {
         remoteSubs = [
             store.rightsChanged.sink { [weak self] in MainActor.assumeIsolated { self?.remoteChanged() } },
             store.refused.sink { [weak self] refusal in MainActor.assumeIsolated { self?.sayRefused(refusal) } },
+            store.selectionMoved.sink { [weak self] in MainActor.assumeIsolated { self?.tellSelection() } },
+            store.othersChanged.sink { [weak self] _ in MainActor.assumeIsolated { self?.tellSelection() } },
+            // Published before it changes: the delivered value is the new one.
+            store.$collaboration.sink { [weak self] state in
+                MainActor.assumeIsolated { self?.showAsking(state?.asking ?? []) }
+            },
         ]
+        askStrip.onAnswer = { [weak self] key, rights in self?.answer(key, rights) }
         if store.isRemote { remoteChanged() }
+    }
+
+    /// Tells the others on the show what is selected in the window the keys are in: only while there are any,
+    /// only when it changed, and one telling at a time.
+    func tellSelection() {
+        guard store.othersHere else {
+            toldSelection = nil
+            return
+        }
+        guard telling == nil else { return }
+        let cues = Array(keyList.selectedIDs().prefix(Self.mostSelected))
+        guard cues != toldSelection else { return }
+        toldSelection = cues
+        telling = Task { [weak self, store] in
+            await store.tellSelection(cues)
+            self?.telling = nil
+            self?.tellSelection()
+        }
+    }
+
+    /// The most cues of a selection the others are told of (docs/protocol.md "Collaboration").
+    static let mostSelected = 200
+
+    // MARK: A new computer asks to join
+
+    private func showAsking(_ asking: [AskingGuest]) {
+        let was = askStrip.isHidden
+        askStrip.show(asking)
+        if askStrip.isHidden != was { syncRowSizeMinimums() }
+    }
+
+    /// The operator's answer. Refused by the engine, the question stays and the footer says why.
+    private func answer(_ key: String, _ rights: CollabRights?) {
+        answering = Task { [weak self, store] in
+            if case .failure(let e) = await store.answerGuest(key, rights) {
+                self?.quietNotice(e.detailText, error: true)
+            }
+        }
     }
 
     private func remoteChanged() {
         guard store.isRemote else { return }
+        store.endFollowing()
+        tellSelection()
         applyLocks()
+        inspector.syncFileButtons()
         if remoteStrip.isHidden {
             remoteStrip.isHidden = false
             syncRowSizeMinimums()
         }
         dropUntrueRefusals()
         remoteStrip.show(store.remote)
-        footer.showRemote(RemoteText.rights(store.remote, showMode: store.document?.showMode == true))
+        let rights = RemoteText.rights(store.remote, showMode: store.isShowModeThere)
+        footer.showRemote(rights + (store.locksPlayhead ? loc("collab.following") : ""))
         refreshTitle()
     }
 
@@ -57,9 +106,8 @@ extension WorkspaceWindowController {
         for open in listWindows where !store.stillHolds(open.refusalCode) { open.showRefusal("") }
     }
 
-    /// The settings of another computer's show, its patches, stages and Show Mode are that computer's: says so.
-    /// False for a show of ours.
-    func refusesSettings() -> Bool { store.refuses(store.isRemote ? .hostOnly : nil) }
+    /// Another computer's show enters and leaves Show Mode there: says so. False for a show of ours.
+    func refusesShowMode() -> Bool { store.refuses(store.isRemote ? .hostOnly : nil) }
 
     /// Notes half typed when they are locked are not sent, and not lost: they go to the notes file.
     func keepTypedNotes() {

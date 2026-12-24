@@ -8,6 +8,11 @@
       "edit": false,
       "control": false
     },
+    "given": {
+      "view": true,
+      "edit": true,
+      "control": true
+    },
     "link": {
       "type": "connected"
     }

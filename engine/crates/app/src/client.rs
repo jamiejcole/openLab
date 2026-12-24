@@ -20,7 +20,7 @@ use crate::press::Presses;
 use crate::processes::EngineInfo;
 use crate::reattach::{Reattach, Reattached, Rejoin};
 use crate::session::{APP, ConnId, Event, Session, request_id};
-use crate::store::{Applied, Store};
+use crate::store::{Applied, Press, Store};
 use crate::strings;
 use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 
@@ -102,6 +102,10 @@ struct CallState {
     answer: Option<Answer>,
     ended: bool,
     partial: Option<PartialWaveform>,
+    /// The id it was sent with.
+    id: Option<RequestId>,
+    /// The show computer whose operator is asked (`join_show`).
+    waits_for: Option<String>,
 }
 
 /// A request's answer to come, given once what it did is in the store as well: the answer to an edit
@@ -136,6 +140,16 @@ impl Call {
     /// The answer, once it has come; only the first caller gets it.
     pub fn take(&self) -> Option<Answer> {
         self.0.borrow_mut().answer.take()
+    }
+
+    /// The request's id, once it was sent.
+    pub fn id(&self) -> Option<RequestId> {
+        self.0.borrow().id
+    }
+
+    /// Of a `join_show`: the show computer whose operator is asked whether to let this one in.
+    pub fn waits_for(&self) -> Option<String> {
+        self.0.borrow().waits_for.clone()
     }
 
     /// The newest part of a waveform still being read.
@@ -194,6 +208,9 @@ pub struct Doc {
     /// What that refusal rests on: it goes once that is over (`Doc::drop_untrue_refusal`).
     pub(crate) refused_for: Option<ErrorCode>,
     pub refused_count: u64,
+    /// Another computer's show: the playhead follows what is selected here, and it the playhead,
+    /// while Control allows it. Of this window alone, never kept.
+    pub follows_here: bool,
     /// This app asked for it to be closed: its end is no news.
     closing: bool,
 }
@@ -230,6 +247,7 @@ impl Doc {
             refused: None,
             refused_for: None,
             refused_count: 0,
+            follows_here: false,
             closing: false,
         }
     }
@@ -244,6 +262,7 @@ impl Doc {
         let applied = self.store.apply(message);
         if before.is_some_and(|b| b != self.standing()) {
             self.drop_untrue_refusal();
+            self.end_following();
         }
         applied
     }
@@ -256,6 +275,17 @@ impl Doc {
         self.refused = Some(text);
         self.refused_for = code;
         self.refused_count += 1;
+    }
+
+    /// Says that something was not done, as nobody knew what it was for: a press of the
+    /// operator's own before it is on its way.
+    pub(crate) fn not_known(&mut self) {
+        let text = crate::strings::collab::NOT_KNOWN;
+        if self.is_remote() {
+            self.refuse(text, None);
+        } else {
+            self.notice(text);
+        }
     }
 
     pub fn notice(&mut self, text: impl Into<String>) {
@@ -353,12 +383,14 @@ pub(crate) enum Report {
     Setting,
 }
 
-/// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
-/// workspace's [`crate::lists::GoList`], counted as it was asked for.
+/// What a message kept back brings with it: the [`Call`] its caller has, and its number, counted as
+/// it was asked for: a transport message's in the workspace's [`crate::lists::GoList`], a cue
+/// hotkey's among those.
 #[derive(Default)]
 pub(crate) struct Given {
     pub call: Call,
     pub sent: Option<u64>,
+    pub hotkey: Option<u64>,
 }
 
 struct Pending {
@@ -372,6 +404,8 @@ struct Pending {
     moves: bool,
     /// A transport message, by its number in the workspace's [`crate::lists::GoList`].
     transport: Option<u64>,
+    /// A cue hotkey, by its number in every workspace's store.
+    hotkey: Option<u64>,
 }
 
 #[derive(Default)]
@@ -465,6 +499,11 @@ impl Client {
 
     pub fn doc(&self, key: DocKey) -> Option<&Doc> {
         self.docs.iter().find(|d| d.key == key)
+    }
+
+    /// The shows open on this computer.
+    pub(crate) fn own_docs_mut(&mut self) -> impl Iterator<Item = &mut Doc> {
+        self.docs.iter_mut().filter(|d| !d.is_remote())
     }
 
     pub fn doc_mut(&mut self, key: DocKey) -> Option<&mut Doc> {
@@ -839,6 +878,17 @@ impl Client {
         call
     }
 
+    /// As [`Client::ask`], for one that was counted as it was pressed.
+    pub(crate) fn ask_given(
+        &mut self,
+        conn: ConnId,
+        report: Report,
+        given: Given,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) {
+        self.ask_if(conn, report, given, message, |_, _| true);
+    }
+
     /// As [`Client::ask`], unless `may` (given the connection's workspace and the message) says
     /// no: then nothing is sent, and `false`. Otherwise `given`'s call gets the answer.
     fn ask_if(
@@ -871,8 +921,9 @@ impl Client {
                 self.report(conn, report, &failure);
                 let doc = self.docs.iter_mut().find(|d| d.conn == conn);
                 if let (Some(sent), Some(doc)) = (given.sent, doc) {
-                    doc.store.go_list.answered(sent, None);
+                    doc.store.transport_answered(sent, None);
                 }
+                self.hotkey_answered(given.hotkey, &Err(failure.clone()));
                 given.call.answer(Err(failure));
                 return true;
             }
@@ -892,12 +943,13 @@ impl Client {
         }
         let transport = if given.sent.is_some() {
             given.sent
-        } else if matches!(message, ClientMessage::Transport { .. }) {
+        } else if let ClientMessage::Transport { action, .. } = &message {
             let doc = self.docs.iter_mut().find(|d| d.conn == conn);
-            doc.map(|d| d.store.go_list.sent())
+            doc.map(|d| d.store.transport_sent(action))
         } else {
             None
         };
+        given.call.0.borrow_mut().id = Some(id);
         self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(
             (conn, id),
@@ -911,6 +963,7 @@ impl Client {
                 snapshot,
                 moves: head.is_some(),
                 transport,
+                hotkey: given.hotkey,
             },
         );
         // A message built without the id it was given could never be matched to its answer, and
@@ -1177,6 +1230,11 @@ impl Client {
                     });
                 }
             }
+            ServerMessage::JoinWaiting { join, host } => {
+                if let Some(pending) = self.pending.get(&(conn, join)) {
+                    pending.call.0.borrow_mut().waits_for = Some(host);
+                }
+            }
             ServerMessage::Error { code, message, .. } => {
                 applog::log(&format!("engine error {code:?}: {message}"));
             }
@@ -1242,6 +1300,7 @@ impl Client {
                     refused: None,
                     refused_for: None,
                     refused_count: 0,
+                    follows_here: false,
                     closing: false,
                 });
             }
@@ -1408,8 +1467,9 @@ impl Client {
                 }) => Some(*seq),
                 _ => None,
             };
-            doc.store.go_list.answered(sent, seq);
+            doc.store.transport_answered(sent, seq);
         }
+        self.hotkey_answered(pending.hotkey, &answer);
         let mut upto = UpTo::default();
         match &answer {
             Ok(body) => {
@@ -1477,6 +1537,23 @@ impl Client {
             } else {
                 self.early.push(early);
             }
+        }
+    }
+
+    /// A cue hotkey was answered: what it did in each workspace here is in that one's runtime
+    /// message of the number told.
+    pub(crate) fn hotkey_answered(&mut self, hotkey: Option<u64>, answer: &Answer) {
+        let Some(nr) = hotkey else { return };
+        let acted = match answer {
+            Ok(OkBody {
+                data: Some(ResultData::Acted { docs }),
+                ..
+            }) => docs.as_slice(),
+            _ => &[],
+        };
+        for doc in &mut self.docs {
+            let own = acted.iter().find(|a| a.doc == doc.id);
+            (doc.store).head_answered(Press::Hotkey(nr), own.map(|a| a.seq));
         }
     }
 
@@ -1629,6 +1706,8 @@ fn has_deadline(message: &ClientMessage) -> bool {
                 | Request::Waveform { .. }
                 | Request::InspectQlab { .. }
                 | Request::ImportQlab { .. }
+                | Request::ListShowFiles { .. }
+                | Request::CueStill { .. }
                 // Another computer is asked; the engine bounds it.
                 | Request::JoinShow { .. }
         ),

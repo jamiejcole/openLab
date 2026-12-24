@@ -534,16 +534,18 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
     }
     ui.spacing_mut().item_spacing.x = 4.0;
     let single = !path.is_empty() && !chosen.many();
-    // Another computer's files are shown and chosen there.
+    // Another computer's file is shown there, and chosen from its show's folder.
     let remote = view.doc.is_remote();
-    // Nor is one let go of here: it could not be chosen again.
+    let why_not = crate::ui::show_files::why_not(view.doc);
+    // One from outside that folder is not let go of here: it could not be chosen again.
+    let outside = remote && crate::collab::is_outside(&path);
     let clear = ui
-        .add_enabled_ui(single && !remote && !locked, |ui| {
+        .add_enabled_ui(single && why_not.is_none() && !outside && !locked, |ui| {
             let button = glyph(ui, "field-clear", strings::CLEAR_TARGET);
-            button.on_disabled_hover_text(if remote {
-                strings::collab::FILES
-            } else {
-                strings::CLEAR_TARGET
+            button.on_disabled_hover_text(match &why_not {
+                Some(why) => why,
+                None if outside => strings::collab::CLEAR_OUTSIDE,
+                None => strings::CLEAR_TARGET,
             })
         })
         .inner;
@@ -562,16 +564,12 @@ fn file_with(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, choose_button
         return;
     }
     let choose = ui
-        .add_enabled_ui(!chosen.many() && !remote, |ui| {
+        .add_enabled_ui(!chosen.many() && why_not.is_none(), |ui| {
             ctl::Button::icon("field-choose", strings::CHOOSE)
                 .width(60.0)
                 .show(ui)
                 .on_hover_text(strings::CHOOSE)
-                .on_disabled_hover_text(if remote {
-                    strings::collab::FILES
-                } else {
-                    strings::CHOOSE
-                })
+                .on_disabled_hover_text(why_not.as_deref().unwrap_or(strings::CHOOSE))
         })
         .inner;
     if choose.clicked() {

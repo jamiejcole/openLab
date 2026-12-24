@@ -25,8 +25,8 @@ use std::thread;
 use crate::common::{Env, env, names, set_mtime};
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, PlayheadEntry, RecoveryChoice, Request,
-    RequestId, ResultData, ServerMessage, Snapshot, Standby, TransportAction, WireCueState,
+    ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, RecoveryChoice, Request, RequestId,
+    ResultData, ServerMessage, Snapshot, Standby, StandbyHead, TransportAction, WireCueState,
     WireProblem, WireWarning,
 };
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
@@ -1248,7 +1248,7 @@ fn a_show_opens_with_its_lists_where_they_stood_and_passes_over_what_is_gone() {
             column: n as u16,
         });
     }
-    let head = |list, cue: Option<u128>| PlayheadEntry {
+    let head = |list, cue: Option<u128>| StandbyHead {
         list,
         cue: cue.map(id),
     };
@@ -1290,17 +1290,25 @@ fn a_show_opens_with_its_lists_where_they_stood_and_passes_over_what_is_gone() {
         );
         ok_result(&replies);
         let snap = snapshot(&replies);
+        let heads = heads_of(snap);
         for at in &stood {
-            assert!(
-                snap.playheads.contains(at),
-                "{at:?} in {:?}",
-                snap.playheads
-            );
+            assert!(heads.contains(at), "{at:?} in {heads:?}");
         }
         assert_eq!(snap.playheads.len(), stood.len());
         assert_eq!(snap.active_list, Some(then));
         assert!(!snap.document.dirty);
     }
+}
+
+/// Where the lists of a snapshot stand, without the numbers of the changes that put them there.
+fn heads_of(snapshot: &Snapshot) -> Vec<StandbyHead> {
+    let heads = snapshot.playheads.iter();
+    heads
+        .map(|h| StandbyHead {
+            list: h.list,
+            cue: h.cue,
+        })
+        .collect()
 }
 
 /// The same for an autosave opened from the list of them.
@@ -1309,7 +1317,7 @@ fn an_autosave_opens_with_its_lists_where_they_stood() {
     let (env, _, workspace_id) = crash_with_autosave(saved_rig(memo_ws("one", &[1, 2])));
     let mut r = restart(env, memo_ws("blank", &[5]));
     let main = memo_ws("one", &[]).cue_lists[0].id;
-    let playheads = vec![PlayheadEntry {
+    let playheads = vec![StandbyHead {
         list: main,
         cue: Some(id(2)),
     }];
@@ -1327,7 +1335,7 @@ fn an_autosave_opens_with_its_lists_where_they_stood() {
         },
     );
     ok_result(&replies);
-    assert_eq!(snapshot(&replies).playheads, playheads);
+    assert_eq!(heads_of(snapshot(&replies)), playheads);
 }
 
 #[test]

@@ -142,13 +142,21 @@ extension InspectorViewController {
         if let id = tabViewItem?.identifier as? String { chosenTabs[shownKind] = id }
         tabBar.select(tabViewItem?.identifier as? String)
         updateTimeLoopsActive()
-        // A Geometry tab coming into view reads its picture.
-        if geometryTabShown, let c = cueForKindEdit ?? cue, let model = store.model {
-            if c.kindType == "video" {
-                loadMediaFrame(for: c, into: geometry.thumbnail, shown: \.geometry.shownMedia)
-            } else if c.kindType == "fade", let target = fadeVideoTarget(c, model: model) {
-                loadMediaFrame(for: target, into: fadeGeometry.thumbnail, shown: \.fadeGeometry.shownMedia)
-            }
+        if store.isRemote {
+            // Shown again: it is asked about again.
+            geometry.shownMedia = nil
+            fadeGeometry.shownMedia = nil
+        }
+        loadGeometryPicture()
+    }
+
+    /// A Geometry tab coming into view reads its picture.
+    func loadGeometryPicture() {
+        guard geometryTabShown, let c = cueForKindEdit ?? cue, let model = store.model else { return }
+        if c.kindType == "video" {
+            loadMediaFrame(for: c, into: geometry.thumbnail, shown: \.geometry.shownMedia)
+        } else if c.kindType == "fade", let target = fadeVideoTarget(c, model: model) {
+            loadMediaFrame(for: target, into: fadeGeometry.thumbnail, shown: \.fadeGeometry.shownMedia)
         }
     }
 

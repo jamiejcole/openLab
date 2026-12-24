@@ -60,7 +60,9 @@ mod prime;
 mod qlab;
 mod reports;
 pub mod runner;
+mod seen;
 mod stages;
+pub mod still_reader;
 mod templates;
 mod tick;
 mod timecode_in;
@@ -338,6 +340,10 @@ pub struct ControlConfig {
     /// whose media framework is slow).
     #[cfg(feature = "test-support")]
     pub picture_probe_limit: Duration,
+    /// Test support: how a small picture of a file is made for joined computers instead of the
+    /// stage host's `--frame`.
+    #[cfg(feature = "test-support")]
+    pub still: Option<still_reader::StillMaker>,
     /// Test support: the offline driver's sound taken as reaching the listener this long after
     /// it is rendered, as a device's does by its output latency (pictures follow it).
     #[cfg(feature = "test-support")]
@@ -359,6 +365,8 @@ pub struct ControlConfig {
     /// The network layer joins shows on other computers (its relay). `false`: the requests about
     /// them answer `unsupported`.
     pub joins_shows: bool,
+    /// Finds shows on the local network, for `find_shows`. `None`: that is `unsupported`.
+    pub finder: Option<Arc<crate::net::collab::Finder>>,
 }
 
 impl ControlConfig {
@@ -418,6 +426,8 @@ impl ControlConfig {
             #[cfg(feature = "test-support")]
             picture_probe_limit: crate::stage_probe::PROBE_PROCESS_LIMIT,
             #[cfg(feature = "test-support")]
+            still: None,
+            #[cfg(feature = "test-support")]
             output_latency: None,
             #[cfg(feature = "test-support")]
             virtual_device: None,
@@ -427,6 +437,7 @@ impl ControlConfig {
             inputs: inputs::InputConfig::Off,
             guests: None,
             joins_shows: false,
+            finder: None,
         }
     }
 }
@@ -639,6 +650,8 @@ struct Engine {
     awake: bool,
     /// A client asked the engine to shut down (the app quits); not set when a signal does.
     quitting: bool,
+    /// What is being carried out came by OSC.
+    by_console: bool,
     /// The people at other computers, joined to the shows shared here.
     guests: guests::Guests,
 }
@@ -804,8 +817,14 @@ struct Doc {
     /// same word (`follow_active`). The main list as the show was opened, until the operator goes
     /// to another.
     active_list: Option<openlab_core::CueListId>,
-    /// What is being carried out was sent by a guest.
-    guest_acts: bool,
+    /// The guest that sent what is being carried out.
+    guest_acts: Option<openlab_core::GuestId>,
+    /// Whose action is being carried out, for the playheads it moves.
+    mover: Option<openlab_core::protocol::Mover>,
+    /// What everybody's own last requests did to the playheads.
+    own_moves: seen::OwnMoves,
+    /// What the show computer's window has selected, and what the others were told (NET-06).
+    selections: guests::selections::Selections,
     /// Lists whose trigger was told to clash with a workspace control, once each.
     clashes_told: std::collections::BTreeSet<openlab_core::CueListId>,
     /// MIDI cues' send warnings, paced per cue.
@@ -985,7 +1004,11 @@ impl Control {
             None => (None, None),
         };
         let observe = Observe::new(&config);
-        let guests = guests::Guests::new(config.guests.clone(), &config.machine);
+        let program = config.stage_host.as_ref().map(|h| h.program.clone());
+        let still = program.map(still_reader::StillMaker::with_stage);
+        #[cfg(feature = "test-support")]
+        let still = config.still.clone().or(still);
+        let guests = guests::Guests::new(config.guests.clone(), &config.machine, still);
         let none = NoDoc {
             ws: Workspace::new_empty(
                 openlab_core::WorkspaceId(uuid::Uuid::nil()),
@@ -1063,6 +1086,7 @@ impl Control {
             closed_unsent: Vec::new(),
             awake: false,
             quitting: false,
+            by_console: false,
             guests,
         };
         if let Some(e) = writer_error {
@@ -1610,7 +1634,10 @@ impl Doc {
             midi_capture: None,
             midi_capture_serial: 0,
             active_list: main_list,
-            guest_acts: false,
+            guest_acts: None,
+            mover: None,
+            own_moves: seen::OwnMoves::default(),
+            selections: guests::selections::Selections::default(),
             clashes_told: std::collections::BTreeSet::new(),
             midi_reports: midi::MidiReports::default(),
             timecode_in: timecode_in::TimecodeIn::default(),
@@ -1697,6 +1724,7 @@ impl Doc {
                 .map(|l| PlayheadEntry {
                     list: l.id,
                     cue: self.model.engine().playhead(l.id),
+                    rev: self.model.engine().head(l.id).map_or(0, |(_, rev)| rev),
                 })
                 .collect(),
             active_list: self.active_list,
@@ -1880,6 +1908,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
         Request::SetTimecodeInputOverride { .. } => "set_timecode_input_override",
+        Request::ListShowFiles { .. } => "list_show_files",
+        Request::CueStill { .. } => "cue_still",
         Request::Snapshot => "snapshot",
         Request::Waveform { .. } => "waveform",
         Request::ListDisplays => "list_displays",
@@ -1895,7 +1925,12 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetSharing { .. } => "set_sharing",
         Request::SetGuestRights { .. } => "set_guest_rights",
         Request::ForgetGuest { .. } => "forget_guest",
+        Request::SetSelection { .. } => "set_selection",
+        Request::SetAskFirst { .. } => "set_ask_first",
+        Request::AnswerGuest { .. } => "answer_guest",
         Request::JoinShow { .. } => "join_show",
+        Request::CancelJoin { .. } => "cancel_join",
+        Request::FindShows => "find_shows",
         Request::ListHosts => "list_hosts",
         Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]

@@ -53,6 +53,7 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$inputDevices.map { _ in () }.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$showMode.removeDuplicates().sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.rightsChanged.sink { [weak self] _ in self?.renderSoon() })
     }
 
     /// Asks the engine for its audio inputs (later changes come by themselves).
@@ -65,7 +66,7 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.render() } }
     }
 
-    private var locked: Bool { store.model == nil || store.showMode }
+    private var locked: Bool { store.model == nil || store.showMode || store.editRefusal != nil }
 
     private func send(_ command: Command) {
         let previous = pending
@@ -165,7 +166,9 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate, SettingsPane {
             let field = nameFields[i]
             if field.currentEditor() == nil, field.stringValue != name { field.stringValue = name }
             fillDevices(i, device: InputPatchDevice(patch.raw["device"]), devices: devices)
-            for c in [field, devicePopups[i], removeButtons[i]] as [NSControl] { c.enable(!locked) }
+            for c in [field, removeButtons[i]] as [NSControl] { c.enable(!locked) }
+            // Another computer's inputs are chosen there.
+            devicePopups[i].enable(!locked && !store.isRemote)
         }
     }
 
@@ -245,7 +248,8 @@ final class AudioInputsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         let names = patches.map { $0.raw["name"]?.stringValue ?? "" }
         let (_, patch) = InputPatchDevice.none.newPatchJSON(among: names)
         var json = patch
-        json.set("device", InputPatchDevice.system.json)
+        // Which input another computer reads is chosen there.
+        if !store.isRemote { json.set("device", InputPatchDevice.system.json) }
         send(.addInputPatch(json, index: patches.count))
     }
 

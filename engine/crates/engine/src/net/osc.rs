@@ -2347,6 +2347,7 @@ impl Actor {
         let OscInput::Transport(
             TransportAction::Go { list, .. }
             | TransportAction::GoFrom { list, .. }
+            | TransportAction::GoSeen { list, .. }
             | TransportAction::SetPlayhead { list, .. }
             | TransportAction::SetPlayheadByNumber { list, .. }
             | TransportAction::PlayheadNext { list }

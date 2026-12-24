@@ -42,6 +42,8 @@ final class AppController {
     /// The Connect to Show window, and the alert saying why another computer's show closed, with how it
     /// is put on screen (a seam) (`AppController+Collaboration`).
     var existingConnectWindow: ConnectWindowController?
+    /// Tells that window when the operator of a show computer is asked.
+    var joinWaitsSub: AnyCancellable?
     var endedAlert: FloatingAlert?
     var presentEnded: @MainActor (NSWindow) -> Void = { $0.orderFrontRegardless() }
     var sharingSubs: [ObjectIdentifier: AnyCancellable] = [:]
@@ -422,7 +424,7 @@ final class AppController {
         guard chord.mask == 0, chord.key == "=" || chord.key == "-", !event.isARepeat, !isTextEditing(),
             let list = frontController?.keyList, keyWindow()?.firstResponder === list.outlineView
         else { return false }
-        list.movePlayheadBySequence(chord.key == "=" ? 1 : -1)
+        movePlayheadBySequence(chord.key == "=" ? 1 : -1)
         return true
     }
 
@@ -462,15 +464,8 @@ final class AppController {
         // A repeat is the held key; a fresh press always fires (a lost key-up must not mute the key).
         if event.isARepeat { return true }
         heldHotkeys[event.keyCode] = hotkey
-        sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: false)
+        sendHotkey(key: key, modifiers: HotkeyModifiers(of: hotkey), up: false)
         return true
-    }
-
-    private static func modifiers(of hotkey: JSONValue) -> HotkeyModifiers {
-        let m = hotkey["modifiers"]
-        return HotkeyModifiers(
-            shift: m?["shift"] == .bool(true), control: m?["control"] == .bool(true),
-            alt: m?["alt"] == .bool(true), command: m?["command"] == .bool(true))
     }
 
     /// A refused or undeliverable hotkey beeps and goes to every show log (it was meant for all). The key
@@ -507,7 +502,7 @@ final class AppController {
         goKeysDown.remove(event.keyCode)
         guard let hotkey = heldHotkeys.removeValue(forKey: event.keyCode), let key = hotkey["key"]?.stringValue
         else { return }
-        sendHotkey(key: key, modifiers: Self.modifiers(of: hotkey), up: true)
+        sendHotkey(key: key, modifiers: HotkeyModifiers(of: hotkey), up: true)
     }
 
     private nonisolated static func isPanicKey(_ event: NSEvent) -> Bool {

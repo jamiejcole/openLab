@@ -17,6 +17,7 @@ use super::window::{Do, SidebarTab, View};
 use super::{AfterAnswers, AfterTyping, App, Purpose, sent, transport};
 use crate::client::{Doc, DocKey, Failure};
 use crate::recent_check::Reach;
+use crate::store::Leaves;
 use crate::{cues, paste, strings};
 
 /// What the window commands of the Window and View menus do to the system's window.
@@ -140,13 +141,12 @@ impl App {
                     }
                     self.refuse(key, text);
                 }
-                Do::RefuseHostOnly => {
-                    self.refuses(key, Some(ErrorCode::HostOnly));
-                }
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseCue(cue) => self.choose_cue(key, cue),
                 Do::ShowTarget(target) => self.show_target(key, target),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
+                Do::ListShowFiles => self.list_show_files(key),
+                Do::UseShowFile(file) => self.use_show_file(key, file),
                 Do::Pick(wanted, then) => {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
                     self.pick(wanted, Purpose::Then(then));
@@ -258,7 +258,7 @@ impl App {
         }
     }
 
-    fn say(&mut self, key: DocKey, text: impl Into<String>) {
+    pub(super) fn say(&mut self, key: DocKey, text: impl Into<String>) {
         if let Some(doc) = self.client.doc_mut(key) {
             doc.notice(text);
         }
@@ -365,13 +365,12 @@ impl App {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up, Some(key));
                 }
             }
-            Press::Arrow { down, extend } => self.arrow(key, down, extend),
-            Press::Fold { open, inside } => self.fold(key, open, inside),
+            Press::Arrow { down, extend } => self.arrow(ctx, key, down, extend),
+            Press::Fold { open, inside } => self.fold(ctx, key, open, inside),
             Press::Sequence { next } => {
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_sequence(&doc.store, window.list, next)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_sequence(store, window.list, from, next)
                 });
-                self.playhead(key, to);
             }
             Press::Paste(text) => {
                 // An empty clipboard sends no text: what was asked of it is not of the next paste.
@@ -462,18 +461,23 @@ impl App {
     /// The operator chose cues: a locked playhead goes to the one chosen last.
     fn choose(&mut self, key: DocKey) {
         let to = self.with(key, |doc, window| {
-            let locked = doc.store.workspace().settings.lock_playhead && !doc.is_remote();
+            let locked = doc.locks_playhead();
             let lead = window.selection.lead()?;
             // Compared with a move on its way and never with where the playhead shows: a choice,
-            // another and the first again must end on the first, and a GO's own move may not have
-            // been heard of yet, so the cue shown standing by is asked for too.
-            let asked = window.playhead_asked.get(&window.list).map(|(cue, _)| *cue);
-            locked.then_some((window.list, (asked != Some(lead)).then_some(lead)))
+            // another and the first again must end on the first, and somebody else's GO may not have
+            // been heard of yet, so the cue shown standing by is asked for too. Where a GO on its way
+            // leads is not known here.
+            let on_its_way = doc.store.head_on_its_way(window.list);
+            let there = on_its_way == Some(Leaves::Known(Some(lead)));
+            locked.then_some((window.list, (!there).then_some(lead)))
         });
         self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
-        if let Some((list, _)) = to {
+        if let Some((list, move_to)) = to {
             self.go_to(key, list);
+            if let Some(doc) = self.client.doc_mut(key).filter(|_| move_to.is_none()) {
+                doc.store.head_chosen(list);
+            }
         }
         self.playhead(key, to.and_then(|(_, to)| to));
     }
@@ -509,12 +513,68 @@ impl App {
         }
     }
 
-    fn arrow(&mut self, key: DocKey, down: bool, extend: bool) {
+    /// The cue the playhead of the list shown stands on for the operator: where they put it last,
+    /// or saw it. `None`: something they pressed is on its way and beside other people nobody
+    /// knows, which is said; a step from there is not done, nor a GO after it.
+    fn known_head(&mut self, ctx: &eframe::egui::Context, key: DocKey) -> Option<Leaves> {
+        let now = ctx.input(|i| i.time);
+        let list = self.windows.iter().find(|w| w.key == key)?.list;
+        let doc = self.client.doc_mut(key)?;
+        let head = doc.store.step_from(list, now);
+        if head == Leaves::Unknown && doc.others_here() {
+            doc.store.lose_head(list);
+            doc.not_known();
+            return None;
+        }
+        Some(head)
+    }
+
+    /// Moves the playhead of the list shown a step.
+    fn step(
+        &mut self,
+        ctx: &eframe::egui::Context,
+        key: DocKey,
+        to: impl FnOnce(&crate::store::Store, &super::Window, Option<CueId>) -> Option<CueId>,
+    ) {
+        let Some(head) = self.known_head(ctx, key) else {
+            return;
+        };
+        let to = self.with(key, |doc, window| {
+            let from = match head {
+                Leaves::Known(from) => from,
+                Leaves::Unknown => doc.store.playhead(window.list),
+            };
+            to(&doc.store, window, from)
+        });
+        self.playhead(key, to);
+    }
+
+    /// The cue a step of the selection goes from: the one chosen last or, where the selection and
+    /// the playhead go together, the playhead's, which the selection may not have followed yet.
+    /// `None`: as of [`Self::known_head`].
+    fn lead(&mut self, ctx: &eframe::egui::Context, key: DocKey) -> Option<Option<CueId>> {
+        let (lead, together) = self.with(key, |doc, window| {
+            let lead = window.selection.lead();
+            let on_its_way = doc.store.head_on_its_way(window.list).is_some();
+            let same = on_its_way || lead == doc.store.playhead(window.list);
+            Some((lead, doc.locks_playhead() && same))
+        })?;
+        if !together {
+            return Some(lead);
+        }
+        match self.known_head(ctx, key)? {
+            Leaves::Known(head) => Some(head),
+            Leaves::Unknown => Some(lead),
+        }
+    }
+
+    fn arrow(&mut self, ctx: &eframe::egui::Context, key: DocKey, down: bool, extend: bool) {
+        let Some(lead) = self.lead(ctx, key) else {
+            return;
+        };
         self.with(key, |doc, window| {
             let count = window.rows.all().len();
-            let now = window
-                .selection
-                .lead()
+            let now = lead
                 .and_then(|cue| window.rows.shown(&doc.store, cue))
                 .and_then(|cue| window.rows.index(cue));
             let to = match now {
@@ -537,7 +597,23 @@ impl App {
 
     /// Left and Right on the selected rows, as AppKit's outline takes them: they close or open the
     /// groups among them, and Left on one row that is no open group goes to the group around it.
-    fn fold(&mut self, key: DocKey, open: bool, inside: bool) {
+    fn fold(&mut self, ctx: &eframe::egui::Context, key: DocKey, open: bool, inside: bool) {
+        // Out of a group is a step, too.
+        let out = self.with(key, |_, window| {
+            let mut rows = window.rows.all().iter();
+            let open_group = rows.any(|r| r.is_group && r.open && window.selection.contains(r.cue));
+            (!open && !open_group).then_some(())
+        });
+        if out.is_some() {
+            let Some(lead) = self.lead(ctx, key) else {
+                return;
+            };
+            if let (Some(lead), Some(window)) = (lead, self.window_mut(key))
+                && window.selection.lead() != Some(lead)
+            {
+                window.selection.set(lead);
+            }
+        }
         let moved = self.with(key, |doc, window| {
             let store = &doc.store;
             // A cart draws no rows to open.
@@ -614,8 +690,9 @@ impl App {
             .doc(key)
             .and_then(|d| d.store.cue(cue))
             .map(|c| c.kind.type_name() == "video");
-        if self.refuses_files(key) {
-            return;
+        // The file has to be on that computer, where no dialog of this one looks.
+        if self.doc(key).is_some_and(Doc::is_remote) {
+            return self.choose_show_file(key, cue);
         }
         if let Some(video) = video
             && !self.locked(key)
@@ -693,11 +770,11 @@ impl App {
         true
     }
 
-    /// A file of another computer's show is chosen there: says so.
-    fn refuses_files(&mut self, key: DocKey) -> bool {
+    /// A file of this computer is of no use to another computer's show: says so.
+    fn refuses_dropped(&mut self, key: DocKey) -> bool {
         let remote = self.doc(key).is_some_and(Doc::is_remote);
         if remote {
-            self.refuse_remote(key, strings::collab::FILES.to_owned(), None);
+            self.refuse_remote(key, strings::collab::DROPPED.to_owned(), None);
         }
         remote
     }
@@ -718,7 +795,7 @@ impl App {
         for show in shows {
             self.open(show, None);
         }
-        if media.is_empty() || self.refuses_files(key) || self.locked(key) {
+        if media.is_empty() || self.refuses_dropped(key) || self.locked(key) {
             return;
         }
         let made = self.with(key, |doc, window| {
@@ -1472,13 +1549,12 @@ impl App {
             }
             Action::PlayheadNext | Action::PlayheadPrevious => {
                 let down = action == Action::PlayheadNext;
-                let to = self.with(key, |doc, window| {
-                    transport::playhead_by_row(&doc.store, window.list, &window.rows, down)
+                self.step(ctx, key, |store, window, from| {
+                    transport::playhead_by_row(store, from, &window.rows, down)
                 });
-                self.playhead(key, to);
             }
-            Action::SelectNext => self.arrow(key, true, false),
-            Action::SelectPrevious => self.arrow(key, false, false),
+            Action::SelectNext => self.arrow(ctx, key, true, false),
+            Action::SelectPrevious => self.arrow(ctx, key, false, false),
             Action::ToggleInspector => self.layout(key, |l| l.inspector = !l.inspector),
             Action::ToggleToolbar => self.layout(key, |l| l.toolbar = !l.toolbar),
             // The GO area takes the cue toolbar with it; the toolbar keeps its own toggle.
@@ -1499,6 +1575,19 @@ impl App {
                     };
                 }
             }
+            Action::FollowSelection => {
+                let Some(doc) = self.client.doc_mut(key).filter(|d| d.is_remote()) else {
+                    return;
+                };
+                match doc.control_refusal() {
+                    // Nothing moves until a cue is chosen, or the playhead goes on.
+                    None => doc.follows_here = !doc.follows_here,
+                    Some(code) => {
+                        let text = strings::collab::refused_for(code);
+                        doc.refuse(text, Some(code));
+                    }
+                }
+            }
             _ if self.in_window(key, action) => {}
             _ => {
                 let selected = self.selected(key);
@@ -1510,6 +1599,7 @@ impl App {
                         Some(transport::messages(store, list, &selected, action))
                     })
                     .unwrap_or_default();
+                let messages = self.as_seen(key, messages, ctx.input(|i| i.time));
                 // Previews are stopped with messages of their own: a batch names a cue once.
                 let (previews, rest): (Vec<_>, Vec<_>) = messages
                     .into_iter()
@@ -1522,6 +1612,34 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Beside other people a GO says what its operator saw standing by, as somebody else may have
+    /// moved the playhead, or pressed GO, as they did. One for a cue nobody knows is not sent.
+    fn as_seen(
+        &mut self,
+        key: DocKey,
+        messages: Vec<TransportAction>,
+        now: f64,
+    ) -> Vec<TransportAction> {
+        let Some(doc) = self.client.doc_mut(key) else {
+            return messages;
+        };
+        // With nobody else about there is nothing to mistake.
+        if !doc.others_here() {
+            return messages;
+        }
+        let names = |message| match message {
+            TransportAction::Go { list, audition } => {
+                let go = doc.store.go_seen(list, audition, now);
+                if go.is_none() {
+                    doc.not_known();
+                }
+                go
+            }
+            message => Some(message),
+        };
+        messages.into_iter().filter_map(names).collect()
     }
 
     /// The commands that change only what the window shows.

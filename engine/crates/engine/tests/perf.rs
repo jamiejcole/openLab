@@ -980,6 +980,7 @@ fn guest_budget(gates: &mut Gates) {
         request,
     };
     s.send(request(Request::SetSharing { on: true }));
+    s.send(request(Request::SetAskFirst { on: false }));
     let door = GuestDoor::new(&guests, s.inbox());
     let join = |s: &mut OfflineShow, n: u8| {
         let key = CollabKey::from_hash([n; 32]);
@@ -1003,7 +1004,7 @@ fn guest_budget(gates: &mut Gates) {
             workspace: None,
         });
         s.tick();
-        let JoinAnswer::Joined(line, feed) = answer.try_recv().unwrap() else {
+        let JoinAnswer::Joined(line, feed) = answer.answer.try_recv().unwrap() else {
             panic!("did not join");
         };
         (line, feed)
