@@ -51,6 +51,7 @@ pub(crate) use stage_editor::take_canvas_keys;
 use self::drafts::Drafts;
 use super::controls::{self, Button, Segment};
 use super::questions::{self, Kind, Reply};
+use super::stand_back::Asks;
 use super::tool_window::{self, Tool, Which};
 use super::window::{Do, View};
 use crate::client::Answer;
@@ -261,9 +262,9 @@ pub struct State {
     /// The open stage editors, one a stage, the one opened last at the end.
     editors: Vec<stage_editor::Editor>,
     /// The dialog that edits an output route, while it is up.
-    route_dialog: Option<route_dialog::Dialog>,
+    pub(in crate::ui) route_dialog: Option<route_dialog::Dialog>,
     /// The question whether to delete a stage cues are on, while it is up.
-    deleting: Option<(StageId, Kind)>,
+    pub(in crate::ui) deleting: Option<(StageId, Kind)>,
     /// This window was closed with something typed in it: it is drawn once more, for that to be
     /// kept.
     closing: Option<Which>,
@@ -507,6 +508,11 @@ impl State {
         self.editors.iter_mut().find(|e| e.stage == stage)
     }
 
+    /// A stage editor's size dialog is up.
+    pub(in crate::ui) fn resizes_stage(&self) -> bool {
+        self.editors.iter().any(|e| e.resize.is_some())
+    }
+
     /// An undo or redo was sent.
     pub fn undone(&mut self) {
         for editor in &mut self.editors {
@@ -741,15 +747,18 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     if view.win.settings.import.is_some() {
         transfer::sheet(ui, view, whole);
     }
-    if view.win.settings.route_dialog.is_some() || view.win.settings.deleting.is_some() {
+    if view.win.settings.deleting.is_some() {
+        crate::ui::spoken::blocker(ui, Asks::DeleteStage, whole);
+    }
+    if view.win.settings.route_dialog.is_some() {
         // Under what stands over the window: a press on it brings the dialog to the front.
-        let behind = crate::ui::spoken::blocker(ui, "settings blocker", whole);
+        let behind = crate::ui::spoken::blocker(ui, Asks::Route, whole);
         if behind.is_pointer_button_down_on() {
             to_front(ui.ctx(), view.win.key.0, Which::of(Tool::RouteEditor));
         }
     }
     if let Some((stage, question)) = view.win.settings.deleting.take() {
-        match questions::sheet(ui.ctx(), whole, &question) {
+        match questions::sheet(ui.ctx(), Asks::DeleteStage, whole, &question) {
             None => view.win.settings.deleting = Some((stage, question)),
             Some(Reply::Yes) => set(view, Command::RemoveStage { id: stage }),
             Some(_) => {}

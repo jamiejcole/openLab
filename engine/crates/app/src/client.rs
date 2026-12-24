@@ -487,6 +487,14 @@ impl Client {
         matches!(self.link, Link::Connected(_))
     }
 
+    /// Which of the app's own connections, one after the other, is up.
+    pub(crate) fn app_link(&self) -> Option<u64> {
+        self.conns
+            .get(&APP)
+            .filter(|c| c.connected)
+            .map(|c| c.epoch)
+    }
+
     /// Whether windows on shows of this computer wait to be bound to a new engine run. Another
     /// computer's may take long to answer, so nothing waits for one.
     pub fn is_reattaching(&self) -> bool {
@@ -576,6 +584,12 @@ impl Client {
     /// An app-wide request (`list_devices`, `preferences`, ...).
     pub fn app_request(&mut self, request: Request) -> Call {
         self.ask(APP, Report::No, |id| ClientMessage::Request { id, request })
+    }
+
+    /// The stages stand back under the app's windows, or cover again. This computer's alone: it goes
+    /// over the app's own connection, whichever show's window asks something.
+    pub(crate) fn set_stand_back(&mut self, on: bool) -> Call {
+        self.app_request(Request::SetStandBack { on })
     }
 
     /// A model edit: one undo step, joined with the one before that has the same `coalesce` key.

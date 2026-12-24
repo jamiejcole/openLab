@@ -35,7 +35,7 @@ Core `collab.rs` decides what a guest, another computer that joined the show, ma
 - Hostile or oversized frames: checked by byte length before parsing; decode never panics. Add the case to the protocol fuzz body when you add a decoder path.
 - `model_changed` for revision N precedes the `result` reporting N; deletes apply before upserts; revisions step by 1.
 - A numeric field that can be NaN or infinite on output is sanitised to 0 by the encoder.
-- Test-only requests (`advance`, `lose_device`, `restore_device`, `set_default_device`, `drop_out`) never exist in a release build; `mac/scripts/verify-bundle.sh` checks.
+- Test-only requests (`docs/protocol.md`, "Test support") never exist in a release build; `mac/scripts/verify-bundle.sh` checks.
 - Touching `engine/fixtures/protocol/` or `engine/crates/core/src/protocol` triggers the mac PR checks (`scripts/paths.sh`) and the app's real-engine tests in the dev Mac gate (`scripts/mac-local-gate.sh`).
 
 The effect catalogue (`EffectCatalogue`, core `effects/catalogue.rs`) goes to each workspace connection in `welcome.effects`: keys, ranges, units and defaults, never words. A new kind or parameter changes the `welcome` fixture and needs a name in both apps.

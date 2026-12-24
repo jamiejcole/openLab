@@ -2469,6 +2469,9 @@ async fn an_audition_over_osc_of_a_cue_aimed_at_a_list_auditions_the_list() {
     real.stop();
 }
 
+/// The file the stand-in stage host writes each `stand_back` it was told into.
+const MOVED: &str = "moved";
+
 /// A stand-in stage host that says whether it has video output and answers pings. What it says first
 /// is in a file in `dir`: as an argument without spaces it is passed unquoted on Windows, where the
 /// shell that comes with Git expands its braces.
@@ -2486,6 +2489,9 @@ while IFS= read -r line; do
   case "$line" in
     '{"type":"hello"'*) cat "$1" ;;
     '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
+    '{"type":"stand_back"'*)
+      printf '%s\n' "$line" >> "$2"
+      seq=${line#*'"seq":'}; printf '{"type":"stood_back","seq":%s\n' "$seq" ;;
     '{"type":"quit"'*) exit 0 ;;
   esac
 done
@@ -2493,9 +2499,16 @@ done
     let mut host = StageHostConfig::new(crate::show::process::shell());
     let said = dir.join(format!("hello-{video}"));
     std::fs::write(&said, hello).unwrap();
-    host.args = ["-c", script, "sh", said.to_str().unwrap()]
-        .map(str::to_owned)
-        .to_vec();
+    let moved = dir.join(MOVED);
+    host.args = [
+        "-c",
+        script,
+        "sh",
+        said.to_str().unwrap(),
+        moved.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
     host
 }
 
@@ -6315,6 +6328,31 @@ async fn override_applied(real: &RealLoop, word: &str, on: bool) {
         },
     )
     .await;
+}
+
+/// The app goes, quit or crashed, with a question of its own up: nobody is left to take the question
+/// down, so the engine itself lets the stages cover their display again.
+#[tokio::test]
+async fn the_stages_cover_again_when_the_app_goes_with_a_question_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = stage_host(dir.path(), true);
+    let real = RealLoop::start_on(test_workspace(), None, Some(host)).await;
+    // Reading the displays starts the stage host.
+    real.ask(Request::ListDisplays).await;
+    let told = || std::fs::read_to_string(dir.path().join(MOVED)).unwrap_or_default();
+    let last = |on: bool| {
+        let word = format!("\"on\":{on}");
+        guard("the stage host to be told", async move {
+            while !told().lines().last().is_some_and(|l| l.contains(&word)) {
+                tokio::task::yield_now().await;
+            }
+        })
+    };
+    real.ask(Request::SetStandBack { on: true }).await;
+    last(true).await;
+    real.inbox.send(Inbox::AppsGone).unwrap();
+    last(false).await;
+    real.stop();
 }
 
 /// Every Override Controls switch is read, set and flipped over UDP, on its own, in the real

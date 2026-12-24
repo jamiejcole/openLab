@@ -34,6 +34,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - Connections are taken from the system 32 at a time with 5 ms between, from a queue of 1024 (a Mac allows 128). Measured on Linux with 600 sockets of one address connecting without end: a known computer joins in 0.13 s at most and the thread takes 7 % of a core (85 % with no pause). With a queue of 128 a join there took up to about 1 s, as a connection that finds it full is tried again a second later.
 - Wrong codes: OSC's `Lockouts` (an instance of its own): 5 per address lock it out for 30 s, 25 a minute from one IPv6 /64 stop that network, 50 a minute in all stop every try. A locked-out try is refused unread.
   The last two hold only for an address that guessed wrongly in the last minute, so nobody's guesses keep out a computer that typed the right code: what bounds the guesses of ever new addresses is the handshakes, some 18 000 while a code lives, of its 2^50. Known computers are not affected.
+- A computer joins at most 4 shows (`MAX_REMOTE_SHOWS`), 4 joins under way at once (`MAX_JOINS`).
 - 16 links. A computer that joins again replaces its own link (`Bye::Replaced`), at most once a second.
 - A show message is JSON in parts of 16 KiB, 1 MiB (guest's) or 32 MiB in all; pings and a guest's stops go between the parts. After the hello a frame is at most a part.
 - **Each guest's broadcasts:** 4096 or 64 MB waiting, meters and the like 64; past that it is cut off, never waited for, and takes the show anew when it joins again.
