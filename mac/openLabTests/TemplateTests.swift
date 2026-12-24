@@ -250,7 +250,7 @@ final class TemplateTests: XCTestCase {
     /// The workspace's window closes with the question whether to replace a template up over the sheet
     /// on it: both go, nothing is replaced, and the stage no longer stands back.
     func testAWindowClosedUnderAReplaceQuestionTakesItAlong() async throws {
-        let app = try await startApp()
+        _ = try await startApp()
         let (wc, _) = try await openShow("Demo")
         try await saveAsTemplate(wc, "House")
         let saved = try Data(contentsOf: file("House"))
@@ -262,7 +262,7 @@ final class TemplateTests: XCTestCase {
         let question = try XCTUnwrap(saver.window?.attachedSheet)
         XCTAssertEqual(StandBack.shared.questions, 2)
 
-        app.closeAllWindows()
+        wc.window?.close()
         XCTAssertNil(templates.saver)
         await assertEventually("no question left") { !StandBack.shared.isAsking }
         XCTAssertFalse(question.isVisible)
