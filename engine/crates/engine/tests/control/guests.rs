@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use openlab_core::protocol::{
     ClientMessage, DocumentState, ErrorCode, Outcome, RemoteEnd, Request, RequestId, ResultData,
-    ServerMessage, TransportAction,
+    ServerMessage, SharedShow, TransportAction,
 };
 use openlab_core::{
     CollabKey, CollabRight, CollabRights, Command, Cue, CueKind, CueListId, CueProperty, CueState,
@@ -2234,6 +2234,11 @@ impl HostLink for StandIn {
         let now = self.door.get().unwrap().admission(key);
         self.told.lock().unwrap().push(format!("{why:?} {now:?}"));
     }
+    fn announce(&self, shows: Vec<SharedShow>) {
+        let names: Vec<_> = shows.into_iter().map(|s| s.name).collect();
+        let mut told = self.told.lock().unwrap();
+        told.push(format!("announce {names:?}"));
+    }
     fn stop(&self) {
         self.told.lock().unwrap().push("stop".into());
     }
@@ -2258,7 +2263,11 @@ fn the_link_follows_the_sharing_and_never_admits_a_computer_just_let_go() {
     assert!(link.door.set(r.door.clone()).is_ok());
     r.s.tick();
     let told = |link: &StandIn| std::mem::take(&mut *link.told.lock().unwrap());
-    assert_eq!(told(&link), ["Some(7)"]);
+    let [on, announced] = &told(&link)[..] else {
+        panic!("told once to listen and once what to announce");
+    };
+    assert_eq!(on, "Some(7)");
+    assert!(announced.starts_with("announce [\""), "{announced}");
     assert_eq!(r.door.admission(&key(1)), Admission::Unknown);
     let mut g = r.join(1, EDIT);
     assert_eq!(r.door.admission(&key(1)), Admission::Welcome);
@@ -2300,7 +2309,7 @@ fn the_link_follows_the_sharing_and_never_admits_a_computer_just_let_go() {
     r.host(Request::SetSharing { on: false });
     r.s.tick();
     r.s.shutdown();
-    assert_eq!(told(&link), ["None", "stop"]);
+    assert_eq!(told(&link), ["None", "announce []", "stop"]);
 }
 
 /// A show shared through the real link on the loopback.

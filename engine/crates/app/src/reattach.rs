@@ -110,6 +110,7 @@ impl Client {
                 address,
                 code: None,
                 workspace: Some(workspace),
+                found: None,
             });
             self.rejoins.push(Rejoin { key, call });
         }

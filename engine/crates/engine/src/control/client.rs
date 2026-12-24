@@ -642,7 +642,8 @@ impl Control {
                 // The network layer takes `join_show` if this engine joins shows.
                 request @ (Request::JoinShow { .. }
                 | Request::ListHosts
-                | Request::ForgetHost { .. }) => {
+                | Request::ForgetHost { .. }
+                | Request::FindShows) => {
                     if !self.hosts_request(id, &request, to) {
                         fail(to, id, ErrorCode::Unsupported, NO_SHARING);
                     }

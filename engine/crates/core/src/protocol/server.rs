@@ -509,6 +509,11 @@ pub enum ResultData {
     Hosts {
         hosts: Vec<crate::settings::CollabHost>,
     },
+    /// Answer to `find_shows`.
+    FoundShows {
+        shows: Vec<crate::FoundShow>,
+        state: crate::FindState,
+    },
 }
 
 /// Test support: one message a virtual MIDI output was sent: the device and the bytes.

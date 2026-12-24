@@ -26,12 +26,13 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     CollabAddress, CollabCode, CollabHost, CollabKey, CollabRights, GuestClass, GuestRefusal,
-    NEW_GUEST_RIGHTS, WorkspaceId, guest_message, message_class, workspace_shown_name,
+    NEW_GUEST_RIGHTS, ShowTag, WorkspaceId, guest_message, message_class, workspace_shown_name,
 };
 use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use super::copy::{Applied, Copy, Unusable};
+use super::find::{is_of, tag_of};
 use super::keys::{Identity, KeyFile};
 use super::link::{Credential, Ended, HostInfo, JoinError, LinkError, connect};
 use super::outbox::{Asked, NOT_SENT, Outbox};
@@ -179,6 +180,16 @@ impl FromApp {
     }
 }
 
+/// What `join_show` asks for.
+pub(in crate::net) struct Wanted {
+    pub address: String,
+    pub code: Option<CollabCode>,
+    pub workspace: Option<WorkspaceId>,
+    /// The announcement it was chosen by. It is not believed: it says which key to ask for, and
+    /// which of several shows is meant.
+    pub found: Option<ShowTag>,
+}
+
 impl Relay {
     /// Starts nothing: the first join does.
     pub(in crate::net) fn new(config: RelayConfig, hub: Arc<Hub>, inbox: Sender<Inbox>) -> Self {
@@ -198,14 +209,7 @@ impl Relay {
     }
 
     /// `join_show`, answered on `to`.
-    pub(in crate::net) fn join(
-        &self,
-        id: RequestId,
-        address: String,
-        code: Option<CollabCode>,
-        workspace: Option<WorkspaceId>,
-        to: &ReplyTx,
-    ) {
+    pub(in crate::net) fn join(&self, id: RequestId, wanted: Wanted, to: &ReplyTx) {
         let asked = Asked { id, to: to.clone() };
         let Ok(place) = self.0.joins.clone().try_acquire_owned() else {
             let why = "this computer is joining other shows";
@@ -220,7 +224,7 @@ impl Relay {
             let joined = tokio::select! {
                 // Nobody waits for the show any more.
                 () = asked.to.closed() => return,
-                joined = shared.join(&address, code, workspace) => joined,
+                joined = shared.join(wanted) => joined,
             };
             drop(place);
             let ok = |data| {
@@ -303,19 +307,22 @@ impl Shared {
             .set_remote(shows.values().map(|show| show.info.clone()).collect());
     }
 
-    async fn join(
-        self: &Arc<Self>,
-        typed: &str,
-        code: Option<CollabCode>,
-        workspace: Option<WorkspaceId>,
-    ) -> Result<Joined, ErrorBody> {
+    async fn join(self: &Arc<Self>, wanted: Wanted) -> Result<Joined, ErrorBody> {
+        let Wanted {
+            address: typed,
+            code,
+            workspace,
+            found,
+        } = wanted;
+        let typed = typed.trim();
         let error = |code, why: &str| ErrorBody::new(code, why);
         let Some(address) = CollabAddress::parse(typed) else {
             return Err(error(ErrorCode::BadRequest, "not an address"));
         };
         let no_answer = || error(ErrorCode::Internal, "the engine did not answer");
         // A code is only ever used because it was typed. Without one the computer that was at
-        // this address must be there again: its key says so.
+        // this address must be there again: its key says so. A show found on the network may be
+        // one of a computer that had another address then.
         let credential = match code {
             Some(code) => Credential::Code(code),
             None => {
@@ -325,7 +332,13 @@ impl Shared {
                         known.port == address.port && known.host.eq_ignore_ascii_case(&address.host)
                     })
                 };
-                match known.into_iter().find(same) {
+                let claimed =
+                    |host: &&CollabHost| found.as_ref().is_some_and(|f| is_of(f, &host.key));
+                let host = known
+                    .iter()
+                    .find(claimed)
+                    .or_else(|| known.iter().find(|h| same(h)));
+                match host.cloned() {
                     Some(host) => Credential::Known(host.key),
                     None => {
                         let why = "a join code is needed the first time";
@@ -340,7 +353,10 @@ impl Shared {
                 && let Some((doc, show)) = shows.iter().find(|(_, show)| show.host == *key)
             {
                 // It takes one link of each computer: a second would end the first.
-                if workspace.is_none_or(|wanted| wanted == show.info.workspace_id) {
+                let there = show.info.workspace_id;
+                if workspace.is_none_or(|wanted| wanted == there)
+                    && found.as_ref().is_none_or(|f| tag_of(key, there) == *f)
+                {
                     return Ok(Joined::Already(*doc));
                 }
                 let why = "another show on that computer is joined: leave it first";
@@ -356,13 +372,41 @@ impl Shared {
             address,
             credential,
             workspace,
-            typed: Some(typed.trim().to_owned()),
+            typed: Some(typed.to_owned()),
         };
         let mut waited = 0;
         let up = loop {
             match self.link_up(&way).await {
-                Ok(Found::Show(up)) => break up,
-                Ok(Found::Choose(shows)) => return Ok(Joined::Choose(shows)),
+                Ok(Found::Show(up)) => {
+                    let (host, there) = (&up.host.key, &up.snapshot.workspace);
+                    // The show that was chosen has gone meanwhile: another is not opened unasked.
+                    if way.workspace.is_none()
+                        && found.as_ref().is_some_and(|f| tag_of(host, there.id) != *f)
+                    {
+                        return Ok(Joined::Choose(vec![SharedShow {
+                            workspace_id: there.id,
+                            name: there.name.clone(),
+                        }]));
+                    }
+                    break up;
+                }
+                Ok(Found::Choose(host, shows)) => {
+                    let chosen = |show: &&SharedShow| {
+                        found
+                            .as_ref()
+                            .is_some_and(|f| tag_of(&host, show.workspace_id) == *f)
+                    };
+                    match shows
+                        .iter()
+                        .find(chosen)
+                        .filter(|_| way.workspace.is_none())
+                    {
+                        Some(show) => way.workspace = Some(show.workspace_id),
+                        None => return Ok(Joined::Choose(shows)),
+                    }
+                    // The code is used up: this computer is known there now.
+                    way.credential = Credential::Known(host);
+                }
                 // It joined a moment ago, to choose a show say.
                 Err(NoLink { busy: true, .. }) if waited < 2 => {
                     waited += 1;
@@ -383,7 +427,7 @@ impl Shared {
                 doc,
                 host: up.host.name,
             },
-            address: typed.trim().to_owned(),
+            address: typed.to_owned(),
             way,
             copy,
             rights: up.rights,
@@ -484,7 +528,8 @@ struct Up {
 
 enum Found {
     Show(Box<Up>),
-    Choose(Vec<SharedShow>),
+    /// With the key of the computer that has them.
+    Choose(CollabKey, Vec<SharedShow>),
 }
 
 /// Why a try failed.
@@ -611,7 +656,7 @@ async fn take_place(
                 name: fit(&show.name, MAX_SHOWN_NAME),
                 ..show
             });
-            return Ok(Found::Choose(shown.collect()));
+            return Ok(Found::Choose(host.key, shown.collect()));
         }
         match guest_message(message) {
             Some(ServerMessage::Result {
@@ -826,7 +871,7 @@ impl Show {
             let up = match found {
                 Ok(Found::Show(up)) => *up,
                 // It named the show.
-                Ok(Found::Choose(_)) => return Err(Over::Ended(RemoteEnd::AccessEnded)),
+                Ok(Found::Choose(..)) => return Err(Over::Ended(RemoteEnd::AccessEnded)),
                 Err(NoLink { end: Some(end), .. }) => return Err(Over::Ended(end)),
                 Err(NoLink { end: None, .. }) => continue,
             };

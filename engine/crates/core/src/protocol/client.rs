@@ -895,14 +895,18 @@ pub enum Request {
     },
     /// Joins a show shared by the computer at `address` ([`crate::CollabAddress`]). `code`: that
     /// computer's join code, needed the first time only. `workspace`: which of its shows, when
-    /// it shares several. Answers `opened { doc }`, or `shared_shows` when `workspace` has to
-    /// say which. App-scope.
+    /// it shares several. `found`: the entry of `find_shows` it was chosen by, which says both
+    /// which show and which computer is meant: one joined before is known by its key, wherever
+    /// it is now. Answers `opened { doc }`, or `shared_shows` when `workspace` has to say which.
+    /// App-scope.
     JoinShow {
         address: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<crate::CollabCode>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workspace: Option<WorkspaceId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        found: Option<crate::ShowTag>,
     },
     /// The computers whose shows this one has joined, the latest first: answers `hosts`.
     /// App-scope.
@@ -911,6 +915,10 @@ pub enum Request {
     ForgetHost {
         key: crate::CollabKey,
     },
+    /// The shows other computers announce on the local network: answers `found_shows` at once
+    /// with what is known by now. The engine looks for them for as long as this keeps being
+    /// asked, every second or so, and stops a few seconds after the last time. App-scope.
+    FindShows,
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.

@@ -96,6 +96,16 @@ fn here(tune: impl FnOnce(&mut RelayConfig)) -> Here {
     }
 }
 
+/// To join whatever show `host` shares, by its address.
+fn asked(host: &Host, code: Option<CollabCode>) -> Wanted {
+    Wanted {
+        address: host.address(),
+        code,
+        workspace: None,
+        found: None,
+    }
+}
+
 impl Here {
     /// What the control loop was asked for up to now.
     fn asks(&self) -> std::sync::MutexGuard<'_, Asks> {
@@ -112,9 +122,12 @@ impl Here {
     }
 
     async fn join(&self, host: &Host, code: Option<CollabCode>) -> Outcome {
+        self.join_as(asked(host, code)).await
+    }
+
+    async fn join_as(&self, wanted: Wanted) -> Outcome {
         let (to, mut answers) = reply_channel();
-        self.relay
-            .join(RequestId(1), host.address(), code, None, &to);
+        self.relay.join(RequestId(1), wanted, &to);
         match guard("an answer to join_show", answers.recv()).await {
             Some(ServerMessage::Result { outcome, .. }) => outcome,
             other => panic!("{other:?}"),
@@ -989,8 +1002,7 @@ async fn silence_is_an_answer() {
     let (here_, host_) = (here(|_| {}), host().await);
     here_.know(&host_);
     let (to, answers) = reply_channel();
-    let (id, at) = (RequestId(1), host_.address());
-    here_.relay.join(id, at, None, None, &to);
+    here_.relay.join(RequestId(1), asked(&host_, None), &to);
     let (tcp, _) = guard("the caller", host_.socket.accept()).await.unwrap();
     drop((to, answers));
     let gone = async {
@@ -1069,5 +1081,50 @@ async fn every_refusal_of_a_join_has_its_code() {
         refused(here.join(&host, None).await),
         ErrorCode::CommandRefused
     );
+    here.left_alone();
+}
+
+/// A computer joined before is found by its key though it has another address now, with no code.
+/// An announcement that only claims to be it gains nothing: whoever answers there has another
+/// key, and is told nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_found_show_is_joined_by_the_key_of_its_computer_and_a_false_one_is_refused() {
+    let (here, booth, thief) = (here(|_| {}), host().await, host().await);
+    here.know(&booth);
+    here.asks().known[0].address = "192.0.2.10".into();
+    let tag = tag_of(&booth.identity.key(), show(vec![]).id);
+    let found = |at: &Host| Wanted {
+        found: Some(tag.clone()),
+        ..asked(at, None)
+    };
+    let meet = async {
+        let (tcp, _) = thief.socket.accept().await.unwrap();
+        assert!(Link::accept(&thief.tls, tcp).await.is_err(), "it hung up");
+    };
+    let (outcome, ()) = tokio::join!(here.join_as(found(&thief)), meet);
+    assert_eq!(refused(outcome), ErrorCode::HostChanged);
+
+    let (outcome, _line) = tokio::join!(here.join_as(found(&booth)), booth.serve(vec![memo(1)]));
+    let doc = opened(outcome);
+    assert_eq!(opened(here.join_as(found(&booth)).await), doc, "it is open");
+    // Another show of that computer is not the one that is open.
+    let other = tag_of(
+        &booth.identity.key(),
+        WorkspaceId(uuid::Uuid::from_u128(99)),
+    );
+    let other = Wanted {
+        found: Some(other),
+        ..asked(&booth, None)
+    };
+    assert_eq!(
+        refused(here.join_as(other).await),
+        ErrorCode::CommandRefused
+    );
+    // A computer that was never joined needs a code, whatever it is called.
+    let stranger = Wanted {
+        found: Some(tag_of(&thief.identity.key(), show(vec![]).id)),
+        ..asked(&thief, None)
+    };
+    assert_eq!(refused(here.join_as(stranger).await), ErrorCode::CodeNeeded);
     here.left_alone();
 }

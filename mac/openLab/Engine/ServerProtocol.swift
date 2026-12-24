@@ -1228,6 +1228,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     case sharedShows([SharedShow])
     /// The computers whose shows this one has joined, the latest first.
     case hosts([CollabHost])
+    /// The shows found on the local network by now, and how the search goes.
+    case foundShows([FoundShow], FindState)
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
@@ -1310,6 +1312,9 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
         case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
         case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
+        case "found_shows":
+            self = .foundShows(
+                try c.decode([FoundShow].self, forKey: "shows"), try c.decode(FindState.self, forKey: "state"))
         #if DEBUG
             case "stage_probe":
                 self = .stageProbe(

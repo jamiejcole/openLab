@@ -72,6 +72,36 @@ struct SharedShow: Hashable, Sendable, Decodable {
     }
 }
 
+/// A show another computer announces on the local network. All of it is what that computer says; the link
+/// checks the code or the key.
+struct FoundShow: Hashable, Sendable, Decodable {
+    /// What it is announced as: the same for as long as it is shared.
+    let tag: String
+    /// With a number behind it when another entry would read the same.
+    let name: String
+    let computer: String
+    let address: String
+    /// It claims to be a computer this one has joined before, which needs no code.
+    let known: Bool
+    /// Joining it will be refused: its openLab is another version.
+    let otherVersion: Bool
+    enum CodingKeys: String, CodingKey {
+        case tag, name, computer, address, known
+        case otherVersion = "other_version"
+    }
+}
+
+/// How the search for shows goes, for when none is found.
+enum FindState: String, Hashable, Sendable, Decodable {
+    case looking
+    /// No answer for some seconds.
+    case nothingFound = "nothing_found"
+    /// This Mac is on no network.
+    case noNetwork = "no_network"
+    /// This Mac cannot search.
+    case unavailable
+}
+
 /// A workspace that is another computer's, as this one has joined it.
 struct RemoteShowState: Hashable, Sendable, Decodable {
     /// The show computer's name.

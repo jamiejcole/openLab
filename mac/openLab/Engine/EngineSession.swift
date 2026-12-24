@@ -23,6 +23,11 @@ enum SessionEvent: Equatable, Sendable {
 }
 
 /// What `join_show` answered: the show, or the shows to choose one of (the code is used by then).
+struct FoundShows: Equatable, Sendable {
+    var shows: [FoundShow] = []
+    var state = FindState.looking
+}
+
 enum JoinAnswer: Equatable, Sendable {
     case joined(ModelID)
     case choose([SharedShow])
@@ -216,11 +221,12 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
 
     /// Joins a show another computer shares (NET-06). `code`: only the first time. Not in the row of the
     /// document requests: a computer that does not answer takes a while, and must hold up no open.
-    func joinShow(address: String, code: String? = nil, workspace: ModelID? = nil) async
+    /// `found`: the tag of the entry of `findShows` it was chosen by.
+    func joinShow(address: String, code: String? = nil, workspace: ModelID? = nil, found: String? = nil) async
         -> Result<JoinAnswer, EngineError>
     {
         let result = await appClient.send {
-            .request(id: $0, .joinShow(address: address, code: code, workspace: workspace))
+            .request(id: $0, .joinShow(address: address, code: code, workspace: workspace, found: found))
         }
         switch result {
         case .success(let ok):
@@ -244,6 +250,16 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         case .success(let ok):
             if case .hosts(let hosts)? = ok.data { return .success(hosts) }
             return .success([])
+        case .failure(let e): return .failure(e)
+        }
+    }
+
+    /// The shows found on the local network by now; the engine looks for them while this is asked.
+    func findShows() async -> Result<FoundShows, EngineError> {
+        switch await appClient.send({ .request(id: $0, .findShows) }) {
+        case .success(let ok):
+            if case .foundShows(let shows, let state)? = ok.data { return .success(.init(shows: shows, state: state)) }
+            return .success(.init(shows: [], state: .unavailable))
         case .failure(let e): return .failure(e)
         }
     }

@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossbeam_channel::Sender;
+use openlab_core::protocol::SharedShow;
 use openlab_core::{CollabKey, MachineSettings};
 
 use super::super::inbox::Inbox;
@@ -29,6 +30,8 @@ pub trait HostLink: Send + Sync {
     fn state(&self) -> HostState;
     fn code_expires_in(&self) -> Option<Duration>;
     fn let_go(&self, key: &CollabKey, why: Bye);
+    /// The shows that are shared now, for computers looking for some.
+    fn announce(&self, shows: Vec<SharedShow>);
     /// Waits at most [`crate::net::collab::STOP_WAIT`].
     fn stop(&self);
 }
@@ -48,6 +51,10 @@ impl HostLink for Listener {
 
     fn let_go(&self, key: &CollabKey, why: Bye) {
         Self::let_go(self, key, why);
+    }
+
+    fn announce(&self, shows: Vec<SharedShow>) {
+        Self::announce(self, shows);
     }
 
     fn stop(&self) {

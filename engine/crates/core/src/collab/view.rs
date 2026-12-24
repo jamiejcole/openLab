@@ -170,6 +170,7 @@ fn guest_outcome(outcome: Outcome) -> Outcome {
                 | ResultData::Collaboration(_)
                 | ResultData::SharedShows { .. }
                 | ResultData::Hosts { .. }
+                | ResultData::FoundShows { .. }
                 | ResultData::Templates(_),
             ) => Outcome::Error(GuestRefusal::HostOnly.into()),
             #[cfg(feature = "test-support")]

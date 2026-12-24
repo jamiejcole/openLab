@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The collaboration link's fuzz body: arbitrary bytes as what a stranger may send inside the
-//! TLS session, either way round, and what a damaged key file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
+//! TLS session, either way round, as what the network says of shared shows, and what a damaged key
+//! file may hold. Never a panic, never more held than a frame and one read, and what decodes encodes
 //! back to itself. Shared with the engine's `fuzz_protocol` test.
 
 use openlab_engine::net::collab::{
-    Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES, MAX_PART_FRAME_BYTES,
+    Frames, FromGuest, FromHost, Identity, MAX_FRAME_BYTES, MAX_PART_FRAME_BYTES, Packet,
+    read_announcement, write_announcement,
 };
 
 pub fn run(data: &[u8]) -> Result<(), String> {
@@ -16,6 +18,7 @@ pub fn run(data: &[u8]) -> Result<(), String> {
     accepted.accept_parts();
     link(data, piece, accepted, MAX_PART_FRAME_BYTES)?;
     decode(data)?;
+    announced(data)?;
     let _ = Identity::from_pkcs8(data.to_vec());
     Ok(())
 }
@@ -47,6 +50,26 @@ fn decode(body: &[u8]) -> Result<(), String> {
         same(body, &message.encode())?;
     }
     Ok(())
+}
+
+/// What is understood of a message about shared shows is the same when it is said again, and its
+/// names are fit to be shown.
+fn announced(data: &[u8]) -> Result<(), String> {
+    let Some(Packet::Says(said)) = read_announcement(data) else {
+        return Ok(());
+    };
+    if [&said.name, &said.computer]
+        .iter()
+        .any(|n| n.is_empty() || n.len() > 200 || n.contains(char::is_control))
+    {
+        return Err(format!("{said:?} is not fit to be shown"));
+    }
+    let again = read_announcement(&write_announcement(&said, std::net::Ipv4Addr::LOCALHOST));
+    if again == Some(Packet::Says(said.clone())) {
+        Ok(())
+    } else {
+        Err(format!("{said:?} was said again as {again:?}"))
+    }
 }
 
 fn same(body: &[u8], frame: &[u8]) -> Result<(), String> {

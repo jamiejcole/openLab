@@ -3,15 +3,16 @@
 //! The words of working on one show from several computers: the Connect to Show window, the
 //! Collaboration page, and a window on another computer's show.
 
-use openlab_core::CollabCode;
 use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
+use openlab_core::{CollabCode, FindState, FoundShow};
 
 // Connect to Show
 pub const CONNECT_TITLE: &str = "Connect to Show";
 pub const CONNECT_MENU: &str = "Connect to Show\u{2026}";
 pub const LAUNCHER_DETAIL: &str = "Join one on another computer";
 pub const CONNECT_BLOCKED: &str = "Connecting waits until no show here is in Show Mode.";
-pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Type the address and the code it shows.";
+pub const LEAD: &str = "On the show computer, open Workspace Settings, Collaboration, and let other computers join. Choose its show or type its address, then the code it shows.";
+pub const FOUND: &str = "Shows on this network";
 pub const ADDRESS: &str = "Address:";
 pub const ADDRESS_HINT: &str = "192.168.1.20";
 pub const CODE: &str = "Code:";
@@ -24,6 +25,43 @@ pub const CLOSE: &str = "Close";
 pub const RECENT: &str = "Joined before";
 pub const RECENT_NONE: &str = "No computers yet";
 pub const FORGET_HOST: &str = "Forget Computer";
+
+/// In the place of the shows found, while there are none.
+pub fn finding(state: FindState) -> &'static str {
+    match state {
+        FindState::Looking => "Looking for shows\u{2026}",
+        FindState::NothingFound => {
+            "No shows found. On the show computer, check that other computers may join and that it is on the same network as this one. Windows\u{2019} firewall must let openLab use the network, on both. A show that is not listed can still be joined by its address."
+        }
+        FindState::NoNetwork => "This computer is not on a network.",
+        FindState::Unavailable => "This computer cannot look for shows now. Type the address.",
+    }
+}
+
+/// Under a found show's name: where it is.
+pub fn found_detail(show: &FoundShow) -> String {
+    format!("{}, {}", show.computer, show.address)
+}
+
+/// What joining it takes, where that is known before.
+pub fn found_note(show: &FoundShow) -> Option<&'static str> {
+    if show.other_version {
+        Some("Another openLab version")
+    } else if show.known {
+        Some("No code needed")
+    } else {
+        None
+    }
+}
+
+/// A found show's row, as a screen reader names it.
+pub fn found_spoken(show: &FoundShow) -> String {
+    let mut spoken = format!("{}, {}", show.name, found_detail(show));
+    if let Some(note) = found_note(show) {
+        spoken = format!("{spoken}, {note}");
+    }
+    spoken
+}
 
 pub fn connecting(address: &str) -> String {
     format!("Connecting to {address}\u{2026}")

@@ -792,12 +792,19 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .result(_, .error(let dropped)) = try ServerMessage.decode(unknown)
         else { return XCTFail("outcome_unknown") }
         XCTAssertEqual(dropped.code, .outcomeUnknown)
-        for (fixture, expected) in [("result_shared_shows", "Hamlet"), ("result_hosts", "Booth")] {
+        for (fixture, expected) in [
+            ("result_shared_shows", "Hamlet"), ("result_hosts", "Booth"), ("result_found_shows", "Hamlet"),
+        ] {
             guard case .result(_, .ok(let ok)) = try ServerMessage.decode(try Fixtures.text("server", fixture))
             else { return XCTFail(fixture) }
             switch ok.data {
             case .sharedShows(let shows): XCTAssertEqual(shows.map(\.name), [expected])
             case .hosts(let hosts): XCTAssertEqual(hosts.map(\.name), [expected])
+            case .foundShows(let shows, let state):
+                XCTAssertEqual(shows.map(\.name), [expected])
+                XCTAssertEqual(shows.map(\.computer), ["Booth"])
+                XCTAssertEqual(shows.map(\.known), [true])
+                XCTAssertEqual(state, .looking)
             default: XCTFail(fixture)
             }
         }

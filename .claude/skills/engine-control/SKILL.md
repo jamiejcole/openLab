@@ -72,7 +72,7 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - What a guest may have done is listed again in `next_edit` and `do_read`; a kind of message core admits but these lack is refused.
 - `Seat.held` is the cues a guest started that a release stops, so its late release is let through. `unseat` drops its undo steps, waveform requests and all it had waiting, and stops no cue (Q1736). Anything new a guest can have under way ends there too.
 - `Doc::guest_acts` is set while a guest's transport action is carried out: `follow_active` then leaves the active list alone (Q1761). A list a guest holds is not in `Seat.held`: its release needs Control, as it stops all that runs in the list (Q1762).
-- `Doc.sharing` is whether others may join; `sharing_at` keeps it for the doc's file (skill `persistence`). `follow_sharing` has the link listen while any doc is shared.
+- `Doc.sharing` is whether others may join; `sharing_at` keeps it for the doc's file (skill `persistence`). `follow_sharing` has the link listen while any doc is shared, and `announce_shows` tells it the shared shows' names, again when one changes, to be announced on the network.
 - `guests/link.rs` answers the link (`People`) from a copy of the settings' list in memory (`Book`). Every change to that list goes through `guests_kept`, before the link is told to let anyone go, or one joining at that moment slips through. `remember` keeps the rights a known computer has.
 - The join code goes to this computer's app in `collaboration` and nowhere else: never in a log line or anything a guest is sent.
 - `control/hosts.rs` is the other way round, shows on other computers joined from here: the list of hosts and doc ids only, no show.

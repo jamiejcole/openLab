@@ -81,6 +81,15 @@ pub fn launch_as(name: &str, app_support: &Path) -> EngineLaunch {
     launch
 }
 
+/// As [`launch_as`], and the engine finds shows on the network: the loopback alone, on the UDP
+/// port that the computers of one test share.
+pub fn launch_finding(name: &str, app_support: &Path, port: u16) -> EngineLaunch {
+    let mut launch = launch_as(name, app_support);
+    let more = ["--collaboration-finder".to_owned(), port.to_string()];
+    launch.arguments.extend(more);
+    launch
+}
+
 pub struct Rig {
     pub dir: tempfile::TempDir,
     pub client: Client,

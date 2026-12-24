@@ -130,4 +130,11 @@ Q1826 | Connect to Show is off while a workspace on this computer is in Show Mod
 Q1827 | The Collaboration page works in Show Mode: sharing can be stopped and a computer's rights taken away during a show | assumed (searched: manual pp. 104-105)
 Q1828 | Cues with files copied from a remote show are refused in any other show: the same path may be another file here | assumed (searched: manual p. 330)
 Q1829 | Notes half typed when a remote window is locked are not sent; the text is kept in the notes file | assumed
+Q1986 | Connect to Show lists the shows shared on the local network above the computers joined before; a click fills in the address, a double click or Connect joins; typing an address stays | manual p. 328 (found by Bonjour, or an address typed); the place in the window assumed 2026-12-24 (no shot)
+Q1987 | An entry reads the show's name over its computer's name and address, with "no code needed" for a computer joined before; two that would read the same get a number | assumed 2026-12-24 (searched: manual pp. 104, 327-331)
+Q1988 | This computer's own shared shows are not listed | assumed 2026-12-24 (searched: manual p. 328)
+Q1989 | An entry goes at once when sharing ends, the show closes or the engine quits, and 30 s after its computer was last heard; the address it filled in stays | assumed 2026-12-24 (searched: manual p. 328)
+Q1990 | A show of another openLab version is listed, marked as such, and joining it is refused as ever, naming both versions | assumed 2026-12-24 (searched: manual pp. 330-331)
+Q1991 | With no network one line says so; with nothing found for 5 s a line says where to look: sharing on the show computer, and this computer's privacy settings (Mac) or firewall (Windows) | assumed 2026-12-24 (searched: manual p. 328)
+Q1992 | While a show is shared anybody on the local network can see its name and the computer's; nothing else is announced | assumed 2026-12-24 (searched: manual pp. 104, 328)
 Q1865 | Collaboration: wrong join codes stop only who typed them: an address after 5 for 30 s, and, while 50 in a minute are wrong in all, every address that was wrong in the last minute; a computer that has not guessed still joins with the right code | assumed 2026-12-23 (searched: collaboration, passcode, lockout; QLab asks its operator instead of using a code, pp. 104, 328)

@@ -691,6 +691,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 address: "192.0.2.10".into(),
                 code: CollabCode::parse("7KQ2M9XTB4"),
                 workspace: None,
+                found: None,
             },
         ),
         ("list_hosts", Request::ListHosts),
@@ -703,6 +704,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_audition_windows",
             Request::SetAuditionWindows { open: true },
         ),
+        ("find_shows", Request::FindShows),
     ]
 }
 
@@ -794,6 +796,16 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 address: "booth.local:53101".into(),
                 code: None,
                 workspace: Some(workspace_id(7)),
+                found: None,
+            },
+        ),
+        (
+            "join_show_found",
+            Request::JoinShow {
+                address: "192.0.2.10".into(),
+                code: None,
+                workspace: None,
+                found: Some(ShowTag::from_bytes([7; ShowTag::BYTES])),
             },
         ),
     ]
@@ -2024,6 +2036,26 @@ fn fixtures() -> Vec<(String, Sample)> {
                         name: "Booth".into(),
                         address: "192.0.2.10".into(),
                     }],
+                }),
+            }),
+        }),
+    );
+    add(
+        "result_found_shows",
+        server(ServerMessage::Result {
+            id: rid(3),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::FoundShows {
+                    shows: vec![FoundShow {
+                        tag: ShowTag::from_bytes([7; ShowTag::BYTES]),
+                        name: "Hamlet".into(),
+                        computer: "Booth".into(),
+                        address: "192.0.2.10".into(),
+                        known: true,
+                        other_version: false,
+                    }],
+                    state: FindState::Looking,
                 }),
             }),
         }),
@@ -3599,7 +3631,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 30);
-    assert_eq!(all_requests().len(), 70);
+    assert_eq!(all_requests().len(), 71);
 }
 
 #[test]
@@ -7142,6 +7174,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::Collaboration),
         Just(Request::ListHosts),
+        Just(Request::FindShows),
         any::<bool>().prop_map(|on| Request::SetSharing { on }),
         (any::<u8>(), any::<bool>(), any::<bool>()).prop_map(|(k, edit, control)| {
             Request::SetGuestRights {
@@ -7159,11 +7192,13 @@ fn arb_request() -> impl Strategy<Value = Request> {
             "[a-z0-9.-]{1,20}(:[1-9][0-9]{0,3})?",
             proptest::option::of(any::<[u8; 10]>()),
             proptest::option::of(any::<u128>()),
+            proptest::option::of(any::<[u8; ShowTag::BYTES]>()),
         )
-            .prop_map(|(address, code, id)| Request::JoinShow {
+            .prop_map(|(address, code, id, tag)| Request::JoinShow {
                 address,
                 code: code.map(CollabCode::from_random),
                 workspace: id.map(workspace_id),
+                found: tag.map(ShowTag::from_bytes),
             }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),
@@ -7997,6 +8032,7 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
         r#"{"type":"join_show","address":"http://booth/x"}"#.to_owned(),
         r#"{"type":"join_show","address":"booth","code":"SECRETCODE!"}"#.to_owned(),
         r#"{"type":"forget_guest","key":"00"}"#.to_owned(),
+        r#"{"type":"join_show","address":"booth","found":"../x"}"#.to_owned(),
         format!(
             r#"{{"type":"set_guest_rights","key":"{}","rights":{{"view":false,"edit":true,"control":false}}}}"#,
             key.as_str()
@@ -8012,6 +8048,7 @@ fn a_bad_collaboration_request_is_refused_as_it_is_read() {
             address: "booth".into(),
             code: CollabCode::parse("7KQ2M9XTB4"),
             workspace: None,
+            found: None,
         },
     );
     assert!(!format!("{join:?}").contains("7KQ2"), "{join:?}");

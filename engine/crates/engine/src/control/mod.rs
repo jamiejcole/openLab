@@ -354,6 +354,8 @@ pub struct ControlConfig {
     /// The network layer joins shows on other computers (its relay). `false`: the requests about
     /// them answer `unsupported`.
     pub joins_shows: bool,
+    /// Finds shows on the local network, for `find_shows`. `None`: that is `unsupported`.
+    pub finder: Option<Arc<crate::net::collab::Finder>>,
 }
 
 impl ControlConfig {
@@ -420,6 +422,7 @@ impl ControlConfig {
             inputs: inputs::InputConfig::Off,
             guests: None,
             joins_shows: false,
+            finder: None,
         }
     }
 }
@@ -1882,6 +1885,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetGuestRights { .. } => "set_guest_rights",
         Request::ForgetGuest { .. } => "forget_guest",
         Request::JoinShow { .. } => "join_show",
+        Request::FindShows => "find_shows",
         Request::ListHosts => "list_hosts",
         Request::ForgetHost { .. } => "forget_host",
         #[cfg(feature = "test-support")]

@@ -26,7 +26,7 @@ use tokio_tungstenite::tungstenite::{Error as WsError, Message};
 use tokio_tungstenite::{WebSocketStream, accept_async_with_config};
 
 use super::NetError;
-use super::collab::{Broadcasts, Relay, RelayConfig, ShowHandle};
+use super::collab::{Broadcasts, Relay, RelayConfig, ShowHandle, Wanted};
 use super::gated::Gated;
 use super::hub::{self, Broadcast, Hub, Kind, TapSlot};
 use super::liveness::Liveness;
@@ -808,9 +808,16 @@ impl Conn {
                         address,
                         code,
                         workspace,
+                        found,
                     },
             } if let Some(relay) = relay => {
-                relay.join(id, address, code, workspace, &self.reply_tx);
+                let wanted = Wanted {
+                    address,
+                    code,
+                    workspace,
+                    found,
+                };
+                relay.join(id, wanted, &self.reply_tx);
                 Ok(())
             }
             // The engine's end and another doc's are the control loop's, wherever they come from.

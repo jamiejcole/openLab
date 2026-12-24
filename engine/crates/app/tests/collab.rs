@@ -15,7 +15,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::{Look, Screen, cue_id, launch_as, wav};
+use common::{Look, Screen, cue_id, launch_as, launch_finding, wav};
 use eframe::egui::{
     self, Event, Key, Modifiers, PointerButton, Pos2, RawInput, Role, ViewportId, ViewportInfo,
 };
@@ -30,7 +30,7 @@ use openlab_core::protocol::{
     ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState, ServerMessage, SharedShow,
     WireCueState,
 };
-use openlab_core::{CollabRights, Command, CueProperty, MediaRef};
+use openlab_core::{CollabRights, Command, CueProperty, FindState, FoundShow, MediaRef, ShowTag};
 
 const NONE: Modifiers = Modifiers::NONE;
 /// Ctrl, as the system reports it; Command where the tests run on a Mac.
@@ -392,6 +392,141 @@ fn picking_a_computer_joined_before_opens_its_show_with_no_code() {
     pair.laptop.double(row);
     pair.until("the show again", |_, l| !l.h.state().windows().is_empty());
     assert_eq!(pair.laptop.name_of(1), "cue 1");
+}
+
+// Finding shows on the network
+
+/// Two computers that hear each other on the network, a show open on Booth.
+fn pair_on_a_network() -> Pair {
+    // A UDP port nobody has now: both engines share it.
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let computer = |name| {
+        let dir = tempfile::tempdir().unwrap();
+        Screen::starting(launch_finding(name, dir.path(), port), Look::default(), dir)
+    };
+    let mut pair = Pair {
+        booth: computer("Booth"),
+        laptop: computer("Laptop"),
+    };
+    open_show(&mut pair.booth, "Demo");
+    pair
+}
+
+/// Shows as the engine says it found them.
+fn found(s: &mut Screen, shows: &[(u8, &str, &str, &str, bool, bool)], state: FindState) {
+    let shows = shows
+        .iter()
+        .map(|(tag, name, computer, address, known, other)| FoundShow {
+            tag: ShowTag::from_bytes([*tag; ShowTag::BYTES]),
+            name: (*name).into(),
+            computer: (*computer).into(),
+            address: (*address).into(),
+            known: *known,
+            other_version: *other,
+        });
+    let connect = &mut s.h.state_mut().connect;
+    // This engine finds none itself: what is given here stays.
+    connect.look_at = f64::INFINITY;
+    connect.found = shows.collect();
+    connect.find = state;
+    s.frame();
+    s.frame();
+}
+
+#[test]
+fn a_shared_show_is_listed_with_nothing_typed_and_opens_with_its_code_and_later_with_none() {
+    let mut pair = pair_on_a_network();
+    pair.laptop.click_button(words::CONNECT_TITLE);
+    pair.laptop.settle();
+    assert!(pair.laptop.shows(words::finding(FindState::Looking)));
+    let (address, code) = pair.share();
+    let entry = format!("Demo, Booth, {address}");
+    let row = |l: &Screen, entry: &str| l.by_role(Role::ListItem, entry);
+    pair.until("the show is listed", |_, l| row(l, &entry).is_some());
+    let at = row(&pair.laptop, &entry).unwrap();
+    pair.laptop.click_at(at, NONE);
+    assert_eq!(pair.laptop.h.state().connect.address, address);
+    // The caret waits in the code's field.
+    pair.laptop.type_text(&code);
+    pair.laptop.click_button(words::CONNECT);
+    pair.until("the show", |_, l| !l.h.state().windows().is_empty());
+    assert_eq!(pair.laptop.name_of(1), "cue 1");
+    assert!(!pair.laptop.h.state().connect.open);
+
+    pair.laptop.key_unanswered(CTRL, Key::W);
+    pair.until("it is left", |_, l| l.h.state().windows().is_empty());
+    pair.laptop.click_button(words::CONNECT_TITLE);
+    let known = format!("{entry}, No code needed");
+    pair.until("it needs no code", |_, l| row(l, &known).is_some());
+    let at = row(&pair.laptop, &known).unwrap();
+    pair.laptop.double(at);
+    pair.until("the show again", |_, l| !l.h.state().windows().is_empty());
+}
+
+#[test]
+fn a_show_goes_from_the_list_when_sharing_is_switched_off() {
+    let mut pair = pair_on_a_network();
+    pair.share();
+    pair.laptop.click_button(words::CONNECT_TITLE);
+    let listed = |l: &Screen| !l.h.state().connect.found.is_empty();
+    pair.until("the show is listed", |_, l| listed(l) && l.shows("Demo"));
+    pair.booth.click(words::SHARE);
+    pair.until("it has gone", |_, l| !listed(l) && !l.shows("Demo"));
+}
+
+#[test]
+fn the_chosen_show_stays_chosen_as_the_list_follows_the_network() {
+    let mut laptop = computer("Laptop");
+    laptop.click_button(words::CONNECT_TITLE);
+    laptop.settle();
+    let one = (1, "Hamlet", "Booth", "192.168.1.20", false, false);
+    let two = (2, "Hamlet (2)", "Booth", "192.168.1.20", false, false);
+    found(&mut laptop, &[one, two], FindState::Looking);
+    let at = laptop.by_role(Role::ListItem, "Hamlet (2), Booth, 192.168.1.20");
+    laptop.click_at(at.unwrap(), NONE);
+    let address = |s: &Screen| s.h.state().connect.address.clone();
+    assert_eq!(address(&laptop), "192.168.1.20");
+    // Typing an address of ones own still works: the show is not chosen any more.
+    laptop.type_in(words::ADDRESS, "192.168.1.77");
+    assert_eq!(address(&laptop), "192.168.1.77");
+    let bottom = laptop.at(words::CONNECT);
+    found(&mut laptop, &[], FindState::NothingFound);
+    assert_eq!(laptop.at(words::CONNECT), bottom, "nothing moves");
+}
+
+#[test]
+fn a_show_of_another_version_is_listed_as_one() {
+    let mut laptop = computer("Laptop");
+    laptop.click_button(words::CONNECT_TITLE);
+    laptop.settle();
+    let old = (1, "Hamlet", "Booth", "192.168.1.20", true, true);
+    found(&mut laptop, &[old], FindState::Looking);
+    assert!(laptop.shows("Another openLab version"));
+}
+
+#[test]
+fn with_no_network_and_with_nothing_found_a_line_says_so_and_where_to_look() {
+    let mut laptop = computer("Laptop");
+    laptop.click_button(words::CONNECT_TITLE);
+    // This engine cannot search: joining by address goes on.
+    laptop.settle();
+    assert!(laptop.shows(words::finding(FindState::Unavailable)));
+    for state in [FindState::NoNetwork, FindState::NothingFound] {
+        found(&mut laptop, &[], state);
+        assert!(laptop.shows(words::finding(state)));
+    }
+    let line = drawn(&laptop, words::finding(FindState::NothingFound))
+        .unwrap()
+        .0;
+    let above = laptop.at(words::FOUND).bottom();
+    let below = laptop.by_role(Role::TextInput, words::ADDRESS).unwrap().y;
+    assert!(
+        above <= line.top() && line.bottom() < below - 8.0,
+        "it fits"
+    );
+    assert!(laptop.enabled(Role::TextInput, words::ADDRESS));
 }
 
 #[test]

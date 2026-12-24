@@ -30,6 +30,7 @@ use openlab_core::protocol::{
 use openlab_core::{
     COLLAB_PORT, CollabKey, CollabRights, CueId, Editor, GuestId, GuestRefusal, MachineSettings,
     MediaRef, RunId, WorkspaceId, computer_name_problem, may_only_stop, rights_in_force,
+    workspace_shown_name,
 };
 use tokio::sync::mpsc;
 
@@ -195,6 +196,8 @@ pub(super) struct Guests {
     remembers: VecDeque<Remember>,
     /// The link was told to listen.
     listening: bool,
+    /// The shows it was told to announce: each one's id, stored name and file.
+    announced: Vec<(WorkspaceId, String, Option<PathBuf>)>,
     paces: BTreeMap<CollabKey, Pace>,
     next_id: u64,
     next_ticket: u64,
@@ -228,6 +231,7 @@ impl Guests {
             left: Vec::new(),
             remembers: VecDeque::new(),
             listening: false,
+            announced: Vec::new(),
             paces: BTreeMap::new(),
             next_id: 0,
             next_ticket: 0,
@@ -392,6 +396,7 @@ impl Control {
             self.guest_work(&mut wake);
         }
         self.follow_sharing();
+        self.announce_shows();
         if let Some(new) = self.eng.guests.remembers.pop_front() {
             // Sharing may have gone off since it was let in.
             let kept = if self.docs.iter().any(|d| d.sharing) {
@@ -421,6 +426,40 @@ impl Control {
                 link.set(wanted.then_some(config.port));
             }
         }
+    }
+
+    /// Has the shared shows announced by the names their windows have, again when one changes.
+    fn announce_shows(&mut self) {
+        let shared = || self.docs.iter().filter(|d| d.sharing);
+        let told = &self.eng.guests.announced;
+        let same = shared().count() == told.len()
+            && shared().zip(told).all(|(doc, (id, name, path))| {
+                let ws = doc.model.ws();
+                ws.id == *id && ws.name == *name && doc.show_path == *path
+            });
+        if same {
+            return;
+        }
+        let now: Vec<_> = shared()
+            .map(|d| {
+                (
+                    d.model.ws().id,
+                    d.model.ws().name.clone(),
+                    d.show_path.clone(),
+                )
+            })
+            .collect();
+        if let Some(link) = self.eng.guests.link() {
+            let shows = now.iter().map(|(id, name, path)| {
+                let path = path.as_deref().map(Path::to_string_lossy);
+                SharedShow {
+                    workspace_id: *id,
+                    name: workspace_shown_name(name, path.as_deref()),
+                }
+            });
+            link.announce(shows.collect());
+        }
+        self.eng.guests.announced = now;
     }
 
     /// Takes away the places of guests that left, once their stops are carried out.

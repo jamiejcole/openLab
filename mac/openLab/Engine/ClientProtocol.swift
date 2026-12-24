@@ -385,11 +385,15 @@ enum Request: Hashable, Sendable, Codable {
     /// Forgets the computer `key`: it needs a new code to join again. App-scope.
     case forgetGuest(key: String)
     /// Joins a show another computer shares: `opened`, or `sharedShows` when `workspace` has to say
-    /// which. `code`: that computer's join code, needed the first time only. App-scope.
-    case joinShow(address: String, code: String? = nil, workspace: ModelID? = nil)
+    /// which. `code`: that computer's join code, needed the first time only. `found`: the tag of the entry of
+    /// `findShows` it was chosen by. App-scope.
+    case joinShow(address: String, code: String? = nil, workspace: ModelID? = nil, found: String? = nil)
     /// The computers whose shows this one has joined (`ResultData.hosts`). App-scope.
     case listHosts
     case forgetHost(key: String)
+    /// The shows other computers announce on the local network (`ResultData.foundShows`), which the engine
+    /// looks for as long as this is asked every second or so. App-scope.
+    case findShows
     #if DEBUG
         /// Test support only: an engine built with test-support on its virtual device
         /// (docs/protocol.md "Test support"). `advance` moves a stepped engine's device time by
@@ -547,13 +551,15 @@ enum Request: Hashable, Sendable, Codable {
         case .setSharing(let on): return ("set_sharing", [("on", on)])
         case .setGuestRights(let key, let rights): return ("set_guest_rights", [("key", key), ("rights", rights)])
         case .forgetGuest(let key): return ("forget_guest", [("key", key)])
-        case .joinShow(let address, let code, let workspace):
+        case .joinShow(let address, let code, let workspace, let found):
             f.append(("address", address))
             opt(&f, "code", code)
             opt(&f, "workspace", workspace)
+            opt(&f, "found", found)
             return ("join_show", f)
         case .listHosts: return ("list_hosts", [])
         case .forgetHost(let key): return ("forget_host", [("key", key)])
+        case .findShows: return ("find_shows", [])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
             case .loseDevice(let device):
@@ -728,7 +734,9 @@ enum Request: Hashable, Sendable, Codable {
             self = .joinShow(
                 address: try c.decode(String.self, forKey: "address"),
                 code: try c.decodeIfPresent(String.self, forKey: "code"),
-                workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"))
+                workspace: try c.decodeIfPresent(ModelID.self, forKey: "workspace"),
+                found: try c.decodeIfPresent(String.self, forKey: "found"))
+        case "find_shows": self = .findShows
         case "list_hosts": self = .listHosts
         case "forget_host": self = .forgetHost(key: try c.decode(String.self, forKey: "key"))
         #if DEBUG

@@ -42,6 +42,20 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - Refusals are logged at most every 10 s with a count. A port in use or an unreadable key is logged once, shown in `HostState::problem` and tried again every 5 s.
 - One socket for IPv6 and IPv4 (IPv4 alone where IPv6 is off). Addresses count whole; a /64, which a whole LAN shares, has the wider limits above.
 
+## Finding shows on the network (`find/`)
+Announces the shared shows and lists others' by multicast DNS (`_openlab-show._tcp`, UDP 5353, IPv4). It saves typing an address and nothing else: the code, the key and the encryption stay the link's.
+- Our own code on `socket2` and `if-addrs`, not the crate `mdns-sd`: that one keeps everything it is sent (measured: 300 MB in 4 s of a flood) and takes no order, a stop included, until the flood ends.
+- **On a thread of its own** (`openlab-find`), started by the first show shared or the first `find_shows`; `Finder`'s methods return at once except `stop`. A fault or a socket that cannot be had is one log line, `unavailable` in the window, and joining by address goes on. After 3 faults it is not started again.
+- **The socket is open only while a show is shared or a window looks**; what others announce is only read while a window looks (each `find_shows` holds for 5 s).
+- **Nothing heard is believed or acted on.** `packet.rs` reads bounded lengths and counts, cleans names with `wire.rs` `fit`, and is in the fuzz body. The address of an entry is the one the message came from, on a network this computer is on; what the message says of addresses is not read.
+- **Bounds:** 667 messages a second read, 67 at once, the rest lost; 128 entries, 16 from one address, 30 s each; a known computer's entry takes a stranger's place. One answer a second, however many ask.
+- **The tag** (`tag.rs`): 8 bytes hashed from the workspace id, then 16 hashed from those and the show computer's key. A joining computer tells one it knows by trying the keys it has pinned, so neither the key nor the workspace id is sent. Copied by another computer it only leads to `host_changed`, as the pinned key does not answer.
+- What is announced: show name (as its window has it), computer name, port, protocol version, tag. Never a path, a code or a key.
+- `directory.rs` is pure (time and messages passed in); `lan.rs` has the sockets behind the trait `Net`. Networks are looked at every 3 s, and a change opens the socket anew and says and asks everything again.
+- `Listener` tells the `Finder` (`Shared::announce`) when it listens and stops; the control loop which shows (`HostLink::announce`). `find_shows` is answered by the control loop (`control/hosts.rs`), which only copies what the thread last found.
+- A test-support engine with `--collaboration-port` finds and announces nothing unless `--collaboration-finder PORT` gives it a port on the loopback.
+- Known limits: a flood hides the shows of computers never joined before while it lasts, and anybody on the network can read the names. No IPv6-only network, and nothing beyond the local network (a VPN, a routed one): the address is typed there.
+
 ## For the code that joins this to the engine
 - Show computer: `ListenerConfig::new(key_file, name, people, inbox, changed)`, `Listener::new`, `set(Option<port>)`, `state()` after each `changed`, `code_expires_in()`, `new_code()`, `let_go(&key, why)`, `stop()`.
 - `People` (`admission`, `remember`) is the list in the machine's settings (core `settings.rs`, `CollabSettings::guests`). To forget someone or take View away, change the list first, then `let_go`.

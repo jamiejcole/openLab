@@ -12,11 +12,13 @@
 //!   ([`guest_media`]) and may name a file only there ([`is_in_show_folder`]), or the one the cue
 //!   it edits holds already.
 
+mod found;
 mod pairing;
 mod view;
 
 use std::collections::{BTreeSet, HashMap};
 
+pub use found::*;
 pub use pairing::*;
 pub use view::*;
 
@@ -400,7 +402,8 @@ fn request_class(request: &Request) -> GuestClass {
         | Request::ForgetGuest { .. }
         | Request::JoinShow { .. }
         | Request::ListHosts
-        | Request::ForgetHost { .. } => GuestClass::HostOnly,
+        | Request::ForgetHost { .. }
+        | Request::FindShows => GuestClass::HostOnly,
         #[cfg(feature = "test-support")]
         Request::Advance { .. }
         | Request::LoseDevice { .. }
