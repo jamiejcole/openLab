@@ -28,7 +28,7 @@ use super::operations::StopHow;
 use super::others::in_scope;
 use super::preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 use super::queue::How;
-use super::run::{Run, Slot, Voice};
+use super::run::{Slot, Voice};
 use super::time::SampleTime;
 use super::types::{
     Action, AuditionLimit, BrokenReason, CueState, EngineConfig, EngineWarning, Input, RunId,
@@ -579,7 +579,6 @@ impl CueEngine {
         self.batch_panicked.clear();
         self.ducks.clear();
         self.duck_order.clear();
-        self.duck_look.clear();
         self.duck_live = false;
     }
 
@@ -702,12 +701,10 @@ impl CueEngine {
         };
         let over: Vec<CueId> = (self.slots.iter())
             .filter(|(_, slot)| match slot {
-                Slot::Active(Run {
-                    fade: Some(fade), ..
-                }) => {
+                Slot::Active(run) => run.fade.as_ref().is_some_and(|fade| {
                     fade.targets.iter().any(|(target, _)| *target == cue)
                         && !fade.targets.iter().any(plays)
-                }
+                }),
                 _ => false,
             })
             .map(|(fade, _)| *fade)

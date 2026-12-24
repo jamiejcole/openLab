@@ -116,7 +116,7 @@ impl CueEngine {
             self.warn_refused(cue, route, cx);
             new.static_broken = true;
         }
-        self.slots.insert(cue, Slot::Active(new));
+        self.slots.insert(cue, Slot::Active(Box::new(new)));
         self.started.push(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
@@ -219,8 +219,9 @@ impl CueEngine {
             // A group whose children are fading out ends when the last of them has stopped.
             // Only during its action: a group that has not reached it (pre-wait) stops at once,
             // so its pending action can never start children after the stop.
-            Some(Slot::Active(run @ Run { group: Some(_), .. }))
-                if frames > 0
+            Some(Slot::Active(run))
+                if run.group.is_some()
+                    && frames > 0
                     && busy_children
                     && run.paused_at.is_none()
                     && matches!(run.phase, Phase::Action { .. }) =>

@@ -144,7 +144,7 @@ impl CueEngine {
         // A playlist moved on by its trigger takes no other on that sample (`skip_ends`): what is
         // around it looks again once that has passed.
         let moved = |id: &CueId| {
-            matches!(self.slots.get(id), Some(Slot::Active(Run { group: Some(g), .. }))
+            matches!(self.slots.run(id), Some(Run { group: Some(g), .. })
                 if g.skipped.is_some())
         };
         let moved: Vec<CueId> = look.iter().copied().filter(moved).collect();
@@ -198,7 +198,7 @@ impl CueEngine {
         }
     }
 
-    /// Brings [`MarksNear`] up to date from the runs that changed in this moment; after an edit, which
+    /// Brings [`MarksNear`] up to date from the runs that changed in this call; after an edit, which
     /// can move cues and make a group a playlist, from all runs.
     fn follow_marks_near(&mut self, edited: bool, cx: &Ctx) {
         let mut changed = self.slots.take_news();

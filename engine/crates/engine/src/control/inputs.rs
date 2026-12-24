@@ -506,27 +506,44 @@ impl Inputs {
     }
 }
 
-/// The input devices `cues` need, by the patches their Mic cues read (resolved against
-/// `default`), and every input patch they name; and the devices of the patches cue lists read
-/// LTC from (not named among the patches: their problems are not a Mic cue's).
+/// The input patches a doc's Mic cues name, read from its cues once an edit: every wake asks, and
+/// a look at each cue of a large show would be most of what an idle one costs.
+#[derive(Default)]
+pub(super) struct MicPatches {
+    /// The model's edit count they were read at.
+    at: Option<u64>,
+    patches: BTreeSet<InputPatchId>,
+    /// Reads so far (a cost measure for tests).
+    pub(super) reads: u64,
+}
+
+impl MicPatches {
+    /// Those of `model` as it is now.
+    fn of(&mut self, model: &super::model::DocModel) -> &BTreeSet<InputPatchId> {
+        if self.at != Some(model.edits()) {
+            self.at = Some(model.edits());
+            self.reads = self.reads.saturating_add(1);
+            let named = model.ws().cues().filter_map(|cue| match &cue.kind {
+                CueKind::Mic { input_patch, .. } => *input_patch,
+                _ => None,
+            });
+            self.patches = named.collect();
+        }
+        &self.patches
+    }
+}
+
+/// The input devices a doc needs: of the patches its Mic cues read (`patches`, resolved against
+/// `default`), and of the patches its cue lists read LTC from.
 fn wanted_by(
     ws: &openlab_core::Workspace,
     default: Option<&str>,
+    patches: &BTreeSet<InputPatchId>,
     names: &mut BTreeSet<String>,
-    patches: &mut BTreeSet<InputPatchId>,
 ) {
-    for cue in ws.cues() {
-        if let CueKind::Mic {
-            input_patch: Some(id),
-            ..
-        } = &cue.kind
-        {
-            patches.insert(*id);
-            if let Some(p) = ws.input_patches.iter().find(|p| p.id == *id)
-                && let Some(name) = p.device.resolve(default)
-            {
-                names.insert(name.to_owned());
-            }
+    for p in ws.input_patches.iter().filter(|p| patches.contains(&p.id)) {
+        if let Some(name) = p.device.resolve(default) {
+            names.insert(name.to_owned());
         }
     }
     for list in &ws.cue_lists {
@@ -578,14 +595,11 @@ impl Control {
             .and_then(|s| s.default.clone());
         self.eng.inputs.table.default.clone_from(&default);
         let mut wanted = BTreeSet::new();
-        let mut patches = BTreeSet::new();
-        for doc in &self.docs {
-            wanted_by(
-                doc.model.ws(),
-                default.as_deref(),
-                &mut wanted,
-                &mut patches,
-            );
+        let mut patches: BTreeSet<InputPatchId> = BTreeSet::new();
+        for doc in &mut self.docs {
+            let named = doc.mic_patches.of(&doc.model);
+            wanted_by(doc.model.ws(), default.as_deref(), named, &mut wanted);
+            patches.extend(named);
         }
         // Lost, stalled or refused devices first: they close, and are reopened below when due.
         let denied = self.eng.inputs.denied();
@@ -962,12 +976,10 @@ impl Control {
 impl DocCx<'_> {
     /// Workspace warnings for the inputs this doc's Mic cues read that cannot be read now: not
     /// connected, refused by the system's privacy settings, or failing (each once).
-    pub(super) fn input_warnings(&self, list: &mut Vec<WireWarning>) {
+    pub(super) fn input_warnings(&mut self, list: &mut Vec<WireWarning>) {
+        let patches = self.doc.mic_patches.of(&self.doc.model);
         let ws = self.doc.model.ws();
         let inputs = &self.eng.inputs;
-        let mut used = BTreeSet::new();
-        let mut patches = BTreeSet::new();
-        wanted_by(ws, None, &mut used, &mut patches);
         let mut told = BTreeSet::new();
         for patch in ws.input_patches.iter().filter(|p| patches.contains(&p.id)) {
             let Some(resolution) = inputs.resolution(&patch.device) else {

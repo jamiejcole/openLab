@@ -8,6 +8,7 @@
 //! above all the dependencies between cues (a problem on one cue caused by an edit to another).
 
 use crate::common::*;
+use crate::heap::allocated;
 use openlab_core::*;
 
 fn sound(n: u128, file: &str) -> Cue {
@@ -992,4 +993,39 @@ fn a_playlists_next_child_follows_moves_mode_changes_arming_and_removals() {
     assert_eq!(twin.inc.playlist_marks().count(), 0);
     // Undone: both groups are back, G1 as a Timeline group.
     assert_eq!(marked(&twin.undo()), vec![(id(4), Some(id(6)))]);
+}
+
+/// A show of thousands of cues is mostly at rest and mostly sound. What a snapshot asks of the
+/// engine, and what stops, pauses and resumes everything, allocates for the cues that run or have a
+/// problem and not for each cue of the show.
+#[test]
+fn what_is_at_rest_and_sound_costs_no_allocation() {
+    let cues = (1..=2_000).map(|n| wait(n, 100.0)).collect();
+    let mut rig = Rig::new(cues);
+    let bytes_of = |rig: &Rig| {
+        let states = allocated(|| rig.engine.cue_states().count());
+        let broken = allocated(|| rig.engine.broken_cues().len());
+        let groups = allocated(|| rig.engine.groups_with_problems().len());
+        assert_eq!((states.0, broken.0, groups.0), (1, 0, 0));
+        states.2 + broken.2 + groups.2
+    };
+    rig.start(10, 2_000);
+    let bytes = bytes_of(&rig);
+    assert!(bytes < 1_000, "{bytes} bytes for a snapshot's questions");
+
+    let stop_all = Input::StopAll;
+    let steps = [Input::PauseAll, Input::ResumeAll, Input::Panic, stop_all];
+    for (at, input) in (100..).step_by(100).zip(steps) {
+        // A debug build checks the whole model on every call: a tick costs that and nothing else.
+        let tick = allocated(|| rig.tick(at)).1;
+        let what = format!("{input:?}");
+        let blocks = allocated(|| rig.at(at + 10, input)).1;
+        assert!(
+            blocks < tick + 100,
+            "{what}: {blocks} blocks, a tick {tick}"
+        );
+        if what == "Panic" {
+            rig.start(at + 20, 2_000);
+        }
+    }
 }

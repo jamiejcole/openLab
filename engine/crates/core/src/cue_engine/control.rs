@@ -172,7 +172,7 @@ impl CueEngine {
             return cx.warn(EngineWarning::TargetWrongKind { cue: by, target });
         }
         // A Reset of it has something to do again.
-        self.slots.touch(target);
+        self.slots.note(target);
         if target_model.kind.target() == Some(new) {
             self.drop_temp_target(target);
         } else if self.temp_targets.insert(target, new) != Some(new) {
@@ -580,13 +580,13 @@ impl CueEngine {
             }
             CueKind::Group { mode, .. } => {
                 let looping = matches!(mode, GroupMode::Playlist { loop_: true, .. });
-                match self.slots.get_mut(&target) {
-                    Some(Slot::Active(Run {
+                match self.slots.run_mut(&target) {
+                    Some(Run {
                         group: Some(g),
                         phase: Phase::Action { .. },
                         broken: None,
                         ..
-                    })) if !g.stopping => {
+                    }) if !g.stopping => {
                         if looping && g.playlist.is_some() && g.devamp.is_none() {
                             g.devamp = Some((by, start_next));
                         } else {

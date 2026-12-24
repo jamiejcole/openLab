@@ -18,7 +18,7 @@ fault-injection = []
 test-support = []
 
 [dependencies]
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["float_roundtrip", "raw_value"] }
 thiserror = "2.0.21"
 unicode-normalization = "0.1.26"

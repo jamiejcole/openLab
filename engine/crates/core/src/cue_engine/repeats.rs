@@ -268,7 +268,6 @@ impl CueEngine {
             self.repeats.acts.clear();
             self.repeats.loads.clear();
             self.repeats.members.clear();
-            self.note_ducked();
             self.slots.forget_changes();
         }
         let before = self.changed_since(act, target, ws);

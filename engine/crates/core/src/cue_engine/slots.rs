@@ -2,9 +2,8 @@
 
 //! The cues' runtimes, with an index of them ([`SlotIndex`]) that follows every change. Reading is
 //! as of a map; a runtime is changed only through the methods here, which note which one it was,
-//! so that no change can pass by the index, the `news` the marks go by, or the call's `changes`, by
-//! which what is done to many cues again looks only at what has changed since (`repeats.rs`), and so
-//! that the work of a call is counted (`queue.rs`).
+//! so that no change can pass the index by. The same notes, in order, are what an act on many cues
+//! goes by when it is done again (`repeats.rs`), and their number what a call has cost (`queue.rs`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
@@ -24,14 +23,14 @@ pub(super) struct Slots {
     touched: Option<(CueId, SlotFacts)>,
     /// The groups that may be running with no busy child ([`Self::unsettled`]).
     unsettled: BTreeSet<CueId>,
-    /// The cues that may have changed since [`Self::take_news`] and had or have a voice, or had
+    /// The cues that may have changed since [`Self::take_news`], which each moment ends with, and had or have a voice, or had
     /// failed or have ([`SlotFacts::is_news`]).
     news: BTreeSet<CueId>,
-    /// Every cue whose runtime may have changed in this call, in order.
+    /// Every cue whose runtime may have changed in this call, in order (`repeats.rs`).
     changes: Vec<CueId>,
     /// How many of them somebody has seen ([`Self::mark`]).
     marked: usize,
-    /// How many times a runtime has been touched in this call, what was only looked at counting less.
+    /// How many times a runtime has been changed in this call, what was only looked at counting less.
     work: usize,
 }
 
@@ -51,15 +50,31 @@ impl Slots {
         self.all.get_mut(id)
     }
 
+    /// The run of `id`, broken or not.
+    pub fn run(&self, id: &CueId) -> Option<&Run> {
+        match self.all.get(id)? {
+            Slot::Active(run) => Some(run),
+            Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+        }
+    }
+
+    pub fn run_mut(&mut self, id: &CueId) -> Option<&mut Run> {
+        match self.get_mut(id)? {
+            Slot::Active(run) => Some(run),
+            Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
+        }
+    }
+
     pub fn insert(&mut self, id: CueId, slot: Slot) -> Option<Slot> {
         self.touch(id);
         self.all.insert(id, slot)
     }
 
     pub fn remove(&mut self, id: &CueId) -> Option<Slot> {
-        if self.all.contains_key(id) {
-            self.touch(*id);
+        if !self.all.contains_key(id) {
+            return None;
         }
+        self.touch(*id);
         self.all.remove(id)
     }
 
@@ -77,18 +92,23 @@ impl Slots {
         }
     }
 
-    /// The runtime of `id`, or something kept beside it, may be about to change.
-    pub fn touch(&mut self, id: CueId) {
-        self.work = self.work.saturating_add(1);
-        // One entry for changes in a row, but for those after a mark.
-        if self.changes.len() == self.marked || self.changes.last() != Some(&id) {
-            self.changes.push(id);
-        }
+    /// The runtime of `id` may be about to change.
+    fn touch(&mut self, id: CueId) {
+        self.note(id);
         if self.touched.is_some_and(|(touched, _)| touched == id) {
             return;
         }
         self.settle();
         self.touched = Some((id, SlotFacts::of(self.all.get(&id))));
+    }
+
+    /// Notes that something kept of `id` beside its runtime has changed, or that may.
+    pub fn note(&mut self, id: CueId) {
+        self.work = self.work.saturating_add(1);
+        // One entry for changes in a row, but for those after a mark.
+        if self.changes.len() == self.marked || self.changes.last() != Some(&id) {
+            self.changes.push(id);
+        }
     }
 
     /// The place in the changes from which the next ones come.
@@ -107,12 +127,12 @@ impl Slots {
         self.marked = 0;
     }
 
-    /// The work of this call so far.
+    /// What this call has cost so far.
     pub fn work(&self) -> usize {
         self.work
     }
 
-    /// `cues` have been looked at: an eighth of the work of touching them.
+    /// `cues` have been looked at: an eighth of the work of changing them.
     pub fn look(&mut self, cues: usize) {
         self.work = self.work.saturating_add(cues / 8);
     }
@@ -195,6 +215,11 @@ impl Slots {
 
     /// The cues that may have changed since they were last taken and had or have a voice, or had
     /// failed or have.
+    pub fn news(&mut self) -> &BTreeSet<CueId> {
+        self.settle();
+        &self.news
+    }
+
     pub fn take_news(&mut self) -> BTreeSet<CueId> {
         self.settle();
         std::mem::take(&mut self.news)

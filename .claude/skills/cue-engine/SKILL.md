@@ -29,7 +29,9 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 - Queries are `pub fn`s in `cue_engine/mod.rs`: read them there.
 - `Slots` (`slots.rs`) holds the runtimes with an index of them (`slot_index.rs`): deadlines in order, the runs of each group, groups with a run, how many are loaded. No call looks at every running cue for these.
   - A runtime is changed only through `Slots`' methods, which note the one touched; `CueEngine::runs_match` compares the index with a look at every run, and the property tests ask it after every call. A new fact of a run that each call needs goes into `SlotFacts`, not into a scan.
-  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the call while no duck, limit or place has.
+  - What acts on everything (Pause All, Stop All, a panic) goes over `under_way`, the cues with a runtime in tree order, and allocates nothing for the others; so do the problem queries a snapshot asks.
+  - `MarksNear` (`playlist_mark.rs`) keeps the playlists whose mark can change with no state change; `sync_ducks` looks only at the voices changed in the moment (`Slots::news`, which a moment ends with taking) while no duck has begun or ended and nothing was edited.
+  - The same notes, in order and counted (`Slots::changes`, `work`), are what `repeats.rs` and `queue.rs` go by; they are of one call.
 - `Action::Warning(EngineWarning)` never stops anything; variants are structured for UI localisation.
 
 ## Rule 1: second trigger
@@ -72,10 +74,9 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
   - An operator GO on a cue that is cut is `GoIgnored { reason: chain_limit }`: no start, no playhead move, double-GO interval not restarted.
   - The report that a sound has ended counts `EACH_END` more: a cycle can come back call after call by sounds that end where they start.
   - Cut, not deferred: a cycle never goes on at later ticks. One that moves time (a wait, a duration) is a timed loop, not a hang; Stop, Reset and Panic end it.
-- A second act of a kind on one target in a call looks only at what has changed since (`act_again` in `repeats.rs`, by the log in `slots.rs`). A new act on many cues goes through it. Whatever an act goes by that is not in the cue's slot must be noted there (`Slots::touch`), and an act that finds nothing to do on a cue must not take it by `get_mut`, which counts as a change.
-- Deadlines, the busy children of groups and which groups run are kept by `slots.rs` (its index in `slot_index.rs`; `runs_match` holds it against a look at every run), so a step costs no look at every run. Never scan `self.slots` on a path taken once a step or once a start.
-- A start, an end and a report cost what they touch, not the number of cues that run or are in the show: a GO on thousands of cues takes as many calls as its work asks for, no more (`start_budget` in `tests/perf.rs`).
-  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`. Triggers at one moment that need no call of their own go in one input (`Input::Each`).
+- A second act of a kind on one target in a call looks only at what has changed since (`act_again` in `repeats.rs`, by the log in `slots.rs`). A new act on many cues goes through it. Whatever an act goes by that is not in the cue's slot must be noted there too (`Slots::note`), and an act that finds nothing to do on a cue must not take it by `get_mut`, which counts as a change.
+- A start, an end and a report cost what they touch, not the number of cues that run or are in the show (`start_budget` in `tests/perf.rs`).
+  - On a path taken once per cue, a cue is found with `cue_in`, and its group, list, next cue or place with `find.rs` (the index), never `ws.find_cue`, `ancestors` or `tree::find_path`; never scan `self.slots` on one. Many triggers at one moment go in one input (`Input::Each`).
 - A cue acting while its own action is under way ignores a trigger back to itself (`TriggerIgnored`).
 - A test that needs all of what comes of an input calls again while `is_behind` (`handle_all` in `tests/common`), applying what Arm and Disarm cues did in between. The property `what_waits_for_its_turn_does_what_it_does_all_at_once` compares every action and date with an engine that has no bound, over a moving clock.
 

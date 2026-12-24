@@ -109,8 +109,7 @@ pub struct CueEngine {
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
     duck_order: others::DuckOrder,
-    /// Whose ducks may have changed in the moment under way: these cues', or every one's (an edit).
-    duck_look: BTreeSet<CueId>,
+    /// An edit may have changed every voice's duck.
     duck_all: bool,
     /// The playheads somebody moved in the last call, and who (`event.rs`).
     moved_by: BTreeMap<CueListId, PlayheadMove>,
@@ -319,7 +318,6 @@ impl CueEngine {
             duck_held: 0,
             duck_owed: others::OwedDucks::default(),
             duck_order: others::DuckOrder::new(),
-            duck_look: BTreeSet::new(),
             duck_all: false,
             ended_ahead: BTreeMap::new(),
             continued: BTreeSet::new(),
@@ -575,7 +573,6 @@ impl CueEngine {
         if self.how != queue::How::Aside && !self.short {
             self.end_moment(&mut cx);
         } else {
-            self.note_ducked();
             if self.side.is_none() {
                 self.note_reported(&cx);
             }
@@ -714,12 +711,7 @@ impl CueEngine {
             .map(|(id, slot)| (*id, slot.state()))
             .collect();
         let groups = self.problems_below();
-        for id in self
-            .broken_cues()
-            .into_iter()
-            .map(|(id, _)| id)
-            .chain(groups)
-        {
+        for id in self.cues_with_problems().chain(groups) {
             all.entry(id).or_insert(CueState::Broken);
         }
         all.into_iter()
@@ -765,12 +757,12 @@ impl CueEngine {
     /// its action (QLab check Q2: it runs on to that child's nominal end with no busy child).
     pub fn is_halted(&self, cue: CueId) -> bool {
         matches!(
-            self.slots.get(&cue),
-            Some(Slot::Active(Run {
+            self.slots.run(&cue),
+            Some(Run {
                 group: Some(GroupRun { halt: Some(_), .. }),
                 phase: Phase::Action { .. },
                 ..
-            }))
+            })
         )
     }
 

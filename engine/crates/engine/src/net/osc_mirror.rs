@@ -1899,7 +1899,7 @@ mod tests {
             played: vec![],
             playlist_next: vec![],
             warnings: vec![],
-            media_durations: vec![media(1, Some(4.25))],
+            media_durations: vec![media(1, Some(4.25)).into()],
             auditioning: Vec::new(),
         });
         let read = |m: &Mirror, n| MirrorShow(m).cue_property(cue_id(n), CueField::Duration);
@@ -1962,7 +1962,10 @@ mod tests {
             playlist_next: vec![],
             warnings: vec![],
             // A movie of 2 s; a still shown until stopped.
-            media_durations: vec![media(1, Some(2.0), Some(2.0)), media(2, None, None)],
+            media_durations: vec![
+                media(1, Some(2.0), Some(2.0)).into(),
+                media(2, None, None).into(),
+            ],
             auditioning: Vec::new(),
         });
         let read = |m: &Mirror, n| MirrorShow(m).cue_property(cue_id(n), CueField::Duration);

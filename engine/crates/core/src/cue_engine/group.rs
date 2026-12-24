@@ -308,13 +308,13 @@ impl CueEngine {
         else {
             return;
         };
-        let mut state = match self.slots.get_mut(&group) {
-            Some(Slot::Active(Run {
+        let mut state = match self.slots.run_mut(&group) {
+            Some(Run {
                 group: Some(g),
                 paused_at: None,
                 phase: Phase::Action { .. },
                 ..
-            })) if !g.stopping && g.devamp.is_none() && g.halt.is_none() => g.playlist.take(),
+            }) if !g.stopping && g.devamp.is_none() && g.halt.is_none() => g.playlist.take(),
             _ => return,
         };
         // A pass began in this call: ending it again means a whole pass in which nothing started.
@@ -397,7 +397,7 @@ impl CueEngine {
         if let Some(p) = state.as_mut() {
             p.current = playing;
         }
-        if let Some(Slot::Active(Run { group: Some(g), .. })) = self.slots.get_mut(&group) {
+        if let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group) {
             g.playlist = state;
         }
     }
@@ -422,18 +422,16 @@ impl CueEngine {
             return cx.warn(EngineWarning::TriggerIgnored { cue: group, state });
         };
         let ids: Vec<CueId> = children.iter().map(|c| c.id).collect();
-        let (current, paused) = match self.slots.get(&group) {
-            Some(Slot::Active(Run {
+        let (current, paused) = match self.slots.run(&group) {
+            Some(Run {
                 group: Some(g),
                 phase: Phase::Action { .. },
                 paused_at,
                 ..
-            })) if !g.stopping && g.devamp.is_none() && g.skipped != Some(at) => {
-                match &g.playlist {
-                    Some(p) => (p.current, paused_at.is_some()),
-                    None => return cx.warn(EngineWarning::TriggerIgnored { cue: group, state }),
-                }
-            }
+            }) if !g.stopping && g.devamp.is_none() && g.skipped != Some(at) => match &g.playlist {
+                Some(p) => (p.current, paused_at.is_some()),
+                None => return cx.warn(EngineWarning::TriggerIgnored { cue: group, state }),
+            },
             _ => return cx.warn(EngineWarning::TriggerIgnored { cue: group, state }),
         };
         let loop_ = *loop_;
@@ -448,11 +446,11 @@ impl CueEngine {
             })
             .map(|c| c.id)
             .collect();
-        if let Some(Slot::Active(Run {
+        if let Some(Run {
             group: Some(g),
             phase,
             ..
-        })) = self.slots.get_mut(&group)
+        }) = self.slots.run_mut(&group)
         {
             g.skipped = Some(at);
             // The operator moves a halted playlist on: it plays on from here, and its action
@@ -476,7 +474,7 @@ impl CueEngine {
             }
             if paused {
                 // Whatever the paused playlist owed is replaced by the move asked for here.
-                if let Some(Slot::Active(Run { group: Some(g), .. })) = e.slots.get_mut(&group) {
+                if let Some(Run { group: Some(g), .. }) = e.slots.run_mut(&group) {
                     g.advance = false;
                 }
                 e.resume_tree(group, at, cx);
@@ -499,7 +497,7 @@ impl CueEngine {
         playable: &[CueId],
         loop_: bool,
     ) -> bool {
-        let Some(Slot::Active(Run { group: Some(g), .. })) = self.slots.get_mut(&group) else {
+        let Some(Run { group: Some(g), .. }) = self.slots.run_mut(&group) else {
             return true;
         };
         let Some(p) = g.playlist.as_mut() else {
@@ -546,12 +544,12 @@ impl CueEngine {
         };
         let fresh = run.seq;
         if let Some(parent) = self.parent_of(cx.ws, cue)
-            && let Some(Slot::Active(Run {
+            && let Some(Run {
                 group: Some(GroupRun {
                     playlist: Some(p), ..
                 }),
                 ..
-            })) = self.slots.get_mut(&parent)
+            }) = self.slots.run_mut(&parent)
             && p.current == Some((cue, seq))
         {
             p.current = Some((cue, fresh));
@@ -582,7 +580,7 @@ impl CueEngine {
             }
             return self.follow_through(parent, cue, at, cx);
         }
-        let Some(Slot::Active(Run {
+        let Some(Run {
             group:
                 Some(
                     g @ GroupRun {
@@ -591,7 +589,7 @@ impl CueEngine {
                 ),
             paused_at,
             ..
-        })) = self.slots.get_mut(&parent)
+        }) = self.slots.run_mut(&parent)
         else {
             return;
         };
@@ -631,11 +629,11 @@ impl CueEngine {
         else {
             return;
         };
-        let Some(Slot::Active(Run {
+        let Some(Run {
             group: Some(g),
             phase: Phase::Action { .. },
             ..
-        })) = self.slots.get(&parent)
+        }) = self.slots.run(&parent)
         else {
             return;
         };
@@ -880,11 +878,11 @@ impl CueEngine {
             }),
         );
         // Its group may end before it hears of this (a last-device loss stops every run at once).
-        if let Some(Slot::Active(Run {
+        if let Some(Run {
             group: Some(g),
             paused_at: None,
             ..
-        })) = parent.and_then(|p| self.slots.get_mut(&p))
+        }) = parent.and_then(|p| self.slots.run_mut(&p))
         {
             g.lost = true;
         }
@@ -960,13 +958,13 @@ impl CueEngine {
             // A halted playlist waiting for its broken child's nominal end has an end of its
             // own and no busy child: it is not stranded.
             let stranded = matches!(
-                self.slots.get(id),
-                Some(Slot::Active(Run {
+                self.slots.run(id),
+                Some(Run {
                     group: Some(_),
                     phase: Phase::Action { end: None, .. },
                     paused_at: None,
                     ..
-                }))
+                })
             ) && !self.any_busy_child(*id);
             if !stranded {
                 self.slots.settled(*id);
@@ -1088,12 +1086,12 @@ impl CueEngine {
         for id in inside.iter().rev().chain(std::iter::once(&cue)) {
             // A playlist owed a move-on while paused: its next child starts at the resume
             // sample (as if the playlist had moved on just as it was paused).
-            let advance = match self.slots.get_mut(id) {
-                Some(Slot::Active(Run {
+            let advance = match self.slots.run_mut(id) {
+                Some(Run {
                     group: Some(g),
                     paused_at: None,
                     ..
-                })) if g.advance => {
+                }) if g.advance => {
                     g.advance = false;
                     true
                 }
@@ -1104,18 +1102,18 @@ impl CueEngine {
                 // A child started: the result recorded during the pause no longer applies.
                 // None started (that was the last child): the group ends with it below.
                 if self.any_busy_child(*id)
-                    && let Some(Slot::Active(Run { group: Some(g), .. })) = self.slots.get_mut(id)
+                    && let Some(Run { group: Some(g), .. }) = self.slots.run_mut(id)
                 {
                     g.pending = None;
                 }
             }
-            let pending = match self.slots.get(id) {
-                Some(Slot::Active(Run {
+            let pending = match self.slots.run(id) {
+                Some(Run {
                     group: Some(g),
                     phase: Phase::Action { .. },
                     paused_at: None,
                     ..
-                })) => g.pending,
+                }) => g.pending,
                 _ => None,
             };
             if let Some(exit) = pending
