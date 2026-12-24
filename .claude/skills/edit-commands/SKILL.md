@@ -14,7 +14,13 @@ let inverse = workspace.apply(command)?;   // Result<Inverse, CommandError>
 `Inverse` is a `Command`: applying it undoes the original, applying that result redoes it. `History` holds the undo and redo stacks of inverses and is the **only** thing that changes a workspace in the engine (`execute`, `execute_coalescing`, `undo`, `redo`). Undo is unlimited. Call `History::clear` when the workspace changes behind its back.
 
 A doc holds `Histories` (`histories.rs`): one `History` for the show computer and one per collaboration guest.
-A step beside others is fitted when it is applied: `each_slot` (cues, lists) and `each_setting` (settings, patches, stages, routes, regions) name the values a command sets, so what somebody else set since stays, and `takes_what_is_used` keeps an undone add from removing a patch, stage or route in use. A new setting or patch property goes into `each_setting`; one that writes several values names each.
+A step beside others is fitted when it is applied: `each_slot` (cues, lists) and `each_setting` (settings, patches, stages, routes, regions) name the values a command sets, so what somebody else set since stays. A new setting or patch property goes into `each_setting`; one that writes several values names each, and one that changes another object goes into `each_noted`.
+Settings, patches, stages, routes and regions follow a stricter rule (`histories/again.rs`, the only place for it). Once anybody else has edited since, their undo or redo is a new edit made now:
+1. It passes the checks that rest on the rest of the show (`judged`: key and OSC address clashes, limits, references, counts). What it says of itself alone, as an odd name from a file, is not judged again.
+2. It leaves what somebody else set since.
+3. It takes an object away only if nobody else changed anything in it since and nothing refers to it (`is_referred_to`: also a reference older than the step, as telling them apart could miss one).
+
+If 1 or 3 fails nothing of the step is applied, `Stepped::refused` says why, and the step is spent. A new object or a new reference to one goes into `Object` and `is_referred_to`. With nobody else's edit since, a step puts back exactly what was there. Levels a step brings back are put within the limits of now (`keep_to_the_limits`). `tests/histories.rs` runs random edits, undos and redos of three people: a new settings command goes into its `edit`.
 
 `execute` returns `Ok(true)` if it recorded a change and `Ok(false)` if it changed nothing.
 
@@ -26,10 +32,10 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 - **Exact.** Undo then redo restores ids, order and parent/child structure.
 - **Valid.** A command never produces something `repair` would fix, so `save_show` accepts the result and the saved file loads back identical (NFR-03).
 - **Limits hold on every path that creates or replaces the data** (add, paste, clipboard paste, kind replacement, batch, rename), each path tested (CLAUDE.md rule; applied in `references/limits.md`).
-- **An undo or redo is never refused because a cue is playing**, and is never refused for a value problem (`apply_restoring`).
+- **An undo or redo is never refused because a cue is playing**, and is never refused for a value problem (`apply_restoring`), but for one of settings after somebody else's edit (above).
 - **A no-op is not an edit**: no undo step, no revision, no `model_changed`, document stays clean.
 - **A hostile client cannot overflow the stack or fill memory through one command**: depth is checked before recursing; memory bounds are refused.
-- **Each person undoes their own edits only, and nobody's step is dropped or blocked for what somebody else did** (`Histories`). `step_within` applies a step as far as it fits: values somebody else set since stay (`Changed` remembers who set each last; of a cue's kind each field by itself), what is about a missing cue is skipped, and a cue it brings back always comes back. `Stepped` says what was left out.
+- **Each person undoes their own edits only, and nobody's step is blocked for what somebody else did** (`Histories`). `step_within` applies a step as far as it fits: values somebody else set since stay (`Changed` remembers who set each last; of a cue's kind each field by itself), what is about a missing cue is skipped, and a cue it brings back always comes back. `Stepped` says what was left out.
   While another person can edit (`EditBy::shared`), adding, removing and moving cues or lists is not recorded. A guest's history is bounded in steps and bytes, the show computer's is not. There is one way for the show computer and guests, joined or not: no path of its own for either.
   A new `Command` that adds, removes or moves a cue or list goes in `is_structural`, one a guest can send that sets a value in `each_slot`, a property that sets one field of the kind in `field_of`, and each gets its cost in `edit_cost.rs`.
 - **No edit makes a workspace too large to send.** The engine applies commands, undo and redo through `History::execute_within` / `step_within` with the doc's `Weight`: one that would take the workspace past `MAX_WORKSPACE_WEIGHT` is refused (`WorkspaceTooLarge`) and rolled back, history untouched (`references/limits.md`).

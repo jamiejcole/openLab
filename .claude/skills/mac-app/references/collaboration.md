@@ -60,7 +60,7 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 
 ## Tests and shots
 `RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does.
-The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`, those of asking first `testAsk1…` to `testAsk5…` (elsewhere `share` switches it off), who has what selected `testDots1…` to `testDots3…`, following and GO `testLock1…` to `testLock12…`, Workspace Settings `testSettings1…` to `testSettings8…`.
+The six ways a file is chosen, or not, are `testFlowA…` to `testFlowF…`, those of asking first `testAsk1…` to `testAsk5…` (elsewhere `share` switches it off), who has what selected `testDots1…` to `testDots3…`, following and GO `testLock1…` to `testLock13…`, Workspace Settings `testSettings1…` to `testSettings8…`.
 Scenarios `ask-to-join`, `selection-dots`, `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store), the `connect` and `remote-ended` focuses, and `find_state` (Connect to Show finds none, its search in the state named).
 `Computer(name, finder:)` with one port for two lets them find each other over the loopback; without it an engine under test finds nothing.
 - A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three.

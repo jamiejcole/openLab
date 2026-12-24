@@ -960,6 +960,10 @@ impl DocCx<'_> {
                 // A step that removes a stage in use is refused as the command would be; it
                 // stays on the stack for once the cue is done.
                 if let Some(e) = step.and_then(|c| self.stage_removal_refused(c)) {
+                    // Beside others nobody waits behind it.
+                    if self.doc.history.give_up(who, undo) {
+                        self.document();
+                    }
                     reply(to, refused(id, &e));
                     return Flow::Continue;
                 }
@@ -979,6 +983,10 @@ impl DocCx<'_> {
                         } else if done.stepped {
                             // Nothing of the step fitted: it is done with all the same.
                             self.document();
+                        }
+                        if let Some(e) = &done.refused {
+                            reply(to, refused(id, e));
+                            return Flow::Continue;
                         }
                         self.tell_left_out(undo, &done);
                         let revision = done.changed.then_some(self.doc.revision);

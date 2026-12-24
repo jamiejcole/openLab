@@ -748,7 +748,23 @@ final class RemoteShowTests: XCTestCase {
             XCTAssertEqual(connect.foundLabel.stringValue, loc(words))
             XCTAssertEqual(addressFrame(), before)
             XCTAssertLessThanOrEqual(connect.foundLabel.frame.height, ConnectWindowController.foundHeight)
+            try assertWhole(connect.foundLabel, over: connect.foundTable)
         }
+        // The other list's line, with no computer joined before.
+        XCTAssertFalse(connect.emptyLabel.isHidden)
+        try assertWhole(connect.emptyLabel, over: connect.hostsTable)
+    }
+
+    /// `label` stands in the middle of `table`'s list, as wide as its words need, inside it.
+    private func assertWhole(_ label: NSTextField, over table: NSTableView, line: UInt = #line) throws {
+        let list = try XCTUnwrap(table.enclosingScrollView, line: line)
+        let (words, box) = (label.convert(label.bounds, to: nil), list.convert(list.bounds, to: nil))
+        XCTAssertTrue(box.contains(words), "\(words) in \(box)", line: line)
+        XCTAssertEqual(words.midX, box.midX, accuracy: 1, line: line)
+        XCTAssertEqual(words.midY, box.midY, accuracy: 1, line: line)
+        let needed = label.sizeThatFits(NSSize(width: words.width, height: .greatestFiniteMagnitude))
+        XCTAssertGreaterThan(words.width, 60, line: line)
+        XCTAssertGreaterThanOrEqual(words.height, needed.height - 1, line: line)
     }
 
     func testTheAppSaysWhatItLooksForOnTheNetwork() {
@@ -1484,6 +1500,19 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(goes(booth), [nil], "sent before the engine told of the move")
     }
 
+    /// The Esc sent again behind a start it overtook counts for the GO pressed after it until it is done.
+    func testLock13ThePanicSentAgainCountsForTheGoAfterIt() async throws {
+        let (host, _) = try await joined(control: true)
+        func pending() -> UInt32? {
+            guard case .goSeen(_, _, _, let pending, _)? = host.store.go(on: list, audition: false) else { return nil }
+            return pending
+        }
+        await assertEventually("nothing on its way") { pending() == 0 }
+        host.store.panicAgain { _ in }
+        XCTAssertEqual(pending(), 1)
+        await assertEventually("done") { pending() == 0 }
+    }
+
     // MARK: Losing and ending
 
     func testALostConnectionGreysTheRemoteWindowSaysSoAndSendsNothingPressedMeanwhile() async throws {
@@ -2205,6 +2234,31 @@ final class RemoteShowTests: XCTestCase {
         type("9", sc.panicField, in: sc)
         await commit(sc)
         await assertEventually("typed again it counts") { self.panicTime(host) == 9 }
+    }
+
+    /// The patch editor open as the link drops: it locks at once, what is typed is dropped, and it can be used
+    /// again when the link is back.
+    func testSettings6ALostLinkLocksAnOpenPatchEditorAtOnce() async throws {
+        let (_, remote) = try await joined(edit: true, control: true)
+        let sc = await settings(remote, .audio)
+        await assertEventually("the patches are read") { !sc.model.patches.isEmpty }
+        let patch = try XCTUnwrap(sc.model.patches.first)
+        let editor = sc.openPatchEditor(patch.id)
+        editor.render()
+        XCTAssertTrue(editor.nameField.isEnabled)
+        XCTAssertTrue(editor.mainField.isEnabled)
+        editor.window?.makeFirstResponder(editor.nameField)
+        let caret = try XCTUnwrap(editor.nameField.currentEditor() as? NSTextView)
+        caret.insertText("Half", replacementRange: NSRange(location: 0, length: 0))
+        try link(remote, up: false)
+        XCTAssertFalse(editor.nameField.isEnabled)
+        XCTAssertFalse(editor.mainField.isEnabled)
+        XCTAssertEqual(editor.nameField.stringValue, patch.name)
+        try link(remote, up: true)
+        XCTAssertTrue(editor.nameField.isEnabled)
+        await sc.edits.answered()
+        XCTAssertTrue(laptop.wire.commands.isEmpty, "what was typed is not sent")
+        editor.close()
     }
 
     func testSettings7ADevicePageNamesTheShowComputersDevicesAndOffersNone() async throws {

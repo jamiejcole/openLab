@@ -372,7 +372,11 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             let here = starts.filter { $0.client == ObjectIdentifier(client) }
             guard !here.isEmpty else { continue }
             let everywhere = here.contains(where: \.isHotkey)
-            sendAgain(on: client) { everywhere ? .panic(id: $0) : .transport(id: $0, .panic) }
+            if everywhere {
+                sendAgain { answered in client.sendNow({ .panic(id: $0) }, completion: answered) }
+            } else if let store = stores.values.first(where: { $0.client === client }) {
+                sendAgain(store.panicAgain)
+            }
         }
         presses.sentAgain(to: Array(stores.keys))
     }
@@ -444,21 +448,20 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     /// The panic again in each of these workspaces, behind the start that was carried out after it.
     private func stopOvertaken(_ docs: [ModelID]) {
         for doc in docs {
-            if let client = stores[doc]?.client { sendAgain(on: client) { .transport(id: $0, .panic) } }
+            if let store = stores[doc] { sendAgain(store.panicAgain) }
         }
     }
 
-    private func sendAgain(on client: EngineClient, _ make: (UInt64) -> ClientMessage) {
+    /// `send`: sends the panic, and gives what it is given the answer.
+    private func sendAgain(_ send: @MainActor (@escaping @MainActor (Result<OkBody, EngineError>) -> Void) -> Void) {
         panicsAgain += 1
-        client.sendNow(
-            make,
-            completion: { [weak self] result in
-                self?.panicsAgain -= 1
-                if case .failure(let error) = result {
-                    engineLog.error("a panic behind an overtaken start failed: \("\(error)", privacy: .public)")
-                }
-                self?.settle()
-            })
+        send { [weak self] result in
+            self?.panicsAgain -= 1
+            if case .failure(let error) = result {
+                engineLog.error("a panic behind an overtaken start failed: \("\(error)", privacy: .public)")
+            }
+            self?.settle()
+        }
     }
 
     /// Lets what was pressed after an Esc go, once it is known what that Esc stopped.
