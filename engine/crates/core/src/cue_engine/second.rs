@@ -25,27 +25,20 @@ impl CueEngine {
         at: SampleTime,
         cx: &mut Ctx,
     ) {
-        let many = |e: &Self, cx: &Ctx| e.inside(cue, cx).len();
         match option {
             SecondTrigger::Nothing => {
                 let state = self.state(cue);
                 cx.warn(EngineWarning::TriggerIgnored { cue, state });
             }
             SecondTrigger::Panic => {
-                self.counted(many(self, cx), cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.panic_tree(cue, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.panic_tree(cue, cx));
             }
             // The two differ only for effects: a hard stop leaves nothing of them ringing.
             SecondTrigger::Stop => {
-                self.counted(many(self, cx), cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Ring, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Ring, cx));
             }
             SecondTrigger::HardStop => {
-                self.counted(many(self, cx), cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
             }
             SecondTrigger::HardStopAndRestart => self.restart(cue, at, cx),
             SecondTrigger::Devamp => {
@@ -96,9 +89,7 @@ impl CueEngine {
         if !self.budget_left(cx) {
             return cx.warn_cut(cue, cx.limit);
         }
-        self.counted(self.inside(cue, cx).len(), cx, |e, cx| {
-            e.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
-        });
+        self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         // The stop left the cue idle, so the start below is a fresh one and cannot come back
         // here. Should it not have (it cannot), nothing more is done rather than loop.
         if self.slots.contains_key(&cue) {

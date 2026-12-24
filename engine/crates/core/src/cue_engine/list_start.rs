@@ -169,13 +169,12 @@ impl CueEngine {
         ws: &'a Workspace,
     ) -> impl Iterator<Item = (CueId, Vec<CueId>)> + 'a {
         let at = ws.cue_lists.iter().position(|l| l.id == list.id);
-        let running = self
-            .slots
-            .keys()
-            .filter(move |c| self.cue_runs(**c, paused));
-        running.filter_map(move |cue| {
-            let (of, groups) = self.place_of(ws, *cue)?;
-            (Some(of) == at).then_some((*cue, groups))
+        let near = self.runs_near(list).into_iter();
+        near.filter_map(move |cue| {
+            let (of, groups) = self
+                .cue_runs(cue, paused)
+                .then(|| self.place_of(ws, cue))??;
+            (Some(of) == at).then_some((cue, groups))
         })
     }
 

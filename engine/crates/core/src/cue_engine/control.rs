@@ -59,17 +59,6 @@ impl CueEngine {
             Some(Target::List(list)) => return self.control_list(model, list, at, cx),
             None => return cx.warn(EngineWarning::TargetMissing { cue, target }),
         }
-        let inside = match &model.kind {
-            CueKind::Stop { .. } | CueKind::Pause { .. } | CueKind::Reset { .. } => {
-                self.inside(target, cx).len()
-            }
-            _ => 0,
-        };
-        // A Load goes on through the sequence of its target, whatever that is.
-        let many = inside > 0 || matches!(model.kind, CueKind::Load { .. });
-        if many && cx.overworked(cue) {
-            return;
-        }
         // An audition acts on no cue playing in the show.
         if self.leaves_show_alone(model, target, cx) {
             return;
@@ -79,22 +68,14 @@ impl CueEngine {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
             CueKind::Start { .. } => self.start(target, at, route, cx),
             CueKind::Stop { .. } => {
-                self.counted(inside, cx, |e, cx| {
-                    e.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
-                });
+                self.as_of(at, cx, |e, cx| e.stop_tree(target, StopHow::Ring, cx));
             }
-            CueKind::Pause { .. } => self.counted(inside, cx, |e, cx| {
-                e.as_of(at, cx, |e, cx| e.pause_tree(target, cx));
-            }),
+            CueKind::Pause { .. } => self.as_of(at, cx, |e, cx| e.pause_tree(target, cx)),
             CueKind::Load { load_to_time, .. } => {
-                self.counted(0, cx, |e, cx| {
-                    let time = e.load_time(target, *load_to_time, cx);
-                    e.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
-                });
+                let time = self.load_time(target, *load_to_time, cx);
+                self.as_of(at, cx, |e, cx| e.load_tree(target, time, true, route, cx));
             }
-            CueKind::Reset { .. } => self.counted(inside, cx, |e, cx| {
-                e.as_of(at, cx, |e, cx| e.reset_tree(target, cx));
-            }),
+            CueKind::Reset { .. } => self.as_of(at, cx, |e, cx| e.reset_tree(target, cx)),
             CueKind::Devamp {
                 start_next_cue,
                 stop_target_when_slice_ends,
@@ -190,6 +171,8 @@ impl CueEngine {
         {
             return cx.warn(EngineWarning::TargetWrongKind { cue: by, target });
         }
+        // A Reset of it has something to do again.
+        self.slots.note(target);
         if target_model.kind.target() == Some(new) {
             self.drop_temp_target(target);
         } else if self.temp_targets.insert(target, new) != Some(new) {
@@ -203,11 +186,11 @@ impl CueEngine {
     /// pp. 149, 680-681; measured in 5.6.5): further back than the start, or with no known end
     /// (audio not probed yet, an endless group), it loads to the start. An Audio cue that loops
     /// forever ends, for this, after one pass (QLab 5.6.5 measured).
-    pub(super) fn load_time(&self, target: CueId, time: f64, cx: &Ctx) -> f64 {
+    pub(super) fn load_time(&mut self, target: CueId, time: f64, cx: &Ctx) -> f64 {
         if time >= 0.0 {
             return time;
         }
-        let Some(span) = self.sequence(target, cx).end else {
+        let Some(span) = self.sequence_end(target, cx) else {
             return 0.0;
         };
         (self.seconds(span) + time).max(0.0)
@@ -246,6 +229,7 @@ impl CueEngine {
         if self.is_armed(model) == armed {
             return;
         }
+        self.repeats.forget_loads();
         if model.armed == armed {
             self.armed.remove(&target);
         } else {

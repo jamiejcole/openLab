@@ -11,6 +11,7 @@ use crate::model::{CueId, Workspace};
 
 use super::list_target::Ask;
 use super::operations::StopHow;
+use super::repeats::Act;
 use super::run::{Phase, Run, Slot, Voice};
 use super::time::{SampleTime, seconds_to_samples};
 use super::types::{Action, StopFade};
@@ -190,6 +191,13 @@ impl CueEngine {
     /// fading out that ends sooner keeps its fade); a group in its action whose children are
     /// fading out waits for them; anything else stops at once.
     fn panic_one(&mut self, cue: CueId, end: SampleTime, cx: &mut Ctx) {
+        // Fading out in this panic already: looked at first, so it does not count as changed
+        // (`repeats.rs`).
+        if matches!(self.slots.get(&cue), Some(Slot::Active(r))
+            if r.panicked && r.group.is_none() && r.stop_end.is_some_and(|e| e <= end))
+        {
+            return;
+        }
         let before = self.state(cue);
         let now = cx.now;
         let rate = self.config.sample_rate().get();
@@ -329,14 +337,16 @@ impl CueEngine {
             return self.stop_tree(cue, StopHow::Cut, cx);
         }
         let end = cx.now.saturating_add(frames);
+        let inside = self.inside_for(Act::Panic, cue, cx);
         self.with_ducks_held(cx, |e, cx| {
-            for id in e.inside(cue, cx).into_iter().rev() {
+            for id in inside.into_iter().rev() {
                 if e.slots.contains_key(&id) {
                     e.panic_one(id, end, cx);
                 }
             }
             e.panic_one(cue, end, cx);
         });
+        self.act_done(Act::Panic, cue);
         self.silence_tree(cue, Some(end), cx);
     }
 

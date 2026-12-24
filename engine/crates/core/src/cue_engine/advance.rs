@@ -366,17 +366,15 @@ impl CueEngine {
         self.report(cue, before, at, cx);
         // On its action start (after the pre-wait), as the duck does (QLab 5, manual p. 130); a
         // disarmed or broken cue acts on nothing.
-        if !skipped && model.fade_and_stop_others.enabled && !cx.overworked(cue) {
-            self.counted(self.slots.len(), cx, |e, cx| {
-                e.as_of(at, cx, |e, cx| e.fade_and_stop_others(cue, cx));
-            });
+        if !skipped && model.fade_and_stop_others.enabled {
+            self.as_of(at, cx, |e, cx| e.fade_and_stop_others(cue, cx));
         }
         // A voice started while another cue ducks its list starts ducked.
         if act == Act::Voice {
             self.duck_new_voice(cue, cx);
         }
         // From the action start too (QLab 5, manual p. 130: after the pre-wait).
-        if !skipped && model.duck_others.enabled && !cx.overworked(cue) {
+        if !skipped && model.duck_others.enabled {
             self.start_duck(cue, at, cx);
         }
         // The cue is in its action while it acts, so a trigger cycle back to it is ignored.

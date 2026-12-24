@@ -5,7 +5,6 @@
 
 use crate::cue::{Cue, CueKind, FadeSpec, SecondTrigger};
 use crate::model::{CueId, CueListId};
-use crate::tree;
 
 use super::audition::Route;
 use super::run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
@@ -35,10 +34,6 @@ impl CueEngine {
     pub(super) fn budget_left(&mut self, cx: &mut Ctx) -> bool {
         if cx.budget > 0 {
             return true;
-        }
-        // Not a limit that was too low (`work.rs`).
-        if cx.work_spent() {
-            return false;
         }
         if !cx.limit_verified {
             cx.limit_verified = true;
@@ -78,19 +73,17 @@ impl CueEngine {
         match self.start_path(model) {
             StartPath::Refused => return cx.warn(EngineWarning::CueBroken { cue }),
             StartPath::Skipped => return,
-            StartPath::Trigger(option) => {
-                let many = option != SecondTrigger::Nothing && !model.children().is_empty();
-                if !(many && cx.overworked(cue)) {
-                    self.second_trigger(cue, option, at, cx);
-                }
-                return;
-            }
+            StartPath::Trigger(option) => return self.second_trigger(cue, option, at, cx),
             StartPath::Resume | StartPath::Fresh => {}
+        }
+        if self.comes_round(model, at, cx) {
+            return;
         }
         if !self.budget_left(cx) {
             return cx.warn_cut(cue, cx.limit);
         }
         cx.budget -= 1;
+        self.count_turn(cue, at);
         if panicked {
             self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
@@ -101,8 +94,7 @@ impl CueEngine {
             }
             // Also a broken one: its frozen timers (a pending auto-continue) run again.
             Some(Slot::Active(run)) if run.paused_at.is_some() => {
-                let many = tree::descendants(model.children()).count();
-                return self.counted(many, cx, |e, cx| e.resume_tree(cue, at, cx));
+                return self.resume_tree(cue, at, cx);
             }
             Some(Slot::Active(run)) if run.is_broken() => {
                 return cx.warn(EngineWarning::CueBroken { cue });
@@ -325,14 +317,15 @@ impl CueEngine {
     }
 
     pub(super) fn pause_one(&mut self, cue: CueId, cx: &mut Ctx) {
+        // Looked at first, so a cue paused already does not count as changed (`repeats.rs`).
+        if !self.slots.get(&cue).is_some_and(Slot::can_be_paused) {
+            return;
+        }
         let before = self.state(cue);
         let now = cx.now;
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
-        if run.paused_at.is_some() || run.stop_end.is_some() || run.is_group_stopping() {
-            return;
-        }
         // Not before a command already committed for the voice in the lookahead window (a ramp,
         // a devamp): the pause comes after it, and the timers freeze there.
         let now = now.max(run.committed);

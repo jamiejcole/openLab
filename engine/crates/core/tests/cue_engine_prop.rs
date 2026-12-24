@@ -4288,6 +4288,14 @@ effects: Default::default(),
     }
 
     #[test]
+    fn acts_done_again_in_one_call_do_what_they_do_in_calls_of_their_own(
+        shape in prop::collection::vec((0u8..5, 0u8..4), 4..30),
+        inputs in prop::collection::vec((any::<u8>(), 0u8..7, any::<bool>()), 1..40),
+    ) {
+        acts_done_again(&shape, &inputs)?;
+    }
+
+    #[test]
     fn lists_aimed_at_each_other_are_bounded_and_stop(
         cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
         inputs in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..20),
@@ -4299,6 +4307,133 @@ effects: Default::default(),
     fn engine_invariants(case in case()) {
         invariants(&case)?;
     }
+}
+
+/// Puts `new` in the last group of `level`, up to `depth` groups deep.
+fn put_in_last(level: &mut Vec<Cue>, depth: u8, new: Cue) {
+    match level.last_mut().map(|c| &mut c.kind) {
+        Some(CueKind::Group { children, .. }) if depth > 0 => put_in_last(children, depth - 1, new),
+        _ => level.push(new),
+    }
+}
+
+/// What an act on one target leaves to the next within a call (`cue_engine/repeats.rs`) changes nothing
+/// of what they do: the same acts, by hand and by control cues, end the same in one call as in one call
+/// each, in which nothing is kept.
+fn acts_done_again(shape: &[(u8, u8)], inputs: &[(u8, u8, bool)]) -> Result<(), TestCaseError> {
+    // Cues of sound and waits in groups up to three deep, in two lists.
+    let mut tops: Vec<Cue> = Vec::new();
+    for (i, &(kind, depth)) in shape.iter().enumerate() {
+        let n = i as u128 + 1;
+        let new = match kind {
+            0 | 1 => sound(n),
+            2 => wait(n, 5.0),
+            _ => cue(n, group(vec![])),
+        };
+        put_in_last(&mut tops, depth, new);
+    }
+    let second = tops.split_off(tops.len() / 2);
+    let mut ws = workspace(tops);
+    ws.settings.panic_duration = 0.1;
+    let mut list = ws.cue_lists[0].clone();
+    (list.id, list.cues) = (list_id(2), second);
+    ws.cue_lists.push(list);
+    let count = shape.len() as u128;
+    let by_hand = |&(at, act, _): &(u8, u8, bool)| {
+        let cue = cue_id(u128::from(at) % count + 1);
+        match act {
+            0 => Input::Stop {
+                cue,
+                fade_out: None,
+            },
+            1 => Input::HardStop { cue },
+            2 | 3 => Input::Pause { cue },
+            4 => Input::Resume { cue },
+            5 => Input::Reset { cue },
+            _ => Input::Load { cue, time: 0.0 },
+        }
+    };
+    let mut start = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
+    start.handle(&ws, Input::Tick, 0);
+    let all: Vec<CueId> = ws.cues().map(|c| c.id).collect();
+    let cues = all
+        .iter()
+        .copied()
+        .map(|cue| Input::Start { cue })
+        .collect();
+    start.handle(&ws, Input::Each { inputs: cues }, 1);
+    let (mut one, mut many) = (start.clone(), start);
+    let each: Vec<Input> = inputs.iter().map(by_hand).collect();
+    let together = one.handle(
+        &ws,
+        Input::Each {
+            inputs: each.clone(),
+        },
+        10,
+    );
+    let mut apart = Vec::new();
+    for input in each {
+        apart.extend(many.handle(&ws, input, 10));
+    }
+    let same = |a: &CueEngine, b: &CueEngine| {
+        for cue in &all {
+            prop_assert_eq!(a.state(*cue), b.state(*cue));
+            prop_assert_eq!(a.is_paused(*cue), b.is_paused(*cue));
+        }
+        prop_assert!(a.played().eq(b.played()));
+        Ok(())
+    };
+    same(&one, &many)?;
+    let stops = |out: &[Action]| {
+        let stop = |a: &&Action| matches!(a, Action::StopVoice { .. } | Action::PauseVoice { .. });
+        out.iter().filter(stop).count()
+    };
+    prop_assert_eq!(stops(&together), stops(&apart));
+
+    // The same by control cues of a list of their own, one after another at one sample. No Start: in
+    // one call what it starts begins after the acts that were due already.
+    let targets = [list_id(1).as_target(), list_id(2).as_target()];
+    let mut acts: Vec<Cue> = Vec::new();
+    for (i, &(at, act, whole)) in inputs.iter().enumerate() {
+        let target = Some(if whole {
+            targets[usize::from(at) % 2]
+        } else {
+            cue_id(u128::from(at) % count + 1)
+        });
+        let kind = match act {
+            0 | 1 => CueKind::Stop { target },
+            2 | 3 => CueKind::Pause { target },
+            _ => CueKind::Reset {
+                target,
+                target_type: Default::default(),
+                target_patch: None,
+            },
+        };
+        acts.push(cue(1000 + i as u128, kind));
+    }
+    let ids: Vec<CueId> = acts.iter().map(|c| c.id).collect();
+    let mut list = ws.cue_lists[0].clone();
+    (list.id, list.cues) = (list_id(3), acts);
+    ws.cue_lists.push(list);
+    let mut start = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
+    start.handle(&ws, Input::Tick, 0);
+    let cues = all
+        .iter()
+        .copied()
+        .map(|cue| Input::Start { cue })
+        .collect();
+    start.handle(&ws, Input::Each { inputs: cues }, 1);
+    let (mut one, mut many) = (start.clone(), start);
+    let cues = ids
+        .iter()
+        .copied()
+        .map(|cue| Input::Start { cue })
+        .collect();
+    one.handle(&ws, Input::Each { inputs: cues }, 10);
+    for cue in ids {
+        many.handle(&ws, Input::Start { cue }, 10);
+    }
+    same(&one, &many)
 }
 
 /// A cue of a show whose lists are aimed at each other: its kind, what it is aimed at, its pre-wait

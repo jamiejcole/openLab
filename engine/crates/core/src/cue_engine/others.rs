@@ -323,7 +323,6 @@ impl CueEngine {
     /// duck where it was), so a duck coming off never brings up a sound that is going away.
     pub(super) fn apply_ducks(&mut self, at: SampleTime, frames: SampleTime, cx: &mut Ctx) {
         let scopes = self.duck_scopes(cx);
-        cx.charge(self.slots.len());
         let limits = cx.ws.settings.limits();
         let cap = level::db_to_gain(limits.max_db);
         let rate = self.config.sample_rate().get();
@@ -402,27 +401,12 @@ impl CueEngine {
             return;
         };
         let settings = model.fade_and_stop_others;
-        let Some((list_at, around)) = self.place_of(ws, cue) else {
-            return;
-        };
         self.warn_others_in_show(cue, settings.scope, cx);
-        let mut mine: HashSet<CueId> = descendants(model).into_iter().collect();
-        mine.insert(cue);
-        mine.extend(around.iter().copied());
-        let parent = around.first().copied();
-        // (depth, cue) of every loaded or active cue in scope; only those can be stopped, so the
-        // scan costs the cues that hold a slot, not the show.
-        let mut targets: Vec<(usize, CueId)> = Vec::new();
-        for (id, slot) in self.slots.iter() {
-            if mine.contains(id) || !can_be_stopped(slot) {
-                continue;
-            }
-            let Some((list, groups)) = self.place_of(ws, *id) else {
-                continue;
-            };
-            if in_scope(settings.scope, list == list_at, parent, &groups) {
-                targets.push((groups.len(), *id));
-            }
+        let targets = self.others_of(model, ws);
+        if let Some((list, around)) = self.place_of(ws, cue)
+            && let Some((act, whom)) = Self::others_act(ws, settings.scope, list, &around)
+        {
+            self.act_again(act, whom, Some(cue), ws);
         }
         self.fade_out_and_stop(targets, settings.duration, cx);
     }

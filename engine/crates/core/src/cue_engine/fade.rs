@@ -13,7 +13,6 @@ use crate::cue::{Cue, CueKind, TargetType};
 use crate::fade_curve::{AudioDomain, RampCurve};
 use crate::fade_path::{FadePath, PathAxis, PathRamp};
 use crate::model::{CueId, Target, Workspace};
-use crate::tree;
 use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, VideoGeometry};
 
 use super::effects::effect_moves;
@@ -22,7 +21,6 @@ use super::operations::StopHow;
 use super::run::{FadeRamp, FadeRun, Phase, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning};
-use super::work::PER_ACTION;
 use super::{Ctx, CueEngine};
 
 impl CueEngine {
@@ -131,11 +129,6 @@ impl CueEngine {
                 true
             }
         };
-        // What moves the levels of many cues.
-        if aimed_at.holds_cues() && cx.overworked(cue) {
-            return;
-        }
-        let told = cx.out.len();
         let relative = aimed_at.holds_cues() || *mode == crate::cue::FadeMode::Relative;
         let limits = ws.settings.limits();
         // Audio levels move in the Fade's audio domain, down to the workspace's minimum; a
@@ -150,13 +143,14 @@ impl CueEngine {
                 | CueKind::Video { .. }
                 | CueKind::Text { .. } => vec![model],
                 // A group fades the cues with sound inside it (any depth) that are playing now.
-                CueKind::Group { .. } => tree::descendants(model.children())
+                CueKind::Group { .. } => (self.members(aimed_at, ws).into_iter())
+                    .filter_map(|id| self.cue_in(ws, id))
                     .filter(|c| c.kind.levels().is_some())
                     .collect(),
                 _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
             },
             // As a list does.
-            Target::List(list) => (self.running_in(cue, list.id, |_| true, ws).into_iter())
+            Target::List(_) => (self.members(aimed_at, ws).into_iter())
                 .filter_map(|id| self.cue_in(ws, id))
                 .filter(|c| c.kind.levels().is_some())
                 .collect(),
@@ -172,7 +166,6 @@ impl CueEngine {
             taken_over: false,
         };
         let now = cx.now;
-        let looked_at = candidates.len();
         let mut seen = BTreeSet::new();
         let mut follows_path = false;
         for c in candidates {
@@ -422,12 +415,6 @@ impl CueEngine {
             }
             self.report(c.id, before, at, cx);
         }
-        if aimed_at.holds_cues() {
-            // A level is less to tell than a stop, and a cue may have hundreds.
-            let moved = fade.targets.len().saturating_mul(PER_ACTION);
-            let told = cx.out.len().saturating_sub(told);
-            cx.charge(looked_at.saturating_add(moved).saturating_add(told));
-        }
         if fade.targets.is_empty() && !quiet {
             cx.warn(EngineWarning::TargetNotRunning { cue, target });
         }
@@ -456,7 +443,7 @@ impl CueEngine {
         if let Some(target) = fade.stop_target {
             let aimed_at = self.target_in(cx.ws, target);
             self.as_of(at, cx, |e, cx| match aimed_at {
-                Some(Target::List(list)) => e.stop_list(cue, list.id, cx),
+                Some(Target::List(list)) => e.stop_list(cue, list, cx),
                 _ => e.stop_tree(target, StopHow::Ring, cx),
             });
         }

@@ -652,7 +652,7 @@ impl CueEngine {
     /// Whether auditioned cue `by`, aimed at `target`, is to do nothing because the target plays
     /// in the show. A group that does not play there itself but holds cues that do is acted on: only
     /// what auditions of it is found.
-    pub(super) fn leaves_show_alone(&self, by: &Cue, target: CueId, cx: &mut Ctx) -> bool {
+    pub(super) fn leaves_show_alone(&mut self, by: &Cue, target: CueId, cx: &mut Ctx) -> bool {
         match by.kind {
             // They act on the list, not on what plays; a Start says so of each cue it passes over.
             CueKind::Start { .. }
@@ -670,15 +670,15 @@ impl CueEngine {
 
     /// Says that auditioned cue `by` leaves `target`, or a cue inside it, playing in the show.
     /// Returns whether it did.
-    pub(super) fn warn_in_show(&self, by: CueId, target: &Cue, cx: &mut Ctx) -> bool {
+    pub(super) fn warn_in_show(&mut self, by: CueId, target: &Cue, cx: &mut Ctx) -> bool {
         if self.side.is_none() {
             return false;
         }
-        let inside = descendants(target);
-        cx.charge(inside.len());
-        let playing = std::iter::once(target.id)
-            .chain(inside)
-            .find(|id| self.plays_in_show(*id));
+        let playing = self.first_in_show(target.id, |e| {
+            std::iter::once(target.id)
+                .chain(descendants(target))
+                .find(|id| e.plays_in_show(*id))
+        });
         if let Some(cue) = playing {
             let by = Some(by);
             cx.warn(EngineWarning::AuditionInShow { cue, by });
@@ -689,13 +689,14 @@ impl CueEngine {
     /// Auditioned cue `by` stops or ducks the others in `scope`: says so if one of them plays in
     /// the show, where it goes on as it is.
     pub(super) fn warn_others_in_show(&self, by: CueId, scope: OthersScope, cx: &mut Ctx) {
-        let Some(side) = &self.side else { return };
+        let Some(side) = self.side.as_ref().filter(|s| !s.in_show.is_empty()) else {
+            return;
+        };
         let ws = cx.ws;
         let Some((list, around)) = self.place_of(ws, by) else {
             return;
         };
         let mine: BTreeSet<CueId> = self.inside(by, cx).into_iter().collect();
-        cx.charge(side.in_show.len());
         let other = side.in_show.iter().copied().find(|id| {
             *id != by
                 && !around.contains(id)

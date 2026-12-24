@@ -629,11 +629,12 @@ fn performance_budgets() {
 }
 
 /// Cues that act on many cues, in a show of 10,550: 10,000 of them run in a list or in a group, and
-/// a cycle with no waits pauses them, resumes them, or only goes round beside them. Without a bound
-/// on its work that took half a minute. One act on them all is one piece, so it has twice the limit
-/// of an edit, as Stop All of 4,096 has. The cycle that does nothing to them starts as many cues as
-/// the show has, 12,000, before it is cut, and has twice that. Then a list disarmed by a cue, and the
-/// GO after it.
+/// a cycle with no waits pauses them, pauses and resumes them, or only goes round beside them. The
+/// first took half a minute before cycles were cut where their cues come round. One act on them all is
+/// one piece, so it has twice the limit of an edit, as Stop All of 4,096 has. The second makes some
+/// eight such acts, each of which changes them all; the last starts as many cues as the show has,
+/// 12,000, before it is cut. Then 2,000 cues that each stop them all at one moment, none of which may
+/// be cut, and a list disarmed by a cue with the GO after it.
 fn many_cues_budget(limit: Duration) {
     use openlab_core::ContinueMode::AutoContinue;
     const RUNNING: u128 = 10_000;
@@ -667,11 +668,12 @@ fn many_cues_budget(limit: Duration) {
             ("nothing", vec![CueKind::Memo]),
         ];
         for (name, acts) in cycles {
-            let limit = if name == "nothing" {
-                limit * 4
-            } else {
-                limit * 2
-            };
+            let limit = limit
+                * match name {
+                    "pause" => 2,
+                    "nothing" => 4,
+                    _ => 16,
+                };
             let mut ws = scaled_workspace(1);
             let mut second = ws.cue_lists[0].clone();
             (second.id, second.cues) = (list, held.clone());
@@ -711,6 +713,40 @@ fn many_cues_budget(limit: Duration) {
             assert!(took < limit, "cycle of {name}: {took:?}");
         }
     }
+
+    let mut ws = scaled_workspace(1);
+    let mut second = ws.cue_lists[0].clone();
+    (second.id, second.cues) = (list, waits.clone());
+    ws.cue_lists.push(second);
+    let target = Some(list.as_target());
+    let stops = (0..2_000).map(|i| cue(910_000 + i, CueKind::Stop { target }));
+    let (mode, children) = (GroupMode::Timeline, stops.collect());
+    let all = cue(900_001, CueKind::Group { mode, children });
+    ws.cue_lists[0].cues.insert(0, all);
+    let mut s = show(ws);
+    let took = best(RUNS, || {
+        s.transport(TransportAction::ResetAll);
+        s.run(BLOCK * 2);
+        for cue in waits.iter().map(|c| c.id) {
+            s.transport(TransportAction::Start {
+                cue,
+                audition: false,
+            });
+        }
+        let t = Instant::now();
+        s.transport(TransportAction::Go {
+            list: list_id(),
+            audition: false,
+        });
+        s.tick();
+        let took = t.elapsed();
+        let engine = s.control().engine();
+        assert!(!engine.has_active_cues(), "a stop was cut");
+        took
+    });
+    let most = limit * 4;
+    eprintln!("10,000 run, stopped by 2,000 cues at one moment: {took:?} (limit {most:?})");
+    assert!(took < most, "2,000 stops at one moment: {took:?}");
 
     let mut ws = scaled_workspace(5);
     let target = Some(list_id().as_target());

@@ -28,6 +28,7 @@ mod playhead;
 mod playlist_mark;
 mod preview;
 mod preview_fade;
+mod repeats;
 mod revert;
 mod rng;
 mod run;
@@ -41,7 +42,6 @@ mod time;
 mod timers;
 mod transport;
 mod types;
-mod work;
 
 #[cfg(test)]
 mod tests;
@@ -57,12 +57,12 @@ pub use list_start::MAX_CART_LOADS;
 pub use list_target::{ListAct, ListActCame};
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
+pub use repeats::REPEATS;
 pub use tails::TAIL_LIMIT_SECONDS;
 pub use time::*;
 pub use timers::{Timer, TimerProgress};
 pub use transport::PANIC_CURVE;
 pub use types::*;
-pub use work::WORK_LIMIT;
 
 use crate::cue::{Cue, CueKind, LevelLimits};
 use crate::model::{CueId, CueListId, Workspace};
@@ -204,8 +204,8 @@ pub struct CueEngine {
     /// handled at (a zero-length voice ends on its start sample) could otherwise carry a cycle
     /// into call after call at one `now`, each with a fresh budget.
     spent: (SampleTime, usize),
-    /// The same for what the calls at that `now` did to many cues at once (`work.rs`).
-    work: work::Work,
+    /// Whose starts come round again at one sample, and what has been done there (`repeats.rs`).
+    repeats: repeats::Repeats,
     /// The same for the starts and loads of whole lists by cues (`list_target.rs`).
     list_starts: (SampleTime, usize),
     /// What those of the last call came to, for the show log.
@@ -240,8 +240,6 @@ struct Ctx<'w> {
     limit: usize,
     /// The limit was recounted this call (see `CueEngine::budget_left`).
     limit_verified: bool,
-    /// What this `now` has had of the work budget (`work.rs`).
-    work: work::Work,
     out: Vec<Action>,
     /// Runtimes that ended since groups last looked: `(the group the run started in, at, how)`.
     vacated: Vec<(Option<CueId>, SampleTime, Exit)>,
@@ -257,7 +255,6 @@ impl<'w> Ctx<'w> {
             budget: 0,
             limit: 0,
             limit_verified: false,
-            work: work::Work::default(),
             out: Vec::new(),
             vacated: Vec::new(),
         }
@@ -265,6 +262,11 @@ impl<'w> Ctx<'w> {
 
     fn warn(&mut self, warning: EngineWarning) {
         self.out.push(Action::Warning(warning));
+    }
+
+    /// Says that a chain of cues is cut at `cue`, after `limit`.
+    fn warn_cut(&mut self, cue: CueId, limit: usize) {
+        self.warn(EngineWarning::ChainLimit { cue, limit });
     }
 
     fn secs(&self, seconds: f64, config: &EngineConfig) -> SampleTime {
@@ -330,7 +332,7 @@ impl CueEngine {
             model_syncs: 0,
             whole_show_passes: 0,
             spent: (0, 0),
-            work: work::Work::default(),
+            repeats: repeats::Repeats::default(),
             shape: shape::Shape::default(),
             // Debug builds count the edits nobody signalled, so tests find a missed signal; the
             // check only counts, so behaviour is that of a release build.
@@ -407,12 +409,6 @@ impl CueEngine {
         }
     }
 
-    /// What the calls at the last `now` did to many cues at once, against [`WORK_LIMIT`] (a cost
-    /// measure).
-    pub fn work_done(&self) -> usize {
-        self.work.done()
-    }
-
     /// How many times the whole-workspace passes triggered by [`Self::model_changed`] have run
     /// (a cost measure: a call with nothing signalled adds none).
     pub fn model_syncs(&self) -> u64 {
@@ -442,6 +438,8 @@ impl CueEngine {
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
         self.started.clear();
         self.faded.clear();
+        self.repeats.new_call(now == self.last_now);
+        self.slots.forget_changes();
         if now < self.last_now {
             self.clock_went_back(now);
         }
@@ -479,10 +477,6 @@ impl CueEngine {
             budget: 0,
             limit: self.limit,
             limit_verified: follow_edits,
-            work: match self.spent {
-                (at, _) if at == now => self.work,
-                _ => work::Work::default(),
-            },
             out: Vec::new(),
             vacated: Vec::new(),
         };
@@ -553,7 +547,6 @@ impl CueEngine {
         // `limit - budget` is what this call and the earlier ones at `now` started (a raised
         // limit raises the budget by as much, see `budget_left`).
         self.spent = (now, cx.limit.saturating_sub(cx.budget));
-        self.work = cx.work;
         self.slots.settle();
         let out = cx.out;
         self.cross_check_edits(ws, signalled, counted_at_start);
@@ -828,6 +821,8 @@ impl CueEngine {
     }
 
     fn apply(&mut self, input: Input, cx: &mut Ctx) {
+        // Some inputs change lengths and problems.
+        self.repeats.forget_loads();
         match input {
             Input::Tick => {}
             Input::Go { list } => {
