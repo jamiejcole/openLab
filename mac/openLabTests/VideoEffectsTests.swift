@@ -633,6 +633,12 @@ extension VideoCueTests {
         XCTAssertLessThan(row.name.frame.maxX, row.remove.frame.minX)
         XCTAssertEqual(row.name.toolTip, row.row.title)
         XCTAssertGreaterThanOrEqual(row.trouble.frame.width, row.trouble.intrinsicContentSize.width)
+        // A name with room beside it is drawn whole: its cell has nothing more to show.
+        let short = try XCTUnwrap(fxRows.first?.name)
+        XCTAssertEqual(short.stringValue, loc("effect.kind.colour"))
+        XCTAssertNil(short.toolTip)
+        XCTAssertEqual(short.cell?.expansionFrame(withFrame: short.bounds, in: short), .zero)
+        XCTAssertNotEqual(row.name.cell?.expansionFrame(withFrame: row.name.bounds, in: row.name), .zero)
         row.remove.performClick(nil)
         await soon("taken off") { self.pictures(Self.ghost).count == 3 }
     }

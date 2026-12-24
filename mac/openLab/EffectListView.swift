@@ -347,14 +347,19 @@ final class EffectRowView: NSView {
             } else {
                 let width = min(ceil(words.width), room)
                 room = max(room - width - 8, 0)
-                trouble.frame = NSRect(
-                    x: left + min(natural, room) + 8, y: (line.midY - words.height / 2).rounded(), width: width,
-                    height: words.height)
+                trouble.frame = trouble.frame(
+                    forAlignmentRect: NSRect(
+                        x: left + min(natural, room) + 8, y: (line.midY - words.height / 2).rounded(), width: width,
+                        height: words.height))
             }
-            trouble.toolTip = trouble.frame.width < words.width ? row.trouble : nil
+            trouble.toolTip =
+                trouble.alignmentRect(forFrame: trouble.frame).width < words.width ? row.trouble : nil
         }
         let height = name.intrinsicContentSize.height
-        name.frame = NSRect(x: left, y: (line.midY - height / 2).rounded(), width: min(natural, room), height: height)
+        // A label's own size leaves out the margin its text is drawn within.
+        name.frame = name.frame(
+            forAlignmentRect: NSRect(
+                x: left, y: (line.midY - height / 2).rounded(), width: min(natural, room), height: height))
         name.toolTip = natural > room ? row.title : nil
     }
 
