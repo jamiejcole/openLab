@@ -753,7 +753,9 @@ final class ProtocolFixtureTests: XCTestCase {
                 .object(["cue": .string("b"), "state": .string("running")]),
             ]))
         golden.set("snapshot", snapshot)
-        guard case .welcome(_, let shown, _) = try ServerMessage.decode(try golden.text()) else { return XCTFail("welcome") }
+        guard case .welcome(_, let shown, _) = try ServerMessage.decode(try golden.text()) else {
+            return XCTFail("welcome")
+        }
         XCTAssertEqual(shown.cueStates.map(\.cue), ["b"])
     }
 
