@@ -17393,6 +17393,83 @@ fn checklist_7_and_8_a_key_shows_the_cue_below_and_a_shutter_turns_with_its_pict
     }
 }
 
+/// Checklist 2 and 5 of the video effects, the cue standing still: a movie paused, then one that
+/// holds its last frame, follows an edit of its effects and its blend mode at once and stays on
+/// its frame; resumed it plays on with them. Its preview has them too.
+#[test]
+fn a_paused_or_held_movie_follows_edits_of_its_look_and_a_preview_has_it() {
+    use openlab_core::{BlendMode, Command, CueProperty};
+    let dir = tempfile::tempdir().unwrap();
+    let card = make(dir.path(), "card.png", "png", None);
+    let movie = make(dir.path(), "clip.mov", "hap", Some((25, 25)));
+    let own = json!({ "picture_effects": [effect(1, "colour", json!({}))] });
+    let mut upper = looking(1, &movie, 600, own);
+    if let CueKind::Video { timing, .. } = &mut upper.kind {
+        timing.hold_at_end = true;
+    }
+    let inverted = inverted_card(&card);
+    let below = looking(2, &card, 100, json!({}));
+    let mut s = video_show(vec![upper, below, inverted.clone()]);
+    effects_are_drawn(&mut s, &inverted);
+    let set = |v: f64| {
+        let id = Uuid::from_u128(1);
+        effect_edit(
+            1,
+            json!({ "type": "set_param", "id": id, "param": "saturation", "value": v }),
+        )
+    };
+    let mode = |value| Command::SetCueProperty {
+        id: id(1),
+        property: CueProperty::BlendMode { value },
+    };
+    let grey = |s: &mut OfflineShow, what: &str| {
+        let now = colours(s, &quadrants());
+        let apart = |c: &[u8; 4]| c[0].abs_diff(c[1]).max(c[1].abs_diff(c[2]));
+        assert!(now.iter().all(|c| apart(c) <= 1), "{what}: {now:?}");
+    };
+    start(&mut s, 2);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(samples(0.1));
+    for held in [false, true] {
+        let what = if held { "held" } else { "paused" };
+        let frame = on_stage(&mut s, what);
+        let shown = colours(&mut s, &quadrants());
+        assert!(near_colours(&shown, &QUADRANT_COLOURS), "{what}: {shown:?}");
+        dragged(&mut s, set(0.0), what);
+        grey(&mut s, what);
+        assert_eq!(on_stage(&mut s, what), frame, "{what}");
+        dragged(&mut s, set(1.0), what);
+        // The same card below: nothing is left of the two in difference.
+        edited(&mut s, mode(BlendMode::Difference));
+        let none = colours(&mut s, &quadrants());
+        assert!(near_colours(&none, &[BLACK; 4]), "{what}: {none:?}");
+        edited(&mut s, mode(BlendMode::Normal));
+        assert_eq!(colours(&mut s, &quadrants()), shown, "{what}: back");
+        if !held {
+            dragged(&mut s, set(0.0), "resumed");
+            s.transport(TransportAction::Resume { cue: id(1) });
+            s.run(samples(0.2));
+            grey(&mut s, "resumed");
+            assert!(on_stage(&mut s, "resumed") > frame);
+            dragged(&mut s, set(1.0), "resumed");
+            s.run(samples(1.0));
+            expect_state(&s, 1, CueState::Running, "holding its last frame");
+        }
+    }
+    s.transport(TransportAction::HardStopAll);
+    s.run(BLOCK);
+    dragged(&mut s, set(0.0), "stopped");
+    s.transport(TransportAction::Preview {
+        cue: id(1),
+        audition: false,
+    });
+    s.run(samples(0.2));
+    on_stage(&mut s, "the preview");
+    grey(&mut s, "previewed");
+}
+
 /// Checklist 9 of the video effects: a second Fade halfway through a first takes the number over
 /// from where it is, and where it leaves it it stays, though the first had further to go.
 #[test]

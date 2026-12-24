@@ -68,4 +68,5 @@ Engine `control/audition_pictures.rs`; core's side is skill `cue-engine`, refere
 
 ## Tests
 - `tests/control/audition_pictures.rs`: the control loop with two shell stand-ins, one flow a test; what each stage host was sent says what it would draw.
-- Not covered there: the window as drawn (title, float, close button) on macOS and Windows; it is the monitor window's code, tested as such.
+- `video/tests/video_cues.rs`, `an_auditioned_movie_that_crashes_its_decoder_never_changes_the_shows_display`: two real stage hosts, the show's display read at every look.
+- Not covered: the window as drawn (title, float, close button) on macOS and Windows; it is the monitor window's code, tested as such.

@@ -377,7 +377,7 @@ fn the_house_is_sample_for_sample_the_same_whatever_auditions() {
             ),
             audio(2, &files[1], 1),
             with_effects(looping, &[echo(1, 500, 50.0)]),
-            fade(4, 1, 1200, -20.0),
+            with_effects(fade(4, 1, 1200, -20.0), &[trim(1, -15.0)]),
             fade(5, 3, 900, -12.0),
             ducks,
             stops,
@@ -964,22 +964,28 @@ fn auditions_never_use_the_shows_slots() {
 }
 
 /// A cue's effects are heard of its audition as they are of the show's play, sample for sample:
-/// edited and ticked as it plays, and ringing on once it is stopped, unless it is stopped hard.
+/// edited, ticked and faded as it plays, and ringing on once it is stopped, unless it is stopped
+/// hard.
 /// The house hears nothing of it.
 #[test]
 fn an_audition_is_heard_through_its_cues_effects() {
     let file = tone(20_000);
     let render = |audition: bool, hard: bool| {
         let cue = audio(1, &file, 0);
-        let mut s = rig(vec![with_effects(
-            cue,
-            &[trim(1, -6.0), echo(2, 1600, 50.0)],
-        )]);
+        let mut s = rig(vec![
+            with_effects(cue, &[trim(1, -6.0), echo(2, 1600, 50.0)]),
+            with_effects(fade(2, 1, 800, -3.0), &[trim(1, -20.0)]),
+        ]);
         let cue = id(1);
         s.transport(TransportAction::Start { cue, audition });
         s.run(3200);
         let set = json!({"type": "set_param", "id": effect_id(1), "param": "output", "value": 3.0});
         edit_effects(&mut s, 1, set);
+        s.run(1600);
+        s.transport(TransportAction::Start {
+            cue: id(2),
+            audition,
+        });
         s.run(1600);
         edit_effects(
             &mut s,
