@@ -16,3 +16,4 @@ Rows Q1242-Q1249 and Q1281-Q1290 in skill `qlab-behaviour`.
 - Tools menu: Take Levels from Target, Take Geometry from Target and Paste Fade Shape act on the selection as the Fade inspector buttons and the paste sheet row do (`WorkspaceWindowController+Paste.swift`; a Video cue takes a fade's lengths and curves only, having no shape of its own).
   - Revert Fade Changes (shift-cmd-R) sends `revert_fade` for each selected Fade, Show Mode included; a refusal beeps and logs.
 - The Levels tab title of an Audio or Video cue carries a grey dog-ear (`InspectorTabButton.isMarked`) while any unmuted crosspoint is above silence, the default diagonal included; a Fade's never.
+- `>` and `<` (`setAllGroups`, Q1246) move the highlight to the outermost closed group around a hidden cue and tell the inspector (`onSelectionChange`), never the engine. A group closed by its triangle leaves nothing selected; either way the playhead stays on the cue inside and GO starts that cue.

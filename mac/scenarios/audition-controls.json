@@ -1,0 +1,24 @@
+{
+  "about": "Audition (#692): the Audition GO and Audition Preview rows on the Keyboard, OSC and MIDI pages, a key another action has refused, each page at the window's least size.",
+  "show": "Audition",
+  "media": {
+    "media/a.wav": 30,
+    "media/b.wav": 0.5,
+    "media/c.wav": 0.5,
+    "media/d.wav": 30
+  },
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "keys"},
+    {"shot": "keyboard"},
+    {"click": "settings-keys-capture-audition_go"},
+    {"key": "v"},
+    {"shot": "key-refused"},
+    {"resize": [100, 100]},
+    {"shot": "keyboard-least"},
+    {"tab": "oscControls"},
+    {"shot": "osc-least"},
+    {"tab": "midiControls"},
+    {"shot": "midi-least"}
+  ]
+}

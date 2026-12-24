@@ -10,16 +10,18 @@ use std::rc::Rc;
 
 use openlab_core::Command;
 use openlab_core::protocol::{
-    ClientMessage, DocId, ErrorBody, ErrorCode, HotkeyPhase, MAX_BATCH_ACTIONS, OkBody, Outcome,
-    RecoveryChoice, Request, RequestId, ResultData, ServerMessage, TransportAction,
+    ClientMessage, DocId, ErrorBody, ErrorCode, MAX_BATCH_ACTIONS, OkBody, Outcome, RecoveryChoice,
+    RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, TransportAction,
     WaveformChannel, WorkspaceInfo,
 };
 
 use crate::applog;
+use crate::press::Presses;
 use crate::processes::EngineInfo;
-use crate::reattach::{Reattach, Reattached};
+use crate::reattach::{Reattach, Reattached, Rejoin};
 use crate::session::{APP, ConnId, Event, Session, request_id};
 use crate::store::{Applied, Store};
+use crate::strings;
 use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
 
 /// How long a live request (transport, edit, a question the control thread answers at once) may
@@ -41,6 +43,8 @@ pub enum Failure {
     Disconnected,
     Timeout,
     Unreadable(String),
+    /// Never sent: everything was stopped first.
+    CalledOff,
     /// The workspace is in Show Mode: the app, not the engine, keeps its cues from being edited.
     ShowMode,
 }
@@ -83,7 +87,7 @@ impl Call {
         call
     }
 
-    fn answer(&self, answer: Answer) {
+    pub(crate) fn answer(&self, answer: Answer) {
         self.0.borrow_mut().answer = Some(answer);
     }
 
@@ -116,6 +120,8 @@ pub struct Doc {
     pub notices: VecDeque<String>,
     /// How many there have been: a window shows each as it comes.
     pub notice_count: u64,
+    /// How many edits the engine refused or never answered, those a caller looks after left out.
+    pub edits_refused: u64,
     pub(crate) id: DocId,
     pub(crate) conn: ConnId,
     /// The engine it was open in is gone and it is not open in the new one yet.
@@ -124,7 +130,18 @@ pub struct Doc {
     pub(crate) restore_show_mode: bool,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
+    /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
+    /// file although nothing is unsaved.
+    pub(crate) maybe_template: bool,
     snapshot_asked: bool,
+    /// Another computer's show: why the last thing asked of it was not done, and how many such
+    /// there have been. The window says it on its strip.
+    pub refused: Option<String>,
+    /// What that refusal rests on: it goes once that is over (`Doc::drop_untrue_refusal`).
+    pub(crate) refused_for: Option<ErrorCode>,
+    pub refused_count: u64,
+    /// This app asked for it to be closed: its end is no news.
+    closing: bool,
 }
 
 const MAX_NOTICES: usize = 100;
@@ -138,17 +155,44 @@ impl Doc {
             store,
             notices: VecDeque::new(),
             notice_count: 0,
+            edits_refused: 0,
             id: DocId(1),
             conn: ConnId(1),
             detached: false,
             restore_show_mode: false,
             turned_down: HashSet::new(),
+            maybe_template: false,
             snapshot_asked: false,
+            refused: None,
+            refused_for: None,
+            refused_count: 0,
+            closing: false,
         }
     }
 }
 
 impl Doc {
+    /// Takes in what the engine says of the workspace. In another computer's show a change of what
+    /// is allowed, or of the link, ends a refusal it makes untrue.
+    pub fn receive(&mut self, message: ServerMessage) -> Applied {
+        let before = self.is_remote().then(|| self.standing());
+        let applied = self.store.apply(message);
+        if before.is_some_and(|b| b != self.standing()) {
+            self.drop_untrue_refusal();
+        }
+        applied
+    }
+
+    /// Says why something asked of another computer's show was not done.
+    /// `code`: what it rests on; `None`: it stays its time.
+    pub fn refuse(&mut self, text: impl Into<String>, code: Option<ErrorCode>) {
+        let text = text.into();
+        applog::log(&text);
+        self.refused = Some(text);
+        self.refused_for = code;
+        self.refused_count += 1;
+    }
+
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         applog::log(&text);
@@ -161,6 +205,14 @@ impl Doc {
 
     pub fn show_mode(&self) -> bool {
         self.store.document.show_mode
+    }
+
+    /// The name in titles: another computer's show names that computer.
+    pub fn titled(&self) -> String {
+        match &self.store.host {
+            Some(host) => crate::strings::collab::on_host(self.name(), host),
+            None => self.name().to_owned(),
+        }
     }
 
     /// The shown name: the file's without its extension, else the one stored in the show.
@@ -185,23 +237,47 @@ pub enum ClientEvent {
     Alarm(Alarm),
     /// The windows are bound to the new engine run, or could not be.
     Reattached(Reattached),
+    /// Another computer's show has closed here by itself: its name, that computer's, and why.
+    RemoteEnded {
+        show: String,
+        host: String,
+        reason: RemoteEnd,
+    },
     /// A request answered to nobody in particular was refused, with no workspace to show it in.
     Failed(Failure),
 }
 
 /// What a failure is told as, when nothing waits for the answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Report {
+pub(crate) enum Report {
     /// Somebody looks at the [`Call`].
     No,
     Footer,
+    /// Every workspace's footer, whichever connection it went on.
+    All,
+    /// The app's log alone.
+    Log,
+    /// The footer, and [`Doc::edits_refused`] counts it.
+    Edit,
+}
+
+/// What a message kept back brings with it: the [`Call`] its caller has, and its number in the
+/// workspace's [`crate::lists::GoList`], counted as it was asked for.
+#[derive(Default)]
+pub(crate) struct Given {
+    pub call: Call,
+    pub sent: Option<u64>,
 }
 
 struct Pending {
     call: Call,
     deadline: Option<f64>,
+    /// The engine, or the show computer, answers it at once.
+    prompt: bool,
     report: Report,
     snapshot: bool,
+    /// A transport message, by its number in the workspace's [`crate::lists::GoList`].
+    transport: Option<u64>,
 }
 
 #[derive(Default)]
@@ -220,8 +296,15 @@ struct DocRequest {
 pub struct Client {
     session: Session,
     docs: Vec<Doc>,
-    /// Connections whose first `welcome` has not come.
-    opening: HashMap<ConnId, DocId>,
+    /// Connections whose first `welcome` has not come, with their workspace as last listed.
+    opening: HashMap<ConnId, WorkspaceInfo>,
+    /// Workspaces whose window had not come yet when their engine went, waiting for the next.
+    pub(crate) unshown: Vec<WorkspaceInfo>,
+    /// Workspaces the engine said it opened for this app that have no connection yet: what each
+    /// is called, and its place in the engine's list once that names it.
+    awaited: HashMap<DocId, (String, Option<WorkspaceInfo>)>,
+    /// Workspaces that cannot be opened again, by name, and why: told with the next report.
+    pub(crate) lost: Vec<(String, String)>,
     conns: HashMap<ConnId, ConnState>,
     pending: HashMap<(ConnId, RequestId), Pending>,
     events: Vec<ClientEvent>,
@@ -229,6 +312,12 @@ pub struct Client {
     run: Option<EngineInfo>,
     pub(crate) workspaces: Vec<WorkspaceInfo>,
     pub(crate) reattach: Option<Reattach>,
+    /// Windows on other computers' shows being joined again in a new engine run.
+    pub(crate) rejoins: Vec<Rejoin>,
+    /// Those of this run joined again after their window was closed, and left at once: a list sent
+    /// before the engine had closed one still names it, and must not bring its window back.
+    pub(crate) left: HashSet<DocId>,
+    pub(crate) presses: Presses,
     queue: VecDeque<DocRequest>,
     queue_call: Option<(Call, DocRequest)>,
     queue_wait_until: f64,
@@ -246,6 +335,9 @@ impl Client {
             session,
             docs: Vec::new(),
             opening: HashMap::new(),
+            unshown: Vec::new(),
+            awaited: HashMap::new(),
+            lost: Vec::new(),
             conns: HashMap::new(),
             pending: HashMap::new(),
             events: Vec::new(),
@@ -253,6 +345,9 @@ impl Client {
             run: None,
             workspaces: Vec::new(),
             reattach: None,
+            rejoins: Vec::new(),
+            left: HashSet::new(),
+            presses: Presses::default(),
             queue: VecDeque::new(),
             queue_call: None,
             queue_wait_until: 0.0,
@@ -284,6 +379,11 @@ impl Client {
         self.workspaces.len()
     }
 
+    /// Whether the engine says this workspace is open.
+    pub fn lists(&self, id: DocId) -> bool {
+        self.workspaces.iter().any(|w| w.doc == id)
+    }
+
     /// The app connection's state.
     pub fn link(&self) -> &Link {
         &self.link
@@ -298,8 +398,10 @@ impl Client {
         matches!(self.link, Link::Connected(_))
     }
 
+    /// Whether windows on shows of this computer wait to be bound to a new engine run. Another
+    /// computer's may take long to answer, so nothing waits for one.
     pub fn is_reattaching(&self) -> bool {
-        self.docs.iter().any(|d| d.detached)
+        self.docs.iter().any(|d| d.detached && !d.is_remote()) || !self.unshown.is_empty()
     }
 
     /// Whether `doc`'s own connection is up, so that a command can reach the engine.
@@ -322,7 +424,7 @@ impl Client {
         self.doc(doc).is_some_and(|d| {
             self.pending
                 .iter()
-                .any(|((conn, _), p)| *conn == d.conn && p.deadline.is_some())
+                .any(|((conn, _), p)| *conn == d.conn && p.prompt)
         })
     }
 
@@ -364,22 +466,6 @@ impl Client {
         self.ask(APP, Report::No, |id| ClientMessage::Request { id, request })
     }
 
-    /// Every workspace panics; a second one while they fade stops at once.
-    pub fn panic(&mut self) {
-        self.ask(APP, Report::Footer, |id| ClientMessage::Panic { id });
-    }
-
-    /// A cue hotkey went down or up, for every workspace's cues.
-    pub fn hotkey(&mut self, hotkey: &openlab_core::Hotkey, phase: HotkeyPhase) {
-        let (key, modifiers) = (hotkey.key.clone(), hotkey.modifiers);
-        self.ask(APP, Report::Footer, |id| ClientMessage::Hotkey {
-            id,
-            key,
-            modifiers,
-            phase,
-        });
-    }
-
     /// A model edit: one undo step, joined with the one before that has the same `coalesce` key.
     /// A refusal goes to the window's footer.
     /// In Show Mode nothing is sent: this is the one place that holds the lock, whatever key,
@@ -399,7 +485,7 @@ impl Client {
         command: Command,
         coalesce: Option<String>,
     ) -> Call {
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Command {
+        self.ask_doc(doc, Report::Edit, |id| ClientMessage::Command {
             id,
             command: Box::new(command),
             coalesce,
@@ -446,8 +532,11 @@ impl Client {
         self.ask_doc(doc, Report::Footer, |id| ClientMessage::Redo { id })
     }
 
+    /// Show Mode's lock on a show of ours. Another computer's is judged by its rights as anything
+    /// is sent ([`Client::ask_doc`]).
     fn locked(&mut self, doc: DocKey, report: Report) -> bool {
-        let Some(doc) = self.doc_mut(doc).filter(|d| d.show_mode()) else {
+        let locks = |d: &&mut Doc| d.show_mode() && !d.is_remote();
+        let Some(doc) = self.doc_mut(doc).filter(locks) else {
             return false;
         };
         if report == Report::Footer {
@@ -456,15 +545,21 @@ impl Client {
         true
     }
 
-    /// A refusal goes to the window's footer.
-    pub fn transport(&mut self, doc: DocKey, action: TransportAction) -> Call {
-        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Transport {
+    /// Sends a transport action whose turn has come. A refusal goes to the window's footer.
+    pub(crate) fn send_transport(
+        &mut self,
+        doc: DocKey,
+        action: TransportAction,
+        given: Given,
+    ) -> Call {
+        self.ask_doc_as(doc, Report::Footer, given, |id| ClientMessage::Transport {
             id,
             action,
         })
     }
 
-    /// As [`Client::transport`], with the refusal left to the caller.
+    /// The cue that starts as a workspace opens or closes: no press of the operator's, so sent at
+    /// once whatever waits. The refusal is left to the caller.
     pub fn transport_quiet(&mut self, doc: DocKey, action: TransportAction) -> Call {
         self.ask_doc(doc, Report::No, |id| ClientMessage::Transport {
             id,
@@ -505,6 +600,18 @@ impl Client {
         });
     }
 
+    /// Switches always audition: the window shows it, and GO sends it, from now. A refusal goes to
+    /// the footer; the caller gives the answer to [`Store::always_audition_answered`].
+    pub fn set_always_audition(&mut self, doc: DocKey, on: bool) -> Call {
+        if let Some(doc) = self.doc_mut(doc) {
+            doc.store.switch_always_audition(on);
+        }
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Request {
+            id,
+            request: Request::SetAlwaysAudition { on },
+        })
+    }
+
     /// Closes a workspace: refused with `unsaved_changes` unless `discard`. Its [`Doc`] goes when
     /// the engine says it is closed.
     pub fn close(&mut self, doc: DocKey, discard: bool) -> Call {
@@ -512,16 +619,30 @@ impl Client {
             return Call::answered(Err(Failure::NotConnected));
         };
         if d.detached {
-            // No engine has it: nothing to close but the window.
+            // No engine has it: nothing to close but the window. A show being joined again is left
+            // once it has been (`advance_rejoins`).
             self.docs.retain(|d| d.key != doc);
             return Call::answered(Ok(OkBody::default()));
         }
         let id = d.id;
+        if let Some(d) = self.doc_mut(doc) {
+            d.closing = true;
+        }
         self.ask(APP, Report::No, |request| ClientMessage::Close {
             id: request,
             doc: Some(id),
             discard_changes: discard,
         })
+    }
+
+    /// Closes another computer's show that no window here is to have.
+    pub(crate) fn leave(&mut self, id: DocId) {
+        self.left.insert(id);
+        self.ask(APP, Report::No, |request| ClientMessage::Close {
+            id: request,
+            doc: Some(id),
+            discard_changes: true,
+        });
     }
 
     /// Ends the session. `shutdown`: the engine quits too; otherwise it plays on. Waits for the
@@ -536,24 +657,72 @@ impl Client {
         report: Report,
         message: impl FnOnce(RequestId) -> ClientMessage,
     ) -> Call {
-        match self.doc(doc) {
-            Some(d) => {
-                let conn = d.conn;
-                self.ask(conn, report, message)
-            }
-            None => Call::answered(Err(Failure::NotConnected)),
-        }
+        self.ask_doc_as(doc, report, Given::default(), message)
     }
 
-    fn ask(
+    fn ask_doc_as(
+        &mut self,
+        doc: DocKey,
+        report: Report,
+        given: Given,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) -> Call {
+        let call = given.call.clone();
+        let Some(d) = self.doc(doc) else {
+            call.answer(Err(Failure::NotConnected));
+            return call;
+        };
+        let conn = d.conn;
+        if !d.is_remote() {
+            self.ask_if(conn, report, given, message, |_, _| true);
+            return call;
+        }
+        // What the show computer is known to refuse is not sent: the operator is told at once, and
+        // nothing asked for while the link is down can happen later.
+        let mut refusal = None;
+        let sent = self.ask_if(conn, report, given, message, |d, message| {
+            refusal = d.and_then(|d| d.refusal_of(message));
+            refusal.is_none()
+        });
+        if !sent {
+            let code = refusal.unwrap_or(ErrorCode::HostUnreachable);
+            let failure = Failure::Engine(ErrorBody::new(code, String::new()));
+            self.report(conn, report, &failure);
+            call.answer(Err(failure));
+        }
+        call
+    }
+
+    pub(crate) fn ask(
         &mut self,
         conn: ConnId,
         report: Report,
         message: impl FnOnce(RequestId) -> ClientMessage,
     ) -> Call {
+        let given = Given::default();
+        let call = given.call.clone();
+        self.ask_if(conn, report, given, message, |_, _| true);
+        call
+    }
+
+    /// As [`Client::ask`], unless `may` (given the connection's workspace and the message) says
+    /// no: then nothing is sent, and `false`. Otherwise `given`'s call gets the answer.
+    fn ask_if(
+        &mut self,
+        conn: ConnId,
+        report: Report,
+        given: Given,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+        may: impl FnOnce(Option<&Doc>, &ClientMessage) -> bool,
+    ) -> bool {
         self.next_id += 1;
         let id = RequestId(self.next_id);
         let message = message(id);
+        let doc = self.docs.iter().find(|d| d.conn == conn);
+        let remote = doc.is_some_and(Doc::is_remote);
+        if !may(doc, &message) {
+            return false;
+        }
         let snapshot = matches!(
             message,
             ClientMessage::Request {
@@ -566,17 +735,35 @@ impl Client {
             _ => {
                 let failure = Failure::NotConnected;
                 self.report(conn, report, &failure);
-                return Call::answered(Err(failure));
+                let doc = self.docs.iter_mut().find(|d| d.conn == conn);
+                if let (Some(sent), Some(doc)) = (given.sent, doc) {
+                    doc.store.go_list.answered(sent, None);
+                }
+                given.call.answer(Err(failure));
+                return true;
             }
         };
-        let call = Call::default();
+        let prompt = has_deadline(&message);
+        let transport = if given.sent.is_some() {
+            given.sent
+        } else if matches!(message, ClientMessage::Transport { .. }) {
+            let doc = self.docs.iter_mut().find(|d| d.conn == conn);
+            doc.map(|d| d.store.go_list.sent())
+        } else {
+            None
+        };
+        self.presses.sent((conn, id), &message, !remote);
         self.pending.insert(
             (conn, id),
             Pending {
-                call: call.clone(),
-                deadline: has_deadline(&message).then_some(self.now + REQUEST_WAIT),
+                call: given.call,
+                // Another computer's answer can take long over a slow link, and must not read as
+                // this computer's engine gone: the engine answers when that link drops.
+                deadline: (prompt && !remote).then_some(self.now + REQUEST_WAIT),
+                prompt,
                 report,
                 snapshot,
+                transport,
             },
         );
         // A message built without the id it was given could never be matched to its answer, and
@@ -585,15 +772,22 @@ impl Client {
             applog::log(&format!("request {} was sent without its id", id.0));
         }
         self.session.send(conn, epoch, message);
-        call
+        true
     }
 
-    fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
+    /// Whether `id`, sent on `conn`, is not answered yet.
+    pub(crate) fn awaits(&self, conn: ConnId, id: RequestId) -> bool {
+        self.pending.contains_key(&(conn, id))
+    }
+
+    pub(crate) fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
         if report == Report::No {
             return;
         }
         let text = crate::strings::edit_failure(failure);
-        if conn == APP {
+        if report == Report::Log {
+            applog::log(&text);
+        } else if conn == APP || report == Report::All {
             // Meant for every workspace (a panic, a hotkey).
             if self.docs.is_empty() {
                 self.events.push(ClientEvent::Failed(failure.clone()));
@@ -602,7 +796,12 @@ impl Client {
                 doc.notice(text.clone());
             }
         } else if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
-            doc.notice(text);
+            doc.edits_refused += u64::from(report == Report::Edit);
+            if doc.is_remote() {
+                doc.refuse(text, failure.code());
+            } else {
+                doc.notice(text);
+            }
         }
     }
 
@@ -618,8 +817,10 @@ impl Client {
             self.take_in(event);
         }
         self.expire();
+        self.advance_panics();
         self.advance_queue();
         self.advance_reattach();
+        self.advance_rejoins();
         any
     }
 
@@ -652,21 +853,31 @@ impl Client {
             Event::Link { conn, epoch, link } => self.linked(conn, epoch, link),
             Event::Message { conn, message } => self.received(conn, *message),
             Event::Failed { conn, id, why } => {
+                self.press_unreadable((conn, id));
                 self.answer(conn, id, Err(Failure::Unreadable(why)));
             }
             Event::Ended { conn, why } => {
                 applog::log(&format!("connection {} ended: {why:?}", conn.0));
                 self.conns.remove(&conn);
-                self.opening.remove(&conn);
+                // Its engine may be gone before the app's own connection says so.
+                if let Some(info) = self.opening.remove(&conn)
+                    && !self.is_connected()
+                {
+                    self.unshown.push(info);
+                }
                 if conn != APP && why == LinkFailure::NoWorkspace {
                     // Closed, or of a run that is gone: the app connection then says which.
                     let gone = self
                         .docs
                         .iter()
                         .find(|d| d.conn == conn && !d.detached)
-                        .is_some_and(|d| !self.workspaces.iter().any(|w| w.doc == d.id));
+                        .is_some_and(|d| {
+                            let link = d.store.remote.as_ref().map(|r| r.link);
+                            matches!(link, Some(RemoteLink::Ended { .. }))
+                                || !self.workspaces.iter().any(|w| w.doc == d.id)
+                        });
                     if gone && self.is_connected() {
-                        self.docs.retain(|d| d.conn != conn);
+                        self.drop_where(|d| d.conn == conn);
                     }
                 }
             }
@@ -690,12 +901,19 @@ impl Client {
             }
             self.link = link;
         } else if matches!(link, Link::Connected(_))
-            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
-            && std::mem::take(&mut doc.restore_show_mode)
+            && let Some(doc) = self
+                .docs
+                .iter_mut()
+                .find(|d| d.conn == conn && !d.is_remote())
         {
             let key = doc.key;
-            doc.store.document.show_mode = true;
-            self.tell(key, Request::SetShowMode { on: true });
+            if std::mem::take(&mut doc.restore_show_mode) {
+                doc.store.document.show_mode = true;
+                self.tell(key, Request::SetShowMode { on: true });
+            }
+            // Who may join it, for the question before a delete nobody could undo; later changes
+            // come by themselves. An engine without collaboration says so, and nobody joins it.
+            self.request(key, Request::Collaboration);
         }
     }
 
@@ -704,6 +922,9 @@ impl Client {
         self.run = Some(info);
         if new_run {
             self.detach_all();
+        } else {
+            // Of this very run: they are still listed, and asked for again.
+            self.unshown.clear();
         }
         self.sync_docs();
         self.begin_reattach();
@@ -721,17 +942,36 @@ impl Client {
         for conn in conns {
             self.drop_conn(conn);
         }
-        self.opening.clear();
+        // One with no window yet is taken up again too, or it would be gone without a word.
+        let opening = std::mem::take(&mut self.opening);
+        self.unshown.extend(opening.into_values());
+        // Nor one opened while the windows were being bound, or that no list has named yet.
+        if let Some(own) = self.reattach.take().and_then(Reattach::opened) {
+            self.awaited.remove(&own);
+        }
+        for (name, listed) in std::mem::take(&mut self.awaited).into_values() {
+            match listed {
+                Some(info) => self.unshown.push(info),
+                None => (self.lost).push((name, strings::REATTACH_NOT_SEEN.to_owned())),
+            }
+        }
+        // Another computer's show is not in this one's files.
+        self.unshown.retain(|w| w.host.is_none());
         self.offered.clear();
         self.turned_down.clear();
         for doc in &mut self.docs {
             if !doc.detached {
                 doc.detached = true;
-                doc.restore_show_mode |= doc.store.document.show_mode;
+                doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
                 doc.store.clear_runtime();
+                // Nothing is allowed in another computer's show until it is joined again.
+                if let Some(remote) = &mut doc.store.remote {
+                    remote.link = RemoteLink::Retrying;
+                }
             }
         }
-        self.reattach = None;
+        self.rejoins.clear();
+        self.left.clear();
     }
 
     fn drop_conn(&mut self, conn: ConnId) {
@@ -746,6 +986,7 @@ impl Client {
                 if let Some(state) = self.conns.get_mut(&conn) {
                     state.timeouts = 0;
                 }
+                self.press_answered((conn, id), &outcome);
                 let answer = match outcome {
                     Outcome::Ok(body) => Ok(body),
                     Outcome::Error(body) => Err(Failure::Engine(body)),
@@ -789,31 +1030,50 @@ impl Client {
                 self.workspaces = workspaces;
                 self.sync_docs();
             }
-            ServerMessage::Closed { doc } => self.closed(doc),
+            ServerMessage::Closed { doc } => {
+                // Another computer's show says why it ended on its own connection, which this can
+                // overtake: that one's `closed` closes its window.
+                let remote = |d: &Doc| d.id == doc && !d.detached && d.is_remote();
+                if self.docs.iter().any(remote) {
+                    self.workspaces.retain(|w| w.doc != doc);
+                } else {
+                    self.closed(doc);
+                }
+            }
             _ => {}
         }
     }
 
     fn doc_message(&mut self, conn: ConnId, message: ServerMessage) {
-        if let Some(id) = self.opening.get(&conn).copied() {
+        if let Some(id) = self.opening.get(&conn).map(|w| w.doc) {
             if let ServerMessage::Welcome {
                 snapshot: Some(snapshot),
+                effects,
                 ..
             } = message
             {
                 self.opening.remove(&conn);
                 self.next_key += 1;
+                let mut store = Store::new(*snapshot).with_effects(effects.map(|e| *e));
+                let listed = self.workspaces.iter().find(|w| w.doc == id);
+                store.host = listed.and_then(|w| w.host.clone());
                 self.docs.push(Doc {
                     key: DocKey(self.next_key),
-                    store: Store::new(*snapshot),
+                    store,
                     notices: VecDeque::new(),
                     notice_count: 0,
+                    edits_refused: 0,
                     id,
                     conn,
                     detached: false,
                     restore_show_mode: false,
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
+                    maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
+                    refused: None,
+                    refused_for: None,
+                    refused_count: 0,
+                    closing: false,
                 });
             }
             return;
@@ -825,16 +1085,35 @@ impl Client {
         let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) else {
             return;
         };
-        if doc.store.apply(message) == Applied::Gap {
+        if doc.receive(message) == Applied::Gap {
             self.resync(conn);
         }
     }
 
     fn closed(&mut self, id: DocId) {
         self.workspaces.retain(|w| w.doc != id);
-        if let Some(at) = self.docs.iter().position(|d| d.id == id && !d.detached) {
-            let doc = self.docs.remove(at);
-            self.drop_conn(doc.conn);
+        self.awaited.remove(&id);
+        self.drop_where(|d| d.id == id && !d.detached);
+    }
+
+    /// The first of these workspaces is gone from the engine: its window goes. Another computer's
+    /// show that ended by itself is told of.
+    fn drop_where(&mut self, which: impl Fn(&Doc) -> bool) {
+        let Some(at) = self.docs.iter().position(which) else {
+            return;
+        };
+        let doc = self.docs.remove(at);
+        self.drop_conn(doc.conn);
+        if let Some(host) = doc.store.host.clone().filter(|_| !doc.closing) {
+            let reason = match doc.store.remote.as_ref().map(|r| r.link) {
+                Some(RemoteLink::Ended { reason }) => reason,
+                _ => RemoteEnd::ShowClosed,
+            };
+            self.events.push(ClientEvent::RemoteEnded {
+                show: doc.name().to_owned(),
+                host,
+                reason,
+            });
         }
     }
 
@@ -853,31 +1132,67 @@ impl Client {
         }
     }
 
+    fn maybe_template(&self, id: DocId) -> bool {
+        let listed = self.workspaces.iter().find(|w| w.doc == id);
+        listed.is_none_or(|w| w.from_template)
+    }
+
     /// Every listed workspace has a [`Doc`], or one on its way. Not while windows wait to be bound
     /// to a new run: a listed one may be theirs, reopened.
     pub(crate) fn sync_docs(&mut self) {
+        for doc in self.docs.iter_mut().filter(|d| !d.detached) {
+            if let Some(listed) = self.workspaces.iter().find(|w| w.doc == doc.id) {
+                doc.maybe_template = listed.from_template;
+            }
+        }
+        for info in self.opening.values_mut() {
+            if let Some(listed) = self.workspaces.iter().find(|w| w.doc == info.doc) {
+                *info = listed.clone();
+            }
+        }
+        for (id, (_, info)) in &mut self.awaited {
+            if let Some(listed) = self.workspaces.iter().find(|w| w.doc == *id) {
+                *info = Some(listed.clone());
+            }
+        }
         if self.is_reattaching() {
             return;
         }
-        let Some(token) = self.run.as_ref().map(|r| r.token.clone()) else {
-            return;
-        };
         let known: HashSet<DocId> = self
             .docs
             .iter()
+            .filter(|d| !d.detached)
             .map(|d| d.id)
-            .chain(self.opening.values().copied())
+            .chain(self.opening.values().map(|w| w.doc))
             .collect();
-        let missing: Vec<DocId> = self
+        // One of another computer's listed while such windows wait may be theirs, joined again.
+        let rejoining =
+            !self.rejoins.is_empty() || self.docs.iter().any(|d| d.detached && d.is_remote());
+        let missing: Vec<WorkspaceInfo> = self
             .workspaces
             .iter()
-            .map(|w| w.doc)
-            .filter(|id| !known.contains(id))
+            .filter(|w| !(rejoining && w.host.is_some()))
+            .filter(|w| !known.contains(&w.doc) && !self.left.contains(&w.doc))
+            .cloned()
             .collect();
-        for id in missing {
-            let conn = self.session.open(id, &token);
-            self.opening.insert(conn, id);
+        for info in missing {
+            self.connect(info);
         }
+    }
+
+    /// Asks for a workspace of this run; its [`Doc`] is made when it answers.
+    pub(crate) fn connect(&mut self, info: WorkspaceInfo) {
+        if let Some(token) = self.run.as_ref().map(|r| r.token.clone()) {
+            let conn = self.session.open(info.doc, &token);
+            self.awaited.remove(&info.doc);
+            self.opening.insert(conn, info);
+        }
+    }
+
+    /// Whether workspace `id` of this run has a window, or one on its way.
+    pub(crate) fn is_taken(&self, id: DocId) -> bool {
+        self.docs.iter().any(|d| !d.detached && d.id == id)
+            || self.opening.values().any(|w| w.doc == id)
     }
 
     /// Binds a detached window to workspace `id` of this run.
@@ -886,10 +1201,13 @@ impl Client {
             return;
         };
         let conn = self.session.open(id, &token);
+        self.awaited.remove(&id);
+        let maybe_template = self.maybe_template(id);
         if let Some(doc) = self.doc_mut(key) {
             doc.id = id;
             doc.conn = conn;
             doc.detached = false;
+            doc.maybe_template = maybe_template;
             doc.snapshot_asked = false;
         }
     }
@@ -911,8 +1229,25 @@ impl Client {
         {
             doc.snapshot_asked = false;
         }
+        if let Some(sent) = pending.transport
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            let seq = match &answer {
+                Ok(OkBody {
+                    data: Some(ResultData::Transport { seq }),
+                    ..
+                }) => Some(*seq),
+                _ => None,
+            };
+            doc.store.go_list.answered(sent, seq);
+        }
         match &answer {
             Ok(body) => {
+                if let Some(ResultData::Collaboration(state)) = &body.data
+                    && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+                {
+                    doc.store.set_collaboration((**state).clone());
+                }
                 // A change always comes before the answer that names its revision.
                 let behind = body.revision.is_some_and(|r| {
                     self.docs
@@ -929,6 +1264,7 @@ impl Client {
     }
 
     fn fail_all(&mut self, conn: ConnId) {
+        self.presses.dropped(conn);
         let ids: Vec<RequestId> = self
             .pending
             .keys()
@@ -948,6 +1284,7 @@ impl Client {
             .map(|(key, _)| *key)
             .collect();
         for (conn, id) in late {
+            self.presses.overdue((conn, id));
             self.answer(conn, id, Err(Failure::Timeout));
             if let Some(state) = self.conns.get_mut(&conn) {
                 state.timeouts += 1;
@@ -978,6 +1315,7 @@ impl Client {
                 }
                 Some(answer) => {
                     self.note_offer(&request.request, &answer);
+                    self.note_opened(&request.request, &answer);
                     request.call.answer(answer);
                 }
             }
@@ -989,6 +1327,28 @@ impl Client {
             let call = self.app_request(next.request.clone());
             self.queue_call = Some((call, next));
         }
+    }
+
+    /// Remembers a workspace the engine opened until its window is on its way, so that it does not
+    /// go without a word when the engine does first.
+    fn note_opened(&mut self, request: &Request, answer: &Answer) {
+        let Ok(body) = answer else { return };
+        let Some(ResultData::Opened { doc }) = body.data else {
+            return;
+        };
+        if self.is_taken(doc) {
+            return;
+        }
+        let name = match request {
+            Request::NewFromTemplate { name: Some(name) } => name.clone(),
+            Request::Open { path, .. } | Request::ImportQlab { path, .. } => {
+                let file = std::path::Path::new(path).file_stem();
+                file.map_or_else(|| path.clone(), |s| s.to_string_lossy().into_owned())
+            }
+            _ => strings::LAUNCH_NEW.to_owned(),
+        };
+        let listed = self.workspaces.iter().find(|w| w.doc == doc).cloned();
+        self.awaited.insert(doc, (name, listed));
     }
 
     /// Remembers which autosave the operator turned down, so a window's later edits are not taken
@@ -1029,6 +1389,12 @@ fn has_deadline(message: &ClientMessage) -> bool {
         ClientMessage::Request { request, .. } => !matches!(
             request,
             Request::New {}
+                | Request::NewFromTemplate { .. }
+                | Request::ListTemplates
+                | Request::SaveTemplate { .. }
+                | Request::RenameTemplate { .. }
+                | Request::DeleteTemplate { .. }
+                | Request::SetDefaultTemplate { .. }
                 | Request::Open { .. }
                 | Request::OpenRecovery { .. }
                 | Request::ScanRecovery
@@ -1039,7 +1405,91 @@ fn has_deadline(message: &ClientMessage) -> bool {
                 | Request::Waveform { .. }
                 | Request::InspectQlab { .. }
                 | Request::ImportQlab { .. }
+                // Another computer is asked; the engine bounds it.
+                | Request::JoinShow { .. }
         ),
         _ => true,
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+
+    /// A client whose engine never comes: what it says is given by hand.
+    fn client(dir: &std::path::Path) -> Client {
+        let launch = crate::processes::EngineLaunch {
+            program: dir.join("no engine"),
+            app_support: dir.to_owned(),
+            arguments: Vec::new(),
+            ends_with_app: true,
+        };
+        Client::new(Session::start(launch, std::sync::Arc::new(|| {})).unwrap())
+    }
+
+    /// The app connection reaches the engine run `token`, which has `workspaces` open.
+    fn run(client: &mut Client, token: &str, workspaces: Vec<WorkspaceInfo>) {
+        client.workspaces = workspaces;
+        client.take_in(Event::Link {
+            conn: APP,
+            epoch: 1,
+            link: Link::Connected(EngineInfo {
+                port: 1,
+                token: token.to_owned(),
+                pid: 1,
+                stopping: false,
+            }),
+        });
+    }
+
+    /// Asks for a copy of the template Tour, which the engine says it opened as doc 7.
+    fn open_tour(client: &mut Client) {
+        client.document_request(Request::NewFromTemplate {
+            name: Some("Tour".into()),
+        });
+        let (conn, id) = *client.pending.keys().next().unwrap();
+        let body = serde_json::json!({ "data": { "type": "opened", "doc": 7 } });
+        client.answer(conn, id, Ok(serde_json::from_value(body).unwrap()));
+        client.advance_queue();
+    }
+
+    /// An engine that dies between saying that a copy is open and listing it leaves nothing to
+    /// open again: the operator is told. One it had listed is opened again.
+    #[test]
+    fn a_copy_no_window_came_for_is_told_of_or_opened_again() {
+        // Its session looks for an engine to start.
+        let _starts = crate::processes::tests::no_starts();
+        let dir = tempfile::tempdir().unwrap();
+        let mut client = client(dir.path());
+        run(&mut client, "one", Vec::new());
+        open_tour(&mut client);
+        run(&mut client, "two", Vec::new());
+        client.advance_reattach();
+        let lost = ("Tour".to_owned(), strings::REATTACH_NOT_SEEN.to_owned());
+        assert!(
+            client.take_events().iter().any(
+                |e| matches!(e, ClientEvent::Reattached(told) if told.failed == [lost.clone()])
+            )
+        );
+
+        // Listed while other windows wait to be bound, so with no connection of its own yet.
+        let listed: WorkspaceInfo = serde_json::from_value(serde_json::json!({
+            "doc": 7, "workspace_id": uuid::Uuid::from_u128(1), "name": "Tour", "path": null,
+            "dirty": false, "from_template": true
+        }))
+        .unwrap();
+        client.unshown = vec![WorkspaceInfo {
+            doc: DocId(1),
+            ..listed.clone()
+        }];
+        open_tour(&mut client);
+        client.app_message(ServerMessage::Workspaces {
+            workspaces: vec![listed.clone()],
+        });
+        run(&mut client, "three", Vec::new());
+        assert!(client.unshown.contains(&listed));
+        assert!(client.lost.is_empty());
+        client.end(false);
     }
 }

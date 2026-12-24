@@ -638,6 +638,83 @@ fn a_patch_is_added_put_on_a_device_and_routed_in_the_patch_editor() {
     assert_eq!(patches(&s)[1].outputs[2].name, "Sub");
 }
 
+/// One of openLab's effects, its id `n`, as the only one of a chain that pairs two outputs.
+fn chain(n: u128) -> openlab_core::OutputChain {
+    let id = openlab_core::EffectId(uuid::Uuid::from_u128(n));
+    openlab_core::OutputChain {
+        channels: 2,
+        effects: vec![openlab_core::Effect::new(id, openlab_core::EffectKind::Eq)].into(),
+    }
+}
+
+/// A cue output muted at `db` and a device output `d` likewise, both with `chain`.
+fn put_chains(s: &mut Screen, patch: usize, d: u32, db: f64, chain: &openlab_core::OutputChain) {
+    use openlab_core::PatchProperty;
+    let patch = s.store().workspace().patches[patch].clone();
+    let mut outputs = patch.outputs.clone();
+    (outputs[0].level_db, outputs[0].mute) = (db, true);
+    outputs[0].chain = chain.clone();
+    let mut device = patch.device_output(d);
+    (device.level_db, device.mute) = (db, true);
+    device.chain = chain.clone();
+    for property in [
+        PatchProperty::Outputs { value: outputs },
+        PatchProperty::DeviceOutputs {
+            value: vec![device],
+        },
+    ] {
+        s.edit(Command::SetPatchProperty {
+            id: patch.id,
+            property,
+        });
+    }
+}
+
+/// Unmute All, Copy Routing from another patch and its defaults change the routing alone: the
+/// effects and pairs of the patch's own cue outputs and device outputs stay, and the other
+/// patch's do not come over.
+#[test]
+fn copying_a_patchs_routing_keeps_its_own_effects() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    s.click(words::NEW_PATCH);
+    s.settle();
+    let (own, theirs) = (chain(1), chain(2));
+    put_chains(&mut s, 0, 0, -3.0, &theirs);
+    put_chains(&mut s, 1, 1, -6.0, &own);
+    let patches = |s: &Screen| s.store().workspace().patches.clone();
+    let (main, name) = (patches(&s)[0].name.clone(), patches(&s)[1].name.clone());
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    let levels = |s: &Screen| {
+        let p = patches(s)[1].clone();
+        assert_eq!(p.outputs[0].chain, own);
+        assert_eq!(p.device_output(1).chain, own);
+        assert!(p.device_output(0).chain.is_default());
+        [
+            (p.outputs[0].level_db, p.outputs[0].mute),
+            (p.device_output(0).level_db, p.device_output(0).mute),
+            (p.device_output(1).level_db, p.device_output(1).mute),
+        ]
+    };
+    s.click(words::UNMUTE_ALL);
+    s.settle();
+    assert!(!levels(&s)[2].1);
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(&words::copy_from(&main));
+    s.settle();
+    assert_eq!(levels(&s), [(-3.0, true), (-3.0, true), (0.0, false)]);
+    s.click(words::COPY_ROUTING);
+    s.settle();
+    s.click(words::COPY_DEFAULTS);
+    s.settle();
+    assert_eq!(levels(&s), [(0.0, false); 3]);
+    assert_eq!(patches(&s)[1].device_outputs.len(), 1);
+}
+
 /// Routing to device outputs past the device's two is kept with the show: the editor has their
 /// columns and says up to which, and Unmute All takes off a mute among them. The rows of a patch
 /// with more cue outputs than fit stay inside the matrix.
@@ -787,6 +864,30 @@ fn a_cue_template_gives_new_cues_its_values() {
             .cue_templates
             .contains_key("fade")
     );
+}
+
+/// A value typed for one type's template is that one's, also when a screen reader, which moves no
+/// caret and presses no button, picks another type while it is typed.
+#[test]
+fn a_value_typed_in_a_cue_template_is_not_the_next_types() {
+    let mut s = settings(words::PAGE_TEMPLATES);
+    choose(&mut s, strings::kind("fade"));
+    let field = words::template_field(strings::PRE_WAIT);
+    let at = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("1.5");
+    let rows =
+        s.h.query_all_by_role_and_label(Role::ListItem, strings::kind("text"));
+    let row = rows.max_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    row.unwrap().click_accesskit();
+    s.frame();
+    s.frame();
+    s.click(words::DONE);
+    s.settle();
+    let templates = &s.store().workspace().settings.cue_templates;
+    assert_eq!(templates.get("fade").map(|t| t.pre_wait), Some(1.5));
+    assert!(!templates.contains_key("text"));
 }
 
 #[test]
@@ -1395,6 +1496,79 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.click(words::IMPORT);
     s.until("the refusal", |s| s.shows(words::FILE_DAMAGED));
     assert!(!s.shows(words::IMPORT_KEYS));
+}
+
+/// A settings file from before a key existed still brings its keys in: the missing one gets its
+/// default, or none where the file gives that key to another action.
+#[test]
+fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
+    let mut s = settings(words::PAGE_OSC_CONTROLS);
+    let file: PathBuf = s.dir.path().join("older.openlabsettings");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |s| s.shows(words::EXPORTED));
+    let text = std::fs::read_to_string(&file).unwrap();
+    let mut json: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let keys = json["settings"]["hotkeys"].as_object_mut().unwrap();
+    let preview = keys.remove("audition_preview").unwrap();
+    let go = keys.remove("audition_go").unwrap();
+    keys.insert("pause_all".into(), preview);
+    std::fs::write(&file, json.to_string()).unwrap();
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::IMPORT);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    s.click(words::group(
+        openlab_app::ui::settings::transfer::Group::Keys,
+    ));
+    s.click(words::IMPORT_GO);
+    s.settle();
+    let keys = s.store().workspace().settings.hotkeys.clone();
+    let default = openlab_core::TransportHotkeys::default();
+    assert_eq!(keys.pause_all, default.audition_preview);
+    assert_eq!(keys.audition_preview, None);
+    assert_eq!(serde_json::to_value(keys.audition_go).unwrap(), go);
+}
+
+/// Both controls pages have a row for each audition action, beside the action it is like.
+#[test]
+fn the_controls_pages_have_the_audition_rows() {
+    for page in [words::PAGE_OSC_CONTROLS, words::PAGE_MIDI_CONTROLS] {
+        let s = settings(page);
+        assert!(s.shows(OscControlAction::PreviewSelected.words()), "{page}");
+        for action in [
+            OscControlAction::AuditionGo,
+            OscControlAction::AuditionPreview,
+        ] {
+            assert!(s.shows(action.words()), "{page}");
+        }
+    }
+}
+
+/// The Audio group brings a patch the workspace already has the effects and pairs of its cue
+/// outputs and device outputs with their levels, and takes away what the file does not list.
+#[test]
+fn an_import_into_an_existing_patch_brings_its_effects() {
+    let mut s = settings(words::PAGE_AUDIO);
+    put_chains(&mut s, 0, 1, -6.0, &chain(1));
+    let patches = |s: &Screen| s.store().workspace().patches.clone();
+    let exported = patches(&s);
+    let file: PathBuf = s.dir.path().join("effects.openlabsettings");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.click(words::EXPORT);
+    s.until("the file", |s| s.shows(words::EXPORTED));
+
+    put_chains(&mut s, 0, 0, -3.0, &chain(2));
+    assert_ne!(patches(&s), exported);
+    s.picks.borrow_mut().push_back(file);
+    s.click(words::IMPORT);
+    s.until("the import sheet", |s| s.shows(words::IMPORT_KEYS));
+    // The page behind the sheet has the group's name too.
+    let group = words::group(openlab_app::ui::settings::transfer::Group::Audio);
+    let tick = s.h.get_by_role_and_label(Role::CheckBox, group).rect();
+    s.click_at(tick.center(), NONE);
+    s.click(words::IMPORT_GO);
+    s.settle();
+    assert_eq!(patches(&s), exported);
 }
 
 #[test]
@@ -2024,7 +2198,10 @@ fn quitting_with_a_playing_workspace_that_has_no_close_cue_still_asks_to_stop_it
     };
     s.h.state_mut().client.edit(b, add, None);
     s.settle();
-    let start = TransportAction::Start { cue: cue_id(B + 1) };
+    let start = TransportAction::Start {
+        cue: cue_id(B + 1),
+        audition: false,
+    };
     let _playing = s.h.state_mut().client.transport(b, start);
     s.until("it plays", |s| {
         state_in(s, b, B + 1) == WireCueState::Running
@@ -3623,4 +3800,300 @@ fn closing_keeps_what_is_still_typed_in_a_cue_lists_field() {
     close_workspace(&mut s);
     s.until("the save question", |s| s.shows(strings::UNSAVED_TEXT));
     assert_eq!(s.store().workspace().cue_lists[0].name, "Act two");
+}
+
+/// A row's remove button is that row's from the press on, though a row above it goes before the
+/// button comes up.
+#[test]
+fn a_press_on_a_destinations_remove_button_is_that_ones_though_the_rows_move() {
+    let mut s = settings(words::PAGE_NETWORK);
+    while s.store().workspace().network_patches.len() < 3 {
+        s.click(words::NEW_DESTINATION);
+        s.settle();
+    }
+    let ids = |s: &Screen| -> Vec<_> {
+        let patches = &s.store().workspace().network_patches;
+        patches.iter().map(|p| p.id).collect()
+    };
+    let before = ids(&s);
+    let at = (s.h.query_all_by_label(words::REMOVE))
+        .nth(1)
+        .unwrap()
+        .rect()
+        .center();
+    s.button(at, true);
+    s.edit(Command::RemoveNetworkPatch {
+        id: before[0],
+        even_if_used: true,
+    });
+    s.button(at, false);
+    s.settle();
+    assert_eq!(ids(&s), before[2..]);
+}
+
+fn at_field(s: &Screen, name: &str) -> egui::Pos2 {
+    let field = s.h.get_by_role_and_label(Role::TextInput, name);
+    field.rect().center()
+}
+
+/// A click from one field to another ends the typing in the first, as the Mac's fields do: what was
+/// typed there is kept.
+#[test]
+fn a_typed_setting_is_kept_when_the_next_field_is_clicked() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    left_typing(&mut s, words::GO_INTERVAL, "1.5");
+    let at = at_field(&s, words::PANIC_TIME);
+    s.click_at(at, NONE);
+    s.settle();
+    let now = s.store().workspace().settings.min_go_interval;
+    assert_eq!(
+        now, 1.5,
+        "the field above, left by a click on the one below"
+    );
+}
+
+/// The same, for the field above the one typed in.
+#[test]
+fn a_typed_setting_is_kept_when_the_field_above_is_clicked() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    left_typing(&mut s, words::PANIC_TIME, "4");
+    let at = at_field(&s, words::GO_INTERVAL);
+    s.click_at(at, NONE);
+    s.settle();
+    let now = s.store().workspace().settings.panic_duration;
+    assert_eq!(
+        now, 4.0,
+        "the field below, left by a click on the one above"
+    );
+}
+
+/// The same with no press at all, as a screen reader puts the caret in another field.
+#[test]
+fn a_typed_setting_is_kept_when_a_screen_reader_goes_to_the_field_above() {
+    let mut s = settings(strings::PAGE_GENERAL);
+    left_typing(&mut s, words::PANIC_TIME, "4");
+    s.h.get_by_role_and_label(Role::TextInput, words::GO_INTERVAL)
+        .focus();
+    s.frame();
+    s.settle();
+    assert_eq!(s.store().workspace().settings.panic_duration, 4.0);
+}
+
+#[test]
+fn a_destinations_port_typed_is_kept_when_its_address_is_clicked() {
+    let mut s = settings(words::PAGE_NETWORK);
+    s.click(words::NEW_DESTINATION);
+    s.settle();
+    let at = s.store().workspace().network_patches.len() - 1;
+    let port = words::row_field(words::COL_PORT, at);
+    left_typing(&mut s, &port, "8000");
+    let host = at_field(&s, &words::row_field(words::COL_HOST, at));
+    s.click_at(host, NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().network_patches[at].port, 8000);
+}
+
+#[test]
+fn a_patch_level_typed_is_kept_when_the_next_box_is_clicked() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    let name = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_ROUTING);
+    s.settle();
+    left_typing(&mut s, &words::output_level(0), "-12");
+    let next = at_field(&s, &words::output_level(1));
+    s.click_at(next, NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().patches[0].outputs[0].level_db, -12.0);
+}
+
+#[test]
+fn a_region_height_typed_is_kept_when_the_width_is_clicked() {
+    let mut s = settings(words::PAGE_VIDEO);
+    let stage = s.store().workspace().stages[0].name.clone();
+    s.click(&words::edit_named(&stage));
+    s.settle();
+    left_typing(&mut s, words::REGION_HEIGHT, "540");
+    let at = at_field(&s, words::REGION_WIDTH);
+    s.click_at(at, NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().stages[0].regions[0].height, 540);
+}
+
+/// With the shape kept, a typed width moves the height too: Tab then goes to a height that shows
+/// that, and leaves both as they are.
+#[test]
+fn tab_through_a_regions_size_keeps_the_width_typed_with_the_shape_kept() {
+    let mut s = settings(words::PAGE_VIDEO);
+    let stage = s.store().workspace().stages[0].name.clone();
+    s.click(&words::edit_named(&stage));
+    s.settle();
+    s.click(words::ASPECT_LOCK);
+    s.settle();
+    let size = |s: &Screen| {
+        let r = &s.store().workspace().stages[0].regions[0];
+        (r.width, r.height)
+    };
+    assert_eq!(size(&s), (1920, 1080));
+    left_typing(&mut s, words::REGION_WIDTH, "960");
+    s.key(NONE, Key::Tab);
+    s.settle();
+    assert_eq!(size(&s), (960, 540), "the width typed, the height with it");
+    s.key(NONE, Key::Tab);
+    s.settle();
+    assert_eq!(size(&s), (960, 540), "nothing was typed in the height");
+}
+
+/// The level goes to the engine as the fader moves, one undo step a drag.
+#[test]
+fn a_patch_fader_is_heard_while_it_is_dragged() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    let name = s.store().workspace().patches[0].name.clone();
+    s.click(&words::patch_edit_for(&name));
+    s.settle();
+    s.click(words::TAB_ROUTING);
+    s.settle();
+    let fader = format!("{} fader", words::MAIN_LEVEL);
+    let rect = s.h.get_by_role_and_label(Role::Slider, &fader).rect();
+    let level = |s: &Screen| s.store().workspace().patches[0].master_db;
+    let before = level(&s);
+    let from = rect.center();
+    s.h.event(egui::Event::PointerMoved(from));
+    s.frame();
+    s.h.event(egui::Event::PointerButton {
+        pos: from,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: NONE,
+    });
+    s.frame();
+    // A new reading of the devices takes the old one's place, at another address.
+    let read = |s: &Screen| s.window().settings.devices.as_ref().map(|d| d.as_ptr());
+    for y in [10.0, 20.0, 30.0] {
+        let was = read(&s);
+        s.h.event(egui::Event::PointerMoved(egui::Pos2::new(
+            from.x,
+            from.y + y,
+        )));
+        s.frame();
+        s.settle();
+        assert_eq!(read(&s), was, "a level is no reason to read the devices");
+    }
+    let during = level(&s);
+    let end = egui::Pos2::new(from.x, from.y + 30.0);
+    s.h.event(egui::Event::PointerButton {
+        pos: end,
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: NONE,
+    });
+    s.frame();
+    s.settle();
+    assert_ne!(level(&s), before, "the drag moved the fader");
+    assert_ne!(during, before, "the level while the fader is held");
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(level(&s), before, "one undo step");
+}
+
+/// The open page says what it would say if it were shown anew.
+#[test]
+fn the_audio_page_tells_an_output_unplugged_while_it_is_open() {
+    let mut s = settings(words::PAGE_AUDIO);
+    let playable = |s: &Screen| {
+        let m = s.window().settings.mappings.clone();
+        m.map(|m| format!("{:?}", m[0].resolution))
+    };
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && playable(s).is_some()
+    });
+    let before = playable(&s).unwrap();
+    s.request(Request::LoseDevice { device: None }).unwrap();
+    s.advance(3.0);
+    s.settle();
+    let open = playable(&s).unwrap();
+    // The page left and shown again reads them anew.
+    go_to(&mut s, words::PAGE_AUDIO_INPUTS);
+    go_to(&mut s, words::PAGE_AUDIO);
+    s.settle();
+    let again = playable(&s).unwrap();
+    assert_ne!(again, before, "the loss is known to the engine");
+    assert_eq!(open, again, "the page as it stood open");
+}
+
+#[test]
+fn a_patch_brought_back_by_undo_shows_its_device() {
+    let mut s = settings(words::PAGE_AUDIO);
+    s.until("the devices", |s| {
+        s.window().settings.devices.is_some() && s.window().settings.mappings.is_some()
+    });
+    s.click(words::NEW_PATCH);
+    s.settle();
+    let row = words::row_field(words::COL_DEVICE, 1);
+    let first = words::row_field(words::COL_DEVICE, 0);
+    // Put it on the system's output.
+    let at = s.h.get_by_role_and_label(Role::ComboBox, &row).rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    let pick = (s.h.query_all_by_label(words::SYSTEM_OUTPUT))
+        .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
+        .unwrap()
+        .rect()
+        .center();
+    s.click_at(pick, NONE);
+    s.settle();
+    assert_eq!(
+        popup_text(&s, &row),
+        words::SYSTEM_OUTPUT,
+        "{}",
+        popup_text(&s, &first)
+    );
+    let at = s.h.query_all_by_label(words::REMOVE).nth(1).unwrap().rect();
+    s.click_at(at.center(), NONE);
+    s.settle();
+    assert_eq!(s.store().workspace().patches.len(), 1);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(s.store().workspace().patches.len(), 2, "undone");
+    let open = popup_text(&s, &row);
+    // The page left and shown again reads them anew.
+    go_to(&mut s, words::PAGE_AUDIO_INPUTS);
+    go_to(&mut s, words::PAGE_AUDIO);
+    assert_eq!(
+        popup_text(&s, &row),
+        words::SYSTEM_OUTPUT,
+        "the engine has it so"
+    );
+    assert_eq!(open, words::SYSTEM_OUTPUT, "the page as it stood open");
+}
+
+#[test]
+fn preferences_lists_an_output_plugged_in_while_it_is_open() {
+    const SECOND: &str = "openLab Virtual Output 2";
+    let mut s = Screen::workspace();
+    s.menu(strings::menu::FILE, strings::menu::PREFERENCES);
+    let tab = |s: &mut Screen| {
+        let at = (s.h.query_all_by_label(words::PREFS_AUDIO))
+            .find(|n| n.accesskit_node().role() == Role::Tab)
+            .unwrap()
+            .rect()
+            .center();
+        s.click_at(at, NONE);
+        s.settle();
+    };
+    tab(&mut s);
+    s.until("the devices", |s| s.shows(words::BUFFER_NOTE));
+    assert!(!s.shows(SECOND), "not plugged in yet");
+    let device = Some("openlab:virtual-2".to_owned());
+    s.request(Request::RestoreDevice { device }).unwrap();
+    s.advance(5.0);
+    s.settle();
+    s.until("the next reading", |s| s.shows(SECOND));
 }

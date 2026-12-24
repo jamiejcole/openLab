@@ -211,6 +211,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
         4 => {
             let target = choose(&ids, p.b);
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target,
                 duration: time(p.c),
                 curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -229,6 +230,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             }
         }
         5 if p.d.is_multiple_of(2) => CueKind::Arm {
@@ -242,6 +244,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
         // Files shared with the Audio cues, stages that exist and that do not, and valid and
         // hostile still durations.
         7 => CueKind::Video {
+            picture: Default::default(),
             media: (!p.c.is_multiple_of(11)).then(|| MediaRef::new(MEDIA[(p.b / 3) as usize % 4])),
             stage: (!p.d.is_multiple_of(5)).then(|| stage_id(1 + u128::from(p.d % 4))),
             duration: (!p.b.is_multiple_of(3)).then(|| time(p.c)),
@@ -279,7 +282,11 @@ fn make_cue(ws: &Workspace, g: &mut Gen, p: &Pick) -> Cue {
 }
 
 fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
-    match variant % 20 {
+    match variant % 21 {
+        20 => CueProperty::EditEffects {
+            list: [Medium::Sound, Medium::Picture][p.b as usize % 2],
+            edit: effect_edit(p),
+        },
         0 => CueProperty::Name {
             value: format!("name {}", p.b),
         },
@@ -528,8 +535,9 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
         TransportKey::EditPostWait,
         TransportKey::CycleContinue,
         TransportKey::ToggleFlag,
-    ][p.c as usize % 16];
-    match p.b % 7 {
+        TransportKey::AuditionGo,
+    ][p.c as usize % 17];
+    match p.b % 8 {
         0 => WorkspaceSetting::MinGoInterval {
             value: time(p.c) / 10.0,
         },
@@ -560,7 +568,17 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
                     modifiers: Modifiers::default(),
                 }),
         },
-        _ => WorkspaceSetting::AutoNumberIncrement { value: time(p.c) },
+        6 => WorkspaceSetting::AutoNumberIncrement { value: time(p.c) },
+        _ => {
+            let id = common::patch_id(1 + u128::from(p.c % 5));
+            let value = [AuditionOutput::None, AuditionOutput::Patch(id)][p.d as usize % 2];
+            WorkspaceSetting::Audition {
+                row: match p.d % 3 {
+                    0 => AuditionRow::Timecode { value },
+                    _ => AuditionRow::Audio { value },
+                },
+            }
+        }
     }
 }
 
@@ -570,6 +588,57 @@ fn patch_output_from(p: &Pick) -> PatchOutput {
         level_db: level(p.c),
         mute: p.d.is_multiple_of(2),
         polarity_inverted: p.b.is_multiple_of(2),
+        chain: Default::default(),
+    }
+}
+
+fn patch_place(p: &Pick) -> PatchPlace {
+    if p.a.is_multiple_of(2) {
+        PatchPlace::Output {
+            output: p.c as usize % 4,
+        }
+    } else {
+        PatchPlace::DeviceOutput {
+            device_output: [0, 1, 63, 64][p.c as usize % 4],
+        }
+    }
+}
+
+/// An edit of a small pool of effects: refusals (a repeat, a value or place out of range, one
+/// effect too many, none there, one of the other list's sort) and changes.
+fn effect_edit(p: &Pick) -> EffectEdit {
+    let id = EffectId(uuid::Uuid::from_u128(u128::from(p.c % 6)));
+    let index = p.d as usize % 5;
+    match p.d % 8 {
+        0..=2 => EffectEdit::Add {
+            index,
+            // Two sorts, so an id is often of another kind in the target than in its Fade.
+            effect: Effect::new(
+                id,
+                [
+                    EffectKind::Eq,
+                    EffectKind::Delay,
+                    EffectKind::Colour,
+                    EffectKind::Gamma,
+                ][p.a as usize % 4],
+            ),
+        },
+        3 => EffectEdit::Remove { id },
+        4 => EffectEdit::Move { id, index },
+        5 => EffectEdit::SetOn {
+            id,
+            value: p.a.is_multiple_of(2),
+        },
+        6 => EffectEdit::SetFade {
+            id,
+            param: ["brightness", "power", "hue", "mix"][p.a as usize % 4].into(),
+            value: !p.b.is_multiple_of(5),
+        },
+        _ => EffectEdit::SetParam {
+            id,
+            param: ["output", "mix", "band_1.gain", "ping_pong"][p.a as usize % 4].into(),
+            value: ParamValue::Number(f64::from(p.d % 130)),
+        },
     }
 }
 
@@ -578,7 +647,15 @@ fn patch_property(p: &Pick) -> PatchProperty {
     // Device outputs in range, at the edge and past it; cue outputs likewise.
     let device_output = [0, 1, 5, 63, 64, u32::MAX][p.a as usize % 6];
     let cue_output = [0, 1, 3, 127, 128][p.c as usize % 5];
-    match p.b % 13 {
+    match p.b % 15 {
+        13 => PatchProperty::EditEffects {
+            at: patch_place(p),
+            edit: effect_edit(p),
+        },
+        14 => PatchProperty::Channels {
+            at: patch_place(p),
+            value: (p.d % 4) as u8,
+        },
         8 => PatchProperty::Crosspoint {
             output: cue_output,
             device_output,
@@ -613,6 +690,7 @@ fn patch_property(p: &Pick) -> PatchProperty {
                     level_db: level(p.c.wrapping_add(i)),
                     mute: i.is_multiple_of(2),
                     solo: false,
+                    chain: Default::default(),
                 })
                 .collect(),
         },
@@ -777,6 +855,11 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         22 => Command::MoveCueList {
             id: some_list(),
             index: p.b as usize % (ws.cue_lists.len() + 1),
+        },
+        // One of a list's own settings, or a cue's that a list has not (refused).
+        23 if p.a.is_multiple_of(2) => Command::SetCueListProperty {
+            id: some_list(),
+            property: property(ws, (p.c % 32) as u8, p),
         },
         23 => Command::RenameCueList {
             id: some_list(),
@@ -1359,6 +1442,7 @@ fn base() -> Workspace {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     // A cart, so cues enter, leave and move between tiles, and its grid changes.
     ws.cue_lists.push(CueList {
@@ -1376,6 +1460,7 @@ fn base() -> Workspace {
             rows: 3,
             columns: 3,
         }),
+        settings: Default::default(),
     });
     ws.settings.auto_number_increment = 1.0;
     // Two stages, so stage edits find one to change.
@@ -2180,7 +2265,11 @@ fn status_input(ws: &Workspace, p: &Pick) -> Input {
                     reason: "no".into(),
                 },
                 MediaStatus::Unknown,
-            ][p.d as usize % 4]
+                MediaStatus::ByKind {
+                    audio: Box::new(MediaStatus::Missing),
+                    video: Box::new(MediaStatus::Available),
+                },
+            ][p.d as usize % 5]
                 .clone(),
         },
         6 => Input::PatchStatus {

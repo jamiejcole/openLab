@@ -263,6 +263,30 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(b.store.document?.dirty, true, "an undone import still marks the workspace as edited")
     }
 
+    /// Reset sends the map of defaults, which must not clear the audition keys.
+    func testTheDefaultKeyMapHoldsTheAuditionKeys() {
+        let keys = SettingsFile.wholeKeyMap(nil)
+        XCTAssertEqual(keys["audition_go"], KeyChord(" ", [.option]).hotkeyJSON)
+        XCTAssertEqual(keys["audition_preview"], KeyChord("v", [.option]).hotkeyJSON)
+    }
+
+    /// A settings file from before the audition keys, with Option-V on another action: that action keeps it,
+    /// Audition Preview gets none, Audition GO its default, and the import is not refused.
+    func testAnOlderFileWithOptionVOnAnotherActionStillBringsItsKeys() async throws {
+        let (rig, wc) = try await newWorkspace()
+        let url = tempURL("older.openlabsettings")
+        let optionV = #"{"key": "v", "modifiers": {"shift": false, "control": false, "alt": true, "command": false}}"#
+        try Data(#"{"openlab_settings": 1, "settings": {"hotkeys": {"pause_all": \#(optionV)}}}"#.utf8).write(to: url)
+        let sc = wc.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        sheet.setAll(true)
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(rig.store.model?.hotkey(.pauseAll), KeyChord("v", [.option]).hotkeyJSON)
+        XCTAssertNil(rig.store.model?.hotkey(.auditionPreview))
+        XCTAssertEqual(rig.store.model?.hotkey(.auditionGo), KeyChord(" ", [.option]).hotkeyJSON)
+    }
+
     func testDamagedTooLargeNewerAndOutOfRangeFilesAreRefusedOrDroppedWithAWarning() async throws {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow

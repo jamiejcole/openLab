@@ -12,9 +12,9 @@ final class ToolboxTests: XCTestCase {
     var app: AppController!
     var engine: TestEngine!
     var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
     var delegate: AppDelegate!
 
     override func setUp() async throws {
@@ -385,7 +385,7 @@ final class ToolboxTests: XCTestCase {
         let playing = try XCTUnwrap(added.first)
         await assertEventually("both cues are listed") { self.wc.cueList.roots.count == 2 }
         wc.cueList.selectAsUser([playing])
-        await app.perform(.startSelected, on: wc, cues: [playing])
+        await app.perform(.startSelected, on: wc, cues: [playing]).value
         try await engine.advance(seconds: 0.1)
         await sync()
         await assertEventually("the cue plays") { self.store.anyPlaying(in: [playing]) }

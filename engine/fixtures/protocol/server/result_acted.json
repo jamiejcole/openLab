@@ -1,0 +1,19 @@
+{
+  "type": "result",
+  "id": 66,
+  "ok": {
+    "data": {
+      "type": "acted",
+      "docs": [
+        {
+          "doc": 0,
+          "seq": 42
+        },
+        {
+          "doc": 2,
+          "seq": 7
+        }
+      ]
+    }
+  }
+}

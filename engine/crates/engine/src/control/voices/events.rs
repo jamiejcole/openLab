@@ -56,6 +56,12 @@ impl Voices {
                 }
             }
             Event::DevampIgnored { voice, .. } => {
+                // It leaves nothing: what it left before, it left to go on.
+                if let Some((id, _)) = self.resolve(voice)
+                    && let Some(r) = self.recs.get_mut(&id)
+                {
+                    r.devamp_stop = false;
+                }
                 if self.moved_devamp_answer(voice, None, fx) {
                     return;
                 }
@@ -160,7 +166,7 @@ impl Voices {
             edited
                 .and_then(|(p, master)| replan::replan_to(o, p.clone(), master, swap))
                 .or_else(|| move_plan(o, swap))
-                .map(|p| p.at_its_rate(o, swap))
+                .map(|p| p.at_its_rate(o, swap, o.scale))
         });
         // The run's length as `voice` now plays it, in the core's count (the moved run goes on
         // with it), so the end and an auto-follow keep their sample; none while what follows
@@ -223,12 +229,20 @@ impl Voices {
             return;
         };
         let (cue, run) = (r.cue, r.run);
+        // What its effects still hold rings on, whoever's its run is now.
+        if reason != FinishReason::Faulted {
+            self.begin_ring(voice, id);
+        }
+        let Some(r) = self.recs.get_mut(&id) else {
+            return;
+        };
         // A voice a seek moved from: its run is the moved voice's now, so how it ended is no
         // one's concern.
         if r.retired {
             self.remove(id);
             return;
         }
+        Self::ended_waiting(r, reason, fx);
         // The mixer dropped the voice because its render kept panicking: the cue breaks, also
         // when a resume that re-keyed it is still on its way.
         let faulted = reason == FinishReason::Faulted;
@@ -339,7 +353,7 @@ impl Voices {
     /// Whether a mixer event of `voice` could still mean anything here (a live record or an
     /// alias of one): an id this returns false for is never looked up again.
     pub fn knows(&self, voice: VoiceId) -> bool {
-        self.resolve(voice).is_some()
+        self.resolve(voice).is_some() || self.rings.contains_key(&voice)
     }
 
     /// The cue a mixer voice id belongs to (current or alias).
@@ -347,6 +361,7 @@ impl Voices {
         self.resolve(voice)
             .and_then(|(id, _)| self.recs.get(&id))
             .map(|r| r.cue)
+            .or_else(|| self.rings.get(&voice).map(|r| r.cue))
     }
 
     /// Started voices the mixer should be playing, with their start sample.
@@ -362,6 +377,7 @@ impl Voices {
     /// A voice no meter read ever listed was never taken by the mixer: its lost report was a
     /// rejection, so it fails (`voice_rejected`) rather than ends. `held`: as [`Self::finished`].
     pub fn lost(&mut self, id: VoiceId, at: SampleTime, held: Held<'_>, fx: &mut Effects) {
+        self.drop_ring(id);
         let Some(r) = self.recs.get(&id) else { return };
         if !matches!(r.phase, Phase::Playing) {
             return;
@@ -393,18 +409,48 @@ impl Voices {
         }
     }
 
-    /// When a stop dated `at` is sent to voice `id`. While the device is down (`floor`: the
-    /// first sample the mixer renders when it is back), `now` is a block past that sample, so
-    /// a stop dated `at` would let the voice play one more block after the outage: it is dated
-    /// on the floor instead, but never before the voice's own (re)start, which may itself be
-    /// queued after the floor.
+    /// When a stop or pause dated `at` reaches voice `id`: never before the voice's own start,
+    /// pause or resume ([`VoiceRec::began`]). The mixers' routing dates every command so
+    /// ([`super::super::outputs::Outputs::route`]); what is counted here goes by the same date.
+    ///
+    /// While the primary device is down (`floor`: the first sample the mixer renders when it is
+    /// back), `now` is a block past that sample, so a stop dated `at` would let the voice play
+    /// one more block after the outage: it is dated on the floor instead. A voice on another
+    /// device plays on meanwhile: its stop is dated `at`, as ever.
     pub fn stop_date(&self, id: VoiceId, at: SampleTime, floor: Option<SampleTime>) -> SampleTime {
-        let Some(floor) = floor else { return at };
-        let Some(r) = self.recs.get(&id) else {
-            return at;
+        let rec = self.recs.get(&id);
+        let on_primary = match rec {
+            Some(r) => r.on_primary,
+            // One that only rings started long before.
+            None => self.rings.get(&id).is_some_and(|ring| ring.on_primary),
         };
-        let earliest = floor.max(r.start_at).max(r.resumed_at.unwrap_or(0));
-        at.min(earliest)
+        let at = floor.filter(|_| on_primary).map_or(at, |f| at.min(f));
+        at.max(rec.map_or(0, VoiceRec::began))
+    }
+
+    /// Before the actions of one call are carried out: the cues it pauses are held on one sample,
+    /// though one of them has a voice whose start is still ahead. Paused each on its own, that one
+    /// would go on ahead of the others after the resume by as much.
+    pub fn hold_together<'a>(&mut self, actions: impl Iterator<Item = &'a Action>) {
+        let paused = actions.filter_map(|a| match a {
+            Action::PauseVoice { run, at, .. } => self.by_run.get(run).map(|id| (*id, *at)),
+            _ => None,
+        });
+        self.hold = paused
+            .filter_map(|(id, at)| {
+                let began = self.recs.get(&self.sounding_for(id))?.began();
+                (began > at).then_some(began)
+            })
+            .max()
+            .unwrap_or(0);
+    }
+
+    /// The voice that sounds for record `id`: the one it waits to take over from, or its own.
+    pub(super) fn sounding_for(&self, id: VoiceId) -> VoiceId {
+        (self.recs.get(&id))
+            .and_then(|r| r.replaces)
+            .filter(|o| self.recs.contains_key(o))
+            .unwrap_or(id)
     }
 
     /// The mixer disabled patch slot `slot` after repeated faults: every voice playing through
@@ -416,7 +462,7 @@ impl Voices {
             .iter()
             .filter(|(_, r)| matches!(r.phase, Phase::Playing) && r.slot == Some(slot))
             .map(|(&id, r)| {
-                let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+                let at = now.max(r.began());
                 (id, r.prev_id, at)
             })
             .collect();
@@ -430,6 +476,11 @@ impl Voices {
             // A fault fails the run whoever holds it: its record always goes.
             self.finished(id, at, FinishReason::Faulted, &|_, _| false, fx);
         }
+        let ringing = self.rings.iter().filter(|(_, r)| r.slots.contains(&slot));
+        fx.commands.extend(ringing.map(|(&voice, _)| {
+            let fade = Fade::NONE;
+            (now, CommandKind::StopVoice { voice, fade })
+        }));
     }
 }
 

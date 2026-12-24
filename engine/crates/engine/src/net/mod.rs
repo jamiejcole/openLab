@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! The network layer: a tokio runtime with two threads that serves the
-//! UI protocol over WebSocket on `127.0.0.1`. It talks to the control thread
+//! UI protocol over WebSocket on `127.0.0.1`, and the collaboration link ([`collab`]) on a
+//! thread of its own. It talks to the control thread
 //! only through the control inbox (`Inbox::Client`, one reply channel per connection; `Inbox::Log`)
 //! and the outbound broadcast channel; it never touches the workspace.
 
+pub mod collab;
+mod gated;
 mod hub;
 pub use hub::TapSlot;
 mod liveness;
+mod order;
 mod osc;
 mod osc_mirror;
 mod refusals;

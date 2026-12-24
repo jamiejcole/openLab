@@ -175,8 +175,11 @@ extension InspectorViewController {
         else { return }
         let problems = store.problems[id] ?? []
         guard (store.cueStates[id]?.state ?? (problems.isEmpty ? .idle : .broken)) != .broken else { return }
+        if store.refuses(store.controlRefusal) { return }
+        let answer = store.press(.seek(cue: id, position: position))
         Task { [store] in
-            if case .failure(let e) = await store.transport(.seek(cue: id, position: position)) {
+            if case .failure(let e)? = await answer.value {
+                if store.isRemote { return store.tellRefusal(e) }
                 _ = store.receive(.log(.warn, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
             }
         }

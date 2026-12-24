@@ -24,6 +24,7 @@ impl Control {
         self.eng.last_tick_stalled = rendered == self.eng.last_tick_rendered;
         self.eng.last_tick_rendered = rendered;
         self.poll_device();
+        self.guests_tick();
         self.inputs_tick();
         // MIDI left over from a busy turn (or with its wake still on the way).
         if self.midi_waiting() {
@@ -31,10 +32,12 @@ impl Control {
         }
         self.open_outputs();
         self.route_mixer_events();
+        self.route_effect_events();
         self.watch_tick();
         self.begin_meter_round();
         let moved_before = self.moves_taken_up();
         self.eng.read_local_time();
+        self.fit_effects();
         self.each_doc(|cx| cx.tick());
         self.sync_osc_listeners();
         self.clear_left_autosaves();
@@ -50,7 +53,8 @@ impl Control {
         self.probe_watchdog();
         self.waveform_watchdog();
         self.hand_out_freed_slots();
-        self.eng.check_stalled_read();
+        self.check_stalled_read();
+        self.check_stalled_template();
         self.eng.check_stalled_save();
         self.eng.poll_clears();
         self.poll_orphan_saves();
@@ -58,7 +62,10 @@ impl Control {
         self.eng.resend_closed();
         self.publish_workspaces();
         self.sync_stages();
-        self.each_doc(|cx| cx.fonts_tick());
+        self.each_doc(|cx| {
+            cx.sync_audition_stages();
+            cx.fonts_tick();
+        });
         self.eng.stages_alive();
         self.eng.answer_late_stand_backs();
         let gone = self.eng.prune_pictures();
@@ -68,6 +75,7 @@ impl Control {
             self.reprime();
         }
         self.eng.picture_clock(false);
+        self.eng.audition_pictures_tick();
         self.eng.flush_report_lines();
         self.push_video_outputs();
         let awake = self
@@ -277,6 +285,7 @@ impl Control {
         let sum = |f: fn(&openlab_audio::MixerController) -> u64| -> u64 {
             eng.outputs.iter().map(|(_, o)| f(&o.mixer)).sum()
         };
+        let effects = sum(openlab_audio::MixerController::faulted_effects);
         let (dropped, faults, faulted, stages) = (
             sum(openlab_audio::MixerController::dropped_events),
             sum(openlab_audio::MixerController::faults),
@@ -297,11 +306,35 @@ impl Control {
                 format!("audio engine fault: {faults} block(s) replaced with silence"),
             );
         }
+        if effects > eng.seen.faulted_effects {
+            eng.seen.faulted_effects = effects;
+            eng.log(
+                LogLevel::Error,
+                format!(
+                    "audio engine fault: {effects} cue(s) or output(s) lost their effects and played on"
+                ),
+            );
+        }
         if faulted > eng.seen.faulted_voices {
             eng.seen.faulted_voices = faulted;
             eng.log(
                 LogLevel::Error,
                 format!("audio engine fault: {faulted} voice(s) dropped after repeated faults"),
+            );
+        }
+        let strays = eng
+            .outputs
+            .iter()
+            .map(|(_, o)| o.mixer.stray_voices())
+            .sum();
+        if strays > eng.seen.stray_voices {
+            eng.seen.stray_voices = strays;
+            eng.log(
+                LogLevel::Error,
+                format!(
+                    "audio engine fault: {strays} voice(s) no cue owned any more were still \
+                     playing at a hard stop; they were stopped"
+                ),
             );
         }
         // Reports counted at the previous check have been drained by now (the mixer counts a
@@ -377,7 +410,10 @@ impl DocCx<'_> {
     /// This doc's part of a wake ([`Control::tick`]).
     fn tick(&mut self) {
         let now = self.now();
-        self.picture_failures(now);
+        for fx in self.picture_failures() {
+            self.follow(fx, now);
+        }
+        self.end_failed_audition_pictures(now);
         self.flush_media(now);
         let mut fx = Effects::default();
         let muted = self.eng.timecode_disabled();
@@ -389,12 +425,23 @@ impl DocCx<'_> {
         self.part_mixed_pairs(&mut fx);
         // The mixer's events of this doc's voices, routed here by the engine this wake.
         let mut events = std::mem::take(&mut self.doc.events);
+        let mut of_auditions = Vec::new();
         for e in events.drain(..) {
+            if event_voice(&e).is_some_and(|v| self.doc.auditions.knows(v)) {
+                of_auditions.push(e);
+                continue;
+            }
             let model = &self.doc.model;
             let held = |cue, run| model.holds_run(cue, run);
             self.doc.voices.event(e, &held, &mut fx);
         }
         self.doc.events = events;
+        {
+            let model = &self.doc.model;
+            let held = |cue, run| model.holds_run(cue, run);
+            let rendered = self.eng.rendered();
+            (self.doc.voices).settle_rings(&self.eng.ringing, rendered, &held, &mut fx);
+        }
         // A cue broken meanwhile (its picture failed) was told why: its sound's end adds no
         // notice.
         let engine = self.doc.model.engine();
@@ -409,12 +456,16 @@ impl DocCx<'_> {
         self.expire_held_pictures(now, hold, &mut fx);
         self.start_waiting_pictures(now, &mut fx);
         self.follow_late_hand_overs(now, &mut fx);
+        self.follow_held_glides(now, &mut fx);
         self.start_seeks(now, &mut fx);
+        self.step_effects(now, &mut fx);
         let outputs = &self.eng.outputs;
         self.doc.voices.note_drifts(|v| outputs.drift(v));
         self.follow_paces(now, &mut fx);
         self.follow_sound_clocks(now, &mut fx);
+        self.tell_effects_not_drawn(&mut fx);
         self.follow(fx, now);
+        self.auditions_tick(of_auditions, (start_limit, hold), now);
         self.flush_underruns();
         // A move to another device given up on a slow disk is tried again when due.
         if self.doc.voices.take_due_moves(now) {
@@ -431,6 +482,7 @@ impl DocCx<'_> {
         self.doc.net.tick(now);
         self.note_lookup_limit();
         self.deliver_deferred(now);
+        self.tails(now);
         self.wall_clock_triggers(now);
         self.timecode_inputs(now);
         if self.doc.model.engine().is_due(now) {
@@ -459,10 +511,7 @@ impl DocCx<'_> {
     fn reclaim_slots(&mut self, now: SampleTime) {
         let doc = self.doc.id;
         if !self.eng.patches.has_retired(doc)
-            || !self
-                .eng
-                .patches
-                .reclaimable(doc, &self.doc.voices.slots_in_use())
+            || !self.eng.patches.reclaimable(doc, &self.busy_slots())
         {
             return;
         }

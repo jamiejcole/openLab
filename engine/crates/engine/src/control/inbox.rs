@@ -68,6 +68,14 @@ pub enum Inbox {
         message: ClientMessage,
         reply: ReplyTx,
     },
+    /// One Override Controls switch set over OSC (`/overrides/...`), answered on `reply` as a
+    /// request is.
+    Override {
+        id: openlab_core::protocol::RequestId,
+        switch: crate::osc::OverrideSwitch,
+        enabled: bool,
+        reply: ReplyTx,
+    },
     /// A probe worker's answer (internal feedback), for the doc whose catalog asked: the loop
     /// drops it if that doc has closed since.
     Probe(super::DocId, ProbeAnswer),
@@ -91,6 +99,13 @@ pub enum Inbox {
         ticket: u64,
         partial: Arc<WaveformPartial>,
     },
+    /// The effect chain doc `doc` asked for as `ticket` (internal feedback). Dropped when nobody
+    /// waits for it any more.
+    Chain {
+        doc: super::DocId,
+        ticket: u64,
+        chain: super::chain_builder::BuiltChain,
+    },
     /// The document worker's answer to an open or a recovery scan (internal feedback).
     /// One read runs at a time engine-wide, so its ticket names
     /// the request, and the request the doc.
@@ -98,6 +113,8 @@ pub enum Inbox {
     /// A copy of media into a show folder is done (internal feedback); one runs at a time, so
     /// its ticket names it.
     Copy(super::copy_media::CopyAnswer),
+    /// The templates thread's answer.
+    Template(super::templates::TemplateAnswer),
     /// The media watch's findings (internal feedback). One
     /// watch serves every doc: its events name files, and the loop hands each to the docs that
     /// watch it.
@@ -132,6 +149,8 @@ pub enum Inbox {
     Input(super::inputs::InputAnswer),
     /// The stage host supervisor's report (video output).
     Stage(crate::stage::StageEvent),
+    /// The same of the auditions' stage host (PB-09), and which of its supervisors said it.
+    AuditionStage(u64, crate::stage::StageEvent),
     /// An app connection (one bound to no workspace) said `hello`, naming its process `pid` if it
     /// gave one: the stages are up again if they were down for want of an app, and a click on a
     /// stage brings that app forward.
@@ -140,6 +159,20 @@ pub enum Inbox {
     /// with the app, and every stage's window comes down until an app connects again (cues play
     /// on unseen).
     AppsGone,
+    /// From another computer joined to a show here, or asking to join: queued as it comes and
+    /// acted on at the next tick (`guests`).
+    Guest(super::guests::GuestMail),
+    /// From the relay of other computers' shows.
+    Hosts(super::hosts::HostMail),
+    /// A request about this computer on a connection bound to another computer's show: carried
+    /// out if it is one of the app-scope ones, and `host_only` otherwise.
+    BesideRemote {
+        message: ClientMessage,
+        reply: ReplyTx,
+    },
+    /// What an OSC listener sends, whichever of the others it is: the loop handles it after
+    /// everything that is not OSC (`runner`), in the order it was sent.
+    Osc(Box<Inbox>),
     /// Stop the control loop.
     Shutdown,
 }
@@ -151,6 +184,8 @@ pub enum ProbeAnswer {
         key: String,
         ticket: u64,
         result: Result<(PathBuf, Probed), MediaError>,
+        /// The file at the path as the probe began, if it could be told.
+        file: Option<super::watch::Fingerprint>,
     },
     Preloaded {
         key: String,

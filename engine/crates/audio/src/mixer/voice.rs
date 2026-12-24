@@ -6,12 +6,14 @@
 use crate::fade_shape::FadeShape;
 use crate::gain::{Curve, CurveRamp, DbParam, Fade, MAX_GAIN, Param, ramp_value, sanitize_gain};
 use crate::meter::{Meters, next_epoch};
-use crate::plan::{Plays, Slice, StreamLink};
+use crate::plan::{Plays, Slice, StreamLink, slice_loops};
 
+use super::inserts::Inserts;
+use super::outputs::Shut;
 use super::render::deinterleave;
 use super::{
-    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SLIP_EVERY,
-    SLIP_LEAST_SEGMENT, SampleTime, VoiceId, VoiceStart,
+    AdmittedEffects, EffectEvent, Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox,
+    SLIP_EVERY, SLIP_LEAST_SEGMENT, SampleTime, VoiceId, VoiceStart,
 };
 
 pub(super) enum ReadOutcome {
@@ -344,7 +346,7 @@ pub(super) struct Voice {
     /// See [`Glide`].
     pub(super) glide: Option<Glide>,
     /// The de-zipper length: a moved end's glide.
-    dezip: u64,
+    pub(super) dezip: u64,
     /// Playing the start of a loop exit's continuation from its exit buffer (see
     /// [`StreamLink`]): entry it was made for, and frames of it played.
     exit: Option<(usize, usize)>,
@@ -367,6 +369,20 @@ pub(super) struct Voice {
     pub(super) duck_cap: Param,
     pub(super) stop: Param,
     pub(super) stop_end: Option<SampleTime>,
+    /// See [`super::EffectCommand::Release`]: like `stop`, but on what goes into the effects.
+    pub(super) release: Param,
+    pub(super) release_end: Option<SampleTime>,
+    /// Frames it still waits for its effects without a sound ([`VoiceStart::effects_within`]):
+    /// `declick` is 0 meanwhile.
+    pub(super) waits: u64,
+    /// Its effects came in after such a wait, and nothing went through them yet.
+    pub(super) fresh_fx: bool,
+    pub(super) fx: Inserts,
+    /// Its sound is over and it was reported finished (`start` is gone): only its effects
+    /// ring, since this sample.
+    pub(super) ringing: Option<SampleTime>,
+    /// What the effects cost when it began to ring ([`super::inserts::EffectLoad`]).
+    ring_cost: u64,
     /// One per cue output of the mixer; the first `width` are the voice's.
     pub(super) cue_out: Vec<Param>,
     /// Row-major `[input][cue output]`, a row per input as wide as `cue_out`.
@@ -397,11 +413,21 @@ pub(super) struct Voice {
     pub(super) slip_gap: u64,
     /// Not yet rendered: gain sets apply without de-zipper.
     pub(super) fresh: bool,
+    /// Resumed from silence (its tails and effects over) and not rendered since: nothing is heard, so
+    /// a gain set with no fade of its own is there at once, as on its start sample.
+    pub(super) hushed: bool,
+    /// Whose it is ([`VoiceStart::show`]), and the send order of its start.
+    pub(super) show: u64,
+    pub(super) sent: u64,
+    /// The cue outputs it is kept from in this segment ([`super::Patch::shut_to`]).
+    pub(super) shut: Shut,
     pub(super) underrunning: bool,
     /// Frames missed to underruns and not yet told (`Event::UnderrunEnded`).
     pub(super) missed: u64,
     /// `Some` while paused; then nothing is read and no gain advances.
     pub(super) paused: Option<Paused>,
+    /// Its end was moved behind where it is paused: over on the resume unless it moves on again.
+    over: bool,
     /// Declick gain: ramps up from silence on resume, 1.0 otherwise.
     pub(super) declick: Param,
     /// See [`Move`].
@@ -479,6 +505,13 @@ impl Voice {
             duck_cap: Param::new(MAX_GAIN),
             stop: Param::new(1.0),
             stop_end: None,
+            release: Param::new(1.0),
+            release_end: None,
+            waits: 0,
+            fresh_fx: false,
+            fx: Inserts::new(),
+            ringing: None,
+            ring_cost: 0,
             cue_out: vec![Param::new(0.0); outputs],
             xp: vec![Param::new(0.0); max_channels * outputs],
             in_gain: vec![Param::new(1.0); max_channels],
@@ -491,9 +524,14 @@ impl Voice {
             slip: 0,
             slip_gap: 0,
             fresh: false,
+            hushed: false,
+            show: 0,
+            sent: 0,
+            shut: Shut::default(),
             underrunning: false,
             missed: 0,
             paused: None,
+            over: false,
             declick: Param::new(1.0),
             moving: None,
             next_patch: None,
@@ -512,7 +550,7 @@ impl Voice {
     }
 
     pub(super) fn is_active(&self) -> bool {
-        self.start.is_some()
+        self.start.is_some() || self.ringing.is_some()
     }
 
     fn has_slices(&self) -> bool {
@@ -580,6 +618,17 @@ impl Voice {
         self.tail = tail;
     }
 
+    /// Nothing more of it plays: the current play is its last, no entry follows, and it is
+    /// over. Truncating keeps the table's memory: nothing is freed on the audio thread.
+    fn end_here(&mut self) {
+        self.over = false;
+        self.left = 0;
+        self.plays_left = Some(0);
+        if let Some(s) = self.start.as_mut() {
+            s.slices.truncate(self.entry.saturating_add(1));
+        }
+    }
+
     /// Its cue's end moved while it plays ([`CommandKind::EndAt`]): entry `k` becomes the
     /// table's last, `frames` long, and the voice ends where it reaches that (on its next frame
     /// if it is there already, so a paused voice ends when it resumes); `frames` 0 ends it on
@@ -612,6 +661,12 @@ impl Voice {
         };
         let played_in = cur.frames.saturating_sub(self.left);
         let past = frames == 0 || self.entry > k || (self.entry == k && played_in >= frames);
+        // Paused, the end may move on again before the resume: the voice keeps its place (and
+        // the fades of its tail) and is over only if the end is still behind it then.
+        self.over = past && self.paused.is_some() && frames > 0 && self.entry == k;
+        if self.over {
+            return;
+        }
         let keep = if past { self.entry } else { k };
         if let Some(s) = self.start.as_mut() {
             // Truncating keeps the table's memory: nothing is freed on the audio thread.
@@ -621,9 +676,7 @@ impl Voice {
             }
         }
         if past {
-            // Nothing more of it plays: the current play is its last, and it is over.
-            self.left = 0;
-            self.plays_left = Some(0);
+            self.end_here();
             self.devamp = None;
         } else if self.entry == k {
             self.left = frames - played_in;
@@ -709,6 +762,11 @@ impl Voice {
         self.paused.is_some_and(|p| p.done >= p.len) && self.xdone >= self.xlen
     }
 
+    /// [`Self::tail_over`], and nothing rings in its effects either.
+    pub(super) fn silent(&self) -> bool {
+        self.tail_over() && (self.fx.idle || !self.fx.active())
+    }
+
     /// Its source is a live input's ring (see [`VoiceStart::live`]).
     pub(super) fn is_live(&self) -> bool {
         self.start.as_ref().is_some_and(|s| s.live)
@@ -749,6 +807,7 @@ impl Voice {
         self.epoch = next_epoch(self.epoch);
         meters.assign(self.slot, s.voice, self.epoch, true);
         self.id = s.voice;
+        self.show = s.show;
         self.channels = usize::from(s.channels);
         self.patch = usize::from(s.patch);
         self.skip = s.skip_frames;
@@ -771,6 +830,8 @@ impl Voice {
         self.duck_cap.set(MAX_GAIN);
         self.stop.set(1.0);
         self.stop_end = None;
+        self.release.set(1.0);
+        self.release_end = None;
         self.slip = 0;
         self.slip_gap = 0;
         // The start routes its first `width` cue outputs; the rest start silent (gain 0, no
@@ -809,10 +870,18 @@ impl Voice {
         self.used = width.max(trims);
         meters.widen(self.slot, width);
         self.fresh = true;
+        self.hushed = false;
         self.underrunning = false;
         self.missed = 0;
         self.paused = None;
-        self.declick.set(1.0);
+        self.over = false;
+        self.waits = if s.effects.is_none() {
+            s.effects_within
+        } else {
+            0
+        };
+        self.fresh_fx = false;
+        self.declick.set(if self.waits > 0 { 0.0 } else { 1.0 });
         (self.xdone, self.xlen) = (0, 0);
         self.moving = None;
         self.next_patch = None;
@@ -965,7 +1034,7 @@ impl Voice {
     }
 
     /// Arms a devamp at the end of the current play (CT-16), also while an earlier devamp's
-    /// loop exit is still playing. Ignored without a slice table, while a different devamp is
+    /// loop exit is still playing. Ignored without a slice table, in a slice that does not loop, while a different devamp is
     /// pending, or when continuing out of a loop has no link.
     pub(super) fn request_devamp(&mut self, stop: bool, t: SampleTime, outbox: &mut Outbox) {
         let ignored = Event::DevampIgnored {
@@ -984,6 +1053,14 @@ impl Voice {
             } else {
                 outbox.emit(ignored);
             }
+            return;
+        }
+        // Only a slice that loops is left, in any of its passes (QLab: a devamp of anything
+        // else does nothing).
+        let rest_of_loop = self.entry == 0 && self.start.as_ref().is_some_and(|s| s.in_loop);
+        let table = self.start.as_ref().map_or(&[][..], |s| &s.slices);
+        if !rest_of_loop && !slice_loops(table, self.entry) {
+            outbox.emit(ignored);
             return;
         }
         let more_plays = self.plays_left != Some(0)
@@ -1049,9 +1126,10 @@ impl Voice {
     /// Gains, fades and the stop fade freeze where they are. What is left of the tails earlier
     /// resumes cut short fades on.
     pub(super) fn pause(&mut self, t: SampleTime, dezip: usize) {
-        if self.paused.is_some() {
+        if self.paused.is_some() || self.ringing.is_some() {
             return;
         }
+        self.fx.idle = self.fresh;
         let len = if self.fresh {
             0
         } else {
@@ -1157,7 +1235,7 @@ impl Voice {
         if to == self.patch {
             return;
         }
-        let silent = self.fresh || self.tail_over();
+        let silent = self.fresh || self.silent();
         if !silent && len > 0 {
             self.moving = Some(Move {
                 from: self.patch,
@@ -1197,12 +1275,12 @@ impl Voice {
         scratch: &mut [f32],
         outbox: &mut Outbox,
     ) {
-        let Some(p) = self.paused.take() else {
+        let silent = self.silent();
+        let Some(p) = self.end_pause(t) else {
             return;
         };
-        self.stop_end = self
-            .stop_end
-            .map(|e| e.saturating_add(t.saturating_sub(p.at)));
+        self.hushed |= silent;
+        self.fx.resume(dezip);
         // Nothing heard yet, or resumed on the pause sample before any of the tail played: the
         // voice simply carries on. Otherwise fade in, crossfading with what is left of the tail.
         if p.heard && (p.done > 0 || p.len == 0) {
@@ -1210,7 +1288,9 @@ impl Voice {
                 self.keep_tail(p, block, scratch);
             }
             self.declick.set(0.0);
-            self.declick.ramp_to(1.0, dezip, Curve::Linear);
+            if self.waits == 0 {
+                self.declick.ramp_to(1.0, dezip, Curve::Linear);
+            }
         }
         if id != self.id {
             // Peaks so far belong to the old id; from here on they are the new id's.
@@ -1224,6 +1304,11 @@ impl Voice {
         if let Some(s) = self.start.as_mut() {
             s.voice = id;
         }
+        // A devamp asked for while paused is still answered: it leaves here, where it ends.
+        if self.over {
+            self.end_here();
+            self.retail();
+        }
         // Answers requests made while paused. A devamp answered before the pause is not
         // announced again: the cue engine re-sends it for the resumed id and gets its answer.
         if std::mem::take(&mut self.devamp_due) && self.devamp.is_some() {
@@ -1232,6 +1317,151 @@ impl Voice {
                 at: t.saturating_add(self.left),
             });
         }
+    }
+
+    /// Ends the pause on sample `t`: everything timed in samples moves by the time it took.
+    fn end_pause(&mut self, t: SampleTime) -> Option<Paused> {
+        let p = self.paused.take()?;
+        let paused = t.saturating_sub(p.at);
+        for end in [&mut self.stop_end, &mut self.release_end] {
+            *end = end.map(|e| e.saturating_add(paused));
+        }
+        Some(p)
+    }
+
+    /// A paused voice whose effects still sound is stopped on sample `t`: it is over, and they ring
+    /// on (with what is left of its declick tail). `scratch` holds `block` frames.
+    pub(super) fn stop_paused(
+        &mut self,
+        t: SampleTime,
+        block: usize,
+        scratch: &mut [f32],
+        outbox: &mut Outbox,
+    ) {
+        let Some(p) = self.end_pause(t) else {
+            return;
+        };
+        if p.done < p.len {
+            self.keep_tail(p, block, scratch);
+        }
+        self.ring(t, FinishReason::Stopped, outbox);
+    }
+
+    /// The voice's sound is over on sample `at`, but its effects ring on. It is finished for all but
+    /// them: its start goes back, so its stream or input is let go.
+    pub(super) fn ring(&mut self, at: SampleTime, reason: FinishReason, outbox: &mut Outbox) {
+        let Some(start) = self.start.take() else {
+            return;
+        };
+        self.ringing = Some(at);
+        self.release_end = None;
+        // Declick tails that still sound do so at the level the release had.
+        let released = self.release.current();
+        self.release.set(released);
+        (self.missed, self.underrunning) = (0, false);
+        self.fx.ring(outbox);
+        self.ring_cost = self.fx.cost();
+        let load = &outbox.shared.effects;
+        load.ring(self.slot, self.id, self.ring_cost);
+        outbox.give_back(start);
+        outbox.emit(Event::VoiceFinished {
+            voice: self.id,
+            at,
+            reason,
+        });
+    }
+
+    /// Whether something has stopped it already: it is fading out, or ends with its pause's tail.
+    fn stopping(&self) -> bool {
+        self.stop_end.is_some()
+            || self.release_end.is_some()
+            || self.paused.is_some_and(|p| p.stopped)
+    }
+
+    /// Stops it on sample `t` as [`super::CommandKind::StopVoice`] says. `scratch` holds `block`
+    /// frames.
+    pub(super) fn stop(
+        &mut self,
+        t: SampleTime,
+        fade: Fade,
+        dezip: u64,
+        block: usize,
+        scratch: &mut [f32],
+        outbox: &mut Outbox,
+    ) {
+        let silent = self.silent();
+        if self.paused.is_some() && !silent && self.fx.active() {
+            // Its echoes still sound: they fade out, with the declick at least.
+            self.stop_paused(t, block, scratch, outbox);
+            self.hush(t, Fade::new(fade.frames.max(dezip), fade.curve));
+        } else if let Some(p) = self.paused.as_mut().filter(|_| !silent) {
+            // Still fading out: any stop, faded or not, ends the voice with its
+            // tail, the fade it is already making.
+            p.stopped = true;
+        } else if fade.frames == 0 || self.paused.is_some() {
+            // A paused voice past its tail is silent already.
+            self.finish(t, FinishReason::Stopped, outbox);
+        } else {
+            self.hush(t, fade);
+        }
+    }
+
+    /// [`super::CommandKind::StopShow`] on sample `t`: cut, and whether nothing had stopped it
+    /// before.
+    pub(super) fn sweep(
+        &mut self,
+        t: SampleTime,
+        dezip: u64,
+        block: usize,
+        scratch: &mut [f32],
+        outbox: &mut Outbox,
+    ) -> bool {
+        let stray = !self.stopping();
+        self.stop(t, Fade::NONE, dezip, block, scratch, outbox);
+        stray
+    }
+
+    /// Whether it is over by sample `t`, being faded out already.
+    pub(super) fn gone_by(&self, t: SampleTime) -> bool {
+        self.stop_end.is_some_and(|e| e <= t)
+    }
+
+    /// Plays through `effects` from sample `t` on ([`super::EffectCommand::Replace`]).
+    pub(super) fn take_effects(
+        &mut self,
+        effects: Option<Box<AdmittedEffects>>,
+        t: SampleTime,
+        dezip: u64,
+        outbox: &mut Outbox,
+    ) {
+        let waited = self.waits > 0;
+        let silent = self.fresh || waited || self.silent();
+        if waited {
+            self.waits = 0;
+            if self.fresh {
+                self.declick.set(1.0);
+            } else {
+                self.declick.ramp_to(1.0, dezip, Curve::Linear);
+                self.fresh_fx = true;
+            }
+        }
+        if self.paused.is_some() && silent {
+            // New effects hold nothing until it resumes.
+            self.fx.idle = true;
+        }
+        let fits = self
+            .fx
+            .replace(effects, self.channels, silent, dezip, outbox);
+        if !fits {
+            outbox.effects_faulted(self.id, t);
+        }
+    }
+
+    /// Fades out what is heard over `frames` from sample `t`; the voice ends there, and nothing of it
+    /// rings on.
+    pub(super) fn hush(&mut self, t: SampleTime, fade: Fade) {
+        self.stop.ramp_to(0.0, fade.frames, fade.curve);
+        self.stop_end = Some(t.saturating_add(fade.frames));
     }
 
     /// How many frames this segment of `len` output frames slips (see
@@ -1395,8 +1625,10 @@ impl Voice {
             return Step::End;
         };
         let voice = self.id;
-        // Voices without a slice table report only VoiceFinished.
-        let events = self.has_slices();
+        // Voices without a slice table report only VoiceFinished, and a guest's no slices and
+        // loops: a short loop's would crowd the others' events out of the queue.
+        let guest = self.start.as_ref().is_some_and(|s| s.guest);
+        let events = self.has_slices() && !guest;
         let mut emit = |e: Event| {
             if events {
                 outbox.emit(e);
@@ -1812,13 +2044,27 @@ impl Voice {
         }
     }
 
+    /// The voice ends for good on sample `at`, whatever its effects still hold. One that was only
+    /// ringing was reported finished before, so its tail's end is told instead.
     pub(super) fn finish(&mut self, at: SampleTime, reason: FinishReason, outbox: &mut Outbox) {
         self.paused = None;
-        if let Some(start) = self.start.take() {
-            // Its last peaks are read once more under its own id (same epoch, now inactive).
-            let meters = &outbox.shared.meters;
-            meters.flush_voice(self.slot, self.epoch, &mut self.meter);
-            meters.assign(self.slot, self.id, self.epoch, false);
+        let ringing = self.ringing.take().is_some();
+        let start = self.start.take();
+        if !ringing && start.is_none() {
+            return;
+        }
+        // Its last peaks are read once more under its own id (same epoch, now inactive).
+        let meters = &outbox.shared.meters;
+        meters.flush_voice(self.slot, self.epoch, &mut self.meter);
+        meters.assign(self.slot, self.id, self.epoch, false);
+        if ringing {
+            // Before its effects go back: once freed they no longer count as held, and counted as
+            // making way as well they would be free twice.
+            outbox.shared.effects.quiet(self.slot, self.ring_cost);
+            outbox.emit_effect(EffectEvent::TailEnded { voice: self.id, at });
+        }
+        self.fx.clear(outbox);
+        if let Some(start) = start {
             outbox.give_back(start);
             outbox.emit(Event::VoiceFinished {
                 voice: self.id,

@@ -102,7 +102,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let cue = chosen.first();
     let video = matches!(cue.kind, CueKind::Video { .. });
     let text = matches!(cue.kind, CueKind::Text { .. });
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let labels = labels_width(ui);
     let whole = ui.max_rect();
     // A Mic cue has no file: its input rows, then its output patch, which may be none (QLab 5
@@ -451,7 +451,9 @@ fn open_monitor(view: &mut View<'_>, stage: StageId) {
 
 /// Opens the stage's editor.
 fn edit_stage(view: &mut View<'_>, stage: StageId) {
-    view.win.settings.open_stage(stage);
+    if !view.refuses_settings() {
+        view.win.settings.open_stage(stage);
+    }
 }
 
 fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, labels: f32) {
@@ -514,7 +516,10 @@ fn patch_row(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, video: bool, 
             .add_enabled_ui(shared.is_some(), |ui| edit.show(ui))
             .inner
             .clicked();
-        if clicked && let Some(id) = shared {
+        if clicked
+            && let Some(id) = shared
+            && !view.refuses_settings()
+        {
             view.win.settings.open_patch(id);
         }
     });

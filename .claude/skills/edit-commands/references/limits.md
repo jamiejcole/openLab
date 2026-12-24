@@ -11,6 +11,7 @@ Rule for all limits: they apply to the **value being set only**. Load keeps an o
 | Cue notes | 64 KiB (`MAX_CUE_NOTES_BYTES`, the bound on a Network string argument); free text, newlines allowed | `InvalidCue`, `TooLarge { field: "notes" }` | `TooLarge` warning |
 | Network cue address | 64 KiB | `InvalidMessage(reason)`; on add/paste/kind change `InvalidCue` (`TooLarge`) | `TooLarge` warning; cue shows broken (`network_message_invalid`) |
 | Network cue arguments | 1024 arguments; each string argument 64 KiB; no non-finite float (JSON cannot hold one) | as above | as above |
+| Effects (`effects.rs`) | 8 in one list of a cue (a Video cue has two: sound and picture), 4 on an output of a patch; one openLab does not have: `state` of a plug-in 256 KiB, 272 KiB whole, 16 levels deep | `InvalidCue` or `InvalidModel` (`Effect`) | extras removed; a long one kept (`TooLarge`), a deep one cut |
 | OSC passcode (via command) | 1 to 32 ASCII digits; at most 16 rows | `InvalidValue(&'static str)` (the table is not changed); a bad index is `IndexOutOfRange` | a show file may hold other text; kept with a warning |
 | Network patch port (new or changed value) | 1 to 65535 | `InvalidValue` | port 0 accepted at load |
 | Patch outputs / `channel_count` | 1 to 128 (`MAX_CUE_OUTPUTS`) | `channel_count` edit: `InvalidValue`; `AddPatch` or outputs edit with 0 or over 128: `InvalidModel` carrying `PatchChannelCount`; a bad output index: `PatchOutputOutOfRange` | per `docs/file-format.md` |

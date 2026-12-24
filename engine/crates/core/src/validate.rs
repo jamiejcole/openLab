@@ -12,6 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
+use crate::audition::AuditionRow;
 use crate::cart::{
     CartGrid, CartPosition, MAX_CART_CUES, MAX_CART_SIZE, MIN_CART_SIZE, allowed_in_cart,
 };
@@ -23,6 +24,7 @@ use crate::cue::{
     MAX_SLICE_MARKERS, MAX_TIME, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscArg, PlayCount,
     SILENCE_DB, SliceMarker,
 };
+use crate::effects::{EffectIssue, Effects, EffectsOf, Medium, repair_pairs};
 use crate::limits::{fade_holds_levels, group_ids};
 use crate::model::{
     CueId, CueList, CueListId, NetworkPatchId, OutputPatch, PatchCrosspoint, PatchId, PatchOutput,
@@ -32,6 +34,7 @@ use crate::network::MAX_HOST_BYTES;
 use crate::osc_access::{
     MAX_OSC_PASSCODE_BYTES, MAX_OSC_PASSCODES, OscAccess, is_valid_new_passcode,
 };
+use crate::picture::BlendMode;
 use crate::tree::walk_mut;
 use crate::video::{
     MAX_REGIONS, MAX_ROUTE_PIXELS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGE_PIXELS, MAX_STAGES,
@@ -234,6 +237,9 @@ pub enum IssueKind {
     /// The open cue (`open`) or the close cue of the settings was turned off: it named a cue the
     /// workspace does not have (`missing`; the id was cleared too) or was ticked without a cue.
     StartCueOff { open: bool, missing: bool },
+    /// The audition output `row` named a patch or stage the workspace does not have: it was set
+    /// to no output.
+    AuditionOutputMissing { row: AuditionRow },
     /// A cart held a Group cue or more cues than its largest grid has tiles: it opened as a cue
     /// list, its cues kept.
     CartOpenedAsList { list: CueListId },
@@ -327,6 +333,26 @@ pub enum IssueKind {
     /// bound of `limit` (bytes; entries for `args`): kept as it is, since load never refuses a
     /// show; an edit cannot put such a value in a cue.
     TooLarge { field: &'static str, limit: usize },
+    /// Something about the effects of the cue, or of `patch`.
+    Effect {
+        patch: Option<PatchId>,
+        issue: EffectIssue,
+    },
+}
+
+impl IssueKind {
+    /// Reports a state the model holds on purpose (routing beyond a patch's outputs, an effect
+    /// openLab does not have): nothing is repaired, and no edit is refused for it.
+    pub(crate) fn is_kept_state(&self) -> bool {
+        matches!(
+            self,
+            Self::UnpatchedOutputs { .. }
+                | Self::Effect {
+                    issue: EffectIssue::Missing { .. },
+                    ..
+                }
+        )
+    }
 }
 
 /// A field as the operator knows it, and whether the words take a plural verb.
@@ -357,6 +383,8 @@ fn field_words(field: &str) -> (String, bool) {
         "levels.output_trim_db.db" => ("output trim", false),
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
+        "outputs.channels" => ("cue output pairs", true),
+        "device_outputs.channels" => ("device output pairs", true),
         "curve" | "fade_curve" => ("fade curve", false),
         "fps" => ("send rate (1 to 120 messages a second)", false),
         "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
@@ -410,6 +438,22 @@ fn field_words(field: &str) -> (String, bool) {
     (words.to_owned(), plural)
 }
 
+/// The path of a cue list's own field, from the cue's field it is judged as.
+fn list_field(field: &str) -> &'static str {
+    match field {
+        "notes" => "cue_lists.notes",
+        "notes_runs" => "cue_lists.notes_runs",
+        "triggers.hotkey" => "cue_lists.triggers.hotkey",
+        "triggers.wall_clock" => "cue_lists.triggers.wall_clock",
+        "triggers.midi" => "cue_lists.triggers.midi",
+        "triggers.timecode" => "cue_lists.triggers.timecode",
+        "fade_and_stop_others.duration" => "cue_lists.fade_and_stop_others.duration",
+        "duck_others.duration" => "cue_lists.duck_others.duration",
+        "duck_others.db" => "cue_lists.duck_others.db",
+        _ => "cue_lists.settings",
+    }
+}
+
 /// A workspace key's action as its key map row names it.
 fn action_words(action: &str) -> String {
     match action {
@@ -437,6 +481,10 @@ fn subject(field: &str, of_cue: bool) -> (String, bool) {
         "input_patches.device" => owned("an input patch's device name"),
         "stages.name" => owned("a stage's name"),
         "routes.name" => owned("an output route's name"),
+        _ if field.starts_with("cue_lists.") => {
+            let (words, plural) = field_words(field.trim_start_matches("cue_lists."));
+            (format!("a cue list's {words}"), plural)
+        }
         _ => {
             let (words, plural) = field_words(field);
             let owner = if of_cue { "its" } else { "the workspace's" };
@@ -732,6 +780,20 @@ impl ValidationIssue {
                     )
                 }
             }
+            IssueKind::AuditionOutputMissing { row } => {
+                let (kind, output) = match row {
+                    AuditionRow::Audio { .. } => ("audio", "an audio patch"),
+                    AuditionRow::Video { .. } => ("video", "a stage"),
+                    AuditionRow::Midi { .. } => ("MIDI", "a MIDI patch"),
+                    AuditionRow::Timecode { .. } => ("timecode", "an audio patch"),
+                    AuditionRow::Network { .. } => ("network", "a network destination"),
+                    AuditionRow::PatchCues { .. } => ("patch cues", "a patch"),
+                };
+                write!(
+                    f,
+                    "the audition output for {kind} named {output} that is not in the workspace, so auditions send no {kind}; choose another in Workspace Settings"
+                )
+            }
             IssueKind::InvalidEndTime if refused => {
                 write!(f, "its end time is not after its start time")
             }
@@ -831,6 +893,11 @@ impl ValidationIssue {
                 f,
                 "patch {}: it must have 1 to {MAX_CUE_OUTPUTS} outputs, so the count was corrected",
                 patch.0
+            ),
+            IssueKind::HotkeyUsedByWorkspace { action } if !of_cue => write!(
+                f,
+                "a cue list's hotkey is also the workspace's {} key, which wins, so the hotkey does not start the list",
+                action_words(action)
             ),
             IssueKind::HotkeyUsedByWorkspace { action } => write!(
                 f,
@@ -932,11 +999,22 @@ impl ValidationIssue {
                     )
                 }
             }
+            IssueKind::SecondTriggerNeedsPlaylist if !of_cue => write!(
+                f,
+                "a cue list's second trigger plays the next or previous child, which only a \
+                 Playlist group has, so it does nothing there"
+            ),
             IssueKind::SecondTriggerNeedsPlaylist => write!(
                 f,
                 "its second trigger plays the next or previous child, which only a Playlist group \
                  has, so it does nothing here"
             ),
+            IssueKind::Effect { patch, issue } => {
+                if let Some(patch) = patch {
+                    write!(f, "patch {}: ", patch.0)?;
+                }
+                issue.describe(f, refused)
+            }
             IssueKind::InvalidPatchValue { patch, field } => {
                 let (words, plural) = field_words(field);
                 if refused {
@@ -1011,10 +1089,14 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
         }
         checker.cues(&mut list.cues, 1);
         checker.cart(list);
+        checker.list_settings(list);
     }
     checker.fades_within_limits(&mut workspace.cue_lists);
     checker.references(workspace);
     checker.open_close_cues(workspace);
+    for row in crate::audition::silence_missing(workspace) {
+        checker.warn(None, IssueKind::AuditionOutputMissing { row });
+    }
     if checker.below_minimum {
         checker.warn(None, IssueKind::LevelsBelowMinimum);
     }
@@ -1042,8 +1124,7 @@ pub(crate) fn subtree_issues(
     checker.cues(&mut repaired, depth);
     // Some repairs are silent (levels below silence, empty gangs, empty numbers). Whatever
     // repair would change counts, so a command's result always saves and loads back unchanged.
-    let reported =
-        (checker.issues.iter()).any(|i| !matches!(i.kind, IssueKind::UnpatchedOutputs { .. }));
+    let reported = (checker.issues.iter()).any(|i| !i.kind.is_kept_state());
     if !reported && repaired != cues {
         checker.warn(
             cues.first().map(|cue| cue.id),
@@ -1051,6 +1132,32 @@ pub(crate) fn subtree_issues(
         );
     }
     checker.issues
+}
+
+/// Whether [`repair`] would leave `workspace` as it is and find no error in it. What another
+/// computer sends is asked this: no engine's own workspace, loaded or edited, fails it.
+pub fn is_sound(workspace: &Workspace) -> bool {
+    let mut repaired = workspace.clone();
+    no_error(&repair(&mut repaired)) && repaired == *workspace
+}
+
+/// [`is_sound`] of one cue with what is in it, placed in `workspace` at `depth` (a top-level cue
+/// is depth 1), without looking at the other cues.
+pub fn cue_is_sound(workspace: &Workspace, cue: &Cue, depth: usize) -> bool {
+    let mut checker = Checker {
+        limits: workspace.settings.limits(),
+        ..Checker::default()
+    };
+    for patch in &workspace.patches {
+        checker.patch_outputs.insert(patch.id, patch.outputs.len());
+    }
+    let mut repaired = [cue.clone()];
+    checker.cues(&mut repaired, depth);
+    no_error(&checker.issues) && repaired[0] == *cue
+}
+
+fn no_error(issues: &[ValidationIssue]) -> bool {
+    issues.iter().all(|i| i.severity != Severity::Error)
 }
 
 /// Issues `settings` would raise on load, including silent repairs (a command's result must
@@ -1073,7 +1180,8 @@ pub(crate) fn patch_problems(patch: &OutputPatch, limits: LevelLimits) -> Vec<Va
         ..Checker::default()
     };
     checker.patch(&mut repaired);
-    if checker.issues.is_empty() && repaired != *patch {
+    let reported = checker.issues.iter().any(|i| !i.kind.is_kept_state());
+    if !reported && repaired != *patch {
         checker.warn(
             None,
             IssueKind::InvalidPatchValue {
@@ -1632,6 +1740,7 @@ impl Checker {
                     level_db: 0.0,
                     mute: false,
                     polarity_inverted: false,
+                    chain: Default::default(),
                 });
             }
             self.warn(None, IssueKind::PatchChannelCount { patch: id });
@@ -1659,6 +1768,25 @@ impl Checker {
             self.silence_below_minimum(&mut output.level_db);
         }
         self.patch_routing(patch, &mut bad);
+        // After the outputs and device outputs are in shape: a pair needs its neighbour.
+        let count = patch.outputs.len();
+        let outputs = patch.outputs.iter_mut().map(|o| &mut o.chain);
+        if repair_pairs(outputs.enumerate(), count) {
+            bad.push("outputs.channels");
+        }
+        let devices = patch.device_outputs.iter_mut();
+        if repair_pairs(
+            devices.map(|d| (d.device_output as usize, &mut d.chain)),
+            MAX_DEVICE_OUTPUTS as usize,
+        ) {
+            bad.push("device_outputs.channels");
+        }
+        let outputs = patch.outputs.iter_mut().map(|o| &mut o.chain);
+        let devices = patch.device_outputs.iter_mut().map(|d| &mut d.chain);
+        for chain in outputs.chain(devices) {
+            let of = (EffectsOf::Output, Medium::Sound);
+            self.effects(None, Some(id), of, &mut chain.effects);
+        }
         for field in bad {
             self.warn(None, IssueKind::InvalidPatchValue { patch: id, field });
         }
@@ -1728,6 +1856,44 @@ impl Checker {
                 seen.insert(number.clone(), list.id);
                 list.number = Some(number);
             }
+        }
+    }
+
+    /// A list's own settings, judged and repaired as a cue's are, on a cue that stands in for
+    /// it; what is found is said of the list.
+    fn list_settings(&mut self, list: &mut CueList) {
+        if list.settings.is_default() {
+            return;
+        }
+        let mut own = Checker {
+            limits: self.limits,
+            ..Checker::default()
+        };
+        let mut cue = [list.settings.as_cue(list.id)];
+        own.cues(&mut cue, 1);
+        let [cue] = cue;
+        *list.settings = crate::ListSettings::from_cue(cue);
+        for issue in own.issues {
+            let kind = match issue.kind {
+                IssueKind::InvalidHotkey { field } => IssueKind::InvalidHotkey {
+                    field: list_field(field),
+                },
+                IssueKind::InvalidValue { field } => IssueKind::InvalidValue {
+                    field: list_field(field),
+                },
+                IssueKind::InvalidTime { field } => IssueKind::InvalidTime {
+                    field: list_field(field),
+                },
+                IssueKind::InvalidLevel { field } => IssueKind::InvalidLevel {
+                    field: list_field(field),
+                },
+                IssueKind::TooLarge { field, limit } => IssueKind::TooLarge {
+                    field: list_field(field),
+                    limit,
+                },
+                other => other,
+            };
+            self.warn(None, kind);
         }
     }
 
@@ -1895,7 +2061,40 @@ impl Checker {
         }
     }
 
+    fn effects(
+        &mut self,
+        id: Option<CueId>,
+        patch: Option<PatchId>,
+        (of, medium): (EffectsOf, Medium),
+        effects: &mut Effects,
+    ) {
+        for issue in effects.repair(of, medium) {
+            self.warn(id, IssueKind::Effect { patch, issue });
+        }
+    }
+
     fn kind_values(&mut self, id: Option<CueId>, kind: &mut CueKind) {
+        let of = match kind {
+            CueKind::Fade { .. } => EffectsOf::Fade,
+            _ => EffectsOf::Cue,
+        };
+        if let Some(effects) = kind.effects_mut() {
+            self.effects(id, None, (of, Medium::Sound), effects);
+        }
+        if let Some(effects) = kind.picture_effects_mut() {
+            self.effects(id, None, (of, Medium::Picture), effects);
+        }
+        if let CueKind::Video { picture, .. } | CueKind::Text { picture, .. } = kind
+            && picture.blend_mode == BlendMode::Invalid
+        {
+            picture.blend_mode = BlendMode::Normal;
+            self.warn(
+                id,
+                IssueKind::InvalidValue {
+                    field: "blend_mode",
+                },
+            );
+        }
         match kind {
             CueKind::Audio {
                 patch,
@@ -2559,6 +2758,14 @@ impl Checker {
         let stages: HashSet<StageId> = workspace.stages.iter().map(|s| s.id).collect();
 
         for list in &workspace.cue_lists {
+            if list.settings.second_trigger.playlist_only() {
+                self.warn(None, IssueKind::SecondTriggerNeedsPlaylist);
+            }
+            if let Some(action) = (list.settings.triggers.hotkey.as_ref())
+                .and_then(|key| workspace.settings.hotkeys.action_of(key))
+            {
+                self.warn(None, IssueKind::HotkeyUsedByWorkspace { action });
+            }
             visit(&list.cues, &mut |cue| {
                 let id = Some(cue.id);
                 if let Some(patch) = cue.kind.target_patch()

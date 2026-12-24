@@ -31,7 +31,7 @@
 use std::collections::HashMap;
 use std::time::Instant;
 
-use openlab_audio::{CommandKind, Event, MixerController, VoiceId};
+use openlab_audio::{CommandKind, EffectCommand, Event, MixerController, VoiceId};
 use openlab_core::SampleTime;
 use openlab_core::protocol::OutputState;
 
@@ -114,19 +114,26 @@ pub(super) struct Outputs {
     rate: u32,
     /// Each output's mixer rate, by key (the primary's is `rate`).
     rates: Vec<u32>,
-    /// Voices on a device other than the primary. A voice not here plays on the primary.
+    /// The voices in the mixers. A voice not here plays on the primary.
     voices: HashMap<VoiceId, OnOutput>,
+    /// The latest local sample a start, pause, resume or stop of any voice was dated, by key: a
+    /// sweep of a show ([`Outputs::sweep_dates`]) comes after them all.
+    latest: Vec<SampleTime>,
     /// How far each output's clock is from the master's, by key (none for the primary, or
     /// before its first reading).
     skews: Vec<Option<Skew>>,
 }
 
-/// A voice on a device other than the primary.
+/// A voice in an output's mixer.
 #[derive(Clone, Copy, Debug)]
 struct OnOutput {
     key: OutputKey,
-    /// The last local sample a command of the voice was dated, so its commands never go
-    /// backwards.
+    /// The local sample its start, or its latest pause or resume, is dated: the mixer does not
+    /// know the voice before it (or not by this id), so nothing for it is dated earlier.
+    began: SampleTime,
+    /// The last local sample a command that only changes how it sounds was dated: on another
+    /// device than the primary those never go backwards, though its counter is read anew for
+    /// each batch. No stop, pause or resume waits for them.
     last: SampleTime,
     /// Its device's [`Skew`] when it started, less any drift it carried from before a pause:
     /// its drift while it plays is the skew now less this. None until the device's first
@@ -135,6 +142,17 @@ struct OnOutput {
     /// Its drift when it paused (it plays nothing, so the clocks drifting meanwhile do not
     /// move it).
     paused: Option<f64>,
+}
+
+/// How a command is dated against the others of its voice ([`Outputs::voice_date`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Dating {
+    /// Its start, a pause or a resume.
+    Begins,
+    /// A stop or a release.
+    Ends,
+    /// Anything that changes how it sounds.
+    Changes,
 }
 
 /// How long the smoothing of a device's clock against the master's takes to follow a change:
@@ -226,6 +244,7 @@ impl Outputs {
             rate,
             rates: vec![rate],
             voices: HashMap::new(),
+            latest: vec![0],
             skews: vec![None],
         }
     }
@@ -289,6 +308,7 @@ impl Outputs {
         }
         self.rates.push(output.mixer.sample_rate());
         self.skews.push(None);
+        self.latest.push(0);
         self.others.push(output);
         Some(self.others.len())
     }
@@ -472,17 +492,15 @@ impl Outputs {
             let key = match &kind {
                 CommandKind::StartVoice(v) => {
                     let key = slot_output(v.patch).unwrap_or(0);
-                    if key != 0 {
-                        self.observe_skew(key);
-                        let base = self.skew_of(key);
-                        let on = OnOutput {
-                            key,
-                            last: 0,
-                            base,
-                            paused: None,
-                        };
-                        self.voices.insert(v.voice, on);
-                    }
+                    self.observe_skew(key);
+                    let on = OnOutput {
+                        key,
+                        began: 0,
+                        last: 0,
+                        base: self.skew_of(key),
+                        paused: None,
+                    };
+                    self.voices.insert(v.voice, on);
                     key
                 }
                 CommandKind::ResumeVoice { voice, new_id } => match self.voices.get(voice) {
@@ -514,15 +532,31 @@ impl Outputs {
                 | CommandKind::SlipVoice { voice, .. }
                 | CommandKind::EndAt { voice, .. } => self.output_of(*voice),
                 CommandKind::ShapedRamp(r) => self.output_of(r.voice),
-                CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
-                    slot_output(*patch).unwrap_or(0)
+                CommandKind::SetPatchRouting { patch, .. }
+                | CommandKind::SplitOutput { patch, .. }
+                | CommandKind::ClearOutputs { patch }
+                | CommandKind::SilenceOutputs {
+                    patch: Some(patch), ..
                 }
+                | CommandKind::SnapPatch { patch } => slot_output(*patch).unwrap_or(0),
+                CommandKind::SilenceOutputs { patch: None, .. } => 0,
                 CommandKind::RampPatch(r) => slot_output(r.patch).unwrap_or(0),
-                CommandKind::SetMaster { .. } => 0,
+                // A show's sweep goes to every output (`sweep_dates`), never through here.
+                CommandKind::SetMaster { .. } | CommandKind::StopShow { .. } => 0,
             };
-            let local = self.local_date(key, at, master, command_voice(&kind));
             let mut kind = kind;
             at_rate(&mut kind, self.rate, self.rate_of(key));
+            let local = self.local_date(key, at, master);
+            let local = match command_voice(&kind) {
+                Some(voice) => {
+                    let (date, late) = self.voice_date(key, voice, local, dating(&kind));
+                    if let Some(frames) = fade_frames(&mut kind) {
+                        *frames = frames.saturating_sub(late);
+                    }
+                    date
+                }
+                None => local,
+            };
             match out.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, batch)) => batch.push((local, kind)),
                 None => out.push((key, vec![(local, kind)])),
@@ -539,23 +573,79 @@ impl Outputs {
         commands: Vec<(SampleTime, CommandKind)>,
     ) -> Vec<(SampleTime, CommandKind)> {
         let master = self.rendered();
+        let (from, to) = (self.rate, self.rate_of(key));
         commands
             .into_iter()
-            .map(|(at, kind)| (self.local_date(key, at, master, None), kind))
+            .map(|(at, mut kind)| {
+                at_rate(&mut kind, from, to);
+                (self.local_date(key, at, master), kind)
+            })
             .collect()
     }
 
-    /// Master sample `at` on output `key`, for a command of `voice`. The primary's samples are
-    /// the master's less the offset, exactly. Another device's are translated from the pair of
-    /// counters read now; while that device is away, its commands are dated on the first sample
-    /// it renders when it is back. A voice's commands never go backwards.
-    fn local_date(
+    /// Master date `at` on output `key`'s mixer, for a command that is no voice's.
+    pub fn date_on(&mut self, key: OutputKey, at: SampleTime) -> SampleTime {
+        let master = self.rendered();
+        self.local_date(key, at, master)
+    }
+
+    /// The one rule for the date of a command of `voice`, asked for on local sample `at` of output
+    /// `key`: never before the sample the voice starts on, or was last paused or resumed on. That
+    /// may be up to a block ahead, sent already, and until then the mixer does not know the voice
+    /// (or not as it will be): it would ignore the command, and the voice would play on. The
+    /// second value is by how much the rule moved it: a fade is that much shorter, so it ends on
+    /// the sample it was planned to, with those of the voices sounding beside it.
+    fn voice_date(
         &mut self,
         key: OutputKey,
+        voice: VoiceId,
         at: SampleTime,
-        master: SampleTime,
-        voice: Option<VoiceId>,
-    ) -> SampleTime {
+        dating: Dating,
+    ) -> (SampleTime, u64) {
+        let Some(entry) = self.voices.get_mut(&voice) else {
+            return (at, 0);
+        };
+        let mut date = at.max(entry.began);
+        let late = date - at;
+        match dating {
+            Dating::Begins => entry.began = date,
+            Dating::Ends => {}
+            Dating::Changes if key != 0 => {
+                date = date.max(entry.last);
+                entry.last = date;
+            }
+            Dating::Changes => {}
+        }
+        if dating != Dating::Changes
+            && let Some(latest) = self.latest.get_mut(key)
+        {
+            *latest = date.max(*latest);
+        }
+        (date, late)
+    }
+
+    /// The local sample a sweep of a whole show, asked for on `at` (on the primary while it is
+    /// away: `floor`), is dated on each output: with the last start, pause, resume and stop sent
+    /// there, at most a block ahead, so it finds every voice sent before it.
+    pub fn sweep_dates(
+        &self,
+        at: SampleTime,
+        floor: Option<SampleTime>,
+    ) -> Vec<(OutputKey, SampleTime)> {
+        let master = self.rendered();
+        (self.latest.iter().enumerate())
+            .map(|(key, latest)| {
+                let at = floor.filter(|_| key == 0).map_or(at, |f| at.min(f));
+                (key, self.local_date(key, at, master).max(*latest))
+            })
+            .collect()
+    }
+
+    /// Master sample `at` on output `key`. The primary's samples are the master's less the
+    /// offset, exactly. Another device's are translated from the pair of counters read now;
+    /// while that device is away, its commands are dated on the first sample it renders when it
+    /// is back.
+    fn local_date(&self, key: OutputKey, at: SampleTime, master: SampleTime) -> SampleTime {
         if key == 0 {
             if self.primary.is_up() {
                 return at.saturating_sub(self.offset);
@@ -573,18 +663,13 @@ impl Outputs {
         };
         let local_rendered = output.mixer.samples_rendered();
         let ahead = i128::from(at) - i128::from(master);
-        let mut local = if output.is_up() {
+        if output.is_up() {
             let shifted = i128::from(local_rendered)
                 + rescale_signed(ahead, self.rate, output.mixer.sample_rate());
             u64::try_from(shifted.max(i128::from(local_rendered))).unwrap_or(local_rendered)
         } else {
             local_rendered
-        };
-        if let Some(entry) = voice.and_then(|v| self.voices.get_mut(&v)) {
-            local = local.max(entry.last);
-            entry.last = local;
         }
-        local
     }
 
     /// Output `key`'s sample `at` as master time (the inverse of the commands' translation).
@@ -617,11 +702,39 @@ impl Outputs {
                 *at = self.master_date(key, *at);
             }
             span_at_master(e, local, self.rate);
-            if let Event::VoiceFinished { voice, .. } = e {
+            // One whose effects ring on still takes commands there.
+            if let Event::VoiceFinished { voice, .. } = e
+                && !(self.get(key)).is_some_and(|o| o.mixer.is_ringing(*voice))
+            {
                 self.voices.remove(voice);
             }
         }
         events
+    }
+
+    /// A command to a voice's effects, made in master time, as the output its voice plays on
+    /// takes it.
+    pub fn route_effects(
+        &mut self,
+        at: SampleTime,
+        mut command: EffectCommand,
+    ) -> (OutputKey, SampleTime, EffectCommand) {
+        let voice = command.voice();
+        let key = self.output_of(voice);
+        let dating = match command {
+            EffectCommand::Release { .. } => Dating::Ends,
+            _ => Dating::Changes,
+        };
+        let local = self.local_date(key, at, self.rendered());
+        let (date, late) = self.voice_date(key, voice, local, dating);
+        if let EffectCommand::Release { fade, .. } = &mut command
+            && fade.frames > 0
+        {
+            let (from, to) = (self.rate, self.rate_of(key));
+            let frames = openlab_audio::frames_at_rate(fade.frames, from, to).max(1);
+            fade.frames = frames.saturating_sub(late);
+        }
+        (key, date, command)
     }
 
     /// Hands every output's held commands to its mixer.
@@ -673,10 +786,12 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
             v.envelope.out_after = frames(v.envelope.out_after);
             v.skip_frames = frames(v.skip_frames);
             v.play_frames = v.play_frames.map(frames);
+            v.effects_within = frames(v.effects_within);
         }
         CommandKind::StopVoice { fade: f, .. }
         | CommandKind::Ramp { fade: f, .. }
-        | CommandKind::RampSet { fade: f, .. } => fade(f),
+        | CommandKind::RampSet { fade: f, .. }
+        | CommandKind::SilenceOutputs { fade: f, .. } => fade(f),
         CommandKind::ShapedRamp(r) => {
             if r.frames > 0 {
                 r.frames = frames(r.frames).max(1);
@@ -691,7 +806,10 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
             *f = i64::try_from(rescale_signed(i128::from(*f), from, to)).unwrap_or(*f);
         }
         CommandKind::SetPatchRouting { .. }
+        | CommandKind::StopShow { .. }
         | CommandKind::SnapPatch { .. }
+        | CommandKind::SplitOutput { .. }
+        | CommandKind::ClearOutputs { .. }
         | CommandKind::MoveVoice { .. }
         | CommandKind::SetMaster { .. }
         | CommandKind::Devamp { .. }
@@ -702,7 +820,28 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
     }
 }
 
-fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
+fn dating(kind: &CommandKind) -> Dating {
+    match kind {
+        CommandKind::StartVoice(_)
+        | CommandKind::PauseVoice { .. }
+        | CommandKind::ResumeVoice { .. } => Dating::Begins,
+        CommandKind::StopVoice { .. } => Dating::Ends,
+        _ => Dating::Changes,
+    }
+}
+
+/// How long a voice's stop or ramp takes.
+fn fade_frames(kind: &mut CommandKind) -> Option<&mut u64> {
+    match kind {
+        CommandKind::StopVoice { fade, .. }
+        | CommandKind::Ramp { fade, .. }
+        | CommandKind::RampSet { fade, .. } => Some(&mut fade.frames),
+        CommandKind::ShapedRamp(r) => Some(&mut r.frames),
+        _ => None,
+    }
+}
+
+pub(super) fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
     match kind {
         CommandKind::StartVoice(v) => Some(v.voice),
         CommandKind::StopVoice { voice, .. }
@@ -718,6 +857,10 @@ fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
         CommandKind::SetPatchRouting { .. }
         | CommandKind::RampPatch(_)
         | CommandKind::SnapPatch { .. }
+        | CommandKind::SplitOutput { .. }
+        | CommandKind::ClearOutputs { .. }
+        | CommandKind::SilenceOutputs { .. }
+        | CommandKind::StopShow { .. }
         | CommandKind::SetMaster { .. } => None,
     }
 }
@@ -843,6 +986,81 @@ mod tests {
         // The inverse: the device's sample 4 410 is master sample 4 800.
         assert_eq!(o.master_date(1, 4_410), 4_800);
         assert_eq!(o.master_date(1, 0), 0);
+    }
+
+    /// Nothing for a voice is dated before its start, its pause or its resume, on any device: a
+    /// stop, a ramp and a release asked for earlier move there, their fades ending where they were
+    /// to end; a resume waits for its pause. No stop waits for a ramp dated later.
+    #[test]
+    fn no_command_of_a_voice_is_dated_before_its_start_pause_or_resume() {
+        for patch in [0, 1] {
+            let mut o = Outputs::new(output("one", 48_000), 48_000);
+            o.add(output("two", 48_000));
+            let id = VoiceId(1);
+            let stop = |voice, frames| CommandKind::StopVoice {
+                voice,
+                fade: Fade::new(frames, Curve::Linear),
+            };
+            let mut dates = |commands| {
+                let routed = o.route(commands, |patch| Some(OutputKey::from(patch)));
+                assert_eq!(routed.len(), 1);
+                (routed[0].1.iter())
+                    .map(|(at, kind)| match kind {
+                        CommandKind::StopVoice { fade, .. } | CommandKind::Ramp { fade, .. } => {
+                            (*at, fade.frames)
+                        }
+                        _ => (*at, 0),
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let ramp = |frames| CommandKind::Ramp {
+                voice: id,
+                target: openlab_audio::GainTarget::Master,
+                gain: 0.5,
+                fade: Fade::new(frames, Curve::Linear),
+            };
+            assert_eq!(
+                dates(vec![
+                    (2_400, start(1, patch)),
+                    (2_368, stop(id, 0)),
+                    (2_368, stop(id, 100)),
+                    (2_368, stop(id, 20)),
+                    (2_368, ramp(100)),
+                    (2_600, ramp(100)),
+                    (2_500, stop(id, 0)),
+                ]),
+                [
+                    (2_400, 0),
+                    (2_400, 0),
+                    (2_400, 68),
+                    (2_400, 0),
+                    (2_400, 68),
+                    (2_600, 100),
+                    (2_500, 0)
+                ],
+                "output {patch}"
+            );
+            let new_id = VoiceId(2);
+            assert_eq!(
+                dates(vec![
+                    (2_700, CommandKind::PauseVoice { voice: id }),
+                    (2_650, CommandKind::ResumeVoice { voice: id, new_id }),
+                    (2_650, stop(new_id, 0)),
+                ]),
+                [(2_700, 0); 3],
+                "output {patch}"
+            );
+            let fade = Fade::NONE;
+            let (key, at, _) = o.route_effects(
+                2_650,
+                EffectCommand::Release {
+                    voice: new_id,
+                    fade,
+                },
+            );
+            assert_eq!((key, at), (OutputKey::from(patch), 2_700));
+            assert_eq!(o.sweep_dates(2_650, None)[key], (key, 2_700));
+        }
     }
 
     /// What a voice on a device at another rate missed is told in master frames, as its date

@@ -1,0 +1,501 @@
+{
+  "type": "snapshot",
+  "snapshot": {
+    "revision": 7,
+    "runtime_seq": 42,
+    "document": {
+      "path": "/Users/sam/Shows/Hamlet.openlab",
+      "dirty": true,
+      "can_undo": true,
+      "can_redo": false
+    },
+    "workspace": {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "Test",
+      "settings": {
+        "min_go_interval": 0.0,
+        "panic_duration": 5.0,
+        "osc_access": {
+          "no_passcode": {
+            "view": true,
+            "edit": true,
+            "control": true
+          },
+          "passcodes": []
+        },
+        "output_max_db": 12.0,
+        "output_min_db": -60.0,
+        "hotkeys": {
+          "go": {
+            "key": "space",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "pause_all": {
+            "key": "[",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "resume_all": {
+            "key": "]",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "load_selected": {
+            "key": "l",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "pause_resume_selected": {
+            "key": "p",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "preview_selected": {
+            "key": "v",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "panic_selected": {
+            "key": "s",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_number": {
+            "key": "n",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_name": {
+            "key": "q",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_notes": {
+            "key": "o",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_target": {
+            "key": "t",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_pre_wait": {
+            "key": "e",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_duration": {
+            "key": "d",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "edit_post_wait": {
+            "key": "w",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "cycle_continue": {
+            "key": "c",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "toggle_flag": {
+            "key": "f",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": false,
+              "command": false
+            }
+          },
+          "cycle_target_type": {
+            "key": "t",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": true,
+              "command": false
+            }
+          },
+          "audition_go": {
+            "key": "space",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": true,
+              "command": false
+            }
+          },
+          "audition_preview": {
+            "key": "v",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": true,
+              "command": false
+            }
+          }
+        },
+        "osc_controls": {},
+        "auto_number_increment": 1.0,
+        "new_cues_auto_load": false,
+        "auto_number_new_cues": true,
+        "lock_playhead": true,
+        "go_needs_key_up": false,
+        "autosave": true,
+        "backup_automatically": true,
+        "backup_before_saving": true,
+        "rotate_backups": true,
+        "osc_port": 53000,
+        "osc_text_port": 53535,
+        "active_cues_newest_top": false,
+        "osc_enabled": true,
+        "copy_media_on_add": true,
+        "log_osc_in": false,
+        "log_osc_out": false,
+        "cue_list_row_size": "medium",
+        "cart_tile_size": "medium",
+        "toolbox_order": [],
+        "open_cue": null,
+        "open_cue_on": false,
+        "close_cue": null,
+        "close_cue_on": false,
+        "log_midi_in": false,
+        "log_midi_out": false,
+        "audition": {
+          "audio": {
+            "patch": "00000000-0000-0000-0000-000000000001"
+          },
+          "video": "window",
+          "midi": "none",
+          "timecode": "none",
+          "network": "unchanged",
+          "patch_cues": "none"
+        }
+      },
+      "patches": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Main",
+          "master_db": 0.0,
+          "outputs": [
+            {
+              "level_db": 0.0,
+              "mute": false,
+              "polarity_inverted": false
+            },
+            {
+              "level_db": 0.0,
+              "mute": false,
+              "polarity_inverted": false
+            }
+          ]
+        }
+      ],
+      "network_patches": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Desk",
+          "host": "127.0.0.1",
+          "port": 53000,
+          "protocol": "udp"
+        }
+      ],
+      "cue_lists": [
+        {
+          "id": "00000000-0000-0000-0000-000000000001",
+          "name": "Main",
+          "cues": [
+            {
+              "id": "00000000-0000-0000-0000-00000000000a",
+              "number": "1",
+              "name": "Intro",
+              "notes": "",
+              "color": "none",
+              "second_color": "none",
+              "flagged": false,
+              "armed": true,
+              "auto_load": false,
+              "skip_if_disarmed": false,
+              "pre_wait": 0.0,
+              "post_wait": 0.0,
+              "continue_mode": "do_not_continue",
+              "triggers": {
+                "hotkey": null,
+                "hotkey_enabled": true
+              },
+              "second_trigger": "nothing",
+              "second_trigger_on_release": false,
+              "fade_and_stop_others": {
+                "enabled": false,
+                "scope": "peers",
+                "duration": 1.0
+              },
+              "duck_others": {
+                "enabled": false,
+                "db": -12.0,
+                "duration": 1.0
+              },
+              "kind": {
+                "type": "audio",
+                "media": "media/a.wav",
+                "patch": "00000000-0000-0000-0000-000000000001",
+                "start_time": 0.0,
+                "end_time": null,
+                "fade_in": {
+                  "duration": 0.0,
+                  "curve": "linear"
+                },
+                "fade_out": {
+                  "duration": 0.0,
+                  "curve": "linear"
+                },
+                "fade_shape": null,
+                "slices": [],
+                "last_slice_play_count": 1,
+                "levels": {
+                  "master_db": 0.0,
+                  "outputs": [
+                    {
+                      "db": 0.0,
+                      "mute": false
+                    },
+                    {
+                      "db": 0.0,
+                      "mute": false
+                    }
+                  ],
+                  "crosspoints": [],
+                  "gangs": []
+                },
+                "preload": false,
+                "rate": 1.0,
+                "preserve_pitch": false
+              }
+            },
+            {
+              "id": "00000000-0000-0000-0000-00000000000b",
+              "number": null,
+              "name": "",
+              "notes": "",
+              "color": "none",
+              "second_color": "none",
+              "flagged": false,
+              "armed": true,
+              "auto_load": false,
+              "skip_if_disarmed": false,
+              "pre_wait": 0.0,
+              "post_wait": 0.0,
+              "continue_mode": "do_not_continue",
+              "triggers": {
+                "hotkey": null,
+                "hotkey_enabled": true
+              },
+              "second_trigger": "nothing",
+              "second_trigger_on_release": false,
+              "fade_and_stop_others": {
+                "enabled": false,
+                "scope": "peers",
+                "duration": 1.0
+              },
+              "duck_others": {
+                "enabled": false,
+                "db": -12.0,
+                "duration": 1.0
+              },
+              "kind": {
+                "type": "fade",
+                "target": "00000000-0000-0000-0000-00000000000a",
+                "duration": 5.0,
+                "curve": {
+                  "audio_domain": "slider",
+                  "rising": {
+                    "type": "s_curve",
+                    "parameter": 1.0,
+                    "points": []
+                  },
+                  "falling": {
+                    "type": "s_curve",
+                    "parameter": 1.0,
+                    "points": []
+                  }
+                },
+                "levels": {
+                  "master_db": -120.0,
+                  "output_db": [],
+                  "crosspoints": [],
+                  "input_db": [
+                    null,
+                    -6.0
+                  ]
+                },
+                "stop_target_when_done": true,
+                "mode": "absolute",
+                "geometry": {
+                  "fade_opacity": false,
+                  "opacity": 1.0,
+                  "fade_translation": false,
+                  "translation": {
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  "fade_scale": false,
+                  "scale": {
+                    "x": 1.0,
+                    "y": 1.0
+                  },
+                  "scale_locked": true,
+                  "fade_rotation": false,
+                  "rotation_type": "orientation",
+                  "orientation": {
+                    "w": 1.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
+                  "rotation": 0.0
+                },
+                "path": {
+                  "on": false,
+                  "x": "translation_x",
+                  "y": "translation_y",
+                  "points": [],
+                  "width": 1920.0,
+                  "height": 1080.0,
+                  "origin": "centre",
+                  "merge": 0.0,
+                  "smooth": false,
+                  "loop": false
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "cue_states": [
+      {
+        "cue": "00000000-0000-0000-0000-00000000000a",
+        "state": "running"
+      }
+    ],
+    "problems": [
+      {
+        "cue": "00000000-0000-0000-0000-00000000000b",
+        "problems": [
+          {
+            "type": "target_missing",
+            "target": "00000000-0000-0000-0000-000000000063"
+          }
+        ]
+      }
+    ],
+    "group_warnings": [
+      "00000000-0000-0000-0000-00000000000c"
+    ],
+    "playheads": [
+      {
+        "list": "00000000-0000-0000-0000-000000000001",
+        "cue": "00000000-0000-0000-0000-00000000000b"
+      }
+    ],
+    "active_list": "00000000-0000-0000-0000-000000000001",
+    "previewing": [
+      "00000000-0000-0000-0000-00000000000a"
+    ],
+    "previews_fading": [
+      "00000000-0000-0000-0000-00000000000a"
+    ],
+    "played": [
+      "00000000-0000-0000-0000-00000000000a"
+    ],
+    "playlist_next": [
+      {
+        "group": "00000000-0000-0000-0000-00000000000c",
+        "cue": "00000000-0000-0000-0000-00000000000d"
+      }
+    ],
+    "warnings": [
+      {
+        "type": "notice",
+        "code": "media_damaged",
+        "message": "intro.wav has a damaged tail",
+        "cue": "00000000-0000-0000-0000-00000000000a"
+      }
+    ],
+    "media_durations": [
+      {
+        "cue": "00000000-0000-0000-0000-00000000000a",
+        "file": 62.5,
+        "trimmed": 60.0,
+        "duration": 120.0,
+        "channels": 2
+      }
+    ],
+    "auditioning": [
+      "00000000-0000-0000-0000-000000000001"
+    ]
+  }
+}

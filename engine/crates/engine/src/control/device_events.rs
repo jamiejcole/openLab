@@ -9,7 +9,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     BrokenReason, CueId, CueState, DeviceInfo, Input, MAX_BUFFER_FRAMES, MIN_BUFFER_FRAMES,
-    PatchId, PatchResolution, RunId, SYSTEM_OUTPUT, SampleTime,
+    PatchId, PatchResolution, RunId, SYSTEM_OUTPUT, SampleTime, is_audition_run,
 };
 
 use super::devices::{Device, DeviceAnswer, DeviceEvent, ListedDevice, OutputKey};
@@ -74,6 +74,7 @@ impl Control {
                     self.eng.unusable.remove(&name);
                     self.eng.drop_held_meters(key);
                     self.device_restored(&name, "is back");
+                    self.refit(key);
                     self.eng.check_buffer(key);
                 }
                 DeviceEvent::Opened => {
@@ -91,11 +92,13 @@ impl Control {
                     }
                     self.eng.unusable.remove(&name);
                     self.device_restored(&name, "opened");
+                    self.refit(key);
                     self.eng.check_buffer(key);
                 }
                 DeviceEvent::Reconfigured => {
                     self.eng.unusable.remove(&name);
                     self.follow_block();
+                    self.refit(key);
                     let frames = self.eng.outputs.get(key).and_then(Output::block);
                     self.eng.log_device(
                         LogLevel::Info,
@@ -227,6 +230,7 @@ impl Control {
     fn device_lost(&mut self, key: OutputKey, name: &str, why: &str) {
         self.eng.refresh_playable();
         let last = self.eng.playable.is_empty();
+        self.eng.cut_output_chains(key);
         let mut failed = Vec::with_capacity(self.docs.len());
         self.each_doc(|cx| failed.push(cx.device_lost(key, name, last)));
         let total: usize = failed.iter().sum();
@@ -578,6 +582,7 @@ impl Control {
                         settle.push(key);
                     }
                     let name = o.name.clone();
+                    self.eng.cut_output_chains(key);
                     self.eng.log_device(
                         LogLevel::Info,
                         format!("audio device \"{name}\" closed: no patch plays on it"),
@@ -594,6 +599,12 @@ impl Control {
                     let model = &cx.doc.model;
                     let held = |cue, run| model.holds_run(cue, run);
                     cx.doc.voices.lost(voice, at, &held, &mut fx);
+                }
+                let of_auditions = (cx.eng.outputs).on_output(key, cx.doc.auditions.playing_ids());
+                for voice in of_auditions {
+                    let model = &cx.doc.model;
+                    let held = |cue, run| model.holds_run(cue, run);
+                    cx.doc.auditions.lost(voice, at, &held, &mut fx);
                 }
                 let now = cx.now();
                 cx.follow(fx, now);
@@ -737,6 +748,15 @@ impl DocCx<'_> {
             // plays on another device than the lost one: the cue was moved here from there.
             self.silence_orphans(Scope::Cue(cue), now);
         }
+        // What still rang there of cues that had ended goes with it.
+        let outputs = &self.eng.outputs;
+        let rang = (self.doc.voices).ringing_runs(|voice| outputs.output_of(voice) == key);
+        for (cue, run) in rang {
+            if self.doc.model.engine().lets_ring(run) {
+                let reason = BrokenReason::DeviceLost;
+                self.feed(Input::ActionFailed { cue, run, reason }, now);
+            }
+        }
         for item in stood {
             if self.doc.model.engine().is_lost(item.0) {
                 self.doc.lost_progress.retain(|(cue, ..)| *cue != item.0);
@@ -775,6 +795,7 @@ impl DocCx<'_> {
             })
             .collect();
         self.send_commands(commands);
+        self.auditions_lost(key, name, last);
         self.doc.warnings_dirty = true;
         failed
     }
@@ -790,13 +811,20 @@ impl DocCx<'_> {
         let doc = self.doc.id;
         let mut moved = Vec::new();
         let mut lost: Vec<(CueId, RunId, String, Option<String>)> = Vec::new();
-        for (voice, cue, run) in self.doc.voices.sounding() {
+        let shows = self.doc.voices.sounding();
+        for (voice, cue, run) in shows.into_iter().chain(self.doc.auditions.sounding()) {
             // A voice whose run has ended or failed (its stop on its way) is no one's to move or
             // stop again: it would only repeat the notice.
-            if self.doc.model.engine().run_of(cue) != Some(run) {
+            if !self.doc.model.holds_run(cue, run) {
                 continue;
             }
-            let Some(patch) = self.cue_patch(cue) else {
+            // An audition's goes by the patch it plays through, whichever its cue has.
+            let patch = if is_audition_run(run) {
+                (self.doc.auditions).plays_through(voice, self.doc.model.ws())
+            } else {
+                self.cue_patch(cue)
+            };
+            let Some(patch) = patch else {
                 continue;
             };
             let patch = &patch;
@@ -895,12 +923,15 @@ impl DocCx<'_> {
     /// cue shows paused with its time frozen, and any voice of its the engine no longer owns is
     /// stopped too).
     pub(super) fn fail_as_lost(&mut self, runs: &[(CueId, RunId)], now: SampleTime) {
+        let (auditions, runs): (Vec<_>, Vec<_>) =
+            runs.iter().partition(|(_, run)| is_audition_run(*run));
+        self.end_auditions(auditions, now);
         let stood = self.doc.voices.progress(self.eng.rendered());
         let engine = self.doc.model.engine();
         self.doc
             .lost_progress
             .retain(|(cue, ..)| engine.is_lost(*cue));
-        for &(cue, run) in runs {
+        for (cue, run) in runs {
             self.feed(
                 Input::ActionFailed {
                     cue,
@@ -926,19 +957,16 @@ impl DocCx<'_> {
     /// Whether audio cue `cue`'s patch is mapped to device `name` on this machine (by name, or
     /// on the system output while `name` is the default output device).
     fn cue_on_device(&self, cue: CueId, name: &str) -> bool {
+        self.cue_patch(cue)
+            .is_some_and(|patch| self.patch_on_device(patch, name))
+    }
+
+    /// Whether `patch` is mapped to device `name` on this machine.
+    pub(super) fn patch_on_device(&self, patch: PatchId, name: &str) -> bool {
         let ws = self.doc.model.ws();
         let system = self.eng.system_output();
-        match self.cue_patch(cue) {
-            Some(patch) => {
-                self.eng
-                    .config
-                    .machine
-                    .patch_entry(ws.id, patch)
-                    .and_then(|m| m.device_for(system.as_deref()))
-                    == Some(name)
-            }
-            None => false,
-        }
+        let entry = self.eng.config.machine.patch_entry(ws.id, patch);
+        entry.and_then(|m| m.device_for(system.as_deref())) == Some(name)
     }
 
     /// Whether one of this workspace's patches plays on output `key`: mapped to a device that

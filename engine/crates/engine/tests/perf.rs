@@ -128,6 +128,7 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
         cues.push(cue(
             take(),
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: Some(id(targets[(i as usize * 7) % targets.len()])),
                 duration: 2.0,
                 curve: openlab_core::FadeCueCurve::like(FadeCurve::EqualPower),
@@ -146,6 +147,7 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         ));
     }
@@ -619,6 +621,477 @@ fn performance_budgets() {
     watch_budget();
     two_doc_budgets(&path);
     copy_budget(&path);
+    guest_budget(edit_limit);
+}
+
+/// NET-06: the dearest things a person at another computer may do, in a show five times as large
+/// as the budgets' (10,550 cues): no wake that does one of them, and so no GO that comes
+/// meanwhile, takes longer than an edit may. The show computer's own stop of 4,096 cues, by name
+/// or by Stop All, is one piece and has twice that (by name it took 660 ms, when each stop looked
+/// at every cue that runs). Four people who send all they can of everything make no wake longer
+/// than one does.
+fn guest_budget(limit: Duration) {
+    use openlab_core::protocol::{Request, RequestId, TransportAction};
+    use openlab_core::{
+        CollabKey, CollabRights, CueId, CueListId, EditCost, MAX_GUEST_EDIT, edit_cost,
+    };
+    use openlab_engine::control::guests::{GuestConfig, GuestDoor, GuestOutput, JoinAnswer};
+    use openlab_engine::net::collab::People;
+
+    let mut ws = scaled_workspace(5);
+    let ids: Vec<CueId> = ws.cues().map(|c| c.id).collect();
+    // Cues that play until they are stopped, with no file or voice for each.
+    let mut waits: Vec<CueId> = Vec::new();
+    for cue in &mut ws.cue_lists[0].cues {
+        if cue.children().is_empty() && waits.len() < 4096 {
+            cue.kind = CueKind::Wait { duration: 9999.0 };
+            cue.pre_wait = 0.0;
+            cue.continue_mode = openlab_core::ContinueMode::DoNotContinue;
+            waits.push(cue.id);
+        }
+    }
+    // Its trigger let go stops whatever runs in it.
+    let main = &mut ws.cue_lists[0].settings;
+    main.second_trigger = openlab_core::SecondTrigger::Stop;
+    main.second_trigger_on_release = true;
+    // A list whose start fades out all that runs in the main one, and a cart that loads its files.
+    let extra = |n: u128, cues| openlab_core::CueList {
+        id: CueListId(uuid::Uuid::from_u128(n)),
+        name: "Extra".into(),
+        number: None,
+        cues,
+        timecode: Default::default(),
+        cart: None,
+        settings: Default::default(),
+    };
+    let mut keys = extra(991, vec![cue(900_001, CueKind::Wait { duration: 0.0 })]);
+    keys.settings.fade_and_stop_others.enabled = true;
+    let tone = wav(&dc(8000, 0.1));
+    let tile = |n: u16| {
+        let mut c = audio(910_000 + u128::from(n), &tone, 0);
+        c.cart_position = Some(openlab_core::CartPosition {
+            row: n / 8 + 1,
+            column: n % 8 + 1,
+        });
+        c
+    };
+    let mut cart = extra(992, (0..64).map(tile).collect());
+    cart.cart = Some(openlab_core::CartGrid {
+        rows: 8,
+        columns: 8,
+    });
+    let (keys_id, cart_id) = (keys.id, cart.id);
+    ws.cue_lists.extend([keys, cart]);
+    // The real clock, as a wake ends its work for guests by it, and what is skipped of it.
+    let skipped = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let ahead = std::sync::Arc::clone(&skipped);
+    let clock = openlab_engine::control::ProbeClock::new(move || {
+        let ms = ahead.load(std::sync::atomic::Ordering::Acquire);
+        Instant::now() + Duration::from_millis(ms)
+    });
+    let skip = |ms| {
+        skipped.fetch_add(ms, std::sync::atomic::Ordering::AcqRel);
+    };
+    let mut c = config(&ws);
+    let guests = GuestConfig::new(clock);
+    c.guests = Some(guests.clone());
+    let mut s = show_with(ws, c);
+    let request = |request| ClientMessage::Request {
+        id: RequestId(1),
+        request,
+    };
+    s.send(request(Request::SetSharing { on: true }));
+    let door = GuestDoor::new(&guests, s.inbox());
+    let join = |s: &mut OfflineShow, n: u8| {
+        let key = CollabKey::from_hash([n; 32]);
+        let asks = {
+            let (door, key) = (door.clone(), key.clone());
+            std::thread::spawn(move || door.remember(&key, "Desk"))
+        };
+        while !asks.is_finished() {
+            s.wait_step();
+            s.tick();
+        }
+        let rights = CollabRights::ALL;
+        s.send(request(Request::SetGuestRights {
+            key: key.clone(),
+            rights,
+        }));
+        let mut answer = door.join(openlab_engine::control::guests::JoinRequest {
+            key,
+            name: "Desk".into(),
+            address: "192.0.2.1".into(),
+            workspace: None,
+        });
+        s.tick();
+        let JoinAnswer::Joined(line, feed) = answer.try_recv().unwrap() else {
+            panic!("did not join");
+        };
+        (line, feed)
+    };
+    let (line, mut feed) = join(&mut s, 1);
+
+    let spread = |n: usize| -> Vec<CueId> { (0..n).map(|i| ids[i * (ids.len() / n)]).collect() };
+    // The largest of its kind that is let in.
+    let largest = |make: &dyn Fn(usize) -> Command, ws: &openlab_core::Workspace| {
+        let fits = |n: &usize| {
+            let cost: EditCost = edit_cost(&make(*n), ws, MAX_GUEST_EDIT);
+            cost.within(MAX_GUEST_EDIT)
+        };
+        let n = (1..2000).take_while(fits).last().unwrap();
+        make(n)
+    };
+    let name = |round: usize, n: usize| Command::Transaction {
+        commands: (spread(n).into_iter())
+            .map(|id| Command::SetCueProperty {
+                id,
+                property: CueProperty::Name {
+                    value: format!("{round} {id}"),
+                },
+            })
+            .collect(),
+    };
+    let waits_before = |round: usize, n: usize| Command::BatchSet {
+        ids: spread(n),
+        property: CueProperty::PreWait {
+            value: round as f64 / 8.0,
+        },
+    };
+    let notes = |round: usize, n: usize| Command::BatchSet {
+        ids: spread(n),
+        property: CueProperty::Notes {
+            value: round.to_string().repeat(60_000),
+            runs: Vec::new(),
+        },
+    };
+    let list = s.control().workspace().cue_lists[0].id;
+    let top = s.control().workspace().cue_lists[0].cues.len();
+    let ws_cues: Vec<CueId> = (s.control().workspace().cue_lists[0].cues.iter())
+        .map(|c| c.id)
+        .collect();
+    let added = |round: usize, n: usize| {
+        let mut c = cue(1_000_000 + (round * 5000 + n) as u128, CueKind::Memo);
+        c.number = None;
+        c
+    };
+    let at = |index| Position {
+        list,
+        parent: None,
+        index,
+    };
+    let adds = |round: usize, n: usize| Command::Transaction {
+        commands: (0..n)
+            .map(|i| Command::AddCue {
+                at: at(i * (top / n)),
+                cue: added(round, i),
+                auto_number: true,
+            })
+            .collect(),
+    };
+    let paste = |round: usize, n: usize| Command::Paste {
+        at: at(top / 2),
+        cues: (0..n).map(|i| added(round, 2500 + i)).collect(),
+    };
+    // Cues of the main list that play nothing, other ones each round.
+    let last = |round: usize, n: usize| {
+        let row = &ws_cues[ws_cues.len() - 300 * round..];
+        row[..n.min(300)].to_vec()
+    };
+    let removes = |round: usize, n: usize| Command::Transaction {
+        commands: (last(round, n).into_iter())
+            .map(|id| Command::RemoveCue { id })
+            .collect(),
+    };
+    let moves = |round: usize, n: usize| Command::Transaction {
+        commands: (last(round + RUNS, n).into_iter())
+            .map(|id| Command::MoveCue { id, index: 0 })
+            .collect(),
+    };
+    let numbers = |round: usize, n: usize| Command::Renumber {
+        ids: last(round + 2 * RUNS, n),
+        start: 10_000.0 * round as f64,
+        increment: 1.0,
+        prefix: String::new(),
+        suffix: String::new(),
+    };
+    let batch = |of: &[CueId], action: fn(CueId) -> TransportAction| TransportAction::Batch {
+        actions: of.iter().map(|id| action(*id)).collect(),
+    };
+    let start = |cue| TransportAction::Start {
+        cue,
+        audition: false,
+    };
+    let stop = |cue| TransportAction::Stop {
+        cue,
+        fade_out: None,
+    };
+
+    let mut best = std::collections::BTreeMap::<&str, Duration>::new();
+    let mut next_id = 0;
+    for round in 1..=RUNS {
+        // Sends one message and gives the loop its turns until it is answered: the longest one.
+        let mut send = |s: &mut OfflineShow, what, make: &dyn Fn(RequestId) -> ClientMessage| {
+            skip(6000);
+            next_id += 1;
+            let sent = Some(door.clock().now_ms());
+            line.send(make(RequestId(next_id)), sent).unwrap();
+            let mut longest = Duration::ZERO;
+            'answered: loop {
+                let t = Instant::now();
+                s.tick();
+                longest = longest.max(t.elapsed());
+                while let Some(output) = feed.try_next() {
+                    if let GuestOutput::Message(message) = output
+                        && let ServerMessage::Result { outcome, .. } = *message
+                    {
+                        assert!(matches!(outcome, Outcome::Ok(_)), "{what}: {outcome:?}");
+                        break 'answered;
+                    }
+                }
+            }
+            s.take_outbound();
+            let least = best.entry(what).or_insert(longest);
+            *least = longest.min(*least);
+        };
+        let undo: &dyn Fn(RequestId) -> ClientMessage = &|id| ClientMessage::Undo { id };
+        let ws = s.control().workspace().clone();
+        for (what, back, command) in [
+            (
+                "pre-waits",
+                "undo of pre-waits",
+                largest(&|n| waits_before(round, n), &ws),
+            ),
+            ("names", "undo of names", largest(&|n| name(round, n), &ws)),
+            ("notes", "undo of notes", largest(&|n| notes(round, n), &ws)),
+        ] {
+            let send_it = |id| ClientMessage::Command {
+                id,
+                command: Box::new(command.clone()),
+                coalesce: None,
+            };
+            send(&mut s, what, &send_it);
+            send(&mut s, back, undo);
+        }
+        for i in 0..40 {
+            let ids = spread(400).into_iter().skip(i * 10).take(10).collect();
+            let property = CueProperty::Notes {
+                value: format!("round {round}"),
+                runs: Vec::new(),
+            };
+            let part = Command::BatchSet { ids, property };
+            send(&mut s, "part of a gesture", &|id| ClientMessage::Command {
+                id,
+                command: Box::new(part.clone()),
+                coalesce: Some(format!("{round}")),
+            });
+        }
+        send(&mut s, "undo of a gesture", undo);
+        for (what, make) in [
+            ("spread adds", &adds as &dyn Fn(usize, usize) -> Command),
+            ("paste", &paste),
+            ("removes", &removes),
+            ("moves", &moves),
+            ("numbers", &numbers),
+        ] {
+            let command = largest(&|n| make(round, n), s.control().workspace());
+            send(&mut s, what, &|id| ClientMessage::Command {
+                id,
+                command: Box::new(command.clone()),
+                coalesce: None,
+            });
+        }
+        send(&mut s, "snapshot", &|id| ClientMessage::Request {
+            id,
+            request: Request::Snapshot,
+        });
+        send(&mut s, "start of 90", &|id| ClientMessage::Transport {
+            id,
+            action: batch(&waits[..90], start),
+        });
+        let start_all = |s: &mut OfflineShow| {
+            // The rest of a batch over the chain limit is not started.
+            for part in waits.chunks(512) {
+                s.run(BLOCK);
+                s.transport(batch(part, start));
+            }
+            s.tick();
+            assert_eq!(s.control().engine().runs(), 4096);
+        };
+        start_all(&mut s);
+        send(&mut s, "stop of 1,000", &|id| ClientMessage::Transport {
+            id,
+            action: batch(&waits[..1000], stop),
+        });
+        for (what, action) in [
+            ("pause of 3,096", TransportAction::PauseAll),
+            ("resume of 3,096", TransportAction::ResumeAll),
+            ("panic of 3,096", TransportAction::Panic),
+            ("reset of 3,096", TransportAction::ResetAll),
+        ] {
+            send(&mut s, what, &|id| ClientMessage::Transport {
+                id,
+                action: action.clone(),
+            });
+        }
+        s.transport(TransportAction::HardStopAll);
+        s.tick();
+        send(&mut s, "sequence span", &|id| ClientMessage::Request {
+            id,
+            request: Request::SequenceSpan { cue: waits[0] },
+        });
+        send(&mut s, "load of a cart", &|id| ClientMessage::Transport {
+            id,
+            action: TransportAction::StartList { list: cart_id },
+        });
+        assert!(s.control().engine().loaded_count() > 0);
+        s.transport(TransportAction::ResetAll);
+        s.tick();
+        start_all(&mut s);
+        let release = TransportAction::ListTriggerReleased { list };
+        send(&mut s, "release of a list of 4,096", &|id| {
+            ClientMessage::Transport {
+                id,
+                action: release.clone(),
+            }
+        });
+        assert!(!s.control().engine().has_active_cues());
+        start_all(&mut s);
+        send(&mut s, "start of a list that stops 4,096", &|id| {
+            ClientMessage::Transport {
+                id,
+                action: TransportAction::StartList { list: keys_id },
+            }
+        });
+        s.transport(TransportAction::HardStopAll);
+        s.tick();
+        for (what, action) in [
+            ("host: stop of 4,096", batch(&waits[..4096], stop)),
+            ("host: stop all", TransportAction::StopAll),
+        ] {
+            assert!(!s.control().engine().has_active_cues());
+            start_all(&mut s);
+            let t = Instant::now();
+            s.transport(action);
+            s.tick();
+            let took = t.elapsed();
+            let least = best.entry(what).or_insert(took);
+            *least = took.min(*least);
+            s.take_outbound();
+        }
+    }
+
+    // Four of them send all they can of everything, and nobody's message waits for another: the
+    // show computer's GO takes the wake it comes in, and no wake is longer than one piece.
+    drop((line, feed));
+    let mut flood: Vec<_> = (1..=4).map(|n| join(&mut s, n)).collect();
+    let ws = s.control().workspace().clone();
+    let list = s.control().workspace().cue_lists[0].id;
+    for round in 1..=RUNS {
+        // What the last round left waiting is done first.
+        for _ in 0..100 {
+            s.tick();
+            skip(1000);
+        }
+        s.transport(TransportAction::HardStopAll);
+        // It is running cues that make a stop, a pause and a resume dear.
+        for part in waits[..3096].chunks(512) {
+            s.run(BLOCK);
+            s.transport(batch(part, start));
+        }
+        s.tick();
+        assert_eq!(s.control().engine().runs(), 3096);
+        let (mut longest, mut go) = (Duration::ZERO, Duration::ZERO);
+        // A pause and the resume sent right after it are two pieces, in two wakes.
+        let (line, feed) = &mut flood[0];
+        while feed.try_next().is_some() {}
+        for action in [TransportAction::PauseAll, TransportAction::ResumeAll] {
+            next_id += 1;
+            let (id, sent) = (RequestId(next_id), Some(door.clock().now_ms()));
+            line.send(ClientMessage::Transport { id, action }, sent)
+                .unwrap();
+        }
+        let (mut both, mut answers) = (Duration::ZERO, 0);
+        while answers < 2 {
+            let t = Instant::now();
+            s.tick();
+            both = both.max(t.elapsed());
+            while let Some(output) = feed.try_next() {
+                answers += usize::from(matches!(output, GuestOutput::Message(m)
+                    if matches!(*m, ServerMessage::Result { .. })));
+            }
+        }
+        s.take_outbound();
+        let edit = largest(&|n| name(round, n), &ws);
+        for wake in 0..100 {
+            for (line, feed) in &mut flood {
+                while feed.try_next().is_some() {}
+                let mut send = |make: &dyn Fn(RequestId) -> ClientMessage| {
+                    next_id += 1;
+                    let sent = Some(door.clock().now_ms());
+                    let _ = line.send(make(RequestId(next_id)), sent);
+                };
+                send(&|id| ClientMessage::Command {
+                    id,
+                    command: Box::new(edit.clone()),
+                    coalesce: None,
+                });
+                for request in [
+                    Request::Snapshot,
+                    Request::Save,
+                    Request::Waveform {
+                        cue: CueId(uuid::Uuid::from_u128(910_000)),
+                        start: 0.0,
+                        end: 1.0,
+                        buckets: 1000,
+                    },
+                ] {
+                    send(&|id| ClientMessage::Request {
+                        id,
+                        request: request.clone(),
+                    });
+                }
+                for action in [
+                    TransportAction::ResumeAll,
+                    batch(&waits[..90], start),
+                    batch(&waits[wake * 30..][..30], stop),
+                    TransportAction::Go {
+                        list,
+                        audition: false,
+                    },
+                    TransportAction::PauseAll,
+                ] {
+                    send(&|id| ClientMessage::Transport {
+                        id,
+                        action: action.clone(),
+                    });
+                }
+            }
+            let t = Instant::now();
+            if wake % 10 == 0 {
+                s.transport(start(waits[4000 + wake / 10]));
+                go = go.max(t.elapsed());
+            }
+            s.tick();
+            longest = longest.max(t.elapsed());
+            s.take_outbound();
+            skip(5);
+        }
+        for (what, took) in [
+            ("pause and resume at once", both),
+            ("four flood: a wake", longest),
+            ("four flood: the show computer's GO", go),
+        ] {
+            let least = best.entry(what).or_insert(took);
+            *least = took.min(*least);
+        }
+    }
+    let limit_of = |what: &str| limit * if what.starts_with("host") { 2 } else { 1 };
+    for (what, took) in &best {
+        eprintln!("10,550 cues, {what}: {took:?} (limit {:?})", limit_of(what));
+    }
+    for (what, took) in best {
+        assert!(took < limit_of(what), "{what}: {took:?} over {limit:?}");
+    }
 }
 
 /// WS-04: copying every file of a 2,000-cue show into its show folder (on demand) costs the
@@ -1080,7 +1553,10 @@ fn install_and_remove(second: &std::path::Path) -> Option<String> {
     c.watch.mode = openlab_engine::control::watch::WatchMode::Thread;
     let mut s = OfflineShow::new(first, mixer_config(), c).unwrap();
     s.settle_media();
-    s.transport(openlab_core::protocol::TransportAction::Start { cue: id(9_100_000) });
+    s.transport(openlab_core::protocol::TransportAction::Start {
+        cue: id(9_100_000),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let playing = |s: &OfflineShow| {
         s.control().engine().state(id(9_100_000)) == openlab_core::CueState::Running
@@ -1197,7 +1673,10 @@ fn save_as_elsewhere() -> Option<String> {
         })
         .unwrap();
     s.settle_media();
-    s.transport(openlab_core::protocol::TransportAction::Start { cue: id(9_100_000) });
+    s.transport(openlab_core::protocol::TransportAction::Start {
+        cue: id(9_100_000),
+        audition: false,
+    });
     s.run(BLOCK * 4);
     let playing = |s: &OfflineShow| {
         s.control().engine().state(id(9_100_000)) == openlab_core::CueState::Running
@@ -1291,7 +1770,10 @@ fn render_rate(split: bool) -> f64 {
         for &n in cues {
             s.transport_doc(
                 *doc,
-                openlab_core::protocol::TransportAction::Start { cue: id(n) },
+                openlab_core::protocol::TransportAction::Start {
+                    cue: id(n),
+                    audition: false,
+                },
             );
         }
     }

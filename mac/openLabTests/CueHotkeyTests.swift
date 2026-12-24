@@ -242,6 +242,7 @@ final class TriggersTabTests: XCTestCase {
             [
                 loc("inspector.tab.basics"), loc("inspector.tab.triggers"), loc("inspector.tab.io"),
                 loc("inspector.tab.timeLoops"), loc("inspector.tab.levels"), loc("inspector.tab.trim"),
+                loc("inspector.tab.audioFx"),
             ])
     }
 
@@ -433,7 +434,7 @@ final class TriggersTabTests: XCTestCase {
         vc.view.frame = NSRect(x: 0, y: 0, width: width, height: height)
         vc.view.layoutSubtreeIfNeeded()
         vc.view.layoutSubtreeIfNeeded()
-        return vc.tabView.selectedTabViewItem?.view ?? vc.view
+        return vc.triggersPage?.columns ?? vc.view
     }
 
     private func frame(_ v: NSView, in root: NSView) -> NSRect { root.convert(v.bounds, from: v) }

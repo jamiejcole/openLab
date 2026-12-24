@@ -20,12 +20,12 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(not(feature = "test-support"))]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
-[--app-support DIR] [--watch-stdin] [--relaunch-app APP]";
+[--app-support DIR] [--watch-stdin] [--relaunch-app APP] [--collaboration NAME]";
 /// A test-support build also takes `--virtual-device`.
 #[cfg(feature = "test-support")]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
-[--app-support DIR] [--watch-stdin] [--relaunch-app APP] \
-[--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
+[--app-support DIR] [--watch-stdin] [--relaunch-app APP] [--collaboration NAME] \
+[--collaboration-port PORT] [--virtual-device stepped|realtime] [--virtual-unplugged] [--virtual-displays ID:WxH,...] \
 [--virtual-osc]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
@@ -62,6 +62,17 @@ fn mode(args: &[String]) -> Mode {
             "--relaunch-app" => match rest.next() {
                 Some(id) if relaunch::valid_app(id) => options.relaunch_app = Some(id.clone()),
                 _ => return Mode::Usage,
+            },
+            // Any name will do: one others could not be shown is put right, as a show must open
+            // whatever this computer is called.
+            "--collaboration" => match rest.next() {
+                Some(name) => options.collaboration = Some(name.clone()),
+                None => return Mode::Usage,
+            },
+            #[cfg(feature = "test-support")]
+            "--collaboration-port" => match rest.next().and_then(|port| port.parse().ok()) {
+                Some(port) => options.collaboration_port = Some(port),
+                None => return Mode::Usage,
             },
             // Test-support builds only: a release engine has no such option and refuses it as
             // any unknown one (mac/scripts/verify-bundle.sh checks the bundled engine does).
@@ -153,6 +164,8 @@ mod tests {
             "--watch-stdin",
             "--relaunch-app",
             APP,
+            "--collaboration",
+            "Front of house",
         ])) else {
             panic!("not run")
         };
@@ -163,12 +176,14 @@ mod tests {
         assert_eq!(o.app_support, Some(PathBuf::from("/tmp/x")));
         assert!(o.watch_stdin);
         assert_eq!(o.relaunch_app.as_deref(), Some(APP));
+        assert_eq!(o.collaboration.as_deref(), Some("Front of house"));
         for bad in [
             &["show.openlab"][..],
             &["--open"],
             &["--app-support"],
             &["--nope"],
             &["--relaunch-app"],
+            &["--collaboration"],
             &["--relaunch-app", "not a bundle id"],
         ] {
             assert!(matches!(mode(&args(bad)), Mode::Usage), "{bad:?}");

@@ -11,7 +11,7 @@ use openlab_core::{Command, Cue, CueId, CueListId};
 
 use crate::strings;
 use crate::ui::controls::{self, Size};
-use crate::ui::cue_list::{clipped, state_mark};
+use crate::ui::cue_list::{self, clipped, cue_mark};
 use crate::ui::icons;
 use crate::ui::questions::{Kind, Question};
 use crate::ui::window::{Do, View};
@@ -71,7 +71,7 @@ fn lines(store: &Store, open: &std::collections::HashSet<CueListId>) -> Vec<Line
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, area: Rect) {
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
     let buttons = Rect::from_min_max(pos2(area.left(), area.bottom() - BUTTONS), area.max);
     let table = Rect::from_min_max(area.min, pos2(area.right(), buttons.top() - GAP));
     ui.scope_builder(UiBuilder::new().max_rect(table), |ui| {
@@ -144,7 +144,9 @@ fn rows(ui: &mut Ui, view: &mut View<'_>, table: Rect, editable: bool) {
             lines.iter().position(shows)
         });
     // Another row picked comes into view: a list just made may be below those shown.
-    let now = picked.and_then(|i| lines.get(i)).map(|l| line_key(*l));
+    let now = picked
+        .and_then(|i| lines.get(i))
+        .map(|l| line_key(&view.doc.store, *l));
     let moved = std::mem::replace(&mut view.win.sidebar_picked, now) != now;
     ScrollArea::vertical()
         .id_salt("sidebar-lists")
@@ -187,7 +189,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
     let look = view.look;
     let response = ui.interact(
         rect,
-        ui.scope_id().with(("list-row", line_key(line))),
+        ui.scope_id()
+            .with(("list-row", line_key(&view.doc.store, line))),
         Sense::click(),
     );
     if picked {
@@ -203,6 +206,19 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             };
             let (id, name, empty) = (list.id, list.name.clone(), list.cues.is_empty());
             let cart = list.is_cart();
+            // One no trigger starts is drawn as a disarmed cue's row, and its tooltip says so.
+            let armed = list.settings.armed;
+            if !armed {
+                let line = cue_list::disarmed_line(&look);
+                cue_list::pattern(&ui.painter_at(rect), rect, line, false);
+            }
+            // GO is on this list and another is shown: the playhead's pointer stands here.
+            let store = &view.doc.store;
+            let go = id != view.win.list && store.go_from(view.win.list) == id;
+            if go {
+                let colour = cue_list::pointer_colour(look.dark);
+                cue_list::pointer(ui.painter(), rect, colour, view.doc.link_down());
+            }
             let open = view.win.sidebar_open.contains(&id);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &name));
             // A cart's row carries the grid mark where a cue's row has its state.
@@ -246,13 +262,26 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
                 text_at(0) - rect.left(),
                 &name,
                 &font,
-                look.text,
+                if armed {
+                    look.text
+                } else {
+                    look.text.gamma_multiply(cue_list::DISARMED)
+                },
             );
             if response.clicked() && !on_disclosure {
                 view.win.show_list(id);
                 view.win.inspect_list(id);
+                view.win.go_to = Some(id);
             }
             response.context_menu(|ui| list_menu(ui, view, id, &name, editable));
+            let says = [
+                go.then(|| strings::go_elsewhere(&name)),
+                (!armed).then(|| strings::sidebar_disarmed(&name)),
+            ];
+            let says: Vec<String> = says.into_iter().flatten().collect();
+            if !says.is_empty() {
+                response.on_hover_text(says.join("\n"));
+            }
         }
         Line::Cue { cue, depth, .. } => {
             let store = &view.doc.store;
@@ -271,7 +300,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             };
             let title = cues::title(store, c);
             response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, picked, &title));
-            if let Some((icon, tint)) = state_mark(store.state(cue).state, &look) {
+            if let Some((icon, tint)) = cue_mark(store, cue, &look) {
                 let mark = Rect::from_center_size(
                     pos2(cell + MARK_AT + MARK / 2.0, rect.center().y),
                     vec2(MARK, MARK),
@@ -289,15 +318,19 @@ fn row(ui: &mut Ui, view: &mut View<'_>, line: Line, rect: Rect, picked: bool, e
             );
             if response.clicked() {
                 view.win.leave_list();
-                view.out.push(Do::Reveal(cue));
+                view.out.push(Do::ChooseCue(cue));
             }
         }
     }
 }
 
-fn line_key(line: Line) -> (u128, u128) {
+/// What a row is known by between frames: its list or cue, never its place.
+fn line_key(store: &Store, line: Line) -> (u128, u128) {
     match line {
-        Line::List(i) => (0, i as u128),
+        Line::List(i) => {
+            let list = store.workspace().cue_lists.get(i);
+            (0, list.map_or(0, |l| l.id.0.as_u128()))
+        }
         Line::Cue { cue, .. } => (1, cue.0.as_u128()),
     }
 }
@@ -351,6 +384,7 @@ fn list_menu(ui: &mut Ui, view: &mut View<'_>, list: CueListId, name: &str, edit
                     list,
                     name: name.to_owned(),
                     cues,
+                    last: view.doc.shares_editing(),
                 },
                 String::new(),
             );

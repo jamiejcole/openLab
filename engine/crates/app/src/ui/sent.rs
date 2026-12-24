@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Edits that send a whole value (a cue's triggers, its fade and stop others or duck others, a
-//! path, whose points go as one list, a Network cue's fade curve, the workspace's MIDI controls, a cue list's timecode
-//! settings), held from when they are sent until the
-//! engine answers them. A later edit of the same value is built on the last one sent and not on
+//! path, whose points go as one list, a Network cue's fade curve, a cue's levels and slices, its
+//! effects and those of a patch's outputs, which each edit changes in place, the workspace's MIDI
+//! controls, a cue list's timecode settings), held from when they are sent until the engine answers them. A later edit of the same value is built on the last one sent and not on
 //! the stored value, or it would send the old value back and undo the first: a click that ends
 //! typing makes two in one frame, and a slow engine can leave one unanswered over many frames.
 //! An answer of any kind lets it go: done, refused, timed out or the connection lost; and a
@@ -13,7 +13,7 @@ use std::borrow::Cow;
 
 use openlab_core::{
     Command, Cue, CueId, CueKind, CueListId, CueProperty, CurveShape, FadePath, MidiControls,
-    NetworkPath, TimecodeSync, WorkspaceSetting,
+    NetworkPath, OutputPatch, PatchProperty, TimecodeSync, WorkspaceSetting,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -21,6 +21,7 @@ use serde_json::{Map, Value};
 
 use super::window::Do;
 use crate::client::Call;
+use crate::effects;
 
 /// A window's whole-value edits not answered yet, oldest first. Each call is held here alone, so
 /// no one else takes its answer.
@@ -65,7 +66,7 @@ impl Sent {
             .filter(|(_, call)| !call.is_answered())
             .map(|(command, _)| command);
         let made = out.iter().filter_map(|one| match one {
-            Do::Edit(command, _) | Do::Settings(command) => Some(command),
+            Do::Edit(command, _) | Do::Notes(command, ..) | Do::Settings(command) => Some(command),
             _ => None,
         });
         held.chain(made)
@@ -76,6 +77,15 @@ impl Sent {
         let mut sent = Cow::Borrowed(cue);
         for command in self.commands(out) {
             apply(command, &mut sent);
+        }
+        sent
+    }
+
+    /// The patch as the edits sent and made leave its outputs' effects and pairs.
+    pub fn patch<'p>(&self, out: &[Do], patch: &'p OutputPatch) -> Cow<'p, OutputPatch> {
+        let mut sent = Cow::Borrowed(patch);
+        for command in self.commands(out) {
+            apply_patch(command, &mut sent);
         }
         sent
     }
@@ -111,26 +121,57 @@ pub fn whole(command: &Command) -> bool {
         Command::SetCueProperty {
             property: CueProperty::KindFields { value },
             ..
-        } => value.contains_key(PATH) || value.contains_key(CURVE),
+        } => value.contains_key(PATH) || WHOLE.iter().any(|key| value.contains_key(*key)),
         Command::SetCueProperty { property, .. } => matches!(
             property,
             CueProperty::Triggers { .. }
                 | CueProperty::FadeAndStopOthers { .. }
                 | CueProperty::DuckOthers { .. }
+                | CueProperty::Effects { .. }
+                | CueProperty::EditEffects { .. }
         ),
         Command::SetWorkspaceSetting {
             setting: WorkspaceSetting::MidiControls { .. },
         } => true,
         Command::SetCueListTimecode { .. } => true,
+        Command::SetPatchProperty { property, .. } => of_output_effects(property),
         Command::Transaction { commands } => commands.iter().any(whole),
         _ => false,
     }
 }
 
+fn of_output_effects(property: &PatchProperty) -> bool {
+    matches!(
+        property,
+        PatchProperty::Effects { .. }
+            | PatchProperty::EditEffects { .. }
+            | PatchProperty::Channels { .. }
+    )
+}
+
+fn apply_patch(command: &Command, patch: &mut Cow<'_, OutputPatch>) {
+    match command {
+        Command::SetPatchProperty { id, property }
+            if *id == patch.id && of_output_effects(property) =>
+        {
+            effects::edit_patch(patch.to_mut(), property);
+        }
+        Command::Transaction { commands } => {
+            for command in commands {
+                apply_patch(command, patch);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The kind field a path is in, a Fade's or a Network cue's.
 const PATH: &str = "path";
-/// The kind field of a Network cue's 1D curve, which goes whole.
+/// The kind field of a Network cue's 1D curve.
 const CURVE: &str = "fade_curve";
+/// The kind fields that go whole though each edit is of a part: a level typed, then a fader
+/// dragged before the engine answers, must not take the typed one back.
+const WHOLE: [&str; 4] = [CURVE, "levels", "patch_levels", "slices"];
 
 /// The parts of a path the edit sets, and the cue; none for an edit of anything more.
 fn path_parts(command: &Command) -> Option<(CueId, &Map<String, Value>)> {
@@ -157,16 +198,17 @@ fn replaces(command: &Command, before: &Command) -> bool {
     if let (Some((id, new)), Some((of, old))) = (path_parts(command), path_parts(before)) {
         return id == of && old.keys().all(|k| new.contains_key(k));
     }
-    matches!((curve_of(command), curve_of(before)), (Some(id), Some(of)) if id == of)
+    matches!((only_whole(command), only_whole(before)), (Some((id, new)), Some((of, old)))
+        if id == of && old.keys().all(|k| new.contains_key(k)))
 }
 
-/// The cue whose 1D curve alone the edit sets.
-fn curve_of(command: &Command) -> Option<CueId> {
+/// The cue and the fields of an edit that sets nothing but fields that go whole.
+fn only_whole(command: &Command) -> Option<(CueId, &Map<String, Value>)> {
     match command {
         Command::SetCueProperty {
             id,
             property: CueProperty::KindFields { value },
-        } if value.len() == 1 && value.contains_key(CURVE) => Some(*id),
+        } if value.keys().all(|k| WHOLE.contains(&k.as_str())) => Some((*id, value)),
         _ => None,
     }
 }
@@ -179,7 +221,7 @@ fn with_parts<T: Serialize + DeserializeOwned>(value: &T, parts: &Map<String, Va
     serde_json::from_value(all).ok()
 }
 
-/// The kind with the path and the curve as the edit sets them.
+/// The kind with the path and the fields that go whole as the edit sets them.
 fn apply_kind(value: &Map<String, Value>, cue: &mut Cow<'_, Cue>) {
     if let Some(parts) = value.get(PATH).and_then(Value::as_object) {
         match &cue.kind {
@@ -206,6 +248,16 @@ fn apply_kind(value: &Map<String, Value>, cue: &mut Cow<'_, Cue>) {
     {
         send.fade_curve = curve;
     }
+    let whole = value.iter().filter(|(k, _)| *k != CURVE);
+    let whole: Map<_, _> = whole
+        .filter(|(k, _)| WHOLE.contains(&k.as_str()))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    if !whole.is_empty()
+        && let Some(kind) = with_parts(&cue.kind, &whole)
+    {
+        cue.to_mut().kind = kind;
+    }
 }
 
 fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
@@ -214,6 +266,12 @@ fn apply(command: &Command, cue: &mut Cow<'_, Cue>) {
             CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
             CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
             CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
+            CueProperty::Effects { list, value } => {
+                effects::edit_kind(&mut cue.to_mut().kind, *list, Err(value));
+            }
+            CueProperty::EditEffects { list, edit } => {
+                effects::edit_kind(&mut cue.to_mut().kind, *list, Ok(edit));
+            }
             CueProperty::KindFields { value } => apply_kind(value, cue),
             _ => {}
         },

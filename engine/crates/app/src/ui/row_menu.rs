@@ -22,11 +22,16 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     };
     let list = view.win.list;
     let cart = store.list(list).is_some_and(|l| l.is_cart());
-    let editable = !view.doc.show_mode();
+    let editable = !view.doc.edit_locked();
+    let noted = !view.doc.notes_locked();
+    let runs = view.doc.control_refusal().is_none();
+    let remote = view.doc.is_remote();
     let ids = view.win.selected(view.doc);
     let chosen = !ids.is_empty();
     let previews = !transport::messages(store, list, &ids, Action::PreviewSelected).is_empty();
-    let playing = store.active().next().is_some() || !store.previewing.is_empty();
+    // Panic also silences effects that ring on after their cue.
+    let playing =
+        store.active().next().is_some() || !store.previewing.is_empty() || store.any_tail();
     let problems = store.problems(clicked);
     let missing = problems
         .iter()
@@ -38,7 +43,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
         .any(|p| matches!(p, WireProblem::MediaUnsupported { .. }));
     let file = (cue.kind.media())
         .map(|media| media.as_str())
-        .filter(|media| !missing && !media.is_empty())
+        .filter(|media| !missing && !media.is_empty() && !remote)
         .map(|media| whole_path(store, media));
     let is_playhead = store.playhead(list) == Some(clicked);
     let title = cues::title(store, cue);
@@ -46,7 +51,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     controls::menu_rows(ui);
     ui.add_enabled(false, Button::new(title));
     controls::submenu(ui, strings::ROW_EDIT, |ui| {
-        ui.add_enabled_ui(editable, |ui| edit(ui, view, &ids, cart));
+        ui.add_enabled_ui(noted, |ui| edit(ui, view, &ids, cart, editable));
     });
     controls::menu_separator(ui);
     let item = |ui: &mut Ui, title: &str, on: bool| {
@@ -57,10 +62,14 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
         clicked
     };
     for (title, action, on) in [
-        (strings::ROW_PREVIEW, Action::PreviewSelected, previews),
-        (strings::ROW_LOAD, Action::LoadSelected, chosen),
+        (
+            strings::ROW_PREVIEW,
+            Action::PreviewSelected,
+            previews && runs,
+        ),
+        (strings::ROW_LOAD, Action::LoadSelected, chosen && runs),
         // The chosen cues' own panic: they fade, the rest plays on.
-        (strings::ROW_PANIC, Action::PanicSelected, playing),
+        (strings::ROW_PANIC, Action::PanicSelected, playing && runs),
     ] {
         if item(ui, title, on) {
             view.act(action);
@@ -68,13 +77,14 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     }
     controls::menu_separator(ui);
     // A cart has no playhead.
-    if !cart && item(ui, strings::ROW_MOVE_PLAYHEAD, !is_playhead) {
+    if !cart && item(ui, strings::ROW_MOVE_PLAYHEAD, !is_playhead && runs) {
         let cue = Some(clicked);
         view.out
             .push(Do::Transport(vec![TransportAction::SetPlayhead {
                 list,
                 cue,
             }]));
+        view.win.go_to = Some(list);
     }
     if item(ui, strings::ROW_REVEAL_FILE, file.is_some())
         && let Some(file) = &file
@@ -86,7 +96,7 @@ pub(super) fn show(ui: &mut Ui, view: &mut View<'_>, clicked: CueId) {
     {
         open_file(file);
     }
-    if item(ui, strings::ROW_FIND_FILE, missing && editable) {
+    if item(ui, strings::ROW_FIND_FILE, missing && editable && !remote) {
         view.act(Action::FindMissing);
     }
     controls::menu_separator(ui);
@@ -114,15 +124,18 @@ fn mark(chosen: &[&Cue], has: impl Fn(&Cue) -> bool) -> Option<bool> {
 }
 
 /// What is set on every chosen cue at once.
-fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
+/// With `editable` off only the flag is on: those who may only watch another computer's show may
+/// set it.
+fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool, editable: bool) {
     let store = &view.doc.store;
     let chosen: Vec<&Cue> = ids.iter().filter_map(|id| store.cue(*id)).collect();
     let mut set = None;
     controls::menu_rows(ui);
-    let item = |ui: &mut Ui, title: &str, now: Option<bool>| {
-        ui.add(Button::new((controls::mark_atom(now), title)))
+    let item_on = |ui: &mut Ui, title: &str, now: Option<bool>, on: bool| {
+        ui.add_enabled(on, Button::new((controls::mark_atom(now), title)))
             .clicked()
     };
+    let item = |ui: &mut Ui, title: &str, now: Option<bool>| item_on(ui, title, now, editable);
     // A cart's cues never continue, so a tile's menu has no continue modes.
     if !cart {
         for value in [
@@ -138,7 +151,7 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
         controls::menu_separator(ui);
     }
     let flagged = mark(&chosen, |c| c.flagged);
-    if item(ui, strings::FLAGGED, flagged) {
+    if item_on(ui, strings::FLAGGED, flagged, true) {
         let value = flagged != Some(true);
         set = Some(CueProperty::Flagged { value });
     }
@@ -151,6 +164,9 @@ fn edit(ui: &mut Ui, view: &mut View<'_>, ids: &[CueId], cart: bool) {
     let room = || controls::mark_atom(Some(false));
     controls::submenu(ui, (room(), strings::INSPECTOR_COLOUR), |ui| {
         controls::menu_rows(ui);
+        if !editable {
+            ui.disable();
+        }
         // On while a second colour is set: choosing it takes the colour away, and one picked
         // below puts it on.
         let second = mark(&chosen, |c| c.second_color != CueColor::None);

@@ -4,10 +4,12 @@
 //! category, and the edits that put them there. A property is offered when the copied cue has
 //! it and every selected cue can take it.
 
-use openlab_core::{Command, Cue, CueKind, CueProperty, Workspace};
+use openlab_core::{Command, Cue, CueKind, CueProperty, Medium, Workspace};
 use serde_json::{Map, Value};
 
 use crate::cues;
+use crate::effects;
+use crate::levels::Levels;
 use crate::store::Store;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +26,8 @@ pub enum Category {
     LoadTime,
     Devamp,
     Network,
+    AudioEffects,
+    VideoEffects,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,10 +68,13 @@ pub enum Prop {
     DevampStopTarget,
     NetworkDestination,
     NetworkMessage,
+    AudioEffects,
+    BlendMode,
+    VideoEffects,
 }
 
 impl Prop {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 39] = [
         Self::Name,
         Self::Notes,
         Self::PreWait,
@@ -104,6 +111,9 @@ impl Prop {
         Self::DevampStopTarget,
         Self::NetworkDestination,
         Self::NetworkMessage,
+        Self::AudioEffects,
+        Self::BlendMode,
+        Self::VideoEffects,
     ];
 
     pub fn category(self) -> Category {
@@ -124,6 +134,8 @@ impl Prop {
             LoadTime => Category::LoadTime,
             DevampMode | DevampStartNext | DevampStopTarget => Category::Devamp,
             NetworkDestination | NetworkMessage => Category::Network,
+            AudioEffects => Category::AudioEffects,
+            BlendMode | VideoEffects => Category::VideoEffects,
         }
     }
 
@@ -139,7 +151,8 @@ impl Prop {
             Category::Io if self == Self::Stage => picture(from) && picture(to),
             Category::Io => sound(from) && sound(to),
             Category::TimeLoops => file(from) && file(to),
-            Category::Levels => same("fade") || sound(from) && sound(to),
+            // A sound cue's levels go onto a Fade as the levels it fades to.
+            Category::Levels => same("fade") || sound(from) && (sound(to) || to == "fade"),
             Category::Geometry if self == Self::FadeGeometry => same("fade"),
             Category::Geometry => picture(from) && picture(to),
             Category::Text => same("text"),
@@ -149,6 +162,11 @@ impl Prop {
             Category::LoadTime => same("load"),
             Category::Devamp => same("devamp"),
             Category::Network => same("network"),
+            // A Fade's say where its target's effects end, so they go only to a Fade.
+            Category::AudioEffects => same("fade") || sound(from) && sound(to),
+            // A Fade has no blend mode of its own.
+            Category::VideoEffects if self == Self::BlendMode => picture(from) && picture(to),
+            Category::VideoEffects => same("fade") || picture(from) && picture(to),
         }
     }
 
@@ -189,9 +207,14 @@ impl Prop {
                         None => matches!(cue.kind, CueKind::Video { .. } | CueKind::Mic { .. }),
                     }
             }
-            Self::Levels => {
-                matches!(cue.kind, CueKind::Fade { .. })
+            Self::AudioEffects => {
+                matches!(source.kind, CueKind::Fade { .. })
                     || cues::sounds(store, source) && cues::sounds(store, cue)
+            }
+            Self::Levels => {
+                let fade = |c: &Cue| matches!(c.kind, CueKind::Fade { .. });
+                fade(source)
+                    || cues::sounds(store, source) && (fade(cue) || cues::sounds(store, cue))
             }
             _ => true,
         }
@@ -427,6 +450,21 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             set(CueProperty::Triggers { value: triggers })
         }
         Prop::OutputPatch => kind_fields(&["patch"]),
+        // The whole list, ids kept, so a Fade aimed at the one cue finds them in the other; a
+        // copied cue with none clears the cue's own.
+        Prop::AudioEffects => set(CueProperty::Effects {
+            list: Medium::Sound,
+            value: effects::of(source, Medium::Sound).into(),
+        }),
+        Prop::VideoEffects => set(CueProperty::Effects {
+            list: Medium::Picture,
+            value: effects::of(source, Medium::Picture).into(),
+        }),
+        Prop::BlendMode => (source.kind.picture_look()).and_then(|look| {
+            set(CueProperty::BlendMode {
+                value: look.blend_mode,
+            })
+        }),
         Prop::Rate => kind_fields(&["rate"]),
         Prop::KeepPitch => kind_fields(&["preserve_pitch"]),
         Prop::Stage => match &source.kind {
@@ -435,10 +473,15 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             }
             _ => None,
         },
-        Prop::Levels if matches!(cue.kind, CueKind::Fade { .. }) => {
+        Prop::Levels if matches!(source.kind, CueKind::Fade { .. }) => {
             kind_fields(&["levels", "patch_levels"])
         }
-        Prop::Levels => kind_fields(&["levels"]),
+        Prop::Levels => {
+            let mut to = cue.clone();
+            Levels::of(&source.kind)?.paste_onto(&mut to.kind);
+            let value = fields(&to, &["levels"]);
+            (!value.is_empty()).then(|| cues::set(cue.id, CueProperty::KindFields { value }))
+        }
         Prop::VideoGeometry => kind_fields(&[
             "fill_stage",
             "fill_style",

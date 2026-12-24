@@ -79,3 +79,10 @@ path = "fuzz_targets/midi.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "collab"
+path = "fuzz_targets/collab.rs"
+test = false
+doc = false
+bench = false

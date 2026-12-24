@@ -10,7 +10,7 @@ A control cue is a cue like any other. At its action start `A` (after its own pr
 | Cue | Action at `A` |
 |---|---|
 | Start | Start operation on the target dated `A`: idle/loaded starts; paused resumes (whatever its option); other active: its second-trigger option; broken: `CueBroken`; disarmed target skipped as on GO |
-| Stop | Hard stop of the target at once (QLab 5 has no fade setting on it; a stop with a fade is a Fade cue that stops its target when done) |
+| Stop | Stop of the target at once, its effects ringing on (`effects.md`) (QLab 5 has no fade setting on it; a stop with a fade is a Fade cue that stops its target when done) |
 | Pause | Pause (a paused or idle target is left) |
 | Load | Load to `load_to_time` (active target: `LoadIgnored`; broken: `CueBroken`). Negative: that long before the target's end, its nominal span (pre-wait + action, as a playlist times it, audio from `CueLengths`); an Audio or Video cue that loops forever ends after one pass (`CuePassLengths`); further back than the start or no known end (unprobed audio, an endless group): the start (QLab 5 pp. 680-681, measured 5.6.5, Q351-Q352) |
 | Reset | Reset (clears broken) of the target and its descendants, which also become unplayed (first colour again, `panic-transport.md` "Played"). Does not undo Arm/Disarm. Aimed at a patch (`target_type` patch): that patch's saved levels again (`fade-levels.md` "Aimed at a patch") |
@@ -45,7 +45,10 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 - Audio or Video target that is playing (in its action with a started voice; not paused, stopping or broken; a Video cue's slices are its `timing`'s, and the binary carries the devamp out on its picture's plan): emits `DevampVoice { cue, run, at: max(A, now, voice start), stop }` (`stop` = stop target when slice ends). Answers:
   - `DevampScheduled { at: L }`: the voice leaves its loop on `L`. With start-next-cue the cue after the Devamp cue (looked up as for any continue when it fires) starts exactly on `L`: a deadline, inside the window on `L`, late at `now` otherwise. The target plays into its next slice (or ends there with `stop`) and completes on its end report.
   - If the target's end arrives before that deadline ran (ended at `T <= L`), the next cue starts on `min(L, T)`: it never waits past the end of the cue it follows.
-  - `DevampIgnored` (nothing to leave, e.g. no slice table): `DevampIgnored` warning, no next cue.
+  - The slice under way at the GO (`DevampWait::sent`) decides, not when the audio side answers. The target's end before any answer (GO in a cue's last blocks; its known end is carried out a lookahead ahead), or a `DevampIgnored` that comes after the loop has ended, is judged by `loop_left`: from the cue's end back through its slices (model, one-pass length, rate).
+    - In a loop then: the next cue starts once, on the sample that loop ended, also with an outro of a few ms after it. Not in one: `DevampIgnored`, nothing starts. An answer after the end is stale. Held by a pause as an answered one.
+  - A Devamp fired after that end was carried out but before its sample (`CueEngine::ended_ahead`, until `now` gets there; dropped by a stop, reset, panic or device loss) goes by the same rule and sends nothing. From the end's own sample on the target is not running.
+  - `DevampIgnored` (nothing to leave: the slice under way does not loop (C-D3), no slice table): `DevampIgnored` warning, no next cue.
 - One devamp at a time per voice: a second while one is pending sends nothing and warns `DevampIgnored` (the audio side would ignore it, and its answer could not be told apart).
 - Pause: a pending devamp survives a pause of its target. On resume it is sent again for the fresh run (dated on the resume), any known `L` is forgotten and the next cue starts on the new answer's `L`. Answers for the paused segment's id are stale.
 - A Devamp fired at a target paused in its action is kept: neither ignored nor taken for a resume. The cue stays paused, nothing is sent to the paused segment, and the devamp is pending like one sent before the pause.

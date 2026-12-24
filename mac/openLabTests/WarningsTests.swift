@@ -59,6 +59,27 @@ final class WarningsTests: XCTestCase {
                 + #"{"type":"problems","cue":"\#(cue)","problems":[{"type":"media_missing","media":"\#(media)"}]}"#)
     }
 
+    /// A cue list whose time of day passed unstarted: the engine's notice has no cue and names the list in its
+    /// text, so the row says which one; a cue's row is titled with the cue and quotes nothing.
+    func testAMissedTimeOfDayOfAListNamesTheList() async throws {
+        try await make()
+        func missed(_ label: String, cue: String = "") -> String {
+            let text =
+                #"time of day: \#(label) was not started: its time passed while the clock was not followed "#
+                + "(asleep, held up, set, or skipped by a time change)"
+            return
+                #"{"type":"warning","warning":{"type":"notice","code":"wall_clock_missed","message":"\#(text)"\#(cue)}}"#
+        }
+        try runtime(missed(#"cue list \"Second\""#))
+        try runtime(missed("cue 1", cue: #","cue":"\#(rain)""#))
+        let rows = WarningRows.make(store: store).filter { $0.id.hasPrefix("r") }
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?.title, loc("warning.notice.wall_clock_missed.list"))
+        XCTAssertTrue(rows.first?.detail.contains("cue list \u{201C}Second\u{201D}") == true, "\(rows)")
+        XCTAssertEqual(rows.last?.cue, rain)
+        XCTAssertEqual(rows.last?.detail, loc("warning.notice.wall_clock_missed"))
+    }
+
     // MARK: Text for every variant
 
     private func warningVariants() throws -> [(String, WireWarning)] {
@@ -107,6 +128,14 @@ final class WarningsTests: XCTestCase {
             XCTAssertFalse(text.hasPrefix("Unrecognised"), "\(file): no text for \(p.type)")
             XCTAssertFalse(text.hasPrefix("problem."), "\(file): key leaked")
         }
+    }
+
+    /// A Fade missing an effect of its target's picture points at that tab, not the sound's.
+    func testAMissingPictureEffectPointsAtTheVideoFXTab() throws {
+        let missing = try problemVariants().filter { $0.1.type == "effect_missing" }
+        let texts = missing.map { ProblemText.problem($0.1, label: { $0.raw }) }
+        XCTAssertEqual(
+            Set(texts), [loc("problem.effect_missing"), loc("problem.effect_missing.picture")])
     }
 
     func testProblemTextNamesTheThingsItIsAbout() throws {
@@ -210,6 +239,56 @@ final class WarningsTests: XCTestCase {
         // Reset and playable again: the failure is past, not listed on its own.
         try runtime(#"{"type":"cue_state","cue":"\#(rain)","state":"idle"}"#)
         XCTAssertFalse(side.rows.contains { $0.cue == rain || $0.title.contains(why) }, "\(side.rows)")
+    }
+
+    /// A display that cannot keep up is one entry of the whole workspace, in our words, however many cues play
+    /// without their effects; the reasons that are a cue's own are on that cue. None shows the engine's text.
+    func testAnOverloadIsOneWorkspaceEntryAndEffectsNotDrawnForACueAreThatCues() async throws {
+        try await make()
+        let own = ["video_effects_unavailable", "video_effects_off", "video_effects_failed"]
+        let overload =
+            #"{"type":"warning","warning":{"type":"notice","code":"video_effects_overloaded","message":"engine words"}}"#
+        try runtime(
+            (own.map {
+                #"{"type":"warning","warning":{"type":"notice","code":"\#($0)","message":"engine words","cue":"\#(rain)"}}"#
+            } + [overload, overload]).joined(separator: ","))
+        let overloads = side.rows.filter {
+            ($0.title + $0.detail).contains(loc("warning.notice.video_effects_overloaded"))
+        }
+        XCTAssertEqual(overloads.count, 1)
+        XCTAssertNil(overloads.first?.cue, "the workspace's, not one cue's")
+        for code in own {
+            let text = loc("warning.notice.\(code)")
+            XCTAssertFalse(text.hasPrefix("warning."), code)
+            let row = try XCTUnwrap(side.rows.first { ($0.title + $0.detail).contains(text) }, code)
+            XCTAssertEqual(row.cue, rain)
+        }
+        XCTAssertFalse(side.rows.contains { ($0.title + $0.detail).contains("engine words") })
+    }
+
+    /// Effects on a patch's output that are not heard are one entry while the engine lists them, in words about the
+    /// output, which the engine's sentence names; the same code on a cue keeps the cue's words.
+    func testEffectsOfAPatchsOutputNotHeardAreOneEntryWhileTheyAreListed() async throws {
+        try await make()
+        let before = side.rows.count
+        let said = #"too many effects at once: cue output 2 of patch "Main" plays without its effects"#
+        let notice = JSONValue.object([
+            "type": .string("notice"), "code": .string("effects_over_budget"), "message": .string(said),
+            "patch": .string("00000000-0000-0000-0000-0000000000f0"),
+        ])
+        let text = try notice.text()
+        try runtime(#"{"type":"warning","warning":\#(text)}"#)
+        try receive(#"{"type":"warnings","warnings":[\#(text)]}"#)
+        XCTAssertEqual(side.rows.count, before + 1, "\(side.rows)")
+        let row = try XCTUnwrap(side.rows.last)
+        XCTAssertNil(row.cue)
+        XCTAssertTrue(row.title.contains("effects on the outputs of patch"), row.title)
+        XCTAssertTrue(row.detail.contains("cue output 2 of patch “Main”"), row.detail)
+        try receive(#"{"type":"warnings","warnings":[]}"#)
+        XCTAssertEqual(side.rows.count, before, "heard again")
+        try runtime(
+            #"{"type":"warning","warning":{"type":"notice","code":"effects_failed","message":"m","cue":"\#(rain)"}}"#)
+        XCTAssertTrue(side.rows.contains { $0.cue == rain && $0.detail.contains(loc("warning.notice.effects_failed")) })
     }
 
     func testRowsUpdateInPlaceWithoutReloading() async throws {

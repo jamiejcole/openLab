@@ -1,0 +1,1310 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Blend modes and effects of pictures on their way to the stage host (VID-10): what the control
+//! loop writes on the link through every path that loads, edits, fades or sends a picture again,
+//! and what it says when they are not drawn. The stage host is a shell stand-in that opens every
+//! picture at once and says of effects what the test has it say; what a real one would draw is
+//! worked out from the lines it was sent, as docs/protocol.md reads them.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::devices::{DEV2, DEV2_NAME, map_patch, two_device_show_of};
+use crate::show::process::shell;
+use crate::show::*;
+use openlab_core::protocol::{
+    ClientMessage, LogLevel, Outcome, ServerMessage, TransportAction, WireWarning,
+};
+use openlab_core::stage_link::{EffectsState, FromStage, LINK_VERSION, ToStage, encode};
+use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
+use openlab_core::{
+    BlendMode, Command, Cue, CueKind, CueProperty, CueState, Effect, EffectId, Effects, Medium,
+    PictureLook, PictureRamp, Stage, StageId, Workspace,
+};
+use openlab_engine::control::ControlConfig;
+use openlab_engine::control::offline::OfflineShow;
+use openlab_engine::stage::{StageHostConfig, WriterGate};
+use serde_json::json;
+use uuid::Uuid;
+
+/// The stand-in: `$1` is a directory holding its `hello` answer and what it says next (`say`).
+pub(crate) const HOST: &str = r#"
+while IFS= read -r line; do
+  case "$line" in
+    '{"type":"hello"'*) cat "$1/hello" ;;
+    '{"type":"load"'*) id=${line#*'"picture":'}
+      printf '{"type":"picture_opened","picture":%s}\n' "${id%%,*}" ;;
+    '{"type":"ping"'*) seq=${line#*'"seq":'}
+      printf '{"type":"pong","seq":%s\n' "$seq" ;;
+    '{"type":"test_card"'*) cat "$1/say" ;;
+    '{"type":"hang"'*) [ -e "$1/hangs" ] && exec sleep 600; exit 101 ;;
+    '{"type":"quit"'*) exit 0 ;;
+  esac
+done
+"#;
+
+struct Rig {
+    s: OfflineShow,
+    gate: WriterGate,
+    clock: HandClock,
+    dir: tempfile::TempDir,
+    markers: u64,
+}
+
+pub(crate) fn stage_id() -> StageId {
+    StageId(Uuid::from_u128(0x5_0001))
+}
+
+fn fx(n: u128) -> EffectId {
+    EffectId(Uuid::from_u128(n))
+}
+
+fn effects(list: serde_json::Value) -> Effects {
+    serde_json::from_value(list).unwrap()
+}
+
+/// Colour effect `n` with this saturation and brightness.
+fn colour(n: u128, saturation: f64, brightness: f64) -> serde_json::Value {
+    json!({ "id": fx(n), "kind": "colour",
+            "params": { "saturation": saturation, "brightness": brightness } })
+}
+
+fn invert(n: u128, on: bool) -> serde_json::Value {
+    json!({ "id": fx(n), "kind": "invert", "on": on })
+}
+
+fn look(mode: BlendMode, list: serde_json::Value) -> PictureLook {
+    PictureLook {
+        blend_mode: mode,
+        picture_effects: effects(list),
+    }
+}
+
+pub(crate) fn text_cue(n: u128, look: PictureLook) -> Cue {
+    let style = openlab_core::TextStyle {
+        text: format!("cue {n}"),
+        ..Default::default()
+    };
+    cue(
+        n,
+        CueKind::Text {
+            picture: Box::new(look),
+            stage: Some(stage_id()),
+            geometry: Default::default(),
+            style: Box::new(style),
+        },
+    )
+}
+
+/// A Video cue of `path` with colour effect 1 of its picture and these of its sound.
+pub(crate) fn video_cue(n: u128, path: &Path, sound: serde_json::Value) -> Cue {
+    let kind = json!({
+        "type": "video", "media": path, "stage": stage_id(), "patch": patch_id(),
+        "picture_effects": [colour(1, 1.0, 0.0)], "effects": sound,
+    });
+    let mut kind: CueKind = serde_json::from_value(kind).unwrap();
+    // Heard as an Audio cue on output 1 is.
+    let CueKind::Audio { levels: heard, .. } = audio(n, path, 0).kind else {
+        panic!("another kind")
+    };
+    *kind.levels_mut().unwrap() = *heard;
+    cue(n, kind)
+}
+
+/// A movie with sound, half a second of it.
+pub(crate) fn movie() -> PathBuf {
+    let sound = include_bytes!("../../../audio/tests/fixtures/tone.m4a");
+    file("m4a", sound)
+}
+
+/// Fade cue `n` of cue 1's colour effect 1: its saturation to `to` over `seconds`.
+fn fade(n: u128, to: f64, seconds: f64) -> Cue {
+    let mut c = crate::live_levels::master_fade(n, 1, (seconds * f64::from(RATE)) as u64, 0.0);
+    let CueKind::Fade {
+        picture_effects,
+        levels,
+        ..
+    } = &mut c.kind
+    else {
+        panic!("another kind")
+    };
+    levels.master_db = None;
+    **picture_effects = effects(json!([{ "id": fx(1), "kind": "colour",
+        "params": { "saturation": to }, "fade": ["saturation"] }]));
+    c
+}
+
+/// A movie (`m4a`: its sound is real) or a still, as its name says, once its file is not gated.
+pub(crate) fn probe(path: &Path) -> Result<ProbeReport, openlab_audio::MediaError> {
+    gated_open(path);
+    if path.extension().is_some_and(|e| e == "m4a") {
+        return Ok(ProbeReport::Video {
+            codec: VideoCodec::H264,
+            width: 64,
+            height: 64,
+            fps: 25.0,
+            duration: 1.0,
+        });
+    }
+    Ok(ProbeReport::Still {
+        format: StillFormat::Png,
+        width: 64,
+        height: 64,
+    })
+}
+
+pub(crate) fn line(message: &FromStage) -> String {
+    encode(message).unwrap()
+}
+
+fn status(picture: Option<u64>, state: EffectsState, reason: Option<&str>) -> String {
+    line(&FromStage::EffectsStatus {
+        picture,
+        state,
+        reason: reason.map(str::to_owned),
+    })
+}
+
+/// `cues` with one stage, and an engine whose stage host is the stand-in in `dir`.
+fn staged(
+    cues: Vec<Cue>,
+    dir: &Path,
+    draws: bool,
+    more: &str,
+    gate: &WriterGate,
+    clock: &HandClock,
+) -> (Workspace, ControlConfig) {
+    let hello = line(&FromStage::Hello {
+        version: LINK_VERSION,
+        pid: 7,
+        video: true,
+        effects: draws,
+    });
+    std::fs::write(dir.join("hello"), hello + more).unwrap();
+    let mut ws = workspace(cues);
+    ws.stages = vec![Stage::new(stage_id(), "Stage", 640, 360)];
+    let mut host = StageHostConfig::new(shell());
+    host.args = ["-c", HOST, "sh", dir.to_str().unwrap()]
+        .map(str::to_owned)
+        .to_vec();
+    host.writer_gate = Some(gate.clone());
+    clock.drive(&mut host);
+    let mut c = config(&ws);
+    c.stage_host = Some(host);
+    c.picture_probe = Some(probe);
+    (ws, c)
+}
+
+/// Whether the stage host that is up was asked to draw effects.
+fn asked(rig: &mut Rig) -> bool {
+    match rig.sent()[0] {
+        ToStage::Hello { effects, .. } => effects,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+fn hellos(gate: &WriterGate) -> usize {
+    let lines = gate.written();
+    lines.iter().filter(|l| l.contains("\"hello\"")).count()
+}
+
+/// The messages written since the last `hello`, it first.
+fn since_hello(gate: &WriterGate) -> Vec<ToStage> {
+    let lines = gate.written();
+    let from = lines.iter().rposition(|l| l.contains("\"hello\"")).unwrap();
+    lines[from..]
+        .iter()
+        .map(|l| openlab_core::stage_link::decode_to_stage(l.as_bytes()).unwrap())
+        .collect()
+}
+
+impl Rig {
+    /// A show of `cues` with a stage host whose `hello` says whether it draws effects, and that
+    /// (if it does) it has built them.
+    fn new(cues: Vec<Cue>, draws: bool) -> Self {
+        let built = status(None, EffectsState::Drawn, None);
+        Self::saying(cues, draws, if draws { &built } else { "" })
+    }
+
+    fn saying(cues: Vec<Cue>, draws: bool, more: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (gate, clock) = (WriterGate::default(), HandClock::new());
+        let (ws, c) = staged(cues, dir.path(), draws, more, &gate, &clock);
+        let mut rig = Self {
+            s: show_with(ws, c),
+            gate,
+            clock,
+            dir,
+            markers: 0,
+        };
+        rig.up();
+        rig
+    }
+
+    fn up(&mut self) {
+        assert!(self.s.wait_for(|c| c.stage_host_pid().is_some()));
+    }
+
+    /// Has the stage host write `text`, and waits until the control thread has read it.
+    fn say(&mut self, text: &str) {
+        self.markers += 1;
+        // A display named for this call, read after the rest.
+        let name = format!("said {}", self.markers);
+        let after = line(&FromStage::Displays {
+            displays: vec![openlab_core::stage_link::Display {
+                id: "D".into(),
+                name: name.clone(),
+                width: 640,
+                height: 360,
+                fps: 60,
+                main: true,
+            }],
+        });
+        std::fs::write(self.dir.path().join("say"), text.to_owned() + &after).unwrap();
+        self.s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(),
+            frame: 1,
+        });
+        assert!(
+            self.s
+                .wait_for(|c| c.displays().iter().any(|d| d.name == name))
+        );
+    }
+
+    /// The stage host crashes, and the next is up.
+    fn crash(&mut self) {
+        let before = self.hellos();
+        self.s.control_mut().hang_stage_host();
+        let gate = self.gate.clone();
+        assert!(self.s.wait_for(|_| hellos(&gate) > before));
+        self.up();
+    }
+
+    /// Whether the stage host that is up has been played a picture with a blend mode or effects.
+    fn shows_seen(&mut self) -> bool {
+        let sent = self.sent();
+        let played = |id| {
+            (sent.iter()).any(|m| matches!(m, ToStage::Play { picture, .. } if *picture == id))
+        };
+        (sent.iter()).any(|m| match m {
+            ToStage::Load { picture, look, .. } => look.is_seen() && played(*picture),
+            _ => false,
+        })
+    }
+
+    /// Stage hosts started so far.
+    fn hellos(&self) -> usize {
+        hellos(&self.gate)
+    }
+
+    /// Twice 10 s pass, a ping sent and answered after each.
+    fn pass(&mut self) {
+        for _ in 0..2 {
+            let sent = self.clock.pings();
+            self.clock.advance(&mut self.s, 10);
+            let clock = &self.clock;
+            assert!(self.s.wait_for(|_| clock.pings() > sent), "no ping");
+            self.say("");
+        }
+    }
+
+    /// Every message written to the stage host that is up, `hello` first.
+    fn sent(&mut self) -> Vec<ToStage> {
+        self.markers += 1;
+        let picture = (1 << 52) + self.markers;
+        self.s
+            .control()
+            .send_stage_picture(ToStage::Unload { picture });
+        let marker = encode(&ToStage::Unload { picture }).unwrap();
+        let marker = marker.trim_end();
+        let gate = self.gate.clone();
+        assert!(
+            self.s
+                .wait_for(|_| gate.written().iter().any(|l| l == marker))
+        );
+        since_hello(&self.gate)
+    }
+
+    /// The one picture played last on the stage host, as it has it now.
+    fn picture(&mut self) -> Picture {
+        Picture::last_played(&self.sent())
+    }
+
+    fn edit(&mut self, n: u128, property: CueProperty) {
+        self.command(Command::SetCueProperty {
+            id: id(n),
+            property,
+        });
+    }
+
+    fn command(&mut self, command: Command) {
+        let rid = self.s.request_id();
+        let replies = self.s.send(ClientMessage::Command {
+            id: rid,
+            command: Box::new(command),
+            coalesce: None,
+        });
+        assert!(
+            replies.iter().any(|m| matches!(
+                m,
+                ServerMessage::Result {
+                    outcome: Outcome::Ok(_),
+                    ..
+                }
+            )),
+            "{replies:?}"
+        );
+    }
+
+    fn set_effects(&mut self, n: u128, list: serde_json::Value) {
+        let (list, value) = (Medium::Picture, effects(list));
+        self.edit(n, CueProperty::Effects { list, value });
+    }
+
+    /// Codes, texts and cues of the effect notices since the last look, with the log's lines on
+    /// them.
+    fn told(&mut self) -> Vec<(String, String, Option<u128>)> {
+        self.s.run(BLOCK);
+        warnings(&self.s.take_outbound())
+            .into_iter()
+            .filter_map(|w| match w {
+                WireWarning::Notice {
+                    code, message, cue, ..
+                } if code.starts_with("video_effects") => {
+                    Some((code, message, cue.map(|c| c.0.as_u128())))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn state(&self, n: u128) -> CueState {
+        self.s.control().engine().state(id(n))
+    }
+}
+
+/// One picture as a stage host that follows the contract has it.
+struct Picture {
+    look: PictureLook,
+    ramps: BTreeMap<(EffectId, String), Vec<PictureRamp>>,
+}
+
+impl Picture {
+    fn last_played(sent: &[ToStage]) -> Self {
+        let played = (sent.iter().rev())
+            .find_map(|m| match m {
+                ToStage::Play { picture, .. } => Some(*picture),
+                _ => None,
+            })
+            .expect("a picture played");
+        Self::of(played, sent)
+    }
+
+    fn of(id: u64, sent: &[ToStage]) -> Self {
+        let mut p = Self {
+            look: PictureLook::default(),
+            ramps: BTreeMap::new(),
+        };
+        let chain = |l: &PictureLook| -> Vec<_> {
+            l.picture_effects.iter().map(|e| (e.id, e.kind())).collect()
+        };
+        for m in sent {
+            match m {
+                ToStage::Load { picture, look, .. } if *picture == id => {
+                    p.look = look.clone();
+                    p.ramps.clear();
+                }
+                ToStage::Geometry { picture, look, .. } if *picture == id => {
+                    if chain(look) != chain(&p.look) {
+                        p.ramps.clear();
+                    }
+                    p.look = look.clone();
+                }
+                ToStage::EffectRamp {
+                    picture,
+                    effect,
+                    param,
+                    ramp,
+                    ..
+                } if *picture == id => {
+                    let of = p.ramps.entry((*effect, param.clone())).or_default();
+                    of.push(ramp.clone());
+                }
+                _ => {}
+            }
+        }
+        p
+    }
+
+    fn effect(&self, n: u128) -> Option<&Effect> {
+        self.look.picture_effects.get(fx(n))
+    }
+
+    /// Colour effect `n`'s saturation on sample `at`.
+    fn saturation(&self, n: u128, at: u64) -> f64 {
+        let ramps = self.ramps.get(&(fx(n), "saturation".to_owned()));
+        if let Some(r) = ramps.and_then(|r| r.iter().rev().find(|r| r.at <= at)) {
+            return r.value(at);
+        }
+        match self.effect(n).and_then(|e| e.param("saturation")) {
+            Some(openlab_core::ParamValue::Number(v)) => v,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[track_caller]
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 1e-3, "{a} is not {b}");
+}
+
+/// A cue's blend mode and effects reach the stage host with its picture, those openLab does not
+/// have left out; a stage host whose `hello` has no effects is sent none of it, its picture plays
+/// all the same, and the operator is told once.
+#[test]
+fn a_look_goes_only_to_a_stage_host_that_draws_effects() {
+    let own = json!([colour(1, 0.0, 0.0), invert(2, false)]);
+    let mut with_unknown = own.clone();
+    with_unknown.as_array_mut().unwrap().push(json!(
+        { "id": fx(3), "kind": "made_up", "params": { "x": 1 } }
+    ));
+    let cues = || {
+        vec![
+            text_cue(1, look(BlendMode::Multiply, with_unknown.clone())),
+            fade(2, 1.0, 1.0),
+            text_cue(3, PictureLook::default()),
+        ]
+    };
+    let mut rig = Rig::new(cues(), true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    assert_eq!(rig.picture().look, look(BlendMode::Multiply, own));
+    assert_eq!(rig.told(), vec![]);
+
+    let mut rig = Rig::new(cues(), false);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    start(&mut rig.s, 2);
+    rig.s.run(4 * BLOCK);
+    let p = rig.picture();
+    assert!(p.look.is_plain() && p.ramps.is_empty());
+    let told = rig.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (told[0].0.as_str(), told[0].2),
+        ("video_effects_unavailable", Some(1))
+    );
+    rig.set_effects(1, json!([colour(1, 0.5, 0.0)]));
+    start(&mut rig.s, 3);
+    assert_eq!(rig.told(), vec![], "once a run, and not of a plain cue");
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// Each edit of a playing cue's look reaches its picture without loading it again: blend mode, a
+/// value, a choice, a switch, the order.
+#[test]
+fn edits_of_a_playing_cues_look_reach_its_picture() {
+    let list = json!([colour(1, 1.0, 0.0), invert(2, true)]);
+    let mut rig = Rig::new(vec![text_cue(1, look(BlendMode::Normal, list))], true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let value = BlendMode::Screen;
+    rig.edit(1, CueProperty::BlendMode { value });
+    assert_eq!(rig.picture().look.blend_mode, value);
+    let tint = |mode| json!({ "id": fx(4), "kind": "tint", "params": { "mode": mode } });
+    for list in [
+        json!([colour(1, 0.0, 0.0), invert(2, true)]),
+        json!([colour(1, 0.0, 0.0), invert(2, false)]),
+        json!([invert(2, false), colour(1, 0.0, 0.0)]),
+        json!([invert(2, false), tint(0)]),
+        json!([invert(2, false), tint(1)]),
+        json!([]),
+    ] {
+        rig.set_effects(1, list.clone());
+        rig.s.run(BLOCK);
+        let p = rig.picture();
+        assert_eq!(p.look, look(value, list));
+        assert!(p.ramps.is_empty(), "no Fade: the look alone says it");
+    }
+    let loads = (rig.sent().iter())
+        .filter(|m| matches!(m, ToStage::Load { .. }))
+        .count();
+    assert_eq!(loads, 1);
+}
+
+/// A look edited while the cue stands by, or is loaded, before its start is the one it starts
+/// with; a preview follows edits too.
+#[test]
+fn an_edit_before_the_start_is_not_lost() {
+    let cues = vec![text_cue(1, PictureLook::default())];
+    for how in ["standing by", "loaded", "preview"] {
+        let mut rig = Rig::new(cues.clone(), true);
+        assert!(rig.s.wait_for(|c| c.pictures_primed() == (1, 1)), "{how}");
+        match how {
+            "loaded" => {
+                let load = TransportAction::Load {
+                    cue: id(1),
+                    at: 0.0,
+                };
+                rig.s.transport(load);
+            }
+            "preview" => {
+                rig.s.transport(TransportAction::Preview {
+                    cue: id(1),
+                    audition: false,
+                });
+                rig.s.run(BLOCK);
+            }
+            _ => {}
+        }
+        let list = json!([colour(1, 0.0, 0.0)]);
+        rig.set_effects(1, list.clone());
+        let value = BlendMode::Add;
+        rig.edit(1, CueProperty::BlendMode { value });
+        if how != "preview" {
+            start(&mut rig.s, 1);
+        }
+        rig.s.run(BLOCK);
+        assert_eq!(rig.picture().look, look(value, list), "{how}");
+    }
+}
+
+/// A Fade of an effect's number glides it on the stage host from where it is, an edit of the
+/// value takes over from there, and a later Fade from there again.
+#[test]
+fn a_fade_and_an_edit_move_an_effects_number_from_where_it_is() {
+    let list = json!([colour(1, 1.0, 0.0)]);
+    let cues = vec![
+        text_cue(1, look(BlendMode::Normal, list)),
+        fade(2, 0.0, 2.0),
+        fade(3, 2.0, 1.0),
+    ];
+    let mut rig = Rig::new(cues, true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_until(at + 8000);
+    let p = rig.picture();
+    near(p.saturation(1, at + 4000), 0.75);
+    near(p.saturation(1, at + 16000), 0.0);
+    let now = rig.s.now();
+    let was = p.saturation(1, now);
+    rig.set_effects(1, json!([colour(1, 1.5, 0.0)]));
+    let p = rig.picture();
+    near(p.saturation(1, now), was);
+    near(p.saturation(1, now + 80), 1.5);
+    rig.s.run(1600);
+    let at = start(&mut rig.s, 3);
+    rig.s.run(BLOCK);
+    let p = rig.picture();
+    near(p.saturation(1, at), 1.5);
+    near(p.saturation(1, at + 4000), 1.75);
+}
+
+/// Effects added, moved or removed under a running Fade: it goes on from where it is, and an
+/// effect removed and put back has its cue's own value, on this side (a stage host started after)
+/// as on the stage host's.
+#[test]
+fn a_changed_list_keeps_the_fades_of_what_stays_and_drops_the_rest() {
+    let list = json!([colour(1, 1.0, 0.0)]);
+    let cues = vec![
+        text_cue(1, look(BlendMode::Normal, list.clone())),
+        fade(2, 0.0, 2.0),
+    ];
+    let mut rig = Rig::new(cues, true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_until(at + 8000);
+    rig.set_effects(1, json!([invert(2, true), colour(1, 1.0, 0.0)]));
+    let p = rig.picture();
+    for t in (at + 8000..at + 9000).step_by(16) {
+        near(p.saturation(1, t), 1.0 - (t - at) as f64 / 16000.0);
+    }
+    // Nor does a frame drawn before the ramps sent after the list show the cue's own value.
+    match p.effect(1).and_then(|e| e.param("saturation")) {
+        Some(openlab_core::ParamValue::Number(v)) => assert!((v - 0.5).abs() < 0.02, "{v}"),
+        other => panic!("{other:?}"),
+    }
+    near(p.saturation(1, at + 16000), 0.0);
+    // A value edited with the list is the edit's, not the Fade's.
+    rig.set_effects(1, json!([colour(1, 2.0, 0.0), invert(2, true)]));
+    rig.s.run(BLOCK);
+    near(rig.picture().saturation(1, rig.s.now()), 2.0);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_until(at + 8000);
+    near(rig.picture().saturation(1, at + 8000), 1.0);
+    rig.set_effects(1, json!([invert(2, true)]));
+    rig.s.run(BLOCK);
+    rig.set_effects(1, list);
+    rig.s.run(BLOCK);
+    let now = rig.s.now();
+    near(rig.picture().saturation(1, now), 1.0);
+    rig.crash();
+    let p = rig.picture();
+    near(p.saturation(1, now), 1.0);
+    assert!(p.ramps.is_empty());
+}
+
+/// A stage host that starts again mid-Fade is given the look and the Fade, which goes on.
+#[test]
+fn a_restarted_stage_host_has_the_effects_where_the_fade_has_them() {
+    let list = json!([colour(1, 1.0, 0.0)]);
+    let cues = vec![
+        text_cue(1, look(BlendMode::Multiply, list.clone())),
+        fade(2, 0.0, 2.0),
+    ];
+    let mut rig = Rig::new(cues, true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_until(at + 8000);
+    rig.crash();
+    let p = rig.picture();
+    assert_eq!(p.look, look(BlendMode::Multiply, list));
+    near(p.saturation(1, at + 8000), 0.5);
+    near(p.saturation(1, at + 12000), 0.25);
+    rig.s.run_until(at + 16000 + BLOCK);
+    assert_eq!(rig.state(2), CueState::Idle, "the Fade carried on");
+    near(rig.picture().saturation(1, at + 16000), 0.0);
+}
+
+/// A pause of the Fade holds the number where it is and a resume moves it on from there.
+#[test]
+fn a_pause_holds_an_effects_faded_number_and_a_resume_moves_it_on() {
+    let list = json!([colour(1, 1.0, 0.0)]);
+    let cues = vec![
+        text_cue(1, look(BlendMode::Normal, list)),
+        fade(2, 0.0, 2.0),
+    ];
+    let mut rig = Rig::new(cues, true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_until(at + 8000);
+    rig.s.transport(TransportAction::Pause { cue: id(2) });
+    rig.s.run(8000);
+    let held = rig.picture().saturation(1, rig.s.now());
+    assert!((0.48..=0.5).contains(&held), "{held}");
+    rig.s.transport(TransportAction::Resume { cue: id(2) });
+    rig.s.run(4000);
+    let later = rig.picture().saturation(1, rig.s.now());
+    assert!((later - (held - 0.25)).abs() < 0.01, "{held}, then {later}");
+}
+
+/// A Video cue whose sound and picture have an effect of the same id: only the picture's value
+/// goes to the stage host, and an edit of the sound's says nothing to it.
+#[test]
+fn a_sounds_effect_with_the_same_id_never_moves_the_picture() {
+    let delay =
+        |ms: f64| effects(json!([{ "id": fx(1), "kind": "delay", "params": { "time": ms } }]));
+    let target = video_cue(1, &file("png", b"a still"), json!(delay(100.0)));
+    let mut both = fade(2, 0.0, 1.0);
+    let CueKind::Fade { effects: own, .. } = &mut both.kind else {
+        panic!("another kind")
+    };
+    **own = delay(500.0);
+    let mut rig = Rig::new(vec![target, both], true);
+    rig.s.settle_media();
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let at = start(&mut rig.s, 2);
+    rig.s.run(BLOCK);
+    let params: Vec<_> = rig.picture().ramps.into_keys().collect();
+    assert_eq!(params, vec![(fx(1), "saturation".to_owned())]);
+    let before = rig.sent().len();
+    let (list, value) = (Medium::Sound, effects(json!([])));
+    rig.edit(1, CueProperty::Effects { list, value });
+    let after: Vec<_> = rig.sent().split_off(before);
+    assert!(
+        !after
+            .iter()
+            .any(|m| matches!(m, ToStage::EffectRamp { .. } | ToStage::Geometry { .. })),
+        "{after:?}"
+    );
+    near(rig.picture().saturation(1, at + 4000), 0.5);
+}
+
+/// A Video cue's sound and picture each have an effect, of one id, and one Fade moves a value of
+/// both: the sound is heard to fall while the picture's value goes to the stage host. An edit of
+/// either then reaches its own alone.
+#[test]
+fn one_fade_moves_the_effects_of_a_video_cues_sound_and_picture() {
+    let quieter = |db: f64| json!([trim(1, db)]);
+    let mut both = fade(2, 0.0, 0.1);
+    let CueKind::Fade { effects: own, .. } = &mut both.kind else {
+        panic!("another kind")
+    };
+    **own = effects(quieter(-24.0));
+    let target = video_cue(1, &movie(), quieter(0.0));
+    let mut rig = Rig::new(vec![target, both], true);
+    rig.s.settle_media();
+    let t0 = start(&mut rig.s, 1) as usize;
+    rig.s.run(1000);
+    let at = start(&mut rig.s, 2);
+    rig.s.run(1400);
+    let loud = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let one = rig.s.channel(0);
+    let from = at as usize;
+    let (before, after) = (
+        loud(&one[t0 + 500..from]),
+        loud(&one[from + 1000..from + 1300]),
+    );
+    assert!(before > 0.3, "{before}");
+    assert!(after > 0.01 && after < before / 10.0, "{before} {after}");
+    near(rig.picture().saturation(1, at + 400), 0.5);
+    near(rig.picture().saturation(1, at + 800), 0.0);
+
+    let sent = rig.sent().len();
+    let (list, value) = (Medium::Picture, effects(json!([colour(1, 0.3, 0.0)])));
+    rig.edit(1, CueProperty::Effects { list, value });
+    rig.s.run(400);
+    assert!(rig.sent().len() > sent, "the picture has the edit");
+    let end = rig.s.now() as usize;
+    let still = loud(&rig.s.channel(0)[end - 200..]);
+    assert!(
+        still > 0.01 && still < before / 10.0,
+        "the sound's effect stays where it was: {still}"
+    );
+}
+
+/// What the stage host says of effects it cannot draw reaches the operator once a run, naming the
+/// cue or, for an overload, once for all; the cues play on, and it changing its mind over and
+/// over says no more.
+#[test]
+fn effects_the_stage_host_leaves_out_are_told_once() {
+    let some = || look(BlendMode::Normal, json!([invert(1, true)]));
+    let cues = vec![
+        text_cue(1, some()),
+        text_cue(2, some()),
+        text_cue(3, PictureLook::default()),
+    ];
+    let mut rig = Rig::new(cues, true);
+    for n in 1..=3 {
+        start(&mut rig.s, n);
+        rig.s.run(BLOCK);
+    }
+    let first = (rig.sent().iter())
+        .find_map(|m| match m {
+            ToStage::Play { picture, .. } => Some(*picture),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(rig.told(), vec![]);
+    let no_memory = "no memory for a blend texture";
+    rig.say(&status(
+        Some(first),
+        EffectsState::Unavailable,
+        Some(no_memory),
+    ));
+    let told = rig.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(
+        (told[0].0.as_str(), told[0].2),
+        ("video_effects_failed", Some(1))
+    );
+    assert!(told[0].1.contains(no_memory));
+    // The stage host may still draw its effects: the words must not say that they are gone.
+    assert!(told[0].1.contains("not all drawn"), "{}", told[0].1);
+
+    let flap =
+        status(None, EffectsState::Overloaded, None) + &status(None, EffectsState::Drawn, None);
+    rig.say(&(flap.repeat(100) + &status(None, EffectsState::Overloaded, None)));
+    let messages = rig.s.take_outbound();
+    let lines = messages
+        .iter()
+        .filter(|m| {
+            matches!(m, ServerMessage::Log { level, message, .. }
+            if *level != LogLevel::Error && message.contains("video effects"))
+        })
+        .count();
+    assert!((1..=20).contains(&lines), "{lines} log lines");
+    // The tick that read it has told it already, or the next one does.
+    let mut told: Vec<_> = (warnings(&messages).into_iter())
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, cue, .. } if code.starts_with("video_effects") => {
+                Some((code, cue))
+            }
+            _ => None,
+        })
+        .collect();
+    told.extend(rig.told().into_iter().map(|(code, _, _)| (code, None)));
+    assert_eq!(told, vec![("video_effects_overloaded".to_owned(), None)]);
+    rig.say(&flap.repeat(100));
+    assert_eq!(rig.told(), vec![]);
+
+    rig.say(&status(None, EffectsState::Overloaded, None));
+    let mut starts = Vec::new();
+    for _ in 0..3 {
+        rig.s.transport(TransportAction::HardStop { cue: id(1) });
+        rig.s.run(BLOCK);
+        start(&mut rig.s, 1);
+        starts.extend(rig.told().into_iter().map(|t| (t.0, t.2)));
+    }
+    let overloaded = ("video_effects_overloaded".to_owned(), None);
+    assert_eq!(starts, vec![overloaded], "once, not at every GO");
+
+    rig.say(&status(None, EffectsState::Unavailable, Some("no shader")));
+    let mut told = rig.told();
+    told.sort_by_key(|t| t.2);
+    let of: Vec<_> = told.iter().map(|t| (t.0.as_str(), t.2)).collect();
+    let code = "video_effects_unavailable";
+    assert_eq!(of, vec![(code, Some(1)), (code, Some(2))]);
+    assert!((1..=3).all(|n| rig.state(n) == CueState::Running));
+}
+
+/// A second crash within a minute with effects in use, or one while they are being built: the
+/// next stage host is started without them, the operator told, the picture there, and no cue
+/// broken for it. A crash an hour after another is no second one.
+#[test]
+fn crashes_over_effects_start_the_stage_host_without_them() {
+    let cues = || {
+        let list = json!([invert(1, true)]);
+        vec![text_cue(1, look(BlendMode::Add, list))]
+    };
+    let check_off = |mut rig: Rig| {
+        assert!(!asked(&mut rig));
+        assert!(rig.picture().look.is_plain());
+        let told = rig.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert_eq!(
+            (told[0].0.as_str(), told[0].2),
+            ("video_effects_off", Some(1))
+        );
+        // The stage host's own word is not asked for: it is given nothing to draw.
+        rig.crash();
+        assert!(!asked(&mut rig), "they stay off");
+        assert_eq!(rig.state(1), CueState::Running);
+    };
+
+    let mut rig = Rig::new(cues(), true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    rig.crash();
+    assert!(asked(&mut rig));
+    // The stand-in has said it built them once the next line it writes is read.
+    rig.say("");
+    rig.clock.advance(&mut rig.s, 3600);
+    rig.crash();
+    assert!(asked(&mut rig));
+    rig.say("");
+    rig.s.take_outbound();
+    rig.crash();
+    check_off(rig);
+
+    let mut rig = Rig::saying(cues(), true, "");
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    rig.crash();
+    check_off(rig);
+}
+
+/// A Fade fired while its target's start still waits for its file's probe: the picture is loaded
+/// where the Fade has its effect by then, still moving.
+#[test]
+fn a_picture_loaded_late_starts_where_a_fade_has_its_effects() {
+    let path = file("png", b"a still");
+    gate(&path);
+    let mut rig = Rig::new(vec![text_cue(3, PictureLook::default())], true);
+    for (index, cue) in [video_cue(1, &path, json!([])), fade(2, 0.0, 2.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let at = openlab_core::Position {
+            list: list_id(),
+            parent: None,
+            index,
+        };
+        rig.command(Command::AddCue {
+            at,
+            cue,
+            auto_number: false,
+        });
+    }
+    start(&mut rig.s, 1);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_unsettled(4000);
+    release(&path);
+    rig.s.settle_media();
+    rig.s.run(4000);
+    let p = rig.picture();
+    let now = rig.s.now();
+    near(p.saturation(1, now), 1.0 - (now - at) as f64 / 16000.0);
+    near(p.saturation(1, at + 16000), 0.0);
+}
+
+/// A seek of a movie mid-Fade leaves its picture's effect where the Fade has it.
+#[test]
+fn a_seek_leaves_an_effect_where_the_fade_has_it() {
+    let mut rig = Rig::new(
+        vec![video_cue(1, &movie(), json!([])), fade(2, 0.0, 2.0)],
+        true,
+    );
+    rig.s.settle_media();
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    let at = start(&mut rig.s, 2);
+    rig.s.run_until(at + 3200);
+    let seek = TransportAction::Seek {
+        cue: id(1),
+        position: 0.1,
+    };
+    rig.s.transport(seek);
+    rig.s.run(1600);
+    let p = rig.picture();
+    for t in (at..rig.s.now()).step_by(200) {
+        near(p.saturation(1, t), 1.0 - (t - at) as f64 / 16000.0);
+    }
+}
+
+/// A Video cue whose sound moves to another device mid-Fade: its picture plays on, its effect
+/// where the Fade has it.
+#[test]
+fn a_device_move_leaves_an_effect_where_the_fade_has_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (gate, clock) = (WriterGate::default(), HandClock::new());
+    let cues = vec![video_cue(1, &movie(), json!([])), fade(2, 0.0, 2.0)];
+    let (ws, mine) = staged(cues, dir.path(), true, "", &gate, &clock);
+    let mut s = two_device_show_of(ws, |c| {
+        c.stage_host = mine.stage_host;
+        c.picture_probe = mine.picture_probe;
+    });
+    s.wait_until(|c| c.stage_host_pid().is_some());
+    let mut start = |n| {
+        let at = s.now();
+        s.transport(TransportAction::Start {
+            cue: id(n),
+            audition: false,
+        });
+        s.run(4 * BLOCK);
+        at
+    };
+    start(1);
+    let at = start(2);
+    s.run(1000);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(3000);
+    assert!(
+        s.device_channel(DEV2, 0).iter().any(|x| x.abs() > 0.01),
+        "its sound moved"
+    );
+    let now = s.now();
+    let picture = 1 << 52;
+    s.control().send_stage_picture(ToStage::Unload { picture });
+    s.wait_until(|_| {
+        gate.written()
+            .iter()
+            .any(|l| l.contains(&picture.to_string()))
+    });
+    let sent = since_hello(&gate);
+    let plays = |m: &&ToStage| matches!(m, ToStage::Load { .. });
+    assert_eq!(sent.iter().filter(plays).count(), 1, "played on untouched");
+    let p = Picture::last_played(&sent);
+    for t in (at..now).step_by(200) {
+        near(p.saturation(1, t), 1.0 - (t - at) as f64 / 16000.0);
+    }
+}
+
+/// In a show without effects a movie that crashes the stage host is found as ever, at its second
+/// crash, though the stage host never said that it had built what draws effects: they stay on.
+#[test]
+fn a_crashing_movie_in_a_show_without_effects_breaks_at_its_second_crash() {
+    let mut plain = video_cue(1, &movie(), json!([]));
+    let CueKind::Video { picture, .. } = &mut plain.kind else {
+        panic!("another kind")
+    };
+    **picture = PictureLook::default();
+    let mut rig = Rig::saying(vec![plain], true, "");
+    rig.s.settle_media();
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for state in [CueState::Running, CueState::Broken] {
+        rig.crash();
+        rig.s.run(BLOCK);
+        assert_eq!(rig.state(1), state);
+        assert!(asked(&mut rig));
+    }
+}
+
+/// A cue with effects that is only opened ahead shows none: two crashes leave them on.
+#[test]
+fn effects_opened_ahead_and_not_shown_are_not_in_use_at_a_crash() {
+    let ahead = text_cue(1, look(BlendMode::Add, json!([])));
+    let mut rig = Rig::new(vec![ahead, text_cue(2, PictureLook::default())], true);
+    start(&mut rig.s, 2);
+    for _ in 0..3 {
+        assert!(rig.s.wait_for(|c| c.pictures_primed() == (1, 1)));
+        // What it says is read by now, that it built them too.
+        rig.say("");
+        rig.crash();
+        assert!(asked(&mut rig));
+    }
+}
+
+/// A stage host that hangs twice within a minute with effects shown is started without them.
+#[test]
+fn hangs_with_effects_shown_turn_them_off_too() {
+    let mut rig = Rig::new(vec![text_cue(1, look(BlendMode::Add, json!([])))], true);
+    std::fs::write(rig.dir.path().join("hangs"), "").unwrap();
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for on in [true, false] {
+        rig.clock.hang_until_killed(&mut rig.s, 5);
+        rig.up();
+        assert_eq!(asked(&mut rig), on);
+        rig.s.run(BLOCK);
+    }
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// Effects count as in use only while a picture has them: once that is gone and only plain ones
+/// are up, no crash or hang turns effects off. While it fades out they are in use still.
+#[test]
+fn crashes_and_hangs_under_plain_pictures_never_turn_effects_off() {
+    let cues = || {
+        let seen = look(BlendMode::Add, json!([invert(1, true)]));
+        vec![text_cue(1, seen), text_cue(2, PictureLook::default())]
+    };
+    // How the effects' cue ends, whether the clock then passes its end, and by a hang or a crash.
+    for (fades, ended, hangs) in [
+        (false, true, false),
+        (false, true, true),
+        (true, true, false),
+        (true, false, false),
+    ] {
+        let what = format!("fades {fades}, ended {ended}, hangs {hangs}");
+        let mut rig = Rig::new(cues(), true);
+        if hangs {
+            std::fs::write(rig.dir.path().join("hangs"), "").unwrap();
+        }
+        start(&mut rig.s, 2);
+        for round in 0..2 {
+            start(&mut rig.s, 1);
+            rig.s.run(BLOCK);
+            rig.say("");
+            assert!(rig.shows_seen(), "{what}, round {round}");
+            rig.s.transport(if fades {
+                TransportAction::Panic
+            } else {
+                TransportAction::HardStop { cue: id(1) }
+            });
+            rig.s.run(BLOCK);
+            rig.say("");
+            if ended {
+                // Past its fade, and past a ping it answers.
+                rig.pass();
+            }
+            if hangs {
+                rig.clock.hang_until_killed(&mut rig.s, 5);
+                rig.up();
+            } else {
+                rig.crash();
+            }
+            assert_eq!(
+                asked(&mut rig),
+                ended || round == 0,
+                "{what}, round {round}"
+            );
+            rig.say("");
+            rig.s.run(20 * 8000);
+            start(&mut rig.s, 2);
+        }
+    }
+}
+
+/// A stage host that sends more than it may is stopped, and that is no hang of what it draws.
+#[test]
+fn a_stage_host_that_floods_does_not_turn_effects_off() {
+    let mut rig = Rig::new(vec![text_cue(1, look(BlendMode::Add, json!([])))], true);
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for _ in 0..3 {
+        rig.say("");
+        let pid = rig.hellos();
+        let flood = line(&FromStage::Pong { seq: u64::MAX }).repeat(3000);
+        std::fs::write(rig.dir.path().join("say"), flood).unwrap();
+        let (stage, frame) = (stage_id(), 1);
+        rig.s
+            .control()
+            .send_stage_picture(ToStage::TestCard { stage, frame });
+        let gate = rig.gate.clone();
+        assert!(rig.s.wait_for(|_| hellos(&gate) > pid), "stopped");
+        rig.up();
+        assert!(asked(&mut rig));
+        assert!(rig.picture().look.is_seen());
+    }
+}
+
+/// A graphics driver that crashes building what draws effects takes the video of a show without
+/// any with it, until the third stage host in a row has gone so: the next builds nothing.
+#[test]
+fn a_build_that_keeps_crashing_is_given_up_in_a_show_without_effects() {
+    let mut rig = Rig::saying(vec![text_cue(1, PictureLook::default())], true, "");
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    for on in [true, true, false, false] {
+        rig.crash();
+        assert_eq!(asked(&mut rig), on);
+    }
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.told(), vec![], "it misses nothing");
+}
+
+/// A picture fading out as its stage host crashes is given to the next with its stop: it is shown
+/// there until that fade ends, and a crash meanwhile counts.
+#[test]
+fn a_picture_that_fades_out_across_a_crash_is_shown_until_its_fade_ends() {
+    let seen = look(BlendMode::Add, json!([invert(1, true)]));
+    let mut rig = Rig::new(vec![text_cue(1, seen)], true);
+    rig.command(Command::SetWorkspaceSetting {
+        setting: openlab_core::WorkspaceSetting::PanicDuration { value: 10.0 },
+    });
+    start(&mut rig.s, 1);
+    rig.s.run(BLOCK);
+    rig.say("");
+    rig.s.transport(TransportAction::Panic);
+    rig.s.run(BLOCK);
+    rig.crash();
+    assert!(asked(&mut rig));
+    rig.say("");
+    rig.clock.advance(&mut rig.s, 1);
+    rig.crash();
+    assert!(!asked(&mut rig), "the second crash with effects shown");
+}
+
+impl Rig {
+    /// The pictures played on the stage host that is up, bottom first as it lays those of one
+    /// layer: by the place its plays give each. Each named by its text's first line or its file's
+    /// name.
+    fn stacked(&mut self) -> Vec<String> {
+        let sent = self.sent();
+        let mut played: Vec<((u64, u64), u64)> = (sent.iter())
+            .filter_map(|m| match m {
+                ToStage::Play { picture, place, .. } => Some((*place, *picture)),
+                _ => None,
+            })
+            .collect();
+        played.sort_unstable();
+        played.dedup();
+        let name = |id: u64| {
+            (sent.iter()).find_map(|m| match m {
+                ToStage::Load {
+                    picture,
+                    text: Some(text),
+                    ..
+                } if *picture == id => Some(text.text.clone()),
+                ToStage::Load { picture, file, .. } if *picture == id => {
+                    let name = Path::new(file).file_name()?;
+                    Some(name.to_str()?.to_owned())
+                }
+                _ => None,
+            })
+        };
+        (played.into_iter())
+            .map(|(_, p)| name(p).unwrap())
+            .collect()
+    }
+}
+
+/// Pictures started on one sample lie in the order their starts were given, a group's in list
+/// order, the last on top: also when the first was opened later than the others (edited while it
+/// stood by, its file read last), and on a stage host started after.
+#[test]
+fn pictures_started_on_one_sample_lie_in_list_order() {
+    let plain = PictureLook::default;
+    let group = |children| {
+        let mode = openlab_core::GroupMode::Timeline;
+        cue(10, CueKind::Group { mode, children })
+    };
+    for how in ["standing by", "edited standing by", "read last"] {
+        let late = file("png", b"a still");
+        let late_name = late.file_name().unwrap().to_str().unwrap().to_owned();
+        let mut rig = if how == "read last" {
+            gate(&late);
+            let mut rig = Rig::new(vec![group(Vec::new())], true);
+            let cues = [video_cue(11, &late, json!([])), text_cue(12, plain())];
+            for (index, cue) in cues.into_iter().enumerate() {
+                let at = openlab_core::Position {
+                    list: list_id(),
+                    parent: Some(id(10)),
+                    index,
+                };
+                rig.command(Command::AddCue {
+                    at,
+                    cue,
+                    auto_number: false,
+                });
+            }
+            rig
+        } else {
+            let mut rig = Rig::new(
+                vec![group(vec![text_cue(11, plain()), text_cue(12, plain())])],
+                true,
+            );
+            assert!(rig.s.wait_for(|c| c.pictures_primed() == (2, 2)), "{how}");
+            rig
+        };
+        if how == "edited standing by" {
+            let mut kind = text_cue(11, plain()).kind;
+            if let CueKind::Text { style, .. } = &mut kind {
+                style.text = "cue 11 edited".into();
+            }
+            rig.edit(11, CueProperty::Kind { value: kind });
+            assert!(rig.s.wait_for(|c| c.pictures_primed() == (2, 2)), "{how}");
+        }
+        start(&mut rig.s, 10);
+        if how == "read last" {
+            release(&late);
+            rig.s.settle_media();
+        }
+        rig.s.run(BLOCK);
+        let first = match how {
+            "standing by" => "cue 11",
+            "edited standing by" => "cue 11 edited",
+            _ => &late_name,
+        };
+        assert_eq!(rig.stacked(), [first, "cue 12"], "{how}");
+        rig.crash();
+        assert_eq!(rig.stacked(), [first, "cue 12"], "{how}, started again");
+    }
+}
+
+/// A movie whose slices are edited as it plays takes the new plan with its sound, in a voice of
+/// its own: a Hard Stop All, or a pause, resume and double Panic, on each block around that
+/// voice's start leaves nothing sounding.
+#[test]
+fn a_stop_as_a_movies_sound_changes_voice_silences_it() {
+    for paused in [false, true] {
+        for blocks in 0..16 {
+            let mut rig = Rig::new(vec![video_cue(1, &movie(), json!([]))], true);
+            start(&mut rig.s, 1);
+            rig.s.run(1280);
+            let fields = json!({ "slices": [{ "time": 0.4, "play_count": 0 }] });
+            let value = fields.as_object().cloned().unwrap();
+            rig.edit(1, CueProperty::KindFields { value });
+            rig.s.run(blocks * BLOCK);
+            if paused {
+                rig.s.transport(TransportAction::PauseAll);
+                rig.s.run(5 * BLOCK);
+                rig.s.transport(TransportAction::ResumeAll);
+                rig.s.run(5 * BLOCK);
+                rig.s.transport(TransportAction::Panic);
+                rig.s.transport(TransportAction::Panic);
+            } else {
+                rig.s.transport(TransportAction::HardStopAll);
+            }
+            let from = (rig.s.now() + BLOCK) as usize;
+            assert!(first_nonzero(&rig.s.channel(0)).is_some(), "it plays");
+            rig.s.run(2400);
+            let on = last_nonzero(&rig.s.channel(0)[from..]);
+            assert_eq!(on, None, "{blocks} blocks after, paused {paused}");
+        }
+    }
+}

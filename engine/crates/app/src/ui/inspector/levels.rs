@@ -243,7 +243,11 @@ fn side_button(ui: &mut Ui, enabled: bool, text: &str, on: Option<bool>) -> bool
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let store = &view.doc.store;
     let cue = chosen.first();
-    let shown: Vec<Levels> = chosen.iter().filter_map(|c| read(&c.kind, side)).collect();
+    // As the edits not answered yet leave them: a drag begun now starts from the level typed.
+    let shown: Vec<Levels> = chosen
+        .iter()
+        .filter_map(|c| read(&view.win.sent.cue(view.out, c).kind, side))
+        .collect();
     let Some(first) = shown.first() else {
         return;
     };
@@ -256,7 +260,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let limits = limits(store, cue, side);
     let picked = view.win.inspector.levels;
     let selected = picked.selected.unwrap_or(Slot::Main);
-    let locked = view.doc.show_mode();
+    let locked = view.doc.edit_locked();
     let height = ui.available_height();
     let mut events = Vec::new();
     let meters = matches!(side, Side::Cue | Side::Trim)
@@ -311,6 +315,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
                     }
                 });
             });
+        view.win.inspector.take_keys(board.keys_id());
     });
     for event in events {
         handle(view, chosen, side, limits, event);
@@ -509,7 +514,7 @@ fn set_active(
     let store = &view.doc.store;
     let commands = chosen.iter().filter_map(|cue| {
         let start = start_level(store, cue, slot);
-        cues::change(cue, |kind| {
+        cues::change(&view.win.sent.cue(view.out, cue), |kind| {
             apply(kind, side, |l| match (on, l.db(slot)) {
                 (true, None) => l.set(slot, start, false, limits),
                 (false, Some(_)) => l.leave(slot),
@@ -536,7 +541,7 @@ fn left(
 ) {
     let store = &view.doc.store;
     let top = ui.min_rect().top();
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     ui.spacing_mut().item_spacing.y = 8.0;
     let all = |view: &mut View<'_>, edit: &dyn Fn(&mut Levels)| {
         change(view, chosen, None, |kind| apply(kind, side, edit));
@@ -557,6 +562,7 @@ fn left(
     let edit_patch = |ui: &mut Ui, view: &mut View<'_>| {
         if side_button(ui, patch.is_some(), strings::LEVEL_EDIT_PATCH, None)
             && let Some(patch) = patch
+            && !view.refuses_settings()
         {
             view.win.settings.open_patch(patch);
         }
@@ -650,7 +656,7 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
         let target = target(store, cue)?;
         let levels = Levels::of(&target.kind).filter(|l| l.side == Side::Cue)?;
         let inputs = channels(store, target, &levels);
-        cues::change(cue, |kind| {
+        cues::change(&view.win.sent.cue(view.out, cue), |kind| {
             apply(kind, Side::Fade, |l| {
                 l.take(&levels, inputs);
                 l.main = l.main.map(|db| limits.apply(db));
@@ -671,7 +677,7 @@ pub fn foot(
     (mode_width, preview_width): (f32, f32),
     apart: f32,
 ) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     stop_tick(ui, view, chosen);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = apart;
@@ -697,7 +703,7 @@ pub fn foot(
 
 /// Whether a Fade stops its target when it is done.
 pub fn stop_tick(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let stops = |c: &Cue| {
         matches!(
             c.kind,

@@ -8,6 +8,9 @@
 //! [`Do::Settings`]: super::window::Do::Settings
 
 mod audio;
+mod audition;
+mod collaboration;
+mod drafts;
 mod general;
 mod inputs;
 mod keys;
@@ -35,7 +38,8 @@ use eframe::egui::{
     UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{
-    DeviceEntry, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
+    DeviceEntry, OutputState, PatchMappingEntry, Request, ResultData, RouteEntry, StageEntry,
+    WireWarning,
 };
 use openlab_core::stage_link::Display;
 use openlab_core::{Command, OscControlAction, PatchId, StageId, TransportKey};
@@ -44,6 +48,7 @@ pub(crate) use general::{open_in_its_app, reveal};
 pub(crate) use keys::{answered as key_answered, record as record_key};
 pub(crate) use stage_editor::take_canvas_keys;
 
+use self::drafts::Drafts;
 use super::controls::{self, Button, Segment};
 use super::questions::{self, Kind, Reply};
 use super::tool_window::{self, Tool, Which};
@@ -59,6 +64,8 @@ pub enum Page {
     OscControls,
     MidiControls,
     Templates,
+    /// The workspace templates: a line, and the button that manages them.
+    SavedTemplates,
     Audio,
     AudioInputs,
     Video,
@@ -67,16 +74,19 @@ pub enum Page {
     MidiOutputs,
     Network,
     Osc,
+    Collaboration,
+    Audition,
 }
 
 impl Page {
     /// Every page, in the macOS app's order.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
         Self::MidiControls,
         Self::Templates,
+        Self::SavedTemplates,
         Self::Audio,
         Self::AudioInputs,
         Self::Video,
@@ -85,6 +95,8 @@ impl Page {
         Self::MidiOutputs,
         Self::Network,
         Self::Osc,
+        Self::Collaboration,
+        Self::Audition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -93,6 +105,7 @@ impl Page {
             Self::Keys => words::PAGE_KEYS,
             Self::OscControls => words::PAGE_OSC_CONTROLS,
             Self::Templates => words::PAGE_TEMPLATES,
+            Self::SavedTemplates => strings::templates::PAGE,
             Self::Audio => words::PAGE_AUDIO,
             Self::AudioInputs => words::PAGE_AUDIO_INPUTS,
             Self::Video => words::PAGE_VIDEO,
@@ -100,8 +113,10 @@ impl Page {
             Self::VideoDevices => words::PAGE_VIDEO_DEVICES,
             Self::Network => words::PAGE_NETWORK,
             Self::Osc => words::PAGE_OSC,
+            Self::Collaboration => strings::collab::PAGE,
             Self::MidiControls => words::PAGE_MIDI_CONTROLS,
             Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
+            Self::Audition => words::PAGE_AUDITION,
         }
     }
 
@@ -110,11 +125,13 @@ impl Page {
         match self {
             Self::General => Category::General,
             Self::Keys | Self::OscControls | Self::MidiControls => Category::Controls,
-            Self::Templates => Category::Templates,
+            Self::Templates | Self::SavedTemplates => Category::Templates,
             Self::Audio | Self::AudioInputs => Category::Audio,
             Self::Video | Self::VideoOutputs | Self::VideoDevices => Category::Video,
             Self::MidiOutputs => Category::Midi,
             Self::Network | Self::Osc => Category::Network,
+            Self::Collaboration => Category::Collaboration,
+            Self::Audition => Category::Audition,
         }
     }
 }
@@ -130,10 +147,12 @@ pub enum Category {
     Video,
     Midi,
     Network,
+    Collaboration,
+    Audition,
 }
 
 impl Category {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Controls,
         Self::Templates,
@@ -141,6 +160,8 @@ impl Category {
         Self::Video,
         Self::Midi,
         Self::Network,
+        Self::Collaboration,
+        Self::Audition,
     ];
 
     pub fn name(self) -> &'static str {
@@ -152,6 +173,8 @@ impl Category {
             Self::Video => words::GROUP_VIDEO,
             Self::Midi => words::GROUP_MIDI,
             Self::Network => words::GROUP_NETWORK,
+            Self::Collaboration => strings::collab::PAGE,
+            Self::Audition => words::GROUP_AUDITION,
         }
     }
 
@@ -208,11 +231,11 @@ fn take_adapters(ui: &eframe::egui::Ui, state: &mut State) {
 pub struct State {
     /// The page whose answers were last asked for: they are asked again when another is shown.
     asked: Option<Page>,
-    /// What is being typed in a field, until typing ends.
-    draft: Option<(Id, String)>,
+    /// What is being typed in its fields, until typing ends.
+    draft: Drafts,
     /// What is typed in the patch editor, apart from the settings window's: entering Show Mode
     /// ends the one and leaves the other.
-    patch_draft: Option<(Id, String)>,
+    patch_draft: Drafts,
     /// The next key pressed becomes this action's key.
     pub capture: Option<TransportKey>,
     /// Why the key last pressed for an action was not taken: said under the action's name until an
@@ -225,6 +248,8 @@ pub struct State {
     /// The patch editor is open on this patch.
     pub patch: Option<PatchId>,
     patch_tab: patch_editor::Tab,
+    /// The output whose row has the keys in the patch editor: drawn also when scrolled out of view.
+    patch_row: Option<openlab_core::PatchPlace>,
     /// The patch editor's chosen box on its board, and the one being typed in.
     patch_selected: Option<(u32, u32)>,
     patch_typing: Option<(u32, u32)>,
@@ -249,6 +274,8 @@ pub struct State {
     template_tab: crate::ui::inspector::Tab,
     pub devices: Option<Vec<DeviceEntry>>,
     pub mappings: Option<Vec<PatchMappingEntry>>,
+    /// What the two above follow, as it was when they were last asked for.
+    followed: Option<Followed>,
     pub osc_state: Option<OscState>,
     /// This computer's network adapters, once read; and the read under way, off this thread.
     adapters: Option<Vec<openlab_adapters::Adapter>>,
@@ -285,6 +312,8 @@ pub struct State {
     /// Find Missing Files is open.
     pub missing: Option<crate::ui::missing_files::State>,
     pub overrides_open: bool,
+    /// Why the engine gives no answer about who may join (it was started without that).
+    collab_unavailable: Option<String>,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.
@@ -308,8 +337,8 @@ pub struct OscState {
 impl State {
     /// Esc: what was typed and a key or address being waited for are dropped.
     pub fn cancel(&mut self) {
-        self.draft = None;
-        self.patch_draft = None;
+        self.draft.clear();
+        self.patch_draft.clear();
         self.patch_typing = None;
         self.end_capture();
     }
@@ -365,8 +394,8 @@ impl State {
     pub(super) fn ask_end(&mut self, editors: bool) -> bool {
         // Only what will be ended counts, or it would be waited for again.
         let in_editors =
-            self.patch_draft.is_some() || self.editors.iter().any(|e| e.draft.is_some());
-        if self.draft.is_none() && !(editors && in_editors) {
+            !self.patch_draft.is_empty() || self.editors.iter().any(|e| !e.draft.is_empty());
+        if self.draft.is_empty() && !(editors && in_editors) {
             return false;
         }
         self.end_asked = Some(editors);
@@ -384,16 +413,16 @@ impl State {
             return false;
         };
         // A draft whose field was not drawn goes, so it cannot be waited for again.
-        self.draft = None;
+        self.draft.clear();
         if editors {
-            self.patch_draft = None;
+            self.patch_draft.clear();
             self.patch_typing = None;
         }
         let mut refused = self.problem.is_some();
         self.front |= refused;
         for editor in &mut self.editors {
             if editors {
-                editor.draft = None;
+                editor.draft.clear();
             }
             if !editor.message.is_empty() {
                 editor.front = true;
@@ -405,12 +434,18 @@ impl State {
 
     /// Whether text is being typed in one of its fields.
     pub fn typing(&self) -> bool {
-        self.draft.is_some() || self.patch_draft.is_some()
+        !self.draft.is_empty() || !self.patch_draft.is_empty()
     }
 
     /// Nothing is waited for any more: the fields keep the keys.
     pub(super) fn forget_end(&mut self) {
         self.end_asked = None;
+    }
+
+    /// What was said on the page goes, as it is asked for anew.
+    fn clear_line(&mut self) {
+        self.problem = None;
+        self.key_refusal = None;
     }
 
     /// The page's answers are asked for again when it is next drawn.
@@ -445,7 +480,7 @@ impl State {
     /// its own and not the list's.
     pub fn canvas_has_keys(&self, ctx: &egui::Context) -> bool {
         let focused = ctx.memory(|m| m.focused());
-        !super::controls::menu_open(ctx)
+        !super::controls::keys_elsewhere(ctx)
             && focused.is_some()
             && self.editors.iter().any(|e| e.canvas == focused)
     }
@@ -484,7 +519,67 @@ pub(crate) fn to_front(ctx: &egui::Context, owner: u64, which: Which) {
     }
 }
 
+/// What changes where the patches play: the devices' states, the warnings about them and the
+/// patches themselves. `outputs` are the names of those playing that the list of devices lacks, with
+/// the second they were looked for: the engine lists a device a little after it is back.
+#[derive(Clone, PartialEq)]
+struct Followed {
+    outputs: Vec<(String, OutputState, u32)>,
+    warnings: Vec<WireWarning>,
+    /// Each patch, its name and its count of outputs, all that where it plays goes by: a level
+    /// that moves is no reason to read them.
+    patches: Vec<(PatchId, String, usize)>,
+    unlisted: Option<u64>,
+}
+
+/// Reads the devices and where the patches play again when either may have changed, while they are
+/// shown (WorkspaceSettingsWindowController.swift:262-275, PatchEditorWindowController.swift:131-154).
+fn follow_devices(ctx: &egui::Context, view: &mut View<'_>) {
+    let settings = &view.win.settings;
+    let page = view.win.settings_open && view.win.settings_page == Page::Audio;
+    if settings.asked.is_none() || !page && settings.patch.is_none() || !view.bound {
+        view.win.settings.followed = None;
+        return;
+    }
+    let store = &view.doc.store;
+    let outputs = store.status.as_ref().map_or(&[][..], |s| &s.outputs);
+    let listed = settings.devices.as_deref();
+    let missing = listed.is_some_and(|listed| {
+        let up = outputs.iter().filter(|o| o.state == OutputState::Up);
+        up.into_iter()
+            .any(|o| !listed.iter().any(|d| d.name == o.name))
+    });
+    let unlisted = missing.then(|| ctx.input(|i| i.time) as u64);
+    let states = || outputs.iter().map(|o| (&o.name, o.state, o.channels));
+    let patches = || {
+        let all = store.workspace().patches.iter();
+        all.map(|p| (p.id, &p.name, p.outputs.len()))
+    };
+    let same = settings.followed.as_ref().is_some_and(|was| {
+        (was.outputs.iter().map(|(n, s, c)| (n, *s, *c))).eq(states())
+            && was.warnings == store.warnings
+            && (was.patches.iter().map(|(id, n, c)| (*id, n, *c))).eq(patches())
+            && was.unlisted == unlisted
+    });
+    if same {
+        return;
+    }
+    let first = settings.followed.is_none();
+    view.win.settings.followed = Some(Followed {
+        outputs: states().map(|(n, s, c)| (n.clone(), s, c)).collect(),
+        warnings: store.warnings.clone(),
+        patches: patches().map(|(id, n, c)| (id, n.clone(), c)).collect(),
+        unlisted,
+    });
+    // The page asked for them itself as it was shown.
+    if !first {
+        devices(view);
+        mappings(view);
+    }
+}
+
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    follow_devices(ctx, view);
     view.win.settings.problem_before = view.win.settings.problem.clone();
     // A wait for an OSC address swallows the next message the workspace gets, so it never
     // outlasts the page that asked for it.
@@ -612,8 +707,7 @@ fn frame(ui: &mut Ui, view: &mut View<'_>, whole: Rect) -> bool {
     }
     if view.win.settings.asked != Some(view.win.settings_page) {
         view.win.settings.asked = Some(view.win.settings_page);
-        view.win.settings.problem = None;
-        view.win.settings.key_refusal = None;
+        view.win.settings.clear_line();
         ask_for(view, view.win.settings_page);
     }
     let holder = Rect::from_min_max(pos2(pages.left(), top), pages.max);
@@ -729,6 +823,7 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::Keys => keys::show(ui, view),
         Page::OscControls => osc_controls::show(ui, view),
         Page::Templates => templates::show(ui, view),
+        Page::SavedTemplates => saved_templates(ui, view),
         Page::Audio => audio::show(ui, view),
         // Show Mode locks the input patches, as the Mac does (the page does it: its privacy
         // button stays on).
@@ -738,6 +833,8 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::VideoDevices => video::devices(ui, view),
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
+        Page::Collaboration => collaboration::show(ui, view),
+        Page::Audition => audition::show(ui, view),
         // Show Mode locks MIDI controls and patches, as the Mac does.
         Page::MidiControls => {
             ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi_controls::show(ui, view));
@@ -745,6 +842,23 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::MidiOutputs => {
             ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi::show(ui, view));
         }
+    }
+}
+
+/// Saved Templates, as the Mac's: what they are for, which is the default, and the button that
+/// manages them.
+fn saved_templates(ui: &mut Ui, view: &mut View<'_>) {
+    use crate::strings::templates::{PAGE_MANAGE, PAGE_NOTE};
+    ui.spacing_mut().item_spacing.y = 12.0;
+    let font = controls::font(controls::Size::Regular);
+    controls::label(ui, PAGE_NOTE, font.clone(), view.look.label, None);
+    if let Some(name) = &view.win.templates.default {
+        let whole = crate::strings::templates::default_is(name);
+        let shown = controls::middle_cut(ui.painter(), &whole, ui.available_width(), &font);
+        controls::label(ui, &shown, font, view.look.label, None).on_hover_text(whole);
+    }
+    if Button::new(PAGE_MANAGE).show(ui).clicked() {
+        view.act(super::actions::Action::ManageTemplates);
     }
 }
 
@@ -793,7 +907,9 @@ fn ask_for(view: &mut View<'_>, page: Page) {
                 }),
             ));
         }
+        Page::Collaboration => collaboration::read(view),
         Page::General => general::read_backups_size(view),
+        Page::SavedTemplates => view.act(super::actions::Action::ListTemplates),
         Page::Video | Page::VideoOutputs | Page::VideoDevices => {
             ask(view, Request::ListDisplays, |state, data| {
                 if let ResultData::Displays { displays, .. } = data {
@@ -925,7 +1041,7 @@ pub(super) fn field_sized(
 /// shows again.
 pub(super) fn field_in(
     ui: &mut Ui,
-    draft: &mut Option<(Id, String)>,
+    draft: &mut Drafts,
     name: &str,
     shown: &str,
     width: f32,
@@ -934,23 +1050,12 @@ pub(super) fn field_in(
 ) -> Option<String> {
     let id = ui.make_persistent_id(name);
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        draft.take_if(|(d, _)| *d == id);
+        draft.drop_text(id);
     }
-    let mut text = match draft {
-        Some((d, text)) if *d == id => text.clone(),
-        _ => shown.to_owned(),
-    };
+    let mut text = draft.text(id, shown);
     let response = appkit_field(ui, &mut text, id, width, align, size);
     named(&response, name, &text);
-    if response.has_focus() || response.changed() {
-        *draft = Some((id, text));
-    }
-    if response.lost_focus()
-        && let Some((_, text)) = draft.take_if(|(d, _)| *d == id)
-    {
-        return (text != shown).then_some(text);
-    }
-    None
+    draft.drawn(&response, text, shown)
 }
 
 /// A dialog's field: what is typed is in `text` as it is typed.
@@ -1234,37 +1339,50 @@ pub(super) fn grip(ui: &mut Ui, rect: Rect, id: Id, name: &str) -> Response {
     response
 }
 
+/// Which way a list's rows follow each other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Along {
+    Down,
+    Across,
+}
+
 /// Where a row dragged by its grip goes: the line between rows it would land at is drawn while
 /// it is dragged, and its new index is given when it is let go somewhere else. `rows` are the
 /// rows' rects in order and `from` the dragged one's index.
-pub(super) fn dropped_at(ui: &Ui, grip: &Response, rows: &[Rect], from: usize) -> Option<usize> {
+pub(super) fn dropped_at(
+    ui: &Ui,
+    grip: &Response,
+    rows: &[Rect],
+    from: usize,
+    along: Along,
+) -> Option<usize> {
     if !(grip.dragged() || grip.drag_stopped()) || rows.is_empty() {
         return None;
     }
-    let y = grip.interact_pointer_pos()?.y;
-    // The gap the pointer is nearest: before the first row whose middle is below it.
+    let of = |p: Pos2| match along {
+        Along::Down => p.y,
+        Along::Across => p.x,
+    };
+    let pointer = of(grip.interact_pointer_pos()?);
+    // The gap the pointer is nearest: before the first row whose middle is past it.
     let gap = rows
         .iter()
-        .position(|r| y < r.center().y)
+        .position(|r| pointer < of(r.center()))
         .unwrap_or(rows.len());
     if grip.dragged() {
         let look = super::theme::Look::from(ui);
         let at = match (rows.get(gap.wrapping_sub(1)), rows.get(gap)) {
-            (Some(above), Some(below)) => (above.bottom() + below.top()) / 2.0,
-            (Some(above), None) => above.bottom() + 1.0,
-            (None, Some(below)) => below.top() - 1.0,
+            (Some(before), Some(after)) => (of(before.max) + of(after.min)) / 2.0,
+            (Some(before), None) => of(before.max) + 1.0,
+            (None, Some(after)) => of(after.min) - 1.0,
             (None, None) => return None,
         };
-        let left = rows.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
-        let right = rows
-            .iter()
-            .map(|r| r.right())
-            .fold(f32::NEG_INFINITY, f32::max);
-        ui.painter().rect_filled(
-            Rect::from_min_max(pos2(left, at - 1.0), pos2(right, at + 1.0)),
-            0,
-            look.accent,
-        );
+        let all = rows.iter().copied().reduce(Rect::union)?;
+        let line = match along {
+            Along::Down => Rect::from_x_y_ranges(all.x_range(), at - 1.0..=at + 1.0),
+            Along::Across => Rect::from_x_y_ranges(at - 1.0..=at + 1.0, all.y_range()),
+        };
+        ui.painter().rect_filled(line, 0, look.accent);
         return None;
     }
     // A gap after the row itself is one place fewer once it is taken out.

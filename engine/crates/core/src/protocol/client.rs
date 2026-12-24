@@ -131,6 +131,9 @@ pub enum ClientMessage {
 pub enum TransportAction {
     Go {
         list: CueListId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     Panic,
     /// GO from `cue` in one step (OSC `/go "3"`): the playhead moves to it, then GO. Nothing is
@@ -138,6 +141,9 @@ pub enum TransportAction {
     GoFrom {
         list: CueListId,
         cue: CueId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     /// Stops every cue and preview at once (`Input::StopAll`).
     StopAll,
@@ -182,6 +188,9 @@ pub enum TransportAction {
     /// Starts the cue without moving the playhead.
     Start {
         cue: CueId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     /// Stops the cue, fading out if `fade_out` has a duration.
     Stop {
@@ -224,9 +233,22 @@ pub enum TransportAction {
     TriggerReleased {
         cue: CueId,
     },
-    /// Audition an audio cue outside the show.
+    /// Starts a cue list or cart itself, as its triggers do (QLab 5 manual p. 134): a list gets
+    /// a GO, a cart has its cues loaded; its armed state and second-trigger option apply. The
+    /// active list stays the active one.
+    StartList {
+        list: CueListId,
+    },
+    /// The hotkey or MIDI key that started the list went up (second trigger on release).
+    ListTriggerReleased {
+        list: CueListId,
+    },
+    /// Plays a cue outside the show: no pre-wait, no continue, the playhead stays.
     Preview {
         cue: CueId,
+        /// On the audition outputs (`settings.audition`), beside the show. Absent: in the show.
+        #[serde(default, skip_serializing_if = "is_false")]
+        audition: bool,
     },
     /// End the cue's preview; `null` ends every preview.
     StopPreview {
@@ -251,7 +273,7 @@ impl TransportAction {
     /// workspace and release actions, a `stop_preview` of every preview, a nested batch).
     pub fn batch_cue(&self) -> Option<CueId> {
         match self {
-            Self::Start { cue }
+            Self::Start { cue, .. }
             | Self::Stop { cue, .. }
             | Self::HardStop { cue }
             | Self::PanicCue { cue }
@@ -260,7 +282,7 @@ impl TransportAction {
             | Self::Load { cue, .. }
             | Self::Seek { cue, .. }
             | Self::Reset { cue }
-            | Self::Preview { cue }
+            | Self::Preview { cue, .. }
             | Self::StopPreview { cue: Some(cue) } => Some(*cue),
             Self::Go { .. }
             | Self::Panic
@@ -277,9 +299,30 @@ impl TransportAction {
             | Self::PlayheadNextSequence { .. }
             | Self::PlayheadPreviousSequence { .. }
             | Self::TriggerReleased { .. }
+            | Self::StartList { .. }
+            | Self::ListTriggerReleased { .. }
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
+        }
+    }
+
+    /// Whether the action, or an item of a batch, asks for the audition outputs. One the engine
+    /// cannot audition must not start in the show instead.
+    pub fn auditions(&self) -> bool {
+        match self {
+            Self::Go { audition, .. }
+            | Self::GoFrom { audition, .. }
+            | Self::Start { audition, .. }
+            | Self::Preview { audition, .. } => *audition,
+            // A batch in a batch is refused by `validate`, so this goes one deep.
+            Self::Batch { actions } => actions.iter().any(|a| {
+                matches!(
+                    a,
+                    Self::Start { audition: true, .. } | Self::Preview { audition: true, .. }
+                )
+            }),
+            _ => false,
         }
     }
 
@@ -332,7 +375,36 @@ impl TransportAction {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
+    /// A new workspace: a copy of the default template, or a blank one.
     New {},
+    /// The templates saved on this machine (`templates`). App-scope.
+    ListTemplates,
+    /// Saves this workspace as the template `name`; with `replace` false an existing one is
+    /// refused (`already_exists`). The workspace itself is not touched.
+    SaveTemplate {
+        name: String,
+        replace: bool,
+    },
+    /// Opens a new workspace copied from the template `name` (absent: blank), as `new` does
+    /// (`opened { doc }`). App-scope.
+    NewFromTemplate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
+    /// Renames a template; never replaces another. App-scope.
+    RenameTemplate {
+        name: String,
+        new_name: String,
+    },
+    /// Deletes a template. App-scope.
+    DeleteTemplate {
+        name: String,
+    },
+    /// Chooses the template `new` copies (absent: blank). App-scope.
+    SetDefaultTemplate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     Open {
         path: String,
         /// What to do about an autosave newer than the show file. Absent: nothing is opened and
@@ -468,6 +540,14 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
         midi: crate::midi::MidiOverrides,
     },
+    /// The timecode input override (QLab's Override Controls, manual p. 162), for the whole
+    /// engine: while `disabled`, incoming LTC and MTC start, pause and stop nothing; lists go on
+    /// reading and reporting what arrives. Not saved, gone when the engine restarts. A request of
+    /// its own, so that it and [`Self::SetOutputOverrides`] never change one another. The
+    /// `status` message reports it. Answers `ok`. App-scope.
+    SetTimecodeInputOverride {
+        disabled: bool,
+    },
     /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
     /// `midi_devices`. App-scope.
     ListMidiDevices,
@@ -495,6 +575,23 @@ pub enum Request {
     /// Answers `ok` with no data. Workspace-bound.
     SetLiveFadePreview {
         on: bool,
+    },
+    /// Turns the connection's workspace's always audition on or off (PB-09): while it is on, the
+    /// app's GO and Preview audition; cue hotkeys, cart tiles and OSC and MIDI starts stay in the
+    /// show. The engine keeps it per open workspace, off at open, not saved in the show file and
+    /// no undo step, and reports it in `document.always_audition`. Allowed in Show Mode. Answers
+    /// `ok` with no data. Workspace-bound.
+    SetAlwaysAudition {
+        on: bool,
+    },
+    /// Opens (`open`) or closes the audition windows of the connection's workspace: one per stage
+    /// whose pictures were auditioned in a window (`settings.audition.video`) since it was opened,
+    /// or for every stage if none was; one already open comes to the front. It starts the
+    /// auditions' stage host if it is not up. Closing them stops no cue. Reported per stage in
+    /// `video_outputs` (`audition_window`), not saved. Answers `ok` with no data; `unsupported` to
+    /// open them where there is no video output. Workspace-bound.
+    SetAuditionWindows {
+        open: bool,
     },
     /// Starts (`on`) or ends a wait for the next OSC message that reaches the connection's
     /// workspace (Workspace Settings, Controls, OSC, Capture): its address goes to the
@@ -774,6 +871,46 @@ pub enum Request {
         height: u32,
         points: Vec<[f32; 2]>,
     },
+    // Collaboration (NET-06). None is ever taken from a guest.
+    /// Who may join the connection's workspace from another computer: answers `collaboration`.
+    /// Workspace-bound.
+    Collaboration,
+    /// Shares the connection's workspace with other computers, or stops: everyone joined to it is
+    /// let go at once. Kept on this machine for this workspace at this file, never in the show
+    /// file. Answers `ok`, or `io` when it cannot be kept (nothing changes). Workspace-bound.
+    SetSharing {
+        on: bool,
+    },
+    /// What the computer `key` may do in the shows shared here, at once also when it is joined.
+    /// Edit and Control need View (else `bad_request`); without View it is let go and cannot
+    /// join, but stays known. Answers `ok`, `not_found` (no such computer) or `io`. App-scope.
+    SetGuestRights {
+        key: crate::CollabKey,
+        rights: crate::CollabRights,
+    },
+    /// Forgets the computer `key`: it is let go and needs a new code to join again. Answers
+    /// `ok`, `not_found` or `io`. App-scope.
+    ForgetGuest {
+        key: crate::CollabKey,
+    },
+    /// Joins a show shared by the computer at `address` ([`crate::CollabAddress`]). `code`: that
+    /// computer's join code, needed the first time only. `workspace`: which of its shows, when
+    /// it shares several. Answers `opened { doc }`, or `shared_shows` when `workspace` has to
+    /// say which. App-scope.
+    JoinShow {
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<crate::CollabCode>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<WorkspaceId>,
+    },
+    /// The computers whose shows this one has joined, the latest first: answers `hosts`.
+    /// App-scope.
+    ListHosts,
+    /// Forgets the computer `key` in that list. Answers `ok`, `not_found` or `io`. App-scope.
+    ForgetHost {
+        key: crate::CollabKey,
+    },
 }
 
 /// Most frames one `advance` may move device time by: ten minutes at 192 kHz.
@@ -831,6 +968,21 @@ pub enum RecoveryChoice {
 pub const MAX_FOLDER_BYTES: usize = 4096;
 
 impl ClientMessage {
+    /// The id its result will have; `None`: it gets none (`hello`, `goodbye`).
+    pub fn request_id(&self) -> Option<RequestId> {
+        match self {
+            Self::Transport { id, .. }
+            | Self::Command { id, .. }
+            | Self::Undo { id }
+            | Self::Redo { id }
+            | Self::Request { id, .. }
+            | Self::Close { id, .. }
+            | Self::Panic { id }
+            | Self::Hotkey { id, .. } => Some(*id),
+            Self::Hello { .. } | Self::Goodbye { .. } => None,
+        }
+    }
+
     /// Checks what serde cannot: numbers that must be finite and in range, paths not empty.
     pub fn validate(&self) -> Result<(), ProtocolError> {
         match self {
@@ -904,6 +1056,18 @@ impl ClientMessage {
                     field: "request.display",
                 })
             }
+            Self::Request {
+                request: Request::JoinShow { address, .. },
+                ..
+            } if crate::CollabAddress::parse(address).is_none() => Err(ProtocolError::OutOfRange {
+                field: "request.address",
+            }),
+            Self::Request {
+                request: Request::SetGuestRights { rights, .. },
+                ..
+            } if !rights.is_consistent() => Err(ProtocolError::OutOfRange {
+                field: "request.rights",
+            }),
             #[cfg(feature = "test-support")]
             Self::Request {
                 request: Request::MonitorProbe { width, height, .. },

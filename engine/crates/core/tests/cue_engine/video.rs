@@ -25,6 +25,7 @@ fn video_on(n: u128, stage: Option<StageId>) -> Cue {
     cue(
         n,
         CueKind::Video {
+            picture: Default::default(),
             media: Some(MediaRef::new("media/v.mov")),
             stage,
             duration: None,
@@ -392,6 +393,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
@@ -410,6 +412,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut rig = rig(vec![sounding_on(1, Some(patch_id(1))), fade]);
@@ -444,6 +447,7 @@ fn picture_fade(
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: seconds,
             curve: FadeCueCurve::like(curve),
@@ -462,6 +466,7 @@ fn picture_fade(
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }
@@ -1096,6 +1101,22 @@ fn a_later_picture_fade_takes_the_value_over_from_where_it_is() {
     assert_eq!(rig.level(1, OPACITY, 2000), Some(1.0));
 }
 
+/// The stage host moves a paused picture's values on the clock as it does a playing one's, so a
+/// Fade over a pause of its target is on the stage all along: its resume sends none of them.
+#[test]
+fn a_picture_fade_runs_on_over_a_pause_of_its_target() {
+    let mut rig = rig(vec![
+        video_on(1, Some(stage_id(1))),
+        opacity_fade(2, 4.0, 0.0),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.pause(1000, 1);
+    assert!(picture_ramps(&rig.resume(2000, 1)).is_empty());
+    assert_eq!(rig.level(1, OPACITY, 2000), Some(0.5));
+    assert_eq!(rig.level(1, OPACITY, 3000), Some(0.25));
+}
+
 #[test]
 fn pausing_a_picture_fade_holds_its_value_and_resuming_carries_on() {
     let mut rig = rig(vec![
@@ -1613,6 +1634,7 @@ fn text_on(n: u128, stage: Option<StageId>) -> Cue {
     cue(
         n,
         CueKind::Text {
+            picture: Default::default(),
             stage,
             geometry: Default::default(),
             style: Default::default(),
@@ -1786,4 +1808,495 @@ fn revert_fade_action_puts_a_pictures_values_back_at_once() {
     let (turn, from, to) = t[0];
     assert_eq!((from, to), (90.0, 0.0), "back along the same turn");
     assert!(turn.at(0.0).near(Orientation::UPRIGHT, 1e-9));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Fades of a picture's effects (VID-10).
+
+const fn of_effect(n: u128, kind: EffectKind, param: &'static str) -> LevelParam {
+    LevelParam::Effect {
+        effect: EffectId(uuid::Uuid::from_u128(n)),
+        kind,
+        param,
+    }
+}
+
+const BRIGHTNESS: LevelParam = of_effect(1, EffectKind::Colour, "brightness");
+const CONTRAST: LevelParam = of_effect(1, EffectKind::Colour, "contrast");
+
+/// `c` with these effects of its picture (in a Fade cue: those it moves).
+fn through(mut c: Cue, list: serde_json::Value) -> Cue {
+    set_picture_effects(&mut c.kind, effects(list));
+    c
+}
+
+/// Effect 1, colour, at `brightness`, as a Fade cue or its target holds it.
+fn colour(brightness: f64, ticks: &[&str]) -> serde_json::Value {
+    let params = serde_json::json!({ "brightness": brightness });
+    picture_effect(1, "colour", params, ticks)
+}
+
+/// Video cue 1 with colour effect 1 at `brightness`.
+fn graded(brightness: f64) -> Cue {
+    let list = serde_json::json!([colour(brightness, &[])]);
+    through(video_on(1, Some(stage_id(1))), list)
+}
+
+/// A linear Fade of cue 1 over `seconds` that moves what `list` ticks and nothing else.
+fn effects_fade(n: u128, seconds: f64, mode: FadeMode, list: serde_json::Value) -> Cue {
+    through(
+        picture_fade(n, 1, seconds, FadeCurve::Linear, mode, |_| {}),
+        list,
+    )
+}
+
+fn brightness_fade(n: u128, seconds: f64, to: f64) -> Cue {
+    let list = serde_json::json!([colour(to, &["brightness"])]);
+    effects_fade(n, seconds, FadeMode::Absolute, list)
+}
+
+/// Each ramp of an effect's value: (param, at, to, frames).
+fn effect_ramps(actions: &[Action]) -> Vec<(LevelParam, SampleTime, f32, SampleTime)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Ramp {
+                at,
+                param: param @ LevelParam::Effect { .. },
+                gain,
+                frames,
+                ..
+            } => Some((*param, *at, *gain, *frames)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Flow 9: only the ticked numbers of the target's effects glide over the Fade's duration, and
+/// stay. A number not ticked, a choice (which has no tick) and an effect switched off in the Fade
+/// are left as they are; one switched off in the target is moved all the same. A Text cue's the
+/// same.
+#[test]
+fn a_fade_glides_only_the_ticked_numbers_of_its_targets_picture_effects() {
+    let own = serde_json::json!([
+        colour(0.0, &[]),
+        { "id": effect_id(2), "kind": "tint", "on": false },
+        { "id": effect_id(3), "kind": "gamma" },
+    ]);
+    let mut off = picture_effect(3, "gamma", serde_json::json!({ "power": 5.0 }), &["power"]);
+    off["on"] = false.into();
+    let grade = serde_json::json!({ "brightness": 0.5, "contrast": 3.0 });
+    let tint = serde_json::json!({ "mode": 1.0, "amount": 0.25 });
+    let wanted = serde_json::json!([
+        picture_effect(1, "colour", grade, &["brightness"]),
+        picture_effect(2, "tint", tint, &["amount", "mode"]),
+        off,
+    ]);
+    let amount = of_effect(2, EffectKind::Tint, "amount");
+    for target in [
+        video_on(1, Some(stage_id(1))),
+        text_on(1, Some(stage_id(1))),
+    ] {
+        let fade = effects_fade(2, 4.0, FadeMode::Absolute, wanted.clone());
+        let mut rig = rig(vec![through(target, own.clone()), fade]);
+        assert!(rig.problems(2).is_empty());
+        rig.start(0, 1);
+        assert_eq!(
+            effect_ramps(&rig.start(1000, 2)),
+            vec![(BRIGHTNESS, 1000, 0.5, 4000), (amount, 1000, 0.25, 4000)]
+        );
+        assert_eq!(rig.state(1), CueState::Fading);
+        assert_eq!(rig.level(1, BRIGHTNESS, 3000), Some(0.25));
+        assert!(effect_ramps(&rig.tick(5000)).is_empty());
+        assert_eq!(
+            (rig.state(1), rig.state(2)),
+            (CueState::Running, CueState::Idle)
+        );
+        assert_eq!(rig.level(1, BRIGHTNESS, 9000), Some(0.5));
+        assert_eq!(rig.level(1, CONTRAST, 9000), None);
+    }
+}
+
+/// Flow 9: a pause holds the value, a resume goes on, a second Fade takes over from where the
+/// first has it and the first does no more, a stop leaves it, and a revert puts it back at once.
+/// What a picture drawn anew needs (flow 16) is told as for its geometry.
+#[test]
+fn a_faded_picture_effect_is_held_resumed_taken_over_and_reverted() {
+    let mut rig = rig(vec![
+        graded(0.0),
+        brightness_fade(2, 1.0, 1.0),
+        brightness_fade(3, 1.0, 0.0),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    assert_eq!(
+        effect_ramps(&rig.pause(500, 2)),
+        vec![(BRIGHTNESS, 500, 0.5, 0)]
+    );
+    assert_eq!(
+        effect_ramps(&rig.resume(2000, 2)),
+        vec![(BRIGHTNESS, 2000, 1.0, 500)]
+    );
+    assert_eq!(
+        effect_ramps(&rig.start(2250, 3)),
+        vec![(BRIGHTNESS, 2250, 0.0, 1000)]
+    );
+    assert_eq!(rig.level(1, BRIGHTNESS, 2250), Some(0.75));
+    let ramps = rig.engine.fade_ramps(id(1), 2750);
+    assert_eq!(ramps.len(), 1);
+    assert_eq!(
+        (ramps[0].param, ramps[0].value, ramps[0].to, ramps[0].end),
+        (BRIGHTNESS, 0.375, 0.0, 3250)
+    );
+    assert!(effect_ramps(&rig.stop(2300, 2)).is_empty());
+    assert_eq!(
+        effect_ramps(&rig.stop(2750, 3)),
+        vec![(BRIGHTNESS, 2750, 0.375, 0)]
+    );
+    assert_eq!(
+        effect_ramps(&rig.at(3000, Input::RevertFade { cue: id(3) })),
+        vec![(BRIGHTNESS, 3000, 0.75, 0)]
+    );
+}
+
+/// A relative Fade moves a number on by its own, from where it is, and a number ends within its
+/// range whatever is asked of it.
+#[test]
+fn a_relative_fade_adds_to_a_picture_effect_and_every_target_is_within_range() {
+    let hue = of_effect(1, EffectKind::Colour, "hue");
+    let list = |brightness: f64, hue: f64| {
+        let params = serde_json::json!({ "brightness": brightness, "hue": hue });
+        serde_json::json!([picture_effect(1, "colour", params, &["brightness", "hue"])])
+    };
+    let mut rig = rig(vec![
+        graded(0.5),
+        effects_fade(2, 1.0, FadeMode::Relative, list(-0.25, 120.0)),
+        effects_fade(3, 1.0, FadeMode::Relative, list(0.0, -90.0)),
+        effects_fade(4, 1.0, FadeMode::Absolute, list(-7.0, 1e9)),
+    ]);
+    rig.start(0, 1);
+    assert_eq!(
+        effect_ramps(&rig.start(0, 2)),
+        vec![(BRIGHTNESS, 0, 0.25, 1000), (hue, 0, 120.0, 1000)]
+    );
+    // Again halfway: on from where it is then, and no further than it can go.
+    rig.start(1000, 2);
+    assert_eq!(rig.level(1, hue, 2000), Some(180.0));
+    assert_eq!(
+        effect_ramps(&rig.start(1500, 3)),
+        vec![(BRIGHTNESS, 1500, 0.125, 1000), (hue, 1500, 60.0, 1000)]
+    );
+    assert_eq!(
+        effect_ramps(&rig.start(3000, 4)),
+        vec![(BRIGHTNESS, 3000, -1.0, 1000), (hue, 3000, 180.0, 1000)]
+    );
+}
+
+/// A relative Fade lowers a number whose range starts at 0 by a negative amount, and stops at the
+/// range's end; a second one, taking over halfway, adds to where the first has it. In absolute mode
+/// an amount left from the other mode goes no further than the range.
+#[test]
+fn a_relative_fade_lowers_contrast_and_stops_at_the_end_of_its_range() {
+    let fade = |n, mode, contrast: f64| {
+        let params = serde_json::json!({ "contrast": contrast });
+        let list = serde_json::json!([picture_effect(1, "colour", params, &["contrast"])]);
+        effects_fade(n, 1.0, mode, list)
+    };
+    let mut rig = rig(vec![
+        graded(0.0),
+        fade(2, FadeMode::Relative, -0.5),
+        fade(3, FadeMode::Relative, -0.25),
+        fade(4, FadeMode::Relative, -3.0),
+        fade(5, FadeMode::Absolute, -0.5),
+    ]);
+    rig.start(0, 1);
+    assert_eq!(
+        effect_ramps(&rig.start(0, 2)),
+        vec![(CONTRAST, 0, 0.5, 1000)]
+    );
+    assert_eq!(
+        effect_ramps(&rig.start(500, 3)),
+        vec![(CONTRAST, 500, 0.5, 1000)]
+    );
+    assert_eq!(rig.level(1, CONTRAST, 500), Some(0.75));
+    assert!(effect_ramps(&rig.stop(600, 2)).is_empty());
+    rig.tick(1500);
+    assert_eq!(
+        effect_ramps(&rig.start(2000, 4)),
+        vec![(CONTRAST, 2000, 0.0, 1000)]
+    );
+    rig.at(3000, Input::RevertFade { cue: id(4) });
+    assert_eq!(
+        effect_ramps(&rig.start(3000, 5)),
+        vec![(CONTRAST, 3000, 0.0, 1000)]
+    );
+}
+
+/// Flow 9: a Fade of picture effects alone has something to fade, unless none of their numbers is
+/// ticked or its target has no picture; and it is broken, naming the effect and its list, while
+/// its target lacks one it moves. An effect of the sound under the same id is another.
+#[test]
+fn a_fade_of_picture_effects_its_target_lacks_is_broken_and_says_so() {
+    let missing = |n| {
+        vec![CueProblem::EffectMissing {
+            list: Medium::Picture,
+            effect: effect_id(n),
+        }]
+    };
+    let nothing = || vec![CueProblem::NothingToFade];
+    let set = |rig: &mut Rig, now, n, list| {
+        set_picture_effects(&mut rig.find_mut(n).kind, effects(list));
+        rig.tick(now)
+    };
+    let mut rig = rig(vec![graded(0.0), brightness_fade(2, 1.0, 1.0)]);
+    assert!(rig.problems(2).is_empty());
+    set(&mut rig, 1, 2, serde_json::json!([colour(1.0, &[])]));
+    assert_eq!(rig.problems(2), nothing());
+    // A choice cannot be ticked, nor anything of an effect openLab does not have.
+    let mode = serde_json::json!({ "mode": 1.0 });
+    let bloom = serde_json::json!({ "radius": 9.0 });
+    let list = serde_json::json!([
+        picture_effect(5, "tint", mode, &["mode"]),
+        picture_effect(6, "bloom", bloom, &["radius"]),
+    ]);
+    set(&mut rig, 2, 2, list);
+    assert_eq!(rig.problems(2), nothing());
+    set(
+        &mut rig,
+        3,
+        2,
+        serde_json::json!([colour(1.0, &["brightness"])]),
+    );
+    assert!(rig.problems(2).is_empty());
+
+    let a = set(&mut rig, 4, 1, serde_json::json!([]));
+    assert_eq!(rig.problems(2), missing(1));
+    assert!(a.contains(&Action::StateChanged {
+        cue: id(2),
+        state: CueState::Broken,
+        at: 4
+    }));
+    // The same id in its sound's list, or another kind under it, mends nothing.
+    let sound = effects(serde_json::json!([delay(1, 100.0)]));
+    set_effects(&mut rig.find_mut(1).kind, sound);
+    let gamma = serde_json::json!([{ "id": effect_id(1), "kind": "gamma" }]);
+    set(&mut rig, 5, 1, gamma);
+    assert_eq!(rig.problems(2), missing(1));
+    set(&mut rig, 6, 1, serde_json::json!([colour(0.0, &[])]));
+    assert!(rig.problems(2).is_empty());
+    // An Audio cue has no picture: the ticks count for nothing.
+    rig.find_mut(1).kind = audio();
+    rig.tick(7);
+    assert_eq!(rig.problems(2), nothing());
+}
+
+/// One Fade moves the volume, the geometry, an effect of the sound and one of the picture together,
+/// and stops its target when done. The two effects share an id and a parameter's name, as ids
+/// are only unique within a list.
+#[test]
+fn one_fade_moves_volume_geometry_and_both_sorts_of_effect_at_once() {
+    let of_sound = of_effect(1, EffectKind::Compressor, "threshold");
+    let of_picture = of_effect(1, EffectKind::Key, "threshold");
+    let list = |kind: &str, threshold: f64| {
+        let params = serde_json::json!({ "threshold": threshold });
+        let mut effect = picture_effect(1, kind, params, &["threshold"]);
+        if kind == "compressor" {
+            effect.as_object_mut().unwrap().remove("fade");
+        }
+        serde_json::json!([effect])
+    };
+    let mut target = through(sounding_on(1, Some(patch_id(1))), list("key", 0.5));
+    set_effects(&mut target.kind, effects(list("compressor", -20.0)));
+    let mut fade = through(opacity_fade(2, 2.0, 0.0), list("key", 1.0));
+    set_effects(&mut fade.kind, effects(list("compressor", -40.0)));
+    if let CueKind::Fade {
+        levels,
+        stop_target_when_done,
+        ..
+    } = &mut fade.kind
+    {
+        levels.master_db = Some(-120.0);
+        *stop_target_when_done = true;
+    }
+    let mut rig = rig(vec![target, fade]);
+    assert!(rig.problems(2).is_empty());
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let at = |rig: &Rig, now| {
+        [LevelParam::Master, OPACITY, of_sound, of_picture]
+            .map(|param| rig.level(1, param, now).unwrap())
+    };
+    assert_eq!(at(&rig, 1000), [0.5, 0.5, -30.0, 0.75]);
+    rig.pause(1000, 2);
+    assert_eq!(at(&rig, 5000), [0.5, 0.5, -30.0, 0.75]);
+    rig.resume(6000, 2);
+    assert_eq!(at(&rig, 7000), [0.0, 0.0, -40.0, 1.0]);
+    let end = rig.tick(7000);
+    assert_eq!(voice_stops(&end), vec![(id(1), 7000, None)]);
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Idle, CueState::Idle)
+    );
+}
+
+/// A target not playing: nothing is moved, nor when it starts during the Fade, which still takes
+/// its time.
+#[test]
+fn a_fade_of_a_picture_effect_on_a_video_that_is_not_running_moves_nothing() {
+    let mut rig = rig(vec![graded(0.0), brightness_fade(2, 1.0, 1.0)]);
+    let go = rig.start(0, 2);
+    assert!(effect_ramps(&go).is_empty());
+    assert_eq!(
+        warnings(&go),
+        vec![EngineWarning::TargetNotRunning {
+            cue: id(2),
+            target: id(1)
+        }]
+    );
+    assert!(effect_ramps(&rig.start(500, 1)).is_empty());
+    assert_eq!(rig.level(1, BRIGHTNESS, 900), None);
+    assert_eq!(rig.state(2), CueState::Running);
+    rig.tick(1000);
+    assert_eq!(rig.state(2), CueState::Idle);
+}
+
+/// The target ends, or is started afresh, during the Fade: the new run has the cue's own values,
+/// the Fade ends on its time and touches it no more. A movie that loops is faded across its loops.
+#[test]
+fn a_fade_of_a_picture_effect_outlives_its_targets_run_and_crosses_its_loops() {
+    let mut target = graded(0.0);
+    if let CueKind::Video { timing, .. } = &mut target.kind {
+        timing.last_slice_play_count = PlayCount::Endless;
+    }
+    let mut rig = rig(vec![target, brightness_fade(2, 4.0, 1.0)]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.tick(2000);
+    assert_eq!(rig.level(1, BRIGHTNESS, 2000), Some(0.5));
+    // Its picture ends of itself (the binary says so), and it is started again.
+    rig.ended(2000, 1, 2000);
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert_eq!(rig.state(2), CueState::Running);
+    rig.start(2500, 1);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(effect_ramps(&rig.pause(3000, 2)).is_empty());
+    assert!(effect_ramps(&rig.resume(3500, 2)).is_empty());
+    assert!(effect_ramps(&rig.tick(4500)).is_empty());
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.level(1, BRIGHTNESS, 4500), None);
+    let back = rig.at(4600, Input::RevertFade { cue: id(2) });
+    assert!(effect_ramps(&back).is_empty());
+}
+
+/// A panic holds the effect where the Fade has it while the picture fades out; a second one ends
+/// the picture and moves nothing.
+#[test]
+fn a_panic_holds_a_fade_of_a_picture_effect_where_it_is() {
+    let mut rig = rig(vec![graded(0.0), brightness_fade(2, 4.0, 1.0)]);
+    rig.ws.settings.panic_duration = 2.0;
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let panic = rig.at(1000, Input::Panic);
+    assert_eq!(effect_ramps(&panic), vec![(BRIGHTNESS, 1000, 0.25, 0)]);
+    assert_eq!(voice_stops(&panic)[0].2.map(|f| f.frames), Some(2000));
+    let again = rig.at(1500, Input::Panic);
+    assert!(effect_ramps(&again).is_empty());
+    assert_eq!(voice_stops(&again).len(), 1);
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+/// Flows 2 and 3: an edit of a playing picture's effects comes as the sound's do, said to be of the
+/// picture: a value as a short ramp, a tick, a new order as the whole list followed by where a Fade
+/// has what it moves. An effect removed leaves the Fade, which goes on to its end.
+#[test]
+fn an_edit_of_a_playing_pictures_effects_reaches_it_and_a_removed_one_leaves_its_fade() {
+    let exposure = |stops: f64, on: bool| {
+        serde_json::json!({
+            "id": effect_id(2), "kind": "exposure", "on": on, "params": { "stops": stops },
+        })
+    };
+    let stops = of_effect(2, EffectKind::Exposure, "stops");
+    let mut target = graded(0.0);
+    let list = serde_json::json!([colour(0.0, &[]), exposure(0.0, true)]);
+    set_picture_effects(&mut target.kind, effects(list));
+    let mut rig = rig(vec![target, brightness_fade(2, 4.0, 1.0)]);
+    let set = |rig: &mut Rig, now, list: &serde_json::Value| {
+        set_picture_effects(&mut rig.find_mut(1).kind, effects(list.clone()));
+        rig.tick(now)
+    };
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let run = rig.run(1);
+    // Of an effect the Fade does not move: the Fade goes on.
+    let list = serde_json::json!([colour(0.0, &[]), exposure(2.0, true)]);
+    assert_eq!(
+        effect_ramps(&set(&mut rig, 100, &list)),
+        vec![(stops, 100, 2.0, 10)]
+    );
+    let list = serde_json::json!([colour(0.0, &[]), exposure(2.0, false)]);
+    let a = set(&mut rig, 200, &list);
+    assert!(a.contains(&Action::SwitchEffect {
+        cue: id(1),
+        run,
+        at: 200,
+        effect: effect_id(2),
+        kind: EffectKind::Exposure,
+        on: false,
+    }));
+    let list = serde_json::json!([exposure(2.0, false), colour(0.0, &[])]);
+    let a = set(&mut rig, 1000, &list);
+    assert!(a.contains(&Action::SetEffects {
+        cue: id(1),
+        run,
+        at: 1000,
+        list: Medium::Picture,
+        effects: effects(list),
+    }));
+    assert_eq!(
+        effect_ramps(&a),
+        vec![(BRIGHTNESS, 1000, 0.25, 0), (BRIGHTNESS, 1000, 1.0, 3000)]
+    );
+    let a = set(&mut rig, 2000, &serde_json::json!([exposure(2.0, false)]));
+    assert!(effect_ramps(&a).is_empty());
+    assert_eq!(rig.level(1, BRIGHTNESS, 2000), None);
+    assert_eq!(rig.state(2), CueState::Running);
+    assert!(effect_ramps(&rig.tick(4000)).is_empty());
+    assert_eq!(rig.state(2), CueState::Broken, "its target lacks it now");
+}
+
+/// An edit of an effect's value a Fade moves takes it over and ends the Fade without stopping its
+/// target; what else of the picture it moves goes on to where it was going, as when a value of the
+/// geometry is edited (Q524).
+#[test]
+fn an_edit_of_a_picture_effect_a_fade_moves_takes_it_over_and_the_rest_goes_on() {
+    let both = serde_json::json!({ "brightness": 1.0, "contrast": 3.0 });
+    let list = serde_json::json!([picture_effect(
+        1,
+        "colour",
+        both,
+        &["brightness", "contrast"]
+    )]);
+    let mut fade = through(opacity_fade(2, 4.0, 0.0), list);
+    if let CueKind::Fade {
+        stop_target_when_done,
+        ..
+    } = &mut fade.kind
+    {
+        *stop_target_when_done = true;
+    }
+    let mut rig = rig(vec![graded(0.0), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let edit = effects(serde_json::json!([colour(-0.5, &[])]));
+    set_picture_effects(&mut rig.find_mut(1).kind, edit);
+    let a = rig.tick(1000);
+    assert_eq!(effect_ramps(&a), vec![(BRIGHTNESS, 1000, -0.5, 10)]);
+    assert!(picture_ramps(&a).is_empty());
+    assert_eq!(
+        (rig.state(1), rig.state(2)),
+        (CueState::Running, CueState::Idle)
+    );
+    assert_eq!(rig.level(1, CONTRAST, 2000), Some(2.0));
+    assert_eq!(rig.level(1, OPACITY, 2000), Some(0.5));
+    assert!(voice_stops(&rig.tick(4000)).is_empty());
 }

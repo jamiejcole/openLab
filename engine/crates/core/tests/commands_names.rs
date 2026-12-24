@@ -360,6 +360,7 @@ fn removing_and_restoring_items_with_odd_names_works() {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     ws.patches.push(patch(2, 2));
     let removals = [
@@ -568,6 +569,7 @@ fn two_lists() -> Workspace {
         cues: vec![],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     ws
 }

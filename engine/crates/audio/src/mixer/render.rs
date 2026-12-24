@@ -5,10 +5,12 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::gain::Param;
+use crate::gain::{Curve, Param, Shapes};
 use crate::meter::track_all;
 
-use super::voice::{Move, ReadOutcome, Target, Voice};
+use super::inserts::Sound;
+use super::outputs::{Room, Shut, has_row};
+use super::voice::{Lay, Move, Paused, ReadOutcome, Target, Voice};
 use super::{Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage};
 
 impl Mixer {
@@ -29,23 +31,42 @@ impl Mixer {
             out_peak,
             scratch,
             stage,
+            split_dev,
+            output_fx,
+            dezip,
             #[cfg(test)]
             panic_voice,
             ..
         } = self;
 
-        patches.iter_mut().for_each(|p| p.live = false);
+        for p in patches.iter_mut() {
+            (p.live, p.chain_rows) = (false, None);
+        }
         for (i, v) in voices.iter_mut().enumerate().filter(|(_, v)| v.is_active()) {
             stage.enter(Stage::Voice(i));
             #[cfg(test)]
             if *panic_voice == Some(v.id) {
                 panic!("injected voice fault");
             }
+            v.shut = Shut::default();
+            for k in [Some(v.patch), v.moving.map(|m| m.from)] {
+                if let Some(p) = k.and_then(|k| patches.get_mut(k)) {
+                    v.shut = v.shut.and(p.shut_to(v, output_fx));
+                }
+            }
             render_one(v, len, t0, block, patches, move_bus, scratch, outbox);
         }
         stage.enter(Stage::Idle);
 
-        let Some(tmp) = scratch.tmp.get_mut(..len) else {
+        let Scratch {
+            tmp,
+            og,
+            twin,
+            shapes,
+            master: mb,
+            ..
+        } = scratch;
+        let Some(tmp) = tmp.get_mut(..len) else {
             return;
         };
         clear(dev, block, len);
@@ -56,6 +77,15 @@ impl Mixer {
             .filter(|(_, p)| !p.health.disabled)
         {
             stage.enter(Stage::Patch(k));
+            let dressed = p.is_dressed();
+            if dressed {
+                let room = Room {
+                    twin: &mut *twin,
+                    gain: &mut *og,
+                    shapes: &mut *shapes,
+                };
+                p.run_chains(None, output_fx, block, len, t0, *dezip, room, outbox);
+            }
             // Rows no voice wrote to in this segment are not mixed (their bus is stale), but a
             // ramp in them still moves on.
             let mixed = if p.live { p.rows } else { 0 };
@@ -70,17 +100,26 @@ impl Mixer {
                     p.dirty |= g.is_ramping();
                 }
             }
-            if !p.live {
-                if !p.dirty {
-                    p.dirty_rows = 0;
-                }
+            let sounds = p.live || (dressed && p.rings_on_device(output_fx));
+            if !p.live && !p.dirty {
+                p.dirty_rows = 0;
+            }
+            if !sounds {
+                p.advance_post(len);
                 continue;
+            }
+            if dressed {
+                clear(split_dev, block, len);
             }
             for (pk, bo) in p.peak.iter_mut().zip(p.bus.chunks_exact(block)).take(mixed) {
                 track_all(pk, bo.get(..len).unwrap_or_default());
             }
             p.peak_rows = p.peak_rows.max(mixed);
-            for (d, dv) in dev.chunks_exact_mut(block).enumerate() {
+            let columns = dev
+                .chunks_exact_mut(block)
+                .zip(split_dev.chunks_exact_mut(block));
+            for (d, (dv, own)) in columns.enumerate() {
+                let dv = if dressed && p.is_split(d) { own } else { dv };
                 for (o, bo) in p.bus.chunks_exact(block).enumerate().take(mixed) {
                     let Some(g) = p.gains.get_mut(o * outs + d) else {
                         continue;
@@ -95,7 +134,7 @@ impl Mixer {
                             .for_each(|(y, x)| *y += x * g);
                         continue;
                     }
-                    g.fill_own(tmp, &mut scratch.shapes, &p.fade_shapes);
+                    g.fill_own(tmp, shapes, &p.fade_shapes);
                     p.dirty |= g.is_ramping();
                     for ((y, x), g) in dv.iter_mut().zip(bo).zip(tmp.iter()) {
                         *y += x * g;
@@ -105,16 +144,26 @@ impl Mixer {
             if !p.dirty {
                 p.dirty_rows = 0;
             }
+            if dressed {
+                let room = Room {
+                    twin: &mut *twin,
+                    gain: &mut *og,
+                    shapes: &mut *shapes,
+                };
+                let device = Some(&mut **split_dev);
+                p.run_chains(device, output_fx, block, len, t0, *dezip, room, outbox);
+                p.mix_split(split_dev, dev, block, tmp, shapes);
+            }
         }
 
-        let Some(mb) = scratch.master.get_mut(..len) else {
+        let Some(mb) = mb.get_mut(..len) else {
             return;
         };
         if master_health.disabled {
             mb.fill(1.0);
         } else {
             stage.enter(Stage::Master);
-            master.fill(mb, &mut scratch.shapes);
+            master.fill(mb, shapes);
         }
         for (o, ((dv, pk), h)) in dev
             .chunks_exact_mut(block)
@@ -156,9 +205,9 @@ pub(super) fn render_one(
     s: &mut Scratch,
     outbox: &mut Outbox,
 ) {
-    if v.tail_over() {
-        // A paused voice past its declick tails contributes nothing; a move it was making is
-        // over, there is nothing left to crossfade.
+    if v.silent() {
+        // A paused voice past its declick tails and its echoes contributes nothing; a move it was
+        // making is over, there is nothing left to crossfade.
         v.drain_live(len);
         if v.moving.is_some() {
             v.advance_move(usize::MAX);
@@ -227,7 +276,7 @@ fn render_moving(
     // A paused voice whose last tail ended in this segment has nothing left to crossfade: the
     // move is over on that sample, wherever the segment ends.
     let played = match tail {
-        Some(sounded) if v.tail_over() => {
+        Some(sounded) if v.silent() => {
             v.advance_move(usize::MAX);
             sounded
         }
@@ -254,10 +303,11 @@ fn render_voice(
     outbox: &mut Outbox,
 ) {
     // Nothing after a stop fade ends is read, played or counted as underrun.
-    let live = v.stop_end.map_or(len, |e| {
+    let ends = [v.stop_end, v.release_end];
+    let live = ends.into_iter().flatten().fold(len, |live, e| {
         usize::try_from(e.saturating_sub(t0))
             .unwrap_or(len)
-            .min(len)
+            .min(live)
     });
     let pos0 = v.pos;
     // A slipping voice reads a few frames more (or less) than it plays here and spreads what it
@@ -265,7 +315,14 @@ fn render_voice(
     // else in it (events, underruns, the end) moves.
     let k = v.slip_now(live, len);
     let ask = live.saturating_add_signed(isize::try_from(k).unwrap_or(0));
-    let (mut got, outcome, rem) = v.read(ask, ask.max(len), t0, outbox);
+    let (mut got, outcome, rem) = if v.ringing.is_some() {
+        v.input.chunks_mut(v.stride).take(v.channels).for_each(|c| {
+            c.get_mut(..len).unwrap_or_default().fill(0.0);
+        });
+        (0, ReadOutcome::Full, Lay::default())
+    } else {
+        v.read(ask, ask.max(len), t0, outbox)
+    };
     v.slip_gap = v.slip_gap.min(SLIP_EVERY).saturating_add(len as u64);
     if k != 0 && got == ask {
         v.stretch(ask, len);
@@ -320,15 +377,60 @@ fn render_voice(
     }
     // The declick acts on the input, so the tails it crossfades with share the voice's gains.
     let stride = v.stride;
-    if v.declick.is_ramping() || v.declick.current() != 1.0 {
-        v.declick.fill(tmp, shapes);
+    if v.waits > 0 || v.declick.is_ramping() || v.declick.current() != 1.0 {
+        // Its effects are awaited: silence up to the sample the wait is over on.
+        let quiet = usize::try_from(v.waits).unwrap_or(len).min(len);
+        let (still, moving) = tmp.split_at_mut(quiet);
+        still.fill(0.0);
+        if quiet > 0 {
+            v.waits -= quiet as u64;
+            if v.waits == 0 {
+                v.declick.ramp_to(1.0, v.dezip, Curve::Linear);
+            }
+        }
+        v.declick.fill(moving, shapes);
         for inp in v.input.chunks_mut(stride).take(v.channels) {
             inp.iter_mut().zip(tmp.iter()).for_each(|(x, d)| *x *= d);
         }
     }
+    // Where in this segment the voice's sound is over, by its own end or a release.
+    let released = v
+        .release_end
+        .filter(|&e| e <= t0.saturating_add(len as u64))
+        .map(|e| (e, FinishReason::Stopped));
+    let own_end = match outcome {
+        ReadOutcome::Ended(r) => Some((t0 + got as u64, r)),
+        _ => None,
+    };
+    let mut end = match (own_end, released) {
+        (Some(own), Some(rel)) if rel.0 < own.0 => Some(rel),
+        (own, rel) => own.or(rel),
+    };
+    let wet = v.fx.active();
+    // Effects take the place of the envelope below: they get the sound with its fades on it.
+    // A voice whose effects went while it rang has its last declick tails left.
+    let left = v.xlen.saturating_sub(v.xdone);
+    let mut over = v.ringing.map(|_| left).filter(|&j| j <= len);
+    if wet {
+        let from = end.map(|(at, _)| usize::try_from(at.saturating_sub(t0)).unwrap_or(len));
+        let from = if v.ringing.is_some() { Some(0) } else { from };
+        og.fill(1.0);
+        v.apply_envelope(og, pos0, got, &rem);
+        for inp in v.input.chunks_mut(stride).take(v.channels) {
+            inp.iter_mut().zip(og.iter()).for_each(|(x, e)| *x *= e);
+        }
+        over = run_effects(v, len, t0, from, og, &mut s.twin, shapes, outbox);
+    } else if v.release.is_ramping() || v.release.current() != 1.0 {
+        v.release.fill(tmp, shapes);
+        vg.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
+    }
     // On the samples a kept tail still sounds on, the voice's envelope goes on its input and not
     // on the gain the tail shares: the tail has its own, of the frames it plays.
-    let xn = v.xlen.saturating_sub(v.xdone).min(len);
+    let xn = if wet {
+        0
+    } else {
+        v.xlen.saturating_sub(v.xdone).min(len)
+    };
     let kept = match (og.get_mut(..xn), tmp.get_mut(..xn), vg.get(..xn)) {
         (Some(env), Some(plain), Some(g)) if xn > 0 => {
             env.fill(1.0);
@@ -338,7 +440,9 @@ fn render_voice(
         }
         _ => None,
     };
-    v.apply_envelope(vg, pos0, got, &rem);
+    if !wet {
+        v.apply_envelope(vg, pos0, got, &rem);
+    }
     if let Some((env, plain)) = kept {
         vg.iter_mut().zip(plain.iter()).for_each(|(g, p)| *g = *p);
         let Voice {
@@ -394,8 +498,10 @@ fn render_voice(
         meter,
         width,
         fade_shapes,
+        shut,
         ..
     } = v;
+    let shut = *shut;
     let own = &**fade_shapes;
     let (outs, ch) = (cue_out.len(), *channels);
     for ((o, co), tr) in cue_out
@@ -405,7 +511,7 @@ fn render_voice(
         .take(*width)
     {
         let audible = (0..ch).any(|i| xp.get(i * outs + o).is_some_and(|p| !p.is_silent()));
-        if !audible || co.is_silent() || tr.is_silent() {
+        if !audible || co.is_silent() || tr.is_silent() || has_row(shut.closed, o) {
             co.advance(len);
             tr.advance(len);
             xp.iter_mut()
@@ -433,6 +539,9 @@ fn render_voice(
                 }
             }
         }
+        if shut.leaves(o) {
+            shut.fade(og, t0);
+        }
         let Some(bo) = bus.get_mut(o * block..o * block + len) else {
             continue;
         };
@@ -454,10 +563,10 @@ fn render_voice(
             s.metered += acc.len() as u64;
         }
     }
-    v.fresh = false;
+    (v.fresh, v.fresh_fx, v.hushed) = (false, false, false);
 
-    let mut end = match outcome {
-        ReadOutcome::Ended(r) => Some((t0 + got as u64, r)),
+    match outcome {
+        ReadOutcome::Ended(_) => {}
         ReadOutcome::Underrun => {
             // A live voice's ring runs dry when its input delivers too little: not the disk.
             let count = if v.is_live() {
@@ -474,7 +583,6 @@ fn render_voice(
                     at: t0 + got as u64,
                 });
             }
-            None
         }
         ReadOutcome::Full => {
             // What the voice missed is told until the queue takes it, with what it missed
@@ -491,11 +599,23 @@ fn render_voice(
                 }
             }
             v.underrunning = false;
-            None
         }
-    };
-    if let Some(e) = v.stop_end
-        && e < t0 + len as u64
+    }
+    let stop = v.stop_end.filter(|&e| e < t0 + len as u64);
+    if wet
+        && let Some((at, reason)) = end
+        && stop.is_none_or(|e| at <= e)
+        // Not where the last of its effects went before the sound did.
+        && over.is_none_or(|j| t0 + j as u64 > at)
+    {
+        // The sound is over and its effects ring on.
+        v.ring(at, reason, outbox);
+        end = None;
+    }
+    if v.ringing.is_some() {
+        end = over.map(|j| (t0 + j as u64, FinishReason::Stopped));
+    }
+    if let Some(e) = stop
         && end.is_none_or(|(at, _)| e < at)
     {
         end = Some((e, FinishReason::Stopped));
@@ -503,6 +623,62 @@ fn render_voice(
     if let Some((at, reason)) = end {
         v.finish(at, reason, outbox);
     }
+}
+
+/// Runs `len` frames of a voice's input, its fades and declicks on it, through its effects, the
+/// declick tails that earlier resumes cut short added to it. From frame `end` on the voice itself
+/// brings nothing more. Returns the frame from which nothing rings any more, if there is one.
+/// `gain` is scratch.
+#[allow(clippy::too_many_arguments)]
+fn run_effects(
+    v: &mut Voice,
+    len: usize,
+    t0: SampleTime,
+    end: Option<usize>,
+    gain: &mut [f32],
+    twin: &mut [f32],
+    shapes: &mut Shapes,
+    outbox: &mut Outbox,
+) -> Option<usize> {
+    let left = v.xlen.saturating_sub(v.xdone);
+    let xn = left.min(len);
+    let (stride, dezip, channels) = (v.stride, v.dezip, v.channels);
+    for (inp, tail) in v
+        .input
+        .chunks_mut(stride)
+        .zip(v.xbuf.chunks(v.xstride))
+        .take(channels)
+    {
+        let tail = tail.get(v.xdone..v.xdone + xn).unwrap_or_default();
+        inp.iter_mut().zip(tail).for_each(|(x, t)| *x += t);
+    }
+    v.xdone += xn;
+    if v.release.is_ramping() || v.release.current() != 1.0 {
+        // Frozen in a pause, like every gain.
+        if v.paused.is_some() {
+            gain.fill(v.release.current());
+        } else {
+            v.release.fill(gain, shapes);
+        }
+        for inp in v.input.chunks_mut(stride).take(channels) {
+            inp.iter_mut().zip(gain.iter()).for_each(|(x, g)| *x *= g);
+        }
+    }
+    let sound = Sound {
+        planar: &mut v.input,
+        stride,
+        channels,
+        twin,
+        gain,
+        shapes,
+    };
+    // The tails go in to their end first.
+    let end = end.filter(|_| xn == left).map(|e| e.max(xn));
+    let (over, faulted) = v.fx.run(sound, len, end, dezip, outbox);
+    if faulted {
+        outbox.effects_faulted(v.id, t0);
+    }
+    over
 }
 
 /// Renders the declick fade-out of a paused voice: the frames after its pause point, peeked
@@ -520,6 +696,10 @@ fn render_tail(
     outbox: &mut Outbox,
 ) -> usize {
     let Some(p) = v.paused else { return 0 };
+    if v.tail_over() {
+        // Only its effects still sound.
+        v.drain_live(len);
+    }
     let n = usize::try_from(p.len.saturating_sub(p.done))
         .unwrap_or(usize::MAX)
         .min(len);
@@ -534,9 +714,13 @@ fn render_tail(
         m * d
     };
     let g = ducked * v.stop.current() * v.trim.current();
+    if v.fx.active() {
+        return render_echoes(v, p, n, got, len, t0, g, block, bus, s, outbox);
+    }
+    let g = g * v.release.current();
     if let Some(vg) = s.vgain.get_mut(..n) {
         v.tail_gain(p, p.done, got, g * v.declick.current(), vg);
-        mix_frozen(v, false, got, n, block, bus, s);
+        mix_frozen(v, false, got, n, t0, block, bus, s);
     }
     // The kept tails carry their own declick and envelope.
     let xn = v.xlen.saturating_sub(v.xdone).min(len);
@@ -544,7 +728,7 @@ fn render_tail(
         && let Some(vg) = s.vgain.get_mut(..xn)
     {
         vg.fill(g);
-        mix_frozen(v, true, xn, xn, block, bus, s);
+        mix_frozen(v, true, xn, xn, t0, block, bus, s);
     }
     v.xdone += xn;
     if let Some(p) = v.paused.as_mut() {
@@ -558,19 +742,73 @@ fn render_tail(
     sounded
 }
 
+/// [`render_tail`] of a voice with effects, `got` of whose next `n` frames are in its input: they go
+/// through the effects with their declick on them, and what the effects hold dies away at the gains
+/// the voice paused with (`g`: the whole voice's).
+#[allow(clippy::too_many_arguments)]
+fn render_echoes(
+    v: &mut Voice,
+    p: Paused,
+    n: usize,
+    got: usize,
+    len: usize,
+    t0: SampleTime,
+    g: f32,
+    block: usize,
+    bus: &mut [f32],
+    s: &mut Scratch,
+    outbox: &mut Outbox,
+) -> usize {
+    let stride = v.stride;
+    let Some(gain) = s.og.get_mut(..len) else {
+        return len;
+    };
+    gain.fill(0.0);
+    let scale = v.declick.current();
+    if let Some(gain) = gain.get_mut(..n).filter(|g| !g.is_empty()) {
+        v.tail_gain(p, p.done, got, scale, gain);
+    }
+    for inp in v.input.chunks_mut(stride).take(v.channels) {
+        // Past `n` the input is stale and the gain 0; a product with a stale NaN is one too.
+        for (j, (x, g)) in inp.iter_mut().zip(gain.iter()).enumerate() {
+            *x = if j < got { *x * g } else { 0.0 };
+        }
+    }
+    if let Some(p) = v.paused.as_mut() {
+        p.done += n as u64;
+    }
+    let end = (p.done + n as u64 >= p.len).then_some(n);
+    let over = run_effects(v, len, t0, end, gain, &mut s.twin, &mut s.shapes, outbox);
+    v.fx.idle = over.is_some();
+    if let Some(vg) = s.vgain.get_mut(..len) {
+        vg.fill(g);
+        mix_frozen(v, false, len, len, t0, block, bus, s);
+    }
+    let sounded = over.unwrap_or(len);
+    if p.stopped && v.silent() {
+        let at = t0.saturating_add(sounded as u64);
+        v.finish(at, FinishReason::Stopped, outbox);
+    }
+    sounded
+}
+
 /// Mixes `got` frames of a paused voice into its outputs at the gains it paused with (none of
 /// them advance), times the first `n` per-frame gains in `s.vgain`: frames of `xbuf` from
 /// `xdone` (`kept`), or of `input`.
+#[allow(clippy::too_many_arguments)]
 fn mix_frozen(
     v: &mut Voice,
     kept: bool,
     got: usize,
     n: usize,
+    t0: SampleTime,
     block: usize,
     bus: &mut [f32],
     s: &mut Scratch,
 ) {
-    let (Some(vg), Some(acc)) = (s.vgain.get(..n), s.acc.get_mut(..n)) else {
+    let (Some(vg), Some(acc), Some(left)) =
+        (s.vgain.get(..n), s.acc.get_mut(..n), s.tmp.get_mut(..n))
+    else {
         return;
     };
     let shapes = &mut s.shapes;
@@ -588,6 +826,7 @@ fn mix_frozen(
         meter,
         width,
         fade_shapes,
+        shut,
         ..
     } = v;
     let own = &**fade_shapes;
@@ -602,6 +841,7 @@ fn mix_frozen(
         // As in `render_voice`: an output nothing reaches costs nothing (Pause All on many
         // voices × outputs renders every tail in one block).
         if co == 0.0
+            || has_row(shut.closed, o)
             || (0..ch).all(|i| {
                 xp.get(i * outs + o)
                     .is_none_or(|x| x.current_own(shapes, own) == 0.0)
@@ -612,11 +852,18 @@ fn mix_frozen(
         let Some(bo) = bus.get_mut(o * block..o * block + got) else {
             continue;
         };
+        let gains = if shut.leaves(o) {
+            left.copy_from_slice(vg);
+            shut.fade(left, t0);
+            &*left
+        } else {
+            vg
+        };
         let inputs = src
             .chunks(stride)
             .take(ch)
             .map(|c| c.get(from..).unwrap_or_default());
-        mix_output(bo, acc, &mut [], inputs, vg, meter.get_mut(o), |i, _| {
+        mix_output(bo, acc, &mut [], inputs, gains, meter.get_mut(o), |i, _| {
             let g = xp
                 .get(i * outs + o)
                 .map_or(0.0, |x| x.current_own(shapes, own))

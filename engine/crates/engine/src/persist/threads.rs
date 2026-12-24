@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Writer threads whose end is waited for, but only so long: a write stuck on a hung volume
-//! must not keep quit (or a relaunch) waiting. The save writer and the settings writer both
-//! end their threads through [`BoundedThreads::finish`].
+//! must not keep quit (or a relaunch) waiting. The save writer, the settings writer and the
+//! collaboration listener end their threads through [`BoundedThreads::finish`].
 
 use std::io;
 use std::thread::{self, JoinHandle};

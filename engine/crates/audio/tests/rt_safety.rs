@@ -6,10 +6,12 @@
 mod common;
 
 use common::*;
+use openlab_audio::effects::{EffectKind, EffectSpec, MAX_EFFECTS};
 use openlab_audio::{
-    CommandKind, Curve, Event, Fade, FadeEnvelope, FadeShape, FinishReason, GainTarget,
-    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind,
-    ShapeSide, ShapedRamp, Slice, VoiceId, VoiceStart,
+    CommandKind, Curve, EVENT_CAPACITY, EffectCommand, EffectParam, Event, Fade, FadeEnvelope,
+    FadeShape, FinishReason, GainTarget, MAX_RAMP_SET, MixerConfig, MixerController,
+    OfflineRenderer, OutputCommand, OutputPlace, OutputSide, PENDING_CAPACITY, Plays, RejectReason,
+    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceEffects, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -76,6 +78,7 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
             ];
             v.fade_out = Fade::new(700, curves[id as usize % 5]);
         }
+        v.show = u64::from(id >= 48);
         send_start(&mut ctl, id * 7, v);
         // A slip each way, taken by varispeed over the segments that follow.
         ctl.send(
@@ -151,6 +154,15 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
             );
         }
     }
+    // The sweep of a whole show, sent after its starts: it cuts the last 16 voices while they
+    // play, some in their own fade-out, but for the 4 stopped before.
+    ctl.send(
+        2_050,
+        CommandKind::StopShow {
+            show: 1,
+            guest: false,
+        },
+    );
     let (_keep_open, starving) = open_source(1000, &[0.1; 200]);
     start(&mut ctl, 0, 100, starving, 1);
     ctl.send(
@@ -169,6 +181,7 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
 
     assert!(out.iter().all(|s| s.is_finite()));
     assert!(out.iter().any(|s| *s != 0.0));
+    assert_eq!(ctl.stray_voices(), 12, "the sweep reached the voices");
     let ev = events(&mut ctl);
     let finished = ev
         .iter()
@@ -456,9 +469,9 @@ fn full_event_queue_drops_and_counts_without_allocating() {
             "the playing voice is unaffected"
         );
     }
-    // 2000 rejections, 1024 fit in the event queue.
-    assert_eq!(ctl.dropped_events(), 2000 - 1024);
-    assert_eq!(events(&mut ctl).len(), 1024);
+    // 2000 rejections, as many as fit in the event queue kept.
+    assert_eq!(ctl.dropped_events(), 2000 - EVENT_CAPACITY as u64);
+    assert_eq!(events(&mut ctl).len(), EVENT_CAPACITY);
     assert_eq!(ctl.leaked_returns(), 0);
 }
 
@@ -479,19 +492,24 @@ fn an_underruns_end_met_by_a_full_event_queue_is_told_once_there_is_room() {
         events(&mut ctl).as_slice(),
         [Event::Underrun { at: 100, .. }]
     ));
-    // The disk catches up in the block whose rejected starts fill the queue.
-    tx.push_entire_slice(&[1.0; 500]).unwrap();
-    for i in 0..1100 {
+    let mut out = vec![0.0; 64];
+    // Rejected starts, more than one block's commands: some a block before, still starved.
+    for i in 0..500 {
         start(&mut ctl, 300, 2 + i, source(&[1.0; 4]), 1);
     }
-    let mut out = vec![0.0; 64];
+    no_alloc(|| r.render_into(&mut out, &[64]));
+    // The disk catches up in the block whose rejected starts fill the queue.
+    tx.push_entire_slice(&[1.0; 500]).unwrap();
+    for i in 0..1000 {
+        start(&mut ctl, 364, 1000 + i, source(&[1.0; 4]), 1);
+    }
     no_alloc(|| r.render_into(&mut out, &[64]));
     assert!(out.iter().all(|s| *s == 1.0), "the voice plays on");
-    // The rejections fill the queue's 1024 places: the underrun's end found no room.
+    // The rejections fill the queue: the underrun's end found no room.
     let dropped = ctl.dropped_events();
     assert!(dropped > 0);
     let first = events(&mut ctl);
-    assert_eq!(first.len(), 1024);
+    assert_eq!(first.len(), EVENT_CAPACITY);
     assert!(
         first
             .iter()
@@ -502,8 +520,8 @@ fn an_underruns_end_met_by_a_full_event_queue_is_told_once_there_is_room() {
         events(&mut ctl),
         [Event::UnderrunEnded {
             voice: VoiceId(1),
-            at: 364,
-            frames: 200
+            at: 428,
+            frames: 264
         }]
     );
     // Told once, and the retry was not counted as another drop.
@@ -1086,4 +1104,190 @@ fn no_allocation_on_the_live_input_path() {
     taps.collect();
     assert_eq!(taps.input_monitor().leaked_taps(), 0);
     assert_eq!(taps.monitor().alloc_violations(), 0);
+}
+
+/// Every way effects come, change, ring, are paused, moved, pushed out and go, on many voices at
+/// once, each chain going on from the one before: nothing is allocated or freed in the callback, and
+/// every box goes back.
+#[test]
+fn no_allocation_on_any_path_of_the_effects() {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        max_voices: 12,
+        ..config(2)
+    });
+    let all = EffectKind::ALL.map(EffectSpec::new);
+    let sound = vec![0.2; 2 * 4000];
+    let mut sent = 0;
+    let mut follows = None;
+    let mut out = vec![0.0; 2 * 500];
+    let (mut back, mut most) = (0, 0);
+    let mut render = |ctl: &mut MixerController, r: &mut OfflineRenderer| {
+        ctl.pump();
+        no_alloc(|| r.render_into(&mut out, &[256, 7, 64]));
+        while let Some(e) = ctl.poll_event() {
+            assert!(!matches!(e, Event::VoiceRejected { .. }), "{e:?}");
+            back += usize::from(matches!(e, Event::VoiceFinished { .. }));
+        }
+    };
+    for id in 0..24u64 {
+        let voice = VoiceId(id);
+        // Sent as the show goes on: all at once they would be over the budget.
+        let at = id * 500;
+        let mut v = common::voice(&ctl, id, source(&sound), 2);
+        // Every fourth starts dry and gets its effects later.
+        if id % 4 != 0 {
+            v.effects = Some(admit(&mut ctl, 2, &all[..id as usize % 4]).unwrap());
+            sent += 1;
+        } else if id % 8 == 0 {
+            // Waited for: they come in time, below.
+            v.effects_within = 1000;
+        }
+        send_start(&mut ctl, at, v);
+        let values = vec![
+            EffectParam {
+                effect: 0,
+                param: 1,
+                value: 3.0
+            };
+            20
+        ]
+        .into();
+        ctl.send_effects(at + 200, EffectCommand::Set { voice, values });
+        for k in 0..3 {
+            let effects = (k != 1).then(|| {
+                let mut fx = VoiceEffects::new(ctl.sample_rate(), 2, &all[1..3]).unwrap();
+                if let Some(before) = follows.take() {
+                    fx.follow(before, [Some(0); MAX_EFFECTS]);
+                }
+                let fx = ctl.admit_effects(fx, 0).unwrap();
+                follows = Some(fx.state());
+                fx
+            });
+            sent += usize::from(effects.is_some());
+            ctl.send_effects(at + 300 + 50 * k, EffectCommand::Replace { voice, effects });
+        }
+        let off = EffectCommand::SetOn {
+            voice,
+            effect: 0,
+            on: false,
+        };
+        ctl.send_effects(at + 900, off);
+        ctl.send(at + 1000, CommandKind::MoveVoice { voice, patch: 1 });
+        ctl.send(at + 1100, CommandKind::PauseVoice { voice });
+        let new_id = voice;
+        let fade = Fade::new(300, Curve::Linear);
+        match id % 3 {
+            0 => ctl.send(at + 1200, CommandKind::ResumeVoice { voice, new_id }),
+            1 => ctl.send_effects(at + 1200, EffectCommand::Release { voice, fade }),
+            _ => ctl.send(at + 1200, CommandKind::StopVoice { voice, fade }),
+        }
+        ctl.send_effects(at + 1300, EffectCommand::Release { voice, fade });
+        // For a voice that rings, or is gone.
+        let effects = Some(admit(&mut ctl, 2, &all[..1]).unwrap());
+        sent += 1;
+        ctl.send_effects(at + 1700, EffectCommand::Replace { voice, effects });
+        render(&mut ctl, &mut r);
+        most = most.max(ctl.ringing_voices().count());
+    }
+    for _ in 0..400 {
+        render(&mut ctl, &mut r);
+    }
+    assert_eq!(back, 24);
+    assert!(most > 2, "tails rang side by side: {most}");
+    assert_eq!(ctl.ringing_voices().count(), 0);
+    assert_eq!((ctl.faults(), ctl.leaked_returns()), (0, 0));
+    // All of the budget is there again.
+    ctl.collect_returns();
+    assert_eq!(ctl.effects_cost(), 0, "after {sent} chains");
+}
+
+/// The same for the effects of outputs: put on, split off the matrix, changed, paired, silenced,
+/// cleared, on two patches at a time.
+#[test]
+fn no_allocation_on_any_path_of_the_effects_of_outputs() {
+    let (mut ctl, mut r) = setup(config(4));
+    let all = EffectKind::ALL.map(EffectSpec::new);
+    let mut out = vec![0.0; 4 * 500];
+    let mut sounded = 0;
+    for round in 0..60u64 {
+        let at = round * 500;
+        let patch = (round % 2) as u16;
+        let mut v = common::voice(&ctl, round, source(&[0.2; 2 * 700]), 2);
+        v.patch = patch;
+        send_start(&mut ctl, at + 10, v);
+        let first = (round % 3) as u16;
+        for side in [OutputSide::Cue(first), OutputSide::Device(first)] {
+            for pair in [false, true] {
+                let output = OutputPlace { patch, side, pair };
+                let effects = (round % 5 != 4 && (round % 2 == 0) == pair)
+                    .then(|| admit(&mut ctl, output.channels(), &all[..2 + first as usize]))
+                    .and_then(Result::ok);
+                let replace = OutputCommand::Replace { output, effects };
+                ctl.send_outputs(at + 50, replace);
+                let param = EffectParam {
+                    effect: 0,
+                    param: 1,
+                    value: 3.0,
+                };
+                let values = vec![param; 9].into();
+                ctl.send_outputs(at + 100, OutputCommand::Set { output, values });
+                let (effect, on) = (1, false);
+                let off = OutputCommand::SetOn { output, effect, on };
+                ctl.send_outputs(at + 200, off);
+            }
+        }
+        ctl.send(
+            at + 20,
+            CommandKind::SplitOutput {
+                patch,
+                device_output: first,
+                gain: 0.5,
+            },
+        );
+        let own = CommandKind::SetPatchRouting {
+            patch,
+            cue_output: 4,
+            device_output: first,
+            gain: 0.7,
+        };
+        ctl.send(at + 30, own);
+        if round % 7 == 3 {
+            let fade = Fade::new(if round % 2 == 0 { 0 } else { 200 }, Curve::Linear);
+            // Just after a pause, and stopped on the sample of the cut: before it, then after it.
+            // Another was sent before the cut and starts after it.
+            let mut late = common::voice(&ctl, 100 + round, source(&[0.2; 700]), 1);
+            late.patch = patch;
+            send_start(&mut ctl, at + 310, late);
+            let voice = VoiceId(round);
+            let stop = || CommandKind::StopVoice { voice, fade };
+            ctl.send(at + 290, CommandKind::PauseVoice { voice });
+            let show = (round % 2 == 0).then_some(0);
+            if round % 4 < 2 {
+                ctl.send(at + 300, stop());
+            }
+            let patch = (round % 3 == 0).then_some(patch);
+            ctl.send(at + 300, CommandKind::SilenceOutputs { patch, show, fade });
+            ctl.send(at + 300, stop());
+            // Something new in a panic's fade: what fades leaves the effects early.
+            let mut new = common::voice(&ctl, 200 + round, source(&[0.2; 700]), 1);
+            new.patch = (round % 2) as u16;
+            send_start(&mut ctl, at + 350, new);
+        }
+        if round % 11 == 10 {
+            ctl.send(at + 400, CommandKind::ClearOutputs { patch });
+        }
+        ctl.pump();
+        no_alloc(|| r.render_into(&mut out, &[256, 7, 64]));
+        assert!(out.iter().all(|x| x.is_finite()));
+        sounded += u32::from(ctl.sounding_patches() != 0);
+        assert!(ctl.poll_effect_event().is_none());
+    }
+    assert!(sounded > 40, "{sounded}");
+    for patch in [0, 1] {
+        ctl.send(30_000, CommandKind::ClearOutputs { patch });
+    }
+    no_alloc(|| r.render_into(&mut out, &[]));
+    ctl.collect_returns();
+    assert_eq!((ctl.faults(), ctl.leaked_returns()), (0, 0));
+    assert_eq!((ctl.effects_cost(), ctl.sounding_patches()), (0, 0));
 }

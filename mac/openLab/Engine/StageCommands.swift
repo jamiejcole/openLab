@@ -231,6 +231,11 @@ extension WorkspaceStore {
         await client.send { .request(id: $0, .setStageMonitor(stage: stage, open: open)) }
     }
 
+    /// Opens the workspace's audition windows, or brings those that are open to the front (PB-09).
+    func showAuditionWindows() async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setAuditionWindows(open: true)) }
+    }
+
     /// Shows or hides the alignment guides of `routes` on their displays: a view aid the engine
     /// keeps while the workspace is open, never saved and no undo step.
     func setRouteGuides(_ routes: [ModelID], show: Bool) async -> Result<OkBody, EngineError> {

@@ -31,6 +31,25 @@ fn lifecycle(input: &Input) -> Option<CueId> {
     }
 }
 
+/// The cue and run whose sound `action` is for, if it is one a voice carries out.
+fn sound_run(action: &Action) -> Option<(CueId, RunId)> {
+    match action {
+        Action::LoadVoice { cue, run, .. }
+        | Action::UnloadVoice { cue, run, .. }
+        | Action::StartVoice { cue, run, .. }
+        | Action::SeekVoice { cue, run, .. }
+        | Action::StopVoice { cue, run, .. }
+        | Action::PauseVoice { cue, run, .. }
+        | Action::ResumeVoice { cue, run, .. }
+        | Action::Ramp { cue, run, .. }
+        | Action::SetEffects { cue, run, .. }
+        | Action::SwitchEffect { cue, run, .. }
+        | Action::DuckVoice { cue, run, .. }
+        | Action::DevampVoice { cue, run, .. } => Some((*cue, *run)),
+        _ => None,
+    }
+}
+
 impl DocCx<'_> {
     fn video_kind(&self, cue: CueId) -> Option<&CueKind> {
         let ws = self.doc.model.ws();
@@ -97,18 +116,8 @@ impl DocCx<'_> {
 
     /// Carries out a voice action of a Video cue's run on its sound, if its movie has any.
     pub(super) fn sound_action(&mut self, action: &Action, fx: &mut Effects) {
-        let (cue, run) = match action {
-            Action::LoadVoice { cue, run, .. }
-            | Action::UnloadVoice { cue, run, .. }
-            | Action::StartVoice { cue, run, .. }
-            | Action::SeekVoice { cue, run, .. }
-            | Action::StopVoice { cue, run, .. }
-            | Action::PauseVoice { cue, run, .. }
-            | Action::ResumeVoice { cue, run, .. }
-            | Action::Ramp { cue, run, .. }
-            | Action::DuckVoice { cue, run, .. }
-            | Action::DevampVoice { cue, run, .. } => (*cue, *run),
-            _ => return,
+        let Some((cue, run)) = sound_run(action) else {
+            return;
         };
         // A voice is made only for a movie with sound; one already there is seen through
         // whatever its cue was edited into since.
@@ -124,13 +133,14 @@ impl DocCx<'_> {
         if makes && !(self.is_video(cue) && self.run_has_sound(cue, run)) {
             return;
         }
-        self.on_sound(fx, |voices, env, own| voices.apply(action, env, own));
+        self.on_sound(run, fx, |voices, env, own| voices.apply(action, env, own));
     }
 
     /// Whether Video cue `cue`'s sound is open ahead, as a start from the top would take it.
     pub(super) fn sound_prime_open(&mut self, cue: CueId) -> bool {
         let mut open = false;
-        self.on_sound(&mut Effects::default(), |voices, env, _| {
+        // No run's: only the show opens ahead.
+        self.on_sound(RunId(0), &mut Effects::default(), |voices, env, _| {
             open = voices.prime_open(cue, env);
         });
         open
@@ -140,7 +150,7 @@ impl DocCx<'_> {
     /// it.
     pub(super) fn primed_sound_file(&mut self, cue: CueId) -> Option<FileId> {
         let mut file = None;
-        self.on_sound(&mut Effects::default(), |voices, env, _| {
+        self.on_sound(RunId(0), &mut Effects::default(), |voices, env, _| {
             file = voices.primed_file(cue, env);
         });
         file
@@ -153,7 +163,7 @@ impl DocCx<'_> {
             return false;
         }
         let mut took = false;
-        self.on_sound(fx, |voices, env, _| {
+        self.on_sound(run, fx, |voices, env, _| {
             took = voices.load_primed(cue, run, env)
         });
         took
@@ -183,7 +193,7 @@ impl DocCx<'_> {
             return;
         }
         let started = self.picture_sound(cue, run);
-        self.on_sound(fx, |voices, env, own| {
+        self.on_sound(run, fx, |voices, env, own| {
             voices.seek(cue, run, from, at, to, started, env, own);
         });
     }
@@ -197,21 +207,23 @@ impl DocCx<'_> {
     /// Lets go of the hand-over waiting for the sound of a Video cue's run `run`
     /// (`Voices::withdraw_hand_over`).
     pub(super) fn withdraw_sound_hand_over(&mut self, run: RunId, retry: bool, fx: &mut Effects) {
-        self.on_sound(fx, |voices, env, own| {
+        self.on_sound(run, fx, |voices, env, own| {
             voices.withdraw_hand_over(run, retry, env, own);
         });
     }
 
-    /// Runs `act` on the doc's voices; of what it reports, the run's length, end and devamp
-    /// are left to the picture.
+    /// Runs `act` on the doc's voices, any it makes for run `run` going where that run's sound
+    /// does; of what it reports, the run's length, end and devamp are left to the picture.
     fn on_sound(
         &mut self,
+        run: RunId,
         fx: &mut Effects,
         act: impl FnOnce(&mut Voices, &mut Env<'_>, &mut Effects),
     ) {
         let mut own = Effects::default();
         let now = self.now();
         let floor = self.stop_floor();
+        let outlet = self.sound_outlet(run);
         let mut env = Env {
             doc: self.doc.id,
             ws: self.doc.model.ws(),
@@ -227,10 +239,13 @@ impl DocCx<'_> {
             window: self.eng.block,
             floor,
         };
-        act(&mut self.doc.voices, &mut env, &mut own);
+        self.doc.voices.going_to(outlet, |voices| {
+            act(voices, &mut env, &mut own);
+        });
         own.feedback.retain(|i| lifecycle(i).is_none());
         own.deferred.retain(|(_, i)| lifecycle(i).is_none());
         fx.commands.append(&mut own.commands);
+        fx.chains.append(&mut own.chains);
         fx.feedback.append(&mut own.feedback);
         fx.deferred.append(&mut own.deferred);
         fx.notices.append(&mut own.notices);
@@ -243,16 +258,18 @@ impl DocCx<'_> {
     /// Whether `input` tells the length, end or devamp of a run that a picture tells them
     /// for: a Video cue's, or one whose picture is still up though its cue was edited since.
     pub(super) fn pictures_report(&self, input: &Input) -> bool {
-        lifecycle(input).is_some_and(|cue| self.is_video(cue) || self.has_picture(cue))
+        lifecycle(input).is_some_and(|cue| {
+            self.is_video(cue) || self.has_picture(cue) || self.has_audition_picture(cue)
+        })
     }
 
     /// The voices of Video cues whose action is over (`StateChanged` to idle, post-wait or
     /// broken: it ended, stopped, broke or was reset) are cut on that sample, as their pictures
-    /// go: a picture that failed takes its sound with it. A voice that ended by itself, or is
+    /// go: a picture that failed takes its sound with it. The effects of one that ended or was
+    /// stopped to ring do so. A voice that ended by itself, or is
     /// already stopping to that sample, is not there to cut. A run the cue started since is
     /// left alone.
     pub(super) fn end_sounds(&mut self, actions: &[Action], fx: &mut Effects) {
-        let commands = &mut fx.commands;
         for action in actions {
             let Action::StateChanged { cue, state, at } = *action else {
                 continue;
@@ -264,15 +281,16 @@ impl DocCx<'_> {
             {
                 continue;
             }
-            let engine = self.doc.model.engine();
             let over = matches!(
-                engine.state(cue),
+                self.side_state(cue),
                 CueState::Idle | CueState::PostWaiting | CueState::Broken
             );
-            let current = engine.run_of(cue).filter(|_| !over);
+            let current = self.side_run_of(cue).filter(|_| !over);
             for (voice, of, run) in self.doc.voices.sounding() {
-                if of == cue && Some(run) != current {
-                    commands.push((
+                if of == cue && Some(run) != current && self.doc.model.engine().lets_ring(run) {
+                    self.doc.voices.release_voice(voice, at, fx);
+                } else if of == cue && Some(run) != current {
+                    fx.commands.push((
                         at,
                         CommandKind::StopVoice {
                             voice,
@@ -282,5 +300,34 @@ impl DocCx<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use openlab_core::{EffectId, EffectKind, Effects as List, Medium};
+
+    /// An edit of the list or of a tick of a Video cue's sound effects is passed on to its voice.
+    #[test]
+    fn a_sounds_effect_edits_are_its_voices() {
+        let (cue, run) = (CueId(uuid::Uuid::from_u128(1)), RunId(2));
+        let set = Action::SetEffects {
+            cue,
+            run,
+            at: 3,
+            list: Medium::Sound,
+            effects: List::default(),
+        };
+        let switch = Action::SwitchEffect {
+            cue,
+            run,
+            at: 3,
+            effect: EffectId(uuid::Uuid::from_u128(4)),
+            kind: EffectKind::Delay,
+            on: false,
+        };
+        assert_eq!(sound_run(&set), Some((cue, run)));
+        assert_eq!(sound_run(&switch), Some((cue, run)));
     }
 }

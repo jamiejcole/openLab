@@ -39,7 +39,23 @@ fn columns(width: f32) -> (f32, f32) {
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let hotkeys = view.doc.store.workspace().settings.hotkeys.clone();
     let slots = hotkeys.slots();
-    let (workspace, editing) = slots.split_at(7);
+    let is_editing = |name: &str| {
+        name.starts_with("edit_") || name.starts_with("cycle_") || name == "toggle_flag"
+    };
+    let (editing, others): (Vec<_>, Vec<_>) =
+        slots.into_iter().partition(|(name, _)| is_editing(name));
+    // Each audition action under the one it is like, as the Mac's.
+    let (auditions, mut workspace): (Vec<_>, Vec<_>) = (others.into_iter())
+        .partition(|(name, _)| matches!(*name, "audition_go" | "audition_preview"));
+    for slot in auditions {
+        let like = if slot.0 == "audition_go" {
+            "go"
+        } else {
+            "preview_selected"
+        };
+        let at = workspace.iter().position(|(name, _)| *name == like);
+        workspace.insert(at.map_or(workspace.len(), |i| i + 1), slot);
+    }
     let width = ui.available_width();
     let (column, room) = columns(width);
     let mut bottom = 0.0_f32;
@@ -265,6 +281,10 @@ pub fn record(
         return Err(words::key_of_cue(&crate::ui::warnings::cue_title(
             store, cue,
         )));
+    }
+    let mut lists = workspace.cue_lists.iter();
+    if let Some(list) = lists.find(|l| l.settings.triggers.active_hotkey() == Some(&pressed)) {
+        return Err(words::key_of_list(&list.name, list.is_cart()));
     }
     let setting = WorkspaceSetting::Hotkey {
         key,

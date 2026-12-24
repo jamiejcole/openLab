@@ -42,6 +42,11 @@ pub enum Tool {
     List,
     TimecodeStatus,
     TimecodeMonitor,
+    TemplateChooser,
+    TemplateManager,
+    TemplateRename,
+    /// An effect's editor.
+    Effect,
 }
 
 /// How a window opens: its inside the first time, the least it can be made, and whether the
@@ -51,6 +56,10 @@ pub struct Spec {
     pub size: Vec2,
     pub least: Vec2,
     pub resizable: bool,
+    /// Kept over the other windows, as the Mac's floating panels are.
+    pub floats: bool,
+    /// The system gives it the keys as it opens.
+    pub takes_keys: bool,
 }
 
 impl Spec {
@@ -59,6 +68,8 @@ impl Spec {
             size: vec2(w, h),
             least: vec2(least_w, least_h),
             resizable: true,
+            floats: false,
+            takes_keys: true,
         }
     }
 
@@ -67,6 +78,17 @@ impl Spec {
             size: vec2(w, h),
             least: vec2(w, h),
             resizable: false,
+            floats: false,
+            takes_keys: true,
+        }
+    }
+
+    /// Over the other windows, and opened without the system's keys: they stay the show's.
+    const fn floating(self) -> Self {
+        Self {
+            floats: true,
+            takes_keys: false,
+            ..self
         }
     }
 }
@@ -90,12 +112,19 @@ impl Tool {
             // The macOS window grows from 500 by 330 until its General form fits.
             Self::Preferences => Spec::sized(509.0, 446.0, 509.0, 446.0),
             Self::MissingFiles => Spec::sized(720.0, 440.0, 520.0, 320.0),
-            Self::Overrides => Spec::fixed(320.0, 220.0),
+            Self::Overrides => Spec::fixed(320.0, 240.0),
             Self::About => Spec::fixed(320.0, 240.0),
             Self::Inspector => Spec::sized(1200.0, 348.0, 800.0, 208.0),
             Self::List => Spec::sized(760.0, 480.0, 480.0, 200.0),
             Self::TimecodeStatus => Spec::sized(520.0, 560.0, 360.0, 300.0),
             Self::TimecodeMonitor => Spec::sized(640.0, 240.0, 240.0, 100.0),
+            Self::TemplateChooser | Self::TemplateManager => {
+                Spec::sized(634.0, 470.0, 440.0, 320.0).floating()
+            }
+            // As high as what it says, which its caller gives.
+            Self::TemplateRename => Spec::fixed(390.0, 88.0).floating(),
+            // Each kind of effect gives its own.
+            Self::Effect => Spec::sized(480.0, 333.0, 440.0, 313.0),
         }
     }
 
@@ -160,11 +189,17 @@ impl Frames {
     }
 
     /// Where `which` opens if it is not open: a dialog is put over its window each time.
-    fn opens_at(&mut self, which: Which, pass: u64, place: Place) {
+    pub(super) fn opens_at(&mut self, which: Which, pass: u64, place: Place) {
         let open = self.open.get(&which);
         if !open.is_some_and(|(_, last)| last.saturating_add(1) >= pass) {
             self.seen.insert(which, place);
         }
+    }
+
+    /// `which` is gone, not only closed: its place is not kept.
+    pub(super) fn forget(&mut self, which: Which) {
+        self.open.remove(&which);
+        self.seen.remove(&which);
     }
 
     fn closed(&mut self, which: Which) {
@@ -255,6 +290,12 @@ pub fn show_in<R>(
         .with_resizable(spec.resizable)
         .with_minimize_button(spec.resizable)
         .with_maximize_button(spec.resizable);
+    if spec.floats {
+        builder = builder.with_always_on_top();
+    }
+    if !spec.takes_keys {
+        builder = builder.with_active(false);
+    }
     if let Some(corner) = place.corner {
         builder = builder.with_position(corner);
     }
@@ -386,12 +427,7 @@ pub fn workspace_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press
 fn hotkey_keys(ctx: &Context, doc: &Doc, place: keys::Place) -> Vec<Press> {
     let before = ctx.input(|i| i.events.clone());
     let presses = workspace_keys(ctx, doc, place);
-    let wanted = |p: &Press| {
-        matches!(
-            p,
-            Press::HotkeyDown(_) | Press::HotkeyUp(_) | Press::GoKeyUp
-        )
-    };
+    let wanted = |p: &Press| matches!(p, Press::HotkeyDown(..) | Press::KeyUp(_));
     if presses.iter().all(wanted) {
         return presses;
     }
@@ -451,7 +487,8 @@ impl Front {
                 id: u64::try_from(which.part).unwrap_or(0),
                 typing,
             },
-            Tool::Inspector => Self::Inspector { typing },
+            // An effect's window has the keys as the inspector's has.
+            Tool::Inspector | Tool::Effect => Self::Inspector { typing },
             Tool::Settings => Self::Settings { typing },
             Tool::PatchEditor | Tool::StageEditor | Tool::RouteEditor | Tool::ResizeStage => {
                 Self::Editor { typing }
@@ -466,6 +503,7 @@ impl Front {
         let place = |typing, list, sheet, recording| keys::Place {
             typing,
             list,
+            clipboard: list,
             question: doing.question,
             sheet,
             recording,
@@ -473,16 +511,25 @@ impl Front {
         };
         Some(match self {
             Self::Main { typing, list } => (
-                place(
-                    typing,
-                    list && !doing.question,
-                    doing.sheet,
-                    doing.recording || doing.capture,
-                ),
+                keys::Place {
+                    clipboard: !doing.question,
+                    ..place(
+                        typing,
+                        list && !doing.question,
+                        doing.sheet,
+                        doing.recording || doing.capture,
+                    )
+                },
                 false,
             ),
             Self::List { typing, .. } => (place(typing, true, false, false), false),
-            Self::Inspector { typing } => (place(typing, false, false, doing.recording), false),
+            Self::Inspector { typing } => (
+                keys::Place {
+                    clipboard: !doing.question,
+                    ..place(typing, false, false, doing.recording)
+                },
+                false,
+            ),
             Self::Settings { .. } if doing.capture => (
                 keys::Place {
                     question: false,
@@ -584,11 +631,13 @@ pub fn show_over<R>(
         size,
         least: size,
         resizable: false,
+        floats: false,
+        takes_keys: true,
     };
     show_as(ctx, view, which, spec, title, open, add)
 }
 
-fn show_as<R>(
+pub(super) fn show_as<R>(
     ctx: &Context,
     view: &mut View<'_>,
     which: Which,
@@ -629,6 +678,16 @@ fn show_as<R>(
                 drop_typed_on_esc(ui.ctx(), view.win);
                 if focused {
                     view.win.front = Some(front);
+                }
+                if which.tool == Tool::Effect {
+                    view.win.tool_has_keys |= focused;
+                    let doing = Doing {
+                        question: view.win.asking,
+                        recording: view.win.inspector.recording.is_some(),
+                        ..Doing::default()
+                    };
+                    let presses = keys_as(ui.ctx(), view.doc, front, doing);
+                    view.out.extend(presses.into_iter().map(Do::Press));
                 }
                 if hotkeys_only {
                     view.win.tool_has_keys |= focused && !capturing;
@@ -814,6 +873,7 @@ pub(crate) mod tests {
                         bound: true,
                         recent: &[],
                         copied: false,
+                        connect: true,
                         now: 0.0,
                     };
                     draw(ui, &mut view);
@@ -822,6 +882,42 @@ pub(crate) mod tests {
             done.textures_delta.clear();
         }
         (out, win)
+    }
+
+    /// [`drawn_on`] with the windows drawn as eframe draws them: each runs passes of its own, takes
+    /// the events of `frames`, and is in front.
+    pub(crate) fn drawn_apart(
+        doc: &Doc,
+        frames: Vec<Vec<Event>>,
+        set: impl FnOnce(&mut super::super::window::Window),
+        mut draw: impl FnMut(&mut Ui, &mut View<'_>),
+    ) -> (Vec<Do>, super::super::window::Window) {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let now: Rc<RefCell<Vec<Event>>> = Rc::default();
+        let events = Rc::clone(&now);
+        // The renderer is this test's thread's alone.
+        Context::set_immediate_viewport_renderer(move |ctx, mut child| {
+            let mut input = RawInput {
+                viewport_id: child.ids.this,
+                events: std::mem::take(&mut *events.borrow_mut()),
+                ..RawInput::default()
+            };
+            let front = egui::ViewportInfo {
+                focused: Some(true),
+                parent: Some(child.ids.parent),
+                ..Default::default()
+            };
+            input.viewports.insert(child.ids.this, front);
+            let mut done = ctx.run_ui(input, |ui| (child.viewport_ui_cb)(ui));
+            done.textures_delta.clear();
+        });
+        let passes = vec![Vec::new(); frames.len()];
+        let mut frames = frames.into_iter();
+        drawn_on(doc, passes, set, |ui, view| {
+            *now.borrow_mut() = frames.next().unwrap_or_default();
+            draw(ui, view);
+        })
     }
 
     /// A workspace whose one cue plays on F5.
@@ -869,11 +965,14 @@ pub(crate) mod tests {
             problems: Vec::new(),
             group_warnings: Vec::new(),
             playheads: Vec::new(),
+            active_list: None,
             previewing: Vec::new(),
+            previews_fading: Vec::new(),
             played: Vec::new(),
             playlist_next: Vec::new(),
             warnings: Vec::new(),
             media_durations: Vec::new(),
+            auditioning: Vec::new(),
         }))
     }
 
@@ -883,6 +982,7 @@ pub(crate) mod tests {
             matches!(
                 d,
                 Do::Edit(..)
+                    | Do::Notes(..)
                     | Do::Settings(_)
                     | Do::SettingsThen(..)
                     | Do::CartGrid(..)
@@ -956,6 +1056,7 @@ pub(crate) mod tests {
         keys::Place {
             typing,
             list,
+            clipboard: list,
             question: false,
             sheet: false,
             recording: false,
@@ -980,8 +1081,8 @@ pub(crate) mod tests {
         assert_eq!(
             presses,
             vec![
-                Press::GoKey,
-                Press::HotkeyDown(keys::hotkey(Key::F5, Modifiers::NONE).unwrap()),
+                Press::GoKey(Key::Space),
+                Press::HotkeyDown(Key::F5, keys::hotkey(Key::F5, Modifiers::NONE).unwrap()),
                 Press::Act(Action::Undo),
             ]
         );
@@ -1018,7 +1119,7 @@ pub(crate) mod tests {
         assert!(win.tool_has_keys);
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::PressIn(_, Press::GoKey))),
+                .any(|d| matches!(d, Do::PressIn(_, Press::GoKey(_)))),
             "GO in the list window"
         );
     }
@@ -1130,13 +1231,13 @@ pub(crate) mod tests {
         assert!(win.tool_has_keys);
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(h)) if *h == f5)),
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_, h)) if *h == f5)),
             "hotkey down"
         );
         let (out, _) = settings_in_front(vec![release(Key::F5)]);
         assert!(
             out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyUp(h)) if *h == f5)),
+                .any(|d| matches!(d, Do::Press(Press::KeyUp(Key::F5)))),
             "hotkey up"
         );
     }
@@ -1149,7 +1250,7 @@ pub(crate) mod tests {
             key(Key::Z, Modifiers::COMMAND),
         ]);
         assert!(
-            !out.iter().any(|d| matches!(d, Do::Press(Press::GoKey))),
+            !out.iter().any(|d| matches!(d, Do::Press(Press::GoKey(_)))),
             "pressed"
         );
     }
@@ -1163,7 +1264,10 @@ pub(crate) mod tests {
             win.tool_has_keys,
             "the window has the keys, so nothing else lets go"
         );
-        assert!(out.iter().any(|d| matches!(d, Do::Press(Press::GoKeyUp))));
+        assert!(
+            out.iter()
+                .any(|d| matches!(d, Do::Press(Press::KeyUp(Key::Space))))
+        );
     }
 
     /// A hotkey typed into a field of the settings window is the field's.
@@ -1183,7 +1287,7 @@ pub(crate) mod tests {
         );
         assert!(
             !out.iter()
-                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(_)))),
+                .any(|d| matches!(d, Do::Press(Press::HotkeyDown(..)))),
             "pressed"
         );
     }

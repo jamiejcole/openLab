@@ -14,6 +14,34 @@ extension WorkspaceWindowController {
     /// The cue list the keyboard is in: a list window's own while that window is key, else this window's.
     var keyList: CueListViewController { keyListWindow?.cueList ?? cueList }
 
+    /// The list a GO from `view`'s window fires: the list GO is on (`WorkspaceStore.goList`). An operator who
+    /// has come to this window from another one of the workspace's is on the list it shows, so GO goes there
+    /// first; in the window they were in already it stays where the engine has put it since. The popped-out
+    /// inspector and an effect's window show no list: GO there fires what the GO area names.
+    func goTarget(from view: CueListViewController) -> ModelID? {
+        let key = keyWindow()
+        if goView !== view, !isInspectorWindow(key), !ownsEffectWindow(key) {
+            goView = view
+            if let id = view.listID { store.goTo(list: id) }
+        }
+        return store.goList ?? view.listID
+    }
+
+    /// One of the workspace's windows has the keys now: GO goes with them, and the GO area says so. A press
+    /// on the GO button that brings this window the keys is no such coming: it fires what is written beside it.
+    func followKeyWindow(byPressAt event: NSEvent? = NSApp.currentEvent) {
+        if isOnGoButton(event) { goView = keyList }
+        _ = goTarget(from: keyList)
+        syncMasthead()
+    }
+
+    /// Whether `event` is a press on this window's GO button.
+    private func isOnGoButton(_ event: NSEvent?) -> Bool {
+        guard let event, event.type == .leftMouseDown, event.window === window else { return false }
+        let button = masthead.goButton
+        return button.bounds.contains(button.convert(event.locationInWindow, from: nil))
+    }
+
     /// The editor of `keyList`.
     var keyEditor: CueEditor { keyListWindow?.editor ?? editor }
 
@@ -30,9 +58,15 @@ extension WorkspaceWindowController {
         return window === self.window || isListWindow(window)
     }
 
-    /// Whether `window` belongs to this workspace as a window its keys act in: one showing a cue list, or the
-    /// popped-out inspector (whose waveform takes its own keys there).
-    func ownsKeys(of window: NSWindow?) -> Bool { showsCueList(window) || isInspectorWindow(window) }
+    /// Whether `window` belongs to this workspace as a window its keys act in: one showing a cue list, the
+    /// popped-out inspector (whose waveform takes its own keys there) or an effect's window. GO must not go
+    /// dead because one of them is in front.
+    func ownsKeys(of window: NSWindow?) -> Bool {
+        showsCueList(window) || isInspectorWindow(window) || ownsEffectWindow(window)
+    }
+
+    /// Whether `window` is the window of an effect opened from this workspace's inspector.
+    func ownsEffectWindow(_ window: NSWindow?) -> Bool { inspector.effectWindows.owns(window) }
 
     /// Opens `id` in a window of its own (the sidebar's button and list menu), or brings the window that
     /// already shows it forward. Nil for a list the workspace does not have.
@@ -47,8 +81,9 @@ extension WorkspaceWindowController {
         wireListWindow(made)
         listWindows.append(made)
         place(made)
-        made.workspaceName = workspaceName
-        made.setShowMode(isShowMode)
+        made.workspaceName = titledName
+        made.setLocks(showMode: isShowMode, edits: isEditLocked, notes: isNotesLocked, stale: store.isLinkDown)
+        showAlwaysAudition(store.alwaysAudition)
         if present { made.window?.makeKeyAndOrderFront(nil) }
         return made
     }
@@ -69,6 +104,7 @@ extension WorkspaceWindowController {
     private func wireListWindow(_ made: ListWindowController) {
         let list = made.cueList
         let editor = made.editor
+        made.onBecameKey = { [weak self] in self?.followKeyWindow() }
         made.onClosed = { [weak self] closed in
             guard let self else { return }
             listWindows.removeAll { $0 === closed }
@@ -89,17 +125,21 @@ extension WorkspaceWindowController {
         editor.notify = { [weak self] message in self?.showNotice(message) }
         editor.refuseTarget = { [weak self] message in self?.showNotice(message) }
         editor.notesNotSaved = { [weak self] notice in self?.showNotesNotice(notice) }
-        list.onFileDrop = { [weak editor] drop, skipped in
+        editor.confirmFinalDelete = { [weak self, weak made] cues in
+            await self?.confirmFinalDelete(cues: cues, over: made?.window) ?? false
+        }
+        list.onFileDrop = { [weak editor, weak list] drop, skipped in
+            let shown = list?.listID
             Task {
                 switch drop {
                 case .replace(let id, let url): await editor?.replaceFile(of: id, with: url)
                 case .insert(let urls, let parent, let index):
-                    await editor?.addFiles(urls, parent: parent, index: index, skipped: skipped)
+                    await editor?.addFiles(urls, parent: parent, index: index, skipped: skipped, in: shown)
                 }
             }
         }
         list.onChooseFile = { [weak self, weak editor] id in
-            guard let self, let cue = store.model?.cue(id), cue.takesFile,
+            guard let self, let cue = store.model?.cue(id), cue.takesFile, !store.refusesFiles(),
                 let url = pickFile(cue.kindType == "video" ? .video : .audio)
             else { return }
             Task { await editor?.replaceFile(of: id, with: url) }
@@ -110,10 +150,5 @@ extension WorkspaceWindowController {
     func closeListWindows() {
         for open in listWindows { open.close() }
         listWindows = []
-    }
-
-    /// Show Mode begins or ends in every window of the workspace.
-    func applyShowModeToListWindows(_ on: Bool) {
-        for open in listWindows { open.setShowMode(on) }
     }
 }

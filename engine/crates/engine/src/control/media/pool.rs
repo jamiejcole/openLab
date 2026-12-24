@@ -12,7 +12,7 @@ use openlab_audio::{Media, MediaError, preload_within};
 
 use super::super::DocId;
 use super::super::inbox::{Inbox, ProbeAnswer};
-use super::super::watch::{RealFs, WatchFs};
+use super::super::watch::{Fingerprint, WatchFs};
 use super::gate::*;
 use super::{Job, MAX_ABANDONED_WORKERS, PROBE_WORKERS, ProbeClock, ProbeFn};
 use crate::stage_probe::PictureProbe;
@@ -49,6 +49,9 @@ pub struct ProbePool {
     probe: ProbeFn,
     /// How Video cues' files are probed (a throwaway stage host process).
     picture: PictureProbe,
+    /// How the media watch reads the disk: a probe notes the file it reads as the watch will
+    /// see it.
+    fs: Arc<dyn WatchFs>,
     gate: Arc<Mutex<Gate>>,
     workers: Vec<Arc<WorkerState>>,
     abandoned: usize,
@@ -117,11 +120,12 @@ impl Stuck {
 }
 
 impl ProbePool {
-    /// Starts the probe workers; they answer through `inbox`.
+    /// Starts the probe workers; they answer through `inbox`. `fs`: the media watch's.
     pub fn new(
         inbox: Sender<Inbox>,
         probe: ProbeFn,
         picture: PictureProbe,
+        fs: Arc<dyn WatchFs>,
         timeout: Duration,
         clock: ProbeClock,
     ) -> std::io::Result<Self> {
@@ -135,6 +139,7 @@ impl ProbePool {
             inbox,
             probe,
             picture,
+            fs,
             gate: Arc::default(),
             workers: Vec::new(),
             abandoned: 0,
@@ -187,12 +192,13 @@ impl ProbePool {
             busy: Mutex::new(None),
             abandoned: AtomicBool::new(false),
         });
-        let (high, low, inbox, probe, picture) = (
+        let (high, low, inbox, probe, picture, fs) = (
             self.high_rx.clone(),
             self.low_rx.clone(),
             self.inbox.clone(),
             self.probe,
             Arc::clone(&self.picture),
+            Arc::clone(&self.fs),
         );
         let st = Arc::clone(&state);
         let clock = self.clock.clone();
@@ -204,7 +210,12 @@ impl ProbePool {
         thread::Builder::new()
             .name(format!("openlab-probe-{n}"))
             .spawn(move || {
-                worker(&high, &low, &inbox, (probe, &picture), &st, &clock, &gate);
+                let how = Probing {
+                    probe,
+                    picture: &picture,
+                    fs: fs.as_ref(),
+                };
+                worker(&high, &low, &inbox, &how, &st, &clock, &gate);
             })?;
         self.workers.push(state);
         Ok(())
@@ -336,11 +347,27 @@ impl ProbePool {
     }
 }
 
+/// How a worker probes a file.
+pub(super) struct Probing<'a> {
+    probe: ProbeFn,
+    picture: &'a PictureProbe,
+    fs: &'a dyn WatchFs,
+}
+
+impl Probing<'_> {
+    /// The file at `path` now. Taken before a probe reads it: a file put there meanwhile, or
+    /// written on, is then never taken for the one probed (the watch reports it, and it is
+    /// probed again).
+    fn file(&self, path: &Path) -> Option<Fingerprint> {
+        self.fs.stat(path).ok().map(|s| s.fp)
+    }
+}
+
 pub(super) fn worker(
     high: &Receiver<Job>,
     low: &Receiver<Job>,
     inbox: &Sender<Inbox>,
-    (probe, picture): (ProbeFn, &PictureProbe),
+    how: &Probing<'_>,
     state: &WorkerState,
     clock: &ProbeClock,
     gate: &Mutex<Gate>,
@@ -387,10 +414,8 @@ pub(super) fn worker(
                 picture: true,
                 ..
             } => {
-                // Before the probe reads it: a file put there meanwhile is then never taken for
-                // the one probed (the watch reports it, and it is probed again).
-                let file = RealFs.stat(&path).ok().map(|s| s.fp);
-                let result = picture(&path);
+                let file = how.file(&path);
+                let result = (how.picture)(&path);
                 // A movie's sound is the audio decoder's to read (the stage host plays only its
                 // picture): each of its sound tracks is probed as an audio file is. A movie that
                 // cannot be read for its sound at all counts as one track that cannot play.
@@ -421,11 +446,13 @@ pub(super) fn worker(
             Job::Probe {
                 key, ticket, path, ..
             } => {
-                let result = probe(&path).map(|p| (path, p));
+                let file = how.file(&path);
+                let result = (how.probe)(&path).map(|p| (path, p));
                 let answered = result.as_ref().err().is_none_or(volume_answered);
                 (
                     ProbeAnswer::Probed {
                         result,
+                        file,
                         key,
                         ticket,
                     },

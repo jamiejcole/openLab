@@ -56,6 +56,7 @@ fn workspace(cues: Vec<Cue>) -> Workspace {
             midi_controls: Default::default(),
             log_midi_in: false,
             log_midi_out: false,
+            audition: crate::AuditionOutputs::default(),
             min_go_interval: 0.0,
             panic_duration: 1.0,
             osc_access: crate::OscAccess::default(),
@@ -100,6 +101,7 @@ fn workspace(cues: Vec<Cue>) -> Workspace {
             cues,
             timecode: Default::default(),
             cart: None,
+            settings: Default::default(),
         }],
     }
 }
@@ -162,6 +164,7 @@ fn a_control_cue_whose_target_went_away_unsignalled_only_warns() {
 #[test]
 fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
     let fade = CueKind::Fade {
+        picture_effects: Default::default(),
         target: Some(id(2)),
         duration: 1.0,
         curve: crate::FadeCueCurve::like(FadeCurve::Linear),
@@ -180,6 +183,7 @@ fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
         rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
+        effects: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, fade, 1.0),

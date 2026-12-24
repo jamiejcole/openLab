@@ -11,6 +11,7 @@ use super::controls;
 use super::settings::Category;
 use super::window::View;
 use crate::strings;
+use crate::strings::collab;
 use crate::strings::menu as words;
 
 /// What the items need to know: whether the workspace can be edited and whether cues are chosen.
@@ -24,7 +25,17 @@ struct Items<'m, 'v> {
 
 impl Items<'_, '_> {
     fn item(&mut self, ui: &mut Ui, action: Action, title: &str, on: bool) {
-        let keys = actions::chord_text(action, &self.toolbox);
+        // The audition items' keys are the workspace's own.
+        let hotkeys = &self.view.doc.store.workspace().settings.hotkeys;
+        let own = match action {
+            Action::AuditionGo => hotkeys.audition_go.as_ref(),
+            Action::AuditionPreview => hotkeys.audition_preview.as_ref(),
+            _ => None,
+        };
+        let keys = own.map_or_else(
+            || actions::chord_text(action, &self.toolbox),
+            strings::hotkey,
+        );
         let button = egui::Button::new(title).shortcut_text(keys);
         if ui.add_enabled(on, button).clicked() {
             self.view.act(action);
@@ -45,7 +56,7 @@ impl Items<'_, '_> {
 
 pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
     let toolbox = actions::toolbox(&view.doc.store.workspace().settings.toolbox_order);
-    let edit = !view.doc.show_mode();
+    let edit = !view.doc.edit_locked();
     let chosen = view.win.selection.lead().is_some();
     let mut items = Items {
         view,
@@ -72,7 +83,11 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     };
     let (bound, edit) = (items.view.bound, items.edit);
     items.item(ui, Action::New, words::NEW, true);
-    items.item(ui, Action::NewFromQlab, words::NEW_FROM_QLAB, edit);
+    let ours = !items.view.doc.is_remote();
+    let showing = items.view.doc.show_mode();
+    let ready = items.view.win.templates.ready;
+    items.item(ui, Action::ChooseTemplate, words::NEW_FROM_TEMPLATE, ready);
+    items.item(ui, Action::NewFromQlab, words::NEW_FROM_QLAB, !showing);
     items.item(ui, Action::Open, words::OPEN, true);
     let recent = items.view.recent;
     ui.menu_button(words::OPEN_RECENT, |ui| {
@@ -96,18 +111,32 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
             !recent.is_empty(),
         );
     });
+    let connect = items.view.connect;
+    items.item(ui, Action::Connect, collab::CONNECT_MENU, connect);
     items.item(ui, Action::Recover, words::RECOVER, bound);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Close, words::CLOSE, true);
     items.item(ui, Action::CloseAll, words::CLOSE_ALL, true);
-    items.item(ui, Action::Save, words::SAVE, dirty || !saved);
-    items.item(ui, Action::SaveAs, words::SAVE_AS, true);
+    items.item(
+        ui,
+        Action::Save,
+        words::SAVE,
+        (dirty || !saved) && (ours || edit),
+    );
+    items.item(ui, Action::SaveAs, words::SAVE_AS, ours);
+    items.item(
+        ui,
+        Action::SaveAsTemplate,
+        words::SAVE_AS_TEMPLATE,
+        ready && edit && ours,
+    );
     ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::SHOW_FILES, |ui| {
         controls::menu_rows(ui);
-        items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit);
+        items.item(ui, Action::CopyMedia, words::COPY_MEDIA, edit && ours);
     });
-    ui.menu_button(words::WORKSPACE_SETTINGS, |ui| {
+    ui.menu_button(words::TEMPLATES, |ui| templates(ui, items));
+    let settings = |ui: &mut Ui| {
         controls::menu_rows(ui);
         items.item(ui, Action::Settings, words::SETTINGS_WINDOW, true);
         ui.add(egui::Separator::default().spacing(9.0));
@@ -119,12 +148,62 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
                 }
             });
         }
+    };
+    ui.add_enabled_ui(ours, |ui| {
+        ui.menu_button(words::WORKSPACE_SETTINGS, settings)
     });
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Preferences, words::PREFERENCES, true);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Quit, words::EXIT, true);
 }
+
+/// The templates, blank first, the default marked and an unusable file greyed; then the window
+/// that manages them. The list is read again each time it opens.
+fn templates(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    controls::menu_rows(ui);
+    let ready = items.view.win.templates.ready;
+    ui.menu_button(words::TEMPLATES_NEW, |ui| {
+        controls::menu_rows(ui);
+        let (pass, id) = (ui.ctx().cumulative_pass_nr(), ui.scope_id().with("listed"));
+        let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or_default::<u64>(id), pass));
+        if last.saturating_add(1) < pass {
+            items.view.act(Action::ListTemplates);
+        }
+        let all = items.view.win.templates.items.clone();
+        egui::ScrollArea::vertical()
+            .max_height(MOST_LISTED)
+            .show(ui, |ui| {
+                controls::menu_rows(ui);
+                for (at, item) in all.iter().enumerate() {
+                    if at == 1 {
+                        ui.add(egui::Separator::default().spacing(9.0));
+                    }
+                    let title = controls::middle_cut(
+                        ui.painter(),
+                        &item.marked(),
+                        WIDEST_LISTED,
+                        &egui::TextStyle::Button.resolve(ui.style()),
+                    );
+                    let response = ui.add_enabled(ready && item.valid, egui::Button::new(title));
+                    let name = item.marked();
+                    let on = response.enabled();
+                    response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, &name));
+                    if response.on_hover_text(&name).clicked() {
+                        items.view.act(Action::FromTemplate(at));
+                        ui.close();
+                    }
+                }
+            });
+    });
+    ui.add(egui::Separator::default().spacing(9.0));
+    items.item(ui, Action::ManageTemplates, words::MANAGE_TEMPLATES, ready);
+}
+
+/// How high the list of templates grows before it scrolls, and how wide a name is drawn.
+const MOST_LISTED: f32 = 420.0;
+const WIDEST_LISTED: f32 = 320.0;
 
 fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
@@ -139,7 +218,9 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::Redo, &redo, edit && can_redo);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Cut, words::CUT, edit && chosen);
-    items.item(ui, Action::Copy, words::COPY, edit && chosen);
+    // Copying takes nothing from a show that may only be watched.
+    let copies = !items.view.doc.show_mode() && chosen;
+    items.item(ui, Action::Copy, words::COPY, copies);
     items.item(ui, Action::Paste, words::PASTE, edit);
     items.item(
         ui,
@@ -152,9 +233,10 @@ fn edit_menu(ui: &mut Ui, items: &mut Items<'_, '_>) {
     ui.add(egui::Separator::default().spacing(9.0));
     ui.menu_button(words::FIND, |ui| {
         controls::menu_rows(ui);
-        items.item(ui, Action::Find, words::FIND_FIND, edit);
-        items.item(ui, Action::FindNext, words::FIND_NEXT, edit);
-        items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, edit);
+        let finds = !items.view.doc.show_mode();
+        items.item(ui, Action::Find, words::FIND_FIND, finds);
+        items.item(ui, Action::FindNext, words::FIND_NEXT, finds);
+        items.item(ui, Action::FindPrevious, words::FIND_PREVIOUS, finds);
     });
 }
 
@@ -192,7 +274,10 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         .lead()
         .and_then(|cue| items.view.doc.store.cue(cue))
         .is_some_and(|cue| cue.kind.cue_target().is_some());
-    items.item(ui, Action::LoadToTime, words::LOAD_TO_TIME, edit);
+    let doc = items.view.doc;
+    let runs = doc.control_refusal().is_none();
+    let loads = !doc.show_mode() && runs;
+    items.item(ui, Action::LoadToTime, words::LOAD_TO_TIME, loads);
     items.item(ui, Action::Renumber, words::RENUMBER, edit && chosen);
     items.item(
         ui,
@@ -202,11 +287,16 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
     );
     items.item(ui, Action::JumpToTargets, words::JUMP_TO_TARGETS, targeted);
     ui.add(egui::Separator::default().spacing(9.0));
-    items.item(ui, Action::FindMissing, words::FIND_MISSING, edit);
+    items.item(
+        ui,
+        Action::FindMissing,
+        words::FIND_MISSING,
+        edit && !doc.is_remote(),
+    );
     ui.add(egui::Separator::default().spacing(9.0));
     let (live, bound) = (
         items.view.doc.store.document.live_fade_preview,
-        items.view.bound,
+        items.view.bound && !doc.is_remote(),
     );
     items.ticked(
         ui,
@@ -215,12 +305,41 @@ fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
         live,
         bound,
     );
+    ui.add(egui::Separator::default().spacing(9.0));
+    // In Show Mode too: the button, the footer and Warnings say when it is on. Another computer's
+    // show can be auditioned where it may be run; whether its GO always does is that computer's.
+    let plays = items.view.bound && runs;
+    items.item(
+        ui,
+        Action::AuditionGo,
+        strings::action(Action::AuditionGo),
+        plays,
+    );
+    items.item(
+        ui,
+        Action::AuditionPreview,
+        strings::action(Action::AuditionPreview),
+        plays && chosen,
+    );
+    let always = items.view.doc.store.always_audition();
+    items.ticked(
+        ui,
+        Action::AlwaysAudition,
+        words::ALWAYS_AUDITION,
+        always,
+        bound,
+    );
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
     let layout = items.view.win.layout.clone();
     let (edit, chosen) = (items.edit, items.chosen);
+    let doc = items.view.doc;
+    // Show Mode is a look of the window as well as a lock.
+    let plain = !doc.show_mode();
+    let runs = doc.control_refusal().is_none();
+    let ours = !doc.is_remote();
     let full = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
     let screen = if full {
         words::EXIT_FULL_SCREEN
@@ -235,14 +354,14 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         Action::ToggleInspector,
         words::INSPECTOR,
         layout.inspector,
-        edit,
+        plain,
     );
     items.ticked(
         ui,
         Action::ToggleToolbar,
         words::CUE_TOOLBAR,
         layout.toolbar,
-        edit,
+        plain,
     );
     items.ticked(
         ui,
@@ -256,7 +375,7 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         Action::ToggleToolbox,
         words::TOOLBOX,
         layout.toolbox,
-        edit,
+        plain,
     );
     items.ticked(
         ui,
@@ -283,28 +402,29 @@ fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {
         ui,
         Action::MovePlayheadToCue,
         words::MOVE_PLAYHEAD_TO_CUE,
-        true,
+        runs,
     );
-    items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, true);
-    items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, true);
+    items.item(ui, Action::PlayheadNext, words::PLAYHEAD_NEXT, runs);
+    items.item(ui, Action::PlayheadPrevious, words::PLAYHEAD_PREVIOUS, runs);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::MoveDown, words::MOVE_DOWN, edit && chosen);
     items.item(ui, Action::MoveUp, words::MOVE_UP, edit && chosen);
     ui.add(egui::Separator::default().spacing(9.0));
-    items.item(ui, Action::EditMode, words::EDIT_MODE, !edit);
-    items.item(ui, Action::ShowMode, words::SHOW_MODE, edit);
+    items.item(ui, Action::EditMode, words::EDIT_MODE, !plain && ours);
+    items.item(ui, Action::ShowMode, words::SHOW_MODE, plain && ours);
 }
 
 fn window(ui: &mut Ui, items: &mut Items<'_, '_>) {
     controls::menu_rows(ui);
     let overrides = items.view.win.settings.overrides_open;
+    let ours = !items.view.doc.is_remote();
     items.item(ui, Action::Minimize, words::MINIMIZE, true);
     items.item(ui, Action::Zoom, words::ZOOM, true);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Launcher, words::LAUNCHER, true);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::Log, words::STATUS, true);
-    items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, true);
+    items.ticked(ui, Action::Overrides, words::OVERRIDES, overrides, ours);
     ui.add(egui::Separator::default().spacing(9.0));
     items.item(ui, Action::TimecodeStatus, words::TIMECODE_STATUS, true);
     ui.add(egui::Separator::default().spacing(9.0));

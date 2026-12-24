@@ -211,6 +211,14 @@ impl Control {
             && let Some(mut cx) = self.cx_of(doc)
         {
             cx.patch_faulted(slot, patch, disabled, tell);
+        } else if disabled {
+            // The silent slot: no patch's, and any doc's auditions may play through it.
+            self.each_doc(|cx| {
+                let now = cx.now();
+                let mut fx = Effects::default();
+                cx.doc.auditions.fail_slot(slot, now, &mut fx);
+                cx.follow_auditions(fx, now);
+            });
         }
     }
 
@@ -290,6 +298,7 @@ impl DocCx<'_> {
         let mut fx = Effects::default();
         let message = if disabled {
             self.doc.voices.fail_slot(slot, now, &mut fx);
+            self.doc.auditions.fail_slot(slot, now, &mut fx);
             format!(
                 "patch \"{name}\" kept failing in the audio engine: the cues playing on it were \
                  stopped, and it plays on another mixer slot from here if one is free"
@@ -365,6 +374,7 @@ mod tests {
             level_db: 0.0,
             mute: false,
             polarity_inverted: false,
+            chain: Default::default(),
         };
         ws.patches.push(openlab_core::OutputPatch {
             crosspoints: Vec::new(),
@@ -411,6 +421,46 @@ mod tests {
         let eng = &mut s.control_mut().eng;
         let at = eng.now();
         eng.outputs.primary_mut().mixer.send(at, kind);
+    }
+
+    /// A voice of the show in the mixer that the control thread knows nothing of, whatever its
+    /// stops are dated: Stop All cannot reach it, Hard Stop All and a second Panic do, say so, and
+    /// leave another doc's voice alone.
+    #[test]
+    fn a_hard_stop_finds_a_voice_nobody_knows_of_and_says_so() {
+        for panic in [false, true] {
+            let (mut s, patch) = patched_show();
+            let slot = (s.control().eng.patches)
+                .mixer_patch(DocId(0), patch)
+                .unwrap();
+            for (k, show) in [(0, 0), (1, 9)] {
+                let (mut tx, rx) = rtrb::RingBuffer::new(1 << 16);
+                tx.push_entire_slice(&[0.5; 1 << 16]).unwrap();
+                let id = VoiceId(u64::MAX - 1 - k as u64);
+                let mut v = openlab_audio::VoiceStart::new(id, rx, 1, 2);
+                (v.patch, v.show) = (slot, show);
+                v.set_crosspoint(0, k, 1.0);
+                mixer_does(&mut s, CommandKind::StartVoice(Box::new(v)));
+            }
+            let heard = level_after(&mut s, 640);
+            assert!(heard[0] > 0.0 && heard[1] > 0.0, "{heard:?}");
+            s.take_outbound();
+            use openlab_core::protocol::TransportAction;
+            if panic {
+                s.transport(TransportAction::Panic);
+                assert_eq!(
+                    level_after(&mut s, 64),
+                    heard,
+                    "the first fades what it knows"
+                );
+                s.transport(TransportAction::Panic);
+            } else {
+                s.transport(TransportAction::HardStopAll);
+            }
+            assert_eq!(level_after(&mut s, 128), [0.0, heard[1]], "{panic}");
+            let said = format!("{:?}", s.take_outbound());
+            assert!(said.contains("1 voice(s) no cue owned"), "{said}");
+        }
     }
 
     /// NFR-01 (review of #300, H1): after a fault the mixer has reset a unit, and the control

@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 74,
+  "request": {
+    "type": "join_show",
+    "address": "booth.local:53101",
+    "workspace": "00000000-0000-0000-0000-000000000007"
+  }
+}

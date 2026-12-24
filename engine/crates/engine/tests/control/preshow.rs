@@ -65,6 +65,7 @@ fn fade_to(n: u128, target: u128) -> Cue {
     cue(
         n,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(target)),
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
@@ -83,6 +84,7 @@ fn fade_to(n: u128, target: u128) -> Cue {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     )
 }

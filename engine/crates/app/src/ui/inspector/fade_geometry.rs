@@ -21,8 +21,6 @@ use crate::ui::window::View;
 const MIDDLE: f32 = picture::MIDDLE_W + 14.0;
 const TICKS: f32 = 78.0;
 const BOX: f32 = picture::BOX;
-/// A ticked value's boxes stand out on this.
-const TICKED: egui::Color32 = egui::Color32::from_rgb(133, 130, 33);
 
 fn values(cue: &Cue) -> FadeGeometry {
     match &cue.kind {
@@ -64,7 +62,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
         }
         _ => strings::geometry_field(f),
     };
-    let fill = on.then_some(TICKED);
+    let fill = on.then_some(crate::ui::theme::TICKED);
     let response = picture::flat(ui, fill, picture::FADE_BOX_H, false, |ui| {
         typed(
             ui,
@@ -102,7 +100,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
-    let free = !view.doc.show_mode();
+    let free = !view.doc.edit_locked();
     let held = view.win.inspector.scrubbed(ui, chosen.first().id);
     let held = held.as_ref();
     let chosen = held.as_ref().map_or(chosen, Chosen::one);

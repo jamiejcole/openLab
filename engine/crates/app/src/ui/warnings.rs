@@ -49,6 +49,21 @@ impl Row {
     }
 }
 
+/// What is wrong with `cue`, in words: a Fade with nothing ticked is told by the tabs it has.
+pub fn problem(
+    store: &Store,
+    cue: &openlab_core::Cue,
+    p: &WireProblem,
+    label: strings::Label,
+) -> String {
+    match p {
+        WireProblem::NothingToFade => {
+            strings::nothing_to_fade(&super::inspector::fade_rate::ticking_tabs(store, cue))
+        }
+        _ => strings::problem(p, cue.kind.type_name(), label),
+    }
+}
+
 /// Names an id in problem and warning text (WarningRows.labeler): a cue by number and name, a
 /// patch, destination, list or stage by its name; never the id itself.
 pub fn labeler(store: &Store) -> impl Fn(Item) -> String + '_ {
@@ -193,10 +208,9 @@ pub fn rows(store: &Store) -> Vec<Row> {
         if problems.is_empty() && reason.is_none() {
             continue;
         }
-        let kind = cue.kind.type_name();
         let mut reasons: Vec<String> = problems
             .iter()
-            .map(|p| strings::problem(p, kind, &label))
+            .map(|p| problem(store, cue, p, &label))
             .collect();
         if reason == Some(WireBrokenReason::DecodeFailed)
             && let Some(why) = pictures.get(&cue.id)
@@ -255,6 +269,10 @@ pub fn rows(store: &Store) -> Vec<Row> {
     for (prefix, w) in notices {
         // Told on the broken cue's own row, or past: the cue plays again.
         if let WireWarning::CueBroken { .. } = w {
+            continue;
+        }
+        // The one in force says the same, and goes once they are heard again.
+        if prefix == "r" && strings::problems::is_of_output_effects(w) {
             continue;
         }
         let WireWarning::Notice {
@@ -446,7 +464,7 @@ const DEVICE_NAME: usize = 48;
 const STAGE_NAME: usize = 24;
 
 /// `text` cut in the middle to `limit` characters (WorkspaceSettingsModel.middleCut).
-fn middle_cut(text: &str, limit: usize) -> String {
+pub(super) fn middle_cut(text: &str, limit: usize) -> String {
     let chars: Vec<char> = text.chars().collect();
     if chars.len() <= limit || limit <= 2 {
         return text.to_owned();
@@ -683,7 +701,7 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
     status::bezel(&painter, list, &look);
     let inner = list.shrink(1.0);
     let chosen = view.win.status.chosen.clone();
-    let locked = view.doc.show_mode();
+    let locked = view.doc.show_mode() || view.doc.is_remote();
     let mut picked: Option<usize> = None;
     let mut relink = false;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
@@ -705,8 +723,10 @@ pub fn page(ui: &mut Ui, view: &mut View<'_>, page: Rect) {
                         (look.label, look.label_dim)
                     };
                     let laid = lay_out(ui, row, width - CELL_LEAD, colours);
-                    let (rect, response) =
-                        ui.allocate_exact_size(vec2(width, laid.height), Sense::click());
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(width, laid.height), Sense::hover());
+                    let ui = &mut controls::keyed(ui, &row.key);
+                    let response = ui.interact(rect, ui.scope_id().with("row"), Sense::click());
                     let said = if row.detail.is_empty() {
                         row.title.clone()
                     } else {

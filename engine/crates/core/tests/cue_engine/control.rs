@@ -1114,6 +1114,7 @@ fn goto_across_lists_moves_the_targets_playhead_and_starts_nothing() {
         cues: vec![memo(20), sound(21), memo(22)],
         timecode: Default::default(),
         cart: None,
+        settings: Default::default(),
     });
     rig.tick(0);
     assert_eq!(rig.engine.playhead(list_id(2)), Some(id(20)));
@@ -1486,11 +1487,24 @@ fn a_temporary_target_deleted_later_only_warns() {
 
 // ----- Devamp (CT-16) -----
 
+/// `sound(n)` played three times.
+fn counted_loop(n: u128) -> Cue {
+    let mut c = sound(n);
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut c.kind
+    {
+        *last_slice_play_count = 3.into();
+    }
+    c
+}
+
 /// A looping sound (1), the Devamp cue (2) and the cue after it (3).
 fn devamp_rig(start_next: bool, stop: bool, lookahead: SampleTime) -> Rig {
     let mut rig = Rig::with_lookahead(
         vec![
-            sound(1),
+            counted_loop(1),
             devamp_cue(2, 1, start_next, stop),
             sound(3),
             memo(4),
@@ -1595,6 +1609,248 @@ fn devamp_feedback_after_the_voice_ended_still_starts_the_next_cue() {
         },
     );
     assert_eq!(starts(&ended), vec![(id(3), 4000)]);
+}
+
+/// Every start of cue 3 in `calls`.
+fn next_starts(calls: &[Vec<Action>]) -> Vec<SampleTime> {
+    let all = calls.iter().flat_map(|c| starts(c));
+    all.filter(|(cue, _)| *cue == id(3))
+        .map(|(_, at)| at)
+        .collect()
+}
+
+/// QLab's Devamp starts the next cue when the loop ends. Whenever in the loop's last block GO
+/// comes, before its end is carried out (a lookahead ahead) or after, and whenever the audio side
+/// answers (in time, late, or never), the next cue starts once, on the end.
+#[test]
+fn a_devamp_in_the_last_block_of_a_loop_that_ends_the_cue_starts_the_next_cue_once() {
+    const END: SampleTime = 1000;
+    for stop in [false, true] {
+        for go in 900..END {
+            for answer in [None, Some(0), Some(30), Some(200)] {
+                let mut rig = devamp_rig(true, stop, 64);
+                let run = rig.run(1);
+                rig.at(
+                    10,
+                    Input::ActionLength {
+                        cue: id(1),
+                        run,
+                        frames: END,
+                    },
+                );
+                rig.tick(go - 1);
+                let mut calls = vec![rig.go(go)];
+                let mut at = go;
+                while at < END + 300 {
+                    calls.push(if answer == Some(at - go) {
+                        scheduled(&mut rig, at, run, END)
+                    } else if at == END + 40 {
+                        // The voice's own end report, stale by then.
+                        rig.at(
+                            at,
+                            Input::ActionEnded {
+                                cue: id(1),
+                                run,
+                                at: END,
+                            },
+                        )
+                    } else {
+                        rig.tick(at)
+                    });
+                    at += 10;
+                }
+                let what = format!("stop {stop}, GO at {go}, answer {answer:?}");
+                assert_eq!(next_starts(&calls), [END], "{what}");
+                assert_eq!(rig.state(1), CueState::Idle, "{what}");
+            }
+        }
+    }
+}
+
+/// The same for a cue whose end the engine learns only from the voice's report, before any answer
+/// to the devamp; and a devamp of a cue that has ended starts nothing.
+#[test]
+fn a_devamp_not_answered_before_the_voices_end_starts_the_next_cue_on_that_end() {
+    let mut rig = devamp_rig(true, false, 64);
+    rig.go(990);
+    let ended = rig.ended(1010, 1, 1000);
+    assert_eq!(starts(&ended), vec![(id(3), 1000)]);
+
+    let mut rig = devamp_rig(true, false, 64);
+    rig.ended(990, 1, 1000);
+    let go = rig.go(1000);
+    assert!(starts(&go).iter().all(|(cue, _)| *cue != id(3)));
+    let not_running = EngineWarning::TargetNotRunning {
+        cue: id(2),
+        target: id(1),
+    };
+    assert_eq!(warnings(&go), vec![not_running]);
+}
+
+/// Paused on the loop's last sample with the devamp not answered: the next cue starts on the
+/// resume; a cue stopped in its last block takes its devamp with it.
+#[test]
+fn a_devamp_in_the_last_block_waits_out_a_pause_and_goes_with_a_stop() {
+    let mut rig = devamp_rig(true, false, 0);
+    rig.go(990);
+    rig.pause(1000, 1);
+    assert!(starts(&rig.ended(1010, 1, 1000)).is_empty());
+    assert!(starts(&rig.tick(2000)).is_empty());
+    let resume = rig.resume(3000, 1);
+    assert_eq!(starts(&resume), vec![(id(3), 3000)]);
+
+    let mut rig = devamp_rig(true, false, 64);
+    let run = rig.run(1);
+    rig.at(
+        10,
+        Input::ActionLength {
+            cue: id(1),
+            run,
+            frames: 1000,
+        },
+    );
+    rig.tick(950);
+    rig.stop(955, 1);
+    assert!(next_starts(&[rig.go(960), rig.tick(1100)]).is_empty());
+}
+
+/// QLab check D3: a cue that does not end in a loop has none to leave in its last block either.
+/// Which slice it ends in goes by its end time, and by the slices that are skipped.
+#[test]
+fn a_devamp_in_the_last_block_of_a_cue_that_does_not_end_in_a_loop_is_ignored() {
+    use openlab_core::{PlayCount, SliceMarker};
+    let (once, twice, skip) = (PlayCount::ONCE, PlayCount::from(2), PlayCount::Skip);
+    let mark = |time, play_count| SliceMarker { time, play_count };
+    for (marks, end, last, loops) in [
+        (vec![], None, once, false),
+        (vec![], None, twice, true),
+        (vec![mark(0.4, twice)], None, once, false),
+        (vec![mark(0.4, once)], None, twice, true),
+        (vec![mark(0.4, twice)], Some(0.3), once, true),
+        (vec![mark(0.4, once)], Some(0.3), twice, false),
+        (vec![mark(0.4, twice)], None, skip, true),
+        (vec![mark(0.2, twice), mark(0.4, once)], None, skip, false),
+    ] {
+        // GO as the end is still to come, and as it has been carried out ahead of its sample;
+        // or the end known only by the voice's report.
+        for (go, told) in [(900, true), (960, true), (990, false)] {
+            let mut rig = devamp_rig(true, false, 64);
+            if let CueKind::Audio {
+                slices,
+                end_time,
+                last_slice_play_count,
+                ..
+            } = &mut rig.find_mut(1).kind
+            {
+                *slices = marks.clone();
+                (*end_time, *last_slice_play_count) = (end, last);
+            }
+            let run = rig.run(1);
+            if told {
+                let (cue, frames) = (id(1), 1000);
+                rig.at(10, Input::ActionLength { cue, run, frames });
+            }
+            rig.tick(go - 1);
+            let mut calls = vec![rig.go(go)];
+            if !told {
+                calls.push(rig.ended(1010, 1, 1000));
+            }
+            calls.push(rig.tick(1100));
+            let what = format!("{marks:?} to {end:?}, last {last:?}, GO at {go}");
+            let want: &[SampleTime] = if loops { &[1000] } else { &[] };
+            assert_eq!(next_starts(&calls), want, "{what}");
+            let ignored = EngineWarning::DevampIgnored { cue: id(1) };
+            let all = calls.iter().flat_map(|c| warnings(c));
+            let said = all.filter(|w| *w == ignored).count();
+            assert_eq!(said, usize::from(!loops), "{what}");
+        }
+    }
+}
+
+/// Which slice is under way is judged at the GO, not when the audio side answers or the cue ends:
+/// GO in a loop before a short outro starts the next cue as the loop ends, with no answer, a
+/// refusal that came after it, or the cue's end carried out already; GO in the outro is ignored.
+#[test]
+fn a_devamp_is_of_the_slice_under_way_at_the_go() {
+    // 0.3 s three times, then 20 ms once: the loop ends on 900, the cue on 920.
+    let mark = openlab_core::SliceMarker {
+        time: 0.3,
+        play_count: 3.into(),
+    };
+    for (pass, end_time) in [
+        (Some(320), None),
+        (None, Some(0.32)),
+        (Some(320), Some(9.0)),
+    ] {
+        for refused in [false, true] {
+            for go in 850..920 {
+                let mut rig = devamp_rig(true, false, 64);
+                if let CueKind::Audio {
+                    slices,
+                    end_time: end,
+                    last_slice_play_count,
+                    ..
+                } = &mut rig.find_mut(1).kind
+                {
+                    (*slices, *end) = (vec![mark], end_time);
+                    *last_slice_play_count = 1.into();
+                }
+                let lengths = vec![(id(1), pass)];
+                rig.at(5, Input::CuePassLengths { lengths });
+                let (cue, run) = (id(1), rig.run(1));
+                rig.at(
+                    10,
+                    Input::ActionLength {
+                        cue,
+                        run,
+                        frames: 920,
+                    },
+                );
+                rig.tick(go - 1);
+                let mut calls = vec![rig.go(go)];
+                if refused {
+                    calls.push(rig.at(go.max(905), Input::DevampIgnored { cue, run }));
+                }
+                calls.push(rig.tick(1100));
+                let what = format!("pass {pass:?}, refused {refused}, GO at {go}");
+                let want: &[SampleTime] = if go < 900 { &[900] } else { &[] };
+                assert_eq!(next_starts(&calls), want, "{what}");
+                let ignored = EngineWarning::DevampIgnored { cue };
+                let all = calls.iter().flat_map(|c| warnings(c));
+                let said = all.filter(|w| *w == ignored).count();
+                assert_eq!(said, usize::from(go >= 900), "{what}");
+            }
+        }
+    }
+}
+
+/// A second Devamp in that last block finds the loop already being left.
+#[test]
+fn a_second_devamp_in_the_last_block_starts_nothing_more() {
+    let mut rig = Rig::with_lookahead(
+        vec![
+            counted_loop(1),
+            devamp_cue(2, 1, true, false),
+            sound(3),
+            devamp_cue(4, 1, true, false),
+            sound(5),
+        ],
+        64,
+    );
+    rig.start(0, 1);
+    let run = rig.run(1);
+    rig.at(
+        10,
+        Input::ActionLength {
+            cue: id(1),
+            run,
+            frames: 1000,
+        },
+    );
+    rig.tick(950);
+    let calls = [rig.start(960, 2), rig.start(970, 4), rig.tick(1100)];
+    assert_eq!(next_starts(&calls), [1000]);
+    assert_eq!(rig.state(5), CueState::Idle);
 }
 
 #[test]

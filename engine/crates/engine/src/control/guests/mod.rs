@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Collaboration (NET-06) on the control thread: the people at other computers working on a show
+//! open here. The link to each computer (its keys, codes and frames) is not here; it holds the
+//! two ends of a place at the show ([`GuestLine`], [`GuestFeed`]), asked for at the
+//! [`GuestDoor`].
+//!
+//! Nothing a guest sends is acted on as it arrives: the inbox only queues it, and a wake does a
+//! bounded part of what is queued (`work`), after everything the show's own operator, OSC and
+//! MIDI sent. Rights, Show Mode and a message's age are read when it is acted on
+//! ([`openlab_core::admit`]). A file an edit names is looked up on the disk first, on another
+//! thread, and then the edit is judged again.
+
+mod files;
+mod link;
+mod seat;
+pub(crate) mod stops;
+mod work;
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, OnceLock};
+use std::time::Instant;
+
+use openlab_core::protocol::{
+    ClientMessage, CollaborationState, ErrorBody, ErrorCode, GuestEntry, JoinCode, OkBody, Outcome,
+    RemoteEnd, Request, RequestId, ResultData, ServerMessage, SharedShow,
+};
+use openlab_core::{
+    COLLAB_PORT, CollabKey, CollabRights, CueId, Editor, GuestId, GuestRefusal, MachineSettings,
+    MediaRef, RunId, WorkspaceId, computer_name_problem, may_only_stop, rights_in_force,
+};
+use tokio::sync::mpsc;
+
+pub use files::{FileCheck, files_inside};
+pub use link::{HostLink, Remember};
+pub use seat::{
+    GuestDoor, GuestFeed, GuestLine, GuestNotice, GuestOutput, HostClock, JoinAnswer, JoinRequest,
+};
+
+use super::inbox::{ReplyTx, reply, reply_channel};
+use super::{Control, Doc, DocCx, DocId, Engine, Flow, ProbeClock, fail, failed, ok};
+use crate::net::collab::Bye;
+use crate::persist::BoundedThreads;
+use files::Checks;
+use link::Book;
+use seat::{Join, Shared, UndoState, seat};
+pub(crate) use seat::{Lane, ShowStop};
+use work::{Waiting, Wake};
+
+/// Computers joined at once, over all shows.
+pub const MAX_GUESTS: usize = 16;
+/// What the control loop needs to take guests; without one it takes none.
+#[derive(Clone)]
+pub struct GuestConfig {
+    pub(super) clock: HostClock,
+    check: FileCheck,
+    /// Every clone's, as the link is made with the loop's inbox and a [`GuestDoor`].
+    link: Arc<OnceLock<Arc<dyn HostLink>>>,
+    port: u16,
+    book: Book,
+}
+
+impl GuestConfig {
+    /// `clock`: what ages, paces and timeouts are measured on (tests inject one).
+    pub fn new(clock: ProbeClock) -> Self {
+        Self {
+            clock: HostClock::new(clock),
+            check: Arc::new(files_inside),
+            link: Arc::default(),
+            port: COLLAB_PORT,
+            book: Book::default(),
+        }
+    }
+
+    /// The link to use, for every clone of this; the first one given counts. Without one nobody
+    /// can join from outside this process.
+    pub fn set_link(&self, link: Arc<dyn HostLink>) {
+        let _ = self.link.set(link);
+    }
+
+    /// With `port` to listen on in place of core's `COLLAB_PORT` (tests).
+    pub fn with_port(mut self, port: u16) -> Self {
+        self.port = port;
+        self
+    }
+
+    /// With `check` in place of the look at the disk (tests).
+    pub fn with_check(mut self, check: FileCheck) -> Self {
+        self.check = check;
+        self
+    }
+}
+
+impl std::fmt::Debug for GuestConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GuestConfig")
+    }
+}
+
+/// What a link, or a file check, has for the control loop.
+#[derive(Debug)]
+pub enum GuestMail {
+    Join(Box<Join>),
+    Message {
+        guest: GuestId,
+        message: Box<ClientMessage>,
+        /// Its place among the guest's messages.
+        seq: u64,
+        /// When it was sent, on the [`HostClock`].
+        sent: Option<u64>,
+        /// The guest is told how it went.
+        answered: bool,
+    },
+    Checked {
+        guest: GuestId,
+        ticket: u64,
+        /// Every file is in the show folder.
+        inside: bool,
+    },
+    /// A guest stops the whole show: the loop looks for itself what it asked for.
+    ShowStop,
+    /// The guest left, or its link dropped.
+    Left(GuestId),
+    Remember(Remember),
+    /// The link's state changed: the port, the code.
+    LinkChanged,
+}
+
+/// The files of the edit at the head of a guest's queue being looked up.
+struct Checking {
+    ticket: u64,
+    since: Instant,
+    folder: PathBuf,
+    files: Vec<MediaRef>,
+    /// The answer, once it is there.
+    inside: Option<bool>,
+}
+
+/// One computer joined to one doc.
+struct Seat {
+    id: GuestId,
+    doc: DocId,
+    key: CollabKey,
+    name: String,
+    address: String,
+    to: ReplyTx,
+    notices: mpsc::UnboundedSender<GuestNotice>,
+    shared: Arc<Shared>,
+    /// The rights in force it was last told.
+    told: Option<CollabRights>,
+    /// What waits (`work` says in which order it is done): stops, what changes the show or what
+    /// plays, and what reads or saves it.
+    stops: VecDeque<Waiting>,
+    effects: VecDeque<Waiting>,
+    reads: VecDeque<Waiting>,
+    /// Starts sent before this are called off: it stopped the whole show then.
+    called_off: u64,
+    checking: Option<Checking>,
+    /// The cues it started that letting go of the trigger stops, with the run it started.
+    held: BTreeMap<CueId, RunId>,
+}
+
+impl Seat {
+    fn queue_of(&mut self, message: &ClientMessage) -> &mut VecDeque<Waiting> {
+        match message {
+            ClientMessage::Transport { action, .. } if may_only_stop(action) => &mut self.stops,
+            ClientMessage::Request { .. } => &mut self.reads,
+            _ => &mut self.effects,
+        }
+    }
+
+    /// Puts `waiting` among the others in the place it was sent at.
+    fn put_in_order(&mut self, waiting: Waiting) {
+        let at = self.effects.partition_point(|w| w.seq < waiting.seq);
+        self.effects.insert(at, waiting);
+    }
+}
+
+/// When a person may next have each kind of work done. By key, so joining again does not start
+/// it afresh.
+#[derive(Clone, Copy)]
+struct Pace {
+    work: Instant,
+    save: Instant,
+    snapshot: Instant,
+}
+
+pub(super) struct Guests {
+    config: Option<(GuestConfig, Checks)>,
+    seats: Vec<Seat>,
+    joins: VecDeque<Join>,
+    left: Vec<GuestId>,
+    remembers: VecDeque<Remember>,
+    /// The link was told to listen.
+    listening: bool,
+    paces: BTreeMap<CollabKey, Pace>,
+    next_id: u64,
+    next_ticket: u64,
+    /// A read goes before the next edit.
+    read_next: bool,
+    /// Stops took all of the last wake's time: the other work goes first in this one, so that
+    /// stops without end do not keep it waiting.
+    work_next: bool,
+    /// The guest whose work was done last: the next one's turn is after it.
+    turn: Option<GuestId>,
+    /// No guest's work before this.
+    rest_until: Option<Instant>,
+    /// Who may join, or is joined, changed since the docs' clients were told.
+    changed: bool,
+    /// Docs a guest stopped everything in since the loop last looked (`runner`).
+    pub(super) stopped: Vec<DocId>,
+}
+
+impl Guests {
+    pub(super) fn new(config: Option<GuestConfig>, machine: &MachineSettings) -> Self {
+        if let Some(config) = &config {
+            config.book.follow(machine);
+        }
+        Self {
+            config: config.map(|c| {
+                let checks = Checks::new(Arc::clone(&c.check));
+                (c, checks)
+            }),
+            seats: Vec::new(),
+            joins: VecDeque::new(),
+            left: Vec::new(),
+            remembers: VecDeque::new(),
+            listening: false,
+            paces: BTreeMap::new(),
+            next_id: 0,
+            next_ticket: 0,
+            read_next: false,
+            work_next: false,
+            turn: None,
+            rest_until: None,
+            changed: false,
+            stopped: Vec::new(),
+        }
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.config.is_some()
+    }
+
+    fn link(&self) -> Option<&Arc<dyn HostLink>> {
+        self.config.as_ref()?.0.link.get()
+    }
+
+    fn seat(&mut self, id: GuestId) -> Option<&mut Seat> {
+        self.seats.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Takes in what arrived: nothing but queues change.
+    pub(super) fn mail(&mut self, mail: GuestMail) {
+        match mail {
+            GuestMail::Join(join) if self.enabled() => self.joins.push_back(*join),
+            GuestMail::Join(join) => join.answer(JoinAnswer::Refused(ErrorBody::new(
+                ErrorCode::Unsupported,
+                "this engine does not share shows",
+            ))),
+            GuestMail::Message {
+                guest,
+                message,
+                seq,
+                sent,
+                answered,
+            } => {
+                let waiting = Waiting {
+                    seq,
+                    message: *message,
+                    sent,
+                    answered,
+                    wakes: 0,
+                };
+                if let Some(seat) = self.seat(guest) {
+                    seat.queue_of(&waiting.message).push_back(waiting);
+                }
+            }
+            GuestMail::Checked {
+                guest,
+                ticket,
+                inside,
+            } => {
+                if let Some(checking) = self.seat(guest).and_then(|s| s.checking.as_mut())
+                    && checking.ticket == ticket
+                {
+                    checking.inside = Some(inside);
+                }
+            }
+            GuestMail::ShowStop => {}
+            GuestMail::Left(guest) => self.left.push(guest),
+            // Dropped, and so refused, by an engine that takes no guests.
+            GuestMail::Remember(new) if self.enabled() => self.remembers.push_back(new),
+            GuestMail::Remember(_) => {}
+            GuestMail::LinkChanged => self.changed = true,
+        }
+    }
+
+    /// The seats in turn, the one after the last served first.
+    fn in_turn(&self) -> Vec<GuestId> {
+        let mut ids: Vec<GuestId> = self.seats.iter().map(|s| s.id).collect();
+        let first = ids.iter().position(|id| Some(*id) > self.turn).unwrap_or(0);
+        ids.rotate_left(first);
+        ids
+    }
+}
+
+impl Engine {
+    /// Whether anyone besides `who` can edit doc `doc` (as Show Mode is off): the show computer
+    /// always can.
+    pub(super) fn shared_with_editors(&self, doc: DocId, who: Editor) -> bool {
+        who.is_some()
+            || self.guests.seats.iter().any(|s| {
+                s.doc == doc
+                    && (self.config.machine.guest_rights(&s.key)).is_some_and(|rights| rights.edit)
+            })
+    }
+
+    /// Whether the workspace `ws`, opened from `path`, is shared. One with no file never is: that
+    /// it was is not kept.
+    pub(super) fn is_shared(&self, ws: WorkspaceId, path: Option<&Path>) -> bool {
+        self.guests.enabled()
+            && path.is_some_and(|path| {
+                let hash = crate::persist::path_key(path);
+                self.config.machine.is_shared(ws, Some(&hash))
+            })
+    }
+
+    /// Keeps whether `doc` is shared (`sharing`) for the file it has now, in this machine's
+    /// settings. They hold one file for each workspace, so the file it had before is not shared
+    /// any more.
+    pub(super) fn sharing_at(&mut self, doc: &Doc, sharing: bool) {
+        let (Some(path), ws) = (doc.show_path.as_deref(), doc.model.ws().id) else {
+            return;
+        };
+        let hash = crate::persist::path_key(path);
+        if self.guests.enabled() && self.config.machine.is_shared(ws, Some(&hash)) != sharing {
+            self.config.machine.set_shared(ws, Some(&hash), sharing);
+            self.save_machine();
+        }
+    }
+}
+
+impl DocCx<'_> {
+    /// Each guest's undo state, for the `document` it is sent.
+    pub(super) fn tell_undo_states(&mut self) {
+        for seat in self
+            .eng
+            .guests
+            .seats
+            .iter()
+            .filter(|s| s.doc == self.doc.id)
+        {
+            let own = self.doc.history.of(Some(seat.id));
+            *crate::lock(&seat.shared.undo) = UndoState {
+                can_undo: own.can_undo(),
+                can_redo: own.can_redo(),
+                undo_name: own.undo_name(),
+                redo_name: own.redo_name(),
+            };
+        }
+    }
+}
+
+impl Control {
+    /// This wake's part of what guests sent (every tick, before the docs').
+    pub(super) fn guests_tick(&mut self) {
+        let Some(clock) = self
+            .eng
+            .guests
+            .config
+            .as_ref()
+            .map(|(c, _)| c.clock.clone())
+        else {
+            return;
+        };
+        self.review_guests();
+        let mut wake = Wake::new(&clock);
+        // Before it leaves: a guest's last word may be a panic.
+        self.guest_show_stops(&mut wake);
+        let work_first = std::mem::take(&mut self.eng.guests.work_next);
+        if work_first {
+            self.guest_work(&mut wake);
+        }
+        let worked = wake.any();
+        self.guest_stops(&mut wake);
+        self.eng.guests.work_next = !worked && wake.over();
+        self.guests_leave();
+        if !work_first {
+            self.guest_work(&mut wake);
+        }
+        self.follow_sharing();
+        if let Some(new) = self.eng.guests.remembers.pop_front() {
+            // Sharing may have gone off since it was let in.
+            let kept = if self.docs.iter().any(|d| d.sharing) {
+                self.keep_guest(&new.key, &new.name).map_err(|e| e.message)
+            } else {
+                Err("no show is shared any more".to_owned())
+            };
+            let _ = new.answer.try_send(kept);
+        }
+        if let Some(join) = self.eng.guests.joins.pop_front() {
+            let answer = self.join(&join);
+            join.answer(answer);
+        }
+        self.tell_collaboration();
+    }
+
+    /// The link listens while a show is shared, and not otherwise.
+    fn follow_sharing(&mut self) {
+        let wanted = self.docs.iter().any(|d| d.sharing);
+        let guests = &mut self.eng.guests;
+        if guests.listening != wanted {
+            guests.listening = wanted;
+            guests.changed = true;
+            if let Some((config, _)) = &guests.config
+                && let Some(link) = config.link.get()
+            {
+                link.set(wanted.then_some(config.port));
+            }
+        }
+    }
+
+    /// Takes away the places of guests that left, once their stops are carried out.
+    fn guests_leave(&mut self) {
+        for guest in std::mem::take(&mut self.eng.guests.left) {
+            if (self.eng.guests.seat(guest)).is_some_and(|seat| !seat.stops.is_empty()) {
+                self.eng.guests.left.push(guest);
+            } else {
+                self.unseat(guest, None);
+            }
+        }
+    }
+
+    /// Takes a guest's place away: its undo steps and everything it was still waiting for are
+    /// dropped. The cues it started play on, one it played by holding its trigger too: that looks
+    /// the same from here as one it clicked, and a cue that goes silent as a link drops is worse
+    /// than one that has to be stopped here. `why`: what it is told, if it is still there.
+    fn unseat(&mut self, guest: GuestId, why: Option<RemoteEnd>) {
+        let guests = &mut self.eng.guests;
+        let Some(index) = guests.seats.iter().position(|s| s.id == guest) else {
+            return;
+        };
+        let seat = guests.seats.remove(index);
+        guests.changed = true;
+        seat.shared.over.store(true, Ordering::Release);
+        if let Some(why) = why {
+            let _ = seat.notices.send(GuestNotice::Ended(why));
+        }
+        if let Some(mut cx) = self.cx_of(seat.doc) {
+            cx.doc.history.leave(guest);
+            cx.doc.waveforms.let_go(&seat.to);
+            cx.log(
+                openlab_core::protocol::LogLevel::Info,
+                format!("\"{}\" ({}) left the show", seat.name, seat.address),
+            );
+        }
+    }
+
+    /// Lets go whoever may not be here any more, tells the others what they may do, and forgets
+    /// held cues that ended.
+    fn review_guests(&mut self) {
+        let mut over = Vec::new();
+        for seat in &mut self.eng.guests.seats {
+            let doc = self.docs.iter().find(|d| d.id == seat.doc);
+            let rights = self.eng.config.machine.guest_rights(&seat.key);
+            let end = match (doc, rights) {
+                (None, _) => Some(RemoteEnd::ShowClosed),
+                (Some(_), None) => Some(RemoteEnd::Forgotten),
+                (Some(doc), Some(rights)) if !doc.sharing || !rights.view => {
+                    Some(RemoteEnd::AccessEnded)
+                }
+                _ => None,
+            };
+            if let Some(end) = end {
+                over.push((seat.id, end));
+                continue;
+            }
+            if let (Some(doc), Some(rights)) = (doc, rights) {
+                let now = rights_in_force(rights, doc.show_mode);
+                if seat.told != Some(now) {
+                    seat.told = Some(now);
+                    let _ = seat.notices.send(GuestNotice::Rights(now));
+                }
+                let engine = doc.model.engine();
+                seat.held
+                    .retain(|cue, run| engine.run_of(*cue) == Some(*run));
+            }
+        }
+        for (guest, end) in over {
+            self.unseat(guest, Some(end));
+        }
+    }
+
+    /// Gives a computer its place at a show, or says why not.
+    fn join(&mut self, join: &Join) -> JoinAnswer {
+        let request = &join.request;
+        let refuse = |code, text: &str| JoinAnswer::Refused(ErrorBody::new(code, text));
+        if let Some(problem) = computer_name_problem(&request.name) {
+            return refuse(ErrorCode::BadRequest, problem);
+        }
+        let known = self.eng.config.machine.guest_rights(&request.key);
+        if known.is_none() {
+            return refuse(
+                ErrorCode::CodeNeeded,
+                "a join code is needed the first time",
+            );
+        }
+        if known.is_some_and(|rights| !rights.view) {
+            return JoinAnswer::Refused(GuestRefusal::NoAccess.into());
+        }
+        let shared: Vec<(DocId, SharedShow)> = (self.docs.iter().filter(|d| d.sharing))
+            .map(|d| {
+                let ws = d.model.ws();
+                let show = SharedShow {
+                    workspace_id: ws.id,
+                    name: ws.name.clone(),
+                };
+                (d.id, show)
+            })
+            .collect();
+        if shared.is_empty() {
+            return refuse(ErrorCode::NoAccess, "no show is shared");
+        }
+        // It may have another name by now.
+        if let Err(error) = self.keep_guest(&request.key, &request.name) {
+            return JoinAnswer::Refused(error);
+        }
+        let doc = match (request.workspace, shared.as_slice()) {
+            (Some(wanted), _) => shared.iter().find(|(_, s)| s.workspace_id == wanted),
+            (None, [only]) => Some(only),
+            (None, _) => {
+                return JoinAnswer::Shows(shared.into_iter().map(|(_, show)| show).collect());
+            }
+        };
+        let Some(&(doc, _)) = doc else {
+            return refuse(ErrorCode::NoAccess, "that show is not shared");
+        };
+        // The same computer again: its old link is dead, whether that was noticed or not.
+        let old = |s: &&Seat| s.key == request.key && s.doc == doc;
+        if let Some(old) = self.eng.guests.seats.iter().find(old).map(|s| s.id) {
+            self.unseat(old, None);
+        }
+        if self.eng.guests.seats.len() >= MAX_GUESTS {
+            return JoinAnswer::Refused(ErrorBody::new(
+                ErrorCode::CommandRefused,
+                format!("at most {MAX_GUESTS} computers can be joined at once"),
+            ));
+        }
+        let guests = &mut self.eng.guests;
+        guests.next_id += 1;
+        let id = GuestId(guests.next_id);
+        let (to, replies) = reply_channel();
+        let (shared, notices, line, feed) = seat(id, doc, self.eng.inbox.clone(), replies);
+        guests.seats.push(Seat {
+            id,
+            doc,
+            key: request.key.clone(),
+            name: request.name.clone(),
+            address: request.address.clone(),
+            to,
+            notices,
+            shared,
+            told: None,
+            stops: VecDeque::new(),
+            effects: VecDeque::new(),
+            reads: VecDeque::new(),
+            called_off: 0,
+            checking: None,
+            held: BTreeMap::new(),
+        });
+        guests.changed = true;
+        if let Some(mut cx) = self.cx_of(doc) {
+            cx.log(
+                openlab_core::protocol::LogLevel::Info,
+                format!("\"{}\" ({}) joined the show", request.name, request.address),
+            );
+        }
+        JoinAnswer::Joined(line, feed)
+    }
+
+    /// Keeps a computer that joins, or its new name, in this machine's settings. The rights a
+    /// known one has stay.
+    fn keep_guest(&mut self, key: &CollabKey, name: &str) -> Result<(), ErrorBody> {
+        let machine = &mut self.eng.config.machine;
+        let kept = machine.collaboration.guests.get(key);
+        if kept.is_some_and(|guest| guest.name == name) {
+            return Ok(());
+        }
+        if kept.is_none() {
+            // A computer that is not kept would need another code the next time.
+            self.eng.require_saveable()?;
+        }
+        (self.eng.config.machine)
+            .admit_guest(key.clone(), name)
+            .map_err(|why| ErrorBody::new(ErrorCode::CommandRefused, why))?;
+        self.eng.guests_kept();
+        Ok(())
+    }
+
+    /// The collaboration requests of this computer's own app. `None`: not one of them, or this
+    /// engine takes no guests.
+    pub(super) fn collaboration_request(
+        &mut self,
+        doc: Option<DocId>,
+        id: RequestId,
+        request: &Request,
+        to: &ReplyTx,
+    ) -> Option<Flow> {
+        if !self.eng.guests.enabled() {
+            return None;
+        }
+        let answer = match request {
+            Request::Collaboration | Request::SetSharing { .. } => {
+                let Some(doc) = self.docs.iter_mut().find(|d| Some(d.id) == doc) else {
+                    fail(to, id, ErrorCode::NoWorkspace, "no workspace is open");
+                    return Some(Flow::Continue);
+                };
+                match request {
+                    Request::SetSharing { on } => self.eng.set_sharing(doc, *on),
+                    _ => {
+                        let state = self.eng.collaboration_state(doc);
+                        let data = ResultData::Collaboration(Box::new(state));
+                        reply(
+                            to,
+                            ServerMessage::Result {
+                                id,
+                                outcome: Outcome::Ok(OkBody {
+                                    revision: None,
+                                    data: Some(data),
+                                }),
+                            },
+                        );
+                        return Some(Flow::Continue);
+                    }
+                }
+            }
+            Request::SetGuestRights { key, rights } => self.eng.change_guest(key, |machine| {
+                machine
+                    .set_guest_rights(key, *rights)
+                    .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))
+            }),
+            Request::ForgetGuest { key } => {
+                (self.eng).change_guest(key, |machine| Ok(machine.forget_guest(key)))
+            }
+            _ => return None,
+        };
+        // Everyone it lets go is let go before anything else is done for them.
+        self.review_guests();
+        reply(
+            to,
+            match answer {
+                Ok(()) => ok(id, None),
+                Err(error) => failed(id, error),
+            },
+        );
+        Some(Flow::Continue)
+    }
+
+    /// Who may join each show, to its own clients, when it changed.
+    fn tell_collaboration(&mut self) {
+        if !std::mem::take(&mut self.eng.guests.changed) {
+            return;
+        }
+        for doc in &self.docs {
+            let state = Box::new(self.eng.collaboration_state(doc));
+            let message = ServerMessage::Collaboration { state };
+            // Again at the next tick if it did not fit.
+            self.eng.guests.changed |= !self.eng.out.send_state(Some(doc.id), message);
+        }
+    }
+}
+
+impl Engine {
+    fn set_sharing(&mut self, doc: &mut Doc, on: bool) -> Result<(), ErrorBody> {
+        if doc.sharing == on {
+            return Ok(());
+        }
+        // A show with no file is shared until it is closed; its first save keeps it.
+        if doc.show_path.is_some() {
+            self.require_saveable()?;
+        }
+        doc.sharing = on;
+        self.sharing_at(doc, on);
+        self.guests.changed = true;
+        Ok(())
+    }
+
+    /// A change to a computer kept in this machine's settings; `change` says whether it is there.
+    fn change_guest(
+        &mut self,
+        key: &CollabKey,
+        change: impl FnOnce(&mut MachineSettings) -> Result<bool, ErrorBody>,
+    ) -> Result<(), ErrorBody> {
+        self.require_saveable()?;
+        if !change(&mut self.config.machine)? {
+            let text = "that computer has not joined here";
+            return Err(ErrorBody::new(ErrorCode::NotFound, text));
+        }
+        // The list first: a link that comes up in between already finds itself refused.
+        self.guests_kept();
+        let end = match self.config.machine.guest_rights(key) {
+            None => Some(Bye::Forgotten),
+            Some(rights) if !rights.view => Some(Bye::AccessEnded),
+            Some(_) => None,
+        };
+        if let (Some(end), Some(link)) = (end, self.guests.link()) {
+            link.let_go(key, end);
+        }
+        Ok(())
+    }
+
+    /// The computers kept in this machine's settings changed: saved, and told to the link.
+    fn guests_kept(&mut self) {
+        if let Some((config, _)) = &self.guests.config {
+            config.book.follow(&self.config.machine);
+        }
+        self.save_machine();
+        self.guests.changed = true;
+    }
+
+    /// Ends the link on a thread of its own, which the caller waits for: it takes up to
+    /// [`STOP_WAIT`](crate::net::collab::STOP_WAIT), and a shutdown has other things to wait for
+    /// meanwhile.
+    pub(super) fn stop_link(&self) -> BoundedThreads {
+        let mut threads = BoundedThreads::new();
+        if let Some(link) = self.guests.link().cloned() {
+            // Without a thread the process ends the links by ending.
+            let _ = threads.spawn("openlab-collab-stop", move || link.stop());
+        }
+        threads
+    }
+
+    fn collaboration_state(&self, doc: &Doc) -> CollaborationState {
+        let joined = |key: &CollabKey| {
+            (self.guests.seats.iter())
+                .find(|s| s.doc == doc.id && s.key == *key)
+                .map(|s| s.address.clone())
+        };
+        let mut guests: Vec<GuestEntry> = (self.config.machine.collaboration.guests.iter())
+            .map(|(key, guest)| GuestEntry {
+                key: key.clone(),
+                name: guest.name.clone(),
+                rights: guest.rights.consistent(),
+                address: joined(key),
+            })
+            .collect();
+        guests.sort_by(|a, b| a.name.cmp(&b.name));
+        let link = self.guests.link().filter(|_| doc.sharing);
+        let state = link.map(|l| l.state()).unwrap_or_default();
+        let expires_in = link.and_then(|l| l.code_expires_in());
+        CollaborationState {
+            sharing: doc.sharing,
+            // Not worked out yet (#949).
+            addresses: Vec::new(),
+            error: state.problem,
+            // For this computer's own screen: `guest_message` withholds the whole message.
+            code: state.code.zip(expires_in).map(|(code, left)| JoinCode {
+                code,
+                expires_in: u32::try_from(left.as_secs()).unwrap_or(u32::MAX),
+            }),
+            guests,
+        }
+    }
+}

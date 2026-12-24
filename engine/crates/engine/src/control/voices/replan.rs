@@ -29,6 +29,53 @@ pub(super) struct Here {
     stop: bool,
 }
 
+/// Where a voice was paused: the point, and the plan it played then (device frames at `rate`).
+/// Its cue's end moved behind the point leaves nothing of the table, and a count lowered below
+/// the passes played forgets them, so an edit undone while paused could not be followed from
+/// the table: every edit until the resume is planned from here.
+#[derive(Clone, Debug)]
+pub(super) struct Frozen {
+    at: Here,
+    planned: Planned,
+    rate: u32,
+    speed: Option<Speed>,
+}
+
+impl VoiceRec {
+    /// Keeps where it is paused, before the first edit since the pause is carried out.
+    pub(super) fn freeze(&mut self, now: SampleTime) {
+        if self.frozen.is_some() || self.wish.is_some() || self.line.is_some() {
+            return;
+        }
+        let (at, rate) = match (&self.phase, &self.rest) {
+            (Phase::Playing, _) if self.paused_at.is_some() && !self.retired => {
+                let pos = self.position(now.max(self.start_at)).unwrap_or(self.offset);
+                let point = self.table_point(pos.saturating_sub(self.offset));
+                let at = here(&self.table, &self.cuts, self.devamp_stop, point);
+                (at, self.scale.local_rate())
+            }
+            (Phase::Waiting { paused: true, .. }, Some((rest, rate))) if self.relocated => {
+                (here(rest, &[], false, 0), *rate)
+            }
+            _ => return,
+        };
+        if let (Some(at), Some(planned)) = (at, self.planned.as_deref()) {
+            self.frozen = Some(Box::new(Frozen {
+                at,
+                planned: planned.clone(),
+                rate,
+                speed: self.speed,
+            }));
+        }
+    }
+
+    /// Where it was paused, if that still holds at its rate `local` and its speed.
+    fn frozen_at(&self, local: u32) -> Option<&Frozen> {
+        let f = self.frozen.as_deref()?;
+        (f.rate == local && f.speed == self.speed && self.wish.is_none()).then_some(f)
+    }
+}
+
 fn plays_of(s: &Slice) -> Option<u64> {
     match s.plays {
         Plays::Times(n) => Some(u64::from(n)),
@@ -182,8 +229,14 @@ pub(super) fn replan_to(
     let top = openlab_audio::rescale(&top, master.get(), local, edited.frames_at(local));
     let pos = o.position(swap.max(o.start_at)).unwrap_or(o.offset);
     let played = pos.saturating_sub(o.offset);
-    let at = here(&o.table, &o.cuts, o.devamp_stop, o.table_point(played))?;
-    let (table, seam) = replan_at(&at, o.planned.as_deref(), &top, master, local)?;
+    let (at, planned) = match o.frozen_at(local) {
+        Some(f) => (f.at, Some(&f.planned)),
+        None => {
+            let at = here(&o.table, &o.cuts, o.devamp_stop, o.table_point(played))?;
+            (at, o.planned.as_deref())
+        }
+    };
+    let (table, seam) = replan_at(&at, planned, &top, master, local)?;
     Some(MovePlan {
         table,
         rate: local,
@@ -250,8 +303,11 @@ fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
     let master = env.rate;
     let top = edited.top(master).filter(|t| !t.is_empty())?;
     let top = openlab_audio::rescale(&top, master.get(), local, edited.frames_at(local));
-    let at = here(rest, &[], false, 0)?;
-    let (table, seam) = replan_at(&at, r.planned.as_deref(), &top, master, local)?;
+    let (at, planned) = match r.frozen_at(local) {
+        Some(f) => (f.at, Some(&f.planned)),
+        None => (here(rest, &[], false, 0)?, r.planned.as_deref()),
+    };
+    let (table, seam) = replan_at(&at, planned, &top, master, local)?;
     Some(MovePlan {
         table,
         rate: local,
@@ -282,7 +338,10 @@ fn edited_plan(o: &VoiceRec, env: &Env<'_>) -> Option<Planned> {
         return None;
     }
     let spec = plan_spec(&cue.kind)?;
-    if planned.same_slices(&spec) {
+    // Paused, a table an end moved earlier cut slices from is planned again too: the end may
+    // have moved back.
+    let cut = o.frozen.is_some() && planned.is_cut();
+    if planned.same_slices(&spec) && !cut {
         return None;
     }
     let edited = planned.edited(&spec);
@@ -342,12 +401,45 @@ pub(super) fn clear_of_seams(
     }
 }
 
+/// Whether playing voice `o`, with an edited plan of its cue to follow, plays the same frames by
+/// that plan as by its own for `frames` (master clock) after `at`: followed so much later, the
+/// edit is heard as if followed at `at`. Never while a Fade cue has its rate.
+pub(super) fn is_clear(o: &VoiceRec, at: SampleTime, frames: u64, env: &Env<'_>) -> bool {
+    if o.line.is_some() || o.wish.is_some() {
+        return false;
+    }
+    let frames = o.scale.local(frames);
+    match (replan_plan(o, at, env), move_plan(o, at)) {
+        (Some(new), Some(own)) => stretches(&new.table, frames) == stretches(&own.table, frames),
+        _ => false,
+    }
+}
+
+/// The stretches of the file (start and length) the first `frames` of `table` play.
+fn stretches(table: &[Slice], frames: u64) -> Vec<(u64, u64)> {
+    let mut left = frames;
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for s in table.iter().filter(|s| s.frames > 0) {
+        let mut plays = plays_of(s);
+        while left > 0 && plays != Some(0) {
+            let len = s.frames.min(left);
+            match out.last_mut() {
+                Some((start, n)) if *start + *n == s.start => *n += len,
+                _ => out.push((s.start, len)),
+            }
+            left -= len;
+            plays = plays.map(|n| n - 1);
+        }
+    }
+    out
+}
+
 /// The plan of a move of voice `o` on sample `swap`: its cue's edited plan when there is one
 /// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]); at the rate a
 /// Fade cue has its run at by then.
 pub(super) fn plan_move(o: &VoiceRec, swap: SampleTime, env: &Env<'_>) -> Option<MovePlan> {
     let plan = replan_plan(o, swap, env).or_else(|| move_plan(o, swap))?;
-    Some(plan.at_its_rate(o, swap))
+    Some(plan.at_its_rate(o, swap, o.scale))
 }
 
 impl Voices {
@@ -400,9 +492,11 @@ impl Voices {
             .collect();
         ids.sort_by_key(|id| id.0);
         for id in ids {
-            let Some(r) = self.recs.get(&id) else {
+            let Some(r) = self.recs.get_mut(&id) else {
                 continue;
             };
+            r.freeze(env.now);
+            let r = &*r;
             if !runs(r.cue, r.run) {
                 continue;
             }

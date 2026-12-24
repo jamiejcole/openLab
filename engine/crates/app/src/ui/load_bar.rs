@@ -100,7 +100,7 @@ impl State {
 /// changed.
 fn follow(view: &mut View<'_>) {
     let store = &view.doc.store;
-    let cue = store.playhead(view.win.list);
+    let cue = store.playhead(store.go_from(view.win.list));
     let bar = &mut view.win.load_bar;
     if cue != bar.cue {
         bar.about(cue);

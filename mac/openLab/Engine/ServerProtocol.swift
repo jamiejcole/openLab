@@ -49,11 +49,14 @@ enum WireBrokenReason: String, Hashable, Sendable, Codable, CaseIterable {
 }
 
 enum RuntimeChange: Sendable, Decodable {
-    case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?)
+    /// `tailing`: the cue's effects still sound after it ended, whatever its state is now (absent: false).
+    case cueState(cue: ModelID, state: WireCueState, reason: WireBrokenReason?, tailing: Bool)
     case problems(cue: ModelID, problems: [WireProblem])
     case groupWarning(group: ModelID, warning: Bool)
-    case playhead(list: ModelID, cue: ModelID?)
-    case preview(cue: ModelID, active: Bool)
+    /// `active`: the move made its list the one GO acts on (absent: false, the active list stays).
+    case playhead(list: ModelID, cue: ModelID?, active: Bool = false)
+    /// `fading`: a panic is fading it out, so it still sounds and can be previewed afresh.
+    case preview(cue: ModelID, active: Bool, fading: Bool = false)
     /// The cue was started since it was last reset (`true`) or a reset undid that: a played cue shows
     /// its second colour.
     case played(cue: ModelID, played: Bool)
@@ -66,6 +69,8 @@ enum RuntimeChange: Sendable, Decodable {
     case mediaDuration(CueMediaDuration)
     /// TRG-04: what a cue list following timecode reads now.
     case timecodeInput(TimecodeInputStatus)
+    /// PB-09: the cue started or stopped running or previewing on the audition outputs.
+    case auditioning(cue: ModelID, active: Bool)
     case unknown(String)
 
     init(from decoder: Decoder) throws {
@@ -74,7 +79,8 @@ enum RuntimeChange: Sendable, Decodable {
         case "cue_state":
             self = .cueState(
                 cue: try c.decode(ModelID.self, forKey: "cue"), state: try c.decode(WireCueState.self, forKey: "state"),
-                reason: try c.decodeIfPresent(WireBrokenReason.self, forKey: "reason"))
+                reason: try c.decodeIfPresent(WireBrokenReason.self, forKey: "reason"),
+                tailing: try c.decodeIfPresent(Bool.self, forKey: "tailing") ?? false)
         case "problems":
             self = .problems(
                 cue: try c.decode(ModelID.self, forKey: "cue"),
@@ -85,10 +91,12 @@ enum RuntimeChange: Sendable, Decodable {
         case "playhead":
             self = .playhead(
                 list: try c.decode(ModelID.self, forKey: "list"),
-                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
+                cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"),
+                active: try c.decodeIfPresent(Bool.self, forKey: "active") ?? false)
         case "preview":
             self = .preview(
-                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
+                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"),
+                fading: try c.decodeIfPresent(Bool.self, forKey: "fading") ?? false)
         case "played":
             self = .played(
                 cue: try c.decode(ModelID.self, forKey: "cue"), played: try c.decode(Bool.self, forKey: "played"))
@@ -104,6 +112,9 @@ enum RuntimeChange: Sendable, Decodable {
             self = .mediaDuration(try CueMediaDuration(from: decoder))
         case "timecode_input":
             self = .timecodeInput(try TimecodeInputStatus(from: decoder))
+        case "auditioning":
+            self = .auditioning(
+                cue: try c.decode(ModelID.self, forKey: "cue"), active: try c.decode(Bool.self, forKey: "active"))
         case let other:
             self = .unknown(other)
         }
@@ -152,6 +163,69 @@ struct CueStateEntry: Sendable, Decodable {
     let cue: ModelID
     let state: WireCueState
     let reason: WireBrokenReason?
+    /// As in the `cue_state` runtime change (absent: nil, false).
+    let tailing: Bool?
+}
+
+/// The effects this engine has, of sound (AUD-16) and of pictures (VID-10) (core's `EffectCatalogue`), sent in `welcome`: the only
+/// source of their parameters, ranges, units and defaults. Keys, never words to show.
+struct EffectCatalogue: Hashable, Sendable, Decodable {
+    let maxPerCue: Int
+    let maxPerOutput: Int
+    let kinds: [EffectSpec]
+    enum CodingKeys: String, CodingKey {
+        case kinds
+        case maxPerCue = "max_per_cue"
+        case maxPerOutput = "max_per_output"
+    }
+}
+
+/// One kind of effect (`eq`, `reverb`, `colour`, `key`, ...) with its parameters, in order.
+struct EffectSpec: Hashable, Sendable, Decodable {
+    let kind: String
+    /// What it works on: `sound` or `picture`.
+    let medium: String
+    let params: [EffectParam]
+}
+
+/// One parameter of an effect. A dot in `key` is a nested object in the stored `params`:
+/// `band_1.freq` is `params.band_1.freq`.
+struct EffectParam: Hashable, Sendable, Decodable {
+    enum Range: Hashable, Sendable {
+        case toggle(initial: Bool)
+        /// Any number from `min` to `max`.
+        case number(min: Double, max: Double, initial: Double, unit: String)
+        /// One of `values`, ascending.
+        case choice(values: [Double], initial: Double, unit: String)
+        /// A type this app does not know: the parameter is not offered.
+        case unknown(String)
+    }
+
+    let key: String
+    /// Numbers that share one are one control (`colour`: red, green, blue, drawn as a swatch).
+    let group: String?
+    var range: Range
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        func number(_ name: Key) throws -> Double { try c.decode(Double.self, forKey: name) }
+        func unit() throws -> String { try c.decode(String.self, forKey: "unit") }
+        key = try c.decode(String.self, forKey: "key")
+        group = try c.decodeIfPresent(String.self, forKey: "group")
+        switch try c.decode(String.self, forKey: "type") {
+        case "switch":
+            range = .toggle(initial: try c.decode(Bool.self, forKey: "default"))
+        case "number":
+            range = .number(
+                min: try number("min"), max: try number("max"), initial: try number("default"), unit: try unit())
+        case "choice":
+            range = .choice(
+                values: try c.decode([Double].self, forKey: "values"), initial: try number("default"),
+                unit: try unit())
+        case let other:
+            range = .unknown(other)
+        }
+    }
 }
 
 struct CueProblems: Sendable, Decodable {
@@ -178,7 +252,11 @@ struct Snapshot: Sendable, Decodable {
     var problems: [CueProblems]
     var groupWarnings: [ModelID]
     var playheads: [PlayheadEntry]
+    /// The list GO acts on (absent: the first that is not a cart).
+    var activeList: ModelID?
     var previewing: [ModelID]
+    /// Those of `previewing` a panic is fading out (absent: none).
+    var previewsFading: [ModelID]?
     /// Cues started since they were last reset (absent: none).
     var played: [ModelID]?
     /// Each Playlist group's next child (absent: none).
@@ -186,10 +264,14 @@ struct Snapshot: Sendable, Decodable {
     var warnings: [WireWarning]
     /// Absent (none known): nil.
     var mediaDurations: [CueMediaDuration]?
+    /// Cues on the audition outputs (PB-09; absent: none).
+    var auditioning: [ModelID]?
     enum CodingKeys: String, CodingKey {
-        case revision, document, workspace, problems, playheads, previewing, played, warnings
+        case revision, document, workspace, problems, playheads, previewing, played, warnings, auditioning
         case runtimeSeq = "runtime_seq"
+        case previewsFading = "previews_fading"
         case cueStates = "cue_states"
+        case activeList = "active_list"
         case groupWarnings = "group_warnings"
         case playlistNext = "playlist_next"
         case mediaDurations = "media_durations"
@@ -298,6 +380,8 @@ struct ErrorCode: Hashable, Sendable, Codable, ExpressibleByStringLiteral, Custo
     static let noWorkspace: ErrorCode = "no_workspace"
     static let unsavedChanges: ErrorCode = "unsaved_changes"
     static let io: ErrorCode = "io"
+    /// A template of that name is there already.
+    static let alreadyExists: ErrorCode = "already_exists"
     static let badShowFile: ErrorCode = "bad_show_file"
     /// A show file saved by a newer openLab: not opened, not damaged.
     static let showFileTooNew: ErrorCode = "show_file_too_new"
@@ -311,9 +395,39 @@ struct ErrorCode: Hashable, Sendable, Codable, ExpressibleByStringLiteral, Custo
     static let qlabTooNew: ErrorCode = "qlab_too_new"
 }
 
+/// Collaboration (NET-06).
+extension ErrorCode {
+    // What a guest sent is refused by the show computer.
+    /// Only the show computer may do it, whatever the guest's rights.
+    static let hostOnly: ErrorCode = "host_only"
+    /// No View right, or the show is not shared; also an answer to `joinShow`.
+    static let noAccess: ErrorCode = "no_access"
+    static let needsEdit: ErrorCode = "needs_edit"
+    static let needsControl: ErrorCode = "needs_control"
+    static let showModeViewOnly: ErrorCode = "show_mode_view_only"
+    /// A start or playhead move took over a second to arrive.
+    static let tooLate: ErrorCode = "too_late"
+    static let fileOutsideShow: ErrorCode = "file_outside_show"
+    // `joinShow` is refused.
+    static let hostUnreachable: ErrorCode = "host_unreachable"
+    static let wrongCode: ErrorCode = "wrong_code"
+    static let codeNeeded: ErrorCode = "code_needed"
+    /// Too many wrong codes: wait and try again.
+    static let joinLocked: ErrorCode = "join_locked"
+    /// Another computer than the one joined before answers at that address.
+    static let hostChanged: ErrorCode = "host_changed"
+    /// The other computer has another openLab version (`ErrorBody.version`).
+    static let otherVersion: ErrorCode = "other_version"
+    /// The link dropped before the show computer answered: it may have been done or not. (Down
+    /// already, what was asked is `hostUnreachable`: not sent.)
+    static let outcomeUnknown: ErrorCode = "outcome_unknown"
+}
+
 struct ErrorBody: Hashable, Sendable, Decodable {
     let code: ErrorCode
     let message: String
+    /// With `otherVersion`: the openLab version of the other computer.
+    var version: String? = nil
 }
 
 /// One patch's place on this machine; nil `mapping`: never mapped, or cleared.
@@ -515,6 +629,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var panicked: Bool = false
     /// Its monitor window is open (absent: false).
     var monitor: Bool = false
+    /// The window its pictures are auditioned in is open (absent: false).
+    var auditionWindow = false
     /// The regions whose test grid shows (absent: none).
     var grids: [ModelID] = []
     /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
@@ -528,7 +644,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
 
     init(
         stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
-        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false,
+        auditionWindow: Bool = false
     ) {
         self.stage = stage
         self.panicked = panicked
@@ -538,10 +655,12 @@ struct StageEntry: Hashable, Sendable, Decodable {
         self.gridBlendsOff = gridBlendsOff
         self.maskProblem = maskProblem
         self.maskMissing = maskMissing
+        self.auditionWindow = auditionWindow
     }
 
     private enum CodingKeys: String, CodingKey {
         case stage, panicked, monitor, grids
+        case auditionWindow = "audition_window"
         case gridShade = "grid_shade"
         case gridBlendsOff = "grid_blends_off"
         case maskProblem = "mask_problem"
@@ -553,6 +672,7 @@ struct StageEntry: Hashable, Sendable, Decodable {
         stage = try c.decode(ModelID.self, forKey: .stage)
         panicked = try c.decodeIfPresent(Bool.self, forKey: .panicked) ?? false
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
+        auditionWindow = try c.decodeIfPresent(Bool.self, forKey: .auditionWindow) ?? false
         grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
         gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
         gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false
@@ -747,6 +867,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     let networkOutputDisabled: Bool
     /// The timecode output override is on: Timecode cues run but send no LTC.
     let timecodeOutputDisabled: Bool
+    /// The timecode input override is on: incoming LTC and MTC act on nothing.
+    let timecodeInputDisabled: Bool
     /// The MIDI overrides on (all off when absent).
     let midiOverrides: MidiOverrides
     enum CodingKeys: String, CodingKey {
@@ -757,6 +879,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case logSeq = "log_seq"
         case networkOutputDisabled = "network_output_disabled"
         case timecodeOutputDisabled = "timecode_output_disabled"
+        case timecodeInputDisabled = "timecode_input_disabled"
         case midiOverrides = "midi_overrides"
     }
 
@@ -772,6 +895,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         logSeq = try c.decodeIfPresent(UInt64.self, forKey: .logSeq) ?? 0
         networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
         timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
+        timecodeInputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeInputDisabled) ?? false
         midiOverrides = try c.decodeIfPresent(MidiOverrides.self, forKey: .midiOverrides) ?? MidiOverrides()
     }
 }
@@ -809,6 +933,12 @@ struct RelinkResult: Hashable, Sendable {
     let capped: Bool
     /// Missing stage masks: every one for a preview, those left for a relink.
     var masks: [MaskMatch] = []
+}
+
+/// One template in the Templates folder; `valid` false: it can only be renamed or deleted.
+struct TemplateEntry: Hashable, Sendable, Decodable {
+    let name: String
+    let valid: Bool
 }
 
 struct RecoveryEntryInfo: Hashable, Sendable, Decodable {
@@ -1070,6 +1200,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     case relink(RelinkResult)
     case recoveryOffer(path: String, workspaceName: String, modifiedMs: Int64)
     case recoveryEntries([RecoveryEntryInfo])
+    /// `listTemplates`: by name, without the built-in blank one. `defaultName` nil: blank.
+    case templates([TemplateEntry], defaultName: String?, folder: String, warning: String?)
     /// `inspectQlab`: what a QLab workspace converts to.
     case qlabReport(QlabReport)
     /// `seq`: the number of the newest record when it was answered (0: none, or an older engine).
@@ -1087,6 +1219,15 @@ enum ResultData: Sendable, Equatable, Decodable {
     /// A transport action's answer: the workspace's runtime `seq` once it was handled; a client
     /// that has applied that `seq` has seen every change the action made.
     case transport(seq: UInt64)
+    /// The same for a `panic` or a `hotkey`, of every open workspace. Of two actions in one, the one with the
+    /// higher `seq` was carried out later, in whatever order the answers come.
+    case acted([DocSeq])
+    /// NET-06: who may join the workspace from another computer.
+    case collaboration(CollaborationState)
+    /// `joinShow` reached a computer sharing several shows, and joined none: ask again with one.
+    case sharedShows([SharedShow])
+    /// The computers whose shows this one has joined, the latest first.
+    case hosts([CollabHost])
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
@@ -1140,6 +1281,12 @@ enum ResultData: Sendable, Equatable, Decodable {
                 workspaceName: try c.decode(String.self, forKey: "workspace_name"),
                 modifiedMs: try c.decode(Int64.self, forKey: "modified_ms"))
         case "recovery_entries": self = .recoveryEntries(try c.decode([RecoveryEntryInfo].self, forKey: "entries"))
+        case "templates":
+            self = .templates(
+                try c.decode([TemplateEntry].self, forKey: "templates"),
+                defaultName: try c.decodeIfPresent(String.self, forKey: "default"),
+                folder: try c.decode(String.self, forKey: "folder"),
+                warning: try c.decodeIfPresent(String.self, forKey: "warning"))
         case "qlab_report": self = .qlabReport(try QlabReport(from: decoder))
         case "log_tail":
             self = .logTail(
@@ -1158,7 +1305,11 @@ enum ResultData: Sendable, Equatable, Decodable {
                 routes: try c.decode([RouteEntry].self, forKey: "routes"),
                 stages: try c.decode([StageEntry].self, forKey: "stages"))
         case "sequence_span": self = .sequenceSpan(try c.decodeIfPresent(Double.self, forKey: "span"))
+        case "acted": self = .acted(try c.decode([DocSeq].self, forKey: "docs"))
         case "transport": self = .transport(seq: try c.decode(UInt64.self, forKey: "seq"))
+        case "collaboration": self = .collaboration(try CollaborationState(from: decoder))
+        case "shared_shows": self = .sharedShows(try c.decode([SharedShow].self, forKey: "shows"))
+        case "hosts": self = .hosts(try c.decode([CollabHost].self, forKey: "hosts"))
         #if DEBUG
             case "stage_probe":
                 self = .stageProbe(
@@ -1223,19 +1374,30 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
     /// The hash the engine names this doc's autosave by (a `recovery_entries` entry's
     /// `path_hash`); nil for a doc never saved, or from an engine that does not send it.
     let pathHash: String?
+    /// Never saved and made from a template: no show file holds what is in it, dirty or not.
+    let fromTemplate: Bool
+    /// NET-06: the show computer's name, for a workspace that is another computer's; nil: ours.
+    let host: String?
     enum CodingKeys: String, CodingKey {
-        case doc, name, path, dirty
+        case doc, name, path, dirty, host
         case workspaceId = "workspace_id"
         case pathHash = "path_hash"
+        case fromTemplate = "from_template"
     }
 
-    init(doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil) {
+    init(
+        doc: ModelID, workspaceId: ModelID, name: String, path: String?, dirty: Bool, pathHash: String? = nil,
+        fromTemplate: Bool = false,
+        host: String? = nil
+    ) {
         self.doc = doc
         self.workspaceId = workspaceId
         self.name = Self.shownName(stored: name, path: path)
         self.path = path
         self.dirty = dirty
         self.pathHash = pathHash
+        self.fromTemplate = fromTemplate
+        self.host = host
     }
 
     /// The name the app shows (window title, prompts, lists): a saved workspace is named after its
@@ -1255,6 +1417,8 @@ struct WorkspaceInfo: Hashable, Sendable, Decodable {
         name = Self.shownName(stored: stored, path: path)
         dirty = try c.decode(Bool.self, forKey: .dirty)
         pathHash = try c.decodeIfPresent(String.self, forKey: .pathHash)
+        fromTemplate = try c.decodeIfPresent(Bool.self, forKey: .fromTemplate) ?? false
+        host = try c.decodeIfPresent(String.self, forKey: .host)
     }
 }
 
@@ -1282,7 +1446,8 @@ enum Outcome: Sendable {
 }
 
 enum ServerMessage: Sendable, Decodable {
-    case welcome(protocolVersion: UInt32, snapshot: Snapshot)
+    /// `effects`: the audio effects this engine has (nil from an engine without any).
+    case welcome(protocolVersion: UInt32, snapshot: Snapshot, effects: EffectCatalogue?)
     case snapshot(Snapshot)
     case modelChanged(revision: UInt64, upserts: [Upsert], deletes: [Delete])
     case document(DocumentState)
@@ -1321,6 +1486,10 @@ enum ServerMessage: Sendable, Decodable {
     case inputDevices([InputDeviceEntry], access: MicrophoneAccess)
     /// AUD-14: the start of a `waveform` answer, sent while its file is still being read.
     case waveformPartial(WaveformPartial)
+    /// NET-06: who may join this workspace from another computer changed.
+    case collaboration(CollaborationState)
+    /// NET-06: this workspace is another computer's: what we may do in it and how the link is.
+    case remoteShow(RemoteShowState)
     /// A `type` this client does not know: logged and dropped by the client.
     case unknown(type: String)
 
@@ -1331,7 +1500,9 @@ enum ServerMessage: Sendable, Decodable {
         switch type {
         case "welcome":
             if c.contains("snapshot") {
-                self = .welcome(protocolVersion: try d("protocol_version"), snapshot: try d("snapshot"))
+                self = .welcome(
+                    protocolVersion: try d("protocol_version"), snapshot: try d("snapshot"),
+                    effects: try c.decodeIfPresent(EffectCatalogue.self, forKey: "effects"))
             } else {
                 self = .appWelcome(protocolVersion: try d("protocol_version"), workspaces: try d("workspaces"))
             }
@@ -1372,6 +1543,8 @@ enum ServerMessage: Sendable, Decodable {
         case "midi_devices": self = .midiDevices(inputs: try d("inputs"), outputs: try d("outputs"))
         case "input_devices": self = .inputDevices(try d("devices"), access: try d("access"))
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
+        case "collaboration": self = .collaboration(try d("state"))
+        case "remote_show": self = .remoteShow(try d("state"))
         default: self = .unknown(type: type)
         }
     }

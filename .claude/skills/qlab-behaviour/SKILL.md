@@ -15,7 +15,7 @@ This skill is the only store of QLab decisions. Every user answer is here: **nev
 ## Row format
 `Q<id> | decision | source` one line, under 500 characters. Ids are stable: never renumber; cite a row by its id.
 - `Q<n>`: numbered decision. `Q<n>b`: a second row that once shared an id. `C-<x>`: a check the user ran in QLab 5.5.3 on 2026-10-27 (a verdict "different" meant openLab changed to follow QLab).
-- Source: `user <date>` (the user answered or confirmed), `manual p.N` or `manual: <web page>` (documentation settles it), `assumed` (no user answer; optional date).
+- Source: `user <date>` (the user answered or confirmed), `manual p.N` or `manual: <web page>` (documentation settles it), `assumed` (no user answer; optional date), `orchestrator <date>, told to the user` (the orchestrator chose and said so; the user did not decide it).
 - `assumed (asked <date>, unanswered)`: the user was asked and did not answer. Proceed on the row; do not ask again unless the code contradicts it.
 - A row holding a deviation says so: "deliberate deviation" with the user decision (Q16).
 
@@ -32,9 +32,9 @@ This skill is the only store of QLab decisions. Every user answer is here: **nev
 - Safety exceptions are deliberate and marked: a Fade does not stop its target when an edit takes it over (Q23); white-space-only level boxes are no change (Q103); hung disks give up after 5 s (Q44).
 
 ## Reference files (read the one for your subsystem)
-- `references/engine-cues.md`: cue, group, playlist, pause, panic, fade, devamp, preview, trigger, timecode input (Q1609 to Q1622), undo-while-playing semantics and their check-page answers (C-G, C-D, C-F, C-P, C-S, C-V). Read for any `crates/core` cue-engine or control-thread change.
-- `references/osc-workspaces.md`: OSC addressing and replies, several open workspaces, `/updates`, Network cues and patches, output override, MIDI (Q1520 to Q1532, Q1560 to Q1565). Read for `osc`, Network-cue or MIDI work.
-- `references/levels-patches.md`: level limits, global master, level boxes, patch changes and clearing, routing matrix, loop/trim floors, video stages and clock, Mic cue inputs (Q1600 to Q1608). Read for levels, patches, Audio-cue routing, Mic cues and video outputs.
+- `references/engine-cues.md`: cue, group, playlist, pause, panic, fade, devamp, preview, trigger, timecode input and its override (Q1609 to Q1622, Q1661, Q1662), undo-while-playing semantics and their check-page answers (C-G, C-D, C-F, C-P, C-S, C-V). Read for any `crates/core` cue-engine or control-thread change.
+- `references/osc-workspaces.md`: OSC addressing and replies, several open workspaces, `/updates`, Network cues and patches, output override, MIDI (Q1520 to Q1532, Q1560 to Q1565), the override addresses (Q1665 to Q1669, Q1793, Q1794), collaboration in the apps (Q1820 to Q1829). Read for `osc`, Network-cue, MIDI or collaboration work.
+- `references/levels-patches.md`: level limits, global master, level boxes, patch changes and clearing, routing matrix, loop/trim floors, video stages and clock, Mic cue inputs (Q1600 to Q1608), effects on patch outputs (Q1840 to Q1857). Read for levels, patches, Audio-cue routing, Mic cues and video outputs.
 - `references/files-modes.md`: name limits, Show Mode saving, autosave and recovery, restore at launch, file references, missing/hung media, device unplug. Read for persistence, media and launch work.
 - `references/windows-app.md`: where the Windows app cannot or need not do as the Mac app does. Read for `engine/crates/app`.
 - `references/mac-ui.md`: keys and hotkeys, playhead/selection/typing focus policy, cue list columns, inspector and notes, Show Mode layout, window frames. Read for any `mac/` change.

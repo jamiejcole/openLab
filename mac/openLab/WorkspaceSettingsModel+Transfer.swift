@@ -39,6 +39,24 @@ extension WorkspaceSettingsModel {
 
     // MARK: Import
 
+    /// `map` less each action's default key that is a cue's hotkey in `model` and that the action does not
+    /// have now: the cue keeps it and the action gets none, as when a show without that key is opened. The
+    /// engine refuses the whole step for one such key. A key the map gives an action of its own choice is
+    /// left for the engine to refuse with its reason. `left`: how many actions got none.
+    static func keyMapBesideCues(_ map: JSONValue, _ model: WorkspaceModel) -> (map: JSONValue, left: Int) {
+        let cues = Set(model.storedCueHotkeys.map(\.chord))
+        var out = map
+        var left = 0
+        for key in WorkspaceKey.allCases {
+            guard let chord = map[key.rawValue].flatMap(KeyChord.init(hotkey:)), chord == key.defaultChord,
+                cues.contains(chord), model.hotkey(key).flatMap(KeyChord.init(hotkey:)) != chord
+            else { continue }
+            out.set(key.rawValue, .null)
+            left += 1
+        }
+        return (out, left)
+    }
+
     /// Every id a cue names as its patch or destination, at any depth.
     static func idsInUse(_ model: WorkspaceModel) -> Set<String> {
         var used = Set<String>()
@@ -76,7 +94,10 @@ extension WorkspaceSettingsModel {
             for key in group.settingKeys {
                 guard let value = file.settings[key] else { continue }
                 switch key {
-                case "hotkeys": plan.commands.append(.setKeyMap(value))
+                case "hotkeys":
+                    let (map, left) = Self.keyMapBesideCues(value, model)
+                    plan.commands.append(.setKeyMap(map))
+                    if left > 0 { plan.notes.append(String(format: loc("settings.transfer.keysLeft"), left)) }
                 case "osc_access":
                     plan.commands += Self.oscCommands(value, now: OscAccessTable(settings: model.settings))
                 case "osc_port", "osc_text_port": break

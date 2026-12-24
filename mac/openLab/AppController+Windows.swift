@@ -18,26 +18,33 @@ extension AppController {
                 guard let self, let store else { return }
                 Task { await self.closeWorkspace(store) }
             }
-            wc.onGo = { [weak self, weak wc] in Task { await self?.go(store, list: wc?.cueList) } }
-            wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }
-            wc.onResumeAll = { [weak self] in Task { await self?.run(.resumeAll, on: store) } }
-            wc.onPanic = { [weak self] in Task { _ = await self?.panicAll() } }
-            wc.onResetAll = { [weak self] in Task { await self?.run(.resetAll, on: store) } }
+            wc.onGo = { [weak self, weak wc] in
+                // The button fires the list the GO area names, wherever the keys are.
+                self?.go(store, list: wc?.cueList, target: wc?.standbyList)
+            }
+            wc.onPauseAll = { [weak self] in self?.run(.pauseAll, on: store) }
+            wc.onResumeAll = { [weak self] in self?.run(.resumeAll, on: store) }
+            wc.onPanic = { [weak self] in self?.panicNow(and: store) }
+            wc.onResetAll = { [weak self] in self?.run(.resetAll, on: store) }
             wc.onCommand = { [weak self, weak wc] command, cues in
-                Task { await self?.perform(command, on: wc, cues: cues, list: wc?.cueList) }
+                self?.perform(command, on: wc, cues: cues, list: wc?.cueList)
             }
             wc.onListWindowCommand = { [weak self, weak wc] command, cues, list in
-                Task { await self?.perform(command, on: wc, cues: cues, list: list) }
+                self?.perform(command, on: wc, cues: cues, list: list)
             }
-            wc.onCueAction = { [weak self] action in Task { await self?.run(action, on: store) } }
+            wc.onCueAction = { [weak self] action in self?.run(action, on: store) }
+            wc.inspector.onSend = { [weak self] action, text in self?.run(action, on: store, after: text) }
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }
+            wc.onShowModeStarted = { [weak self, weak wc] in wc.map { self?.templates.showModeStarted(in: $0) } }
+            wc.onManageTemplates = { [weak self] in self?.templates.showManage() }
+            wc.onShowTemplates = { [weak self] in self?.templates.settingsPageShown() }
             wc.keyWindow = { [weak self] in self?.keyWindow() }
             wc.showElsewhere = { [weak self, weak wc] in
                 self?.controllers.values.contains { $0 !== wc && $0.isShowMode } ?? false
             }
             wc.otherWorkspaces = { [weak self, weak wc] in
                 guard let self else { return [] }
-                return self.allWindows.filter { $0 !== wc }.map {
+                return self.allWindows.filter { $0 !== wc && !$0.store.isRemote }.map {
                     SettingsSource(name: $0.workspaceName, store: $0.store)
                 }
             }
@@ -48,7 +55,8 @@ extension AppController {
             editedSubs[ObjectIdentifier(store)] = store.$document.sink { [weak wc] document in
                 if let document { MainActor.assumeIsolated { wc?.window?.isDocumentEdited = document.dirty } }
             }
-            watchOverride(of: store)
+            if !store.isRemote { watchOverride(of: store) }
+            watchSharing(of: store)
             watchTimecode(of: store)
             wc.onShowTimecodeStatus = { [weak self] in self?.showTimecodeStatus() }
             // Hotkey warnings are logged when the settings arrive, not at the first key press.
@@ -62,7 +70,11 @@ extension AppController {
             }
             let doc = session.doc(of: store)
             let listed = session.workspaces.first { $0.doc == doc }
-            if let listed { wc.workspaceName = listed.name }
+            if let listed {
+                wc.workspaceName = listed.name
+            } else if store.isRemote, let doc, store.model != nil {
+                wc.workspaceName = session.info(of: store, doc: doc).name
+            }
             // The path of a file just opened is known before the engine's list names it: the layout
             // is applied now, before the window is shown, so it never jumps under the operator.
             if let path = doc.flatMap({ session.takeOpenedPath($0) }) ?? listed?.path, let defaults = layoutDefaults {
@@ -72,14 +84,15 @@ extension AppController {
                 if let size = EngineMode.testWindowSize() { wc.placeForTest(size) }
             #endif
             show(wc)
-            if !previousRunAnnounced {
+            if !previousRunAnnounced, !store.isRemote {
                 previousRunAnnounced = true
                 Task { await announcePreviousRun(on: store) }
             }
         }
         let liveIDs = Set(live.map(ObjectIdentifier.init))
         for id in controllers.keys where !liveIDs.contains(id) { dropWindow(id) }
-        backstop.follow(live, waiting: Set(session.detached.map { ObjectIdentifier($0.store) }))
+        // Another computer's stages are on its own displays: nothing here stands in for them.
+        backstop.follow(live.filter { !$0.isRemote }, waiting: Set(session.detached.map { ObjectIdentifier($0.store) }))
         showLauncherIfNoWindows()
     }
 
@@ -91,7 +104,9 @@ extension AppController {
         editedSubs[id] = nil
         statusSubs[id] = nil
         timecodeSubs[id] = nil
+        sharingSubs[id] = nil
         mediaCopyFollowers[id] = nil
+        templates.workspaceClosed(wc)
         wc.window?.close()
         syncOverridePanel()
         syncTimecodeStatus()
@@ -118,6 +133,11 @@ extension AppController {
 
     private func show(_ wc: WorkspaceWindowController) {
         guard let window = wc.window else { return }
+        // A show on another computer that arrives while one here is in Show Mode takes no keys from it.
+        if wc.store.isRemote, controllers.values.contains(where: { $0 !== wc && $0.isShowMode && !$0.store.isRemote }) {
+            window.orderBack(nil)
+            return
+        }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
         launcher.window?.orderOut(nil)
@@ -137,6 +157,7 @@ extension AppController {
         launcher.clearMissingNotice()
         reloadLauncher()
         launcher.window?.makeKeyAndOrderFront(nil)
+        Task { await templates.refresh() }
     }
 
     /// Dock click with nothing on screen: bring back a minimised workspace, else the launcher.
@@ -153,7 +174,9 @@ extension AppController {
         openCueWaits = [:]
         for wc in controllers.values { wc.window?.close() }
         launcher.window?.close()
+        existingConnectWindow?.window?.close()
         overrides.panel?.close()
+        templates.closeAll()
     }
 
     /// A click on the app's black over a stage's display: the app comes forward and the frontmost
@@ -168,12 +191,13 @@ extension AppController {
 
     // MARK: Front-window routing
 
+    /// The workspace whose window has the keys, or a popover on it. A sheet keeps its keys.
     var frontController: WorkspaceWindowController? {
-        guard let key = keyWindow() else { return nil }
-        return controllers.values.first { $0.ownsKeys(of: key) }
+        guard let windows = keyWindow()?.withHosts(sheets: false) else { return nil }
+        return controllers.values.first { wc in windows.contains { wc.ownsKeys(of: $0) } }
     }
 
-    /// The workspace whose window or settings window (or a stage or route editor of it) is key:
+    /// The workspace whose window (an effect's included) or settings window (or a stage or route editor of it) is key:
     /// Edit > Undo and Redo act on its edits, so a change made in the settings window is undone
     /// from there.
     var undoController: WorkspaceWindowController? {
@@ -198,7 +222,9 @@ extension AppController {
     /// The front workspace's file, when it was saved. Not looked at: this runs in menu validation,
     /// which AppKit does on most key presses, and a stat on a stalled share would hold up GO and Esc.
     private var frontWorkspaceURL: URL? {
-        frontController?.store.document?.path.map { URL(fileURLWithPath: $0) }
+        // Another computer's file is not here.
+        guard let store = frontController?.store, !store.isRemote else { return nil }
+        return store.document?.path.map { URL(fileURLWithPath: $0) }
     }
 
     var canShowFrontWorkspaceInFinder: Bool { frontWorkspaceURL != nil }

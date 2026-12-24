@@ -14,7 +14,7 @@ final class VideoCueTests: XCTestCase {
     var engine: TestEngine!
     var doc: ModelID = "none"
     var folder: URL!
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
 
     // The Video test show (mac/TestShows/Video): stages and cues.
@@ -118,7 +118,7 @@ final class VideoCueTests: XCTestCase {
     }
 
     func perform(_ command: TransportCommand, on cue: ModelID) async throws {
-        await app.perform(command, on: wc, cues: [cue])
+        await app.perform(command, on: wc, cues: [cue]).value
         await sync()
         try await play(0)
     }
@@ -1192,8 +1192,8 @@ final class VideoCueTests: XCTestCase {
 
     // MARK: Flow 6: tabs and icon
 
-    /// A Video cue's inspector has Basics, Triggers, I/O, Geometry and Time & Loops; several selected keep I/O, the stage
-    /// they share shown and set on all; the row draws the Video drawing.
+    /// A Video cue's inspector has Basics, Triggers, I/O, Geometry, Time & Loops and Video FX; several selected keep
+    /// I/O, the stage they share shown and set on all; the row draws the Video drawing.
     func testAVideoCueShowsBasicsTriggersIOGeometryAndTimeLoopsTabsAndItsKindIconInTheList() async throws {
         try await openVideoShow()
         click(Self.movie)
@@ -1201,7 +1201,7 @@ final class VideoCueTests: XCTestCase {
         await soon { inspector.cue?.id == Self.movie }
         XCTAssertEqual(
             inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "geometry", "timeLoops"])
+            ["basics", "triggers", "io", "geometry", "timeLoops", "videoFx"])
         XCTAssertEqual(Icon.drawing(shownBy: inspector.kindIcon.image), .kindVideo)
         for id in [Self.movie, Self.still, Self.empty, Self.long] {
             XCTAssertEqual(Icon.drawing(shownBy: cueCell(id, "status")?.images[4].image), .kindVideo, "\(id)")
@@ -1319,7 +1319,7 @@ final class VideoCueTests: XCTestCase {
         XCTAssertTrue(try previewMenuItem(Self.still).isEnabled, "the row menu's Preview")
         let before = await shownFrame()
         XCTAssertNil(before, "nothing on the stage yet")
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         await soon("the stage shows the still") { await self.shownFrame() == 0 }
         XCTAssertTrue(store.previewing.contains(Self.still))
         XCTAssertNotEqual(status(Self.still), loc("cue.state.running"), "a preview is no run")
@@ -1341,7 +1341,7 @@ final class VideoCueTests: XCTestCase {
         click(Self.movie)
         await soon("Preview is enabled") { self.wc.inspector.timeLoops.previewButton.isEnabled }
         XCTAssertTrue(try previewMenuItem(Self.movie).isEnabled)
-        await app.perform(.previewSelected)
+        await app.perform(.previewSelected).value
         await soon("previewing") { self.store.previewing.contains(Self.movie) }
         try await play(1.0)
         let frame = await shownFrame()

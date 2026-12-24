@@ -38,7 +38,7 @@ final class WorkspaceKeyMapTests: XCTestCase {
     }
 
     func testTheSnapshotDecodesTheSelectedCueKeys() throws {
-        guard case .welcome(_, let snap) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
+        guard case .welcome(_, let snap, _) = try ServerMessage.decode(try Fixtures.text("server", "welcome")) else {
             return XCTFail("welcome")
         }
         let ws = snap.workspace
@@ -274,12 +274,13 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
-    /// the edit keys, the target-type key and the rest: all of the engine's 17) has a row that can be
-    /// given a key.
+    /// the edit keys, the target-type key, the audition keys and the rest: all of the engine's) has a row that
+    /// can be given a key.
     func testEveryActionHasARowThatTakesAKey() async throws {
-        let free = Array("1234567890abghijk")
-        XCTAssertEqual(free.count, WorkspaceKey.allCases.count)
-        for (action, ch) in zip(WorkspaceKey.allCases, free) {
+        let free = Array("1234567890abghijkmu")
+        XCTAssertEqual(free.count, WorkspaceKey.listed.count)
+        XCTAssertEqual(Set(WorkspaceKey.listed), Set(WorkspaceKey.allCases))
+        for (action, ch) in zip(WorkspaceKey.listed, free) {
             let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
             XCTAssertNotNil(sc.keyClearButtons[action])
             capture.performClick(nil)
@@ -304,7 +305,7 @@ final class KeyMapPageTests: XCTestCase {
         ] {
             XCTAssertFalse(words.contains(loc(removed)), "\(removed) has no row")
         }
-        XCTAssertEqual(sc.keyFields.count, WorkspaceKey.allCases.count)
+        XCTAssertEqual(sc.keyFields.count, WorkspaceKey.listed.count)
         for line in [
             ("settings.keys.escOnce", "settings.keys.panicAll"), ("settings.keys.escTwice", "settings.keys.stopAll"),
         ] {

@@ -1,0 +1,12 @@
+{
+  "type": "result",
+  "id": 3,
+  "ok": {
+    "data": {
+      "type": "collaboration",
+      "sharing": true,
+      "error": "port 53100 is in use",
+      "guests": []
+    }
+  }
+}

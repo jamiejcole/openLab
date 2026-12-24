@@ -21,9 +21,11 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::audition::{AuditionRow, silence_missing};
 use crate::cart::CartGrid;
-use crate::command::{Command, CommandError, Inverse, Position};
-use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
+use crate::command::{Command, CommandError, EffectEdit, Inverse, Position, edited_effects};
+use crate::cue::{CueKind, Hotkey, LevelLimits, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
+use crate::effects::{EffectIssue, Effects, OutputChain};
 use crate::mic::{InputDevice, InputPatch, MAX_INPUT_PATCHES, input_device_problem};
 use crate::midi::{MAX_MIDI_PATCHES, MidiPatch, midi_device_problem};
 use crate::model::{
@@ -34,7 +36,8 @@ use crate::model::{
 use crate::model::{InputPatchId, MidiPatchId, RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
 use crate::validate::{
-    host_problem, interface_problem, name_problem, patch_problems, settings_problems, visit,
+    IssueKind, ValidationIssue, host_problem, interface_problem, name_problem, patch_problems,
+    settings_problems, visit,
 };
 use crate::video::{
     MAX_REGIONS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGES, OutputRoute, Region, RegionProperty,
@@ -77,6 +80,8 @@ pub enum TransportKey {
     CycleContinue,
     ToggleFlag,
     CycleTargetType,
+    AuditionGo,
+    AuditionPreview,
 }
 
 /// One workspace setting. Each variant is the whole new value.
@@ -215,6 +220,10 @@ pub enum WorkspaceSetting {
         on: bool,
         cue: Option<CueId>,
     },
+    /// One row of the audition outputs (PB-09). A patch or stage it names must exist.
+    Audition {
+        row: AuditionRow,
+    },
 }
 
 /// The wire form of [`WorkspaceSetting::Hotkeys`]: every key present (`null` = no key) and no
@@ -258,6 +267,10 @@ struct StrictHotkeys {
     toggle_flag: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     cycle_target_type: Option<Hotkey>,
+    #[serde(deserialize_with = "required")]
+    audition_go: Option<Hotkey>,
+    #[serde(deserialize_with = "required")]
+    audition_preview: Option<Hotkey>,
 }
 
 /// A key that must be in the map, as a value or `null`. (Serde treats a missing `Option` field
@@ -288,6 +301,8 @@ fn strict_hotkeys<'de, D: serde::Deserializer<'de>>(
         cycle_continue: w.cycle_continue,
         toggle_flag: w.toggle_flag,
         cycle_target_type: w.cycle_target_type,
+        audition_go: w.audition_go,
+        audition_preview: w.audition_preview,
     }))
 }
 
@@ -388,6 +403,9 @@ impl WorkspaceSetting {
                 on: s.close_cue_on,
                 cue: s.close_cue,
             },
+            Self::Audition { row } => Self::Audition {
+                row: row.current(&s.audition),
+            },
         }
     }
 
@@ -426,6 +444,7 @@ impl WorkspaceSetting {
             Self::ToolboxOrder { value } => s.toolbox_order.clone_from(value),
             Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
             Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
+            Self::Audition { row } => row.write(&mut s.audition),
         }
     }
 
@@ -434,9 +453,24 @@ impl WorkspaceSetting {
         match (self, other) {
             (Self::Hotkey { key: a, .. }, Self::Hotkey { key: b, .. }) => a == b,
             (Self::OscControl { action: a, .. }, Self::OscControl { action: b, .. }) => a == b,
+            (Self::Audition { row: a }, Self::Audition { row: b }) => a.name() == b.name(),
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
+}
+
+/// After a patch or stage was removed: the audition rows that named it go nowhere in the same
+/// step, and the inverse is `add`, which puts it back, followed by those rows.
+fn with_auditions(ws: &mut Workspace, add: Command) -> Inverse {
+    let rows = silence_missing(ws);
+    if rows.is_empty() {
+        return add;
+    }
+    let mut commands = vec![add];
+    commands.extend(rows.into_iter().map(|row| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::Audition { row },
+    }));
+    Command::Transaction { commands }
 }
 
 /// The [`TransportHotkeys::slots`] name of `key`.
@@ -459,6 +493,8 @@ fn key_name(key: TransportKey) -> &'static str {
         TransportKey::CycleContinue => "cycle_continue",
         TransportKey::ToggleFlag => "toggle_flag",
         TransportKey::CycleTargetType => "cycle_target_type",
+        TransportKey::AuditionGo => "audition_go",
+        TransportKey::AuditionPreview => "audition_preview",
     }
 }
 
@@ -482,6 +518,8 @@ fn hotkey_slot(s: &WorkspaceSettings, key: TransportKey) -> &Option<Hotkey> {
         TransportKey::CycleContinue => &keys.cycle_continue,
         TransportKey::ToggleFlag => &keys.toggle_flag,
         TransportKey::CycleTargetType => &keys.cycle_target_type,
+        TransportKey::AuditionGo => &keys.audition_go,
+        TransportKey::AuditionPreview => &keys.audition_preview,
     }
 }
 
@@ -505,6 +543,8 @@ fn hotkey_slot_mut(s: &mut WorkspaceSettings, key: TransportKey) -> &mut Option<
         TransportKey::CycleContinue => &mut keys.cycle_continue,
         TransportKey::ToggleFlag => &mut keys.toggle_flag,
         TransportKey::CycleTargetType => &mut keys.cycle_target_type,
+        TransportKey::AuditionGo => &mut keys.audition_go,
+        TransportKey::AuditionPreview => &mut keys.audition_preview,
     }
 }
 
@@ -517,6 +557,8 @@ pub enum HotkeyClash {
     Workspace { other: &'static str },
     /// A cue of the workspace has this hotkey (the first in workspace order).
     Cue { cue: CueId, number: Option<String> },
+    /// A cue list or cart of the workspace has this hotkey.
+    CueList { list: CueListId, name: String },
 }
 
 impl fmt::Display for HotkeyClash {
@@ -532,6 +574,9 @@ impl fmt::Display for HotkeyClash {
             } => write!(f, "the same key is the hotkey of cue {number}"),
             Self::Cue { cue, number: None } => {
                 write!(f, "the same key is the hotkey of cue {cue}")
+            }
+            Self::CueList { name, .. } => {
+                write!(f, "the same key is the hotkey of the cue list “{name}”")
             }
         }
     }
@@ -568,6 +613,12 @@ fn check_key_map(
         }
         let mut found = None;
         for list in &ws.cue_lists {
+            if found.is_none() && list.settings.triggers.hotkey.as_ref() == Some(key) {
+                found = Some(HotkeyClash::CueList {
+                    list: list.id,
+                    name: list.name.clone(),
+                });
+            }
             visit(&list.cues, &mut |cue| {
                 if found.is_none() && cue.triggers.hotkey.as_ref() == Some(key) {
                     found = Some(HotkeyClash::Cue {
@@ -630,6 +681,9 @@ fn set_setting(
     }
     if !restoring {
         check_key_map(ws, &ws.settings.hotkeys, &candidate.hotkeys)?;
+        if let WorkspaceSetting::Audition { row } = setting {
+            row.check(ws)?;
+        }
         // A ticked row needs a cue, and a cue named anew or ticked must exist now. One deleted
         // later stays named (an undo of the delete brings it back), so unticking it is allowed;
         // an undo or redo of this setting is not judged.
@@ -856,6 +910,78 @@ pub enum PatchProperty {
     DeviceOutputs {
         value: Vec<DeviceOutputLevel>,
     },
+    /// Every effect of one output, in order (AUD-16).
+    Effects {
+        at: PatchPlace,
+        value: Effects,
+    },
+    /// One change to an output's effects as the engine has them now.
+    EditEffects {
+        at: PatchPlace,
+        edit: EffectEdit,
+    },
+    /// 1, or 2 to put this output and the next through its effects together. Refused for the
+    /// last output there can be, and where it would overlap another pair.
+    Channels {
+        at: PatchPlace,
+        value: u8,
+    },
+}
+
+/// Which output of a patch effects are on (0-based).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PatchPlace {
+    /// A cue output: what every cue sends to it.
+    Output { output: usize },
+    /// A device output, below 64: what the whole patch sends to it.
+    DeviceOutput { device_output: u32 },
+}
+
+impl PatchPlace {
+    /// The effects and channel count there; a device output not listed has none. `Err` for an
+    /// output the patch lacks.
+    fn chain(self, patch: &OutputPatch) -> Result<OutputChain, CommandError> {
+        match self {
+            Self::Output { output } => match patch.outputs.get(output) {
+                Some(o) => Ok(o.chain.clone()),
+                None => Err(CommandError::PatchOutputOutOfRange {
+                    patch: patch.id,
+                    output,
+                }),
+            },
+            Self::DeviceOutput { device_output } => {
+                check_routing_indices(0, device_output)?;
+                Ok(patch.device_output(device_output).chain)
+            }
+        }
+    }
+
+    /// Tells every place from every other.
+    fn slot(self) -> (usize, u32) {
+        match self {
+            Self::Output { output } => (output, 0),
+            Self::DeviceOutput { device_output } => (usize::MAX, device_output),
+        }
+    }
+
+    fn change(
+        self,
+        patch: &mut OutputPatch,
+        change: impl FnOnce(&mut OutputChain),
+    ) -> Result<(), CommandError> {
+        let id = patch.id;
+        match self {
+            Self::Output { output } => match patch.outputs.get_mut(output) {
+                Some(o) => change(&mut o.chain),
+                None => return Err(CommandError::PatchOutputOutOfRange { patch: id, output }),
+            },
+            Self::DeviceOutput { device_output } => {
+                device_output_mut(patch, device_output, |d| change(&mut d.chain))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl PatchProperty {
@@ -909,10 +1035,31 @@ impl PatchProperty {
             Self::Crosspoints { .. } => Self::Crosspoints {
                 value: patch.crosspoints.clone(),
             },
-            // Both are undone by the whole list: setting the default takes the entry out.
+            Self::Effects {
+                at: at @ PatchPlace::Output { .. },
+                ..
+            }
+            | Self::EditEffects {
+                at: at @ PatchPlace::Output { .. },
+                ..
+            } => Self::Effects {
+                at: *at,
+                value: at.chain(patch)?.effects,
+            },
+            Self::Channels {
+                at: at @ PatchPlace::Output { .. },
+                ..
+            } => Self::Channels {
+                at: *at,
+                value: at.chain(patch)?.channels,
+            },
+            // All are undone by the whole list: setting the default takes the entry out.
             Self::DeviceOutputLevel { .. }
             | Self::DeviceOutputMute { .. }
             | Self::DeviceOutputSolo { .. }
+            | Self::Effects { .. }
+            | Self::EditEffects { .. }
+            | Self::Channels { .. }
             | Self::DeviceOutputs { .. } => Self::DeviceOutputs {
                 value: patch.device_outputs.clone(),
             },
@@ -944,6 +1091,10 @@ impl PatchProperty {
                     return Err(CommandError::InvalidValue("a patch has 1 to 128 outputs"));
                 }
                 patch.outputs.resize(*value, default_output());
+                // The new last output has none after it to pair with.
+                if let Some(last) = patch.outputs.last_mut() {
+                    last.chain.channels = 1;
+                }
             }
             Self::Outputs { value } => patch.outputs.clone_from(value),
             Self::Crosspoint {
@@ -999,6 +1150,12 @@ impl PatchProperty {
                 }
                 patch.device_outputs.clone_from(value);
             }
+            Self::Effects { at, value } => at.change(patch, |c| c.effects.clone_from(value))?,
+            Self::EditEffects { at, edit } => {
+                let effects = edited_effects(&at.chain(patch)?.effects, edit)?;
+                at.change(patch, |c| c.effects = effects)?;
+            }
+            Self::Channels { at, value } => at.change(patch, |c| c.channels = *value)?,
         }
         Ok(())
     }
@@ -1017,6 +1174,9 @@ impl PatchProperty {
             Self::DeviceOutputLevel { device_output, .. }
             | Self::DeviceOutputMute { device_output, .. }
             | Self::DeviceOutputSolo { device_output, .. } => Some((0, *device_output)),
+            Self::Effects { at, .. } | Self::EditEffects { at, .. } | Self::Channels { at, .. } => {
+                Some(at.slot())
+            }
             _ => None,
         };
         std::mem::discriminant(self) == std::mem::discriminant(other)
@@ -1057,6 +1217,7 @@ fn device_output_mut(
                     level_db: 0.0,
                     mute: false,
                     solo: false,
+                    chain: OutputChain::default(),
                 },
             );
             i
@@ -1078,7 +1239,34 @@ fn default_output() -> PatchOutput {
         level_db: 0.0,
         mute: false,
         polarity_inverted: false,
+        chain: OutputChain::default(),
     }
+}
+
+/// The issues that refuse `new` in place of `old` (`None`: an added patch): not what is only
+/// reported, nor effects a loaded file has that are too long, unless the edit makes them longer.
+fn patch_refusals(
+    new: &OutputPatch,
+    old: Option<&OutputPatch>,
+    limits: LevelLimits,
+    restoring: bool,
+) -> Vec<ValidationIssue> {
+    let oversize = |patch: &OutputPatch| {
+        let outputs = patch.outputs.iter().map(|o| &o.chain);
+        let devices = patch.device_outputs.iter().map(|d| &d.chain);
+        outputs
+            .chain(devices)
+            .fold(0usize, |sum, c| sum.saturating_add(c.effects.oversize()))
+    };
+    let mut issues = patch_problems(new, limits);
+    issues.retain(|issue| match &issue.kind {
+        IssueKind::Effect {
+            issue: EffectIssue::TooLarge { .. },
+            ..
+        } => !restoring && oversize(new) > old.map_or(0, oversize),
+        kind => !kind.is_kept_state(),
+    });
+    issues
 }
 
 fn add_patch(
@@ -1101,7 +1289,7 @@ fn add_patch(
     if !restoring {
         patch.limit_levels(limits);
     }
-    let issues = patch_problems(&patch, limits);
+    let issues = patch_refusals(&patch, None, limits, restoring);
     if !issues.is_empty() {
         return Err(CommandError::InvalidModel(issues));
     }
@@ -1129,7 +1317,7 @@ fn remove_patch(
         return Err(CommandError::PatchInUse { patch: id, cue });
     }
     let patch = ws.patches.remove(at);
-    Ok(Command::AddPatch { index: at, patch })
+    Ok(with_auditions(ws, Command::AddPatch { index: at, patch }))
 }
 
 fn set_patch_property(
@@ -1171,7 +1359,7 @@ fn set_patch_property(
     if !restoring {
         candidate.limit_levels(limits);
     }
-    let issues = patch_problems(&candidate, limits);
+    let issues = patch_refusals(&candidate, Some(patch), limits, restoring);
     if !issues.is_empty() {
         return Err(CommandError::InvalidModel(issues));
     }
@@ -1287,7 +1475,10 @@ fn remove_network_patch(
         return Err(CommandError::NetworkPatchInUse { patch: id, cue });
     }
     let patch = ws.network_patches.remove(at);
-    Ok(Command::AddNetworkPatch { index: at, patch })
+    Ok(with_auditions(
+        ws,
+        Command::AddNetworkPatch { index: at, patch },
+    ))
 }
 
 fn set_network_patch_property(
@@ -1440,7 +1631,10 @@ fn remove_midi_patch(
         return Err(CommandError::MidiPatchInUse { patch: id, cue });
     }
     let patch = ws.midi_patches.remove(at);
-    Ok(Command::AddMidiPatch { index: at, patch })
+    Ok(with_auditions(
+        ws,
+        Command::AddMidiPatch { index: at, patch },
+    ))
 }
 
 fn set_midi_patch_property(
@@ -1638,7 +1832,7 @@ fn add_stage(
 fn remove_stage(ws: &mut Workspace, id: StageId) -> Result<Inverse, CommandError> {
     let at = stage_index(ws, id)?;
     let stage = ws.stages.remove(at);
-    Ok(Command::AddStage { index: at, stage })
+    Ok(with_auditions(ws, Command::AddStage { index: at, stage }))
 }
 
 fn set_stage_property(
@@ -2084,6 +2278,7 @@ fn add_cue_list(
             cues: Vec::new(),
             timecode: Default::default(),
             cart,
+            settings: Default::default(),
         },
     );
     Ok(Command::RemoveCueList { id })
@@ -2129,6 +2324,7 @@ fn remove_cue_list(ws: &mut Workspace, id: CueListId) -> Result<Inverse, Command
             timecode: list.timecode,
         });
     }
+    commands.extend(crate::command::list_settings_commands(id, *list.settings));
     if !list.cues.is_empty() {
         commands.push(Command::Paste {
             at: Position {
@@ -2484,6 +2680,9 @@ pub(crate) fn apply_model(
         Command::SetCueListTimecode { id, timecode } => {
             set_cue_list_timecode(ws, *id, timecode, restoring)
         }
+        Command::SetCueListProperty { id, property } => {
+            crate::command::set_list_property(ws, *id, property, restoring)
+        }
         Command::RenameWorkspace { name } => rename_workspace(ws, name, restoring),
         _ => return None,
     })
@@ -2516,9 +2715,14 @@ impl Command {
             h.finish()
         };
         Some(match self {
-            Self::SetCueProperty { id, property } => {
-                (0, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
-            }
+            Self::SetCueProperty { id, property } => (
+                0,
+                id.0,
+                hash(&|h| {
+                    std::mem::discriminant(property).hash(h);
+                    property.effect_list().hash(h);
+                }),
+            ),
             Self::SetWorkspaceSetting { setting } => (
                 1,
                 uuid::Uuid::nil(),
@@ -2526,6 +2730,9 @@ impl Command {
                     std::mem::discriminant(setting).hash(h);
                     if let WorkspaceSetting::Hotkey { key, .. } = setting {
                         (*key as u8).hash(h);
+                    }
+                    if let WorkspaceSetting::Audition { row } = setting {
+                        row.name().hash(h);
                     }
                 }),
             ),
@@ -2537,8 +2744,11 @@ impl Command {
                     PatchProperty::OutputLevel { output, .. }
                     | PatchProperty::OutputMute { output, .. }
                     | PatchProperty::OutputPolarity { output, .. }
-                    | PatchProperty::OutputName { output, .. } => *output,
-                    _ => usize::MAX,
+                    | PatchProperty::OutputName { output, .. } => (*output, 0),
+                    PatchProperty::Effects { at, .. } | PatchProperty::Channels { at, .. } => {
+                        at.slot()
+                    }
+                    _ => (usize::MAX, 0),
                 };
                 (
                     2,
@@ -2564,6 +2774,11 @@ impl Command {
             Self::SetCueListNumber { id, .. } => (4, id.0, 1),
             Self::SetCueListTimecode { id, .. } => (4, id.0, 2),
             Self::SetCartGrid { id, .. } => (4, id.0, 3),
+            Self::SetCueListProperty { id, property } => (
+                11,
+                id.0,
+                hash(&|h| std::mem::discriminant(property).hash(h)),
+            ),
             Self::SetStageProperty { id, property } => {
                 (6, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
@@ -2626,6 +2841,10 @@ impl Command {
                 },
             ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
             (Self::MoveRoute { id: a, .. }, Self::MoveRoute { id: b, .. }) => a == b,
+            (
+                Self::SetCueListProperty { id: a, property: p },
+                Self::SetCueListProperty { id: b, property: q },
+            ) => a == b && p.same_slot(q),
             (Self::RenameCueList { id: a, .. }, Self::RenameCueList { id: b, .. })
             | (Self::SetCueListNumber { id: a, .. }, Self::SetCueListNumber { id: b, .. })
             | (Self::SetCueListTimecode { id: a, .. }, Self::SetCueListTimecode { id: b, .. })

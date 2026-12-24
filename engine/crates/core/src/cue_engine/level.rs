@@ -10,9 +10,10 @@ use crate::cue::{
     CueKind, CueLevels, FadeCurve, FadeLevels, LevelLimits, MAX_CHANNELS, MAX_CUE_OUTPUTS,
     SILENCE_DB,
 };
+use crate::effects::{EffectKind, Medium};
 use crate::fade_curve::RampCurve;
 use crate::fade_path::PathRamp;
-use crate::model::{CueId, Workspace};
+use crate::model::{CueId, EffectId, Workspace};
 use crate::video_geometry::{Orientation, PictureParam, Turn};
 
 use super::types::Action;
@@ -42,6 +43,16 @@ pub enum LevelParam {
     /// How fast an Audio or Video cue's file plays (AUD-13). Not a gain: a rate, carried out on
     /// the voice's disk stream and the picture's plan.
     Rate,
+    /// Parameter `param` of the cue's effect `effect`, by its key in the catalogue. `kind` says
+    /// whether it is one of its sound (AUD-16, the mixer's) or of its picture (VID-10, the stage
+    /// host's): an id is its own only within its list, and a Video cue has both. Not a gain: its
+    /// own unit, a switch 0 or 1; a change of 0 frames is taken up over a sound effect's own
+    /// short glide, and by a picture at once.
+    Effect {
+        effect: EffectId,
+        kind: EffectKind,
+        param: &'static str,
+    },
 }
 
 impl LevelParam {
@@ -56,7 +67,17 @@ impl LevelParam {
     /// Whether it is a gain of the mixer's: within the volume limits, and never changed in one
     /// step.
     pub(super) fn is_gain(self) -> bool {
-        !matches!(self, Self::Picture(_) | Self::Rate)
+        !matches!(self, Self::Picture(_) | Self::Rate | Self::Effect { .. })
+    }
+
+    /// Whether it is something of the picture: a value of its geometry or of one of its effects.
+    pub(super) fn is_drawn(self) -> bool {
+        matches!(self, Self::Picture(_)) || self.effect_of(Medium::Picture)
+    }
+
+    /// Whether it is a parameter of an effect of the cue's sound or its picture (`list`).
+    pub(super) fn effect_of(self, list: Medium) -> bool {
+        matches!(self, Self::Effect { kind, .. } if kind.medium() == list)
     }
 
     /// What a voice plays it at when its levels do not list it: an input level or a trim at
@@ -443,6 +464,7 @@ pub(super) fn model_gain(levels: &CueLevels, param: LevelParam, outputs: usize) 
         }),
         // Not a Fade cue's to move.
         LevelParam::Trim | LevelParam::OutputTrim(_) | LevelParam::Rate => None,
+        LevelParam::Effect { .. } => None,
         LevelParam::Picture(_) => None,
     }
 }

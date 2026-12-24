@@ -877,10 +877,10 @@ final class NetworkInspectorTests: XCTestCase {
     private let wire = WireTap()
     private let sessionScheduler = ManualScheduler()
     private var doc: ModelID = "none"
-    var wc: WorkspaceWindowController { app.windows[doc]! }
+    var wc: WorkspaceWindowController { openWindow(app?.windows[doc]) }
     var store: WorkspaceStore { wc.store }
     var inspector: InspectorViewController { wc.inspector }
-    var list: ModelID { wc.cueList.listID! }
+    var list: ModelID { shownList(of: wc) }
     var one: UDPListener!
     private var two: UDPListener!
     var net: ModelID = "none"
@@ -907,7 +907,9 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually {
             self.app.windows[new]?.store.model != nil && self.app.windows[new]?.cueList.listID != nil
         }
-        app.isTextEditing = { [unowned self] in (wc.window?.firstResponder as? NSText)?.isEditable == true }
+        app.isTextEditing = { [unowned self] in
+            (app.windows[doc]?.window?.firstResponder as? NSText)?.isEditable == true
+        }
         wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 900), display: false)
         wc.window?.makeKeyAndOrderFront(nil)
         // The workspace has the patches "Network 1" and "Network 2", each to one of the test's sockets.
@@ -1225,6 +1227,16 @@ final class NetworkInspectorTests: XCTestCase {
         XCTAssertEqual(got, "/typed i:1", "what the field shows is what goes out")
     }
 
+    /// Send with text still being typed, then Esc: the text is stored, and nothing is sent after the stop.
+    func testEscCallsOffASendWaitingForItsText() async throws {
+        try typeMessage("/typed 1")
+        inspector.networkSendButton.performClick(nil)
+        XCTAssertNotNil(app.handleKeyDown(try key("\u{1B}", code: 53)))
+        await assertEventually("the text is stored") { self.kind?["address"]?.stringValue == "/typed" }
+        let silent = try await quiet()
+        XCTAssertTrue(silent, "nothing goes out after Esc")
+    }
+
     func testSendEndsTheTypingSoSpaceFiresGo() async throws {
         try typeMessage("/typed 1")
         inspector.networkSendButton.performClick(nil)
@@ -1508,7 +1520,7 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually("running") { self.runState(self.net) == loc("cue.state.running") }
         try await engine.advance(seconds: 1)
         click(net)
-        app.performNow(.pauseResumeSelected, isRepeat: false)
+        app.perform(.pauseResumeSelected)
         await assertEventually("the list shows it paused") { self.runState(self.net) == loc("cue.state.paused") }
         _ = try await quiet()  // the last progress report before the pause lands
         _ = drain(one)
@@ -1516,11 +1528,11 @@ final class NetworkInspectorTests: XCTestCase {
         let silentPaused = try await quiet()
         XCTAssertTrue(silentPaused, "nothing is sent while paused")
         XCTAssertEqual(listText("duration"), frozen, "the countdown stands still")
-        app.performNow(.pauseResumeSelected, isRepeat: false)
+        app.perform(.pauseResumeSelected)
         await assertEventually("running again") { self.runState(self.net) == loc("cue.state.running") }
         let again = await received(one)
         XCTAssertEqual(again, "/x i:1", "sending carries on")
-        app.performNow(.stopSelected, isRepeat: false)
+        app.perform(.stopSelected)
         await assertEventually("Stop ended the cue in the list") {
             try? await self.engine.advance(seconds: 0.1)
             return self.runState(self.net) == nil
@@ -1529,9 +1541,9 @@ final class NetworkInspectorTests: XCTestCase {
         let silentStopped = try await quiet()
         XCTAssertTrue(silentStopped, "nothing is sent after Stop")
         click(net)
-        app.performNow(.startSelected, isRepeat: false)
+        app.perform(.startSelected)
         await assertEventually("running a second time") { self.runState(self.net) == loc("cue.state.running") }
-        app.performNow(.panicSelected, isRepeat: false)
+        app.perform(.panicSelected)
         await assertEventually("Panic ended the cue in the list") {
             try? await self.engine.advance(seconds: 0.1)
             return self.runState(self.net) == nil
@@ -3170,7 +3182,7 @@ final class UserTestFlowTests: XCTestCase {
         await select(Self.intro)
         XCTAssertEqual(
             inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
+            ["basics", "triggers", "io", "timeLoops", "levels", "trim", "audioFx"])
         inspector.tabView.selectTabViewItem(withIdentifier: "io")
         wc.window?.layoutIfNeeded()
         let popup = inspector.outputPatchPopup

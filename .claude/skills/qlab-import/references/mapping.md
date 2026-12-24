@@ -22,7 +22,7 @@ Values: levels are linear gains (1.0 is 0 dB), converted to dB to a thousandth (
 | Key Map: a dictionary of action to key (`keyCharacter`, `keyCode`, `shift`, `control`, `option`, `command`, `function`, `numericPad`, `capsLock`) | `settings.hotkeys`; a QLab map with no entry for an action gives it no key | groups-triggers (`go` set to shift-G) |
 | Key Map `go`, `pauseAll`, `resumeAll`, `loadSelected`, `pauseResumeSelected`, `preview` | `go`, `pause_all`, `resume_all`, `load_selected`, `pause_resume_selected`, `preview_selected` | default map; QLab's other names are dropped (openLab has no Stop All, Start, Stop or Reset Selected key) |
 | Key Map `panicSelected`, `editNumber`, `editName`, `editNotes`, `editTarget`, `editPreWait`, `editAction`, `editPostWait`, `cycleContinue`, `flag`, `cycleTargetType` | `panic_selected`, `edit_number`, `edit_name`, `edit_notes`, `edit_target`, `edit_pre_wait`, `edit_duration`, `edit_post_wait`, `cycle_continue`, `toggle_flag`, `cycle_target_type` | default map |
-| Key Map `auditionGo`, `auditionPreview`, `cycleTargetType` | dropped without a note (no openLab action; owner 2026-11-26) | all |
+| Key Map `auditionGo`, `auditionPreview` | dropped without a note, so those keys are empty (owner 2026-11-26) | all |
 | OSC Access (passcodes, ports) | not imported; the workspace gets its own passcode; a note says so | all |
 | Audio `audioOutputPatches` | patches, below | cue-types |
 | Network `networkPatches` | network patches, below | cue-types |
@@ -79,6 +79,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 |---|---|---|
 | `GroupCue` mode 0 under the root | cue list: `name`, `cues` | cue-types (Main Cue List, Second List) |
 | `GroupCue` mode 5 (cart), a top-level list | a cart (`cart` grid from `cartRows`, `cartColumns`; tiles from `cartUniqueIDs`) | assumed: the key names are read from the QLab binary's strings, the shape of `cartUniqueIDs` is not known (no QLab-saved cart: unlicensed QLab refuses `/new cart`), so a pair is read either way round and a cue without a readable tile takes the first free one |
+| A top-level list's or cart's `number`, `notes`, `colorName`, `flagged`, `armed`, `autoLoad` and its trigger keys (as a cue's, below) | the list's `number` and `settings`; ones that cannot be read are a new list's, with a note, its cues kept | assumed: a list is a `GroupCue` in the file and has a cue's keys; the built-in test |
 | `GroupCue` mode 5 inside a list | unsupported, reason `cart`; a placeholder | QLab only makes carts at the top level |
 
 ## Every cue

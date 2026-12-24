@@ -1,0 +1,8 @@
+{
+  "type": "transport",
+  "id": 38,
+  "action": {
+    "type": "start_list",
+    "list": "00000000-0000-0000-0000-000000000001"
+  }
+}

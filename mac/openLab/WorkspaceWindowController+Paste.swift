@@ -8,7 +8,7 @@ extension WorkspaceWindowController {
     /// The item can be chosen: Edit Mode, a cue on the pasteboard, cues selected in the list the keys are in,
     /// no sheet up on its window.
     var canPasteProperties: Bool {
-        !isShowMode && pasteSheet == nil && keyList.view.window?.attachedSheet == nil
+        !isEditLocked && pasteSheet == nil && keyList.view.window?.attachedSheet == nil
             && !keyList.selectedIDs().isEmpty && editor.clipboardCue != nil
     }
 
@@ -23,7 +23,7 @@ extension WorkspaceWindowController {
     /// the sheet is up, and the paste is for what the operator chose) on `host`, the window of the list the
     /// command came from (this workspace's window when nil).
     func promptPasteProperties(onto cues: [ModelID], in host: NSWindow? = nil) {
-        guard !isShowMode, pasteSheet == nil, let window = host ?? window, window.attachedSheet == nil,
+        guard !isEditLocked, pasteSheet == nil, let window = host ?? window, window.attachedSheet == nil,
             let source = editor.clipboardCue, let model = store.model
         else { return NSSound.beep() }
         let targets = cues.compactMap { model.cue($0) }
@@ -54,17 +54,22 @@ extension WorkspaceWindowController {
 
     /// Tools > Paste Levels: the copied cue's levels onto the selected cues at once, without the sheet.
     var canPasteLevels: Bool {
-        guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
-        let targets = cueList.selectedIDs().compactMap { model.cue($0) }
+        guard !isEditLocked, let source = editor.clipboardCue, let model = store.model else { return false }
+        let targets = keyList.selectedIDs().compactMap { model.cue($0) }
         // The sheet offers a category only when every selected cue takes it; this one goes onto those that do.
         return targets.contains {
             PasteProperty.levels.applies(from: source, to: $0, media: store.mediaDurations, model: model)
         }
     }
 
-    /// Tools > Take Levels from Target and Take Geometry from Target: what the Fade's inspector buttons do.
-    var canTakeLevelsFromTarget: Bool { !isShowMode && inspector.canSetFadeLevelsFromTarget }
-    var canTakeGeometryFromTarget: Bool { !isShowMode && inspector.canSetFadeGeometryFromTarget }
+    /// Tools > Take Levels from Target and Take Geometry from Target: what the Fade's inspector buttons do. Off
+    /// while a list window is key: the inspector shows the cue selected in this window, not the one there.
+    var canTakeLevelsFromTarget: Bool {
+        !isEditLocked && keyList === cueList && inspector.canSetFadeLevelsFromTarget
+    }
+    var canTakeGeometryFromTarget: Bool {
+        !isEditLocked && keyList === cueList && inspector.canSetFadeGeometryFromTarget
+    }
 
     func takeLevelsFromTarget() {
         guard canTakeLevelsFromTarget else { return NSSound.beep() }
@@ -76,48 +81,49 @@ extension WorkspaceWindowController {
         inspector.setFadeGeometryFromTarget()
     }
 
-    /// Tools > Revert Fade Action: the selected Fade cues' last runs undone on their targets, by the
-    /// engine (it alone knows what each changed and what has changed since). Not an edit of the show,
-    /// so Show Mode keeps it; a Fade that has not run is left as it is.
+    /// Tools > Revert Fade Action: the last runs of the Fade cues selected in the list the keys are
+    /// in, undone on their targets, by the engine (it alone knows what each changed and what has changed
+    /// since). Not an edit of the show, so Show Mode keeps it; a Fade that has not run is left as it is.
     var canRevertFade: Bool { !selectedFades.isEmpty }
 
     private var selectedFades: [ModelID] {
         guard let model = store.model else { return [] }
-        return cueList.selectedIDs().filter { model.cue($0)?.kindType == "fade" }
+        return keyList.selectedIDs().filter { model.cue($0)?.kindType == "fade" }
     }
 
     func revertFade() {
         let fades = selectedFades
         guard !fades.isEmpty else { return NSSound.beep() }
+        if store.refuses(store.controlRefusal) { return NSSound.beep() }
+        let answers = store.press(fades.map { .revertFade(cue: $0) })
         Task {
-            for fade in fades {
+            for case .failure(let e) in await answers.value ?? [] {
                 // Refused or undelivered: a beep and a show-log line, as for any transport action.
-                if case .failure(let e) = await store.transport(.revertFade(cue: fade)) {
-                    NSSound.beep()
-                    _ = store.receive(
-                        .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
-                }
+                NSSound.beep()
+                if store.isRemote { return store.tellRefusal(e) }
+                _ = store.receive(
+                    .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
             }
         }
     }
 
     /// Tools > Paste Fade Shape: the copied cue's fade shape onto the selected cues at once, without the sheet.
     var canPasteFadeShape: Bool {
-        guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
-        return cueList.selectedIDs().compactMap { model.cue($0) }.contains {
+        guard !isEditLocked, let source = editor.clipboardCue, let model = store.model else { return false }
+        return keyList.selectedIDs().compactMap { model.cue($0) }.contains {
             PasteProperty.integratedFade.applies(from: source, to: $0, media: store.mediaDurations, model: model)
         }
     }
 
     func pasteFadeShape() {
         guard canPasteFadeShape, let source = editor.clipboardCue else { return NSSound.beep() }
-        let cues = cueList.selectedIDs()
+        let cues = keyList.selectedIDs()
         Task { await editor.pasteProperties([.integratedFade], from: source, onto: cues) }
     }
 
     func pasteLevels() {
         guard canPasteLevels, let source = editor.clipboardCue else { return NSSound.beep() }
-        let cues = cueList.selectedIDs()
+        let cues = keyList.selectedIDs()
         Task { await editor.pasteProperties([.levels], from: source, onto: cues) }
     }
 }

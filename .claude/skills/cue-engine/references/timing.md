@@ -81,7 +81,7 @@ Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
 - Only a run in its action with a started voice, not broken and not stopping with a fade (`stop_end`: it ends where it is); a stale run id, a pre-wait (its start plays on the patch's device then) or a post-wait after the sound changes nothing.
 - `RelocateVoice { run: fresh, from, at: commit(now), position }` re-keys the run like a seek (feedback for `from` is stale). Playing: `position = Run::position(at)` and the voice counts on from there (`Voice::Started { at, from: position }`), its end unknown until the binary's `ActionLength` for the fresh run, still counted from the action's start; an auto-follow fires once. Paused: `position` is where it froze, `Voice::Started` is kept and the resume plays on from there.
 - As for a seek, the moved voice is given the Fade cues' levels and its duck (`regive_levels`). Timers, post-wait, continues and the group are untouched.
-- A run whose devamp is sent and not answered (`DevampWait.at` is `None`, about one block) is not moved yet: only the audio side knows where its voice is in the loop, and a voice moved then could play the loop again. `Run::move_pending` holds the move; `DevampScheduled` or `DevampIgnored` makes it, and it goes with the run (a stop, a failure).
+- A run whose devamp is sent and not answered (`DevampWait.at` is `None`, about one block) is not moved yet: only the audio side knows where its voice is in the loop, and a voice moved then could play the loop again. `Run::move_pending` holds the move; `DevampScheduled` or `DevampIgnored` makes it, and it goes with the run (a stop, a failure). A paused run is moved at once: it is silent, and the resume sends its pending devamp to the voice it has then.
 - A run whose devamp is scheduled moves at once; its leave deadline (and the Devamp cue's next cue) stays where the answer put it and no devamp is sent again: the binary plans the moved voice to leave on the same sample (its table ends the loop there).
 - A devamp given after the move, while its voice waits to swap, is sent for the fresh run as any devamp; the binary gives it to the old voice (what sounds) and answers for the fresh run, so its leave deadline and the Devamp cue's next cue fall on the end of the pass it came in (skill `engine-control`, patch slots).
 
@@ -98,7 +98,7 @@ Voice actions apply to armed Audio cues only. Group operations also reach descen
 | idle | pre-waiting (new run) | idle | idle | idle | loaded, `LoadVoice` | idle |
 | loaded | pre-waiting (same run, load offset) | idle, `UnloadVoice` | loaded | loaded | reload: `UnloadVoice`, `LoadVoice`, new run | idle, `UnloadVoice` |
 | pre-waiting | `TriggerIgnored` | idle (action and continue cancelled) | paused | pre-waiting | `LoadIgnored` | idle |
-| running | `TriggerIgnored` | idle, `StopVoice`; with fade: stopping (silent cues: idle) | paused, `PauseVoice` | running | `LoadIgnored` | idle, `StopVoice` |
+| running | `TriggerIgnored` | idle, `StopVoice` (its effects may ring: `effects.md`); with fade: stopping (silent cues: idle) | paused, `PauseVoice` | running | `LoadIgnored` | idle, `StopVoice` |
 | paused | resumes | idle, `StopVoice` (with fade: hard) | paused | `ResumeVoice` | `LoadIgnored` | idle, `StopVoice` |
 | post-waiting | `TriggerIgnored` | idle (next cue cancelled) | paused | post-waiting | `LoadIgnored` | idle |
 | stopping | `TriggerIgnored` | idle, hard `StopVoice` | stopping | stopping | `LoadIgnored` | idle, hard `StopVoice` |
@@ -124,12 +124,20 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 - `PauseVoice`/`ResumeVoice` carry `offset`, the position reached in the action counted from the voice's real start sample, so a binary can pause in the mixer or stop and restart from the offset.
 - Stop with fade ends the cue when the fade ends, without waiting for feedback (events can be lost on queue overflow). A second stop is hard. An operation on an id not in the workspace warns `UnknownCue`.
 
+## A list or cart started itself (`list_start.rs`)
+- `Input::StartList { list }` (its hotkey, MIDI, wall-clock or timecode trigger, OSC `start` naming it): `go_on` for a list, a load of each idle, armed, unbroken cue for a cart, at most `room` (the binary counts it over all open shows, `MAX_CART_LOADS`: each loaded cue holds a stream a GO may need). `Input::Go` is not a start of the list: none of the list's settings but `auto_load` touch it.
+- Order: the second trigger, if not `Nothing` and a cue of the list is active and not paused (then only `HardStopAndRestart` goes on); it ends effects as a group's does: a stop lets them ring, a hard stop or panic also silences what cues of the list that have ended still sound, and only ringing is not running; a disarmed list stops here; double-GO (`list_double_go`: GOs on and starts of this list only, `Playhead::last_go`);
+  a cart loads and ends here; fade and stop others (the other lists; only when `go_plays`: some cue of the GO's sequence is armed, unbroken and starts); the GO; duck others (as fade and stop; `list_ducks`, every other list, until no cue of the list is active, looked at at the end of each call).
+- `Input::ListTriggerReleased`: the option on the list's active cues, paused ones too, when `second_trigger_on_release` is on.
+- One event does one thing to a cue (`event.rs`): between `EventBegins` and `EventEnds` the engine notes each cue started, or stopped by a list's second trigger, and the binary passes over those (`event_touched`), lists before cues. Fade and stop others of a list spares them too.
+- `playhead_move(list)` says who moved a playhead in the last call: the operator, a GoTo cue (of which list), or nobody (a list's own start, Reset All, an edit, a first report). The binary's active list goes by it.
+
 ## Second trigger
 Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file-format.md`). The option applies to every trigger that would start an active cue: Start, GO, Start cue, any continue, Devamp's start-next-cue, a group starting its children, and any binary start (hotkey, OSC, protocol). Double-GO protection filters GOs first.
 
 - `Nothing` (default): ignored (`TriggerIgnored`); a paused cue resumes.
 - `Panic`: the cue's own panic (fade over `panic_duration`, 0 = at once). Not a workspace panic: other cues and `panic_end()` untouched. Counts as fading out in a panic.
-- `Stop`, `HardStop`: stop it and everything in it at once. (QLab's two differ only for audio effect tails, which we lack.)
+- `Stop`, `HardStop`: stop it and everything in it at once. They differ only for what its effects still sound: `Stop` lets it ring, `HardStop` cuts it (`effects.md`).
 - `HardStopAndRestart`: hard-stop, then start afresh (new run and `RunId`, pre-wait from the top). At most once per sample: a run triggered on the trigger's own sample (also the run a restart just made) ignores it, so a continue chain back to the cue restarts it once, not until the chain limit.
 - Restart is charged to the chain budget (spent: nothing, not even the stop). A restarted playlist child stays current. Static problems: stopped, new run keeps timing without starting.
 - `Devamp`: as a Devamp cue on itself (mode `current_slice`, no start-next-cue or stop-when-slice-ends): playing audio gets `DevampVoice`; a looping playlist finishes its child and completes; a cue paused in its action (only via release) keeps it for the resume. Cannot devamp: `DevampIgnored`.
@@ -149,6 +157,7 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 - A press on a paused cue resumes it; the release follows the on-release option. Dispatch: skill `engine-control`.
 
 ## Feedback
+- `ActionEnded` and `ActionLength` tell the end of the cue's own sound, never of what its effects still sound after it; `TailBegan` and `TailEnded` tell of that (`effects.md`).
 - `ActionEnded`, `ActionFailed`, `StartFailed`, `ActionLength`, `DevampScheduled`, `DevampIgnored` are matched on cue and run. Feedback for an idle cue, unknown cue or old run (stopped, reset, resumed or restarted since) is ignored. Feedback naming a Group or a running Fade is ignored (no voice).
 - `StartFailed` is `ActionFailed` for a voice that produced no audio yet: stream could not open or prime (file gone, read error before the first block) or the mixer refused its first start (not a resume). The cue breaks the same way but was only skipped (rule 2). Any later failure is `ActionFailed`.
 - `ActionLength { cue, run, frames }`: the binary sends a finite show voice's action length in samples from the action's start (load offset included; a start held past its deadline adds the delay), so the engine owns the end as a deadline: follow, playlist step and group completion land on the end sample inside the lookahead window, not a block late.
@@ -165,5 +174,5 @@ Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file
 - `SetArmed { cue, armed }` is applied to the model (runtime change, not an undo step) before the next `handle`; the engine honours its override only for the call that made it.
 - Signal every workspace change with `model_changed()` / `model_changed_cues(&footprint)` before the next `handle` (`broken-and-edits.md`).
 - A voice paused by stop-and-restart must restart with the Fade levels the engine reports (`fade_ramps(cue, at)` on the resume sample): start with each `value`, then `Ramp { gain: to, frames: end - at, curve }` for each still moving.
-- After `ResumeVoice` the engine re-sends a pending devamp for the fresh run. A binary with a native pause that kept the first devamp answers with the `DevampScheduled` it has, tagged with the fresh run, not `DevampIgnored`.
+- After `ResumeVoice` the engine gives the voice the levels and duck that moved while it was paused (`references/fade-levels.md`), then re-sends a pending devamp for the fresh run. A binary with a native pause that kept the first devamp answers with the `DevampScheduled` it has, tagged with the fresh run, not `DevampIgnored`.
 - `Ramp` actions with one voice, `at`, `frames` and `curve` may go as one mixer `RampSet`; the binary must not apply gangs (values are already per output).

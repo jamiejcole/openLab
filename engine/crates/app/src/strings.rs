@@ -16,18 +16,24 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod collab;
+pub mod effects;
 pub mod menu;
 pub mod problems;
 pub mod settings;
+pub mod templates;
 pub mod timecode;
 
-pub use problems::{Item, Label, named_detail, problem, reason, warning, warning_detail};
+pub use problems::{
+    Item, Label, named_detail, nothing_to_fade, problem, reason, warning, warning_detail,
+};
 
 pub const APP_NAME: &str = "openLab";
 
 // Taking workspaces up again after the engine went
 pub const REATTACH_NO_AUTOSAVE: &str =
     "It was never saved and has no autosave, so there is nothing to reopen.";
+pub const REATTACH_NOT_SEEN: &str = "The engine stopped before its window came. Open it again, or look in File > Recover Autosaves.";
 pub const REATTACH_NOT_OPENED: &str =
     "The engine did not open it. Try opening it again with File > Open.";
 
@@ -98,10 +104,16 @@ pub fn name_after_target(kind: &str, stops: bool, target: &str) -> String {
 
 /// Why something did not work, as a sentence.
 pub fn failure(failure: &Failure) -> String {
+    if let Failure::Engine(body) = failure
+        && let Some(text) = collab::refused(body)
+    {
+        return text;
+    }
     let words = match failure {
         Failure::NotConnected | Failure::Disconnected => {
             "openLab cannot reach its engine right now. Wait for it to restart, then try again."
         }
+        Failure::CalledOff => "Not done: everything was stopped first.",
         Failure::ShowMode => "Cues cannot be edited in Show Mode.",
         Failure::Timeout => "The engine did not answer in time. Try again in a moment.",
         Failure::Unreadable(_) => {
@@ -231,8 +243,52 @@ pub fn row(title: &str, state: WireCueState, playhead: bool, held_back: bool) ->
 
 pub const HELD_BACK: &str =
     "Its output is switched off in Output Overrides: it runs and sends nothing.";
+/// Ends what an auditioning cue's row is read out as.
+pub const ROW_AUDITIONING: &str = ", auditioning";
+pub const AUDITIONING: &str = "Auditioning";
+pub const AUDITIONING_PAUSED: &str = "Auditioning, paused";
+pub const GO_AUDITIONS: &str = "Always audition is on: this tries cues on the audition outputs. The footer names what still goes out in the show. Turn it off in the Tools menu on the computer that runs the show.";
+/// The GO button's word while always audition is on.
+pub const GO_TRY: &str = "TRY";
+pub const FOOTER_AUDITION_SHOW: &str = "show outputs";
+pub const FOOTER_AUDITION_NONE: &str = "no output";
+pub const FOOTER_AUDITION_TIP: &str = "GO and Preview in this window audition. Cue hotkeys, cart tiles, MIDI and OSC still play in the show.";
+
+pub fn footer_audition(place: &str) -> String {
+    format!("Always audition \u{b7} audio: {place}")
+}
+
+/// The kinds of cue that go out in the show all the same, then where sound goes unless it is one
+/// of them.
+pub fn footer_audition_in_show(kinds: &str, place: Option<&str>) -> String {
+    let words = format!("Always audition \u{b7} in show: {kinds}");
+    match place {
+        Some(place) => format!("{words} \u{b7} audio: {place}"),
+        None => words,
+    }
+}
+
+/// An audition patch nothing can be heard through now.
+pub fn footer_audition_away(patch: &str) -> String {
+    format!("{patch} (unavailable)")
+}
+
+/// A kind of cue in the footer's list of those that go out in the show.
+pub fn audition_kind(row: openlab_core::AuditionRow) -> &'static str {
+    use openlab_core::AuditionRow as Row;
+    match row {
+        Row::Audio { .. } => "audio",
+        Row::Video { .. } => "video",
+        Row::Midi { .. } => "MIDI",
+        Row::Timecode { .. } => "timecode",
+        Row::Network { .. } => "network",
+        Row::PatchCues { .. } => "patches",
+    }
+}
+
 pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
 pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
+pub const FOOTER_TIMECODE_INPUT_OVERRIDE: &str = "Timecode input override on";
 
 /// A cue's state, then why, as its mark's tooltip says it.
 pub fn state_reason(cue: WireCueState, why: &str) -> String {
@@ -327,6 +383,11 @@ pub fn action(action: Action) -> &'static str {
         Action::FindNext => "Find Next",
         Action::FindPrevious => "Find Previous",
         Action::NewFromQlab => "New from QLab Workspace...",
+        Action::ChooseTemplate => menu::NEW_FROM_TEMPLATE,
+        Action::FromTemplate(_) => menu::TEMPLATES_NEW,
+        Action::SaveAsTemplate | Action::StoreTemplate => menu::SAVE_AS_TEMPLATE,
+        Action::ManageTemplates => menu::MANAGE_TEMPLATES,
+        Action::ListTemplates | Action::TemplateReturn => menu::TEMPLATES,
         Action::CopyMedia => "Copy Media into Show Folder",
         Action::FindMissing => "Find Missing Files...",
         Action::Preferences => "Preferences...",
@@ -350,6 +411,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Paste => "Paste",
         Action::PasteProperties => "Paste Properties\u{2026}",
         Action::Delete => "Delete",
+        Action::Connect => collab::CONNECT_TITLE,
         Action::SelectAll => "Select All",
         Action::Add(kind) => self::kind(kind),
         Action::Go => "GO",
@@ -362,6 +424,9 @@ pub fn action(action: Action) -> &'static str {
         Action::PanicSelected => "Panic Selected",
         Action::LoadSelected => "Load Selected",
         Action::PreviewSelected => "Preview Selected",
+        Action::AuditionGo => "Audition GO",
+        Action::AuditionPreview => "Audition Preview",
+        Action::AlwaysAudition => menu::ALWAYS_AUDITION,
         Action::LoadToTime => "Load to Time...",
         Action::Renumber => "Renumber Selected...",
         Action::DeleteNumbers => "Remove Numbers of Selected",
@@ -436,6 +501,22 @@ pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
 }
 
 // The window
+/// Beside the tabs of a list or cart that its triggers do not start.
+pub const LIST_DISARMED: &str = "Disarmed: its triggers do not start it";
+
+pub fn sidebar_disarmed(list: &str) -> String {
+    format!("{list} is disarmed: its triggers do not start it. GO on it still works.")
+}
+
+/// The standing-by line while GO is on another list than the one shown.
+pub fn standby_elsewhere(list: &str, cue: &str) -> String {
+    format!("GO on {list}: {cue}")
+}
+
+pub fn go_elsewhere(list: &str) -> String {
+    format!("GO is on the list \u{201c}{list}\u{201d}")
+}
+
 pub const NOTHING_STANDING_BY: &str = "No cue standing by";
 pub const MODE_EDIT: &str = "Edit";
 pub const MODE_SHOW: &str = "Show";
@@ -568,6 +649,7 @@ pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace
 pub const HOTKEY_MENU: &str = "That key belongs to a menu command.";
 pub const HOTKEY_UNUSABLE: &str = "That key cannot be a hotkey.";
 pub const HOTKEY_TAKEN: &str = "Another cue already has that hotkey.";
+pub const HOTKEY_TAKEN_LIST: &str = "A cue list or cart already has that hotkey.";
 pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
 pub const CLOCK_FACE: &str = "Clock face";
@@ -575,22 +657,30 @@ pub const CLOCK_24: &str = "24-hour";
 pub const CLOCK_AM: &str = "AM";
 pub const CLOCK_PM: &str = "PM";
 pub const WHEN_STARTS: &str = "As this cue's action starts:";
+pub const WHEN_CART_STARTS: &str = "As this cart starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
 pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
 pub const DUCK_OTHERS: &str = "Duck the list's other audio cues while it runs";
 pub const BOOST_OTHERS: &str = "Boost the list's other audio cues while it runs";
+pub const DUCK_CART_OTHERS: &str = "Duck the cart's other audio cues while it runs";
+pub const BOOST_CART_OTHERS: &str = "Boost the cart's other audio cues while it runs";
+/// The tooltip of a cart's two boxes over.
+pub const CART_ONLY_LOADS: &str =
+    "Starting a cart only loads its cues, so it fades out and ducks nothing.";
 pub const DUCK_BY: &str = "by";
 pub const DUCK_LEVEL: &str = "Change in dB";
 pub const DUCK_TIME: &str = "Time to change it";
 pub const SECOND: &str = "When triggered a second time while playing";
 pub const SECOND_ON_RELEASE: &str = "Second trigger on release";
+/// Why that box is off.
+pub const NOTHING_RELEASED: &str =
+    "Switch on a hotkey or a MIDI note-on trigger first: only a key or note can be let go of.";
 
 // The inspector's frame and its window (the macOS app's words)
 pub const POP_OUT: &str = "Pop Out Inspector Window";
 pub const POP_IN: &str = "Pop In Inspector Window";
-pub const VIDEO_FX_NOTE: &str = "There are no video effects to set yet.";
 
 pub const INSPECTOR_COLOUR: &str = "Color";
 pub const TAKES_NO_TARGET: &str = "(takes no target)";
@@ -856,7 +946,6 @@ pub const BAD_RATE: &str =
     "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
 pub const FADE_RATE: &str = "Change rate to:";
 pub const FADE_RATE_TO: &str = "Rate to fade to";
-pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
@@ -1253,6 +1342,8 @@ pub fn paste_category(category: crate::paste::Category) -> &'static str {
         Category::LoadTime => "Load time",
         Category::Devamp => "Devamp",
         Category::Network => "Network message",
+        Category::AudioEffects => effects::PASTE_CATEGORY,
+        Category::VideoEffects => effects::PASTE_VIDEO_CATEGORY,
     }
 }
 
@@ -1295,6 +1386,8 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::DevampStopTarget => "Stop target when its slice ends",
         Prop::NetworkDestination => "Destination",
         Prop::NetworkMessage => "Address and arguments",
+        Prop::AudioEffects | Prop::VideoEffects => effects::PASTE_PROPERTY,
+        Prop::BlendMode => effects::PASTE_BLEND,
     }
 }
 
@@ -1436,6 +1529,15 @@ pub fn others(scope: OthersScope) -> &'static str {
     }
 }
 
+/// The same for a cart's own triggers.
+pub fn cart_others(scope: OthersScope) -> &'static str {
+    match scope {
+        OthersScope::Peers => "its own cues",
+        OthersScope::List => "the whole cart",
+        OthersScope::All => "every cart and list",
+    }
+}
+
 pub fn second_trigger(second: SecondTrigger) -> &'static str {
     match second {
         SecondTrigger::Nothing => "Do nothing",
@@ -1529,6 +1631,32 @@ pub const CANCEL: &str = "Cancel";
 pub const SAVE: &str = "Save";
 pub const DONT_SAVE: &str = "Don't Save";
 pub const DISMISS: &str = "Dismiss";
+
+// Notes that could not be stored
+pub const NOTES_NOT_SAVED: &str = "Notes not saved";
+pub const NOTES_COPY: &str = "Copy Text";
+pub const NOTES_CUE_GONE: &str = "The cue these notes were typed for was deleted.";
+pub const NOTES_WORKSPACE_GONE: &str = "The workspace these notes were typed in has closed.";
+
+pub fn notes_refused(cue: &str, why: &str) -> String {
+    format!("The notes for \u{201c}{cue}\u{201d} could not be stored. {why}")
+}
+
+pub fn notes_kept(message: &str, file: &str) -> String {
+    format!("{message} Their text is also in {file}.")
+}
+
+/// The footer's line: the file first, or the reason would push it out.
+pub fn notes_kept_in(file: &str) -> String {
+    format!("Notes not saved: their text is in {file}")
+}
+
+/// The footer's line while the file cannot be written either.
+pub fn notes_held(message: &str) -> String {
+    format!(
+        "Notes not saved, and no file to put them in yet: openLab holds them and keeps trying. {message}"
+    )
+}
 pub const PLAYING_TITLE: &str = "Cues are playing";
 pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
 pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
@@ -1606,6 +1734,8 @@ pub const NOT_CLOSED: &str = "The workspace was not closed";
 pub const RENUMBER_TITLE: &str = "Renumber the selected cues";
 pub const RENUMBER_START: &str = "First number";
 pub const RENUMBER_STEP: &str = "Step";
+pub const RENUMBER_PREFIX: &str = "Prefix";
+pub const RENUMBER_SUFFIX: &str = "Suffix";
 pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
 pub const SELECT_TITLE: &str = "Choose a Cue";
 pub const MOVE_PLAYHEAD_TITLE: &str = "Place the Playhead";

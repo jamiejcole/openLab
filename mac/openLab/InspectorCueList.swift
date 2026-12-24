@@ -11,10 +11,23 @@ extension InspectorViewController {
         cueListView.onNumber = { [weak self] id, number in
             self?.sendCueListEdit(.setCueListNumber(id: id, number: number))
         }
+        cueListView.onChooseTab = { [weak self] in
+            // What is typed on the tab left is committed, and a capture there is over: a hidden field must
+            // not go on taking the keys.
+            self?.endTypingHere()
+            self?.render()
+        }
+        for c in [cueListView.flaggedCheck, cueListView.autoLoadCheck, cueListView.armedCheck] {
+            c.target = self
+            c.action = #selector(listCheckChanged(_:))
+        }
+        cueListView.colourPopup.target = self
+        cueListView.colourPopup.action = #selector(listColourChosen(_:))
         cueListView.onEndTyping = { [weak self] in self?.view.window?.makeFirstResponder(nil) }
         cueListView.onGrid = { [weak self] id, grid in
             self?.sendCueListEdit(.setCartGrid(id: id, grid: grid), refused: { self?.cueListView.showGridRefusal($0) })
         }
+        cueListView.onGridRefused = { [weak self] in self?.countRefusal() }
         let pane = cueListView.timecodePane
         pane.onChange = { [weak self] settings in
             guard let self, let id = self.shownCueList else { return }
@@ -30,6 +43,23 @@ extension InspectorViewController {
         }
         pane.onShowStatus = { [weak self] in self?.onShowTimecodeStatus?() }
         pane.onRefuse = { [weak self] message in self?.showRefusal(message) }
+    }
+
+    /// The list's Flagged, Load ahead or Armed box.
+    @objc private func listCheckChanged(_ sender: NSButton) {
+        let on = sender.state == .on
+        if sender === cueListView.flaggedCheck {
+            sendEach(key: "flagged") { .setProperty($0.id, .flagged(on)) }
+        } else if sender === cueListView.autoLoadCheck {
+            sendEach(key: "autoLoad") { .setProperty($0.id, .autoLoad(on)) }
+        } else {
+            sendEach(key: "armed") { .setProperty($0.id, .armed(on)) }
+        }
+    }
+
+    @objc private func listColourChosen(_ sender: NSPopUpButton) {
+        guard let colour = sender.selectedItem?.representedObject as? String else { return }
+        sendEach(key: "colour") { .setProperty($0.id, .color(colour)) }
     }
 
     /// The sources the Timecode tab offers: this Mac's MIDI inputs and the workspace's input patches,
@@ -52,7 +82,8 @@ extension InspectorViewController {
         _ command: Command, answered: (() -> Void)? = nil, refused: ((String) -> Void)? = nil
     ) {
         guard !isLocked else { return }
-        Task { @MainActor in
+        track { [weak self] in
+            guard let self else { return }
             let result = await store.send(command: command)
             answered?()
             if case .failure(let error) = result {
@@ -79,6 +110,17 @@ extension InspectorViewController {
     /// `leaveCueList`). Unknown lists are ignored.
     func showCueList(_ id: ModelID) {
         guard store.model?.cueLists.contains(where: { $0.id == id }) == true else { return }
+        let another = shownCueList != id
+        if another { endTypingHere() }
+        shownCueList = id
+        cueListRefusal = nil
+        messageLabel.stringValue = ""
+        render(force: another ? Set(InspectorField.allCases) : [])
+    }
+
+    /// Before another cue or list is shown: what is typed goes to the one it was typed for, and a key or
+    /// MIDI message waited for is let go.
+    private func endTypingHere() {
         if let window = view.window, let responder = window.firstResponder as? NSView,
             responder is NSText || responder is HotkeyRecorder, responder.isDescendant(of: view)
         {
@@ -86,10 +128,6 @@ extension InspectorViewController {
         }
         endGestures()
         endMidiCapture()
-        shownCueList = id
-        cueListRefusal = nil
-        messageLabel.stringValue = ""
-        render()
     }
 
     /// Shows or hides the cue list view together with its pins (see `cueListPins`).
@@ -101,13 +139,15 @@ extension InspectorViewController {
     /// The cue list was left for a cue (a press in the cue list): the cues selected are shown again.
     func leaveCueList() {
         guard shownCueList != nil else { return }
+        endTypingHere()
         shownCueList = nil
+        messageLabel.stringValue = ""
         render(force: Set(InspectorField.allCases))
     }
 
     /// Draws the cue list inspector when a list is shown; false: a cue (or none) is, and the cue list view
     /// is hidden. A list that is gone leaves the mode.
-    func renderCueList() -> Bool {
+    func renderCueList(force: Set<InspectorField> = []) -> Bool {
         guard let id = shownCueList else {
             setCueListShown(false)
             return false
@@ -123,12 +163,14 @@ extension InspectorViewController {
             cueListRefusal = nil
             messageLabel.stringValue = ""
         }
-        tabView.isHidden = true
         tabBar.isHidden = true
         emptyLabel.isHidden = true
         messageLabel.isHidden = false
         setCueListShown(true)
         cueListView.show(name: list.name, number: list.number, id: id, locked: isLocked, cart: list.cart)
+        renderListSettings(force: force)
+        // The Triggers tab is the cue's: the tab view, holding it alone, in the list view's empty pane.
+        tabView.isHidden = cueListView.shownTab != CueListInspectorView.triggers
         if let model = store.model {
             if store.inputDevices == nil, !askedInputDevices {
                 askedInputDevices = true
@@ -146,5 +188,24 @@ extension InspectorViewController {
         }
         updatePreviewButton()
         return true
+    }
+
+    /// The list's settings, drawn from the cue they are read on: Basics' boxes, colour and notes, and the
+    /// Triggers tab as for one cue. A field being typed in keeps its text unless `force`.
+    private func renderListSettings(force: Set<InspectorField>) {
+        guard let list = cueForEdit, let model = store.model else { return }
+        endBatchControls()
+        cueListView.show(settings: list, locked: isLocked)
+        if force.contains(.notes) || !isEditing(.notes) {
+            cueListView.notesView.show(
+                text: list.raw["notes"]?.stringValue ?? "", runs: list.raw["notes_runs"]?.arrayValue ?? [])
+        }
+        for f in [InspectorField.fadeOthersTime, .duckDb, .duckTime, .wallClock]
+        where force.contains(f) || !isEditing(f) {
+            field(f)?.placeholderString = nil
+            field(f)?.stringValue = InspectorEdit.display(f, cue: list, model: model)
+        }
+        syncTabs(["triggers"], kind: list.kindType, cue: list.id)
+        renderTriggers(list)
     }
 }

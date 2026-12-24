@@ -760,7 +760,13 @@ fn a_show_moved_with_its_folder_finds_every_file_and_a_cue_plays() {
         assert!(moved.join(media.as_str()).is_file());
         assert_ne!(view.engine().state(id(n)), CueState::Broken, "cue {n}");
     }
-    r.s.transport_doc(doc, TransportAction::Start { cue: id(1) });
+    r.s.transport_doc(
+        doc,
+        TransportAction::Start {
+            cue: id(1),
+            audition: false,
+        },
+    );
     r.s.run(BLOCK * 4);
     assert_eq!(
         r.s.control().doc(doc).unwrap().engine().state(id(1)),

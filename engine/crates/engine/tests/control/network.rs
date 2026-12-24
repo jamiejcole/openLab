@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, WireWarning,
+    ClientMessage, Outcome, Request, RuntimeChange, ServerMessage, TransportAction, WireWarning,
 };
 use openlab_core::{
     ContinueMode, CueKind, CueProblem, CueState, NetworkPatch, NetworkPatchId, NetworkProtocol,
@@ -104,10 +104,12 @@ struct Fake {
     names: Mutex<HashMap<String, Result<(), String>>>,
     lookups: Mutex<Vec<String>>,
     /// While set, `send` waits for a unit on `release` after announcing itself on `entered`.
-    gate: Mutex<Option<Gate>>,
+    gate: Mutex<Option<Arc<Gate>>>,
 }
 
 struct Gate {
+    /// Only sends to this port are held (`None`: every send).
+    port: Option<u16>,
     entered: Sender<()>,
     release: Mutex<Receiver<()>>,
 }
@@ -130,12 +132,17 @@ impl Fake {
     }
     /// Holds every send; returns the receiver of "a send began" and the sender that lets one go.
     fn hold(&self) -> (Receiver<()>, Sender<()>) {
+        self.hold_port(None)
+    }
+    /// [`Self::hold`] for the sends to one port only.
+    fn hold_port(&self, port: Option<u16>) -> (Receiver<()>, Sender<()>) {
         let (entered_tx, entered_rx) = channel();
         let (release_tx, release_rx) = channel();
-        *self.gate.lock().unwrap() = Some(Gate {
+        *self.gate.lock().unwrap() = Some(Arc::new(Gate {
+            port,
             entered: entered_tx,
             release: Mutex::new(release_rx),
-        });
+        }));
         (entered_rx, release_tx)
     }
 }
@@ -146,7 +153,9 @@ impl Transport for Fake {
     }
 
     fn send(&self, to: &Destination, resolved: &[SocketAddr], packet: &[u8]) -> Result<(), String> {
-        if let Some(gate) = self.gate.lock().unwrap().as_ref() {
+        // Not under the table's lock: a held send holds up no other destination.
+        let gate = self.gate.lock().unwrap().clone();
+        if let Some(gate) = gate.filter(|g| g.port.is_none_or(|p| p == to.port)) {
             let _ = gate.entered.send(());
             // Failure guard: a test that forgets to release does not hang forever.
             let _ = gate.release.lock().unwrap().recv_timeout(GUARD);
@@ -734,11 +743,16 @@ fn a_full_queue_refuses_messages_with_a_warning_instead_of_blocking() {
     entered.recv_timeout(GUARD).unwrap();
     // One message is inside `send`; the queue holds LINK_QUEUE more; the rest are refused.
     let extra = 7;
+    let mut out = Vec::new();
     for _ in 0..LINK_QUEUE + extra {
         start(&mut s, 1);
+        // On to the next block: the starts of one sample are bounded.
+        s.step();
+        out.extend(s.take_outbound());
     }
     s.run(256);
-    let refused = notices(&s.take_outbound())
+    out.extend(s.take_outbound());
+    let refused = notices(&out)
         .into_iter()
         .filter(|(code, message)| code == "network_send_failed" && message.contains("not sent"))
         .count();
@@ -750,6 +764,71 @@ fn a_full_queue_refuses_messages_with_a_warning_instead_of_blocking() {
     }
     s.settle_net();
     assert_eq!(fake.sent().len(), LINK_QUEUE + 1);
+}
+
+/// One GO of a group of hundreds of Network cues, half of them to a desk that does not answer:
+/// the other desk gets every message of its own, in cue order, and none is refused for either.
+#[test]
+fn a_go_of_hundreds_of_network_cues_loses_none_and_a_dead_desk_holds_up_no_other() {
+    use openlab_core::GroupMode;
+    const EACH: u128 = 400;
+    const DEAD: u16 = 9001;
+    let fake = Arc::new(Fake::default());
+    let (entered, release) = fake.hold_port(Some(DEAD));
+    let dead_id = NetworkPatchId(Uuid::from_u128(2));
+    let children = (1..=2 * EACH)
+        .map(|n| {
+            let mut c = osc(n, &format!("/cue/{n}"), vec![]);
+            if let CueKind::Network { destination, .. } = &mut c.kind
+                && n % 2 == 0
+            {
+                *destination = dead_id;
+            }
+            c
+        })
+        .collect();
+    let mode = GroupMode::Timeline;
+    let mut ws = workspace(vec![cue(5000, CueKind::Group { mode, children })]);
+    let desk = patch("127.0.0.1", 9000, NetworkProtocol::Udp);
+    let mut dead = patch("127.0.0.1", DEAD, NetworkProtocol::Udp);
+    dead.id = dead_id;
+    ws.network_patches = vec![desk, dead];
+    let mut c = config(&ws);
+    c.net = NetTransport(Arc::<Fake>::clone(&fake));
+    let mut s = show_with(ws, c);
+    s.take_outbound();
+    go(&mut s);
+    entered.recv_timeout(GUARD).unwrap();
+    s.run(256);
+    // The dead desk's own messages alone are still waiting.
+    let waiting = usize::try_from(EACH).unwrap();
+    assert!(s.wait_for(|c| c.net_busy() <= waiting), "the live desk's");
+    let to = |port: u16| -> Vec<Vec<u8>> {
+        (fake.sent().into_iter())
+            .filter(|(d, _)| d.port == port)
+            .map(|(_, packet)| packet)
+            .collect()
+    };
+    let want = |even: u128| -> Vec<Vec<u8>> {
+        (1..=2 * EACH)
+            .filter(|n| n % 2 == even)
+            .map(|n| openlab_engine::osc::encode_message(&message(n)).unwrap())
+            .collect()
+    };
+    assert_eq!(to(9000).len(), waiting, "each message to the live desk");
+    assert_eq!(to(9000), want(1), "in cue order");
+    assert_eq!(notices(&s.take_outbound()), vec![], "none refused");
+    // It answers after all: its messages are there too.
+    drop(release);
+    s.settle_net();
+    assert_eq!(to(DEAD), want(0));
+}
+
+fn message(n: u128) -> rosc::OscMessage {
+    rosc::OscMessage {
+        addr: format!("/cue/{n}"),
+        args: vec![],
+    }
 }
 
 #[test]
@@ -1209,4 +1288,29 @@ fn a_point_dragged_to_a_failing_destination_neither_floods_it_nor_the_log() {
     );
     let last = &sent.last().unwrap().1;
     assert_eq!(last[last.len() - 8..last.len() - 4], 180_i32.to_be_bytes());
+}
+
+/// In a new show an auditioned Network cue sends nothing, while the same cue in the show does.
+#[test]
+fn an_audition_with_nothing_set_sends_no_osc() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![osc(1, "/lights/go", vec![])],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    let cue = id(1);
+    s.transport(TransportAction::Start {
+        cue,
+        audition: true,
+    });
+    s.transport(TransportAction::Preview {
+        cue,
+        audition: true,
+    });
+    s.settle_net();
+    assert_eq!(fake.sent(), vec![]);
+    go(&mut s);
+    s.settle_net();
+    assert_eq!(fake.sent().len(), 1);
 }

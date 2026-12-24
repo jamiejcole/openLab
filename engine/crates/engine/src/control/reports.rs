@@ -3,14 +3,17 @@
 //! What the control thread broadcasts to clients as the show runs: progress reports, meters,
 //! the warnings list, state sent again after a drop, and the open-workspaces list.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use openlab_audio::VoiceId;
 use openlab_core::protocol::{
     CueMeter, OutputMeter, PatchLiveLevel, PatchLiveLevels, ProgressItem, RuntimeChange,
     ServerMessage, WaitProgress, WireWait, WireWarning, WorkspaceInfo,
 };
-use openlab_core::{Input, MAX_NOTICES_OF_A_KIND, SampleTime, Timer, db_to_gain};
+use openlab_core::{
+    AuditionOutputs, AuditionRow, CueId, CueProblem, Input, MAX_NOTICES_OF_A_KIND, PatchId,
+    PatchResolution, SampleTime, Timer, Workspace, db_to_gain,
+};
 
 use super::voices::Effects;
 use super::{Control, DocCx, DocId, Engine, Listed, LoadedPoint, MeterRound, REPORT_HZ, notice};
@@ -51,7 +54,7 @@ impl Control {
         self.eng.voice_ids.retain(|id, owner| {
             docs.iter()
                 .find(|d| d.id == owner)
-                .is_some_and(|d| d.voices.knows(id))
+                .is_some_and(|d| d.voices.knows(id) || d.auditions.knows(id))
         });
         let ids = &self.eng.voice_ids;
         self.eng.outputs.retain_voices(|id| ids.owner(id).is_some());
@@ -74,6 +77,8 @@ impl Control {
                     .map(|p| p.to_string_lossy().into_owned()),
                 dirty: d.is_dirty(),
                 path_hash: d.show_path.as_deref().map(crate::persist::path_key),
+                from_template: d.is_only_copy(),
+                host: None,
             })
             .collect()
     }
@@ -208,17 +213,26 @@ impl DocCx<'_> {
             }
             // A previewed cue (no show voice of its own sounding) counts as a play does; while
             // it previews, its item is the preview's and not the point a Load left it at.
-            let previews: Vec<ProgressItem> = self
-                .doc
-                .voices
-                .preview_progress(rendered)
+            // So does an auditioning one, unless the show has something of it to report.
+            let mut seen: BTreeSet<CueId> = items.iter().map(|i| i.cue).collect();
+            let auditions = &self.doc.auditions;
+            let previews: Vec<ProgressItem> = (self.doc.voices.preview_progress(rendered))
                 .into_iter()
-                .filter(|(cue, ..)| !items.iter().any(|i| i.cue == *cue))
-                .map(|(cue, pos, left, at)| ProgressItem {
+                .chain(auditions.progress(rendered))
+                .chain(auditions.preview_progress(rendered))
+                // A Video cue's sound is where its picture is.
+                .filter(|(cue, ..)| !self.has_audition_picture(*cue))
+                .map(|(cue, pos, left, at)| {
+                    let left = left.map(|l| self.seconds(l));
+                    (cue, self.seconds(pos), left, at.map(|f| self.seconds(f)))
+                })
+                .chain(self.eng.audition_progress(self.doc.id, rendered))
+                .filter(|(cue, ..)| seen.insert(*cue))
+                .map(|(cue, elapsed, remaining, position)| ProgressItem {
                     cue,
-                    elapsed: self.seconds(pos),
-                    remaining: left.map(|l| self.seconds(l)),
-                    position: at.map(|f| self.seconds(f)),
+                    elapsed,
+                    remaining,
+                    position,
                 })
                 .collect();
             // Loaded cues stand at a time (Load to Time, a Load cue) or at a point of their file
@@ -365,7 +379,37 @@ impl DocCx<'_> {
                 }),
             }
         }
+        // An auditioning cue's level, unless the show plays the cue: its meter is the show's.
+        let mut theirs: Vec<CueMeter> = Vec::new();
+        for (k, id) in listed.iter().enumerate() {
+            let auditions = &self.doc.auditions;
+            let Some(cue) = auditions
+                .cue_of(*id)
+                .filter(|_| !auditions.is_unmetered(*id))
+            else {
+                continue;
+            };
+            let width = auditions.width_of(*id).clamp(1, outs);
+            let peaks = (self.eng.meter_peaks.get(k * outs..k * outs + width)).unwrap_or(&[]);
+            if cues.iter().any(|m| m.cue == cue) {
+                continue;
+            }
+            match theirs.iter_mut().find(|m| m.cue == cue) {
+                Some(m) => {
+                    for (a, b) in m.peaks.iter_mut().zip(peaks) {
+                        *a = a.max(*b);
+                    }
+                }
+                None => theirs.push(CueMeter {
+                    cue,
+                    peaks: peaks.to_vec(),
+                }),
+            }
+        }
+        cues.extend(theirs);
         self.doc.voices.forget_unmetered();
+        self.doc.auditions.take_gone();
+        self.doc.auditions.forget_unmetered();
         self.reconcile(&listed, rendered, prev);
         let outputs: Vec<OutputMeter> = self
             .doc
@@ -435,7 +479,10 @@ impl DocCx<'_> {
                 })
             })
             .collect();
-        let live = self.doc.voices.has_playing() || !cues.is_empty();
+        let live = self.doc.voices.has_playing()
+            || self.doc.auditions.has_playing()
+            || !cues.is_empty()
+            || self.outputs_sound();
         // Only while audio plays, plus one message after, so meters fall back to silence.
         if live || self.doc.meters_live {
             self.doc.meters_live = live;
@@ -457,21 +504,26 @@ impl DocCx<'_> {
             .outputs
             .iter()
             .any(|(_, o)| o.mixer.dropped_events() > 0);
-        let started: Vec<(VoiceId, SampleTime)> = self.doc.voices.started().collect();
-        let mut fx = Effects::default();
-        for (id, start) in started {
-            if start >= prev {
-                continue;
-            }
-            let absent = self.doc.voices.mark_absent(id, !listed.contains(&id));
-            if absent >= 2 && lost_events {
-                let model = &self.doc.model;
-                let held = |cue, run| model.holds_run(cue, run);
-                self.doc.voices.lost(id, rendered, &held, &mut fx);
+        let mut fxs = [Effects::default(), Effects::default()];
+        let tables = [&mut self.doc.voices, &mut self.doc.auditions];
+        for (voices, fx) in tables.into_iter().zip(&mut fxs) {
+            let started: Vec<(VoiceId, SampleTime)> = voices.started().collect();
+            for (id, start) in started {
+                if start >= prev {
+                    continue;
+                }
+                let absent = voices.mark_absent(id, !listed.contains(&id));
+                if absent >= 2 && lost_events {
+                    let model = &self.doc.model;
+                    let held = |cue, run| model.holds_run(cue, run);
+                    voices.lost(id, rendered, &held, fx);
+                }
             }
         }
+        let [fx, theirs] = fxs;
         let now = self.now();
         self.follow(fx, now);
+        self.follow_auditions(theirs, now);
     }
 
     /// This doc's state its clients missed goes again, newest, once there is room
@@ -487,6 +539,40 @@ impl DocCx<'_> {
                     warnings: self.doc.warnings.clone(),
                 },
             );
+        }
+    }
+
+    /// While always audition is on: the patches auditions are sent to that nothing can go through
+    /// now, one notice each, so the operator knows before a GO that is skipped.
+    fn audition_output_warnings(&self, outputs: &AuditionOutputs, list: &mut Vec<WireWarning>) {
+        let ws = self.doc.model.ws();
+        let mut told: Vec<(PatchId, Vec<&str>, String)> = Vec::new();
+        for (row, problem) in self.doc.model.engine().audition_output_problems(outputs) {
+            let (kind, why) = (row.words(), why_unusable(&problem));
+            let sound = match row {
+                AuditionRow::Audio { value } | AuditionRow::Timecode { value } => value.patch(),
+                _ => None,
+            };
+            if let Some(patch) = sound {
+                match told.iter_mut().find(|(p, ..)| *p == patch) {
+                    Some((_, kinds, _)) => kinds.push(kind),
+                    None => told.push((patch, vec![kind], why)),
+                }
+                continue;
+            }
+            let name = chosen(row, ws);
+            let text = format!("{kind} goes to \"{}\": {why}", name.unwrap_or_default());
+            list.push(notice("audition_output_missing", text, None));
+        }
+        for (patch, kinds, why) in told {
+            let name = (ws.patches.iter().find(|p| p.id == patch)).map_or("", |p| p.name.as_str());
+            let go = if kinds.len() == 1 { "goes" } else { "go" };
+            let text = format!("{} {go} to \"{name}\": {why}", kinds.join(" and "));
+            let mut said = notice("audition_output_missing", text, None);
+            if let WireWarning::Notice { patch: of, .. } = &mut said {
+                *of = Some(patch);
+            }
+            list.push(said);
         }
     }
 
@@ -552,7 +638,18 @@ impl DocCx<'_> {
                 Some(cue),
             ));
         }
+        if self.doc.always_audition {
+            // So no one runs a show in it unaware: it is in the pre-show check too.
+            let outputs = self.doc.model.ws().settings.audition;
+            list.push(notice(
+                "always_audition",
+                always_audition(self.doc.model.ws()),
+                None,
+            ));
+            self.audition_output_warnings(&outputs, &mut list);
+        }
         self.device_warnings(&mut list);
+        self.output_chain_warnings(&mut list);
         self.input_warnings(&mut list);
         if self.eng.observe.sound.disk_behind {
             list.push(notice(
@@ -629,5 +726,59 @@ impl DocCx<'_> {
 fn more_files(list: &mut Vec<WireWarning>, code: &str, more: usize, what: &str) {
     if more > 0 {
         list.push(notice(code, format!("{more} more file(s) {what}"), None));
+    }
+}
+
+/// The words of the always audition notice: which kinds of cue go out in the show all the same, and
+/// which patches the others are sent to, as cues of the show may play through those too.
+fn always_audition(ws: &Workspace) -> String {
+    let rows = ws.settings.audition.rows();
+    let kinds: Vec<&str> = (rows.iter().filter(|row| row.in_show()))
+        .map(|row| row.words())
+        .collect();
+    let mut said = Vec::new();
+    if !kinds.is_empty() {
+        said.push(format!("still going out in the show: {}", kinds.join(", ")));
+    }
+    said.extend(
+        (rows.iter())
+            .filter_map(|row| Some(format!("{} goes to \"{}\"", row.words(), chosen(*row, ws)?))),
+    );
+    if said.is_empty() {
+        return "nothing auditioned is sent to a patch or a stage".to_owned();
+    }
+    said.join("; ")
+}
+
+/// The name of the patch `row` sends auditions to, if it names one.
+fn chosen(row: AuditionRow, ws: &Workspace) -> Option<&str> {
+    match row {
+        AuditionRow::Audio { value } | AuditionRow::Timecode { value } => (ws.patches.iter())
+            .find(|p| Some(p.id) == value.patch())
+            .map(|p| p.name.as_str()),
+        AuditionRow::Midi { value } => (ws.midi_patches.iter())
+            .find(|p| Some(p.id) == value.patch())
+            .map(|p| p.name.as_str()),
+        AuditionRow::Network { value } => (ws.network_patches.iter())
+            .find(|p| Some(p.id) == value.patch())
+            .map(|p| p.name.as_str()),
+        AuditionRow::Video { .. } | AuditionRow::PatchCues { .. } => None,
+    }
+}
+
+/// Why nothing goes through an audition patch, in a few words that name no id.
+fn why_unusable(problem: &CueProblem) -> String {
+    let gone = |device: &str| format!("its device \"{device}\" is not connected");
+    match problem {
+        CueProblem::DeviceUnavailable { resolution, .. } => match resolution {
+            PatchResolution::DeviceMissing { device } => gone(device),
+            PatchResolution::Unmapped => "it has no device on this computer".to_owned(),
+            _ => "its device does not have the outputs it needs".to_owned(),
+        },
+        CueProblem::MidiDeviceMissing { device, .. } => match device {
+            Some(device) => gone(device),
+            None => "it has no device".to_owned(),
+        },
+        _ => "it cannot be used".to_owned(),
     }
 }

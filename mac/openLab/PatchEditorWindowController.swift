@@ -6,12 +6,13 @@ import Combine
 /// The patch editor (AUD-07, PB-11; QLab 5 manual pp. 189-190), opened from Edit in a row of the
 /// workspace settings' patch table, from the I/O tab's edit button or from the Levels tab. At the
 /// top: the patch's name, how many cue outputs it has and the device it plays on. Three tabs: the
-/// cue outputs' names (what a cue's Levels tab shows under its faders); the routing matrix (the
-/// main level, and a row per cue output with its level box, its meter (drawn only while sound plays
-/// through it) and a box per device output holding
-/// the level it reaches that device output at, under a strip of fader, mute and level box for the main
-/// level and for each device output); and the device outputs, one titled row each. At the foot: copying the routing from another patch or back to the
-/// defaults, and unmuting everything (QLab 5 manual pp. 189-190).
+/// cue outputs, each with its name (what a cue's Levels tab shows under its faders) and its effects
+/// (AUD-16); the routing matrix (the main level, and a row per cue output with its level box, its
+/// meter (drawn only while sound plays through it) and a box per device output holding the level it
+/// reaches that device output at, under a strip of fader, mute and level box for the main level and
+/// for each device output); and the device outputs, each with its effects. At the foot: copying the
+/// routing from another patch or back to the defaults, and unmuting everything (QLab 5 manual
+/// pp. 189-190).
 ///
 /// It holds nothing the engine does not: every control is drawn from the model and the settings
 /// model, and an edit goes to the engine (which puts a level within the workspace volume limits);
@@ -31,12 +32,14 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// Why the patch cannot play now (QLab 5 manual p. 191), or nothing.
     let problemLabel = NSTextField(wrappingLabelWithString: "")
     // Cue outputs
-    private(set) var outputNameFields: [NSTextField] = []
+    /// The rows of the Cue Outputs and Device Outputs pages: names, effects and pairs.
+    let cueRows = PatchOutputRowsView()
+    let deviceRows = PatchOutputRowsView()
+    var outputNameFields: [NSTextField] { cueRows.rows.compactMap(\.nameField) }
     /// Each cue output's title on the Cue Outputs page.
-    private(set) var outputTitles: [NSTextField] = []
-    /// The titles of both name pages share one width and are right-aligned beside their fields.
-    static let rowTitleWidth: CGFloat = 124
-    private let namesStack = NSStackView()
+    var outputTitles: [NSTextField] { cueRows.rows.map(\.title) }
+    /// The effects of its outputs and their windows: the workspace's own, or the editor's where it stands alone.
+    let effectWindows: EffectWindows
     // Routing
     let mainFader = LevelFader(value: 0, minValue: LevelText.floorDb, maxValue: 0, target: nil, action: nil)
     let mainField = LevelBoxField()
@@ -58,14 +61,13 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     // Device outputs
     let deviceOutputsNote = NSTextField(wrappingLabelWithString: "")
     /// Each device output's title on the Device Outputs page.
-    private(set) var deviceTitles: [NSTextField] = []
+    var deviceTitles: [NSTextField] { deviceRows.rows.map(\.title) }
     /// The strip over each device output's column of the routing grid: fader, mute and level box.
     private(set) var deviceFaders: [LevelFader] = []
     private(set) var deviceMutes: [NSButton] = []
     /// Beside each mute: the S toggle. While any is on, the patch's other device outputs are silent.
     private(set) var deviceSolos: [NSButton] = []
     private(set) var deviceFields: [NSTextField] = []
-    private let deviceGrid = NSGridView()
 
     /// Sets the routing from another patch of the workspace, or back to the defaults.
     let copyPopup = NSPopUpButton(frame: .zero, pullsDown: true)
@@ -88,6 +90,10 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     private(set) var editing: Task<Void, Never>?
 
     private struct Drawn: Equatable {
+        /// The patch as it plays, with the edits of its effects not answered yet.
+        var patch: JSONValue
+        var catalogue: EffectCatalogue?
+        var isShowMode: Bool
         var limits: VolumeLimits
         var main: Double
         var levels: [Double]
@@ -101,6 +107,8 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         var others: [String]
     }
     private var drawn: Drawn?
+    private var isRendering = false
+    private var rendersAgain = false
     /// Shown (or read for a window drawn elsewhere) and not closed since: it follows the devices.
     private var isOpen = false
 
@@ -108,8 +116,9 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// Small enough that the longest level text drawn ("-119.9") shows whole in a box as wide as a crosspoint's.
     static let levelFontSize: CGFloat = 9
 
-    init(model: WorkspaceSettingsModel, patch: ModelID) {
+    init(model: WorkspaceSettingsModel, patch: ModelID, effectWindows: EffectWindows? = nil) {
         self.model = model
+        self.effectWindows = effectWindows ?? EffectWindows(edits: EffectEdits(store: model.store))
         patchID = patch
         let window = PanicKeyWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 540),
@@ -125,6 +134,16 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         let later: (Any) -> Void = { [weak self] _ in DispatchQueue.main.async { self?.render() } }
         subs.append(store.$model.sink(receiveValue: later))
         subs.append(store.$livePatchLevels.removeDuplicates().sink(receiveValue: later))
+        subs.append(store.$showMode.removeDuplicates().sink(receiveValue: later))
+        let edits = self.effectWindows.edits
+        subs.append(
+            edits.changed.sink { [weak self] holder in
+                if case .output(patch, _) = holder { self?.render() }
+            })
+        subs.append(
+            edits.refused.sink { [weak self] refusal in
+                if case .output(patch, _) = refusal.holder { self?.model.message = refusal.text }
+            })
         subs.append(model.$patches.sink(receiveValue: later))
         subs.append(model.$devices.sink(receiveValue: later))
         subs.append(model.$message.sink { [weak self] text in self?.messageLabel.stringValue = text ?? "" })
@@ -308,10 +327,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     }
 
     private func buildNamesTab() -> NSView {
-        namesStack.orientation = .vertical
-        namesStack.alignment = .leading
-        namesStack.spacing = 6
-        let scroll = scrolling(namesStack, label: loc("patchEditor.tab.cueOutputs"), fillWidth: true)
+        let scroll = scrolling(cueRows, label: loc("patchEditor.tab.cueOutputs"), fillWidth: true)
         scroll.setAccessibilityIdentifier("patch-editor-cue-outputs")
         return scroll
     }
@@ -402,24 +418,25 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         deviceOutputsNote.font = .systemFont(ofSize: 11)
         deviceOutputsNote.textColor = .secondaryLabelColor
         deviceOutputsNote.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        deviceGrid.rowSpacing = 10
-        let stack = NSStackView(views: [deviceOutputsNote, deviceGrid])
+        let stack = NSStackView(views: [deviceOutputsNote, deviceRows])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         let scroll = scrolling(stack, label: loc("patchEditor.tab.deviceOutputs"), fillWidth: true)
         scroll.setAccessibilityIdentifier(AX.patchEditorDeviceOutputs)
         // As wide as the page, so the note wraps at its edge rather than at a fixed width.
-        deviceOutputsNote.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        for view in [deviceOutputsNote, deviceRows] as [NSView] {
+            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
         return scroll
     }
 
     // MARK: Drawing the model
 
-    private var patch: ModelObject? { store.model?.patches.first { $0.id == patchID } }
+    private var patch: JSONValue? { effectWindows.edits.patch(patchID) }
     /// The patch as it plays: with the levels a Fade cue has moved in place of the saved ones.
     private var playing: JSONValue? {
-        patch.map { PatchLive.overlay($0.raw, store.livePatchLevels[patchID] ?? []) }
+        patch.map { PatchLive.overlay($0, store.livePatchLevels[patchID] ?? []) }
     }
     private var row: PatchRow? { model.patches.first { $0.id == patchID } }
     private var limits: VolumeLimits { store.volumeLimits }
@@ -430,10 +447,25 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             window?.close()  // the patch is gone
             return
         }
+        // Taking out a field with the caret can end its editing at once, which renders: that one waits.
+        guard !isRendering else {
+            rendersAgain = true
+            return
+        }
+        isRendering = true
+        defer {
+            isRendering = false
+            if rendersAgain {
+                rendersAgain = false
+                drawn = nil
+                render()
+            }
+        }
         let outputs = patch["outputs"]?.arrayValue ?? []
         let row = self.row
         let state = Drawn(
-            limits: limits, main: patch["master_db"]?.doubleValue ?? 0,
+            patch: patch, catalogue: store.effects, isShowMode: store.showMode, limits: limits,
+            main: patch["master_db"]?.doubleValue ?? 0,
             levels: outputs.map { $0["level_db"]?.doubleValue ?? 0 },
             names: outputs.map { $0["name"]?.stringValue ?? "" }, name: patch["name"]?.stringValue ?? "",
             row: row, devices: model.devices,
@@ -442,7 +474,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             others: otherPatches.map(\.name))
         if let drawn, drawn == state, typedField == nil, !dragging { return }
         guard !dragging else { return }
-        let rebuild = outputFields.count != state.levels.count || outputNameFields.count != state.levels.count
+        let rebuild = outputFields.count != state.levels.count
         drawn = state
         let shownName = state.name.isEmpty ? loc("settings.audio.untitledPatch") : state.name
         window?.title = String(format: loc("patchEditor.title"), shownName)
@@ -458,10 +490,13 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         problemLabel.isHidden = problemLabel.stringValue.isEmpty
 
         if rebuild { rebuildRows(count: state.levels.count) }
-        for (i, name) in state.names.enumerated() {
-            set(outputNameFields[i], name, enabled: editable)
-            outputNameFields[i].placeholderString = String(i + 1)
+        cueRows.setCount(state.names.count) { makeCueRow($0) }
+        for (i, (row, name)) in zip(cueRows.rows, state.names).enumerated() {
+            guard let field = row.nameField else { continue }
+            set(field, name, enabled: editable)
+            field.placeholderString = String(i + 1)
         }
+        showEffects(cueRows, of: state)
         mainFader.minValue = state.limits.min
         mainFader.maxValue = state.limits.max
         mainFader.doubleValue = min(max(state.main, state.limits.min), state.limits.max)
@@ -599,40 +634,14 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// A field shows `text` unless it is being typed in.
     private func set(_ field: NSTextField, _ text: String, enabled: Bool) {
-        field.isEnabled = enabled
+        field.enable(enabled)
         if field !== typedField { field.stringValue = text }
     }
 
     private func rebuildRows(count: Int) {
-        for v in namesStack.arrangedSubviews {
-            namesStack.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-        outputNameFields = []
-        outputTitles = []
         for f in outputFields { f.removeFromSuperview() }
         outputFields = []
         for i in 0..<count {
-            let label = NSTextField(labelWithString: String(format: loc("patchEditor.cueOutputRow"), i + 1))
-            label.alignment = .right
-            label.widthAnchor.constraint(equalToConstant: Self.rowTitleWidth).isActive = true
-            outputTitles.append(label)
-            let name = NSTextField()
-            name.delegate = self
-            name.tag = i
-            name.lineBreakMode = .byTruncatingTail
-            name.cell?.usesSingleLineMode = true
-            // As wide as the page lets it: the line fills the page and the field takes what the title leaves.
-            name.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
-            name.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-            name.setAX(
-                "\(AX.patchEditorOutputName)-\(i + 1)", label: String(format: loc("patchEditor.cueOutput"), i + 1))
-            let line = NSStackView(views: [label, name])
-            line.spacing = 8
-            namesStack.addArrangedSubview(line)
-            line.widthAnchor.constraint(equalTo: namesStack.widthAnchor).isActive = true
-            outputNameFields.append(name)
-
             let level = LevelBoxField(frame: matrix.levelRect(row: i).offsetBy(dx: 0, dy: -PatchRoutingView.headerH))
             level.alignment = .center
             level.font = .monospacedDigitSystemFont(ofSize: Self.levelFontSize, weight: .regular)
@@ -755,29 +764,44 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         hideStripsLeftOfView()
     }
 
-    /// The Device Outputs tab: a titled row per device output. Rows are made again only when their
-    /// number changes.
+    /// The Device Outputs tab: a row per device output with its effects.
     private func renderDeviceOutputs(columns: Int, state: Drawn) {
-        if deviceTitles.count != columns { rebuildDeviceRows(columns) }
-        for d in 0..<columns {
+        deviceRows.setCount(columns) { [patchID, effectWindows] d in
+            PatchOutputRowView(
+                patch: patchID, place: .device(d), title: String(format: loc("patchEditor.deviceOutput"), d + 1),
+                nameField: nil, windows: effectWindows)
+        }
+        for (d, title) in deviceTitles.enumerated() {
             // An output the device does not have reads red, as its column does.
-            deviceTitles[d].textColor = d < state.usable ? .labelColor : .systemRed
+            title.textColor = d < state.usable ? .labelColor : .systemRed
+        }
+        showEffects(deviceRows, of: state)
+    }
+
+    /// Each row's effects, how it is paired, and whether they can be changed: not in Show Mode.
+    private func showEffects(_ view: PatchOutputRowsView, of state: Drawn) {
+        let count = view.rows.count
+        for row in view.rows {
+            guard let chain = OutputChain.of(state.patch, at: row.place) else { continue }
+            let next = OutputChain.of(state.patch, at: row.place.beside(row.place.number + 1))
+            row.show(
+                PatchOutputRowView.State(
+                    chain: chain, pairing: OutputPairing.of(state.patch, at: row.place, count: count),
+                    nextHasEffects: next?.effects.isEmpty == false, isLocked: state.isShowMode,
+                    catalogue: state.catalogue))
         }
     }
 
-    private func rebuildDeviceRows(_ columns: Int) {
-        while deviceGrid.numberOfRows > 0 {
-            let last = deviceGrid.row(at: deviceGrid.numberOfRows - 1)
-            for c in 0..<last.numberOfCells { last.cell(at: c).contentView?.removeFromSuperview() }
-            deviceGrid.removeRow(at: deviceGrid.numberOfRows - 1)
-        }
-        deviceTitles = (0..<columns).map { d in
-            let title = NSTextField(labelWithString: String(format: loc("patchEditor.deviceOutput"), d + 1))
-            title.alignment = .right
-            title.widthAnchor.constraint(equalToConstant: Self.rowTitleWidth).isActive = true
-            return title
-        }
-        for title in deviceTitles { deviceGrid.addRow(with: [title]) }
+    private func makeCueRow(_ i: Int) -> PatchOutputRowView {
+        let name = NSTextField()
+        name.delegate = self
+        name.tag = i
+        name.lineBreakMode = .byTruncatingTail
+        name.cell?.usesSingleLineMode = true
+        name.setAX("\(AX.patchEditorOutputName)-\(i + 1)", label: String(format: loc("patchEditor.cueOutput"), i + 1))
+        return PatchOutputRowView(
+            patch: patchID, place: .cue(i), title: String(format: loc("patchEditor.cueOutputRow"), i + 1),
+            nameField: name, windows: effectWindows)
     }
 
     /// The copy pull-down's items as last built.
@@ -874,8 +898,6 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// The routing the editor shows now.
     private var routing: PatchRouting { matrix.routing }
 
-    private var outputsJSON: [JSONValue] { patch?.raw["outputs"]?.arrayValue ?? [] }
-
     @objc private func copyChosen() {
         guard let item = copyPopup.selectedItem, copyPopup.indexOfSelectedItem > 0 else { return }
         let command: Command?
@@ -884,15 +906,15 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             guard let source = store.model?.patches.first(where: { $0.id == id }) else { return }
             let mapping = model.patches.first { $0.id == id }?.mapping
             command = routing.copyCommands(
-                patchID, from: PatchRouting(patch: source.raw, mapping: mapping), outputsJSON: outputsJSON)
+                patchID, from: PatchRouting(patch: source.raw, mapping: mapping), raw: patch)
         } else {
-            command = routing.defaultsCommands(patchID, outputsJSON: outputsJSON)
+            command = routing.defaultsCommands(patchID, raw: patch)
         }
         if let command { send(command) }
     }
 
     @objc private func unmuteClicked() {
-        if let command = routing.unmuteCommands(patchID, outputsJSON: outputsJSON) { send(command) }
+        if let command = routing.unmuteCommands(patchID, raw: patch) { send(command) }
     }
 
     /// Opens the box of cue output `row` and device output `column` for typing, its level selected.
@@ -973,6 +995,10 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
             edit { [self] in await model.setOutputCount(patchID, count) }
         } else if let i = outputNameFields.firstIndex(where: { $0 === field }) {
             edit { [self] in await model.renameOutput(patchID, output: i, to: text) }
+        } else if field !== mainField, !outputFields.contains(where: { $0 === field }) {
+            // The name or level of an output that has gone.
+            drawn = nil
+            render()
         } else if LevelText.isStraySpace(text) {
             // Emptied is -inf (QLab 5 manual p. 204). Only white space is no change: a stray Space,
             // the GO key, leaves that (ours).

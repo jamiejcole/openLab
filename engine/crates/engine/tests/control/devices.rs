@@ -30,8 +30,8 @@ use crate::show::device::{DeviceShow, Fake, FakeLayer, listed, listed_at};
 use crate::show::*;
 use openlab_engine::control::devices::{self, DEVICE_JOB_TIMEOUT, STABLE_UP};
 
-const DEV: &str = "fake:1";
-const DEV_NAME: &str = "Fake 1";
+pub(super) const DEV: &str = "fake:1";
+pub(super) const DEV_NAME: &str = "Fake 1";
 
 fn device_config(ws: &Workspace) -> ControlConfig {
     let mut c = ControlConfig::new(RATE, BLOCK);
@@ -54,20 +54,26 @@ fn device_config(ws: &Workspace) -> ControlConfig {
     c
 }
 
-fn device_show(ws: Workspace) -> DeviceShow {
+pub(super) fn device_show(ws: Workspace) -> DeviceShow {
     let c = device_config(&ws);
     DeviceShow::new(ws, vec![listed(DEV, DEV_NAME, 2)], c)
 }
 
 fn go(s: &mut DeviceShow) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     at
 }
 
 fn start(s: &mut DeviceShow, n: u128) -> u64 {
     let at = s.now();
-    s.transport(TransportAction::Start { cue: id(n) });
+    s.transport(TransportAction::Start {
+        cue: id(n),
+        audition: false,
+    });
     at
 }
 
@@ -838,6 +844,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
         let fade = cue(
             4,
             CueKind::Fade {
+                picture_effects: Default::default(),
                 target: Some(id(3)),
                 duration: secs(40_000),
                 curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -856,6 +863,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
                 rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
+                effects: Default::default(),
             },
         );
         let mut s = device_show(workspace(vec![
@@ -948,6 +956,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
     let mut fade = cue(
         8,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(2)),
             duration: secs(20_000),
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -966,6 +975,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     fade.continue_mode = ContinueMode::DoNotContinue;
@@ -1137,7 +1147,10 @@ fn a_lost_device_stops_exactly_the_runs_on_it_and_breaks_the_cues_routed_to_it()
         )
     )));
     // While the device is away, a cue routed to it does not start: broken, as a missing device.
-    s.transport(TransportAction::Start { cue: id(4) });
+    s.transport(TransportAction::Start {
+        cue: id(4),
+        audition: false,
+    });
     let msgs = s.take_outbound();
     assert!(warnings(&msgs).contains(&WireWarning::CueBroken { cue: id(4) }));
 
@@ -1189,7 +1202,10 @@ fn a_cue_started_during_an_outage_is_refused_and_plays_from_its_start_once_the_d
     lose(&mut s);
     s.take_outbound();
     // The next cue is routed to the missing device: broken, not queued for the return.
-    s.transport(TransportAction::Go { list: list_id() });
+    s.transport(TransportAction::Go {
+        list: list_id(),
+        audition: false,
+    });
     let msgs = s.take_outbound();
     assert!(warnings(&msgs).contains(&WireWarning::CueBroken { cue: id(2) }));
     s.wait_wall(Duration::from_secs(4), 4);
@@ -2306,15 +2322,15 @@ fn a_workspace_created_during_an_outage_is_mapped_when_the_device_is_back() {
 
 // AUD-02: a device per output patch, several devices at once.
 
-const DEV2: &str = "fake:2";
+pub(super) const DEV2: &str = "fake:2";
 pub(super) const DEV2_NAME: &str = "Fake 2";
 
-fn patch_b() -> openlab_core::PatchId {
+pub(super) fn patch_b() -> openlab_core::PatchId {
     openlab_core::PatchId(uuid::Uuid::from_u128(902))
 }
 
 /// Audio cue `n` on patch B.
-fn audio_b(n: u128, path: &std::path::Path, out: u32) -> openlab_core::Cue {
+pub(super) fn audio_b(n: u128, path: &std::path::Path, out: u32) -> openlab_core::Cue {
     let mut c = audio(n, path, out);
     if let CueKind::Audio { patch, .. } = &mut c.kind {
         *patch = patch_b();
@@ -2339,7 +2355,16 @@ fn two_patch_show_with(
     devices: Vec<devices::ListedDevice>,
     tweak: impl FnOnce(&mut ControlConfig),
 ) -> DeviceShow {
-    let mut ws = workspace(cues);
+    two_patch_show_of(workspace(cues), b, devices, tweak)
+}
+
+/// [`two_patch_show_with`] of the whole workspace `ws`.
+pub(super) fn two_patch_show_of(
+    mut ws: Workspace,
+    b: &str,
+    devices: Vec<devices::ListedDevice>,
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> DeviceShow {
     let mut patch = ws.patches[0].clone();
     patch.id = patch_b();
     patch.name = "B".into();
@@ -2363,10 +2388,19 @@ fn two_patch_show_with(
 
 /// Patch A on "Fake 1", patch B on "Fake 2", both open and playing.
 pub(super) fn two_device_show(cues: Vec<openlab_core::Cue>) -> DeviceShow {
-    let mut s = two_patch_show(
-        cues,
+    two_device_show_of(workspace(cues), |_| {})
+}
+
+/// [`two_device_show`] of the whole workspace `ws`, with the config changed by `tweak` first.
+pub(super) fn two_device_show_of(
+    ws: Workspace,
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> DeviceShow {
+    let mut s = two_patch_show_of(
+        ws,
         DEV2_NAME,
         vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        tweak,
     );
     s.wait_output(DEV2_NAME);
     s.take_outbound();
@@ -2381,7 +2415,7 @@ fn heard(samples: &[f32]) -> Vec<f32> {
 }
 
 /// Unplugs device `id`, reported lost, and lets the loop see it.
-fn unplug(s: &mut DeviceShow, id: &str) {
+pub(super) fn unplug(s: &mut DeviceShow, id: &str) {
     s.fake.unplug(id, true);
     s.settle_devices();
 }
@@ -3072,7 +3106,7 @@ fn a_primary_command_sent_during_its_outage_applies_as_soon_as_it_returns() {
 
 // AUD-21: the buffer size is set per device (16 to 1024 frames, 512 by default).
 
-fn set_buffer(s: &mut DeviceShow, device: &str, frames: u32) -> Result<(), ErrorCode> {
+pub(super) fn set_buffer(s: &mut DeviceShow, device: &str, frames: u32) -> Result<(), ErrorCode> {
     let id = s.request_id();
     let replies = s.send(ClientMessage::Request {
         id,
@@ -3701,7 +3735,7 @@ fn frequency(x: &[f32], rate: u32) -> f64 {
 }
 
 /// The second device's rate in the tests of a device at its own rate: 1.5 times the primary's.
-const RATE2: u32 = RATE * 3 / 2;
+pub(super) const RATE2: u32 = RATE * 3 / 2;
 
 /// Checklist (#654, AUD-02): a second device at another sample rate than the primary plays its
 /// patch's cues at the right pitch and on the right sample. The same 1 s file of 500 Hz plays on
@@ -4762,12 +4796,98 @@ fn the_same_while_the_cue_is_paused_it_resumes_on_the_new_device() {
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
 }
 
+/// What a cue does on the second device while the primary is away, in the tests of a pause then.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PausedAway {
+    /// It is paused and resumed where it is.
+    Stays,
+    /// It is paused, then its patch is moved to a third device.
+    Moves,
+    /// Its patch is moved, and it is paused before the moved voice has taken over.
+    MovesFirst,
+}
+
+/// With the primary unplugged, a cue playing on the second device and paused goes on from where
+/// it was paused: nothing heard twice or skipped, whether its patch is moved to a third device
+/// before or after the pause or not at all, and whether or not the primary is back by the
+/// resume; and it ends when its sound does.
+#[test]
+fn a_cue_paused_while_the_primary_is_away_goes_on_from_where_it_was_paused() {
+    const DEV3: &str = "fake:3";
+    for back in [false, true] {
+        for case in [PausedAway::Stays, PausedAway::Moves, PausedAway::MovesFirst] {
+            let what = format!("{case:?}, primary back {back}");
+            let frames = 20_000;
+            let path = wav(&ramp(frames));
+            let mut s = two_patch_show_with(
+                vec![audio_b(2, &path, 0)],
+                DEV2_NAME,
+                vec![
+                    listed(DEV, DEV_NAME, 2),
+                    listed(DEV2, DEV2_NAME, 2),
+                    listed(DEV3, "Fake 3", 2),
+                ],
+                |_| {},
+            );
+            s.wait_output(DEV2_NAME);
+            start(&mut s, 2);
+            s.run(BLOCK * 10);
+            unplug(&mut s, DEV);
+            assert!(s.control().clock_on_wall());
+            s.play(6400);
+            if case == PausedAway::MovesFirst {
+                map_b(&mut s, "Fake 3");
+                s.wait_output("Fake 3");
+            }
+            s.transport(TransportAction::Pause { cue: id(2) });
+            s.play(BLOCK * 8);
+            if case == PausedAway::Moves {
+                map_b(&mut s, "Fake 3");
+                s.wait_output("Fake 3");
+            }
+            s.play(BLOCK * 8);
+            assert_eq!(s.control().engine().state(id(2)), CueState::Paused);
+            if back {
+                s.fake.plug(listed(DEV, DEV_NAME, 2));
+                s.wait_wall(Duration::from_secs(1), 2);
+                assert!(!s.control().device_down());
+                s.run(BLOCK * 4);
+            }
+            let two = s.device_channel(DEV2, 0);
+            s.transport(TransportAction::Resume { cue: id(2) });
+            let first = unity_positions(&two);
+            let stopped = first.last().unwrap().1;
+            assert!(stopped > 6400, "{what}: {stopped}");
+            let left = frames as u64 - stopped as u64;
+            let on = |s: &mut DeviceShow, n: u64| if back { s.run(n) } else { s.play(n) };
+            on(&mut s, left - BLOCK * 4);
+            assert_eq!(s.control().engine().state(id(2)), CueState::Running);
+            on(&mut s, BLOCK * 12);
+            assert_eq!(s.control().engine().state(id(2)), CueState::Idle, "{what}");
+            let rest = match case {
+                PausedAway::Stays => s.device_channel(DEV2, 0)[two.len()..].to_vec(),
+                _ => s.device_channel(DEV3, 0),
+            };
+            let rest = unity_positions(&rest);
+            let gap = rest.first().unwrap().1 - stopped;
+            // Within the fades of the pause and the resume, and never back.
+            assert!(
+                (0..128).contains(&gap),
+                "{what}: went on {gap} from the pause"
+            );
+            assert_eq!(rest.last().unwrap().1, frames as i64 - 1, "{what}");
+            assert!(rest.windows(2).all(|w| w[1].1 == w[0].1 + 1), "{what}");
+        }
+    }
+}
+
 #[test]
 fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
     let a = wav(&dc(16_000, 0.5));
     let fade = cue(
         3,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: Some(id(1)),
             duration: secs(16_000),
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -4786,6 +4906,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
             rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
+            effects: Default::default(),
         },
     );
     let mut s = two_device_show(vec![audio(1, &a, 0), fade]);
@@ -7304,6 +7425,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
     let fade = cue(
         2,
         CueKind::Fade {
+            picture_effects: Default::default(),
             target: None,
             duration: secs(20_000),
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
@@ -7325,6 +7447,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
             }),
             target_patch: Some(patch_id()),
             target_type: openlab_core::TargetType::Patch,
+            effects: Default::default(),
         },
     );
     let mut s = device_show(workspace(vec![
@@ -7417,7 +7540,10 @@ fn with_no_output_device_the_show_runs_every_cue_but_sound_and_audio_cues_are_br
     assert!(list_devices(&mut s).is_empty());
 
     // GO on the audio cue is refused as broken.
-    s.transport(TransportAction::Start { cue: id(1) });
+    s.transport(TransportAction::Start {
+        cue: id(1),
+        audition: false,
+    });
     assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
     // The memo's pre-wait runs, then it continues into the Wait cue, which ends.
     let at = s.control().rendered();
@@ -7562,6 +7688,37 @@ fn a_device_found_after_a_start_with_none_is_lost_and_reopened_like_any_primary(
     assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
 }
 
+/// On a device found after a start with none, the driver waits for a playing stream's frames
+/// before each block as on any device: the show's clock is then ahead of the device's counter.
+#[test]
+fn a_device_found_after_a_start_with_none_plays_no_block_before_its_stream_is_fed() {
+    let path = wav(&dc(40_000, 0.5));
+    let mut s = no_device_show(vec![audio(1, &path, 0)]);
+    s.fake.plug(listed(DEV, DEV_NAME, 2));
+    s.wait_wall(Duration::from_secs(1), 2);
+    assert!(s.control().rendered() > s.rendered());
+    go(&mut s);
+    s.run(BLOCK * 4);
+    // Started a block after GO: three blocks played, and the next one.
+    let needs: Vec<u64> = s.needs(BLOCK).iter().map(|(_, n)| *n).collect();
+    assert_eq!(needs, vec![BLOCK * 4]);
+}
+
+/// While the primary is away the driver goes on waiting for what the other device's voices
+/// read: their time runs on, the primary's counter stands.
+#[test]
+fn a_voice_on_another_device_is_waited_for_while_the_primary_is_away() {
+    let path = wav(&dc(40_000, 0.5));
+    let mut s = two_device_show(vec![audio_b(2, &path, 0)]);
+    start(&mut s, 2);
+    s.run(BLOCK * 4);
+    lose(&mut s);
+    s.play(BLOCK * 8);
+    // Started a block after GO: eleven blocks played, and the next one.
+    let needs: Vec<u64> = s.needs(BLOCK).iter().map(|(_, n)| *n).collect();
+    assert_eq!(needs, vec![BLOCK * 12]);
+}
+
 /// A device found after a start with none that refuses to open (in use by another program) is
 /// tried again with the reopen backoff, not on every tick; its patch says why it cannot play,
 /// and once it can be opened it plays.
@@ -7674,4 +7831,109 @@ fn a_device_whose_formats_are_not_read_yet_is_not_warned_about_after_a_start_wit
     s.wait_wall(Duration::from_secs(1), 2);
     assert!(!s.control().device_down(), "the device was not opened");
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+/// #786, flow 12: the device goes while a tail rings on it: the row's mark goes with it, and when
+/// it is back nothing sounds until a GO, which plays the cue with its effects.
+#[test]
+fn a_tail_on_a_lost_device_is_gone_and_does_not_come_back_with_it() {
+    for second in [false, true] {
+        let path = wav(&dc(400, 0.5));
+        let c = if second {
+            audio_b(1, &path, 0)
+        } else {
+            audio(1, &path, 0)
+        };
+        let mut s = two_device_show(vec![with_effects(c, &[echo(1, 1600, 90.0)])]);
+        let (dev, name) = match second {
+            true => (DEV2, DEV2_NAME),
+            false => (DEV, DEV_NAME),
+        };
+        start(&mut s, 1);
+        s.run(2000);
+        assert!(s.control().engine().is_tailing(id(1)), "second {second}");
+        unplug(&mut s, dev);
+        assert!(!s.control().engine().is_tailing(id(1)), "second {second}");
+        assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+        s.play(BLOCK * 20);
+        s.fake.plug(listed(dev, name, 2));
+        s.wait_wall(Duration::from_secs(1), 2);
+        s.wait_output(name);
+        let from = s.device_channel(dev, 0).len();
+        s.run(4000);
+        let after = s.device_channel(dev, 0);
+        assert_level(&after[from..], 0.0, 1e-7, "back, silent");
+        assert!(s.control().is_idle(), "second {second}");
+        start(&mut s, 1);
+        s.run(2200);
+        let heard = s.device_channel(dev, 0);
+        let loud = heard[from + 4000..].iter().filter(|x| **x > 0.4).count();
+        assert!(
+            loud > 700,
+            "second {second}: the sound and its echo: {loud}"
+        );
+    }
+}
+
+/// A device opened again with a buffer so short that the effects that play would no longer fit in
+/// it: the cues that started last go on dry, and say so; the others keep their effects, and
+/// what starts later is counted at the new size.
+#[test]
+fn effects_that_no_longer_fit_a_shorter_buffer_go_and_say_so() {
+    let path = wav(&dc(120_000, 0.02));
+    // A halving, and seven reverbs that only cost. At 8 kHz twelve such cues fit blocks of 16
+    // frames, 36 those of 64.
+    let heavy = |n: u128| {
+        let mut list = vec![trim(1, -6.02)];
+        list.extend((2..=8).map(|k| effect(k, "reverb", serde_json::json!({ "mix": 0.0 }))));
+        with_effects(audio(n, &path, 0), &list)
+    };
+    let mut s = device_show(workspace((1..=20).map(heavy).collect()));
+    for n in 1..=19 {
+        start(&mut s, n);
+    }
+    s.run(2000);
+    let level = |s: &DeviceShow| *s.channel(0).last().unwrap();
+    assert!((level(&s) - 0.19).abs() < 0.002, "{}", level(&s));
+    assert!(warnings(&s.take_outbound()).is_empty());
+    s.fake.set_block(16);
+    assert_eq!(set_buffer(&mut s, DEV_NAME, 16), Ok(()));
+    s.settle_devices();
+    s.run(2000);
+    let msgs = s.take_outbound();
+    let dry: Vec<u128> = (1..=20)
+        .filter(|&n| crate::show::notices(&msgs, id(n)) == ["effects_over_budget"])
+        .collect();
+    assert!(!dry.is_empty() && dry.len() < 12, "{dry:?}");
+    let first = 20 - dry.len() as u128;
+    assert_eq!(dry, (first..=19).collect::<Vec<_>>(), "the latest");
+    let want = 0.19 + 0.01 * dry.len() as f32;
+    assert!((level(&s) - want).abs() < 0.002, "{} {want}", level(&s));
+    let mixer = s.control().mixer();
+    assert!(mixer.effects_cost() <= mixer.effects_budget());
+    start(&mut s, 20);
+    s.run(800);
+    let msgs = s.take_outbound();
+    assert_eq!(crate::show::notices(&msgs, id(20)), ["effects_over_budget"]);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+}
+
+/// A cue moved to another device while it plays: its echoes go on where it was, and its hard stop
+/// reaches both.
+#[test]
+fn echoes_of_a_cue_moved_to_another_device_ring_on_where_it_was() {
+    let c = audio(1, &wav(&dc(60_000, 0.25)), 0);
+    let mut s = two_device_show(vec![with_effects(c, &[echo(1, 3200, 0.0)])]);
+    start(&mut s, 1);
+    s.run(6000);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(1600);
+    let last = |s: &DeviceShow, dev| *s.device_channel(dev, 0).last().unwrap();
+    assert!((last(&s, DEV) - 0.25).abs() < 0.01, "{}", last(&s, DEV));
+    assert!((last(&s, DEV2) - 0.25).abs() < 0.01, "{}", last(&s, DEV2));
+    s.transport(TransportAction::HardStop { cue: id(1) });
+    s.run(BLOCK * 6);
+    assert_eq!((last(&s, DEV), last(&s, DEV2)), (0.0, 0.0));
+    s.run(BLOCK * 10);
+    assert!(s.control().is_idle());
 }

@@ -1,0 +1,277 @@
+{
+ "show": "Demo",
+ "appearance": "light",
+ "steps": [
+  {
+   "focus": "launcher",
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ],
+   "default": "House",
+   "recents": [
+    "Autumn"
+   ],
+   "list_tab": "templates"
+  },
+  {
+   "shot": "launcher-templates"
+  },
+  {
+   "focus": "launcher",
+   "recents": [
+    "Autumn"
+   ],
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ],
+   "default": "House"
+  },
+  {
+   "shot": "launcher-recent"
+  },
+  {
+   "focus": "launcher",
+   "templates": [
+    "Show 01",
+    "Show 02",
+    "Show 03",
+    "Show 04",
+    "Show 05",
+    "Show 06",
+    "Show 07",
+    "Show 08",
+    "Show 09",
+    "Show 10",
+    "Show 11",
+    "Show 12",
+    "Show 13",
+    "Show 14",
+    "Show 15",
+    "Show 16",
+    "Show 17",
+    "Show 18",
+    "Show 19",
+    "Show 20",
+    "Show 21",
+    "Show 22",
+    "Show 23",
+    "Show 24"
+   ],
+   "size": [
+    560,
+    380
+   ],
+   "list_tab": "templates"
+  },
+  {
+   "shot": "launcher-least"
+  },
+  {
+   "focus": "launcher",
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ],
+   "default": "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+   "size": [
+    560,
+    380
+   ],
+   "list_tab": "templates"
+  },
+  {
+   "shot": "launcher-long-default"
+  },
+  {
+   "focus": "launcher",
+   "state": "starting",
+   "list_tab": "templates"
+  },
+  {
+   "shot": "launcher-starting"
+  },
+  {
+   "focus": "template-new",
+   "templates": []
+  },
+  {
+   "shot": "new-blank"
+  },
+  {
+   "focus": "template-new",
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ],
+   "default": "House"
+  },
+  {
+   "click": "template-tile-2"
+  },
+  {
+   "shot": "new-picked"
+  },
+  {
+   "focus": "template-manage",
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ]
+  },
+  {
+   "click": "template-tile-1"
+  },
+  {
+   "shot": "manage-unusable"
+  },
+  {
+   "focus": "template-manage",
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ],
+   "default": "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026"
+  },
+  {
+   "click": "template-tile-4"
+  },
+  {
+   "shot": "manage-long-default"
+  },
+  {
+   "focus": "template-manage",
+   "templates": [
+    "Show 01",
+    "Show 02",
+    "Show 03",
+    "Show 04",
+    "Show 05",
+    "Show 06",
+    "Show 07",
+    "Show 08",
+    "Show 09",
+    "Show 10",
+    "Show 11",
+    "Show 12",
+    "Show 13",
+    "Show 14",
+    "Show 15",
+    "Show 16",
+    "Show 17",
+    "Show 18",
+    "Show 19",
+    "Show 20",
+    "Show 21",
+    "Show 22",
+    "Show 23",
+    "Show 24"
+   ],
+   "size": [
+    440,
+    320
+   ]
+  },
+  {
+   "shot": "manage-least"
+  },
+  {
+   "focus": "template-save",
+   "templates": [
+    "Broken!",
+    "House",
+    "Studio",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2026",
+    "The Extraordinarily Long Running Regional Touring Production of the Winter Pantomime Season 2027"
+   ]
+  },
+  {
+   "shot": "save-empty"
+  },
+  {
+   "click": "template-tile-2"
+  },
+  {
+   "shot": "save-picked"
+  },
+  {
+   "click": "template-tile-4"
+  },
+  {
+   "shot": "save-long-name"
+  },
+  {
+   "focus": "template-save",
+   "templates": [
+    "Show 01",
+    "Show 02",
+    "Show 03",
+    "Show 04",
+    "Show 05",
+    "Show 06",
+    "Show 07",
+    "Show 08",
+    "Show 09",
+    "Show 10",
+    "Show 11",
+    "Show 12",
+    "Show 13",
+    "Show 14",
+    "Show 15",
+    "Show 16",
+    "Show 17",
+    "Show 18",
+    "Show 19",
+    "Show 20",
+    "Show 21",
+    "Show 22",
+    "Show 23",
+    "Show 24"
+   ],
+   "size": [
+    440,
+    320
+   ]
+  },
+  {
+   "shot": "save-least"
+  },
+  {
+   "focus": "template-rename",
+   "templates": [
+    "House"
+   ]
+  },
+  {
+   "shot": "rename"
+  },
+  {
+   "focus": "settings"
+  },
+  {
+   "tab": "workspaceTemplates"
+  },
+  {
+   "shot": "settings"
+  }
+ ]
+}

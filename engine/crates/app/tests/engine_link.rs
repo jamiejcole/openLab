@@ -47,8 +47,13 @@ fn a_workspace_is_made_edited_played_saved_and_closed() {
     let wait = rig.store(doc).cue(cue_id(1)).unwrap().clone();
     assert_eq!(wait.number.as_deref(), Some("1"));
 
-    rig.client
-        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    rig.client.transport(
+        doc,
+        TransportAction::Start {
+            cue: cue_id(1),
+            audition: false,
+        },
+    );
     rig.advance(1.0);
     rig.until("the cue runs", |r| {
         r.store(doc).state(cue_id(1)).state == WireCueState::Running
@@ -100,8 +105,13 @@ fn a_killed_engine_is_replaced_and_its_workspaces_taken_up_again() {
     );
     rig.worked(&call).unwrap();
     rig.client.tell(doc, Request::SetShowMode { on: true });
-    rig.client
-        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    rig.client.transport(
+        doc,
+        TransportAction::Start {
+            cue: cue_id(1),
+            audition: false,
+        },
+    );
     rig.until("it plays in Show Mode", |r| {
         r.store(doc).is_playing() && r.client.doc(doc).unwrap().show_mode()
     });
@@ -144,6 +154,173 @@ fn a_killed_engine_is_replaced_and_its_workspaces_taken_up_again() {
     assert!(rig.store(doc).cue(cue_id(1)).is_some());
 }
 
+fn template_show(id: u128) -> openlab_core::Workspace {
+    let id = uuid::Uuid::from_u128(id);
+    openlab_core::Workspace::new_empty(
+        openlab_core::WorkspaceId(id),
+        openlab_core::CueListId(id),
+        openlab_core::PatchId(id),
+        openlab_core::NetworkPatchId(id),
+    )
+}
+
+/// The engine is killed with three untouched windows open: a copy of a template, a copy of the
+/// default and a blank one. The template is deleted and the default changed before the new engine
+/// opens them again: each window has what it had, and nothing is said to be lost.
+#[test]
+fn untouched_copies_of_templates_and_a_blank_one_come_back_as_they_were_after_a_kill() {
+    let mut rig = Rig::new();
+    let support = openlab_engine::persist::AppDirs::new(rig.dir.path());
+    let templates = support.templates_dir();
+    std::fs::create_dir_all(&templates).unwrap();
+    let template = |name: &str, cues: u128| {
+        let mut ws = template_show(900 + cues);
+        ws.cue_lists[0].cues = (1..=cues).map(|n| common::cue(n, CueKind::Memo)).collect();
+        std::fs::write(
+            templates.join(format!("{name}.openlab")),
+            openlab_core::save_show(&ws).unwrap(),
+        )
+        .unwrap();
+    };
+    template("Tour", 6);
+    template("House", 2);
+    template("Other", 4);
+    let default = |rig: &mut Rig, name: &str| {
+        let call = rig.client.app_request(Request::SetDefaultTemplate {
+            name: Some(name.into()),
+        });
+        rig.answer(&call).unwrap();
+    };
+    default(&mut rig, "House");
+    let open = |rig: &mut Rig, request: Request| {
+        let open = rig.client.docs().len() + 1;
+        let call = rig.client.document_request(request);
+        rig.opened(&call);
+        rig.until("its window", |r| {
+            r.client.docs().len() == open
+                && r.client.docs().iter().all(|d| r.client.is_bound(d.key))
+        });
+        rig.client.docs().last().unwrap().key
+    };
+    let named = |name: Option<&str>| Request::NewFromTemplate {
+        name: name.map(str::to_owned),
+    };
+    let tour = open(&mut rig, named(Some("Tour")));
+    let blank = open(&mut rig, named(None));
+    let house = open(&mut rig, Request::New {});
+    let count = |r: &Rig, doc| r.store(doc).workspace().cues().count();
+    let counts = |r: &Rig| [tour, blank, house].map(|d| count(r, d));
+    assert_eq!(counts(&rig), [6, 0, 2]);
+    let recovery = support.recovery_dir();
+    rig.until("the copies are on disk", |_| {
+        std::fs::read_dir(&recovery).is_ok_and(|d| {
+            d.flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "openlab"))
+                .count()
+                == 2
+        })
+    });
+
+    default(&mut rig, "Other");
+    std::fs::remove_file(templates.join("Tour.openlab")).unwrap();
+    template("House", 5);
+    let launch = common::launch(rig.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    rig.events.clear();
+    SystemProcesses::new(launch).end(info.pid);
+    rig.until("they are taken up again", |r| {
+        r.events
+            .iter()
+            .any(|e| matches!(e, ClientEvent::Reattached(_)))
+    });
+    let report = rig
+        .events
+        .iter()
+        .find_map(|e| match e {
+            ClientEvent::Reattached(report) => Some(report.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(report, Default::default());
+    rig.until("the windows are bound", |r| {
+        [tour, blank, house].iter().all(|d| r.client.is_bound(*d))
+    });
+    assert_eq!(counts(&rig), [6, 0, 2]);
+}
+
+/// The engine dies as a copy of a template opens, before the app has its window: the new engine
+/// opens the copy again and its window comes, with what the template held.
+#[test]
+fn a_copy_whose_window_had_not_come_yet_is_opened_again_after_a_kill() {
+    let mut rig = Rig::new();
+    let support = openlab_engine::persist::AppDirs::new(rig.dir.path());
+    std::fs::create_dir_all(support.templates_dir()).unwrap();
+    let mut ws = template_show(9);
+    ws.cue_lists[0].cues = vec![common::cue(1, CueKind::Memo)];
+    let file = support.templates_dir().join("Tour.openlab");
+    std::fs::write(&file, openlab_core::save_show(&ws).unwrap()).unwrap();
+    rig.client.document_request(Request::NewFromTemplate {
+        name: Some("Tour".into()),
+    });
+    let recovery = support.recovery_dir();
+    rig.until_unseen("the copy is on disk", || {
+        std::fs::read_dir(&recovery).is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.path().extension().is_some_and(|x| x == "openlab"))
+        })
+    });
+    assert!(rig.client.docs().is_empty(), "no window yet");
+    std::fs::remove_file(file).unwrap();
+    let launch = common::launch(rig.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    rig.events.clear();
+    SystemProcesses::new(launch).end(info.pid);
+    rig.until("it is taken up again", |r| {
+        let told = |e: &ClientEvent| matches!(e, ClientEvent::Reattached(_));
+        r.events.iter().any(told) && r.client.docs().len() == 1
+    });
+    let told = rig.events.iter().find_map(|e| match e {
+        ClientEvent::Reattached(report) => Some(report.clone()),
+        _ => None,
+    });
+    assert_eq!(told, Some(Default::default()), "nothing is lost");
+    let doc = rig.client.docs()[0].key;
+    assert!(rig.store(doc).cue(cue_id(1)).is_some());
+}
+
+/// The disk refused the recovery file, so an untouched copy of a template is gone with its engine:
+/// its window closes and the operator is told, never given a blank one in its place.
+#[test]
+fn an_untouched_copy_with_no_recovery_file_is_reported_lost_not_reopened_blank() {
+    let mut rig = Rig::new();
+    let support = openlab_engine::persist::AppDirs::new(rig.dir.path());
+    std::fs::create_dir_all(support.templates_dir()).unwrap();
+    std::fs::create_dir_all(support.recovery_dir().parent().unwrap()).unwrap();
+    std::fs::write(support.recovery_dir(), "in the way").unwrap();
+    let ws = template_show(9);
+    std::fs::write(
+        support.templates_dir().join("Tour.openlab"),
+        openlab_core::save_show(&ws).unwrap(),
+    )
+    .unwrap();
+    let call = rig.client.document_request(Request::NewFromTemplate {
+        name: Some("Tour".into()),
+    });
+    rig.opened(&call);
+    let launch = common::launch(rig.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    rig.events.clear();
+    SystemProcesses::new(launch).end(info.pid);
+    rig.until("the loss is told", |r| {
+        r.events.iter().any(|e| {
+            matches!(e, ClientEvent::Reattached(report)
+                if report.failed.len() == 1
+                    && report.failed[0].1 == openlab_app::strings::REATTACH_NO_AUTOSAVE)
+        })
+    });
+    assert!(rig.client.docs().is_empty());
+}
+
 /// A second app starts while a show plays and another local program holds every one of the
 /// engine's handshake places with idle sockets, so the engine closes the new app's connections
 /// at once: the new app says the engine is not answering and keeps trying, and the engine plays
@@ -154,9 +331,13 @@ fn a_second_app_never_ends_an_engine_that_closes_its_connections() {
     let doc = first.new_workspace();
     let command = add(&first, doc, 1, CueKind::Wait { duration: 600.0 });
     first.client.edit(doc, command, None);
-    first
-        .client
-        .transport(doc, TransportAction::Start { cue: cue_id(1) });
+    first.client.transport(
+        doc,
+        TransportAction::Start {
+            cue: cue_id(1),
+            audition: false,
+        },
+    );
     first.advance(1.0);
     first.until("the cue runs", |r| {
         r.store(doc).state(cue_id(1)).state == WireCueState::Running

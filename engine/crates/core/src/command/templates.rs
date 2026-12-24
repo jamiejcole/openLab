@@ -97,30 +97,7 @@ pub(super) fn set_template_property(
         return Err(CommandError::InvalidValue("a template has no hotkey"));
     }
     let id = current.id;
-    // The edit goes through the one that edits a cue, on a workspace that holds only this cue and
-    // what its checks read (the patches and the limits), so the two cannot disagree.
-    let mut settings = ws.settings.clone();
-    settings.cue_templates.clear();
-    let mut shadow = Workspace {
-        id: ws.id,
-        name: String::new(),
-        settings,
-        patches: ws.patches.clone(),
-        network_patches: ws.network_patches.clone(),
-        midi_patches: ws.midi_patches.clone(),
-        input_patches: ws.input_patches.clone(),
-        routes: Vec::new(),
-        stages: Vec::new(),
-        show_mode: false,
-        cue_lists: vec![CueList {
-            id: CueListId(Uuid::nil()),
-            name: String::new(),
-            number: None,
-            cues: vec![current.clone()],
-            timecode: Default::default(),
-            cart: None,
-        }],
-    };
+    let mut shadow = shadow(ws, current.clone());
     let inverse = set_property(&mut shadow, id, property, restoring).map_err(|e| match e {
         // A template is a cue of its own type: it may not become another one's.
         CommandError::KindChangeInvolvesGroup(_) => {
@@ -145,6 +122,35 @@ pub(super) fn set_template_property(
         kind: kind.to_owned(),
         template: old.map(Box::new),
     })
+}
+
+/// A workspace that holds only `cue` and what the checks of a cue's edit read (the patches and
+/// the limits): an edit of something kept as a cue is goes through the one that edits a cue, so the
+/// two cannot disagree.
+pub(super) fn shadow(ws: &Workspace, cue: Cue) -> Workspace {
+    let mut settings = ws.settings.clone();
+    settings.cue_templates.clear();
+    Workspace {
+        id: ws.id,
+        name: String::new(),
+        settings,
+        patches: ws.patches.clone(),
+        network_patches: ws.network_patches.clone(),
+        midi_patches: ws.midi_patches.clone(),
+        input_patches: ws.input_patches.clone(),
+        routes: Vec::new(),
+        stages: Vec::new(),
+        show_mode: false,
+        cue_lists: vec![CueList {
+            id: CueListId(Uuid::nil()),
+            name: String::new(),
+            number: None,
+            cues: vec![cue],
+            timecode: Default::default(),
+            cart: None,
+            settings: Default::default(),
+        }],
+    }
 }
 
 fn is_empty(inverse: &Inverse) -> bool {

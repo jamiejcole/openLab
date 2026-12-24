@@ -43,9 +43,13 @@ pub struct ListWindow {
     tile_held: Option<CueId>,
     /// Cues asked for in this window: they are selected here once they are made.
     awaited: Awaited,
-    /// The list's playhead was looked at: the selection follows only a change of it, so the
-    /// window opens on the selection it starts with.
+    /// The list's playhead was looked at: the window opens, and shows another list, on its cue,
+    /// and from then the selection follows only a change of it.
     placed: bool,
+    /// Files dropped on the window so far, as [`Window`]'s.
+    dropped: Vec<std::path::PathBuf>,
+    /// It is asked for again: it comes to the front when next drawn.
+    pub(super) front: bool,
     /// The list's playhead as last seen here.
     followed: Option<CueId>,
     /// The playhead's cue was removed while it was selected, as [`Window`]'s.
@@ -73,6 +77,8 @@ impl ListWindow {
             tile_held: None,
             awaited: Awaited::default(),
             placed: false,
+            dropped: Vec::new(),
+            front: false,
             followed: None,
             head_removed: false,
         }
@@ -145,23 +151,33 @@ impl ListWindow {
             self.placed = true;
             self.head_removed = false;
             self.followed = head;
+            if let Some(cue) = head.filter(|_| self.selection.is_empty()) {
+                self.select_head(store, cue);
+            }
             return;
         }
         if head == self.followed || !self.head_removed && (asked || self.editing.is_some()) {
             return;
         }
         self.followed = head;
-        if std::mem::take(&mut self.head_removed) || !store.workspace().settings.lock_playhead {
+        if std::mem::take(&mut self.head_removed)
+            || !store.workspace().settings.lock_playhead
+            || store.host.is_some()
+        {
             return;
         }
         if let Some(cue) = head {
-            if !self.selection.contains(cue) {
-                self.selection.set(cue);
-            }
-            self.rows.reveal(store, cue);
-            self.rows.update(store, self.list);
-            self.scroll_to = Some(cue);
+            self.select_head(store, cue);
         }
+    }
+
+    fn select_head(&mut self, store: &Store, cue: CueId) {
+        if !self.selection.contains(cue) {
+            self.selection.set(cue);
+        }
+        self.rows.reveal(store, cue);
+        self.rows.update(store, self.list);
+        self.scroll_to = Some(cue);
     }
 }
 
@@ -176,11 +192,12 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
     let mut all = std::mem::take(&mut view.win.list_windows);
     let mut pressed_in = false;
     view.win.list_rects.clear();
+    view.win.files_over = None;
     all.retain(|w| view.doc.store.list(w.list).is_some());
     for lw in &mut all {
         let mut open = true;
         let list = view.doc.store.list(lw.list).map_or("", |l| l.name.as_str());
-        let title = strings::list_window_title(view.doc.name(), list, view.doc.show_mode());
+        let title = strings::list_window_title(&view.doc.titled(), list, view.doc.show_mode());
         let which = Which::part(Tool::List, u128::from(lw.id));
         lw.rows.update(&view.doc.store, lw.list);
         lw.keep_existing(&view.doc.store, view.win.head_asked.get(&lw.list).copied());
@@ -192,13 +209,18 @@ pub fn windows(ctx: &Context, view: &mut View<'_>) {
         if lw
             .editing
             .as_ref()
-            .is_some_and(|e| view.doc.store.cue(e.cue).is_none() || view.doc.show_mode())
+            .is_some_and(|e| view.doc.store.cue(e.cue).is_none() || view.doc.edit_locked())
         {
             lw.editing = None;
         }
         tool_window::show(ctx, view, which, &title, &mut open, |ui, view| {
             pressed_in |= contents(ui, view, lw);
         });
+        if std::mem::take(&mut lw.front) {
+            super::settings::to_front(ctx, view.win.key.0, which);
+            view.win.keys_in = ctx.embed_viewports().then_some(lw.id);
+            pressed_in = true;
+        }
         if !open {
             lw.id = 0;
         }
@@ -232,6 +254,13 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
         view.win.keys_in = Some(lw.id);
     }
     let own = !ui.ctx().embed_viewports();
+    if own {
+        if let Some(files) = super::take_dropped(ui.ctx(), &mut lw.dropped, look) {
+            view.out.push(Do::FilesIn(lw.id, files));
+        }
+    } else if ui.rect_contains_pointer(ui.max_rect()) {
+        view.win.files_over = Some(lw.id);
+    }
     if own || view.win.keys_in == Some(lw.id) {
         if own {
             view.win.tool_has_keys |= ui.input(|i| i.viewport().focused).unwrap_or(false);
@@ -284,7 +313,7 @@ fn contents(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) -> bool {
                 view.win.new_drag = Some(kind);
                 view.win.foreign = Some(foreign);
             }
-            cue_list::show(ui, view);
+            super::remote_strip::as_last_seen(ui, view, cue_list::show);
             if view.win.foreign.take().is_some() {
                 view.win.new_drag = None;
             }
@@ -328,10 +357,11 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
         .find(|(id, _)| *id == lw.list)
         .map_or("", |(_, name)| name.as_str());
     let inner = rect.shrink2(vec2(8.0, 0.0));
+    let mut free = inner;
     ui.scope_builder(UiBuilder::new().max_rect(inner), |ui| {
         ui.horizontal_centered(|ui| {
             let mut chosen = None;
-            controls::popup(ui, shown, None, Size::Small, false, |ui| {
+            let picker = controls::popup(ui, shown, None, Size::Small, false, |ui| {
                 for (id, name) in &lists {
                     if controls::menu_choice(ui, *id == lw.list, name).clicked() {
                         chosen = Some(*id);
@@ -340,12 +370,38 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             })
             .0
             .on_hover_text(strings::LIST_WINDOW_PICKER);
+            free.min.x = picker.rect.right() + 12.0;
             if let Some(id) = chosen.filter(|id| *id != lw.list) {
                 lw.list = id;
                 lw.selection.clear();
                 lw.editing = None;
                 lw.scroll_to = None;
                 lw.head_removed = false;
+                lw.placed = false;
+                view.win.go_to = Some(id);
+            }
+            if let Some(list) = view.doc.store.go_elsewhere(lw.list) {
+                ui.add_space(8.0);
+                let words = strings::go_elsewhere(list);
+                let show_mode = if view.doc.show_mode() { 90.0 } else { 0.0 };
+                let mut room = (ui.available_width() - show_mode).max(0.0);
+                // What else the footer says has its share.
+                let others = [
+                    super::remote_strip::refusal(view).is_some(),
+                    view.doc.store.always_audition(),
+                ];
+                for _ in others.into_iter().filter(|on| *on) {
+                    room /= 2.0;
+                }
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    words.clone(),
+                    super::theme::semibold(11.0),
+                    look.caution,
+                );
+                job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+                let said = ui.add(egui::Label::new(job).selectable(false));
+                free.min.x = said.rect.right() + 12.0;
+                said.on_hover_text(list);
             }
         });
     });
@@ -362,8 +418,30 @@ fn footer(ui: &mut Ui, view: &mut View<'_>, lw: &mut ListWindow) {
             (inner.right() - galley.size().x)..=inner.right(),
             rect.y_range(),
         );
+        free.max.x = cell.left() - 12.0;
         ui.put(cell, egui::Label::new(words).selectable(false));
     }
+    // This window's GO key auditions too while always audition is on.
+    if let Some(text) = super::footer::audition_text(&view.doc.store) {
+        let font = super::theme::semibold(11.0);
+        let width = (ui.painter())
+            .layout_no_wrap(text.clone(), font.clone(), look.blue)
+            .size()
+            .x;
+        // A refusal beside it keeps half the room.
+        let room = if super::remote_strip::refusal(view).is_some() {
+            free.width() / 2.0
+        } else {
+            free.width()
+        };
+        let left = free.right() - width.ceil().min(room.max(0.0));
+        let cell = Rect::from_x_y_ranges(left..=free.right(), rect.y_range());
+        free.max.x = (left - 12.0).max(free.left());
+        let response = ui.allocate_rect(cell, egui::Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        super::cue_list::clipped(ui.painter(), cell, 0.0, &text, &font, look.blue);
+    }
+    super::remote_strip::foot(ui, view, free);
 }
 
 #[cfg(test)]

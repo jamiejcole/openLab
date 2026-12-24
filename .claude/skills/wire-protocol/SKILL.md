@@ -1,6 +1,6 @@
 ---
 name: wire-protocol
-description: "Load when adding, removing or changing an engine-UI WebSocket message, request, runtime change, error code or limit (engine/crates/core/src/protocol, engine/fixtures/protocol, mac/openLab/Engine/ClientProtocol.swift and ServerProtocol.swift) or reviewing such a change."
+description: "Load when adding, removing or changing an engine-UI WebSocket message, request, runtime change, error code or limit (engine/crates/core/src/protocol, engine/fixtures/protocol, mac/openLab/Engine/ClientProtocol.swift, ServerProtocol.swift), or what a collaboration guest may send or see (collab.rs)."
 ---
 
 # Changing the wire protocol
@@ -13,6 +13,14 @@ Behaviour, ordering and limits are in `docs/protocol.md` (read the sections for 
 3. Swift `Codable` types: `mac/openLab/Engine/ClientProtocol.swift`, `ServerProtocol.swift`. `ProtocolFixtureTests` decodes every fixture and re-encodes client messages.
 4. `docs/protocol.md`: behaviour only (ordering, scope, errors, limits). Do not add field tables.
 5. Control-loop and server handling, plus a test over a real socket or the control-loop test harness.
+
+## Guests (collaboration)
+Core `collab.rs` decides what a guest, another computer that joined the show, may send and is sent; behaviour is in `docs/protocol.md`, "Collaboration"; the engine's side is skill `engine-control`, "Guests". Only an engine started with `--collaboration` shares or joins shows.
+- A new client message, request, transport action, `Command` or `CueProperty` gets a class in `collab.rs` (`message_class` and what it calls: exhaustive matches, never a default arm). In doubt `HostOnly`. Give one that starts anything `Run`, never `Stop`. The list in `tests/protocol.rs` (`a_guest_may_send_only_what_is_listed_here`) names all a guest may send.
+- One that names a file goes through `Files` there, or a guest could make this computer open any path. A `CueKind` that gains a file goes in `media_mut`.
+- A new server message, `ResultData`, problem, warning or upsert, or a new field of `Snapshot` or `Workspace`, is placed in `collab/view.rs`: sent, sent without its paths and free text, or withheld.
+- The joining engine filters what it gets with `guest_message` too and keeps a copy: a new `RuntimeChange` or field of `Snapshot` goes into `net/collab/copy.rs`.
+- `admit` returns `new_files`: whoever calls it must check each file's real path (`real_path_inside`), as a link in the show folder can lead out of it.
 
 ## Version rule
 - Error codes are for the client to act on, not to show: the app words each one itself (skill `mac-app`, `FailureText`). `show_file_too_new` is `open`/`open_recovery` of a file from a newer openLab; any other unloadable file is `bad_show_file`.
@@ -27,6 +35,8 @@ Behaviour, ordering and limits are in `docs/protocol.md` (read the sections for 
 - A numeric field that can be NaN or infinite on output is sanitised to 0 by the encoder.
 - Test-only requests (`advance`, `lose_device`, `restore_device`, `set_default_device`, `drop_out`) never exist in a release build; `mac/scripts/verify-bundle.sh` checks.
 - Touching `engine/fixtures/protocol/` or `engine/crates/core/src/protocol` triggers the mac PR checks (`scripts/paths.sh`) and the app's real-engine tests in the dev Mac gate (`scripts/mac-local-gate.sh`).
+
+The effect catalogue (`EffectCatalogue`, core `effects/catalogue.rs`) goes to each workspace connection in `welcome.effects`: keys, ranges, units and defaults, never words. A new kind or parameter changes the `welcome` fixture and needs a name in both apps.
 
 `set_cue_template` and `set_cue_template_property` are model commands (fixtures `command_set_cue_template*.json`); the template travels in the `settings` upsert as `cue_templates`.
 

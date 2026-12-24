@@ -32,16 +32,21 @@ struct CueStateStyle: Equatable {
         }
     }
 
+    /// A cue that has ended while its effects still sound: echoes growing smaller.
+    static let tailing = CueStateStyle(
+        icon: .stateTailing, labelKey: "cue.state.tailing", tint: MarkColour.caution)
+
     /// Why a cue is broken, for the tooltip: a run-time reason, else its static problems, else a
     /// group's warning about a descendant.
     /// Problems read as the Warnings list words them, fields filled in (`label` names ids).
     static func brokenDetail(
         reason: WireBrokenReason?, problems: [WireProblem], groupWarning: Bool, label: ProblemText.Label,
-        kind: String? = nil
+        kind: String? = nil, tabs: [String] = []
     ) -> String? {
         if let reason { return ProblemText.reason(reason) }
         if !problems.isEmpty {
-            return problems.map { ProblemText.problem($0, label: label, kind: kind) }.joined(separator: "\n")
+            return problems.map { ProblemText.problem($0, label: label, kind: kind, tabs: tabs) }
+                .joined(separator: "\n")
         }
         return groupWarning ? loc("cue.broken.group") : nil
     }
@@ -80,9 +85,46 @@ enum MarkColour {
     /// A picture drawn on a bright face (the sidebar's yellow Pause All, green Resume All): dark, as white
     /// on those faces cannot be read.
     static let onCaution = NSColor(white: 0.1, alpha: 1)
+
+    /// What plays outside the show: an audition's marks and the footer's words while always audition is on.
+    static let audition = NSColor.systemBlue
+}
+
+/// Where a cue's audition mark goes (PB-09): one per cue, so it never reads as playing in the house.
+enum AuditionMark: Equatable {
+    /// In the state mark's place for as long as it lasts: the cue's own run is the audition. Paused or on its
+    /// way out, that state's mark stands beside it.
+    case run
+    /// Beside the state mark: a preview, whose cue may be playing in the show meanwhile.
+    case beside
+}
+
+extension CueStateStyle {
+    /// The mark of a cue whose run is an audition: another shape than the running mark, and a paused one's
+    /// bars in the audition's colour; every label says it auditions.
+    static func auditioning(_ state: WireCueState) -> CueStateStyle {
+        switch state {
+        case .preWaiting:
+            return CueStateStyle(icon: .audition, labelKey: "cue.audition.preWaiting", tint: MarkColour.audition)
+        case .postWaiting:
+            return CueStateStyle(icon: .audition, labelKey: "cue.audition.postWaiting", tint: MarkColour.audition)
+        case .running, .fading:
+            return CueStateStyle(icon: .audition, labelKey: "cue.auditioning", tint: MarkColour.audition)
+        case .paused:
+            return CueStateStyle(icon: .statePaused, labelKey: "cue.audition.paused", tint: MarkColour.audition)
+        case .idle, .loaded, .stopping, .broken: return style(for: state)
+        }
+    }
 }
 
 extension WorkspaceStore {
+    /// The audition mark of a cue; nil when it does not audition. The engine gives a cue one state, its
+    /// audition's only while it does not play in the show; one it also previews may be the show's.
+    func auditionMark(_ id: ModelID) -> AuditionMark? {
+        guard auditioning.contains(id) else { return nil }
+        return previewing.contains(id) || cueStates[id]?.state.isActive != true ? .beside : .run
+    }
+
     /// The state a cue shows, in the cue list and the sidebar alike: its run state, else broken when it has
     /// static problems. A cue its lost device stopped reads paused, with the loss as its detail.
     func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) {
@@ -93,8 +135,33 @@ extension WorkspaceStore {
         guard state == .broken else { return (state, nil) }
         let detail = CueStateStyle.brokenDetail(
             reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
-            label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType)
+            label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType, tabs: tickingTabs(id))
         return (state, detail)
+    }
+
+    /// The tabs of the Fade `id` that have something to tick, by name; none for another cue.
+    func tickingTabs(_ id: ModelID) -> [String] {
+        guard let model, let cue = model.cue(id), cue.kindType == "fade" else { return [] }
+        return InspectorTabs.ticking(cue, model: model, media: mediaDurations)
+    }
+
+    /// The cue has ended and its effects still sound. One started again meanwhile runs, and one that has
+    /// become broken says so.
+    func isRingingOut(_ id: ModelID) -> Bool {
+        guard tailing.contains(id) else { return false }
+        let state = displayState(id).state
+        return state == .idle || state == .loaded
+    }
+
+    /// The mark of the state a cue shows, wherever cues are listed, with what its tooltip adds. Grey while the
+    /// link to the show computer is down: the state is the last one heard of, not the cue's now.
+    func stateMark(_ id: ModelID) -> (style: CueStateStyle, state: WireCueState, detail: String?) {
+        let (state, detail) = displayState(id)
+        let own = auditioning.contains(id) && !previewing.contains(id)
+        var style: CueStateStyle =
+            isRingingOut(id) ? .tailing : own ? .auditioning(state) : .style(for: state)
+        if isLinkDown, state != .broken { style.tint = .secondaryLabelColor }
+        return (style, state, detail)
     }
 }
 

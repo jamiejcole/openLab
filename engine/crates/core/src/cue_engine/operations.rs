@@ -6,10 +6,22 @@
 use crate::cue::{Cue, CueKind, FadeSpec, SecondTrigger};
 use crate::model::{CueId, CueListId};
 
+use super::audition::Route;
 use super::run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, StopFade};
 use super::{Ctx, CueEngine, release};
+
+/// How a stop ends a cue's sound.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum StopHow {
+    /// At once; its effects ring until they have died away.
+    Ring,
+    /// At once, effects included, and whatever its earlier runs still sound.
+    Cut,
+    /// Fading out, to silence. Of no length: as `Ring`.
+    Fade(FadeSpec),
+}
 
 impl CueEngine {
     // ----- operations (CUE-05) -----
@@ -39,10 +51,16 @@ impl CueEngine {
 
     /// Starts `cue` at sample `at`. On a cue that is already active its second-trigger option
     /// applies (`second.rs`); with `nothing` the trigger is ignored, or a paused cue resumes.
-    pub(super) fn start(&mut self, cue: CueId, at: SampleTime, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+    /// `route` says whether it plays in the show or as an audition, and is asked of every caller:
+    /// what a cue starts goes the way the cue itself does.
+    pub(super) fn start(&mut self, cue: CueId, at: SampleTime, route: Route, cx: &mut Ctx) {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        if !self.takes(cue, route, cx) {
+            return;
+        }
+        self.touch(cue);
         if !self.clear_lost_to_start(cue, at, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
@@ -66,7 +84,7 @@ impl CueEngine {
         }
         cx.budget -= 1;
         if panicked {
-            self.as_of(at, cx, |e, cx| e.stop_tree(cue, None, cx));
+            self.as_of(at, cx, |e, cx| e.stop_tree(cue, StopHow::Cut, cx));
         }
         let before = self.state(cue);
         let (run, split, voice, seek) = match self.slots.get(&cue) {
@@ -125,11 +143,13 @@ impl CueEngine {
         new.started_in = super::group::ancestors(cx.ws, cue).first().copied();
         // A statically broken cue does not start, but keeps its timing as a disarmed cue does,
         // so its auto-continue fires on schedule (user decision).
-        if self.refuses(cue, cx) {
-            cx.warn(EngineWarning::CueBroken { cue });
+        let route = self.take_route(cue, voice, route);
+        if self.refuses(cue, route, cx) {
+            self.warn_refused(cue, route, cx);
             new.static_broken = true;
         }
         self.slots.insert(cue, Slot::Active(new));
+        self.started.push(cue);
         self.report(cue, before, at, cx);
         if self.played.insert(cue) {
             cx.out.push(Action::PlayedChanged { cue, played: true });
@@ -176,12 +196,14 @@ impl CueEngine {
     /// loaded, running or broken is left as it is, and a disarmed or broken cue would play
     /// nothing, so loading it would only show a loaded mark that means nothing. It loads the cue
     /// alone (a group: the children its action starts first), not the rest of its sequence.
+    /// A list set to auto-load does so for whichever cue it is.
     pub(super) fn auto_load_at_playhead(&mut self, list: CueListId, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(next) = self.playhead(list).and_then(|id| ws.find_cue(id)) else {
             return;
         };
-        if !next.auto_load
+        let whole_list = (ws.cue_lists.iter()).any(|l| l.id == list && l.settings.auto_load);
+        if !(next.auto_load || whole_list)
             || !self.is_armed(next)
             || self.slots.contains_key(&next.id)
             || self.has_problems(next.id)
@@ -190,7 +212,7 @@ impl CueEngine {
         }
         // The cue alone (and a group's first children): auto-load is a head start for the coming GO,
         // not a load of the sequence (Q576).
-        self.load_tree(next.id, 0.0, false, cx);
+        self.load_tree(next.id, 0.0, false, Route::Show, cx);
     }
 
     /// Forgets that `cue` was started: its row shows its first colour again.
@@ -201,9 +223,14 @@ impl CueEngine {
     }
 
     /// Stops one cue (a group: itself only; `stop_tree` stops its descendants first).
-    pub(super) fn stop_one(&mut self, cue: CueId, fade_out: Option<FadeSpec>, cx: &mut Ctx) {
+    pub(super) fn stop_one(&mut self, cue: CueId, how: StopHow, cx: &mut Ctx) {
+        self.ended_ahead.remove(&cue);
         let before = self.state(cue);
         let now = cx.now;
+        let fade_out = match how {
+            StopHow::Fade(f) => Some(f),
+            StopHow::Ring | StopHow::Cut => None,
+        };
         let frames = fade_out.map_or(0, |f| cx.secs(f.duration, &self.config));
         let rate = self.config.sample_rate().get();
         self.release_moved_runs(cue, cx.ws);
@@ -254,6 +281,7 @@ impl CueEngine {
                         run: run.run,
                         at,
                         fade: Some(StopFade { frames, curve }),
+                        ring: false,
                     });
                     run.stop_end = Some(at.saturating_add(frames));
                     super::others::hold_duck(cue, run, at, rate, cx);
@@ -267,7 +295,22 @@ impl CueEngine {
             Some(_) => {}
         }
         if let Some(slot) = self.remove_slot(cue, now, Exit::Stopped, cx) {
-            release(cue, &slot, cx);
+            let mut ring = false;
+            // Not of a stop asked to fade (a paused cue has nothing to fade, and ends at once),
+            // nor of a cue fading out already: both end in silence.
+            if how != StopHow::Cut
+                && frames == 0
+                && let Slot::Active(run) = &slot
+                && let Voice::Started { at: started, .. } = run.voice
+                && run.stop_end.is_none()
+            {
+                let at = now.max(started).max(run.committed);
+                ring = run.may_ring() && !run.is_silent(at);
+                if ring {
+                    self.leave_tail(cue, run.run, at, at);
+                }
+            }
+            release(cue, &slot, ring, cx);
         }
         self.report(cue, before, now, cx);
     }
@@ -327,10 +370,13 @@ impl CueEngine {
         // deadline, or an input before a pause committed in the lookahead window) resumes as of
         // the pause: nothing for the voice goes backwards in time.
         // A pause from before the clock went back says where the action froze, not when.
-        let at = if std::mem::take(&mut run.paused_on_old_clock) {
-            at
+        // The voice may have been paused up to a lookahead before `paused_at` (the binary silences
+        // it as soon as it can).
+        let (at, since) = if std::mem::take(&mut run.paused_on_old_clock) {
+            (at, 0)
         } else {
-            at.max(paused_at)
+            let since = paused_at.saturating_sub(self.config.lookahead());
+            (at.max(paused_at), since)
         };
         let offset = run.position(paused_at);
         run.shift(at.saturating_sub(paused_at));
@@ -364,10 +410,13 @@ impl CueEngine {
                     end: Some(end),
                 };
             }
+            // What the Fades and ducks did to its levels while it was paused is there on the
+            // resume (QLab check F3), and goes on from there.
+            super::seek::regive_levels(cue, run, voice_at, Some(since), cx);
             // A devamp still pending is sent again for the resumed segment (QLab keeps it
             // through a pause); answers for the paused segment's id are stale.
             if let Some(d) = run.devamp.as_mut() {
-                d.at = None;
+                (d.at, d.sent) = (None, voice_at);
                 devamp = Some(Action::DevampVoice {
                     cue,
                     run: fresh,
@@ -383,10 +432,13 @@ impl CueEngine {
         self.report(cue, before, at, cx);
     }
 
-    pub(super) fn load(&mut self, cue: CueId, time: f64, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+    pub(super) fn load(&mut self, cue: CueId, time: f64, route: Route, cx: &mut Ctx) {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return cx.warn(EngineWarning::UnknownCue { cue });
         };
+        if !self.takes(cue, route, cx) {
+            return;
+        }
         // A skipped cue is not there to load.
         if self.is_skipped(model) {
             return;
@@ -394,8 +446,10 @@ impl CueEngine {
         if !self.clear_lost_to_start(cue, cx.now, cx) {
             return cx.warn(EngineWarning::CueBroken { cue });
         }
-        if matches!(self.slots.get(&cue), Some(Slot::Loaded(_)) | None) && self.refuses(cue, cx) {
-            return cx.warn(EngineWarning::CueBroken { cue });
+        if matches!(self.slots.get(&cue), Some(Slot::Loaded(_)) | None)
+            && self.refuses(cue, route, cx)
+        {
+            return self.warn_refused(cue, route, cx);
         }
         match self.slots.get(&cue) {
             Some(Slot::Broken(_) | Slot::Lost(_)) => {
@@ -409,8 +463,9 @@ impl CueEngine {
         }
         let before = self.state(cue);
         if let Some(old) = self.slots.remove(&cue) {
-            release(cue, &old, cx);
+            release(cue, &old, false, cx);
         }
+        self.take_route(cue, Voice::None, route);
         let run = self.new_run();
         let offset = cx.secs(time, &self.config);
         let voice = self.is_armed(model) && model.kind.has_media();
@@ -463,8 +518,9 @@ impl CueEngine {
     pub(super) fn reset_one(&mut self, cue: CueId, cx: &mut Ctx) {
         let before = self.state(cue);
         self.continued.remove(&cue);
+        self.ended_ahead.remove(&cue);
         if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
-            release(cue, &slot, cx);
+            release(cue, &slot, false, cx);
         }
         self.report(cue, before, cx.now, cx);
     }
