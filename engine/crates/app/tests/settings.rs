@@ -4678,8 +4678,17 @@ fn the_key_map_names_each_action_on_one_line() {
         "Toggle Selected Pause"
     );
     assert_eq!(words::transport_key("cycle_target_type"), "Target type");
+    let captures: Vec<_> = (s.h.query_all_by_label(words::CAPTURE))
+        .map(|n| n.rect())
+        .collect();
     for cross in s.h.query_all_by_label(words::CLEAR) {
-        assert!(cross.rect().width() <= 16.0, "{:?}", cross.rect());
+        let cross = cross.rect();
+        assert!(cross.width() <= 16.0, "{cross:?}");
+        let level = |c: &egui::Rect| (c.center().y - cross.center().y).abs() < 0.6;
+        assert!(
+            captures.iter().any(level),
+            "{cross:?} is level with no Capture"
+        );
     }
 }
 
@@ -4698,6 +4707,6 @@ fn a_route_name_keeps_its_room_at_the_least_window() {
     s.settle();
     let field = words::row_field(words::COL_NAME, routes);
     let field = s.h.get_by_role_and_label(Role::TextInput, &field).rect();
-    // The words' box inside a field of the column's 80 less the icon's 20.
-    assert!(field.width() >= 47.0, "{field:?}");
+    // "Screen left" and the like: the words' box inside a field of the column less the icon's 20.
+    assert!(field.width() >= 52.0, "{field:?}");
 }

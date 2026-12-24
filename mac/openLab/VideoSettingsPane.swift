@@ -244,9 +244,10 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     nonisolated static let guidesWidth: CGFloat = 78
     nonisolated static let leastDisplayWidth: CGFloat = 120
     static let mostDisplayWidth: CGFloat = 260
-    /// What the name column keeps before the display column grows past its least: the icon and a short
-    /// name, and no more, or a virtual display's name with its size is cut at the least window.
-    static let comfortName: CGFloat = 80
+    /// The name column takes what is over `comfortDisplay`, up to this, before the display column grows on.
+    static let comfortName: CGFloat = 90
+    /// A virtual display's name with its size, whole.
+    static let comfortDisplay: CGFloat = 168
     static let columnSpacing: CGFloat = 5
     /// Between the table's edge and its rows.
     static let inset: CGFloat = 6
@@ -398,7 +399,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
     private var leastName: CGFloat { section == .routing ? 74 : Col.name.width }
 
     /// Shares what the table's width leaves after the fixed columns, in the titles and the rows alike:
-    /// the name up to `comfortName`, then the display column (so a display's name and "not connected"
+    /// the display column up to `comfortDisplay`, the name up to `comfortName`, then the display column (so a display's name and "not connected"
     /// read whole) up to its most, then the name again.
     func fitColumns() {
         let wide = wideIndex
@@ -411,7 +412,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate, SettingsPane {
         let display: CGFloat
         let name: CGFloat
         if wide != nil {
-            let kept = max(leastName, min(Self.comfortName, spare - Self.leastDisplayWidth))
+            let kept = max(leastName, min(Self.comfortName, spare - Self.comfortDisplay))
             display = min(Self.mostDisplayWidth, max(Self.leastDisplayWidth, spare - kept))
             // The name takes all the rest, so a wide window shows a long name whole.
             name = max(leastName, spare - display)

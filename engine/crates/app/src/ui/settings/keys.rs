@@ -206,13 +206,14 @@ fn row(
         view.win.settings.end_capture();
     }
     bx += capture_w + SPACING;
-    let mut cell = form.cell(ui, bx, CROSS, small);
+    form.y += (small - CROSS) / 2.0;
+    let mut cell = form.cell(ui, bx, CROSS, CROSS);
     let cleared = cell
         .add_enabled_ui(hotkey.is_some(), |ui| cross(ui, &look))
         .inner
         .on_hover_text(words::clear_for(name))
         .clicked();
-    form.y -= by;
+    form.y -= by + (small - CROSS) / 2.0;
     bx += CROSS + SPACING;
     if toggle {
         view.win.settings.end_capture();
