@@ -1529,9 +1529,18 @@ fn an_auditioned_movie_replaced_as_it_opens_is_opened_again() {
     let unload = encode(&ToStage::Unload { picture }).unwrap();
     let dropped = |_: &Control| gate.written().iter().any(|l| l.trim() == unload.trim());
     assert!(rig.s.wait_for(dropped), "its sound is of another file");
-    std::fs::remove_file(&holds).unwrap();
     rig.s.settle_media();
     rig.s.run(2 * BLOCK);
+    // The second open is answered here too, once asked for: the stand-in may have read it already, and
+    // what it holds back it never says.
+    let (gate, load) = (rig.trial.gate.clone(), "\"type\":\"load\"");
+    let twice = |_: &Control| gate.written().iter().filter(|l| l.contains(load)).count() == 2;
+    assert!(rig.s.wait_for(twice), "it is opened again");
+    let (picture, _) = rig.trial.loads()[1];
+    rig.trial_says(line(&FromStage::PictureOpened {
+        picture,
+        file: None,
+    }));
     assert!(rig.auditioning(1));
     rig.act(TransportAction::Resume { cue: id(1) });
     assert!(rig.s.wait_for(|c| c.pictures_waiting() == 0));
