@@ -165,7 +165,8 @@ final class TemplateCenter {
         draw()
         if available { renamer?.reconnected() }
         guard
-            available, chooser != nil || manager != nil || saver != nil || app.launcher.window?.isVisible == true
+            available,
+            chooser != nil || manager != nil || saver != nil || app.launcher.window?.isVisible == true
                 || app.allWindows.contains(where: { $0.existingSettingsWindow?.showsTemplates == true })
         else { return }
         Task { await self.refresh() }
@@ -238,7 +239,9 @@ final class TemplateCenter {
     /// The sheet that saves the workspace as a template. Not in Show Mode, where no sheet may hold
     /// the keys.
     func showSaveAs(for wc: WorkspaceWindowController) {
-        guard available, !wc.isShowMode, !wc.store.isRemote, saver == nil, let parent = wc.window, parent.attachedSheet == nil else {
+        guard available, !wc.isShowMode, !wc.store.isRemote, saver == nil, let parent = wc.window,
+            parent.attachedSheet == nil
+        else {
             app.beep()
             return
         }

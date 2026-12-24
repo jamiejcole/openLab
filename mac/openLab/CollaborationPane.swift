@@ -224,7 +224,10 @@ final class CollaborationPane: NSObject, SettingsPane {
     }
 
     private func showTime() {
-        guard let codeEnds else { return codeTimeLabel.stringValue = "" }
+        guard let codeEnds else {
+            codeTimeLabel.stringValue = ""
+            return
+        }
         let left = Int((codeEnds - now()).rounded(.up))
         codeTimeLabel.stringValue = String(format: loc("settings.collab.codeTime"), RemoteText.minutes(left))
     }

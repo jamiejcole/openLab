@@ -3563,7 +3563,9 @@ final class AudioEffectsTests: XCTestCase {
     private var names: [String] { rows.map(\.name.stringValue) }
     private var fadeRows: [EffectRowView] { vc.fadeRate.list.rowViews }
     private func effects(_ cue: ModelID) -> [CueEffect] { CueEffect.list(of: store.model?.cue(cue)) }
-    private var undoable: Int { rig.wire.sent.filter { if case .command = $0 { return true } else { return false } }.count }
+    private var undoable: Int {
+        rig.wire.sent.filter { if case .command = $0 { return true } else { return false } }.count
+    }
 
     private func add(_ kind: String) throws {
         let popup = vc.cueEffects.addPopup
@@ -3592,7 +3594,9 @@ final class AudioEffectsTests: XCTestCase {
                 pressure: 1))
     }
 
-    private func press(_ view: NSView, _ at: NSPoint) throws { view.mouseDown(with: try mouse(.leftMouseDown, view, at)) }
+    private func press(_ view: NSView, _ at: NSPoint) throws {
+        view.mouseDown(with: try mouse(.leftMouseDown, view, at))
+    }
     private func move(_ view: NSView, _ at: NSPoint) throws {
         view.mouseDragged(with: try mouse(.leftMouseDragged, view, at))
     }
@@ -4138,7 +4142,8 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertEqual(undoable, sent, "nothing more was sent")
         XCTAssertEqual(effects(Self.full), held)
         for control in [mix.slider.isEnabled, mix.field.isEnabled, window.onCheck.isEnabled] { XCTAssertFalse(control) }
-        XCTAssertEqual(mix.field.stringValue, EffectText.number(held[3].value("mix")?.doubleValue ?? 0, unit: "percent"))
+        XCTAssertEqual(
+            mix.field.stringValue, EffectText.number(held[3].value("mix")?.doubleValue ?? 0, unit: "percent"))
         XCTAssertTrue(rows.allSatisfy { !$0.check.isEnabled && !$0.remove.isEnabled })
         XCTAssertFalse(vc.cueEffects.addPopup.isEnabled)
     }
@@ -4160,7 +4165,9 @@ final class AudioEffectsTests: XCTestCase {
         rows[0].edit.performClick(nil)
         XCTAssertEqual(vc.effectWindows.open.count, 2)
         _ = await store.send(command: .removeCue(Self.full))
-        await assertEventually("the deleted cue's window went") { self.vc.effectWindows.open.map(\.cue) == [Self.short] }
+        await assertEventually("the deleted cue's window went") {
+            self.vc.effectWindows.open.map(\.cue) == [Self.short]
+        }
         wc.window?.close()
         XCTAssertTrue(vc.effectWindows.open.isEmpty)
     }
@@ -4588,7 +4595,9 @@ final class AudioEffectsTests: XCTestCase {
     /// Esc in a value box puts the stored value back, in the box as in the slider, and it stays so.
     func testEscPutsAValueBoxBack() async throws {
         await show(Self.full)
-        for (row, key, text) in [(0, "band_2.freq", "440"), (1, "threshold", "-7"), (2, "time", "900"), (3, "mix", "90")] {
+        for (row, key, text) in [
+            (0, "band_2.freq", "440"), (1, "threshold", "-7"), (2, "time", "900"), (3, "mix", "90"),
+        ] {
             rows[row].edit.performClick(nil)
             let window = try window(Self.full, row)
             let box = try XCTUnwrap(window.editor.controls[key]?.field)
@@ -4614,7 +4623,8 @@ final class AudioEffectsTests: XCTestCase {
     }
 
     func testAThousandsSeparatorIsNotReadAsADecimalPoint() async throws {
-        let english = Locale(identifier: "en_US"), german = Locale(identifier: "de_DE")
+        let english = Locale(identifier: "en_US")
+        let german = Locale(identifier: "de_DE")
         XCTAssertEqual(EffectText.typed("1,500", locale: english), 1500)
         XCTAssertEqual(EffectText.typed("-12,000.5 Hz", locale: english), -12_000.5)
         XCTAssertNil(EffectText.typed("1,500", locale: german), "a thousand and a half are both too likely")
