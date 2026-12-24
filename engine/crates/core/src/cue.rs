@@ -881,8 +881,8 @@ pub enum TargetType {
     Cue,
     Patch,
     /// What a file or a command holds that is neither; validation makes it `cue` with a
-    /// warning. Never written.
-    #[serde(other, skip_serializing)]
+    /// warning. Written as a name that reads back as this, so writing never fails.
+    #[serde(other)]
     Invalid,
 }
 

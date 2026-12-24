@@ -2850,3 +2850,15 @@ fn a_lists_own_settings_are_repaired_on_load_and_absent_ones_are_a_new_lists() {
     let reopened = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
     assert_eq!(reopened.workspace, loaded.workspace);
 }
+
+/// What a message or a file holds may be written out before it is checked: that must never fail.
+#[test]
+fn a_name_nobody_knows_is_written_and_reads_back_as_unknown() {
+    fn there_and_back<T: serde::Serialize + serde::de::DeserializeOwned>() -> T {
+        let read: T = serde_json::from_value("glow".into()).unwrap();
+        serde_json::from_value(serde_json::to_value(read).unwrap()).unwrap()
+    }
+    assert_eq!(there_and_back::<BlendMode>(), BlendMode::Invalid);
+    assert_eq!(there_and_back::<TargetType>(), TargetType::Invalid);
+    assert_eq!(there_and_back::<TextAlign>(), TextAlign::Invalid);
+}

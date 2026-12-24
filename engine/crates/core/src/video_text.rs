@@ -51,8 +51,8 @@ pub enum TextAlign {
     Justified,
     Right,
     /// What a file holds that is none of the above; [`TextStyle::repair`] makes it the
-    /// default. Never written.
-    #[serde(other, skip_serializing)]
+    /// default. Written as a name that reads back as this, so writing never fails.
+    #[serde(other)]
     Invalid,
 }
 

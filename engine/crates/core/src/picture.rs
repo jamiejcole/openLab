@@ -82,8 +82,7 @@ pub enum BlendMode {
     Color,
     Luminosity,
     /// What a file or a command holds that is none of these; validation makes it `normal` with
-    /// a warning. Never written.
-    #[serde(skip_serializing)]
+    /// a warning. Written as a name that reads back as this, so writing never fails.
     Invalid,
 }
 
