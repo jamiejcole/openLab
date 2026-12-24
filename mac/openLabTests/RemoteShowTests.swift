@@ -369,14 +369,23 @@ final class RemoteShowTests: XCTestCase {
         defer { connect.window?.close() }
         await search.find([shared("1", "Hamlet", at: "192.168.1.20"), shared("2", "Hamlet (2)", at: "192.168.1.20")])
         connect.foundTable.selectRowIndexes([1], byExtendingSelection: false)
-        XCTAssertEqual(connect.picked, "2")
-        // The other one goes and it has another address: it is still the one chosen.
-        await search.find([shared("2", "Hamlet", at: "192.168.2.20")])
-        XCTAssertEqual(connect.foundTable.selectedRow, 0)
-        XCTAssertEqual(connect.addressField.stringValue, "192.168.2.20")
+        let second = shared("2", "Hamlet (2)", at: "192.168.1.20")
+        XCTAssertEqual(connect.picked, second.entry)
+        // Others come before it and go: its row is another, the show chosen is not.
+        let copy = shared("2", "Hamlet (2)", at: "192.168.1.66")
+        await search.find([shared("3", "Faust", at: "192.168.1.31"), copy, second])
+        XCTAssertEqual(connect.foundTable.selectedRow, 2)
+        XCTAssertEqual(connect.addressField.stringValue, "192.168.1.20")
         connect.connectClicked()
         await connect.joining?.value
         XCTAssertEqual(search.asked.map { $0.found }, ["2"])
+        // Gone there, a copy elsewhere does not take its place; the address stays as if typed.
+        await search.find([copy])
+        XCTAssertNil(connect.picked)
+        XCTAssertEqual(connect.foundTable.selectedRow, -1)
+        XCTAssertEqual(connect.addressField.stringValue, "192.168.1.20")
+        connect.foundTable.selectRowIndexes([0], byExtendingSelection: false)
+        XCTAssertEqual(connect.picked, copy.entry)
         // Typing an address of ones own still works, and is about no show in the list.
         connect.addressField.stringValue = "192.168.1.77"
         connect.controlTextDidChange(

@@ -429,8 +429,7 @@ fn found(s: &mut Screen, shows: &[(u8, &str, &str, &str, bool, bool)], state: Fi
     let connect = &mut s.h.state_mut().connect;
     // This engine finds none itself: what is given here stays.
     connect.look_at = f64::INFINITY;
-    connect.found = shows.collect();
-    connect.find = state;
+    connect.take_found(shows.collect(), state);
     s.frame();
     s.frame();
 }
@@ -482,15 +481,43 @@ fn the_chosen_show_stays_chosen_as_the_list_follows_the_network() {
     laptop.click_button(words::CONNECT_TITLE);
     laptop.settle();
     let one = (1, "Hamlet", "Booth", "192.168.1.20", false, false);
-    let two = (2, "Hamlet (2)", "Booth", "192.168.1.20", false, false);
+    let two = (2, "Lear", "Booth", "192.168.1.20", false, false);
+    let new = (3, "Faust", "Stage", "192.168.1.31", false, false);
+    // The same announcement from somewhere else.
+    let copy = (2, "Lear", "Booth", "192.168.1.66", false, false);
     found(&mut laptop, &[one, two], FindState::Looking);
-    let at = laptop.by_role(Role::ListItem, "Hamlet (2), Booth, 192.168.1.20");
+    let row = "Lear, Booth, 192.168.1.20";
+    let at = laptop.by_role(Role::ListItem, row);
     laptop.click_at(at.unwrap(), NONE);
+    let chosen = |s: &Screen| -> Vec<String> {
+        let rows = s.h.query_all_by_role(Role::ListItem);
+        let on = rows.filter(|n| {
+            n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+                || n.accesskit_node().is_selected() == Some(true)
+        });
+        on.filter_map(|n| n.accesskit_node().label()).collect()
+    };
     let address = |s: &Screen| s.h.state().connect.address.clone();
+    assert_eq!(chosen(&laptop), [row]);
     assert_eq!(address(&laptop), "192.168.1.20");
-    // Typing an address of ones own still works: the show is not chosen any more.
+    // Others come before it and go: the row under it is another, the show is not.
+    for shows in [&[new, one, two][..], &[copy, two], &[two]] {
+        found(&mut laptop, shows, FindState::Looking);
+        assert_eq!(chosen(&laptop), [row]);
+        assert_eq!(address(&laptop), "192.168.1.20");
+    }
+    // Gone there, a copy elsewhere does not take its place; the address stays as if typed.
+    found(&mut laptop, &[copy], FindState::Looking);
+    assert_eq!(chosen(&laptop), [""; 0]);
+    assert_eq!(address(&laptop), "192.168.1.20");
+    // Typing an address of ones own still works: no show is chosen any more.
+    found(&mut laptop, &[two], FindState::Looking);
+    let at = laptop.by_role(Role::ListItem, row);
+    laptop.click_at(at.unwrap(), NONE);
+    assert_eq!(chosen(&laptop), [row]);
     laptop.type_in(words::ADDRESS, "192.168.1.77");
     assert_eq!(address(&laptop), "192.168.1.77");
+    assert_eq!(chosen(&laptop), [""; 0]);
     let bottom = laptop.at(words::CONNECT);
     found(&mut laptop, &[], FindState::NothingFound);
     assert_eq!(laptop.at(words::CONNECT), bottom, "nothing moves");

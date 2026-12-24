@@ -1128,3 +1128,28 @@ async fn a_found_show_is_joined_by_the_key_of_its_computer_and_a_false_one_is_re
     assert_eq!(refused(here.join_as(stranger).await), ErrorCode::CodeNeeded);
     here.left_alone();
 }
+
+/// The show that was chosen in the list has gone meanwhile and its computer shares one other: that
+/// one is offered, never opened unasked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_show_than_the_chosen_one_is_offered_and_not_opened() {
+    let (here, booth) = (here(|_| {}), host().await);
+    here.know(&booth);
+    let gone = WorkspaceId(uuid::Uuid::from_u128(99));
+    let wanted = Wanted {
+        found: Some(tag_of(&booth.identity.key(), gone)),
+        ..asked(&booth, None)
+    };
+    let (outcome, _line) = tokio::join!(here.join_as(wanted), booth.serve(vec![memo(1)]));
+    let Outcome::Ok(OkBody {
+        data: Some(ResultData::SharedShows { shows }),
+        ..
+    }) = outcome
+    else {
+        panic!("{outcome:?}");
+    };
+    let offered: Vec<_> = shows.iter().map(|s| s.workspace_id).collect();
+    assert_eq!(offered, [show(vec![]).id]);
+    assert_eq!(here.list(), [], "nothing was opened");
+    here.left_alone();
+}

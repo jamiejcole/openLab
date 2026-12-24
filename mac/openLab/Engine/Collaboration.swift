@@ -85,6 +85,8 @@ struct FoundShow: Hashable, Sendable, Decodable {
     let known: Bool
     /// Joining it will be refused: its openLab is another version.
     let otherVersion: Bool
+    /// The entry: the same tag from another address may be somebody else's.
+    var entry: String { "\(tag) \(address)" }
     enum CodingKeys: String, CodingKey {
         case tag, name, computer, address, known
         case otherVersion = "other_version"

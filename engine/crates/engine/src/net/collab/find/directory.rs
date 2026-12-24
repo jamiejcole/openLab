@@ -86,7 +86,6 @@ pub struct Directory {
     looking: Option<Looking>,
     /// The computers joined before.
     known: Vec<CollabKey>,
-    /// In the order they were first heard.
     heard: Vec<Heard>,
     locals: Vec<Local>,
 }
@@ -228,15 +227,9 @@ impl Directory {
 
     /// What the window is shown.
     pub fn found(&self, now: Duration) -> (Vec<FoundShow>, FindState) {
-        // A computer on two networks is heard from two addresses: the one heard first is given
-        // for as long as it is heard.
-        let mut first: Vec<&Heard> = Vec::new();
-        for heard in &self.heard {
-            if !first.iter().any(|f| f.said.tag == heard.said.tag) {
-                first.push(heard);
-            }
-        }
-        let mut shows: Vec<FoundShow> = first.into_iter().map(shown).collect();
+        // One for each address a show is heard from, though a computer on two networks has two then:
+        // anybody can repeat a tag, name and all, and must not take the place of the genuine one.
+        let mut shows: Vec<FoundShow> = self.heard.iter().map(shown).collect();
         let reads = |s: &FoundShow| {
             let name = s.name.to_lowercase();
             (name, s.name.clone(), s.computer.clone(), s.address.clone())

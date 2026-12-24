@@ -131,7 +131,7 @@ Q1827 | The Collaboration page works in Show Mode: sharing can be stopped and a 
 Q1828 | Cues with files copied from a remote show are refused in any other show: the same path may be another file here | assumed (searched: manual p. 330)
 Q1829 | Notes half typed when a remote window is locked are not sent; the text is kept in the notes file | assumed
 Q1986 | Connect to Show lists the shows shared on the local network above the computers joined before; a click fills in the address, a double click or Connect joins; typing an address stays | manual p. 328 (found by Bonjour, or an address typed); the place in the window assumed 2026-12-24 (no shot)
-Q1987 | An entry reads the show's name over its computer's name and address, with "no code needed" for a computer joined before; two that would read the same get a number | assumed 2026-12-24 (searched: manual pp. 104, 327-331)
+Q1987 | An entry reads the show's name over its computer's name and address, with "no code needed" for a computer joined before; two that would read the same get a number; a show heard from two addresses is listed at both | assumed 2026-12-24 (searched: manual pp. 104, 327-331)
 Q1988 | This computer's own shared shows are not listed | assumed 2026-12-24 (searched: manual p. 328)
 Q1989 | An entry goes at once when sharing ends, the show closes or the engine quits, and 30 s after its computer was last heard; the address it filled in stays | assumed 2026-12-24 (searched: manual p. 328)
 Q1990 | A show of another openLab version is listed, marked as such, and joining it is refused as ever, naming both versions | assumed 2026-12-24 (searched: manual pp. 330-331)

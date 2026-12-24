@@ -44,7 +44,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     private let form = NSGridView()
     private let showsTitle = NSTextField(labelWithString: loc("connect.show"))
     private(set) var found = FoundShows()
-    /// The tag of the show chosen in that list, for as long as the address is still its own.
+    /// The show chosen in that list (`FoundShow.entry`), for as long as that is the address typed.
     private(set) var picked: String?
     /// The table of shows is being drawn anew: its selection is ours, not the operator's.
     private var isDrawingFound = false
@@ -122,16 +122,12 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         }
     }
 
-    /// Draws what was found by now. The show chosen stays so while it is there, at the address it has now; the
-    /// address of one that is gone stays, as if it had been typed.
+    /// Draws what was found by now. The show chosen stays so for as long as it is at that address: at another it may
+    /// be somebody else's. The address of one that is gone stays, as if typed.
     private func show(_ new: FoundShows) {
         guard new != found else { return }
         found = new
-        if let chosen = new.shows.first(where: { $0.tag == picked }) {
-            if !isBusy { addressField.stringValue = chosen.address }
-        } else {
-            picked = nil
-        }
+        if !new.shows.contains(where: { $0.entry == picked }) { picked = nil }
         drawFound()
         redraw()
     }
@@ -144,7 +140,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
     }
 
     private func selectPicked() {
-        if let row = found.shows.firstIndex(where: { $0.tag == picked }) {
+        if let row = found.shows.firstIndex(where: { $0.entry == picked }) {
             foundTable.selectRowIndexes([row], byExtendingSelection: false)
         } else {
             foundTable.deselectAll(nil)
@@ -167,7 +163,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
 
     /// The operator chose a show in the list, or none.
     private func pick() {
-        picked = chosenShow?.tag
+        picked = chosenShow?.entry
         guard let show = chosenShow else { return }
         shows = []
         messageLabel.stringValue = ""
@@ -380,7 +376,7 @@ final class ConnectWindowController: NSWindowController, NSWindowDelegate, NSTab
         // The code is used up once that computer has answered with its shows: this one is known there then.
         connect(
             address: address, code: chosen == nil && !code.isEmpty ? code : nil, workspace: chosen?.workspaceId,
-            found: chosen == nil ? picked : nil)
+            found: chosen == nil ? found.shows.first { $0.entry == picked }?.tag : nil)
     }
 
     private func connect(address: String, code: String?, workspace: ModelID?, found: String?) {

@@ -47,11 +47,11 @@ pub struct State {
     pub address: String,
     pub code: String,
     focus: Option<Field>,
-    /// The shows found on the network, how the search goes, and the one chosen, for as long as
-    /// the address is still its own.
+    /// The shows found on the network, how the search goes, and the one chosen by
+    /// its tag and address, for as long as that is the address typed.
     pub found: Vec<FoundShow>,
     pub find: FindState,
-    picked: Option<ShowTag>,
+    picked: Option<(ShowTag, String)>,
     /// When the engine is asked next, on the window's clock, and whether it still is.
     pub look_at: f64,
     looking: bool,
@@ -97,14 +97,10 @@ impl State {
         self.forget_typed();
     }
 
-    /// What was found by now. The show chosen stays so while it is there, at the address it has
-    /// now; the address of one that is gone stays, as if it had been typed.
-    fn take_found(&mut self, found: Vec<FoundShow>, state: FindState) {
-        match found.iter().find(|s| Some(&s.tag) == self.picked.as_ref()) {
-            None => self.picked = None,
-            Some(show) if !self.busy => self.address.clone_from(&show.address),
-            Some(_) => {}
-        }
+    /// What was found by now. The show chosen stays so for as long as it is at that address: at
+    /// another it may be somebody else's. The address of one that is gone stays, as if typed.
+    pub fn take_found(&mut self, found: Vec<FoundShow>, state: FindState) {
+        (self.picked).take_if(|picked| !found.iter().any(|show| is_entry(show, picked)));
         self.found = found;
         self.find = state;
     }
@@ -475,13 +471,17 @@ fn join_typed(state: &mut State) -> Option<Asked> {
         address,
         code: code.filter(|_| chosen.is_none()),
         workspace: chosen,
-        found: state.picked.clone().filter(|_| chosen.is_none()),
+        found: (state.picked.clone().filter(|_| chosen.is_none())).map(|(tag, _)| tag),
     })
 }
 
 fn heading(ui: &mut Ui, look: &Look, text: &str) {
     let text = RichText::new(text).font(semibold(12.0));
     ui.label(text.color(look.label_dim));
+}
+
+fn is_entry(show: &FoundShow, (tag, address): &(ShowTag, String)) -> bool {
+    show.tag == *tag && show.address == *address
 }
 
 /// The shows found on the network: a click chooses one, a double click joins it when no code is
@@ -518,10 +518,10 @@ fn found(ui: &mut Ui, look: &Look, state: &mut State, free: bool) -> Option<Aske
         .show(&mut ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for show in &state.found {
-                let on = state.picked.as_ref() == Some(&show.tag);
+                let on = state.picked.as_ref().is_some_and(|p| is_entry(show, p));
                 let row = Row {
                     // Its show's own, so that a click under way stays on it as others come and go.
-                    id: ui.scope_id().with(&show.tag),
+                    id: ui.scope_id().with((&show.tag, &show.address)),
                     title: &show.name,
                     detail: &words::found_detail(show),
                     note: words::found_note(show),
@@ -537,8 +537,8 @@ fn found(ui: &mut Ui, look: &Look, state: &mut State, free: bool) -> Option<Aske
     state.shows.clear();
     state.message = None;
     state.selected = None;
-    state.address = show.address;
-    state.picked = Some(show.tag);
+    state.address.clone_from(&show.address);
+    state.picked = Some((show.tag, show.address));
     if show.known {
         state.code.clear();
     } else {

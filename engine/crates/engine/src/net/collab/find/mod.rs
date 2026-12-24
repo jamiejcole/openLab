@@ -316,13 +316,17 @@ impl Worker {
         while self.paid < now + READ_AT_ONCE {
             match self.net.receive(&mut self.buffer, wait) {
                 Ok(Some((length, from))) => {
+                    self.told = false;
                     self.paid += READ_APART;
                     if let Some(packet) = self.buffer.get(..length).and_then(read) {
                         self.directory.take(packet, from, now);
                     }
                     wait = Duration::ZERO;
                 }
-                Ok(None) => return Next::Turn,
+                Ok(None) => {
+                    self.told = false;
+                    return Next::Turn;
+                }
                 Err(e) => {
                     self.failed(&e, now);
                     return Next::Pause;
@@ -379,7 +383,8 @@ impl Worker {
         });
         match listening {
             Ok(locals) => {
-                self.told = false;
+                // With a network it works only once something could be received.
+                self.told &= !locals.is_empty();
                 self.directory.network(&locals, now);
                 self.open = Some(locals);
             }

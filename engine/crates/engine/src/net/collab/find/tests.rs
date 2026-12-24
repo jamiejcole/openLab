@@ -26,6 +26,8 @@ struct Card {
     locals: Vec<Local>,
     listens: bool,
     broken: bool,
+    /// It opens, and then nothing can be received.
+    deaf: bool,
 }
 
 /// All the networks there are.
@@ -65,6 +67,9 @@ impl Net for Plug {
     }
 
     fn receive(&mut self, into: &mut [u8], _: Duration) -> io::Result<Option<(usize, Ipv4Addr)>> {
+        if self.card(|c| c.deaf) {
+            return Err(io::Error::other("nothing can be received"));
+        }
         Ok(self.card(|c| c.post.pop_front()).map(|(message, from)| {
             into[..message.len()].copy_from_slice(&message);
             (message.len(), from)
@@ -272,6 +277,33 @@ fn a_computer_joined_before_is_known_by_its_key_and_never_by_its_name() {
     );
 }
 
+/// Whoever repeats what a known computer says, or says it under another name, before that one is
+/// heard, has an entry beside it: the genuine one is still there to be chosen.
+#[test]
+fn a_repeated_announcement_never_hides_the_genuine_one() {
+    for (computer, port) in [("Booth", 53100), ("Stage", 53999)] {
+        let mut s = Scene::new(&[&[CABLE], &[CABLE]]);
+        s.look(1, &[key(1)]);
+        let copy = Said {
+            tag: tag_of(&key(1), WorkspaceId(uuid::Uuid::from_u128(1))),
+            name: "Hamlet".into(),
+            computer: computer.into(),
+            port,
+            ..said(0, PROTOCOL_VERSION)
+        };
+        s.put(1, answer(&copy, HERE), HERE);
+        s.pass(0.1);
+        assert_eq!(s.names(1).len(), 1);
+        s.share(0, Some(sharing(1, "Booth", &[(1, "Hamlet")])));
+        s.pass(1.0);
+        assert_eq!(s.names(1).len(), 2);
+        assert!(
+            s.names(1)
+                .contains(&entry("Hamlet", "Booth", "192.168.1.1"))
+        );
+    }
+}
+
 /// Flow E.
 #[test]
 fn a_show_of_another_version_is_listed_as_such() {
@@ -282,7 +314,7 @@ fn a_show_of_another_version_is_listed_as_such() {
     assert!(s.found(0).0[0].other_version);
 }
 
-/// Flow F. With a cable and a wireless network there is one entry, which moves to the address
+/// Flow F. With a cable and a wireless network a show is listed at both addresses, and at the one
 /// that is left; with no network there is none, and that is said.
 #[test]
 fn the_list_follows_the_networks() {
@@ -290,10 +322,12 @@ fn the_list_follows_the_networks() {
     s.share(0, Some(sharing(1, "Booth", &[(1, "Hamlet")])));
     s.look(1, &[]);
     s.pass(1.0);
-    assert_eq!(s.names(1), [entry("Hamlet", "Booth", "192.168.1.1")]);
+    let [cable, wireless] =
+        ["192.168.1.1", "192.168.2.1"].map(|address| entry("Hamlet", "Booth", address));
+    assert_eq!(s.names(1), [cable, wireless.clone()]);
     lock(&s.air)[1].locals = vec![local(WIRELESS, 2)];
     s.pass(4.0);
-    assert_eq!(s.names(1), [entry("Hamlet", "Booth", "192.168.2.1")]);
+    assert_eq!(s.names(1), [wireless]);
     lock(&s.air)[1].locals.clear();
     s.pass(4.0);
     assert_eq!(s.found(1), (vec![], FindState::NoNetwork));
@@ -314,20 +348,26 @@ fn a_search_without_an_answer_says_so_after_some_seconds() {
     assert_eq!(s.found(0), (vec![], FindState::NothingFound));
 }
 
-/// A network that cannot be had is said once in the log, and works again by itself.
+/// A network that cannot be had, or that opens and gives nothing, is said once in the log for as
+/// long as that lasts, and works again by itself.
 #[test]
 fn a_network_that_fails_is_said_once_and_tried_again() {
     let mut s = Scene::new(&[&[CABLE], &[CABLE]]);
     s.share(0, Some(sharing(1, "Booth", &[(1, "Hamlet")])));
-    lock(&s.air)[1].broken = true;
     s.look(1, &[]);
-    s.pass(30.0);
-    assert_eq!(s.found(1), (vec![], FindState::Unavailable));
-    assert_eq!(s.warnings(), 1);
-    lock(&s.air)[1].broken = false;
-    s.pass(6.0);
-    assert_eq!(s.names(1).len(), 1);
-    assert_eq!(s.warnings(), 0);
+    for fail in [
+        (|card, on| card.broken = on) as fn(&mut Card, bool),
+        |card, on| card.deaf = on,
+    ] {
+        fail(&mut lock(&s.air)[1], true);
+        s.pass(600.0);
+        assert_eq!(s.found(1), (vec![], FindState::Unavailable));
+        assert_eq!(s.warnings(), 1);
+        fail(&mut lock(&s.air)[1], false);
+        s.pass(6.0);
+        assert_eq!(s.names(1).len(), 1);
+        assert_eq!(s.warnings(), 0);
+    }
 }
 
 /// An address on the network of the computers here.
