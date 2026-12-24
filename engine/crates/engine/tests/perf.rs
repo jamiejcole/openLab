@@ -1220,8 +1220,9 @@ fn guest_budget(limit: Duration) {
     let ws = s.control().workspace().clone();
     let list = s.control().workspace().cue_lists[0].id;
     for round in 1..=RUNS {
-        // What the last round left waiting is done first.
-        for _ in 0..100 {
+        // What the last round left waiting is done first: each stop can wait some wakes for the starts
+        // before it, and one left would stop cues of this round.
+        for _ in 0..1000 {
             s.tick();
             skip(1000);
         }
