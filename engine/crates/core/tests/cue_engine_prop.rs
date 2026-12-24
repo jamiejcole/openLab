@@ -4356,6 +4356,7 @@ impl Answered {
         let mut inputs = std::collections::VecDeque::from([input]);
         while let Some(input) = inputs.pop_front() {
             let out = self.engine.handle(&self.ws, input, now);
+            assert!(self.engine.runs_match());
             follow_arms(&mut self.engine, &mut self.ws, &out);
             for action in &out {
                 if let Action::StartVoice { cue, run, .. } = *action {
