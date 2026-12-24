@@ -1005,7 +1005,7 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
     s.key(NONE, Key::Space);
     let heads = |s: &Screen| [first, other, done].map(|l| s.store().playhead(l));
     let stood = [Some(cue_id(2)), Some(cue_id(102)), None];
-    assert_eq!(heads(&s), stood);
+    s.until("where the lists stand", |s| heads(s) == stood);
     let key = s.window().key;
     s.h.state_mut().client.tell(
         key,
@@ -1017,14 +1017,16 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
 
     kill_engine(&mut s);
     s.until("its cues are stopped", |s| !s.store().is_playing());
-    s.until("a GO is taken", |s| {
-        s.key_unanswered(NONE, Key::Space);
-        s.store().is_playing()
-    });
+    // One press: a second, before the news of the first is in, would be a GO on the next cue.
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    s.key(NONE, Key::Space);
+    s.until("a GO is taken", |s| s.store().is_playing());
     s.settle();
     assert!(playing(&s, cue_id(102)), "the cue that stood by");
     assert!(!playing(&s, cue_id(101)) && !playing(&s, cue_id(1)));
-    assert_eq!(heads(&s), [stood[0], Some(cue_id(103)), stood[2]]);
+    s.until("where the lists stand", |s| {
+        heads(s) == [stood[0], Some(cue_id(103)), stood[2]]
+    });
     let on = |s: &Screen| (s.store().go_list.now(), s.store().go_list.active());
     assert_eq!(on(&s), (Some(other), Some(other)));
 
@@ -1032,12 +1034,14 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
     pick_list(&mut s, "Other");
     let row = s.row("b 1").center();
     s.click_at(row, NONE);
-    s.settle();
+    s.until("it stands by", |s| heads(s)[1] == Some(cue_id(101)));
     assert_eq!(on(&s), (Some(other), Some(other)));
     kill_engine(&mut s);
     s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
     s.settle();
-    assert_eq!(heads(&s), [stood[0], Some(cue_id(101)), stood[2]]);
+    s.until("where the lists stand", |s| {
+        heads(s) == [stood[0], Some(cue_id(101)), stood[2]]
+    });
     assert_eq!(on(&s), (Some(other), Some(other)));
 }
 

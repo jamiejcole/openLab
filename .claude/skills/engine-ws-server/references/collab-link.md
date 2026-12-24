@@ -64,6 +64,7 @@ Files, both sides: `keys.rs` (key pair, code, proofs), `wire.rs` (frames, messag
 - **An edit is read here and written again for the show computer**, so what reading notes beside a value is lost there. Effects that could not be read whole are refused before they are sent, in the host's words (core `Command::damaged_effects`); a new lenient reader whose mark is not written needs the same.
 - What is asked is dated on the host's clock from its pings (`HostTime`), never ahead of it: on a slow link a GO looks older than it is and is refused, never made late.
 - A window's connection reads on past 64 unanswered requests (`MAX_INFLIGHT_REMOTE`), so a stalled link never keeps an Esc out.
+- Everything asked is answered, also as the show ends (`turn_away`): the queue is closed, then read with `recv` until it says that no more can come. `try_recv` finds it empty while a message has its place but is not in it yet, and that one is lost. Never empty a closed tokio queue with `try_recv`.
 
 ## Known limits of the design
 - A flood that comes from a hundred new addresses every ten seconds (or from one IPv6 network, for IPv6) can use up the strangers' handshakes, the newcomers' too: it delays new computers, and known ones at an address they have not joined from since the listener was made. It never ends a link that is up.
