@@ -24,7 +24,7 @@ fn network_to(n: u128, patch: u128, address: &str, args: Vec<OscArg>) -> Cue {
     )
 }
 
-fn network(n: u128) -> Cue {
+pub(crate) fn network(n: u128) -> Cue {
     network_to(n, 1, "/lx/go", vec![OscArg::Int { value: 7 }])
 }
 

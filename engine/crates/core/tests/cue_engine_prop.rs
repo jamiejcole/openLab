@@ -2941,7 +2941,7 @@ impl Run {
             );
             let previewable = matches!(
                 self.ws.find_cue(cue).map(|c| &c.kind),
-                Some(CueKind::Audio { .. } | CueKind::Video { .. })
+                Some(CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. })
             );
             prop_assert!(previewable, "preview of {cue} which is not a playable cue");
         }
