@@ -480,6 +480,67 @@ fn what_falls_due_after_a_press_never_overtakes_it() {
     }
 }
 
+/// What stops or pauses a sound acts in its own call, also where work for many calls falls due in it.
+#[test]
+fn a_stop_waits_for_nothing_that_falls_due_with_it() {
+    let (cue_, fade_out) = (id(1000), None);
+    for input in [
+        Input::StopAll,
+        Input::HardStopAll,
+        Input::Panic,
+        Input::PauseAll,
+        Input::ResetAll,
+        Input::DeviceLost,
+        Input::Stop {
+            cue: cue_,
+            fade_out,
+        },
+        Input::HardStop { cue: cue_ },
+        Input::Pause { cue: cue_ },
+        Input::PanicCue { cue: cue_ },
+        Input::Reset { cue: cue_ },
+        Input::Each {
+            inputs: vec![Input::Stop {
+                cue: cue_,
+                fade_out,
+            }],
+        },
+    ] {
+        let mut rig = long_work(vec![memo(1)], vec![sound(1000)]);
+        rig.ws.cue_lists[0].cues[0].pre_wait = 1.0;
+        rig.engine.model_changed();
+        rig.start(0, 1000);
+        rig.engine.handle(&rig.ws, Input::Go { list: list() }, 0);
+        // The work falls due on 1000.
+        let out = rig.engine.handle(&rig.ws, input.clone(), 1005);
+        let silent = |a: &Action| matches!(a, Action::StopVoice { cue, .. } | Action::PauseVoice { cue, .. } if *cue == cue_);
+        assert!(out.iter().any(silent), "{input:?}");
+    }
+}
+
+/// A cue deleted at any point of work that takes many calls sounds no more once it is done.
+#[test]
+fn a_cue_deleted_while_something_waits_never_goes_on_sounding() {
+    for at in 0..60 {
+        let acts = (1..8).map(|n| go_on(memo(n))).collect();
+        let mut rig = rig(with_second(acts, vec![sound(1000)]));
+        rig.engine.set_call_work(2);
+        rig.start(0, 1000);
+        rig.engine.handle(&rig.ws, Input::Go { list: list() }, 10);
+        for _ in 0..at {
+            rig.engine.handle(&rig.ws, Input::Tick, 20);
+        }
+        rig.ws.cue_lists[1].cues.clear();
+        rig.engine.model_changed();
+        let mut out = rig.engine.handle(&rig.ws, Input::Tick, 20);
+        while rig.engine.is_behind() {
+            out.extend(rig.engine.handle(&rig.ws, Input::Tick, 20));
+        }
+        let stops = |a: &Action| matches!(a, Action::StopVoice { cue, .. } if *cue == id(1000));
+        assert!(out.iter().any(stops), "deleted after {at} calls");
+    }
+}
+
 /// A timed loop that asks for more than the computer does falls behind no further than a quarter of a
 /// second: a GO beside it has its turn, and its cue starts.
 #[test]

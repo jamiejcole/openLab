@@ -155,6 +155,14 @@ fn kind(input: &Input) -> Kind {
     }
 }
 
+/// Whether the input stops, pauses or resets something, and so waits for nothing.
+fn stops(input: &Input) -> bool {
+    match input {
+        Input::Each { inputs } => inputs.iter().any(stops),
+        input => matches!(kind(input), Kind::All | Kind::One(_)),
+    }
+}
+
 /// Whether what waits stays when everything is stopped: it starts nothing of the show.
 fn outlives_a_stop(input: &Input) -> bool {
     matches!(
@@ -228,13 +236,13 @@ fn is_command(action: &Action) -> bool {
     }
 }
 
-/// The run whose voice `action` ends or holds.
-fn silences(action: &Action) -> Option<RunId> {
+/// The cue and run whose voice `action` ends or holds.
+fn silences(action: &Action) -> Option<(CueId, RunId)> {
     match action {
         Action::Audition { action, .. } => silences(action),
-        Action::StopVoice { run, .. }
-        | Action::PauseVoice { run, .. }
-        | Action::PreviewStop { run, .. } => Some(*run),
+        Action::StopVoice { cue, run, .. }
+        | Action::PauseVoice { cue, run, .. }
+        | Action::PreviewStop { cue, run, .. } => Some((*cue, *run)),
         _ => None,
     }
 }
@@ -273,7 +281,7 @@ fn run_of(action: &Action) -> Option<RunId> {
         | Action::SetEffects { run, .. }
         | Action::SwitchEffect { run, .. }
         | Action::DevampVoice { run, .. } => Some(*run),
-        action => begins(action).or_else(|| silences(action)),
+        action => begins(action).or_else(|| silences(action).map(|s| s.1)),
     }
 }
 
@@ -324,6 +332,14 @@ impl CueEngine {
         }
         self.clock = now;
         let mut out = Vec::new();
+        if !self.behind && stops(&input) && self.is_left() {
+            // What falls due with it has a moment of its own, which the stop does not wait for.
+            self.begin_moment(self.arrived(Input::Tick), now);
+            self.stop_comes = !matches!(input, Input::PauseAll);
+            self.work_on(ws, How::Moment, &mut out);
+            self.stop_comes = false;
+            self.behind = self.in_moment || !self.held.is_empty();
+        }
         if !self.behind {
             self.begin_moment(self.arrived(input), now);
             self.work_on(ws, How::Moment, &mut out);
@@ -451,6 +467,7 @@ impl CueEngine {
         self.in_moment
             || !self.held.is_empty()
             || !self.waiting.is_empty()
+            || self.model_dirty
             || (due.min()).is_some_and(|d| {
                 d <= self.config.horizon(self.clock) && self.gone_through.map(|g| g.0) != Some(d)
             })
@@ -479,7 +496,8 @@ impl CueEngine {
             Some(at) if at < until && !again => Some((self.arrived(Input::Tick), at)),
             _ => match self.waiting.pop_front() {
                 Some(next) => Some((next, until)),
-                None => (due.is_some() && !again).then(|| (self.arrived(Input::Tick), until)),
+                None => (due.is_some() && !again || self.model_dirty)
+                    .then(|| (self.arrived(Input::Tick), until)),
             },
         }
     }
@@ -509,7 +527,7 @@ impl CueEngine {
                     if matches!(input, Input::StopPreview { .. }) {
                         self.drop_waiting(&|i: &Input| !matches!(i, Input::Preview { .. }));
                     }
-                    self.aside(ws, input, out);
+                    self.aside(ws, input, &BTreeSet::new(), out);
                 }
                 Kind::All => {
                     let reset = matches!(input, Input::ResetAll);
@@ -539,7 +557,7 @@ impl CueEngine {
                         ..self.arrived(input.clone())
                     };
                     self.waiting.push_back(marker);
-                    self.aside(ws, input, out);
+                    self.aside(ws, input, &inside, out);
                 }
             }
         }
@@ -577,9 +595,15 @@ impl CueEngine {
     }
 
     /// Carries out `input` on the sample the engine stands at. In the middle of a moment that is alone,
-    /// and only what silences a voice that sounds is told at once: the rest follows what the moment has
-    /// done so far.
-    fn aside(&mut self, ws: &Workspace, input: Input, out: &mut Vec<Action>) {
+    /// and only what silences a voice that sounds is told at once, with what the moment held that does so
+    /// to one of the cues `stopped`: the rest follows what the moment has done so far.
+    fn aside(
+        &mut self,
+        ws: &Workspace,
+        input: Input,
+        stopped: &BTreeSet<CueId>,
+        out: &mut Vec<Action>,
+    ) {
         let mut did = Vec::new();
         if !self.in_moment && self.held.is_empty() {
             self.begin_moment(self.arrived(input), self.last_now);
@@ -592,9 +616,13 @@ impl CueEngine {
         // It may have something due by then.
         self.gone_through = None;
         let new: BTreeSet<RunId> = (self.held.iter().chain(&did)).filter_map(begins).collect();
-        for action in did {
+        let held = std::mem::take(&mut self.held);
+        let held = held.into_iter().map(|a| (a, false));
+        for (action, now) in held.chain(did.into_iter().map(|a| (a, true))) {
             match silences(&action) {
-                Some(run) if !new.contains(&run) => out.push(action),
+                Some((cue, run)) if !new.contains(&run) && (now || stopped.contains(&cue)) => {
+                    out.push(action);
+                }
                 _ => self.held.push(action),
             }
         }
@@ -664,7 +692,8 @@ impl CueEngine {
             input => vec![input].into_iter(),
         };
         while inputs.len() > 0 {
-            if self.how == How::Moment && self.call_is_full(cx) {
+            let waits = inputs.as_slice().first().is_some_and(|i| !stops(i));
+            if waits && self.how == How::Moment && self.call_is_full(cx) {
                 self.todo = Some(Input::Each {
                     inputs: inputs.collect(),
                 });
