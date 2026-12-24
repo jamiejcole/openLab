@@ -126,7 +126,8 @@ fn lists_that_start_each_other_are_cut() {
 }
 
 /// A Start auditioned whose pre-wait ends in the very call that stops everything: its GO, which
-/// waits for the end of the auditions' part of the call, is dropped.
+/// waits for the end of the auditions' part of the call, is dropped. The loss of a device has its turn
+/// behind it.
 #[test]
 fn an_auditioned_start_of_a_list_that_waits_its_turn_is_dropped_by_whatever_stops_everything() {
     let mut waiting = start_at(10, two().as_target());
@@ -145,7 +146,8 @@ fn an_auditioned_start_of_a_list_that_waits_its_turn_is_dropped_by_whatever_stop
         rig.at(1000, input.clone());
         let started = rig.engine.audition_state(id(20)) == CueState::Running;
         assert_eq!(started, !stops, "{input:?}");
-        let stands = if stops { 20 } else { 21 };
+        let dropped = stops && input != Input::DeviceLost;
+        let stands = if dropped { 20 } else { 21 };
         assert_eq!(rig.engine.playhead(two()), Some(id(stands)), "{input:?}");
         // Nor does it come later.
         rig.tick(1001);
@@ -671,6 +673,10 @@ fn stopping_everything_in_the_middle_of_a_cycle_leaves_nothing_queued() {
             &mut rig,
             vec![Input::Tick, Input::Start { cue: id(5) }, input.clone()],
         );
+        if input == Input::DeviceLost {
+            // It has its turn once the cycle is cut.
+            rig.tick(20);
+        }
         assert!(
             !rig.engine.is_behind() && !rig.engine.has_active_cues(),
             "{input:?}"
@@ -681,26 +687,26 @@ fn stopping_everything_in_the_middle_of_a_cycle_leaves_nothing_queued() {
     }
 }
 
-/// Pause All holds what is due where it is: nothing starts, and Resume All goes on with it.
+/// Pause All loses nothing asked for before it: what a GO starts stands paused, and Resume All goes on
+/// with it.
 #[test]
 fn pause_all_holds_what_is_due_and_resume_all_goes_on() {
     let mut rig = long_work(vec![wait(1, 9.0)], vec![wait(20, 9.0)]);
     in_the_middle(&mut rig, vec![go_two(), Input::PauseAll]);
-    assert!(!rig.engine.is_behind());
-    assert!(starts(&rig.tick(1000)).is_empty());
+    rig.tick(1000);
     assert_eq!(
         (rig.state(1), rig.state(20)),
-        (CueState::Idle, CueState::Idle)
+        (CueState::Paused, CueState::Paused)
     );
     rig.at(2000, Input::ResumeAll);
     assert_eq!(
         (rig.state(1), rig.state(20)),
-        (CueState::Running, CueState::Idle)
+        (CueState::Running, CueState::Running)
     );
 }
 
-/// A stop of one cue acts at once, takes the start asked for before it and what an older GO would have
-/// started, and leaves a start asked for after it.
+/// A stop of one cue stops what was asked for before it and what an older GO starts, and leaves a start
+/// asked for after it.
 #[test]
 fn a_stop_of_a_cue_takes_what_was_asked_for_before_it_and_not_after() {
     let start = |n| Input::Start { cue: id(n) };
@@ -715,7 +721,6 @@ fn a_stop_of_a_cue_takes_what_was_asked_for_before_it_and_not_after() {
         &mut rig,
         vec![start(21), go_two(), stop(21), stop(20), stop(22)],
     );
-    assert_eq!(rig.state(22), CueState::Idle, "at once");
     rig.tick(30);
     for n in [20, 21, 22] {
         assert_eq!(rig.state(n), CueState::Idle, "{n}");
@@ -1125,6 +1130,20 @@ fn is_told_to_begin(out: &[Action], n: u128) -> bool {
     })
 }
 
+/// Whether `n` goes on longer than its pause on the same sample lets it.
+fn is_heard(out: &[Action], n: u128) -> bool {
+    let pauses = |of: RunId, on: SampleTime| {
+        out.iter()
+            .any(|a| matches!(a, Action::PauseVoice { run, at, .. } if *run == of && *at == on))
+    };
+    out.iter().any(|a| match *a {
+        Action::StartVoice { cue, run, at, .. } | Action::ResumeVoice { cue, run, at, .. } => {
+            cue == id(n) && !pauses(run, at)
+        }
+        _ => false,
+    })
+}
+
 /// The inputs that stop cue `n`.
 fn stops_of(n: u128) -> [Input; 6] {
     let cue = id(n);
@@ -1257,10 +1276,10 @@ fn a_stop_in_the_show_takes_no_start_of_an_audition_with_it() {
     }
 }
 
-/// What a pause does not undo has its turn behind one: a load stands, a stop stops a cue that would play
-/// on with the resume, and so does the release of a key held to play it.
+/// Nothing asked for before a pause is lost: a start stands paused, unheard, a load stands, and the
+/// release of a key held to play a cue stops it.
 #[test]
-fn a_pause_takes_only_starts_with_it() {
+fn a_pause_loses_nothing_asked_for_before_it() {
     let it = id(1000);
     for pause in [Input::Pause { cue: it }, Input::PauseAll] {
         let mut rig = busy_with_sounds();
@@ -1272,7 +1291,8 @@ fn a_pause_takes_only_starts_with_it() {
 
         let mut rig = busy_with_sounds();
         let out = all_of(&mut rig, &[Input::Start { cue: it }, pause.clone()]);
-        assert!(!is_told_to_begin(&out, 1000), "{pause:?}");
+        assert!(!is_heard(&out, 1000), "{pause:?}");
+        assert_eq!(rig.state(1000), CueState::Paused, "{pause:?}");
 
         let mut rig = busy_beside(Some(1000));
         let held = &mut rig.ws.cue_lists[1].cues[0];
@@ -1289,8 +1309,21 @@ fn a_pause_takes_only_starts_with_it() {
     rig.engine.handle(&rig.ws, Input::Pause { cue: it }, 11);
     let pause = Input::Pause { cue: it };
     let out = all_of(&mut rig, &[Input::Resume { cue: it }, pause]);
-    assert!(!is_told_to_begin(&out, 1000));
+    assert!(!is_heard(&out, 1000));
     assert_eq!(rig.state(1000), CueState::Paused);
+}
+
+/// A cue stopped dead in a batch with a Panic is cut, though the others fade out.
+#[test]
+fn a_stop_in_a_batch_with_a_panic_is_heard_as_a_stop() {
+    let mut rig = busy_beside(Some(1000));
+    rig.ws.settings.panic_duration = 1.0;
+    rig.engine.model_changed();
+    let stop = Input::HardStop { cue: id(1000) };
+    let inputs = vec![stop, Input::Panic];
+    let out = rig.engine.handle(&rig.ws, Input::Each { inputs }, 11);
+    let fade = voice_stops(&out).iter().map(|s| (s.0, s.2)).next();
+    assert_eq!(fade, Some((id(1000), None)));
 }
 
 /// Reset All between the two ends of one event leaves none open: a cue it had started starts again.

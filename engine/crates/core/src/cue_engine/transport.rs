@@ -44,7 +44,7 @@ impl CueEngine {
     /// id once. Walks the model itself, so even a group whose id is duplicated (an invalid
     /// workspace) has its children reached; the cues at rest cost it a look each and no more, as a
     /// show has thousands of them.
-    fn under_way(&self, children_first: bool, cx: &Ctx) -> Vec<CueId> {
+    pub(super) fn under_way(&self, children_first: bool, cx: &Ctx) -> Vec<CueId> {
         let mut left: HashSet<CueId> = self.slots.keys().copied().collect();
         let mut out = Vec::with_capacity(left.len());
         for top in cx.ws.cue_lists.iter().flat_map(|list| &list.cues) {

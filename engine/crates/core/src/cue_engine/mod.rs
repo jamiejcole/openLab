@@ -204,12 +204,20 @@ pub struct CueEngine {
     in_moment: bool,
     moment_at: SampleTime,
     input: Option<Input>,
+    /// What its input was to start by itself (`queue.rs`, `stop_show`).
+    asked: Vec<(Input, Input)>,
     fresh: bool,
     with_auditions: bool,
     /// What this engine has not applied yet of the moment's input.
     todo: Option<Input>,
     /// What the moment has done so far, not handed out yet.
     held: Vec<Action>,
+    /// What moments have done to voices that begin and that a stop still to have its turn covers.
+    kept: Vec<Action>,
+    /// How voices have been silenced ahead of the turn of the stop that does it.
+    hushed: BTreeMap<RunId, Vec<Action>>,
+    /// The engine as those stops leave it, while nothing else has happened.
+    ahead: Option<Box<CueEngine>>,
     /// The last call handed out what a moment did.
     worked_out: bool,
     /// The deadline the last tick went through, and when.
@@ -217,7 +225,7 @@ pub struct CueEngine {
     how: queue::How,
     /// A stop comes right after what is worked on: the GOs auditions ask for wait for it.
     stop_comes: bool,
-    /// The input is a stop that has acted already.
+    /// The input is a stop of everything that has acted already.
     again: bool,
     /// The edits playlist marks have still to follow.
     marks_edit: Option<playlist_mark::MarksEdit>,
@@ -357,10 +365,14 @@ impl CueEngine {
             in_moment: false,
             moment_at: 0,
             input: None,
+            asked: Vec::new(),
             fresh: false,
             with_auditions: false,
             todo: None,
             held: Vec::new(),
+            kept: Vec::new(),
+            hushed: BTreeMap::new(),
+            ahead: None,
             worked_out: false,
             gone_through: None,
             how: queue::How::Moment,

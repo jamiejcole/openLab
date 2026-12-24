@@ -4438,15 +4438,10 @@ impl Answered {
         alone
     }
 
-    /// The cues told to begin or go on since `told` actions had been handed out.
+    /// The cues whose voices were told to begin or go on since `told` actions had been handed out.
     fn begun_since(&self, told: usize) -> Vec<CueId> {
         let begun = self.did[told..].iter().filter_map(|a| match *a {
             Action::StartVoice { cue, .. } | Action::ResumeVoice { cue, .. } => Some(cue),
-            Action::StateChanged {
-                cue,
-                state: CueState::PreWaiting | CueState::Running,
-                ..
-            } => Some(cue),
             _ => None,
         });
         begun.collect()
@@ -4514,8 +4509,17 @@ fn stopped_and_deleted(
                 let mut alone = show.left_alone(now);
                 alone.handle(Input::Tick, now + 5000);
                 let alone = alone.left_alone(now + 5000);
-                let begun = alone.begun_since(show.did.len());
+                // What was asked for before a pause stands paused.
+                let pause = matches!(input, Input::PauseAll);
+                let begun = if pause {
+                    alone.sounding(now + lookahead).into_values().collect()
+                } else {
+                    alone.begun_since(show.did.len())
+                };
                 prop_assert!(begun.is_empty(), "{:?} begin after {:?}", begun, input);
+                // A cue that acts and waited (a GoTo, a Disarm) does, and is over.
+                let left = alone.engine.has_active_cues() && !pause;
+                prop_assert!(!left, "cues run after {:?}", input);
             }
         }
         if let Some(cue) = one {
