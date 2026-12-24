@@ -290,9 +290,20 @@ struct PlaylistNextEntry: Sendable, Decodable {
     let cue: ModelID
 }
 
-struct PlayheadEntry: Sendable, Decodable {
+struct PlayheadEntry: Hashable, Sendable, Codable {
     let list: ModelID
+    /// Nil: past the list's last cue.
     let cue: ModelID?
+    enum CodingKeys: String, CodingKey { case list, cue }
+}
+
+extension PlayheadEntry {
+    /// `cue` is written as null when there is none, as the engine writes it.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(list, forKey: .list)
+        try c.encode(cue, forKey: .cue)
+    }
 }
 
 struct Snapshot: Sendable, Decodable {

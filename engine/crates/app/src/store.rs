@@ -9,10 +9,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::lists::GoList;
 use openlab_core::protocol::{
     CollaborationState, CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry,
-    MediaCopyReport, OutputMeter, PatchLiveLevel, ProgressItem, RemoteShowState, RouteEntry,
-    RuntimeChange, ServerMessage, Snapshot, StageEntry, SystemStatus, TimecodeInputState,
-    TimecodeInputStatus, TransportAction, Upsert, WaitProgress, WireBrokenReason, WireCueState,
-    WireGoIgnored, WireProblem, WireWait, WireWarning,
+    MAX_STANDBY_LISTS, MediaCopyReport, OutputMeter, PatchLiveLevel, PlayheadEntry, ProgressItem,
+    RemoteShowState, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry, Standby,
+    SystemStatus, TimecodeInputState, TimecodeInputStatus, Upsert, WaitProgress, WireBrokenReason,
+    WireCueState, WireGoIgnored, WireProblem, WireWait, WireWarning,
 };
 use openlab_core::{
     Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, EffectCatalogue, PatchId,
@@ -167,17 +167,6 @@ pub struct Store {
     pub collaboration: Option<CollaborationState>,
     /// Counts what the engine said of that: a join code's time counts from the saying.
     pub collaboration_said: u64,
-}
-
-/// Where the lists of a workspace stood by, to be put back in a new engine.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Standby {
-    /// Each list with a playhead, and its cue; `None`: past its last.
-    heads: Vec<(CueListId, Option<CueId>)>,
-    /// The list a console's GO acts on.
-    active: Option<CueListId>,
-    /// The list this app's GO fires.
-    pub go_list: Option<CueListId>,
 }
 
 /// The MIDI input and output devices by name.
@@ -416,45 +405,25 @@ impl Store {
         self.playheads.get(&list).copied()
     }
 
-    /// Where every list stands by now.
+    /// Where the lists stand by now, for a new engine to open the workspace with. The active one first,
+    /// so that a show with more lists than can be named keeps it.
     pub fn standby(&self) -> Standby {
-        let lists = self.workspace.cue_lists.iter().map(|l| l.id);
-        Standby {
-            heads: lists
-                .filter(|l| self.workspace.has_playhead(*l))
-                .map(|l| (l, self.playhead(l)))
-                .collect(),
-            active: self.go_list.active(),
-            go_list: self.go_list.now(),
-        }
-    }
-
-    /// The moves that put the lists back where they stood, the active one last, as a move makes its
-    /// list active. A list or a cue that is gone (its edit was lost) is left as it is.
-    pub fn stand_by_again(&self, then: &Standby) -> Vec<TransportAction> {
-        let there = |(list, cue): &(CueListId, Option<CueId>)| {
-            self.workspace.has_playhead(*list)
-                && cue.is_none_or(|cue| self.index.list_of(cue) == Some(*list))
-        };
-        let (active, others): (Vec<_>, Vec<_>) = (then.heads.iter().copied())
-            .filter(there)
-            .partition(|(list, _)| Some(*list) == then.active);
-        let mut moves: Vec<_> = (others.into_iter())
-            .filter(|(list, cue)| self.playhead(*list) != *cue)
-            .map(|(list, cue)| TransportAction::SetPlayhead { list, cue })
+        let active = self.go_list.active();
+        let mut lists: Vec<CueListId> = (self.workspace.cue_lists.iter())
+            .filter(|l| !l.is_cart())
+            .map(|l| l.id)
             .collect();
-        for (list, cue) in active {
-            let stands = self.playhead(list) == cue;
-            if stands && moves.is_empty() && self.go_list.active() == then.active {
-                break;
-            }
-            // Only a playhead that changes makes its list active.
-            if stands {
-                moves.push(TransportAction::SetPlayhead { list, cue: None });
-            }
-            moves.push(TransportAction::SetPlayhead { list, cue });
+        lists.sort_by_key(|l| Some(*l) != active);
+        lists.truncate(MAX_STANDBY_LISTS);
+        Standby {
+            playheads: (lists.into_iter())
+                .map(|list| PlayheadEntry {
+                    list,
+                    cue: self.playhead(list),
+                })
+                .collect(),
+            active_list: active,
         }
-        moves
     }
 
     /// The operator went to `list` (picked it, or a cue in it, or came to its window): GO goes with

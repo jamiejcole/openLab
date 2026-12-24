@@ -743,6 +743,7 @@ fn a_show_moved_with_its_folder_finds_every_file_and_a_cue_plays() {
         r.s.open_doc(DocSource::Open {
             path: moved.join("My Show.openlab"),
             recovery: None,
+            standby: None,
         })
         .unwrap();
     r.s.settle_media();

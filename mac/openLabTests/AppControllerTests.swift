@@ -5367,7 +5367,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(app.windows["0"]?.store.model?.name, "Demo")
         XCTAssertEqual(app.windows["1"]?.store.model?.name, "A")
         let reopened = engine.sentOn.compactMap { m -> String? in
-            if case .request(_, .open(let path, _)) = m.message { return path }
+            if case .request(_, .open(let path, _, _)) = m.message { return path }
             return nil
         }
         XCTAssertEqual(reopened, [a.path, demoPath, a.path], "\(alerts.log) \(alerts.errors)")

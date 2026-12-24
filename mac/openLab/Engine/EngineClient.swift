@@ -130,8 +130,7 @@ final class EngineClient: ObservableObject {
     var onPress: ((UInt64, PressEvent) -> Void)?
     /// The connection ended, after its requests have failed: what the engine had not read is gone.
     var onLost: (() -> Void)?
-    /// The connection is up and its first state applied: what is sent in here goes ahead of all the operator
-    /// does from now on.
+    /// The connection is up and its first state applied.
     var onConnected: (() -> Void)?
     /// The last thing the operator fired on this connection (a transport action, a hotkey, the panic).
     private var lastPress: UInt64?

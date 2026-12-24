@@ -468,10 +468,15 @@ impl Control {
                 Request::SetDefaultTemplate { name } => {
                     self.set_default_template(name.as_deref(), id, to);
                 }
-                Request::Open { path, recovery } => self.open_doc(
+                Request::Open {
+                    path,
+                    recovery,
+                    standby,
+                } => self.open_doc(
                     DocSource::Open {
                         path: PathBuf::from(path),
                         recovery,
+                        standby,
                     },
                     id,
                     to,
@@ -480,11 +485,13 @@ impl Control {
                     workspace_id,
                     path_hash,
                     modified_ms,
+                    standby,
                 } => self.open_doc(
                     DocSource::Recovery {
                         workspace_id,
                         path_hash,
                         modified_ms,
+                        standby,
                     },
                     id,
                     to,

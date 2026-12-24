@@ -326,6 +326,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: None,
+                standby: None,
             },
         ),
         ("save", Request::Save),
@@ -350,6 +351,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: Some("0123456789abcdef".into()),
                 modified_ms: Some(1_700_000_000_000),
+                standby: None,
             },
         ),
         ("scan_recovery", Request::ScanRecovery),
@@ -710,6 +712,23 @@ fn collab_key(n: u8) -> CollabKey {
     CollabKey::from_hash([n; 32])
 }
 
+/// A list on a cue, the active one, and one past its last.
+fn standby() -> Standby {
+    Standby {
+        playheads: vec![
+            PlayheadEntry {
+                list: list_id(1),
+                cue: Some(cue_id(2)),
+            },
+            PlayheadEntry {
+                list: list_id(2),
+                cue: None,
+            },
+        ],
+        active_list: Some(list_id(1)),
+    }
+}
+
 /// Requests with their flags set, beyond the one sample per type of [`all_requests`].
 fn request_variants() -> Vec<(&'static str, Request)> {
     vec![
@@ -718,6 +737,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: Some(RecoveryChoice::Restore),
+                standby: None,
             },
         ),
         (
@@ -725,6 +745,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
             Request::Open {
                 path: "/Users/sam/Shows/Hamlet.openlab".into(),
                 recovery: Some(RecoveryChoice::Ignore),
+                standby: None,
             },
         ),
         (
@@ -733,6 +754,7 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 workspace_id: workspace_id(7),
                 path_hash: None,
                 modified_ms: None,
+                standby: None,
             },
         ),
         ("log_tail_max", Request::LogTail { max: Some(50) }),
@@ -794,6 +816,23 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 address: "booth.local:53101".into(),
                 code: None,
                 workspace: Some(workspace_id(7)),
+            },
+        ),
+        (
+            "open_standby",
+            Request::Open {
+                path: "/Users/sam/Shows/Hamlet.openlab".into(),
+                recovery: None,
+                standby: Some(standby()),
+            },
+        ),
+        (
+            "open_recovery_standby",
+            Request::OpenRecovery {
+                workspace_id: workspace_id(7),
+                path_hash: None,
+                modified_ms: None,
+                standby: Some(standby()),
             },
         ),
     ]
@@ -3970,6 +4009,50 @@ fn a_waveform_request_out_of_range_is_bad_request() {
     assert!(wave(0.0, 1e300, 1).is_ok());
 }
 
+/// Both requests that open a show take where at most so many lists stood, and a frame of that many fits.
+#[test]
+fn an_open_with_more_lists_than_the_limit_is_bad_request() {
+    let with = |lists: usize| Standby {
+        playheads: (0..lists as u128)
+            .map(|n| PlayheadEntry {
+                list: list_id(n),
+                cue: Some(cue_id(n)),
+            })
+            .collect(),
+        active_list: None,
+    };
+    let requests = |lists: usize| {
+        [
+            Request::Open {
+                path: "/Users/sam/Shows/Hamlet.openlab".into(),
+                recovery: None,
+                standby: Some(with(lists)),
+            },
+            Request::OpenRecovery {
+                workspace_id: workspace_id(7),
+                path_hash: None,
+                modified_ms: None,
+                standby: Some(with(lists)),
+            },
+        ]
+    };
+    for request in requests(MAX_STANDBY_LISTS) {
+        let id = rid(1);
+        assert!(encode_client(&ClientMessage::Request { id, request }).is_ok());
+    }
+    for request in requests(MAX_STANDBY_LISTS + 1) {
+        // Past `encode_client`, as a hostile peer would write it.
+        let id = rid(1);
+        let text = serde_json::to_string(&ClientMessage::Request { id, request }).unwrap();
+        assert_eq!(
+            decode_client(&text),
+            Err(ProtocolError::OutOfRange {
+                field: "request.standby.playheads"
+            })
+        );
+    }
+}
+
 /// Test support: an `advance` beyond `MAX_ADVANCE_FRAMES` is refused at decode (a stepped
 /// engine would otherwise render for as long as a hostile peer asks).
 #[test]
@@ -7142,6 +7225,23 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
     ]
 }
 
+fn arb_standby() -> impl Strategy<Value = Standby> {
+    (
+        prop::collection::vec((any::<u128>(), proptest::option::of(any::<u128>())), 0..4),
+        proptest::option::of(any::<u128>()),
+    )
+        .prop_map(|(heads, active)| Standby {
+            playheads: heads
+                .into_iter()
+                .map(|(list, cue)| PlayheadEntry {
+                    list: list_id(list),
+                    cue: cue.map(cue_id),
+                })
+                .collect(),
+            active_list: active.map(list_id),
+        })
+}
+
 fn arb_request() -> impl Strategy<Value = Request> {
     prop_oneof![
         Just(Request::New {}),
@@ -7150,19 +7250,26 @@ fn arb_request() -> impl Strategy<Value = Request> {
             proptest::option::of(prop_oneof![
                 Just(RecoveryChoice::Restore),
                 Just(RecoveryChoice::Ignore)
-            ])
+            ]),
+            proptest::option::of(arb_standby())
         )
-            .prop_map(|(path, recovery)| Request::Open { path, recovery }),
+            .prop_map(|(path, recovery, standby)| Request::Open {
+                path,
+                recovery,
+                standby
+            }),
         (
             any::<u128>(),
             proptest::option::of("[0-9a-f]{16}"),
             proptest::option::of(any::<i64>()),
+            proptest::option::of(arb_standby()),
         )
-            .prop_map(|(id, path_hash, modified_ms)| {
+            .prop_map(|(id, path_hash, modified_ms, standby)| {
                 Request::OpenRecovery {
                     workspace_id: workspace_id(id),
                     path_hash,
                     modified_ms,
+                    standby,
                 }
             }),
         Just(Request::ScanRecovery),

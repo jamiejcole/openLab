@@ -135,8 +135,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     func open(path: String, recovery: RecoveryChoice? = nil) async -> Result<ModelID, EngineError> {
+        // One whose window waits for this engine opens with its lists where they stood.
+        let standby = detached.first { $0.info.path == path }?.store.standbyBefore
         let result = await opened(
-            docRequest(.open(path: path, recovery: recovery)), path: path)
+            docRequest(.open(path: path, recovery: recovery, standby: standby)), path: path)
         if case .success(let doc) = result, let ms = offeredAutosaves[path] {
             if recovery == .restore { cover(doc) { $0.loadOwn(modifiedMs: ms) } }
             if recovery == .ignore { cover(doc) { $0.turnDown(modifiedMs: ms) } }
@@ -780,7 +782,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         var recovery: [RecoveryEntryInfo]?
         while let next = detached.first(where: { !$0.store.isRemote }), !Task.isCancelled {
             let outcome = await rebind(
-                next.info, turnedDown: next.store.autosaveCover.turnedDown, recovery: &recovery)
+                next.info, turnedDown: next.store.autosaveCover.turnedDown, standby: next.store.standbyBefore,
+                recovery: &recovery)
             // Shows of other computers may have come back meanwhile, so its place may have changed.
             guard !Task.isCancelled, let at = detached.firstIndex(where: { $0.store === next.store }) else { return }
             switch outcome {
@@ -881,13 +884,13 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     private func rebind(
-        _ info: WorkspaceInfo, turnedDown: Set<Int64>, recovery: inout [RecoveryEntryInfo]?
+        _ info: WorkspaceInfo, turnedDown: Set<Int64>, standby: Standby?, recovery: inout [RecoveryEntryInfo]?
     ) async -> Rebind {
         if let path = info.path {
             // With no autosave newer than the file, a window with unsaved changes loses them.
             var source: Source = info.dirty ? .fileEditsLost : .file
             var cover = AutosaveCover()
-            var result = await docRequest(.open(path: path, recovery: nil))
+            var result = await docRequest(.open(path: path, recovery: nil, standby: standby))
             if case .success(let ok) = result, case .recoveryOffer(_, _, let modified)? = ok.data {
                 // An autosave newer than the file: the window showed it if it had unsaved changes
                 // (the engine stopped before they were saved), unless the operator turned that very
@@ -900,7 +903,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
                 } else {
                     cover.turnDown(modifiedMs: modified)
                 }
-                result = await docRequest(.open(path: path, recovery: restore ? .restore : .ignore))
+                result = await docRequest(
+                    .open(path: path, recovery: restore ? .restore : .ignore, standby: standby))
             }
             switch result {
             case .success(let ok):
@@ -940,7 +944,8 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             ?? recovery?.first { $0.workspaceId == info.workspaceId }
         if let entry {
             request = .openRecovery(
-                workspaceId: entry.workspaceId, pathHash: entry.pathHash, modifiedMs: entry.modifiedMs)
+                workspaceId: entry.workspaceId, pathHash: entry.pathHash, modifiedMs: entry.modifiedMs,
+                standby: standby)
         } else if !info.dirty, !info.fromTemplate {
             // Not `new`: that would copy whatever template is the default now.
             request = .newFromTemplate(name: nil)

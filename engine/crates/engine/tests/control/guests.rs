@@ -2184,6 +2184,7 @@ fn sharing_moves_with_the_first_save_and_a_save_as() {
         let source = DocSource::Open {
             path: path.to_path_buf(),
             recovery: Default::default(),
+            standby: None,
         };
         let doc = r.s.open_doc(source).unwrap();
         let state = r.host(Request::Collaboration);

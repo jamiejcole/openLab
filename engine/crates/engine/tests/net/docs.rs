@@ -180,6 +180,7 @@ fn open(id: u64, path: &std::path::Path) -> ClientMessage {
         Request::Open {
             path: path.to_string_lossy().into_owned(),
             recovery: None,
+            standby: None,
         },
     )
 }

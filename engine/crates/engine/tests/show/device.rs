@@ -952,6 +952,7 @@ impl DeviceShow {
         self.open_source(DocSource::Open {
             path: path.to_path_buf(),
             recovery: None,
+            standby: None,
         })
     }
 

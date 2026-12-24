@@ -1294,8 +1294,8 @@ final class EngineCrashFlowTests: XCTestCase {
         check.stop()
     }
 
-    /// The new engine opens the show with its lists at their first cues: the window puts them back where they
-    /// stood, ahead of any GO, so the first GO after a crash fires the cue that stood by.
+    /// The new engine is told where the lists stood as it opens the show, so the first GO after a crash fires
+    /// the cue that stood by.
     func testTheCueThatStoodByStandsByAfterTheEngineRestarts() async throws {
         try await launch()
         try await openShows()
@@ -1315,6 +1315,29 @@ final class EngineCrashFlowTests: XCTestCase {
         guard case .success = await store.go(list: list) else { return XCTFail("go") }
         await assertEventually { !store.isAwaitingTransport && store.engineHeads[list] != stood }
         XCTAssertFalse(store.played.contains(first), "GO did not start the show from its top")
+    }
+
+    /// The second engine goes as soon as it has opened the show, before the window is connected to it or just
+    /// after: the third has the lists where they stood all the same.
+    func testTheListsStandWhereTheyStoodAfterTwoEnginesGoOneAfterTheOther() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let list = TestSnapshots.mainList
+        let stood = try XCTUnwrap(store.playheads[list], "the GO of openShows moved the playhead on")
+        XCTAssertNotEqual(stood, store.model?.cueLists.first { $0.id == list }?.cues.first?.id)
+        let firstRun = app.session.runToken
+        try await crash()
+        let bound = await pump { self.app.session.runToken != firstRun && self.app.session.doc(of: store) != nil }
+        XCTAssertTrue(bound)
+        try await crash()
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        await assertEventually { store.engineHeads[list] == stood }
+        XCTAssertEqual(store.activeList, list)
+        XCTAssertEqual(store.goList, list)
     }
 
     /// SM-01 (QLab row 14): a workspace saved in Show Mode opens locked, as if the operator had

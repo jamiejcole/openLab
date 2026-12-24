@@ -99,9 +99,14 @@ fn confine(message: ClientMessage, scratch: &Scratch) -> ClientMessage {
     match message {
         ClientMessage::Request { id, request } => {
             let request = match request {
-                Request::Open { path: p, recovery } => Request::Open {
+                Request::Open {
+                    path: p,
+                    recovery,
+                    standby,
+                } => Request::Open {
                     path: path(&p),
                     recovery,
+                    standby,
                 },
                 Request::SaveAs { path: p } => Request::SaveAs { path: path(&p) },
                 Request::Relink { preview, .. } => Request::Relink {

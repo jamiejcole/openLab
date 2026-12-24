@@ -785,6 +785,7 @@ fn open_at_start(
                         request: Request::Open {
                             path: path.to_string_lossy().into_owned(),
                             recovery: None,
+                            standby: None,
                         },
                     },
                     reply,
