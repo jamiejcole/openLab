@@ -13,7 +13,7 @@ use openlab_core::protocol::{
     RemoteEnd, RemoteLink, Request, RequestId, ResultData, ServerMessage, Standby, TransportAction,
     WaveformChannel, WorkspaceInfo,
 };
-use openlab_core::{Command, CueListId};
+use openlab_core::{Command, CueId, CueListId};
 
 use crate::applog;
 use crate::press::Presses;
@@ -75,6 +75,7 @@ pub struct PartialWaveform {
 /// a new one, the cues that stood where cues were pasted).
 struct Early {
     conn: ConnId,
+    id: RequestId,
     call: Call,
     answer: Answer,
     upto: UpTo,
@@ -168,6 +169,9 @@ pub struct Doc {
     /// Where its lists stood by when its engine went, until it is linked to another that opened it with
     /// them: engines can go one after the other.
     restore_standby: Option<LeftAt>,
+    /// Where the operator last sent a list's playhead, by the message that did, until the store has
+    /// it: an engine that goes first has the next one stand there, not on the cue before.
+    heads_sent: HashMap<CueListId, (RequestId, Option<CueId>)>,
     /// Autosaves (by their time) the operator chose not to open.
     pub(crate) turned_down: HashSet<i64>,
     /// Copied from a template and never saved, or not listed yet: it may hold cues that are in no
@@ -210,6 +214,7 @@ impl Doc {
             detached: false,
             restore_show_mode: false,
             restore_standby: None,
+            heads_sent: HashMap::new(),
             turned_down: HashSet::new(),
             maybe_template: false,
             snapshot_asked: false,
@@ -257,6 +262,25 @@ impl Doc {
 
     pub fn show_mode(&self) -> bool {
         self.store.document.show_mode
+    }
+
+    /// The playhead move `id` of a list is in the store, or was not made.
+    fn head_settled(&mut self, id: RequestId) {
+        self.heads_sent.retain(|_, (sent, _)| *sent != id);
+    }
+
+    /// Where the lists stand by, a move the engine has not told of yet counted as made.
+    fn standby(&self) -> Standby {
+        let mut standby = self.store.standby();
+        for head in &mut standby.playheads {
+            if let Some((_, cue)) = self.heads_sent.get(&head.list)
+                && cue.is_none_or(|c| self.store.cue(c).is_some())
+            {
+                head.cue = *cue;
+            }
+        }
+        standby.last_heard_ms = self.heard_ms;
+        standby
     }
 
     /// Where its lists stood by in the engine that is gone, while it waits for another.
@@ -832,13 +856,18 @@ impl Client {
             }
         };
         let prompt = has_deadline(&message);
-        let moves = matches!(
-            message,
+        let head = match &message {
             ClientMessage::Transport {
-                action: TransportAction::SetPlayhead { .. },
+                action: TransportAction::SetPlayhead { list, cue },
                 ..
-            }
-        );
+            } => Some((*list, *cue)),
+            _ => None,
+        };
+        if let Some((list, cue)) = head
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            doc.heads_sent.insert(list, (id, cue));
+        }
         let transport = if given.sent.is_some() {
             given.sent
         } else if matches!(message, ClientMessage::Transport { .. }) {
@@ -858,7 +887,7 @@ impl Client {
                 prompt,
                 report,
                 snapshot,
-                moves,
+                moves: head.is_some(),
                 transport,
             },
         );
@@ -1010,6 +1039,7 @@ impl Client {
                 .find(|d| d.conn == conn && !d.is_remote())
         {
             let key = doc.key;
+            doc.heads_sent.clear();
             // Its first state is in: the engine has the lists where they stood.
             if let Some(list) = doc.restore_standby.take().and_then(|left| left.go_list) {
                 doc.store.go_to(list);
@@ -1072,10 +1102,7 @@ impl Client {
                 doc.restore_show_mode |= doc.store.document.show_mode && !doc.is_remote();
                 if doc.restore_standby.is_none() && !doc.is_remote() {
                     doc.restore_standby = Some(LeftAt {
-                        lists: Standby {
-                            last_heard_ms: doc.heard_ms,
-                            ..doc.store.standby()
-                        },
+                        lists: doc.standby(),
                         go_list: doc.store.go_list.now(),
                     });
                 }
@@ -1185,6 +1212,7 @@ impl Client {
                     detached: false,
                     restore_show_mode: false,
                     restore_standby: None,
+                    heads_sent: HashMap::new(),
                     turned_down: self.turned_down.remove(&id).into_iter().collect(),
                     maybe_template: self.maybe_template(id),
                     snapshot_asked: false,
@@ -1388,12 +1416,19 @@ impl Client {
             }
             Err(failure) => self.report(conn, pending.report, failure),
         }
-        let doc = self.docs.iter().find(|d| d.conn == conn);
-        if doc.is_none_or(|d| upto.is_in(&d.store)) {
+        let mut doc = self.docs.iter_mut().find(|d| d.conn == conn);
+        if doc.as_ref().is_none_or(|d| upto.is_in(&d.store)) {
+            if pending.moves
+                && answer != Err(Failure::Disconnected)
+                && let Some(doc) = &mut doc
+            {
+                doc.head_settled(id);
+            }
             pending.call.answer(answer);
         } else {
             self.early.push(Early {
                 conn,
+                id,
                 call: pending.call,
                 answer,
                 upto,
@@ -1406,13 +1441,16 @@ impl Client {
     /// as none that came would be: what it names cannot be read from the store.
     fn give_early(&mut self) {
         for early in std::mem::take(&mut self.early) {
-            let doc = self.docs.iter().find(|d| d.conn == early.conn);
-            if doc.is_some_and(|d| early.upto.is_in(&d.store)) {
-                early.call.answer(early.answer);
-            } else if doc.is_none() {
+            let Some(doc) = self.docs.iter_mut().find(|d| d.conn == early.conn) else {
                 early.call.answer(Err(Failure::Disconnected));
+                continue;
+            };
+            if early.upto.is_in(&doc.store) {
+                doc.head_settled(early.id);
+                early.call.answer(early.answer);
             } else if early.until <= self.now {
                 applog::log("an answer's news never came");
+                doc.head_settled(early.id);
                 early.call.answer(Err(Failure::Timeout));
             } else {
                 self.early.push(early);

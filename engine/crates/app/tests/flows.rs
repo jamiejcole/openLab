@@ -1053,6 +1053,40 @@ fn after_a_killed_engine_go_fires_the_cue_that_stood_by() {
     assert_eq!(on(&s), (Some(other), Some(other)));
 }
 
+/// The engine dies after it took a click and before the news of it came: the next one stands by on
+/// the cue clicked, and GO fires that one.
+#[test]
+fn a_cue_clicked_as_the_engine_dies_stands_by_in_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    let mut launch = common::launch(dir.path());
+    launch.arguments.push("--virtual-news".into());
+    launch.arguments.push(news.to_str().unwrap().into());
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0, 30.0, 30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    let list = s.window().list;
+    let clicked = s.row_names()[2].clone();
+
+    std::fs::write(&news, s.store().runtime_seq().to_string()).unwrap();
+    s.click_at(s.row(&clicked).center(), NONE);
+    s.settle();
+    assert_eq!(s.store().playhead(list), Some(cue_id(1)), "not heard yet");
+    kill_engine(&mut s);
+    std::fs::remove_file(&news).unwrap();
+    let key = s.window().key;
+    s.until("it is taken up again", |s| s.h.state().client.is_bound(key));
+    assert_eq!(s.standby(), Some(clicked));
+    s.key(NONE, Key::Space);
+    s.until("a GO is taken", |s| s.store().is_playing());
+    assert!(playing(&s, cue_id(3)) && !playing(&s, cue_id(1)));
+}
+
 /// The engine dies with a cue auditioning and one playing, in a show whose lists, a cart among them, were put
 /// in another order: the new one plays neither, each list stands where the Audition GO left it, and GO fires
 /// the cue standing by, in the show.
