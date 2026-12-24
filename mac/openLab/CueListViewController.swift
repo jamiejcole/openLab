@@ -478,7 +478,7 @@ final class CueCell: NSTableCellView {
         onChoose: @escaping () -> Void
     ) {
         var key = missing ? "cuelist.target.fileMissing" : "inspector.target.choose"
-        if remote { key = missing ? "collab.file.missing" : "collab.files" }
+        if remote, missing { key = "collab.file.missing" }
         if copying { key = "cuelist.target.copying" }
         let label = loc(key)
         let icon: Icon = copying ? .targetFileCopying : missing ? .targetFileMissing : .targetFile

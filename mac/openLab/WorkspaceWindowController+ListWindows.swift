@@ -139,9 +139,9 @@ extension WorkspaceWindowController {
             }
         }
         list.onChooseFile = { [weak self, weak editor] id in
-            guard let self, let cue = store.model?.cue(id), cue.takesFile, !store.refusesFiles(),
-                let url = pickFile(cue.kindType == "video" ? .video : .audio)
-            else { return }
+            guard let self, let cue = store.model?.cue(id), cue.takesFile else { return }
+            if store.isRemote { return chooseShowFile(for: cue) }
+            guard let url = pickFile(cue.kindType == "video" ? .video : .audio) else { return }
             Task { await editor?.replaceFile(of: id, with: url) }
         }
     }

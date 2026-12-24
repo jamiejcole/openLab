@@ -475,9 +475,9 @@ extension InspectorViewController {
             v.fileProblem.stringValue = fileNote(problem)
             v.fileProblem.toolTip = model.map { fileTip(problem, model: $0) }
         }
-        // Another computer's file could not be chosen again from here.
-        v.clearButton.isEnabled = !isLocked && !isBatch && !media.isEmpty && !store.isRemote
-        v.clearButton.toolTip = loc(store.isRemote ? "collab.files" : "inspector.target.clear")
+        let kept = store.clearRefusal(media)
+        v.clearButton.isEnabled = !isLocked && !isBatch && !media.isEmpty && kept == nil
+        v.clearButton.toolTip = kept ?? loc("inspector.target.clear")
         v.revealButton.isEnabled = url != nil && !isBatch
     }
 

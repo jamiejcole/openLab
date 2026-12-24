@@ -65,7 +65,21 @@ extension WorkspaceStore {
         return true
     }
 
-    /// A file of the show computer's cannot be chosen from here: says so. False for a show of ours.
+    /// Why no file of the show's folder can be chosen from here, in words; nil: it can, as ever in a show of ours.
+    var filesRefusal: String? {
+        guard isRemote else { return nil }
+        if let code = editRefusal { return RemoteText.reason(.engine(code: code, message: "")) }
+        return document?.path == nil ? loc("showFiles.noFolder") : nil
+    }
+
+    /// Why the file `media` of a cue cannot be cleared from here; nil: it can. One from outside the show folder
+    /// could not be chosen again.
+    func clearRefusal(_ media: String) -> String? {
+        guard isRemote else { return nil }
+        return filesRefusal ?? (media.hasPrefix(":/") ? loc("collab.file.outside") : nil)
+    }
+
+    /// A file of this Mac is of no use to another computer's show: says so. False for a show of ours.
     func refusesFiles() -> Bool {
         guard isRemote else { return false }
         refused.send(RemoteRefusal(text: loc("collab.files")))
