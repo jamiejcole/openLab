@@ -560,7 +560,15 @@ fn flow_8_launcher_and_narrow_window() {
     let mut s = launcher_with_many();
     assert!(!enabled(&s, words::LAUNCHER_OPEN), "no recent to open");
     templates_tab(&mut s);
-    s.until("the templates", |s| s.shows("Spare 14"));
+    // All of them: a list asked for while they were copied holds some, and grows as it is scrolled.
+    s.until("the templates", |s| {
+        let listed = |n| {
+            s.h.query_all_by_label(&format!("Spare {n}"))
+                .next()
+                .is_some()
+        };
+        (10..30).all(listed)
+    });
 
     let whole = Rect::from_min_size(pos2(0.0, 0.0), LAUNCHER_LEAST);
     let tabs = [strings::LAUNCHER_RECENT, words::LAUNCHER_TAB].map(|t| s.at(t));
@@ -868,7 +876,10 @@ fn a_bar_takes_the_tiles_to_the_last_at_the_least_size() {
             s.menu_path(&[menu::FILE, menu::TEMPLATES, menu::MANAGE_TEMPLATES]);
         }
         let first = tile(&mut s, &format!("{} {}", words::BLANK, words::MARK_DEFAULT));
-        tile(&mut s, "Spare 10");
+        // All of them: a list asked for while they were copied holds some.
+        for n in 10..30 {
+            tile(&mut s, &format!("Spare {n}"));
+        }
         // The bar stands right of the tiles, in room of its own.
         let bars = s.h.output().shapes.iter().filter_map(|c| match &c.shape {
             egui::Shape::Rect(r) if (5.0..=11.0).contains(&r.rect.width()) => Some(r),
