@@ -4563,8 +4563,8 @@ final class AudioEffectsTests: XCTestCase {
     }
 
     /// A value typed in an output effect's window that is not taken, by the app (no number) or by the engine (the
-    /// effect was removed on another computer a moment before), then Save → the window says why and nothing is
-    /// saved.
+    /// effect was removed by another client a moment before, so its window goes before the refusal comes), then
+    /// Save → the window, or the footer, says why and nothing is saved.
     func testSaveStopsAtAValueRefusedInAnOutputEffectsWindow() async throws {
         let wire = WireTap()
         let front = try await startApp(over: wire)
@@ -4580,16 +4580,26 @@ final class AudioEffectsTests: XCTestCase {
         XCTAssertEqual(afterNoNumber, false)
         XCTAssertFalse(window.messageLabel.stringValue.isEmpty)
 
+        front.footer.showNotice("")
         wire.holdModel = true
         vc.effectEdits.send([.remove(chain(.cue(0)).effects[0].id)], to: holder)
         await assertEventually { self.chain(.cue(0)).effects.isEmpty }
         try type(mix, "40", then: nil)
-        let afterRefusal = await app?.saveWorkspace(front.store)
-        XCTAssertEqual(afterRefusal, false)
-        XCTAssertEqual(window.messageLabel.stringValue.isEmpty, false)
-        XCTAssertEqual(saves(), 0)
+        wire.holdResults = true
+        let saving = Task { await app?.saveWorkspace(front.store) }
+        await assertEventually("the edit is answered") {
+            wire.heldResults { if case .command = $0 { return true } else { return false } } == 1
+        }
         wire.holdModel = false
+        wire.holdResults = false
         wire.releaseResults()
+        let afterRefusal = await saving.value
+        XCTAssertEqual(afterRefusal, false)
+        XCTAssertTrue(front.inspector.effectWindows.open.isEmpty, "its window went with the effect")
+        let why = String(format: loc("inspector.refused"), "")
+        XCTAssertTrue(front.footer.noticeLabel.stringValue.hasPrefix(why), front.footer.noticeLabel.stringValue)
+        XCTAssertFalse(front.footer.noticeLabel.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(saves(), 0)
     }
 
     /// Esc in a value box puts the stored value back, in the box as in the slider, and it stays so.

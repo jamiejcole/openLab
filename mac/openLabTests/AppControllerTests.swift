@@ -6072,6 +6072,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(Set(gos.map(\.doc)), ["1", doc])
         XCTAssertEqual(Set(esc.map(\.doc)), ["1", doc], "one Esc, in both")
         let overtaken = gos.filter { go in esc.contains { $0.doc == go.doc && $0.seq <= go.seq } }.map(\.doc)
+        XCTAssertTrue(overtaken.contains(doc), "the other's GO, behind 600 edits, came after the Esc")
         XCTAssertEqual(Set(transports(.panic)), Set(overtaken))
         XCTAssertEqual(transports(.panic).count, overtaken.count, "once each")
     }

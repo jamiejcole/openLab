@@ -144,6 +144,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var goProtectionSub: AnyCancellable?
     private var alwaysAuditionSub: AnyCancellable?
     private var goBlockedSub: AnyCancellable?
+    private var effectRefusedSub: AnyCancellable?
     private var mediaCopySub: AnyCancellable?
     private var statusController: StatusWindowController?
     /// The workspace status window if it was ever made (closing a workspace must not make one just to
@@ -371,6 +372,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             Task { await self.editor.replaceFile(of: id, with: url) }
         }
         inspector.effectWindows.beside = { [weak self] in self?.window }
+        // An output's effect has no line in the inspector, and its own window goes with the effect: said here
+        // too, so that a Save, Close or Quit it stops never stops without a word.
+        effectRefusedSub = inspector.effectEdits.refused.sink { [weak self] refusal in
+            if case .output = refusal.holder { self?.quietNotice(refusal.text, error: true) }
+        }
         inspector.onChooseFile = chooseFile
         inspector.onJumpToTarget = { [weak self] id in self?.jumpToTarget(id) }
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
