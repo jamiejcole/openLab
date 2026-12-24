@@ -4387,10 +4387,12 @@ final class AudioEffectsTests: XCTestCase {
     // MARK: The keys with an effect window in front
 
     /// The whole app on the rig's engine, its windows on the screen; `key` is the window the keys go to.
-    private func startApp() async throws -> WorkspaceWindowController {
+    private func startApp(over wire: any EngineTransport = WebSocketTransport()) async throws
+        -> WorkspaceWindowController
+    {
         let url = try XCTUnwrap(rig.realEngine).infoURL
         let session = EngineSession(
-            transport: WebSocketTransport(), infoProvider: { EngineConnectionInfo.load(from: url) },
+            transport: wire, infoProvider: { EngineConnectionInfo.load(from: url) },
             scheduler: ManualScheduler())
         let made = AppController(session: session, scheduler: ManualScheduler())
         app = made
@@ -4551,6 +4553,36 @@ final class AudioEffectsTests: XCTestCase {
         try space()
         await settle()
         XCTAssertFalse(front.store.anyPlaying())
+    }
+
+    /// A value typed in an output effect's window that is not taken, by the app (no number) or by the engine (the
+    /// effect was removed on another computer a moment before), then Save → the window says why and nothing is
+    /// saved.
+    func testSaveStopsAtAValueRefusedInAnOutputEffectsWindow() async throws {
+        let wire = WireTap()
+        let front = try await startApp(over: wire)
+        let saves = { wire.requestCount { if case .save = $0 { return true } else { return false } } }
+        let holder = EffectHolder.output(Self.patch, .cue(0))
+        XCTAssertNotNil(front.inspector.effectWindows.add("reverb", to: holder))
+        await assertEventually { self.chain(.cue(0)).effects.count == 1 }
+        let window = try XCTUnwrap(front.inspector.effectWindows.open.last)
+        let mix = try XCTUnwrap(window.editor.controls["mix"]?.field)
+
+        try type(mix, "loud", then: nil)
+        let afterNoNumber = await app?.saveWorkspace(front.store)
+        XCTAssertEqual(afterNoNumber, false)
+        XCTAssertFalse(window.messageLabel.stringValue.isEmpty)
+
+        wire.holdModel = true
+        vc.effectEdits.send([.remove(chain(.cue(0)).effects[0].id)], to: holder)
+        await assertEventually { self.chain(.cue(0)).effects.isEmpty }
+        try type(mix, "40", then: nil)
+        let afterRefusal = await app?.saveWorkspace(front.store)
+        XCTAssertEqual(afterRefusal, false)
+        XCTAssertEqual(window.messageLabel.stringValue.isEmpty, false)
+        XCTAssertEqual(saves(), 0)
+        wire.holdModel = false
+        wire.releaseResults()
     }
 
     /// Esc in a value box puts the stored value back, in the box as in the slider, and it stays so.
