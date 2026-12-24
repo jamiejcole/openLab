@@ -1047,8 +1047,6 @@ final class VideoSettingsTests: XCTestCase {
         return (rig, sc)
     }
 
-    /// At the stage editor's least width the route column holds a few letters: the two routes' menus
-    /// still draw differently. With room for the whole title nothing is cut.
     /// AppKit gives a title it is about to cut a frame as much as a fraction of a point narrower than
     /// the title: that one is cut in the middle too, and one whose frame holds it is left whole.
     func testARouteTitleAFractionWiderThanItsFrameIsCutInTheMiddle() {
@@ -1066,6 +1064,8 @@ final class VideoSettingsTests: XCTestCase {
         }
     }
 
+    /// At the stage editor's least width the route column holds a few letters: the two routes' menus
+    /// still draw differently. With room for the whole title nothing is cut.
     func testTheStageEditorsRouteMenusReadApartAtItsLeastWidth() async throws {
         let (_, sc) = try await openG4()
         let editor = sc.openStageEditor(ModelID(stageA))

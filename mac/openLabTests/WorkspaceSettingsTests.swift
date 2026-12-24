@@ -190,6 +190,8 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(sc.patchNameFields[0].placeholderString, loc("settings.audio.untitledPatch"))
         let id = try XCTUnwrap(rig.store.model?.patches.first?.id)
         XCTAssertEqual(WarningRows.labeler(rig.store.model)(id), loc("settings.audio.untitledPatch"))
+        let editor = sc.openPatchEditor(id)
+        XCTAssertEqual(editor.nameField.placeholderString, loc("settings.audio.untitledPatch"))
     }
 
     /// A patch name holds the caret, so the table is not redrawn when an undo brings a patch back

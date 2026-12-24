@@ -587,9 +587,7 @@ enum WarningRows {
             let patches =
                 (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
                 + (model?.inputPatches ?? [])
-            if let patch = patches.first(where: { $0.id == id }), let name = patch.raw["name"]?.stringValue {
-                return name.isEmpty ? PatchTarget.name(patch) : name
-            }
+            if let patch = patches.first(where: { $0.id == id }) { return PatchTarget.name(patch) }
             if let list = model?.cueLists.first(where: { $0.id == id }) { return list.name }
             if let stage = model?.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue { return stage }
             if let stage = model?.formerStageNames[id] { return stage }

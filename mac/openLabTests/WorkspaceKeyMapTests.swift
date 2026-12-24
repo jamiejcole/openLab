@@ -208,7 +208,7 @@ final class KeyMapPageTests: XCTestCase {
         }
     }
 
-    /// The short action names are one line each in the least window.
+    /// Every action's name is one line in the least window, its cross level with its row.
     func testEveryActionNameFitsOneLineInTheLeastWindow() throws {
         let window = try XCTUnwrap(sc.window)
         window.setContentSize(window.contentMinSize)
