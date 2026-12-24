@@ -16773,20 +16773,28 @@ fn effect_fade(n: u128, target: u128, seconds: f64, kind: &str, key: &str, to: f
     fade
 }
 
-/// Number `param` of effect 1 of cue `n` dragged to `value`, and the 10 ms it gets there in.
-fn drag_effect(s: &mut OfflineShow, n: u128, param: &str, value: f64) {
-    let edit = openlab_core::EffectEdit::SetParam {
-        id: openlab_core::EffectId(Uuid::from_u128(1)),
-        param: param.into(),
-        value: openlab_core::ParamValue::Number(value),
-    };
-    let property = openlab_core::CueProperty::EditEffects {
-        list: openlab_core::Medium::Picture,
-        edit,
-    };
+/// The edit `edit` of the effects of cue `n`'s picture.
+fn effect_edit(n: u128, edit: serde_json::Value) -> openlab_core::Command {
+    let list = openlab_core::Medium::Picture;
+    let edit = serde_json::from_value(edit).unwrap();
+    let property = openlab_core::CueProperty::EditEffects { list, edit };
     let id = id(n);
-    edited(s, openlab_core::Command::SetCueProperty { id, property });
+    openlab_core::Command::SetCueProperty { id, property }
+}
+
+/// Number `param` of effect 1 of cue `n` dragged to `value`, a step of one drag, and the 10 ms it
+/// gets there in.
+fn drag_effect(s: &mut OfflineShow, n: u128, param: &str, value: f64) {
+    let effect = Uuid::from_u128(1);
+    let edit = json!({ "type": "set_param", "id": effect, "param": param, "value": value });
+    let id = s.request_id();
+    s.send(ClientMessage::Command {
+        id,
+        command: Box::new(effect_edit(n, edit)),
+        coalesce: Some(format!("{n} {param}")),
+    });
     s.run(samples(0.05));
+    s.settle_stages();
 }
 
 /// Waits until what draws effects is there: cue 90, an inverted card, is seen as one.
@@ -16989,33 +16997,6 @@ fn a_drop_shadow_falls_on_the_cue_below_and_moves_as_its_angle_is_dragged() {
     assert_eq!(notices(&mut s), Vec::<String>::new());
 }
 
-/// Command `command`, one step of the drag `drag`, and the 10 ms a number gets there in.
-fn dragged(s: &mut OfflineShow, command: openlab_core::Command, drag: &str) {
-    let id = s.request_id();
-    s.send(ClientMessage::Command {
-        id,
-        command: Box::new(command),
-        coalesce: Some(drag.into()),
-    });
-    s.run(samples(0.05));
-    s.settle_stages();
-}
-
-/// The edit `edit` of the effects of cue `n`'s picture.
-fn effect_edit(n: u128, edit: serde_json::Value) -> openlab_core::Command {
-    let list = openlab_core::Medium::Picture;
-    let edit = serde_json::from_value(edit).unwrap();
-    let property = openlab_core::CueProperty::EditEffects { list, edit };
-    let id = id(n);
-    openlab_core::Command::SetCueProperty { id, property }
-}
-
-/// What the card shows with the effects `list`, by the maths.
-fn card_with(card: &Path, list: &[serde_json::Value]) -> Vec<[u8; 4]> {
-    let cue = looking(99, card, 500, json!({ "picture_effects": list }));
-    worked(&cue, &QUADRANT_COLOURS, &quadrants(), None)
-}
-
 /// Checklist 2, 3 and 14 (an effect openLab lacks) of the video effects: a playing cue's
 /// saturation is dragged to 0, greyer at each step, and one undo brings the colour back; of two
 /// effects one is unticked, then the other dragged above it, and the picture is the one before
@@ -17025,16 +17006,12 @@ fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_wit
     let dir = tempfile::tempdir().unwrap();
     let card = make(dir.path(), "card.png", "png", None);
     let saturation = |v: f64| effect(1, "colour", json!({ "saturation": v }));
-    let tint = |on: bool| {
-        let params = json!({ "mode": 1, "red": 1.0, "green": 0.5, "blue": 0.1, "amount": 1.0 });
-        let mut tint = effect(2, "tint", params);
-        tint["on"] = on.into();
-        tint
-    };
+    let params = json!({ "mode": 1, "red": 1.0, "green": 0.5, "blue": 0.1, "amount": 1.0 });
+    let tint = effect(2, "tint", params);
     let invert = effect(3, "invert", json!({}));
     let unknown = effect(4, "org.example.sparkle", json!({ "a.b": 1.0 }));
     let own = json!({ "picture_effects": [saturation(1.0), unknown] });
-    let two = json!({ "picture_effects": [tint(true), invert.clone()] });
+    let two = json!({ "picture_effects": [tint, invert] });
     let clip = make(dir.path(), "clip.mov", "hap", Some((100, 25)));
     let inverted = inverted_card(&card);
     let mut s = video_show(vec![
@@ -17051,9 +17028,7 @@ fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_wit
     let spread = |c: &[u8; 4]| c[..3].iter().max().unwrap() - c[..3].iter().min().unwrap();
     let mut before = 255;
     for v in [0.8, 0.5, 0.2, 0.0] {
-        let id = Uuid::from_u128(1);
-        let edit = json!({ "type": "set_param", "id": id, "param": "saturation", "value": v });
-        dragged(&mut s, effect_edit(1, edit), "saturation");
+        drag_effect(&mut s, 1, "saturation", v);
         let now = colours(&mut s, &at);
         let widest = now.iter().map(spread).max().unwrap();
         assert!(widest < before, "{v}: {now:?}");
@@ -17075,9 +17050,7 @@ fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_wit
     let at_go = start(&mut s, 3);
     for (i, v) in [0.9, 0.6, 0.3, 0.0].into_iter().enumerate() {
         run_to(&mut s, at_go + samples(0.2 * (i + 1) as f64));
-        let id = Uuid::from_u128(1);
-        let edit = json!({ "type": "set_param", "id": id, "param": "saturation", "value": v });
-        dragged(&mut s, effect_edit(3, edit), "a movie's");
+        drag_effect(&mut s, 3, "saturation", v);
         let played = (s.now() - at_go) as f64 / f64::from(RATE);
         assert_eq!(on_stage(&mut s, "a frame"), frame_at(played), "{v}");
     }
@@ -17087,17 +17060,36 @@ fn checklist_2_and_3_a_playing_picture_follows_a_drag_a_tick_and_a_new_order_wit
 
     start(&mut s, 2);
     s.run(samples(0.1));
-    let mut shown = card_with(&card, &[tint(true), invert.clone()]);
+    // Worked by hand. The tint gives a colour's brightness (0.2126 of red, 0.7152 of green and
+    // 0.0722 of blue) of its own colour, 1 to 0.5 to 0.1: red is 54, 27, 5, and 201, 228, 250
+    // inverted after it. Inverted first, red is cyan: 0.7874, so 201, 100, 20.
+    let tint_first = [
+        [201, 228, 250, 255],
+        [73, 164, 237, 255],
+        [237, 246, 253, 255],
+        [18, 137, 231, 255],
+    ];
+    let inverted_alone = [
+        [0, 255, 255, 255],
+        [255, 0, 255, 255],
+        [255, 255, 0, 255],
+        [0, 0, 255, 255],
+    ];
+    let invert_first = [
+        [201, 100, 20, 255],
+        [73, 36, 7, 255],
+        [237, 118, 24, 255],
+        [18, 9, 2, 255],
+    ];
+    let mut shown = tint_first;
     becomes(&mut s, &at, &shown, "tint, then invert");
     let moved = json!({ "type": "move", "id": Uuid::from_u128(3), "index": 0 });
     let tick = |v: bool| json!({ "type": "set_on", "id": Uuid::from_u128(2), "value": v });
-    for (what, edit, list) in [
-        ("tint off", tick(false), [tint(false), invert.clone()]),
-        ("on again", tick(true), [tint(true), invert.clone()]),
-        ("invert first", moved, [invert.clone(), tint(true)]),
+    for (what, edit, want) in [
+        ("tint off", tick(false), inverted_alone),
+        ("on again", tick(true), tint_first),
+        ("invert first", moved, invert_first),
     ] {
-        let want = card_with(&card, &list);
-        assert_ne!(want, shown, "{what}");
         edited(&mut s, effect_edit(2, edit));
         let near = |got: &[[u8; 4]], want: &[[u8; 4]]| {
             (got.iter().flatten().zip(want.iter().flatten())).all(|(a, b)| a.abs_diff(*b) <= 2)
@@ -17187,13 +17179,22 @@ fn checklist_5_and_6_a_blend_mode_set_while_two_cues_play_and_a_fade_of_its_opac
     let at = start(&mut s, 3);
     let mut before = colours(&mut s, &points);
     // A tenth of a second of the Fade moves a number a tenth of the way.
-    for step in 1..=11 {
+    for step in 1..=9 {
         run_to(&mut s, at + samples(0.1 * f64::from(step)));
         let now = colours(&mut s, &points);
         let jump = (now.iter().flatten().zip(before.iter().flatten()))
             .map(|(a, b)| a.abs_diff(*b))
             .max();
         assert!(jump.unwrap() <= 34, "step {step}: {before:?} to {now:?}");
+        before = now;
+    }
+    // Its last tenth block by block: some 2 of 255 a block, to the very end.
+    while s.now() < at + samples(1.0) + 2 * BLOCK {
+        s.run(BLOCK);
+        let now = colours(&mut s, &points);
+        let near =
+            (now.iter().flatten().zip(before.iter().flatten())).all(|(a, b)| a.abs_diff(*b) <= 4);
+        assert!(near, "at {}: {before:?} to {now:?}", s.now() - at);
         before = now;
     }
     assert_eq!(before, lone, "the lower alone");
@@ -17267,6 +17268,20 @@ fn checklist_7_and_8_a_key_shows_the_cue_below_and_a_shutter_turns_with_its_pict
         !across.iter().zip(&unkeyed).any(darker),
         "{across:?}, {unkeyed:?}"
     );
+    // On the rim itself, partly see-through: the movie has no blue there, so the blue is the
+    // white's share, and the rest is the movie's own colour, full strength, for its share.
+    let rim = across.iter().zip(&unkeyed);
+    let rim: Vec<_> = rim.filter(|(c, _)| (25..230).contains(&c[2])).collect();
+    assert!(!rim.is_empty(), "{across:?}");
+    for (c, own) in rim {
+        assert!(own[2] <= 2, "{own:?}");
+        let white = f32::from(c[2]);
+        let share = 1.0 - white / 255.0;
+        for i in [0, 1] {
+            let want = f32::from(own[i]) * share + white;
+            assert!((f32::from(c[i]) - want).abs() <= 4.0, "{c:?} of {own:?}");
+        }
+    }
     assert!(across[0][1] < 60 && across[50][1] > 250, "{across:?}");
     assert!(unkeyed[50][0] < 60, "{unkeyed:?}");
     expect_state(&s, 1, CueState::Running, "through it");
@@ -17292,9 +17307,7 @@ fn checklist_7_and_8_a_key_shows_the_cue_below_and_a_shutter_turns_with_its_pict
         effect_edit(3, add("shutter", json!({ "softness": 0.0 }))),
     );
     for (param, v) in [("left", 0.3), ("softness", 0.2)] {
-        let id = Uuid::from_u128(1);
-        let edit = json!({ "type": "set_param", "id": id, "param": param, "value": v });
-        dragged(&mut s, effect_edit(3, edit), param);
+        drag_effect(&mut s, 3, param, v);
         let now = colours(&mut s, &points);
         let red: Vec<u8> = now.iter().take(9).map(|c| c[0]).collect();
         assert!(red[0] == 0 && red[8] > 180, "{param}: {red:?}");
@@ -17324,13 +17337,6 @@ fn a_paused_or_held_movie_follows_edits_of_its_look_and_a_preview_has_it() {
     let below = looking(2, &card, 100, json!({}));
     let mut s = video_show(vec![upper, below, inverted.clone()]);
     effects_are_drawn(&mut s, &inverted);
-    let set = |v: f64| {
-        let id = Uuid::from_u128(1);
-        effect_edit(
-            1,
-            json!({ "type": "set_param", "id": id, "param": "saturation", "value": v }),
-        )
-    };
     let mode = |value| Command::SetCueProperty {
         id: id(1),
         property: CueProperty::BlendMode { value },
@@ -17350,10 +17356,10 @@ fn a_paused_or_held_movie_follows_edits_of_its_look_and_a_preview_has_it() {
         let frame = on_stage(&mut s, what);
         let shown = colours(&mut s, &quadrants());
         assert!(near_colours(&shown, &QUADRANT_COLOURS), "{what}: {shown:?}");
-        dragged(&mut s, set(0.0), what);
+        drag_effect(&mut s, 1, "saturation", 0.0);
         grey(&mut s, what);
         assert_eq!(on_stage(&mut s, what), frame, "{what}");
-        dragged(&mut s, set(1.0), what);
+        drag_effect(&mut s, 1, "saturation", 1.0);
         // The same card below: nothing is left of the two in difference.
         edited(&mut s, mode(BlendMode::Difference));
         let none = colours(&mut s, &quadrants());
@@ -17361,19 +17367,19 @@ fn a_paused_or_held_movie_follows_edits_of_its_look_and_a_preview_has_it() {
         edited(&mut s, mode(BlendMode::Normal));
         assert_eq!(colours(&mut s, &quadrants()), shown, "{what}: back");
         if !held {
-            dragged(&mut s, set(0.0), "resumed");
+            drag_effect(&mut s, 1, "saturation", 0.0);
             s.transport(TransportAction::Resume { cue: id(1) });
             s.run(samples(0.2));
             grey(&mut s, "resumed");
             assert!(on_stage(&mut s, "resumed") > frame);
-            dragged(&mut s, set(1.0), "resumed");
+            drag_effect(&mut s, 1, "saturation", 1.0);
             s.run(samples(1.0));
             expect_state(&s, 1, CueState::Running, "holding its last frame");
         }
     }
     s.transport(TransportAction::HardStopAll);
     s.run(BLOCK);
-    dragged(&mut s, set(0.0), "stopped");
+    drag_effect(&mut s, 1, "saturation", 0.0);
     s.transport(TransportAction::Preview {
         cue: id(1),
         audition: false,
@@ -17518,14 +17524,14 @@ fn checklist_11_a_blended_cue_across_two_regions_is_as_a_plain_one_on_each_and_t
     start(&mut s, 1);
     s.run(samples(0.1));
     let lower = look(&mut s);
-    assert_ne!(lower, want);
     start(&mut s, 2);
     s.run(samples(0.1));
     let got = look(&mut s);
-    for (what, (got, want)) in ["V1", "V2", "the monitor"]
-        .iter()
-        .zip(got.iter().zip(&want))
-    {
+    let outputs = ["V1", "V2", "the monitor"].iter().zip(&lower);
+    for ((what, lower), (got, want)) in outputs.zip(got.iter().zip(&want)) {
+        // Each by itself draws the effect, and the blend, which is not the plain card.
+        assert_ne!(want, lower, "{what}: the effect");
+        assert_ne!(got, lower, "{what}: the blend mode");
         for ((g, w), at) in got.iter().zip(want).zip(&points) {
             let near = g.iter().zip(w).all(|(a, b)| a.abs_diff(*b) <= 4);
             assert!(near, "{what} at {at:?}: {g:?}, not {w:?}");
@@ -17639,11 +17645,31 @@ fn an_auditioned_movie_that_crashes_its_decoder_never_changes_the_shows_display(
         });
         assert!(s.wait_for(|c| c.audition_window_open(stage_id()) && c.audition_pictures() > 0));
     };
+    let at_go = s.now();
     audition(&mut s, 2);
     for _ in 0..10 {
         s.run(samples(0.05));
         still(&mut s, "beside a good movie");
     }
+    // What the window itself shows: the movie, where the display has the still.
+    let probe = ToStage::ProbeMonitor {
+        stage: stage_id(),
+        width: 640,
+        height: 360,
+        points: vec![[0.5, 0.5]],
+    };
+    s.control().send_audition_picture(probe);
+    let shows = |c: &openlab_engine::control::Control| {
+        (c.show_log().tail(30).iter()).find_map(|e| {
+            let shown = e.message.strip_prefix("audition window shows frame ")?;
+            Some(shown.to_owned())
+        })
+    };
+    assert!(s.wait_for(|c| shows(c).is_some()), "{}", seen(&s));
+    let shown = shows(s.control()).unwrap();
+    let frame: u16 = shown.parse().unwrap_or_else(|_| panic!("frame {shown}"));
+    let due = frame_at((s.now() - at_go) as f64 / f64::from(RATE));
+    assert!(frame > 0 && frame.abs_diff(due) <= 1, "{frame}, due {due}");
     assert_eq!(notices(&mut s), Vec::<String>::new());
     let trial = s.control().audition_host_pid().unwrap();
     assert_ne!(trial, show);
