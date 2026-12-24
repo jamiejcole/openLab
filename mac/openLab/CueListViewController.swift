@@ -248,7 +248,7 @@ final class CueOutlineView: NSOutlineView {
     }
 
     /// As a row's own `setAccessibilitySelected`.
-    override func setAccessibilitySelectedRows(_ rows: [Any]?) {
+    override func setAccessibilitySelectedRows(_ rows: [any NSAccessibilityRow]) {
         if !isUnderQuestion { super.setAccessibilitySelectedRows(rows) }
     }
 
