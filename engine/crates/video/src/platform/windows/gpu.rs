@@ -8,6 +8,7 @@
 
 use std::ffi::c_void;
 
+use openlab_core::video_probe::MAX_VIDEO_PIXELS;
 use windows::Win32::Foundation::{HMODULE, RECT, TRUE};
 use windows::Win32::Graphics::Direct3D::Fxc::{D3DCOMPILE_OPTIMIZATION_LEVEL3, D3DCompile};
 use windows::Win32::Graphics::Direct3D::{
@@ -151,8 +152,8 @@ impl Device {
         bind: D3D11_BIND_FLAG,
         pixels: Option<(&[u8], u32)>,
     ) -> Result<ID3D11Texture2D, String> {
-        let widest = self.widest();
-        if width == 0 || height == 0 || width > widest || height > widest {
+        // An older card takes less, and says so itself.
+        if width == 0 || height == 0 || width > MAX_VIDEO_PIXELS || height > MAX_VIDEO_PIXELS {
             return Err(format!("no texture can be {width} x {height} pixels"));
         }
         let desc = D3D11_TEXTURE2D_DESC {
@@ -418,7 +419,7 @@ impl Graphics for Device {
     fn widest(&self) -> u32 {
         // By Direct3D's table of feature levels.
         if runs_look_shaders(&self.d3d) {
-            16_384
+            MAX_VIDEO_PIXELS
         } else {
             8192
         }

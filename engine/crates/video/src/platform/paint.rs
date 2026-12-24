@@ -722,8 +722,7 @@ fn landed(cue: &CuePicture, picture: (u32, u32), layer: &Layer, size: (u32, u32)
     let apart = |[x, y]: [f64; 2], [z, w]: [f64; 2]| (x - z).hypot(y - w);
     let [u0, v0, u1, v1] = quad.uv;
     let whole = |side: f64, part: f64| {
-        // A hair less, so that rounding never asks for twice the pixels.
-        let whole = side / part.max(1e-6) * 0.999;
+        let whole = side / part.max(1e-6);
         if whole.is_finite() { whole } else { f64::MAX }
     };
     [
