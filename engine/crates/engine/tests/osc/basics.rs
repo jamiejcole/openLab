@@ -9,7 +9,7 @@
     clippy::indexing_slicing
 )]
 
-use crate::common::{rights, udp};
+use crate::common::{rights, text, udp};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::ops::ControlFlow;
@@ -30,7 +30,7 @@ use openlab_engine::osc::{
     MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES,
     Osc, OscInput, OscShow, Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder,
     SlipEvent, Target, UDP_IDLE, WORDS, decode_packet, encode_message, parse_address,
-    reply_message, slip_encode, upper,
+    reply_message, slip_encode, split_by_place, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -5505,5 +5505,38 @@ fn the_custom_address_rules_know_every_dictionary_address() {
     assert_eq!(SHAPES, OSC_DICTIONARY_SHAPES);
     for word in WORDS.iter().map(|(word, _)| format!("/{word}")) {
         assert!(openlab_core::osc_address_problem(&word).is_some(), "{word}");
+    }
+}
+
+/// What acts on a playhead or the active list has them asked for first; a read of the selected cue,
+/// which a console may poll, and what names its cue do not.
+#[test]
+fn only_what_acts_on_a_playhead_asks_where_it_is() {
+    let asks = |addr: &str, args: Vec<OscType>| {
+        let packet = encode_message(&msg(addr, args)).unwrap();
+        split_by_place(&packet, |path| path == "/btn").is_some()
+    };
+    for addr in [
+        "/go",
+        "/auditionGo",
+        "/playhead/next",
+        "/select/previous",
+        "/cue/selected/load",
+        "/workspace/x/cue/playhead/start",
+        "/btn",
+    ] {
+        assert!(asks(addr, vec![]), "{addr}");
+    }
+    assert!(asks("/cue/selected/name", vec![text("a")]));
+    assert!(!asks("/go", vec![text("5")]));
+    for addr in [
+        "/cue/selected/name",
+        "/playheadID",
+        "/cue/5/start",
+        "/playhead/5",
+        "/panic",
+        "/other",
+    ] {
+        assert!(!asks(addr, vec![]), "{addr}");
     }
 }

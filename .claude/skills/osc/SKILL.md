@@ -74,7 +74,10 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 ## Active cue list
 - `/go` and `/playhead/next|previous` act on each doc's **active** list: the one the operator is on (QLab: the list on display). It starts as the main list, the first that is not a cart (`Workspace::main_list`). A cart is never the active list: it has no playhead, so `/go "N"` or `/playhead/N` naming a cart's cue leaves the active list as it was.
 - The copy takes the active list from the engine (`snapshot.active_list`, `playhead` with `active`; rule: skill `engine-control`) and guesses nothing.
-  The OSC task sets it at once, ahead of the broadcast, when it forwards a playhead-moving message, so a `/go` right after `/playhead/20` acts on the list holding cue 20. A copy replacement keeps what was set ahead unless the engine's word has changed since (`Mirror::told`).
+- **The broadcasts can be behind, so the copy is not trusted for what acts on a playhead or the active list**: before each such message (`split_by_place`: `/go` and `/auditionGo` with no number, `/playhead|select/next|previous`, an action on or a write to `/cue/selected` or `/cue/playhead`, a custom address of one of those) the OSC task asks control where they are (`Inbox::OscPlaces`) and sets that in the copy (`Mirror::set_place`) until newer news comes.
+  - No other input is taken until the answer is in: control would come to it after the question anyway. A datagram, bundle or TCP read is cut before each such message, so its messages act on what those before them did (per-datagram caps then hold per part).
+  - A playhead on a cue the copy lacks asks for a snapshot first. The wait does not count towards the age limit.
+  - A read, and a message the peer has no right to, ask nothing: a console that polls the selected cue must not hold a `/panic` behind the app's edits. Such a read can be as old as the broadcasts.
 - Cue numbers are looked up in **all** lists at any depth (unique across the workspace).
 - No separate selection exists: selected is the playhead (QLab's default lock). `/select/...` equals `/playhead/...`; `/cue/selected/...` equals `/cue/playhead/...`.
 

@@ -75,6 +75,8 @@ struct Stand {
     hold_second: std::sync::atomic::AtomicBool,
     /// A second open doc ([`DOC2`]), for the multi-doc tests; `None` while it is closed.
     second: Mutex<Option<Workspace>>,
+    /// The active list [`DOC`]'s snapshots tell.
+    active: Mutex<Option<openlab_core::CueListId>>,
     changed: Notify,
 }
 
@@ -298,12 +300,11 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                         request: Request::Snapshot,
                     } => {
                         let ws = c.workspace.lock().unwrap().clone().unwrap();
-                        let answer = vec![
-                            ServerMessage::Snapshot {
-                                snapshot: Box::new(snapshot(&ws, 0)),
-                            },
-                            ok(id),
-                        ];
+                        let snapshot = Box::new(Snapshot {
+                            active_list: *c.active.lock().unwrap(),
+                            ..snapshot(&ws, 0)
+                        });
+                        let answer = vec![ServerMessage::Snapshot { snapshot }, ok(id)];
                         c.answer_or_hold(&c.hold, reply, answer);
                     }
                     ClientMessage::Transport { id, .. } | ClientMessage::Command { id, .. }
@@ -338,6 +339,8 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
                 }
                 c.changed.notify_one();
             }
+            // It has no playheads: unanswered, the OSC side goes by the broadcasts alone.
+            Inbox::OscPlaces { .. } => {}
             Inbox::AppsGone | Inbox::AppConnected { .. } => {}
             _ => break,
         }
@@ -1859,6 +1862,17 @@ impl RealLoop {
         dir: Option<&std::path::Path>,
         stage: Option<StageHostConfig>,
     ) -> Self {
+        Self::start_with(ws, dir, stage, None).await
+    }
+
+    /// As [`RealLoop::start_on`]; with `news`, the runtime broadcasts wait as the number in that
+    /// file says.
+    async fn start_with(
+        ws: Workspace,
+        dir: Option<&std::path::Path>,
+        stage: Option<StageHostConfig>,
+        news: Option<std::path::PathBuf>,
+    ) -> Self {
         let (ctl, mixer) = Mixer::new(show::mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
@@ -1877,6 +1891,7 @@ impl RealLoop {
                     duplicate_window: Duration::ZERO,
                     ..OscConfig::default()
                 }),
+                news_up_to: news,
                 ..ServerConfig::default()
             },
         )
@@ -4018,6 +4033,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
         })
     };
     // The operator works in the second list: its playhead moves.
+    *f.control.active.lock().unwrap() = Some(second);
     f.out
         .send(ServerMessage::Runtime {
             seq: 1,
@@ -6027,6 +6043,98 @@ async fn wait_for_playhead(real: &RealLoop, next: u128, what: &str) {
     })
     .await;
     assert!(found.is_ok(), "{what}");
+}
+
+/// "Selected", the playhead and the active list are the engine's as each message comes, not those of
+/// the last news: after a click in the app or a message just before, in the same bundle too, while
+/// every news of a playhead is held up, a message acts on the cue and the list the operator sees.
+#[tokio::test]
+async fn osc_messages_act_on_the_playhead_as_it_is_while_its_news_is_late() {
+    let mut ws = test_workspace();
+    let main = ws.cue_lists[0].clone();
+    let list = |list: u128, cues: [u128; 3]| {
+        let mut new = main.clone();
+        new.id = openlab_core::CueListId(uuid::Uuid::from_u128(list));
+        new.cues = cues.map(|n| cue(n, CueKind::Memo)).to_vec();
+        for (cue, n) in new.cues.iter_mut().zip(cues) {
+            cue.number = Some(n.to_string());
+        }
+        new
+    };
+    ws.cue_lists = vec![list(901, [1, 2, 3]), list(902, [21, 22, 23])];
+    let [first, second] = [901, 902].map(|n| openlab_core::CueListId(uuid::Uuid::from_u128(n)));
+    let dir = tempfile::tempdir().unwrap();
+    let news = dir.path().join("news");
+    std::fs::write(&news, "0").unwrap();
+    let real = RealLoop::start_with(ws, None, None, Some(news)).await;
+    let click = async |list, cue| {
+        real.call(ClientMessage::Transport {
+            id: RequestId(7),
+            action: TransportAction::SetPlayhead {
+                list,
+                cue: Some(id(cue)),
+            },
+        })
+        .await;
+    };
+    let named = async |cue: u128| {
+        real.send(msg("/version", vec![])).await;
+        real.recv_at("/reply/version").await;
+        let seen = real.snapshot().await;
+        let cue = seen.workspace.cues().find(|c| c.id == id(cue)).cloned();
+        cue.unwrap().name
+    };
+    let name = |to: &str| msg("/cue/selected/name", vec![text(to)]);
+
+    // The OSC side has its copy of the show before the first click.
+    assert_eq!(named(1).await, "cue 1");
+    click(first, 2).await;
+    real.send(name("after a click")).await;
+    assert_eq!(named(2).await, "after a click");
+
+    real.send(msg("/playhead/next", vec![])).await;
+    real.send(name("after a message")).await;
+    assert_eq!(named(3).await, "after a message");
+
+    let bundle = [
+        msg("/playhead/1", vec![]),
+        name("in a bundle"),
+        msg("/playhead/next", vec![]),
+        name("later in it"),
+    ];
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: (0, 1).into(),
+        content: bundle.map(rosc::OscPacket::Message).to_vec(),
+    });
+    let bytes = rosc::encoder::encode(&bundle).unwrap();
+    real.client.send_to(&bytes, real.target).await.unwrap();
+    assert_eq!(named(1).await, "in a bundle");
+    assert_eq!(named(2).await, "later in it");
+
+    let port = real.server.as_ref().unwrap().osc_ports().unwrap().tcp;
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .await
+        .unwrap();
+    let read: Vec<u8> = [msg("/playhead/next", vec![]), name("in one read")]
+        .iter()
+        .flat_map(|m| slip_encode(&encode_message(m).unwrap()))
+        .collect();
+    tokio::io::AsyncWriteExt::write_all(&mut stream, &read)
+        .await
+        .unwrap();
+    guard("the read to be handled", async {
+        while named(3).await != "in one read" {}
+    })
+    .await;
+    click(first, 2).await;
+
+    click(second, 22).await;
+    real.send(msg("/go", vec![])).await;
+    named(1).await;
+    let playheads = real.snapshot().await.playheads;
+    let at = |list| playheads.iter().find(|p| p.list == list).unwrap().cue;
+    assert_eq!((at(first), at(second)), (Some(id(2)), Some(id(23))));
+    real.stop();
 }
 
 /// A cart first in the list order (moved to the top, added at the top or imported so) is not

@@ -46,6 +46,16 @@ impl Drop for OscLogTicket {
     }
 }
 
+/// The playheads and the active list of one doc, as [`Inbox::OscPlaces`] found them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OscPlace {
+    pub doc: super::DocId,
+    /// The last `runtime` message sent then: a later one is newer than this.
+    pub seq: u64,
+    pub active: Option<openlab_core::CueListId>,
+    pub playheads: Vec<(openlab_core::CueListId, Option<openlab_core::CueId>)>,
+}
+
 /// Everything that wakes the control thread besides its timers.
 #[derive(Debug)]
 pub enum Inbox {
@@ -73,6 +83,12 @@ pub enum Inbox {
         doc: super::DocId,
         message: ClientMessage,
         reply: ReplyTx,
+    },
+    /// Where the playheads of `docs` are now, asked by the OSC task before a message that acts on
+    /// one of them; closed docs are left out of the answer.
+    OscPlaces {
+        docs: Vec<super::DocId>,
+        reply: tokio::sync::oneshot::Sender<Vec<OscPlace>>,
     },
     /// One Override Controls switch set over OSC (`/overrides/...`), answered on `reply` as a
     /// request is.

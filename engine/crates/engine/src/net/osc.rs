@@ -8,8 +8,9 @@
 //! through bounded queues, so a slow or hostile peer is held back (TCP) or dropped (UDP) at its
 //! own socket and never delays another peer, the actor or the control thread. The actor reaches
 //! the control thread only through the control inbox (an unbounded send, never blocking) and
-//! hears back on its own reply channel and the hub's broadcasts ([`super::hub::Tap`]); it never
-//! asks the control thread a question it must wait for.
+//! hears back on its own reply channel and the hub's broadcasts ([`super::hub::Tap`]). Before a
+//! message that acts on a playhead or the active list it asks where they are and takes no other
+//! input until the answer is in ([`Actor::run_steps`]): the broadcasts can be behind.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -27,17 +28,17 @@ use openlab_core::{OscAccess, WorkspaceId, may_only_stop};
 use rosc::{OscMessage, OscType};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
 use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
-use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
+use crate::control::{Inbox, OscLogTicket, OscPlace, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
     DocShow, HeavyQueries, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow,
     OscStats, Outcome as OscOutcome, OverrideSwitch, Peer, ServerInfo, SlipDecoder, encode_message,
-    holds_a_stop, named_workspaces, parse_text, slip_encode, upper,
+    holds_a_stop, named_workspaces, parse_text, slip_encode, split_by_place, upper,
 };
 use openlab_core::protocol::OscTextState;
 
@@ -476,6 +477,9 @@ pub fn start(
         closing: HashSet::new(),
         held_tap: VecDeque::new(),
         release_due: false,
+        steps: VecDeque::new(),
+        place: None,
+        place_docs: Vec::new(),
         inflight: HashSet::new(),
         overrides_waiting: Vec::new(),
         fail_udp_sends: config.fail_udp_sends,
@@ -1296,6 +1300,15 @@ struct HeldInput {
     bytes: usize,
 }
 
+/// Input on its way to be handled, in order.
+struct Step {
+    event: Event,
+    /// It came too long ago; the wait for the playheads does not count.
+    stale: bool,
+    /// The playheads are to be asked for first.
+    ask: bool,
+}
+
 /// A request of the actor's own whose answer it waits for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wait {
@@ -1303,6 +1316,15 @@ enum Wait {
     List,
     /// A doc's snapshot.
     Snapshot(DocId),
+}
+
+/// The answer about the playheads, once there is one to wait for; empty if the control loop dropped
+/// the question.
+async fn answered(place: &mut Option<oneshot::Receiver<Vec<OscPlace>>>) -> Vec<OscPlace> {
+    match place {
+        Some(answer) => answer.await.unwrap_or_default(),
+        None => std::future::pending().await,
+    }
 }
 
 struct Actor {
@@ -1349,6 +1371,12 @@ struct Actor {
     held_tap: VecDeque<Outgoing>,
     /// A request of ours was answered since held work was last looked at.
     release_due: bool,
+    /// Input that waits for `place`, and what came with it or behind it. No other input is taken
+    /// meanwhile: the control loop would come to it after the question anyway.
+    steps: VecDeque<Step>,
+    /// The answer to [`Inbox::OscPlaces`] that the first step waits for, and the docs asked about.
+    place: Option<oneshot::Receiver<Vec<OscPlace>>>,
+    place_docs: Vec<DocId>,
     inflight: HashSet<RequestId>,
     /// Override sets forwarded and not yet answered, in order: the published state does not
     /// have them yet, and a read or toggle must.
@@ -1403,11 +1431,13 @@ impl Actor {
             if !self.release() {
                 return;
             }
+            self.run_steps();
             // Only refusals, so they take no time from the input.
             while self.osc.query_overdue(self.now()) {
                 self.answer_query();
             }
-            let room = self.held_input.len() < MAX_HELD_INPUTS
+            let room = self.steps.is_empty()
+                && self.held_input.len() < MAX_HELD_INPUTS
                 && self.held_input_bytes < MAX_HELD_INPUT_BYTES;
             tokio::select! {
                 biased;
@@ -1419,6 +1449,11 @@ impl Actor {
                     }
                     None => return,
                 },
+                places = answered(&mut self.place) => {
+                    if !self.placed(places) {
+                        return;
+                    }
+                }
                 // Only wakes the loop; the lag is handled at the top of the next turn.
                 () = wake.notified() => {}
                 // Needs neither the copies nor the event queues.
@@ -1456,7 +1491,7 @@ impl Actor {
                 // queries. Yielding lets the socket tasks hand over what has arrived first, and
                 // the branches above are looked at again before the answer is built.
                 () = tokio::task::yield_now(),
-                    if self.osc.has_queries() && !self.any_pending() => self.answer_query(),
+                    if self.osc.has_queries() && !self.any_pending() && self.steps.is_empty() => self.answer_query(),
             }
         }
     }
@@ -1633,8 +1668,6 @@ impl Actor {
             // Closed since we asked.
             return;
         };
-        // The active list is the operator's place, not part of the workspace: a replacement of
-        // the copy (save as, a resync, a snapshot broadcast) keeps it while its list exists.
         if let Some(old) = &copy.mirror {
             new.inherit(old);
         }
@@ -1850,14 +1883,14 @@ impl Actor {
             return;
         }
         if !self.any_pending() && self.held_input.is_empty() {
-            return self.event(event);
+            return self.begin(event);
         }
         let (peer, reach, event) = match event {
-            Event::TcpOpen { .. } | Event::TcpFrames { .. } => return self.event(event),
+            Event::TcpOpen { .. } | Event::TcpFrames { .. } => return self.begin(event),
             Event::Datagram { ip, ref bytes, .. } => (Peer::Udp(ip), self.reach_of(bytes), event),
             Event::TcpClosed { conn, .. } => {
                 let Some(connection) = self.tcp.get(&conn) else {
-                    return self.event(event);
+                    return self.begin(event);
                 };
                 let peer = Peer::Tcp {
                     conn,
@@ -1943,7 +1976,7 @@ impl Actor {
             });
             self.publish();
         } else {
-            self.event(event);
+            self.begin(event);
         }
     }
 
@@ -2036,7 +2069,7 @@ impl Actor {
                 kept.push_back(held);
             } else {
                 self.held_input_bytes = self.held_input_bytes.saturating_sub(held.bytes);
-                self.event(held.event);
+                self.begin(held.event);
             }
         }
         self.held_input = kept;
@@ -2082,7 +2115,155 @@ impl Actor {
         }
     }
 
-    fn event(&mut self, event: Event) {
+    /// Handles `event`, after the input before it that still waits for the playheads.
+    fn begin(&mut self, event: Event) {
+        let event = match event {
+            Event::TcpData { conn, bytes, at } => {
+                let ready = self.ready_shows();
+                let ip = self.tcp.get(&conn).map(|c| c.ip);
+                let may_ask = ip.is_some_and(|ip| {
+                    let peer = Peer::Tcp { conn, ip };
+                    self.osc.may_ask_any(peer, &doc_shows(&ready))
+                });
+                let Some(connection) = self.tcp.get_mut(&conn) else {
+                    return;
+                };
+                connection.last_rx = Instant::now();
+                let frames = (self.osc).read_frames(&mut connection.decoder, &bytes, may_ask);
+                Event::TcpFrames { conn, frames, at }
+            }
+            event => event,
+        };
+        let steps = self.steps_of(event);
+        self.steps.extend(steps);
+        self.run_steps();
+    }
+
+    /// `event` in as many parts as it has messages that the playheads are asked for ([`split_by_place`]).
+    fn steps_of(&self, event: Event) -> Vec<Step> {
+        let stale = match &event {
+            Event::Datagram { at, .. }
+            | Event::TcpData { at, .. }
+            | Event::TcpFrames { at, .. } => at.elapsed() >= self.config.max_input_age,
+            Event::TcpOpen { .. } | Event::TcpClosed { .. } => false,
+        };
+        let step = |event, ask| Step { event, stale, ask };
+        let custom = |path: &str| {
+            let mut mirrors = self.docs.iter().filter_map(|d| d.mirror.as_ref());
+            mirrors.any(|m| {
+                use openlab_core::OscControlAction::{PanicAll, PauseAll, ResetAll, ResumeAll};
+                let action = MirrorShow(m).osc_control(path);
+                action.is_some_and(|a| !matches!(a, PanicAll | PauseAll | ResumeAll | ResetAll))
+            })
+        };
+        // The packet's messages as packets of their own.
+        let split = |packet: &[u8]| -> Option<Vec<(bool, Vec<u8>)>> {
+            let messages = split_by_place(packet, custom)?;
+            let encoded = (messages.len() > 1)
+                .then(|| {
+                    (messages.iter())
+                        .map(|(ask, m)| Some((*ask, encode_message(m).ok()?)))
+                        .collect()
+                })
+                .flatten();
+            Some(encoded.unwrap_or_else(|| vec![(true, packet.to_vec())]))
+        };
+        match event {
+            Event::Datagram {
+                ip,
+                bytes,
+                at,
+                text,
+            } => {
+                let packets = split(&bytes).unwrap_or_else(|| vec![(false, bytes)]);
+                let datagram = |bytes| Event::Datagram {
+                    ip,
+                    bytes,
+                    at,
+                    text,
+                };
+                (packets.into_iter())
+                    .map(|(ask, bytes)| step(datagram(bytes), ask))
+                    .collect()
+            }
+            Event::TcpFrames { conn, frames, at } => {
+                let mut parts = vec![(false, Vec::new())];
+                for frame in frames {
+                    for (ask, frame) in split(&frame).unwrap_or_else(|| vec![(false, frame)]) {
+                        match parts.last_mut() {
+                            Some((_, part)) if !ask => part.push(frame),
+                            _ => parts.push((true, vec![frame])),
+                        }
+                    }
+                }
+                (parts.into_iter())
+                    .filter(|(_, frames)| !frames.is_empty())
+                    .map(|(ask, frames)| step(Event::TcpFrames { conn, frames, at }, ask))
+                    .collect()
+            }
+            event => vec![step(event, false)],
+        }
+    }
+
+    /// Handles the steps in order, up to one the playheads are to be asked for: the answer comes
+    /// back to [`Actor::placed`]. A step also waits if a copy asked about was found wrong meanwhile.
+    fn run_steps(&mut self) {
+        while self.place.is_none()
+            && !self.place_docs.iter().any(|doc| self.doc_pending(*doc))
+            && let Some(mut step) = self.steps.pop_front()
+        {
+            if std::mem::take(&mut step.ask) && self.may_do(&step.event) {
+                let ready = self.ready_shows().into_iter().map(|(doc, _)| doc).collect();
+                self.place_docs = ready;
+                let (reply, answer) = oneshot::channel();
+                let docs = self.place_docs.clone();
+                if !docs.is_empty() && self.post(Inbox::OscPlaces { docs, reply }).is_ok() {
+                    self.place = Some(answer);
+                }
+                self.steps.push_front(step);
+                continue;
+            }
+            self.event(step.event, step.stale);
+        }
+        if self.steps.is_empty() {
+            self.place_docs.clear();
+        }
+    }
+
+    /// Whether the peer may do what the first message of `event` does: a refused one asks nothing.
+    fn may_do(&self, event: &Event) -> bool {
+        let (peer, packet) = match event {
+            Event::Datagram { ip, bytes, .. } => (Peer::Udp(*ip), Some(bytes)),
+            Event::TcpFrames { conn, frames, .. } => {
+                let Some(ip) = self.tcp.get(conn).map(|c| c.ip) else {
+                    return false;
+                };
+                (Peer::Tcp { conn: *conn, ip }, frames.first())
+            }
+            _ => return false,
+        };
+        let ready = self.ready_shows();
+        packet.is_some_and(|packet| self.osc.may_do(peer, packet, &doc_shows(&ready)))
+    }
+
+    /// The answer the first step waited for. A playhead on a cue the copy has not heard of needs a
+    /// new copy first. `false`: the control loop is gone.
+    fn placed(&mut self, places: Vec<OscPlace>) -> bool {
+        self.place = None;
+        for place in places {
+            let doc = place.doc;
+            let mirror = self.copy_mut(doc).and_then(|d| d.mirror.as_mut());
+            if mirror.is_some_and(|m| !m.set_place(place))
+                && !self.doc_pending(doc)
+                && !self.ask(Wait::Snapshot(doc))
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn event(&mut self, event: Event, stale: bool) {
         // Received messages are listed for the show log only while an open workspace logs OSC
         // input (its copy's setting): off, no text is built and nothing goes to the inbox.
         let log = self
@@ -2101,7 +2282,6 @@ impl Actor {
                 at,
                 text,
             } => {
-                let stale = at.elapsed() >= self.config.max_input_age;
                 let peer = Peer::Udp(ip);
                 let now = self.now();
                 let arrived = at.saturating_duration_since(self.start);
@@ -2141,32 +2321,9 @@ impl Actor {
                     },
                 );
             }
-            Event::TcpData { conn, bytes, at } => {
-                let stale = at.elapsed() >= self.config.max_input_age;
-                let now = self.now();
-                let arrived = at.saturating_duration_since(self.start);
-                let Some(connection) = self.tcp.get_mut(&conn) else {
-                    return;
-                };
-                connection.last_rx = Instant::now();
-                let peer = Peer::Tcp {
-                    conn,
-                    ip: connection.ip,
-                };
-                let shows = shows(&self.docs);
-                let docs = doc_shows(&shows);
-                let outcome = self.osc.handle_stream_docs(
-                    peer,
-                    now,
-                    arrived,
-                    &mut connection.decoder,
-                    &bytes,
-                    &docs,
-                );
-                self.carry_out(peer, outcome, stale);
-            }
+            // Read into frames in `begin`.
+            Event::TcpData { .. } => {}
             Event::TcpFrames { conn, frames, at } => {
-                let stale = at.elapsed() >= self.config.max_input_age;
                 let now = self.now();
                 let arrived = at.saturating_duration_since(self.start);
                 let Some(connection) = self.tcp.get(&conn) else {
@@ -2309,7 +2466,6 @@ impl Actor {
             if stale && !stops_cues(&input) {
                 self.listener.inputs_dropped += 1;
             } else {
-                self.note_active_list(doc, &input);
                 self.forward(peer, doc, input);
             }
         }
@@ -2337,25 +2493,6 @@ impl Actor {
                     self.queue_tcp(conn, framed);
                 }
             }
-        }
-    }
-
-    /// A message that moves a list's playhead makes that list the active one right away, ahead
-    /// of the broadcast that will say so: a `/go` that follows in the same breath must act on it.
-    fn note_active_list(&mut self, doc: DocId, input: &OscInput) {
-        let OscInput::Transport(
-            TransportAction::Go { list, .. }
-            | TransportAction::GoFrom { list, .. }
-            | TransportAction::SetPlayhead { list, .. }
-            | TransportAction::SetPlayheadByNumber { list, .. }
-            | TransportAction::PlayheadNext { list }
-            | TransportAction::PlayheadPrevious { list },
-        ) = input
-        else {
-            return;
-        };
-        if let Some(mirror) = self.copy_mut(doc).and_then(|d| d.mirror.as_mut()) {
-            mirror.set_active(*list);
         }
     }
 

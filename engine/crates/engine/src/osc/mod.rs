@@ -203,6 +203,44 @@ pub fn named_workspaces(packet: &[u8]) -> Option<Vec<String>> {
     Some(named)
 }
 
+/// The messages of one packet in order, each with whether the playheads and the active list must be
+/// asked for before it, as it acts on one of them: a message before it may have moved it, or a click
+/// a moment ago. A read is answered from what the broadcasts have said: a console that polls must not
+/// hold up the input behind it. `custom` says whether a workspace gave an address an action that acts
+/// on them. `None`: no message does (or the packet does not decode).
+pub fn split_by_place(
+    packet: &[u8],
+    custom: impl Fn(&str) -> bool,
+) -> Option<Vec<(bool, OscMessage)>> {
+    let messages: Vec<_> = (decode_packet(packet).ok()?.into_iter())
+        .map(|message| {
+            let parsed = parse_address(&message.addr);
+            let ask = parsed.is_some_and(|p| on_place(&p.address, &message.args, &custom));
+            (ask, message)
+        })
+        .collect();
+    messages.iter().any(|(ask, _)| *ask).then_some(messages)
+}
+
+/// Whether what the message does hangs on where a playhead is or which list is active.
+fn on_place(address: &Address, args: &[rosc::OscType], custom: impl Fn(&str) -> bool) -> bool {
+    match address {
+        // With a string it names its cue.
+        Address::Go | Address::AuditionGo(None) => {
+            !matches!(args.first(), Some(rosc::OscType::String(_)))
+        }
+        Address::Cue {
+            cue: CueRef::Selected | CueRef::Playhead,
+            verb,
+        } => !matches!(verb, Verb::Field(_)) || !args.is_empty(),
+        Address::Playhead(target) | Address::Select(target) => {
+            matches!(target, PlayheadTarget::Next | PlayheadTarget::Previous)
+        }
+        Address::Other(path) => custom(path),
+        _ => false,
+    }
+}
+
 /// Whether a message of the packet stops cues, whoever sent it: the stops, hard stops, panics and
 /// resets of the dictionary, or one of `custom`, the addresses workspaces gave theirs.
 pub fn holds_a_stop(packet: &[u8], custom: &[String]) -> bool {
@@ -666,6 +704,26 @@ impl Osc {
             self.handle_packet(peer, now, arrived, &frame, docs, &mut out);
         }
         out
+    }
+
+    /// Whether `peer` has the right in one of `docs` to do what the first message of `packet` does.
+    pub fn may_do(&self, peer: Peer, packet: &[u8], docs: &[DocShow<'_>]) -> bool {
+        let messages = decode_packet(packet).unwrap_or_default();
+        let first = messages.first();
+        let Some((message, address)) =
+            first.and_then(|m| Some((m, parse_address(&m.addr)?.address)))
+        else {
+            return false;
+        };
+        docs.iter().any(|d| {
+            let action = match &address {
+                Address::Other(path) => d.show.osc_control(path).map(Address::Control),
+                _ => None,
+            };
+            let rights = self.rights_of(d.doc, peer, d.show);
+            d.show.enabled()
+                && is_allowed(rights, action.as_ref().unwrap_or(&address), &message.args)
+        })
     }
 
     /// Whether `peer` may ask anything (has View) in one of `docs`: its TCP frames may then be

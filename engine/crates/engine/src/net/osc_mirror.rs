@@ -12,6 +12,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 
+use crate::control::OscPlace;
 use openlab_core::protocol::{
     Delete, DocumentState, RuntimeChange, Snapshot, StageEntry, Upsert, WireCueState,
 };
@@ -79,10 +80,11 @@ pub struct Mirror {
     /// Cues that are not idle.
     states: HashMap<CueId, WireCueState>,
     /// The list `/go` and `/playhead` act on: the one whose playhead moved last (QLab: the list
-    /// on display, which selecting a cue in another list switches), as the engine says, or ahead of it (`set_active`).
+    /// on display, which selecting a cue in another list switches), as the engine last said.
     active: Option<CueListId>,
-    /// The active list as the engine last said.
-    told: Option<CueListId>,
+    /// The playheads and the active list as asked for before a message that acts on them, until
+    /// newer ones come: the broadcasts can be behind.
+    place: Option<OscPlace>,
     /// Each Audio cue's action length in seconds where the engine knows it (its media
     /// durations): what `/cue/{n}/duration` answers for it. One entry per Audio cue at most.
     lengths: HashMap<CueId, f64>,
@@ -107,7 +109,7 @@ impl Mirror {
     pub fn from_snapshot(snapshot: Snapshot) -> Self {
         Self {
             active: snapshot.active_list,
-            told: snapshot.active_list,
+            place: None,
             playheads: snapshot.playheads.iter().map(|p| (p.list, p.cue)).collect(),
             states: snapshot
                 .cue_states
@@ -171,29 +173,27 @@ impl Mirror {
     }
 
     /// Takes over from the copy this one replaces, if it is the same workspace, what a snapshot
-    /// does not say: the active list, if it is still there, and the audition windows.
+    /// does not say: the audition windows.
     pub fn inherit(&mut self, old: &Mirror) {
         if old.workspace.id != self.workspace.id {
             return;
         }
         self.windows.clone_from(&old.windows);
         self.video = old.video;
-        // The engine says the same as it did: what was set ahead of its word stands. It says
-        // another: that is newer (its broadcast will be skipped as stale).
-        if (self.told.is_none() || self.told == old.told)
-            && let Some(list) = old.active
-        {
-            self.set_active(list);
-        }
     }
 
-    /// Makes `list` the active one, ahead of the playhead broadcast that will say the same: a
-    /// `/go` right after `/playhead/20` (a cue in another list) must act on that list. A cart is
-    /// passed over: it has no playhead, so a plain `/go` on it would fire nothing.
-    pub fn set_active(&mut self, list: CueListId) {
-        if self.workspace.has_playhead(list) {
-            self.active = Some(list);
-        }
+    /// Where the playheads are now, ahead of the broadcasts that will say the same: a
+    /// `/cue/selected/load` right after `/playhead/20` must load cue 20, and a `/go` act on its
+    /// list. `false`: the active list or its cue is not in this copy yet (an edit of a moment ago).
+    pub fn set_place(&mut self, place: OscPlace) -> bool {
+        let cue = place.active.and_then(|list| {
+            let at = place.playheads.iter().find(|(l, _)| *l == list);
+            at.and_then(|(_, cue)| *cue)
+        });
+        let known = place.active.is_none_or(|l| self.workspace.has_playhead(l))
+            && cue.is_none_or(|cue| locate(&self.workspace, cue).is_some());
+        self.place = Some(place);
+        known
     }
 
     /// What a replacement of this copy by `new` means for subscribers: the root changed if the
@@ -311,6 +311,9 @@ impl Mirror {
             return Applied::Resync;
         }
         self.runtime_seq = seq;
+        if self.place.as_ref().is_some_and(|p| p.seq < seq) {
+            self.place = None;
+        }
         let mut updates = Updates::default();
         let mut playheads = Vec::new();
         let mut states: Vec<CueId> = Vec::new();
@@ -352,7 +355,6 @@ impl Mirror {
                     self.playheads.insert(*list, *cue);
                     if *active {
                         self.active = Some(*list);
-                        self.told = self.active;
                     }
                     playheads.push(Update::Playhead {
                         list: *list,
@@ -680,9 +682,8 @@ impl OscShow for MirrorShow<'_> {
     /// The list whose playhead moved last, else the main list (the first that is not a cart).
     fn active_list(&self) -> Option<CueListId> {
         let ws = &self.0.workspace;
-        self.0
-            .active
-            .filter(|id| ws.has_playhead(*id))
+        let told = self.0.place.as_ref().map_or(self.0.active, |p| p.active);
+        told.filter(|id| ws.has_playhead(*id))
             .or_else(|| ws.main_list())
     }
 
@@ -905,7 +906,13 @@ impl OscShow for MirrorShow<'_> {
     }
 
     fn playhead(&self, list: CueListId) -> Option<CueId> {
-        self.0.playheads.get(&list).copied().flatten()
+        match &self.0.place {
+            Some(place) => {
+                let at = place.playheads.iter().find(|(l, _)| *l == list);
+                at.and_then(|(_, cue)| *cue)
+            }
+            None => self.0.playheads.get(&list).copied().flatten(),
+        }
     }
 
     fn list_name(&self, list: CueListId) -> Option<String> {
@@ -1507,13 +1514,35 @@ mod tests {
             }],
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(second));
-        // Told ahead of the broadcast, for a GO that follows at once.
-        m.set_active(list_id());
-        assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
-        m.set_active(CueListId(Uuid::from_u128(5)));
-        assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
+        // Asked for ahead of the broadcasts: it holds against older ones, and a newer one ends it.
+        let place = |seq, active, cue| OscPlace {
+            doc: openlab_core::protocol::DocId(0),
+            seq,
+            active: Some(active),
+            playheads: vec![(active, Some(cue_id(cue)))],
+        };
+        let head = |list, cue| RuntimeChange::Playhead {
+            list,
+            cue: Some(cue_id(cue)),
+            active: true,
+        };
+        assert!(m.set_place(place(3, list_id(), 2)));
+        for (seq, change, cue) in [
+            (2, head(second, 21), 2),
+            (3, head(list_id(), 2), 2),
+            (4, head(list_id(), 1), 1),
+        ] {
+            m.runtime(seq, &[change]);
+            let show = MirrorShow(&m);
+            assert_eq!(show.active_list(), Some(list_id()), "{seq}");
+            assert_eq!(show.playhead(list_id()), Some(cue_id(cue)), "{seq}");
+        }
+        // A cue or a list made a moment ago is not in the copy yet.
+        assert!(!m.set_place(place(5, list_id(), 99)));
+        assert!(!m.set_place(place(5, CueListId(Uuid::from_u128(5)), 1)));
         // A list that is deleted is no longer active.
-        m.set_active(second);
+        m.runtime(5, &[]);
+        m.runtime(6, &[head(second, 20)]);
         m.model_changed(1, &[], &[Delete::CueList { id: second }]);
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }
@@ -1540,12 +1569,11 @@ mod tests {
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }
 
-    /// A cart has no playhead: first in the order it is passed over for the main list, and a
-    /// `/go` or `/playhead` naming one of its cues leaves the list that was active as it was.
+    /// A cart has no playhead: first in the order, or said to be active, it is passed over for the
+    /// main list.
     #[test]
     fn a_cart_is_never_the_active_list() {
         let mut m = two_lists();
-        let second = CueListId(Uuid::from_u128(901));
         let cart = CueListId(Uuid::from_u128(950));
         m.workspace.cue_lists.insert(
             0,
@@ -1560,9 +1588,8 @@ mod tests {
             },
         );
         assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
-        m.set_active(second);
-        m.set_active(cart);
-        assert_eq!(MirrorShow(&m).active_list(), Some(second));
+        m.active = Some(cart);
+        assert_eq!(MirrorShow(&m).active_list(), Some(list_id()));
     }
 
     #[test]
@@ -1708,37 +1735,6 @@ mod tests {
             })
         );
         assert_eq!(locate(&m.workspace, cue_id(99)), None);
-    }
-
-    #[test]
-    fn a_replacement_keeps_the_active_list_or_follows_the_one_playhead_that_moved() {
-        let second = CueListId(Uuid::from_u128(901));
-        // Kept while the list is there.
-        let mut old = two_lists();
-        old.set_active(second);
-        let mut new = two_lists();
-        new.inherit(&old);
-        assert_eq!(MirrorShow(&new).active_list(), Some(second));
-        // Another workspace: the first list.
-        let mut other = two_lists();
-        other.workspace.id = WorkspaceId(Uuid::from_u128(77));
-        other.inherit(&old);
-        assert_eq!(MirrorShow(&other).active_list(), Some(list_id()));
-        old.told = old.active;
-        // The snapshot already says the operator went to another list: that one is active (its
-        // broadcast will be skipped as stale).
-        let mut new = two_lists();
-        new.active = Some(list_id());
-        new.told = new.active;
-        new.inherit(&old);
-        assert_eq!(MirrorShow(&new).active_list(), Some(list_id()));
-        // A playhead a trigger moved meanwhile says nothing.
-        let mut new = two_lists();
-        new.active = Some(second);
-        new.told = new.active;
-        new.playheads.insert(list_id(), Some(cue_id(2)));
-        new.inherit(&old);
-        assert_eq!(MirrorShow(&new).active_list(), Some(second));
     }
 
     /// `/auditionMonitors` reads true only with the window of every stage open, as the engine last

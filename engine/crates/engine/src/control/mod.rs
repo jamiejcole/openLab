@@ -103,8 +103,8 @@ pub use docs::{
     DocAnswer, DocHook, DocSource, EpochClock, FinalWrites, Loaded, ManualClock, SaveHook,
 };
 pub use inbox::{
-    Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundRx, OutboundTx, Outgoing, ProbeAnswer, ReplyRx,
-    ReplyTx, outbound_channel, reply_channel,
+    Inbox, OUTBOUND_CAPACITY, OscLogTicket, OscPlace, OutboundRx, OutboundTx, Outgoing,
+    ProbeAnswer, ReplyRx, ReplyTx, outbound_channel, reply_channel,
 };
 pub use inspect::DocView;
 pub use media::{PROBE_WORKERS, ProbeClock};
