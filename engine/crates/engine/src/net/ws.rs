@@ -73,6 +73,9 @@ pub struct ServerConfig {
     /// to its last ping is in before it asks for the next.
     #[cfg(feature = "test-support")]
     pub heard: Option<Arc<tokio::sync::Notify>>,
+    /// Test support: broadcasts wait as [`hub::hold_news`] says, by the number in this file.
+    #[cfg(feature = "test-support")]
+    pub news_up_to: Option<std::path::PathBuf>,
     /// One write to a client that makes no progress for this long closes the connection.
     pub write_timeout: Duration,
     /// How long a `result` waits for the `model_changed` that precedes it.
@@ -111,6 +114,8 @@ impl Default for ServerConfig {
             ping_on: None,
             #[cfg(feature = "test-support")]
             heard: None,
+            #[cfg(feature = "test-support")]
+            news_up_to: None,
             write_timeout: Duration::from_secs(10),
             revision_wait: Duration::from_secs(2),
             snapshot_wait: Duration::from_secs(60),
@@ -213,6 +218,16 @@ impl WsServer {
             app: Mutex::new(None),
         });
         let broadcasts = Broadcasts::default();
+        #[cfg(feature = "test-support")]
+        let outbound = match shared.config.news_up_to.clone() {
+            Some(file) => {
+                let (on, held) =
+                    crate::control::outbound_channel(crate::control::OUTBOUND_CAPACITY);
+                runtime.spawn(hub::hold_news(outbound, on, file));
+                held
+            }
+            None => outbound,
+        };
         runtime.spawn(hub::distribute(
             shared.hub.clone(),
             outbound,
