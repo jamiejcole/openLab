@@ -1122,9 +1122,10 @@ async fn tcp_writer(
             break;
         }
     }
-    // What is still queued will never be written.
+    // What is still queued will never be written. One that has its place but is not in the queue
+    // yet is waited for; the actor's sender living on holds nothing up.
     queue.close();
-    while let Ok(rest) = queue.try_recv() {
+    while let Some(rest) = queue.recv().await {
         release(rest.len());
     }
 }
@@ -3143,6 +3144,34 @@ mod tests {
         assert!(!socket2::SockRef::from(&stream).keepalive().unwrap());
         keep_alive(&stream);
         assert!(socket2::SockRef::from(&stream).keepalive().unwrap());
+    }
+
+    /// Bytes on their way into the queue as the connection is given up on are counted off too:
+    /// they would else count against every connection for good.
+    #[tokio::test]
+    async fn a_writer_that_gives_up_counts_off_what_was_still_being_queued() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let no_more = std::net::Shutdown::Write;
+        socket2::SockRef::from(&stream).shutdown(no_more).unwrap();
+        let (dead, pending) = (Arc::new(Notify::new()), Arc::new(AtomicUsize::new(10)));
+        let (out, queue) = mpsc::channel(4);
+        out.try_send(vec![0; 4]).unwrap();
+        let on_its_way = out.reserve().await.unwrap();
+        let writer = tokio::spawn(tcp_writer(
+            Arc::new(stream),
+            queue,
+            Duration::from_secs(60),
+            dead.clone(),
+            [pending.clone(), Arc::new(AtomicUsize::new(10))],
+        ));
+        dead.notified().await;
+        on_its_way.send(vec![0; 6]);
+        // `out` is still there: only what is on its way is waited for.
+        writer.await.unwrap();
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 
     #[test]
