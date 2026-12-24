@@ -227,7 +227,7 @@ final class ProtocolFixtureTests: XCTestCase {
             else { return XCTFail(file) }
             XCTAssertEqual(piece.still, name, file)
             XCTAssertEqual([piece.width, piece.height], [2, 1], file)
-            XCTAssertEqual(piece.bytes, Data(bytes as [UInt8]), file)
+            XCTAssertEqual(piece.bytes, Data(bytes.map { UInt8($0) }), file)
         }
     }
 
@@ -309,7 +309,7 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(
             system,
             .request(
-                id: 65,
+                id: 66,
                 .setPatchMapping(
                     patch: "00000000-0000-0000-0000-000000000071",
                     mapping: .systemOutput(channels: [0, 1]))))
