@@ -357,6 +357,9 @@ fn flow_3_default() {
     set_default(&mut s, "House");
     s.key(CTRL, Key::Q);
     s.until("the app has ended", |s| s.h.state().has_ended());
+    // Its engine writes the settings on a thread, all of them before it takes this file away.
+    let engine = common::launch(s.dir.path()).info_path();
+    s.wait_unframed("the engine has ended", |_| !engine.exists());
 
     // "New workspace" at launch opens a copy too.
     let from = folder(&s);
