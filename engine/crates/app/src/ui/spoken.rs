@@ -211,12 +211,15 @@ pub fn list_moved(ctx: &Context) {
     });
 }
 
-/// What was drawn before `cover` and lies under it is under a sheet drawn in the same window: a
-/// reader presses none of it.
-pub fn covers(ui: &Ui, cover: &Response) {
+/// Lies over what was drawn in `whole` before it, which is under a dialog or sheet: neither the mouse
+/// nor a screen reader presses any of it. The only way to draw a blocker.
+pub fn blocker(ui: &Ui, name: &str, whole: egui::Rect) -> Response {
+    let id = ui.make_persistent_id(name);
+    let cover = ui.interact(whole, id, egui::Sense::click_and_drag());
     let window = ui.ctx().viewport_id();
     ui.ctx()
         .with_plugin(|s: &mut Speech| s.covers.entry(window).or_default().push(cover.id));
+    cover
 }
 
 /// Takes a reader's requests for things under a question or sheet out of the input, as a mouse's

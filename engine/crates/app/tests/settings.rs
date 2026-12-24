@@ -1248,6 +1248,30 @@ fn a_regions_corner_is_dragged_with_the_points_linked_to_it() {
     assert!(warp(&s, 0).is_none());
 }
 
+/// With Change Size open over the stage editor a screen reader's press on a tab of the editor does
+/// nothing, as a click does not; with the dialog gone it goes there.
+#[test]
+fn a_readers_press_under_the_size_dialog_leaves_the_editors_tab() {
+    let mut s = stage_editor();
+    let warping = |s: &Screen| {
+        let tab = s.h.get_by_role_and_label(Role::Tab, words::TAB_WARPING);
+        tab.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    };
+    let press = |s: &mut Screen| {
+        s.h.get_by_role_and_label(Role::Tab, words::TAB_WARPING)
+            .click_accesskit();
+        s.settle();
+    };
+    s.click(words::RESIZE);
+    s.settle();
+    press(&mut s);
+    assert!(s.shows(words::RESIZE_TITLE) && !warping(&s));
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(words::RESIZE_TITLE));
+    press(&mut s);
+    assert!(warping(&s));
+}
+
 #[test]
 fn a_stages_size_is_changed_in_its_dialog() {
     let mut s = stage_editor();

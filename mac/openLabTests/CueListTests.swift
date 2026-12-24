@@ -9401,7 +9401,8 @@ final class ScreenReaderTests: XCTestCase {
         XCTAssertFalse(go.isEnabled)
     }
 
-    /// With a sheet on the window a screen reader's press on GO or on a tile does nothing, as the mouse's
+    /// With a sheet on the window a screen reader's press on GO, a tile, the cue toolbar, New List, New Cart or
+    /// the mode switch does nothing, as the mouse's
     /// does; once it is answered GO is GO again.
     func testAPressUnderASheetDoesNothing() async throws {
         let wc = WorkspaceWindowController(store: try Rig.offline(H.demoSnapshot()).store)
@@ -9413,6 +9414,18 @@ final class ScreenReaderTests: XCTestCase {
         var starts = 0
         start.onPress = { starts += 1 }
         wc.masthead.addSubview(start)
+        var made: [String] = []
+        wc.cueToolbar.onAdd = { _ in made.append("cue") }
+        wc.sidebar.addNew = { isCart in made.append(isCart ? "cart" : "list") }
+        wc.footer.onModeChange = { _ in made.append("mode") }
+        let mode = wc.footer.modeSwitch
+        func pressAll() {
+            wc.cueToolbar.add(group: 1, segment: 0)
+            wc.sidebar.newListButton.performClick(nil)
+            wc.sidebar.newCartButton.performClick(nil)
+            mode.selectedSegment = 1
+            _ = mode.sendAction(mode.action, to: mode.target)
+        }
         let sheet = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered,
             defer: false)
@@ -9422,11 +9435,16 @@ final class ScreenReaderTests: XCTestCase {
         wc.masthead.goButton.performClick(nil)
         XCTAssertFalse(start.accessibilityPerformPress())
         XCTAssertEqual([goes, starts], [0, 0])
+        pressAll()
+        XCTAssertEqual(made, [])
+        XCTAssertEqual(mode.selectedSegment, 0, "the switch still says the mode there is")
         window.endSheet(sheet)
         await assertEventually { window.attachedSheet == nil }
         wc.masthead.goButton.performClick(nil)
         XCTAssertTrue(start.accessibilityPerformPress())
         XCTAssertEqual([goes, starts], [1, 1])
+        pressAll()
+        XCTAssertEqual(made, ["cue", "list", "cart", "mode"])
     }
 
     /// A cue that breaks is told once with the reason; those that break in the next two seconds are one

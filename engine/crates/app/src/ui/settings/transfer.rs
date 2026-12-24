@@ -496,12 +496,7 @@ fn said(ui: &Ui, rect: Rect, text: &str) {
 /// ticked at first. While it is up the window behind it takes no clicks.
 pub fn sheet(ui: &mut Ui, view: &mut View<'_>, whole: Rect) {
     // Under the sheet: a click anywhere else in the window does nothing.
-    let behind = ui.interact(
-        whole,
-        ui.make_persistent_id("import sheet blocker"),
-        Sense::click_and_drag(),
-    );
-    crate::ui::spoken::covers(ui, &behind);
+    crate::ui::spoken::blocker(ui, "import sheet blocker", whole);
     let look = view.look;
     let Some(mut import) = view.win.settings.import.take() else {
         return;

@@ -652,8 +652,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// Adds an empty list after the last one and shows it. The id is the client's; the engine
     /// may refuse; then nothing changes and no list is selected.
-    @objc private func newListClicked() { addList() }
-    @objc private func newCartClicked() { addCart() }
+    @objc private func newListClicked() { if !view.isUnderQuestion { addNew(false) } }
+    @objc private func newCartClicked() { if !view.isUnderQuestion { addNew(true) } }
+    /// What New List and New Cart (`true`) do when pressed; a test counts them.
+    lazy var addNew: (_ isCart: Bool) -> Void = { [weak self] isCart in
+        if isCart { self?.addCart() } else { self?.addList() }
+    }
 
     /// The button opens the list the window shows, which is the one picked here.
     @objc private func openInWindowClicked() {

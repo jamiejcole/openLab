@@ -254,8 +254,10 @@ final class CueToolbarView: NSView {
         }
     }
 
-    /// Whether `kind` can be added from the row now.
-    private func adds(_ kind: NewCueKind) -> Bool { !isLocked && !(refusesGroup && kind == .group) }
+    /// Whether `kind` can be added from the row now: under a sheet a screen reader's press adds nothing.
+    private func adds(_ kind: NewCueKind) -> Bool {
+        !isLocked && !isUnderQuestion && !(refusesGroup && kind == .group)
+    }
 
     @objc private func clicked(_ sender: NSSegmentedControl) {
         guard let g = segmentedControls.firstIndex(where: { $0 === sender }) else { return }
