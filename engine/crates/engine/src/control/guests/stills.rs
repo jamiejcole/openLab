@@ -9,7 +9,8 @@
 //!   [`PIECE_EVERY`], by a pace apart from that of edits and reads.
 //!
 //! A picture is kept by the catalog's record of its file, so a file replaced under its name,
-//! which gets a new record, gets a new picture. That a file gives none is kept too.
+//! which gets a new record, gets a new picture. That a file gives none is kept too, for a while:
+//! a disk that failed for a moment looks the same from here.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
@@ -41,8 +42,19 @@ const GRACE: Duration = Duration::from_secs(2);
 /// Threads given up before no more are started.
 const MAX_ABANDONED: usize = 4;
 
+/// How long a file that gave no picture is left alone: twice as long each time, to the most.
+const TRY_AGAIN: Duration = Duration::from_secs(30);
+const TRY_AGAIN_MOST: Duration = Duration::from_secs(600);
+
 /// What was made of a file; `None`: it gives no picture.
 type Known = Option<Arc<Still>>;
+
+struct Kept {
+    file: Weak<PictureReady>,
+    known: Known,
+    /// Of a file that gave none: when it may be tried again, and how long it was left alone.
+    again: Option<(Instant, Duration)>,
+}
 
 /// A guest's request that waits.
 pub(super) struct Asked {
@@ -73,7 +85,7 @@ struct Running {
 pub(super) struct Stills {
     make: Option<StillMaker>,
     /// The one used longest ago first. The records are held weakly: their addresses stay theirs.
-    kept: Vec<(Weak<PictureReady>, Known)>,
+    kept: Vec<Kept>,
     running: Option<Running>,
     /// What the thread said, until the next tick.
     said: Vec<(u64, Result<Known, String>)>,
@@ -105,19 +117,26 @@ impl Stills {
         self.said.push((ticket, made));
     }
 
-    fn known(&mut self, file: &Arc<PictureReady>) -> Option<Known> {
-        let is = |(of, _): &(Weak<PictureReady>, Known)| of.as_ptr() == Arc::as_ptr(file);
-        let i = self.kept.iter().position(is)?;
+    /// What is known of `file`'s picture. `None`: nothing yet, or it gave none and is to be tried
+    /// again.
+    fn known(&mut self, file: &Arc<PictureReady>, now: Instant) -> Option<Known> {
+        let i = (self.kept.iter()).position(|k| k.file.as_ptr() == Arc::as_ptr(file))?;
         let kept = self.kept.remove(i);
-        let known = kept.1.clone();
+        let due = kept.again.is_some_and(|(at, _)| now >= at);
+        let known = (!due).then(|| kept.known.clone());
         self.kept.push(kept);
-        Some(known)
+        known
     }
 
-    fn keep(&mut self, file: Weak<PictureReady>, known: Known) {
+    fn keep(&mut self, file: Weak<PictureReady>, known: Known, now: Instant) {
+        let before = (self.kept.iter()).find(|k| k.file.ptr_eq(&file));
+        let left = before.and_then(|k| k.again).map_or(TRY_AGAIN, |(_, left)| {
+            left.saturating_mul(2).min(TRY_AGAIN_MOST)
+        });
+        let again = (known.is_none()).then(|| (now.checked_add(left).unwrap_or(now), left));
         self.kept
-            .retain(|(of, _)| of.strong_count() > 0 && !of.ptr_eq(&file));
-        self.kept.push((file, known));
+            .retain(|k| k.file.strong_count() > 0 && !k.file.ptr_eq(&file));
+        self.kept.push(Kept { file, known, again });
         let over = self.kept.len().saturating_sub(MAX_KEPT);
         self.kept.drain(..over);
     }
@@ -225,7 +244,7 @@ impl Control {
             let why = match made {
                 Ok(known) => {
                     let gives_none = known.is_none();
-                    stills.keep(running.file, known);
+                    stills.keep(running.file, known, now);
                     gives_none.then(|| "it cannot be drawn".to_owned())
                 }
                 Err(why) => {
@@ -335,7 +354,7 @@ impl Control {
             Ok(None) => return Outlook::Wait(None),
             Err((code, why)) => return answer(refused(id, code, why)),
         };
-        if let Some(known) = self.eng.guests.stills.known(&file) {
+        if let Some(known) = self.eng.guests.stills.known(&file, now) {
             return answer(match known {
                 Some(still) => ServerMessage::Result {
                     id,
@@ -349,12 +368,16 @@ impl Control {
                 None => refused(id, ErrorCode::Unsupported, "the file gives no picture"),
             });
         }
-        // Whichever show it is: the process would run beside it.
-        if self.docs.iter().any(|d| d.show_mode) {
+        let show = self.docs.iter().find(|d| d.id == doc);
+        if show.is_some_and(|d| d.show_mode) {
             let why = "in Show Mode no new pictures are made";
             return answer(refused(id, ErrorCode::ShowModeViewOnly, why));
         }
-        let show = self.docs.iter().find(|d| d.id == doc);
+        // Nor beside another show in it, of which the guest is told nothing: its request waits
+        // until that ends.
+        if self.docs.iter().any(|d| d.show_mode) {
+            return Outlook::Wait(None);
+        }
         if show.is_some_and(|d| d.media.volume_stalled(&file.path)) {
             let why = "the disk with the file does not answer";
             return answer(refused(id, ErrorCode::Io, why));

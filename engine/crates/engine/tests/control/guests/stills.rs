@@ -10,7 +10,8 @@ use openlab_core::first_frame::FirstFrame;
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{StillParts, StillTaken};
 use openlab_engine::control::still_reader::StillMaker;
-use openlab_engine::control::watch::WatchMode;
+use openlab_engine::control::watch::{FakeFs, WatchConfig, WatchMode};
+use openlab_engine::control::{DocSource, ManualClock};
 
 use super::*;
 
@@ -73,6 +74,9 @@ impl Studio {
     }
 }
 
+/// While it is there, the probe of `slow.png` waits for its other end to go.
+static SLOW: Mutex<Option<crossbeam_channel::Receiver<()>>> = Mutex::new(None);
+
 /// What the stage host's probe would say, by the file's name.
 fn probe(path: &Path) -> Result<ProbeReport, MediaError> {
     let name = path.file_name().unwrap().to_str().unwrap();
@@ -83,7 +87,12 @@ fn probe(path: &Path) -> Result<ProbeReport, MediaError> {
         fps: 25.0,
         duration: 2.0,
     };
-    if !path.is_file() {
+    if name == "slow.png" {
+        let slow = SLOW.lock().unwrap().clone();
+        let _ = slow.map(|slow| slow.recv());
+    }
+    // `away.png` is on a disk only the media watch looks at.
+    if !path.is_file() && name != "away.png" {
         return Err(MediaError::NotFound(path.to_path_buf()));
     }
     Ok(match name {
@@ -361,6 +370,53 @@ fn show_mode_sends_what_there_is_and_makes_nothing() {
     assert_eq!(p.whole(&mut g, 2, None).unwrap().unwrap().1, b'b');
 }
 
+/// The process would run beside whichever show it is. The guest is not told of the other show: its
+/// request waits.
+#[test]
+fn show_mode_of_another_show_makes_nothing_either_until_it_ends() {
+    let mut p = pictures(&["a.png", "b.png"]);
+    let mut g = p.view(1);
+    let (still, _) = p.whole(&mut g, 1, None).unwrap().unwrap();
+    let mut other = workspace(vec![cue(1, CueKind::Memo)]);
+    other.id = openlab_core::WorkspaceId(uuid::Uuid::from_u128(77));
+    let other = (p.r.s.open_doc(DocSource::Workspace(Box::new(other)))).unwrap();
+    p.r.s.settle_media();
+    let show_mode = |p: &mut Pictures, on| {
+        let id = p.r.s.request_id();
+        let request = Request::SetShowMode { on };
+        let told =
+            p.r.s
+                .send_doc(other, ClientMessage::Request { id, request });
+        assert_eq!(code(outcome(told.last())), Ok(()));
+    };
+    // One being made as it is switched on is given up.
+    let gate = p.studio.hold("b.png");
+    p.r.wait(1000);
+    assert!(g.send(piece(2, None, 0), None));
+    p.until("it is being made", |p| p.studio.made().len() == 2);
+    show_mode(&mut p, true);
+    p.until("it is given up", |p| {
+        p.r.wait(20);
+        p.studio.0.lock().unwrap().ended_early == 1
+    });
+    drop(gate);
+    for _ in 0..100 {
+        p.r.wait(1000);
+        p.r.s.tick();
+        p.r.s.wait_step();
+    }
+    assert!(answers(&mut g).is_empty(), "it waits");
+    assert_eq!(p.studio.made().len(), 2, "no process");
+    let mut two = p.view(2);
+    assert_eq!(p.whole(&mut two, 1, None).unwrap().unwrap().0, still);
+    show_mode(&mut p, false);
+    p.until("it is made", |p| {
+        p.r.wait(20);
+        matches!(&answers(&mut g)[..], [(_, Outcome::Ok(_))])
+    });
+    assert_eq!(p.studio.made(), ["a.png", "b.png", "b.png"]);
+}
+
 #[test]
 fn a_right_taken_away_counts_for_the_next_piece() {
     let mut p = pictures(&["a.png"]);
@@ -495,15 +551,25 @@ fn pieces_have_a_pace_of_their_own_and_take_nothing_from_edits() {
     assert!(edits >= 85, "{edits} edits in 90 turns");
 }
 
-/// A piece asked for after an edit is of the file that edit set.
+/// A piece asked for after an edit is of the file that edit set, also when the edit has to wait
+/// for its turn and the piece would not.
 #[test]
 fn a_picture_waits_for_the_edits_sent_before_it() {
     let mut p = pictures(&["a.png", "b.png"]);
     let mut g = p.r.join(1, EDIT);
     p.whole(&mut g, 1, None).unwrap();
+    p.r.wait(1000);
+    // The pace of edits is used up.
+    assert!(g.send(|id| edit(id, rename(2, "n")), None));
+    p.r.s.tick();
+    assert_eq!(g.results(), [Ok(())]);
     let remove = CueProperty::Media { value: None };
     assert!(g.send(|id| edit(id, set(1, remove)), None));
     assert!(g.send(piece(1, None, 0), None));
+    for _ in 0..3 {
+        p.r.s.tick();
+        assert_eq!(g.results(), []);
+    }
     let mut told = Vec::new();
     p.until("both answers", |p| {
         p.r.wait(20);
@@ -511,6 +577,104 @@ fn a_picture_waits_for_the_edits_sent_before_it() {
         told.len() == 2
     });
     assert_eq!(told, [Ok(()), Err(ErrorCode::Unsupported)]);
+}
+
+/// While a file that took another's place is being read, nobody is told that the old picture is
+/// still the cue's.
+#[test]
+fn a_picture_waits_until_a_changed_file_is_read() {
+    let mut p = pictures(&["slow.png"]);
+    let mut g = p.view(1);
+    let (still, _) = p.whole(&mut g, 1, None).unwrap().unwrap();
+    let (gate, held) = crossbeam_channel::bounded(0);
+    *SLOW.lock().unwrap() = Some(held);
+    std::fs::write(p.files.path().join("slow.png"), "z, another picture").unwrap();
+    for _ in 0..3 {
+        p.r.s.watch_pass();
+    }
+    assert!(g.send(piece(1, Some(still.clone()), 0), None));
+    for _ in 0..20 {
+        p.r.wait(20);
+        p.r.s.tick();
+    }
+    assert!(answers(&mut g).is_empty(), "it is not known yet");
+    *SLOW.lock().unwrap() = None;
+    drop(gate);
+    let mut told = Vec::new();
+    p.until("the new one", |p| {
+        p.r.wait(20);
+        told.extend(answers(&mut g));
+        !told.is_empty()
+    });
+    let [
+        (
+            _,
+            Outcome::Ok(OkBody {
+                data: Some(ResultData::CueStill(new)),
+                ..
+            }),
+        ),
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    assert!(new.still != still && !new.pixels.is_empty());
+}
+
+/// A file on a disk the media watch found not answering is not tried.
+#[test]
+fn no_process_starts_for_a_file_on_a_stalled_disk() {
+    let away = Path::new("/Volumes/Away/away.png");
+    let (fs, clock) = (FakeFs::new(), ManualClock::new(1_000_000));
+    fs.put(away, 2);
+    let mut p = pictures(&[]);
+    let maker = p.studio.maker();
+    p.r = rig_with(
+        vec![video(1, Some(away))],
+        |c| c,
+        |c| {
+            c.still = Some(maker);
+            c.picture_probe = Some(probe);
+            c.clock = clock.clock();
+            c.watch = WatchConfig {
+                fs: Arc::new(fs.clone()),
+                period: Duration::from_millis(1),
+                mode: WatchMode::Thread,
+                clock: clock.clock(),
+                ..WatchConfig::default()
+            };
+        },
+    );
+    p.r.s.settle_media();
+    let mut g = p.view(1);
+    let hang = fs.hang(away);
+    assert!(fs.wait_hanging(away, Duration::from_secs(30)));
+    p.r.s.tick();
+    clock.advance(10_000);
+    p.r.s.tick();
+    assert_eq!(p.r.s.control().abandoned_watchers(), 1);
+    assert_eq!(p.whole(&mut g, 1, None), Err(ErrorCode::Io));
+    assert!(p.studio.made().is_empty(), "no process");
+    hang.release();
+}
+
+/// A read that failed for a moment looks like a file that gives none: it is tried again, less and
+/// less often.
+#[test]
+fn a_file_that_gave_no_picture_is_tried_again_later() {
+    let mut p = pictures(&["?.png"]);
+    let mut g = p.view(1);
+    let none = Err(ErrorCode::Unsupported);
+    assert_eq!(p.whole(&mut g, 1, None), none);
+    for (after, made) in [(29_000, 1), (1000, 2), (59_000, 2), (1000, 3)] {
+        p.r.wait(after);
+        assert_eq!(p.whole(&mut g, 1, None), none);
+        assert_eq!(p.studio.made().len(), made);
+    }
+    // The same file to the catalog, readable now.
+    std::fs::write(p.files.path().join("?.png"), "a").unwrap();
+    p.r.wait(120_000);
+    assert_eq!(p.whole(&mut g, 1, None).unwrap().unwrap().1, b'a');
 }
 
 /// A disk that never answers: the wait ends, nothing else waits for it, and after a few such

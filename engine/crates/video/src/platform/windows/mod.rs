@@ -119,7 +119,10 @@ pub fn run(args: Vec<String>) -> ExitCode {
             super::print_probe(&probe::probe(std::path::Path::new(path)))
         }
         [flag, kind, path, side @ ..] if flag == "--frame" => {
-            give_way();
+            // Made for another computer. Without a side it is this one's own app that waits for it.
+            if !side.is_empty() {
+                give_way();
+            }
             first_frame::write::<media::Movie>(kind, path, side, end_now)
         }
         #[cfg(feature = "test-support")]
