@@ -197,7 +197,7 @@ impl CueEngine {
     }
 
     /// The group's action has started on `at`: start its children per its mode. If none ends up
-    /// busy (no children, all broken, chain limit), the action completes at once. A child that is
+    /// busy (no children, all broken, cut), the action completes at once. A child that is
     /// broken when the group gets to it is skipped and does not keep the group from
     /// auto-following (QLab 5); only a child that breaks while it runs does (`child_left`).
     pub(super) fn start_children(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
@@ -332,8 +332,8 @@ impl CueEngine {
     /// Starts the playlist's next child on `at` (its first when nothing has played yet); a
     /// devamped playlist starts none, so it completes with its current child. Broken
     /// children are skipped; after the last child a looping playlist starts a new pass (shuffled
-    /// afresh). Stops trying after a pass in which nothing could start, or when the chain budget
-    /// is spent, so a playlist of broken or zero-length children cannot spin.
+    /// afresh). Stops trying after a pass in which nothing could start, or when it is cut
+    /// as a cycle is, so a playlist of broken or zero-length children cannot spin.
     fn playlist_next(&mut self, group: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(CueKind::Group {
@@ -359,11 +359,6 @@ impl CueEngine {
         let mut playing = None;
         while attempts > 0 {
             attempts -= 1;
-            // Leave a few starts for the group's own continue (see `PLAYLIST_RESERVE`).
-            if cx.budget <= super::PLAYLIST_RESERVE {
-                cx.warn_cut(group, cx.limit);
-                break;
-            }
             let next = match state.as_mut() {
                 None => None,
                 Some(p) if p.order.is_empty() => {
@@ -434,9 +429,6 @@ impl CueEngine {
             }
             // Mark it passed, so the next attempt moves on from it.
             p.current = Some((child, u64::MAX));
-            if cx.budget == 0 {
-                break;
-            }
         }
         if let Some(p) = state.as_mut() {
             p.current = playing;
@@ -454,7 +446,7 @@ impl CueEngine {
     /// pass's order is followed (a new pass after its end, as usual; "previous" from its first
     /// child wraps to its last with loop, and stops the group without). A paused playlist
     /// resumes on the new child. The new child's
-    /// start is charged to the chain budget like any playlist move.
+    /// start counts as any does.
     pub(super) fn playlist_skip(&mut self, group: CueId, back: bool, at: SampleTime, cx: &mut Ctx) {
         let state = self.state(group);
         let ws = cx.ws;
@@ -480,11 +472,6 @@ impl CueEngine {
             }
             _ => return cx.warn(EngineWarning::TriggerIgnored { cue: group, state }),
         };
-        // The child playing is stopped only if the next one can be started (see
-        // `PLAYLIST_RESERVE`), so a cut chain leaves the playlist as it was.
-        if !self.budget_left(cx) || cx.budget <= super::PLAYLIST_RESERVE {
-            return cx.warn_cut(group, cx.limit);
-        }
         let loop_ = *loop_;
         // Children a start would refuse at once (static problems, disarmed, broken): going back
         // passes over them, as going forward does.
@@ -827,7 +814,7 @@ impl CueEngine {
     /// one a looping playlist wraps to its first child and keeps going until stopped (Q4), a
     /// non-looping one ends. The group itself does not run, so it fires no continue of its own.
     /// Children a start refuses (broken at run time and not reset) are passed over, at most one
-    /// round of them per call; each start is charged to the chain budget like any continue.
+    /// round of them per call.
     fn follow_through(&mut self, group: CueId, cue: CueId, at: SampleTime, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(CueKind::Group {
@@ -849,7 +836,7 @@ impl CueEngine {
                 continue;
             }
             self.start(next.id, at, self.route_of(cue), cx);
-            if matches!(self.slots.get(&next.id), Some(Slot::Active(_))) || cx.budget == 0 {
+            if matches!(self.slots.get(&next.id), Some(Slot::Active(_))) {
                 return;
             }
         }
@@ -1203,6 +1190,7 @@ impl CueEngine {
             } else {
                 vec![(first, 0)]
             };
+            self.slots.look(cues.len());
             for (id, start) in cues {
                 let time = time - self.seconds(start);
                 if !done.insert(id) {

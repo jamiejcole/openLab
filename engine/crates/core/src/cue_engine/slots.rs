@@ -28,6 +28,8 @@ pub(super) struct Slots {
     changes: Vec<CueId>,
     /// How many of them somebody has seen ([`Self::mark`]).
     marked: usize,
+    /// How many times a runtime has been touched in this call, what was only looked at counting less.
+    touched: usize,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,11 +80,13 @@ impl Slots {
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (&CueId, &mut Slot)> {
         self.stale.extend(self.map.keys());
         self.changes.extend(self.map.keys());
+        self.look(self.map.len());
         self.map.iter_mut()
     }
 
     /// Notes that something kept of `cue` beside its runtime has changed, or that may.
     pub fn note(&mut self, cue: CueId) {
+        self.touched = self.touched.saturating_add(1);
         self.stale.insert(cue);
         // One entry for changes in a row, but for those after a mark.
         if self.changes.len() == self.marked || self.changes.last() != Some(&cue) {
@@ -99,6 +103,21 @@ impl Slots {
     /// The changes from the `from`th on.
     pub fn changes(&self, from: usize) -> &[CueId] {
         self.changes.get(from..).unwrap_or_default()
+    }
+
+    pub fn touched(&self) -> usize {
+        self.touched
+    }
+
+    /// `cues` have been looked at: an eighth of the work of touching them.
+    pub fn look(&mut self, cues: usize) {
+        self.touched = self.touched.saturating_add(cues / 8);
+    }
+
+    /// A new call begins.
+    pub fn new_call(&mut self) {
+        self.touched = 0;
+        self.forget_changes();
     }
 
     pub fn forget_changes(&mut self) {

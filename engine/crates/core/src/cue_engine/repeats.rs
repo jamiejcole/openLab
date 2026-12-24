@@ -1,18 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Cues that act on many cues at once: a control cue or Fade aimed at a list, a cart or a group, a
-//! Load, "stop others" and "duck others". The chain limit bounds how many cues start at one sample,
-//! not what each does: a Pause of a list of 10,000 cues in a cycle would take half a minute.
-//!
-//! How much one GO does is never the limit, or a big show would lose a stop. What tells a cycle with
-//! no waits is that its cues come round again on the same sample. So each cue has a number of turns on
-//! a sample ([`turns_for`]), by what its own dearest turn there touched and nothing other cues did. A
-//! cue that acts on many and has had them shows that there is a cycle; from then on the starts of cues
-//! that have had theirs are cut at that sample. Neither this nor the chain limit cuts one that would
-//! still stop or pause something: what it silences was started by one that is cut.
-//!
-//! A second act of a kind on one target in a call looks only at what has changed since the last one,
-//! so thousands of cues that stop one list cost little more than the first.
+//! Load, "stop others" and "duck others". A second act of a kind on one target in a call looks only at
+//! what has changed since the last one, so thousands of cues that stop one list cost little more than
+//! the first. And how often each cue has started, by which `queue.rs` tells a cycle.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
@@ -24,12 +15,6 @@ use super::operations::StartPath;
 use super::run::Slot;
 use super::time::SampleTime;
 use super::{Ctx, CueEngine};
-
-/// The turns on one sample of a cue that touches `cues` cues: many where a turn costs little, as a
-/// chain may well start one shared cue over and over, and four of one that touches thousands.
-fn turns_for(cues: usize) -> usize {
-    (12_000 / cues.max(1)).clamp(4, 250)
-}
 
 /// An act that does nothing where it has been done already.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -70,25 +55,13 @@ struct Members {
     order: Vec<CueId>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Turns {
-    at: SampleTime,
-    had: usize,
-    /// The most cues one of them touched.
-    dearest: usize,
-}
-
 /// What has been done at the sample under way.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Repeats {
-    /// The turns of each cue, on the last sample it had one.
-    turns: BTreeMap<CueId, Turns>,
-    /// The sample on which a cue that acts on many has had its turns.
-    cycle: Option<SampleTime>,
-    /// The cues let past the chain limit at the sample of the last call.
-    past: BTreeSet<CueId>,
-    /// The sample at which a cut was told.
-    told: Option<SampleTime>,
+    /// How often each cue has started since the engine was last up to date.
+    turns: BTreeMap<CueId, usize>,
+    /// The cues told to be cut since.
+    told: BTreeSet<CueId>,
     /// The rest is of one call.
     acts: BTreeMap<(Act, CueId), Done>,
     loads: BTreeMap<CueId, Loaded>,
@@ -96,27 +69,32 @@ pub(super) struct Repeats {
     spans: BTreeMap<CueId, Option<SampleTime>>,
     /// The cues with a runtime in what Fades are aimed at.
     members: BTreeMap<CueId, Members>,
-    /// How many cues groups and lists hold.
-    sizes: BTreeMap<CueId, usize>,
     /// The cue playing in the show that an audition's act on a target leaves alone.
     in_show: BTreeMap<CueId, Option<CueId>>,
 }
 
 impl Repeats {
-    /// A new call begins; `same`: at the sample of the last one.
-    pub(super) fn new_call(&mut self, same: bool) {
-        let turns = std::mem::take(&mut self.turns);
+    pub(super) fn new_call(&mut self) {
         *self = Self {
-            turns: if same { turns } else { BTreeMap::new() },
-            cycle: self.cycle.filter(|_| same),
-            told: self.told.filter(|_| same),
-            past: if same {
-                std::mem::take(&mut self.past)
-            } else {
-                BTreeSet::new()
-            },
+            turns: std::mem::take(&mut self.turns),
+            told: std::mem::take(&mut self.told),
             ..Self::default()
         };
+    }
+
+    /// The engine is up to date and its clock has moved on.
+    pub(super) fn new_chain(&mut self) {
+        self.turns.clear();
+        self.told.clear();
+    }
+
+    pub(super) fn count_turn(&mut self, cue: CueId) {
+        let turns = self.turns.entry(cue).or_default();
+        *turns = turns.saturating_add(1);
+    }
+
+    pub(super) fn turns_of(&self, cue: CueId) -> usize {
+        self.turns.get(&cue).copied().unwrap_or(0)
     }
 
     /// What a cue's box, a length or a problem has changed.
@@ -125,133 +103,40 @@ impl Repeats {
         self.spans.clear();
     }
 
-    /// Whether a cut is still to be told at `now`; it counts as told from here on.
-    pub(super) fn tell(&mut self, now: SampleTime) -> bool {
-        self.told.replace(now) != Some(now)
+    /// Whether the cut of `cue` is still to be told; it counts as told from here on.
+    pub(super) fn tell(&mut self, cue: CueId) -> bool {
+        self.told.insert(cue)
     }
 }
 
 impl CueEngine {
-    // ----- cycles -----
-
-    /// Counts a start of `cue` on `at`.
-    pub(super) fn count_turn(&mut self, cue: &Cue, at: SampleTime, ws: &Workspace) {
-        let touched = self.touches(cue, ws);
-        let turns = self.repeats.turns.entry(cue.id).or_insert(Turns {
-            at,
-            had: 0,
-            dearest: 0,
-        });
-        if turns.at != at {
-            (turns.at, turns.had, turns.dearest) = (at, 0, 0);
-        }
-        turns.had = turns.had.saturating_add(1);
-        turns.dearest = turns.dearest.max(touched);
-    }
-
-    /// Whether `cue`, a Start or Load of `list` that has started, has had its turns: also once it has
-    /// had one for each cue of the list, as no GO of a chain is left to make then.
-    pub(super) fn had_its_turns(&mut self, cue: CueId, list: &CueList) -> bool {
-        let cues = self.size_of(Target::List(list)).max(4);
-        (self.repeats.turns.get(&cue)).is_some_and(|t| t.had > turns_for(t.dearest).min(cues))
-    }
-
-    /// Whether the start of `cue` on `at` is one more lap of a cycle that acts on many cues, and is
-    /// cut; told once a sample.
-    pub(super) fn comes_round(&mut self, cue: &Cue, at: SampleTime, cx: &mut Ctx) -> bool {
-        let had = match self.repeats.turns.get(&cue.id) {
-            Some(t) if t.at == at && t.had >= turns_for(t.dearest) => t.had,
-            _ => return false,
-        };
-        if self.acts_on_many(cue, cx.ws) {
-            self.repeats.cycle = Some(at);
-        }
-        if self.repeats.cycle != Some(at) || self.would_silence(cue, cx.ws) {
-            return false;
-        }
-        if self.repeats.tell(self.last_now) {
-            cx.warn_cut(cue.id, had);
-        }
-        true
-    }
-
-    /// Not a Start of a list: how many of those a sample may have is limited (`list_target.rs`).
-    fn acts_on_many(&self, cue: &Cue, ws: &Workspace) -> bool {
-        if cue.fade_and_stop_others.enabled || cue.duck_others.enabled {
-            return true;
-        }
-        let target = self.target_of(cue, ws);
-        match &cue.kind {
-            CueKind::Load { .. } => true,
-            CueKind::Start { .. } => {
-                matches!(target, Some(Target::Cue(c)) if !c.children().is_empty())
-            }
-            CueKind::Stop { .. }
-            | CueKind::Pause { .. }
-            | CueKind::Reset { .. }
-            | CueKind::Fade { .. } => target.is_some_and(|t| t.holds_cues()),
-            _ => false,
-        }
-    }
-
-    /// Whether `cue` starts though the chain limit is spent, as it would silence something: once a
-    /// sample, which is enough, since nothing starts any more that it would have to silence again.
-    pub(super) fn may_pass_the_limit(&mut self, cue: &Cue, ws: &Workspace) -> bool {
-        self.would_silence(cue, ws) && self.repeats.past.insert(cue.id)
-    }
+    // ----- what must not be cut -----
 
     fn target_of<'w>(&self, cue: &Cue, ws: &'w Workspace) -> Option<Target<'w>> {
         self.acts_on(cue).and_then(|t| self.target_in(ws, t))
     }
 
-    /// The most cues a turn of `cue` can touch now: no more than its target holds, nor than run.
-    fn touches(&mut self, cue: &Cue, ws: &Workspace) -> usize {
-        let others = match cue.fade_and_stop_others.enabled || cue.duck_others.enabled {
-            true => self.slots.len(),
-            false => 0,
-        };
-        let target = self.target_of(cue, ws);
-        let own = match (&cue.kind, target) {
-            // Goes through the sequence of its target, and what is in it.
-            (CueKind::Load { .. }, Some(target)) => {
-                let loaded = self.repeats.loads.get(&target.id());
-                let loaded = loaded.map_or(0, |l| l.cues.len());
-                loaded.max(self.size_of(target))
-            }
-            // A GO reads its list.
-            (CueKind::Start { .. }, Some(target @ Target::List(_))) => self.size_of(target),
-            (
-                CueKind::Start { .. }
-                | CueKind::Stop { .. }
-                | CueKind::Pause { .. }
-                | CueKind::Reset { .. }
-                | CueKind::Fade { .. },
-                Some(target),
-            ) if target.holds_cues() => self.size_of(target).min(self.slots.len()),
-            _ => 1,
-        };
-        others.max(own)
-    }
-
-    fn size_of(&mut self, target: Target) -> usize {
-        if let Some(size) = self.repeats.sizes.get(&target.id()) {
-            return *size;
-        }
-        let size = match target {
-            Target::Cue(cue) => crate::tree::descendants(cue.children()).count(),
-            Target::List(list) => crate::tree::descendants(&list.cues).count(),
-        };
-        self.repeats.sizes.insert(target.id(), size);
-        size
-    }
-
     /// Whether the act of `cue` would stop, fade out or pause something now.
-    fn would_silence(&self, cue: &Cue, ws: &Workspace) -> bool {
+    pub(super) fn would_silence(&self, cue: &Cue, ws: &Workspace) -> bool {
         // Else its act is skipped.
         if !self.is_armed(cue) || self.has_problems(cue.id) {
             return false;
         }
-        if cue.fade_and_stop_others.enabled && !self.others_of(cue, ws).is_empty() {
+        // One that starts something itself, over the others it stops, is a part of the cycle like any:
+        // two such would go on silencing each other.
+        let starts = matches!(
+            cue.kind,
+            CueKind::Audio { .. }
+                | CueKind::Mic { .. }
+                | CueKind::Video { .. }
+                | CueKind::Text { .. }
+                | CueKind::Timecode { .. }
+                | CueKind::Group { .. }
+                | CueKind::Start { .. }
+                | CueKind::Load { .. }
+                | CueKind::Devamp { .. }
+        );
+        if !starts && cue.fade_and_stop_others.enabled && !self.others_of(cue, ws).is_empty() {
             return true;
         }
         let Some(target) = self.target_of(cue, ws) else {
@@ -283,7 +168,7 @@ impl CueEngine {
     }
 
     /// Whether a start of `list` by `by` stops what plays there in place of a GO.
-    pub(super) fn list_start_silences(&self, by: CueId, list: &CueList, ws: &Workspace) -> bool {
+    fn list_start_silences(&self, by: CueId, list: &CueList, ws: &Workspace) -> bool {
         let option = list.settings.second_trigger.effective(&CueKind::Memo);
         matches!(
             option,
@@ -381,7 +266,11 @@ impl CueEngine {
     /// What is inside `cue` for an `act` on it to look at, parents before children.
     pub(super) fn inside_for(&mut self, act: Act, cue: CueId, cx: &Ctx) -> Vec<CueId> {
         match self.act_again(act, cue, None, cx.ws) {
-            None => self.inside(cue, cx),
+            None => {
+                let inside = self.inside(cue, cx);
+                self.slots.look(inside.len());
+                inside
+            }
             Some(changed) => self.in_group(cue, changed),
         }
     }

@@ -323,6 +323,8 @@ impl CueEngine {
     /// duck where it was), so a duck coming off never brings up a sound that is going away.
     pub(super) fn apply_ducks(&mut self, at: SampleTime, frames: SampleTime, cx: &mut Ctx) {
         let scopes = self.duck_scopes(cx);
+        let voices = self.slots.len();
+        self.slots.look(voices.saturating_mul(scopes.len().max(1)));
         let limits = cx.ws.settings.limits();
         let cap = level::db_to_gain(limits.max_db);
         let rate = self.config.sample_rate().get();
@@ -403,6 +405,7 @@ impl CueEngine {
         let settings = model.fade_and_stop_others;
         self.warn_others_in_show(cue, settings.scope, cx);
         let targets = self.others_of(model, ws);
+        self.slots.look(self.slots.len());
         if let Some((list, around)) = self.place_of(ws, cue)
             && let Some((act, whom)) = Self::others_act(ws, settings.scope, list, &around)
         {

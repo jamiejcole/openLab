@@ -193,8 +193,10 @@ impl DocCx<'_> {
             let silences = output_chains::silences(&input);
             let (room, auditions) = (self.eng.cart_room(), self.eng.audition_cart_room());
             self.doc.model.set_cart_room(room, auditions);
+            self.doc.model.set_guest(self.doc.guest_acts);
             let actions = self.doc.model.handle(input, now);
             self.observe_list_acts();
+            self.observe_cart_load();
             let unsignalled = self.doc.model.engine().unsignalled_model_changes();
             if unsignalled > self.doc.seen_unsignalled {
                 self.doc.seen_unsignalled = unsignalled;
@@ -289,7 +291,6 @@ impl DocCx<'_> {
                             &mut self.doc.active_list,
                             self.doc.model.engine(),
                             action,
-                            self.doc.guest_acts,
                         );
                     }
                     changes.push(change);
@@ -546,21 +547,16 @@ fn set_armed(ws: &mut Workspace, cue: CueId, armed: bool) -> bool {
 /// Whether a playhead's move makes its list the one GO acts on, and makes it so: only a move the
 /// operator made does, or a GoTo cue of the list the operator is on. A trigger, a reset, an edit
 /// or the first report of a list never takes GO away from it. Nor does a move by a person at
-/// another computer (`guest`): the operator here, and what is wired to this computer, stay on
+/// another computer: the operator here, and what is wired to this computer, stay on
 /// their list.
-fn follow_active(
-    active: &mut Option<CueListId>,
-    engine: &CueEngine,
-    action: &Action,
-    guest: bool,
-) -> bool {
+fn follow_active(active: &mut Option<CueListId>, engine: &CueEngine, action: &Action) -> bool {
     let Action::PlayheadChanged { list, .. } = action else {
         return false;
     };
     let follows = match engine.playhead_move(*list) {
-        Some(PlayheadMove::Operator) => !guest,
+        Some(PlayheadMove::Operator) => true,
         Some(PlayheadMove::GoTo(from)) => from.is_some() && from == *active,
-        None => false,
+        Some(PlayheadMove::Guest) | None => false,
     };
     if follows {
         *active = Some(*list);

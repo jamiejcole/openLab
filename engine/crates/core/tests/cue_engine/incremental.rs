@@ -552,7 +552,7 @@ fn an_edit_costs_what_it_touched() {
         vec![CueProblem::TargetMissing { target: id(1500) }]
     );
     assert_eq!(twin.inc.model_syncs(), twin.full.model_syncs());
-    // The chain limit, the playhead and the cues present were followed without
+    // The playhead and the cues present were followed without
     // walking the show (the full rebuild walks it on every edit).
     // (300 was moved to after 1,100.)
     twin.edit(Command::RemoveCue { id: id(300) });
@@ -561,7 +561,7 @@ fn an_edit_costs_what_it_touched() {
     assert!(twin.full.whole_show_passes() >= passes.1 + 9);
 }
 
-// ----- playheads, the chain limit and group visits followed from footprints -----
+// ----- playheads and group visits followed from footprints -----
 
 use ContinueMode::{AutoContinue as AC, AutoFollow as AF};
 
@@ -811,47 +811,6 @@ fn a_cue_moved_into_the_group_just_before_it_enters_it() {
     });
     go(&mut twin, 300);
     assert_eq!(twin.playhead(), Some(id(2)));
-}
-
-#[test]
-fn the_chain_limit_follows_cues_added_and_removed_by_footprint() {
-    // Cue 1 starts cue 2, which starts cue 1: a cycle, cut at the chain limit (the cue count
-    // plus a margin). The count follows each edit from its footprint.
-    let start = |n: u128, target: u128| {
-        timed(
-            cue(
-                n,
-                CueKind::Start {
-                    target: Some(id(target)),
-                },
-            ),
-            AC,
-        )
-    };
-    let mut twin = Twin::new(vec![start(1, 2), start(2, 1)]);
-    let limit = |actions: &[Action]| {
-        actions.iter().find_map(|a| match a {
-            Action::Warning(EngineWarning::ChainLimit { limit, .. }) => Some(*limit),
-            _ => None,
-        })
-    };
-    let first = limit(&go(&mut twin, 100)).unwrap();
-    twin.edit(Command::AddCue {
-        at: at(None, 2),
-        cue: grp(3, GroupMode::Timeline, vec![memo(4), memo(5)]),
-        auto_number: false,
-    });
-    twin.input(Input::SetPlayhead {
-        list: list_id(1),
-        cue: Some(id(1)),
-    });
-    assert_eq!(limit(&go(&mut twin, 1000)), Some(first + 3));
-    twin.edit(Command::RemoveCue { id: id(3) });
-    twin.input(Input::SetPlayhead {
-        list: list_id(1),
-        cue: Some(id(1)),
-    });
-    assert_eq!(limit(&go(&mut twin, 2000)), Some(first));
 }
 
 #[test]

@@ -944,10 +944,9 @@ fn chain_limit_hit(actions: &[Action]) -> bool {
 #[test]
 fn start_cycle_is_cut_within_the_call_and_never_refires() {
     let mut rig = Rig::new(vec![start_cue(1, 2), start_cue(2, 1), memo(3)]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let go = rig.go(0);
     assert!(chain_limit_hit(&go));
-    assert!(starts(&go).len() <= limit);
+    assert!(starts(&go).len() < CHAIN_WORK);
     assert!(rig.engine.next_deadline().is_none());
     for n in [1, 2] {
         assert_eq!(rig.state(n), CueState::Idle);
@@ -1028,35 +1027,34 @@ fn a_cycle_through_audio_feedback_moves_with_the_mixer_clock() {
 #[test]
 fn a_cycle_through_feedback_on_its_own_sample_is_cut() {
     // Regression: a zero-length voice is reported ended on its start
-    // sample, and the binary may hand that report over at the same `now`. The chain budget
-    // spans every call at one sample, so the lap cannot repeat there forever.
+    // sample, and the binary may hand that report over at the same `now`. The work
+    // of every call at one sample counts, so the lap cannot repeat there forever.
     let mut rig = Rig::new(vec![timed(sound(1), 0.0, 0.0, AF), start_cue(2, 1)]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     rig.go(0);
     let mut laps = 0;
     let mut cut = false;
     while rig.state(1) == CueState::Running {
         laps += 1;
         assert!(
-            laps <= limit,
+            laps < CHAIN_WORK / 50,
             "still looping after {laps} end reports at one sample"
         );
         cut |= chain_limit_hit(&rig.ended(0, 1, 0));
     }
     assert!(cut);
     assert!(rig.engine.next_deadline().is_none());
-    // A later sample has a fresh budget.
+    // A later sample starts afresh.
     let go = rig.start(1, 1);
     assert_eq!(voice_starts(&go), vec![(id(1), 1)]);
 }
 
 #[test]
-fn ignored_triggers_do_not_use_up_the_chain_budget_of_their_sample() {
-    // The budget is shared by every call at one `now` (one audio block), so a stuck
+fn ignored_triggers_do_not_cut_a_go_at_their_sample() {
+    // The work of every call at one `now` (one audio block) counts, and a stuck
     // controller key repeating Start on a playing cue must not leave the operator's GO in that
     // block with `GoIgnored { chain_limit }`. Starts of unknown cues cost nothing either.
     let mut rig = Rig::new(vec![sound(1), memo(2), memo(3)]);
-    let limit = CueEngine::chain_limit(&rig.ws);
+    let limit = CHAIN_WORK / 50;
     rig.start(400, 1);
     rig.set_playhead(400, 2);
     for _ in 0..limit + 5 {

@@ -1160,9 +1160,9 @@ pub enum GoIgnoredReason {
     /// The playhead is past the end of the list, or the list is empty.
     NoCue,
     UnknownList,
-    /// The sample's chain budget was already spent (a trigger cycle earlier in the call, or in
-    /// an earlier call at the same `now`), so the cue could not be started: nothing happened (no
-    /// start, no playhead move, no double-GO interval) and the operator can press GO again.
+    /// The cue is one of a trigger cycle that is being cut at this moment, so it could not be
+    /// started: nothing happened (no start, no playhead move, no double-GO interval) and the
+    /// operator can press GO again.
     ChainLimit,
 }
 
@@ -1255,7 +1255,8 @@ pub enum EngineWarning {
         cue: CueId,
         late_by: SampleTime,
     },
-    /// More than `limit` cue starts at one `now` (a trigger cycle): this start was dropped.
+    /// A trigger cycle with no waits is cut: `cue` had started `limit` times at one moment, and this
+    /// start and its later ones are dropped. Told once for each cue.
     ChainLimit {
         cue: CueId,
         limit: usize,

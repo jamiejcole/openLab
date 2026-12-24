@@ -480,11 +480,8 @@ fn starting_each_other(wait: f64) -> Workspace {
     ws
 }
 
-/// "Two lists that start each other": whether the round ends by itself or is cut (each puts the
-/// other's playhead back first), the engine answers on and says that it cut it; a cue in a third
-/// list sounds without a gap, Panic ends the rest, and after Reset All a GO works.
-#[test]
-fn two_lists_that_start_each_other() {
+/// [`starting_each_other`] with no end: each puts the other's playhead back first.
+fn endless() -> Workspace {
     let mut endless = starting_each_other(0.0);
     for (list, other, first) in [(0, effects(), 11), (1, list_id(), 1)] {
         let cues = &mut endless.cue_lists[list].cues;
@@ -494,12 +491,21 @@ fn two_lists_that_start_each_other() {
             at(n + 1, "start", other),
         ];
     }
-    for (ws, is_cut) in [(starting_each_other(0.0), false), (endless, true)] {
+    endless
+}
+
+/// "Two lists that start each other": whether the round ends by itself or is cut (each puts the
+/// other's playhead back first), the engine answers on and says that it cut it; a cue in a third
+/// list sounds without a gap, Panic ends the rest, and after Reset All a GO works.
+#[test]
+fn two_lists_that_start_each_other() {
+    for (ws, is_cut) in [(starting_each_other(0.0), false), (endless(), true)] {
         let mut s = show(ws);
         start(&mut s, 31);
         s.run(800);
         s.take_outbound();
         go(&mut s);
+        s.run(BLOCK);
         let cut = |m: &[ServerMessage]| {
             let is = |w: &_| matches!(w, openlab_core::protocol::WireWarning::ChainLimit { .. });
             warnings(m).iter().any(is)
@@ -514,6 +520,50 @@ fn two_lists_that_start_each_other() {
         s.transport(TransportAction::ResetAll);
         start(&mut s, 31);
         assert_eq!(state(&s, 31), RUNS);
+    }
+}
+
+/// A GO on another list while that round goes on waits its turn: until then its playhead and what
+/// stands by are as before, and it starts its cue as soon as the round is cut, with no sound asked for
+/// late. A Stop All or a Panic instead acts at once and takes the round and the GO with it.
+#[test]
+fn a_go_in_the_middle_of_a_round_waits_and_a_stop_does_not() {
+    let third = CueListId(Uuid::from_u128(952));
+    for stop in [
+        None,
+        Some(TransportAction::StopAll),
+        Some(TransportAction::HardStopAll),
+        Some(TransportAction::Panic),
+        Some(TransportAction::ResetAll),
+    ] {
+        let mut ws = endless();
+        ws.settings.panic_duration = 0.0;
+        let mut s = show(ws);
+        go(&mut s);
+        assert!(s.control().is_behind());
+        assert_eq!(s.control().wait_hint(), std::time::Duration::ZERO);
+        go_on(&mut s, third);
+        assert!(s.control().is_behind());
+        states(&s, &[(31, IDLE)]);
+        assert_eq!(playhead(&s, third), Some(id(31)));
+        assert_eq!(logged(&s, "GO, after what is still starting"), 1);
+        let Some(stop) = stop else {
+            // The next block has all of it.
+            s.run(3 * BLOCK);
+            assert!(!s.control().is_behind());
+            states(&s, &[(31, RUNS)]);
+            assert_eq!(playhead(&s, third), None);
+            let first = first_nonzero(&s.channel(1)).unwrap() as u64;
+            assert!(first <= 2 * BLOCK, "{first}");
+            continue;
+        };
+        s.transport(stop.clone());
+        assert!(!s.control().is_behind(), "{stop:?}");
+        s.run(800);
+        assert!(s.control().is_idle(), "{stop:?}");
+        assert_eq!(first_nonzero(&s.channel(1)), None, "{stop:?}");
+        go_on(&mut s, third);
+        states(&s, &[(31, RUNS)]);
     }
 }
 

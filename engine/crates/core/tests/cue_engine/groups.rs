@@ -1792,13 +1792,11 @@ fn deepest_nesting_starts_on_one_sample() {
 }
 
 #[test]
-fn looping_playlist_of_instant_children_is_cut_at_the_chain_limit() {
+fn looping_playlist_of_instant_children_is_cut() {
     let p = grp(1, playlist(true, false), vec![memo(10), memo(11)]);
     let mut rig = Rig::new(vec![p, memo(2)]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let go = rig.go(0);
-    // The playlist leaves a reserve of starts for what follows the group.
-    assert_eq!(starts(&go).len(), limit - 8);
+    assert!(starts(&go).len() < CHAIN_WORK);
     assert!(
         warnings(&go)
             .iter()
@@ -1813,11 +1811,10 @@ fn looping_playlist_of_instant_children_is_cut_at_the_chain_limit() {
 fn looping_playlist_of_zero_length_sounds_is_cut_across_feedback_calls_at_one_sample() {
     // Regression: each lap needs the mixer's end report, and a voice that
     // ends on its start sample (loaded past its file's end) is reported on that same sample. The
-    // binary hands such reports over one call each, all at one `now`; with a fresh chain budget
-    // per call the playlist went round forever there and the control thread never got past it.
+    // binary hands such reports over one call each, all at one `now`; if each call
+    // counted for itself the playlist went round forever there and the control thread never got past it.
     let p = grp(1, playlist(true, false), vec![sound(10)]);
     let mut rig = Rig::new(vec![p, memo(2)]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let go = rig.go(0);
     assert_eq!(voice_starts(&go).len(), 1);
     let mut laps = 0;
@@ -1825,7 +1822,7 @@ fn looping_playlist_of_zero_length_sounds_is_cut_across_feedback_calls_at_one_sa
     while rig.state(10) == CueState::Running {
         laps += 1;
         assert!(
-            laps <= limit,
+            laps < CHAIN_WORK / 50,
             "still looping after {laps} end reports at one sample"
         );
         let ended = rig.ended(0, 10, 0);
@@ -1836,15 +1833,15 @@ fn looping_playlist_of_zero_length_sounds_is_cut_across_feedback_calls_at_one_sa
     assert!(cut, "cut with a ChainLimit warning");
     assert_eq!(rig.state(1), CueState::Idle, "the group completed");
     assert!(rig.engine.next_deadline().is_none());
-    // The budget is per sample: the next one has a fresh one.
+    // The next sample starts afresh.
     let again = rig.start(1, 1);
     assert_eq!(voice_starts(&again), vec![(id(10), 1, 0)]);
 }
 
 #[test]
 fn a_cut_looping_playlist_still_starts_the_cue_after_its_group() {
-    // Regression: the zero-length loop used up the call's whole budget, so the group's
-    // own continue (the cue after the group) was dropped with ChainLimit.
+    // Regression: the group's own continue (the cue after the group) was dropped with the
+    // zero-length loop.
     let mut p = grp(1, playlist(true, false), vec![memo(10), memo(11)]);
     p.continue_mode = AF;
     let sound_after = memo(2);
@@ -1865,7 +1862,7 @@ fn a_cut_looping_playlist_still_starts_the_cue_after_its_group() {
 }
 
 #[test]
-fn chain_limit_counts_starts_inside_groups() {
+fn a_cycle_through_a_group_is_cut() {
     // The group's auto-follow reaches a duplicate of its own id: a cycle of 4 starts per round.
     let g = timed(
         grp(1, TIMELINE, vec![memo(10), memo(11), memo(12)]),
@@ -1875,9 +1872,8 @@ fn chain_limit_counts_starts_inside_groups() {
     );
     let dup = memo(1);
     let mut rig = Rig::new(vec![g, dup]);
-    let limit = CueEngine::chain_limit(&rig.ws);
     let go = rig.go(0);
-    assert_eq!(starts(&go).len(), limit);
+    assert!(starts(&go).len() < CHAIN_WORK);
     assert!(
         warnings(&go)
             .iter()

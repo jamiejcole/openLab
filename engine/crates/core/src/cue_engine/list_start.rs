@@ -29,7 +29,6 @@ pub const MAX_CART_LOADS: usize = 64;
 impl CueEngine {
     /// A start of the list or cart itself. `room`: the most cues a cart may load now.
     pub(super) fn start_list(&mut self, list: CueListId, room: usize, cx: &mut Ctx) {
-        self.cart_left = 0;
         let Some(model) = cx.ws.cue_lists.iter().find(|l| l.id == list) else {
             return cx.warn(EngineWarning::UnknownList { list });
         };
@@ -38,7 +37,13 @@ impl CueEngine {
         }
         // A load plays nothing, so it has no others to stop or duck.
         if !self.list_second_trigger_by(None, model, cx.now, cx) && self.is_list_armed(model) {
-            (_, self.cart_left) = self.load_cart(model, room, 0.0, Route::Show, cx);
+            // It may have waited: others can have taken the room since.
+            let room = match self.pressed {
+                Some(_) => room.min(self.cart_room.room),
+                None => room,
+            };
+            let (_, left) = self.load_cart(model, room, 0.0, Route::Show, cx);
+            self.cart_left = (left > 0).then_some((list, left));
         }
     }
 
@@ -134,10 +139,11 @@ impl CueEngine {
     /// trigger on the same key or the same second.
     pub(super) fn list_double_go(&self, list: CueListId, cx: &Ctx) -> bool {
         let interval = cx.secs(cx.ws.settings.min_go_interval, &self.config);
+        let now = self.pressed(cx);
         self.playheads
             .get(&list)
             .and_then(|p| p.last_go)
-            .is_some_and(|last| cx.now >= last && cx.now - last < interval)
+            .is_some_and(|last| now >= last && now - last < interval)
     }
 
     /// Whether a cue of the list is active as a cue's second trigger counts it: not broken, not
@@ -333,8 +339,8 @@ impl CueEngine {
             .map(|c| (c.cart_position, c.id))
     }
 
-    /// How many cues the last start of a cart left unloaded for want of room.
-    pub fn cart_cues_not_loaded(&self) -> usize {
+    /// The cart started in the last call that had cues left unloaded for want of room, and how many.
+    pub fn cart_cues_not_loaded(&self) -> Option<(CueListId, usize)> {
         self.cart_left
     }
 }

@@ -52,8 +52,7 @@
 //!   pre-waiting first, and a child started on its own no longer makes its group run (Groups,
 //!   "A child started on its own"; QLab check G4).
 //! - A running group has a busy child (Groups, "Its action").
-//! - Chain bound: the calls at one `now` start at most `chain_limit` cues between them, and one more
-//!   for each cue that would still silence something (Chains
+//! - Chain bound: the calls at one `now` do at most so much between them (Chains
 //!   and the chain bound).
 //! - Commands for one voice never go backwards in time, and none is dated outside the call's
 //!   window `now ..= now + lookahead - 1` (Deadlines, lookahead and late ticks).
@@ -70,7 +69,7 @@
 //! - A picture held at its end keeps its cue active, with that run, until it is stopped.
 //! - A second trigger on an active cue does what its option says (Second trigger): `nothing`
 //!   never restarts it (rule 1 / GO and double-GO), stop leaves it inactive, panic fades it out,
-//!   restart starts it again (or is cut at the chain limit), devamp and play next/previous do
+//!   restart starts it again (or is cut as a cycle), devamp and play next/previous do
 //!   not restart it, and play next on a playlist that does not loop never goes round to an
 //!   earlier child; a release that is not a second trigger does nothing at all. A cue fading
 //!   out in a panic is not active for the rule.
@@ -1713,7 +1712,7 @@ struct Run {
     seen: BTreeSet<CueId>,
     /// The latest sample a command was sent for, per voice (run id), across calls.
     last_at: BTreeMap<RunId, SampleTime>,
-    /// Cue starts at one `now` so far, across calls, and the largest chain limit then:
+    /// Cue starts at one `now` so far, across calls, and the most there may be:
     /// `(now, starts, limit)`.
     starts_at: (SampleTime, usize, usize),
     input: Input,
@@ -1870,12 +1869,12 @@ impl Run {
         let mut engine = self.engine.clone();
         for (run, ring) in self.sim.rings.iter().filter(|(_, r)| r.preview) {
             let (cue, run, at) = (ring.cue, *run, self.now);
-            engine.handle(&self.ws, Input::TailEnded { cue, run, at }, at);
+            handle_all(&mut engine, &self.ws, Input::TailEnded { cue, run, at }, at);
         }
         for (run, cue) in &self.sim.ended {
             if run.0 >= PREVIEW_RUN_BASE && engine.lets_ring(*run) {
                 let (cue, run, at) = (*cue, *run, self.now);
-                engine.handle(&self.ws, Input::TailEnded { cue, run, at }, at);
+                handle_all(&mut engine, &self.ws, Input::TailEnded { cue, run, at }, at);
             }
         }
         engine.next_deadline()
@@ -2179,10 +2178,8 @@ impl Run {
                 );
             }
         }
-        // Chain bound: across every call at one `now` (against the largest limit the workspace
-        // had at that sample, as edits between those calls can change it).
-        // A cue that still silences something may pass it once.
-        let limit = CueEngine::chain_limit(&self.ws) + self.ws.cues().count();
+        // A cycle is cut: across every call at one `now`.
+        let limit = 2 * CHAIN_WORK;
         if self.starts_at.0 != now {
             self.starts_at = (now, 0, 0);
         }
@@ -2266,7 +2263,7 @@ impl Run {
         prop_assert!(self.sim.errors.is_empty(), "{:?}", self.sim.errors);
         // No call runs away (a cycle is cut by the chain bound).
         prop_assert!(
-            actions.len() <= 5 * CHAIN_MARGIN + 5000,
+            actions.len() <= 2 * CHAIN_WORK,
             "{} actions in one call",
             actions.len()
         );
@@ -2582,7 +2579,7 @@ impl Run {
             }
             let marked = self.engine.next_in_playlist(group);
             let mut copy = self.engine.clone();
-            let actions = copy.handle(&self.ws, Input::Start { cue: group }, self.now);
+            let actions = handle_all(&mut copy, &self.ws, Input::Start { cue: group }, self.now);
             // Only while the group runs: a child started (or faded) after it ended, by a cue its
             // continue started, is not one the playlist played.
             let running = actions
@@ -2628,7 +2625,7 @@ impl Run {
                 // marks comes after the marked one; a mark past that child shows up here. Not
                 // checked: a looping playlist (it wraps), a child with static problems before
                 // the mark (it keeps its timing as the current child although the mark passes
-                // over it), and a start the chain limit cut short.
+                // over it), and a start that was cut.
                 let limited = actions
                     .iter()
                     .any(|a| matches!(a, Action::Warning(EngineWarning::ChainLimit { .. })));
@@ -3712,7 +3709,7 @@ impl Run {
                 _ => false,
             });
             let state = self.engine.state(cue);
-            // A GO that double-GO protection (or the chain limit) ignored never reached the cue.
+            // A GO that double-GO protection (or the cut of a cycle) ignored never reached the cue.
             // Only the operator's GO counts.
             // The operator's GO was ignored when its GoIgnored comes before the cue changed.
             let ignored_at = actions
@@ -3770,7 +3767,7 @@ impl Run {
                     prop_assert!(!restarted, "a panic restarted {}", cue);
                 }
                 SecondTrigger::HardStopAndRestart => {
-                    // Cut at the chain limit, or it has static problems now (its new run keeps
+                    // Cut, or it has static problems now (its new run keeps
                     // the timing without starting, Broken cues), or its run was triggered on
                     // this very sample (at most one restart per sample).
                     let cut_or_broken = actions.iter().any(|a| match a {
@@ -4298,6 +4295,15 @@ effects: Default::default(),
     }
 
     #[test]
+    fn what_waits_for_its_turn_does_what_it_does_all_at_once(
+        cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
+        inputs in prop::collection::vec((any::<u8>(), any::<u8>()), 1..12),
+        work in 1usize..40,
+    ) {
+        queued_or_at_once(&cues, &inputs, work)?;
+    }
+
+    #[test]
     fn lists_aimed_at_each_other_are_bounded_and_stop(
         cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
         inputs in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..20),
@@ -4317,6 +4323,72 @@ fn put_in_last(level: &mut Vec<Cue>, depth: u8, new: Cue) {
         Some(CueKind::Group { children, .. }) if depth > 0 => put_in_last(children, depth - 1, new),
         _ => level.push(new),
     }
+}
+
+/// The same inputs to an engine that does all at once and to one that does `work` a call and is given
+/// the next input while it is behind: the same voices in the same order and the same end, unless one of
+/// them cut a cycle, which goes by how often it has been round.
+fn queued_or_at_once(cues: &[Aimed], inputs: &[(u8, u8)], work: usize) -> Check {
+    let ws = aimed_lists(cues);
+    let all: Vec<CueId> = ws.cues().map(|c| c.id).collect();
+    let mut whole = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
+    whole.handle(&ws, Input::Tick, 0);
+    let mut parts = whole.clone();
+    whole.set_call_work(usize::MAX);
+    parts.set_call_work(work);
+    let (mut at_once, mut queued) = (Vec::new(), Vec::new());
+    // Each with its own workspace, which its Arm and Disarm cues change after each call.
+    let (mut ws_whole, mut ws) = (ws.clone(), ws);
+    for &(what, which) in inputs {
+        let list = list_id(u128::from(which % 3) + 1);
+        let cue = all[usize::from(which) % all.len()];
+        let input = match what % 9 {
+            0..=2 => Input::Go { list },
+            3 | 4 => Input::Start { cue },
+            5 => Input::Load { cue, time: 0.0 },
+            6 => Input::PlayheadNext { list },
+            7 => Input::PlayheadPrevious { list },
+            _ => Input::TriggerReleased { cue },
+        };
+        let out = whole.handle(&ws_whole, input.clone(), 0);
+        follow_arms(&mut whole, &mut ws_whole, &out);
+        at_once.extend(out);
+        let out = parts.handle(&ws, input, 0);
+        follow_arms(&mut parts, &mut ws, &out);
+        queued.extend(out);
+    }
+    while parts.is_behind() {
+        let out = parts.handle(&ws, Input::Tick, 0);
+        follow_arms(&mut parts, &mut ws, &out);
+        queued.extend(out);
+    }
+    let cut = |out: &[Action]| {
+        let cut = |w: &EngineWarning| matches!(w, EngineWarning::ChainLimit { .. });
+        warnings(out).iter().any(cut)
+    };
+    prop_assume!(!cut(&at_once) && !cut(&queued));
+    for cue in &all {
+        prop_assert_eq!(whole.state(*cue), parts.state(*cue));
+    }
+    for list in &ws.cue_lists {
+        prop_assert_eq!(whole.playhead(list.id), parts.playhead(list.id));
+    }
+    prop_assert!(whole.played().eq(parts.played()));
+    let voices = |out: Vec<Action>| {
+        let voice = |a: &Action| {
+            matches!(
+                a,
+                Action::StartVoice { .. }
+                    | Action::StopVoice { .. }
+                    | Action::PauseVoice { .. }
+                    | Action::ResumeVoice { .. }
+                    | Action::PlayheadChanged { .. }
+            )
+        };
+        out.into_iter().filter(voice).collect::<Vec<_>>()
+    };
+    prop_assert_eq!(voices(queued), voices(at_once));
+    Ok(())
 }
 
 /// What an act on one target leaves to the next within a call (`cue_engine/repeats.rs`) changes nothing
@@ -4356,17 +4428,18 @@ fn acts_done_again(shape: &[(u8, u8)], inputs: &[(u8, u8, bool)]) -> Result<(), 
         }
     };
     let mut start = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
-    start.handle(&ws, Input::Tick, 0);
+    handle_all(&mut start, &ws, Input::Tick, 0);
     let all: Vec<CueId> = ws.cues().map(|c| c.id).collect();
     let cues = all
         .iter()
         .copied()
         .map(|cue| Input::Start { cue })
         .collect();
-    start.handle(&ws, Input::Each { inputs: cues }, 1);
+    handle_all(&mut start, &ws, Input::Each { inputs: cues }, 1);
     let (mut one, mut many) = (start.clone(), start);
     let each: Vec<Input> = inputs.iter().map(by_hand).collect();
-    let together = one.handle(
+    let together = handle_all(
+        &mut one,
         &ws,
         Input::Each {
             inputs: each.clone(),
@@ -4375,7 +4448,7 @@ fn acts_done_again(shape: &[(u8, u8)], inputs: &[(u8, u8, bool)]) -> Result<(), 
     );
     let mut apart = Vec::new();
     for input in each {
-        apart.extend(many.handle(&ws, input, 10));
+        apart.extend(handle_all(&mut many, &ws, input, 10));
     }
     let same = |a: &CueEngine, b: &CueEngine| {
         for cue in &all {
@@ -4418,22 +4491,22 @@ fn acts_done_again(shape: &[(u8, u8)], inputs: &[(u8, u8, bool)]) -> Result<(), 
     (list.id, list.cues) = (list_id(3), acts);
     ws.cue_lists.push(list);
     let mut start = CueEngine::new(EngineConfig::new(RATE, 0, 1).unwrap());
-    start.handle(&ws, Input::Tick, 0);
+    handle_all(&mut start, &ws, Input::Tick, 0);
     let cues = all
         .iter()
         .copied()
         .map(|cue| Input::Start { cue })
         .collect();
-    start.handle(&ws, Input::Each { inputs: cues }, 1);
+    handle_all(&mut start, &ws, Input::Each { inputs: cues }, 1);
     let (mut one, mut many) = (start.clone(), start);
     let cues = ids
         .iter()
         .copied()
         .map(|cue| Input::Start { cue })
         .collect();
-    one.handle(&ws, Input::Each { inputs: cues }, 10);
+    handle_all(&mut one, &ws, Input::Each { inputs: cues }, 10);
     for cue in ids {
-        many.handle(&ws, Input::Start { cue }, 10);
+        handle_all(&mut many, &ws, Input::Start { cue }, 10);
     }
     same(&one, &many)
 }
@@ -4592,14 +4665,13 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
             if auditions {
                 // What is due in the show is not the audition's doing.
                 engine.set_cart_room(ROOM, ROOM);
-                all.extend(engine.handle(ws, Input::Tick, now));
+                all.extend(handle_all(engine, ws, Input::Tick, now));
                 follow_arms(engine, ws, &all);
             }
             engine.set_cart_room(ROOM, ROOM);
             let loaded = engine.loaded_count();
-            let out = engine.handle(ws, input.clone(), now);
-            let limit = CueEngine::chain_limit(ws) + ws.cues().count();
-            prop_assert!(engine.list_acts().len() <= 2 * (ws.cue_lists.len() + LIST_MARGIN));
+            let out = handle_all(engine, ws, input.clone(), now);
+            let limit = CHAIN_WORK;
             let started = out.iter().filter(|a| {
                 matches!(
                     a,
@@ -4610,7 +4682,7 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
                 )
             });
             prop_assert!(started.count() <= limit, "{input:?}");
-            prop_assert!(out.len() < 5 * CHAIN_MARGIN + 5000, "{} actions", out.len());
+            prop_assert!(out.len() < 2 * CHAIN_WORK, "{} actions", out.len());
             prop_assert_eq!(engine.unsignalled_model_changes(), 0);
             let carts = engine
                 .list_acts()
@@ -4630,7 +4702,7 @@ fn lists_aimed_at_each_other(cues: &[Aimed], inputs: &[(u8, u8, u8)]) -> Check {
             all.extend(out);
             if let Some(over) = stops {
                 now = over;
-                let after = engine.handle(ws, Input::Tick, now);
+                let after = handle_all(engine, ws, Input::Tick, now);
                 let begun = after.iter().find(|a| {
                     matches!(
                         a,
@@ -4732,12 +4804,15 @@ struct Lockstep {
     marked: BTreeSet<CueId>,
     /// The cues whose action ran last as an audition.
     tried_last: BTreeSet<CueId>,
+    /// A cycle was cut: how many laps it had goes by the work of every call at the sample, those of
+    /// the auditions too, so what the two do is not compared from there on.
+    cut: bool,
 }
 
 impl Lockstep {
     /// One call of `beside`: what it tells makes a client draw what the engine shows.
     fn beside(&mut self, input: Input) -> Result<Vec<Action>, TestCaseError> {
-        let actions = self.beside.handle(&self.ws, input, self.now);
+        let actions = handle_all(&mut self.beside, &self.ws, input, self.now);
         for a in &actions {
             match a {
                 Action::StateChanged {
@@ -4796,13 +4871,20 @@ impl Lockstep {
     }
 
     fn each(&mut self, alone: Input, beside: Input) -> Check {
-        let expected = self.alone.handle(&self.ws, alone, self.now);
+        let expected = handle_all(&mut self.alone, &self.ws, alone, self.now);
         for a in &expected {
             if let Action::StartVoice { cue, run, .. } | Action::ResumeVoice { cue, run, .. } = a {
                 self.playing.push((*cue, *run));
             }
         }
         let got = self.beside(beside.clone())?;
+        let cut = |of: &[Action]| {
+            (of.iter()).any(|a| matches!(a, Action::Warning(EngineWarning::ChainLimit { .. })))
+        };
+        self.cut |= cut(&expected);
+        if self.cut {
+            return Ok(());
+        }
         let (got, expected) = (done_for_the_show(got), done_for_the_show(expected));
         prop_assert_eq!(got, expected, "{:?} at {}", beside, self.now);
         for cue in all_ids(&self.ws) {
@@ -4850,8 +4932,12 @@ fn auditions_beside_the_show(case: &Case) -> Check {
         drawn: BTreeMap::new(),
         marked: BTreeSet::new(),
         tried_last: BTreeSet::new(),
+        cut: false,
     };
     for s in &case.steps {
+        if l.cut {
+            break;
+        }
         l.now += s.dt;
         let now = l.now;
         let cue = pick(&l.ws, s.a / 2);
@@ -4877,7 +4963,7 @@ fn auditions_beside_the_show(case: &Case) -> Check {
                     .collect();
                 prop_assert!(did.is_empty(), "GO did {:?} for the show", did);
                 let cue = l.beside.playhead(list);
-                (l.alone).handle(&l.ws, Input::SetPlayhead { list, cue }, now);
+                handle_all(&mut l.alone, &l.ws, Input::SetPlayhead { list, cue }, now);
                 None
             }
             _ => None,

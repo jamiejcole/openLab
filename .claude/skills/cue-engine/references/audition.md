@@ -3,7 +3,7 @@
 A cue tried on outputs of its own (`settings.audition`) while the show runs. Source: `audition.rs`; decisions: skill `qlab-behaviour` Q1720-Q1731, Q1770-Q1779.
 
 ## Two engines
-- The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks and chain budget. One cue has a run on each side at most.
+- The show's `CueEngine` holds a second one for the auditions (`auditions`), with its own runs, previews, fades, levels, ducks, tails, random picks, queue and count of work. One cue has a run on each side at most.
 - So isolation is by construction: an operation finds only runs of its own engine. An auditioned Stop, Fade, Pause, Reset, duck or "stop others" cannot reach a show cue, nor the other way round, and what a cue starts (continue, follow, group children, Start cue, Devamp's next) plays on its side.
 - `start` and `load` take a `Route` (`Show`, or `Audition(outputs)`) from every caller; an engine refuses the other side's (`takes`).
 - It sleeps while nothing auditions (no model problems held, no work per call) and wakes with the first audition, taking the problems over from the show's. While awake an edit is followed twice.

@@ -28,6 +28,7 @@ mod playhead;
 mod playlist_mark;
 mod preview;
 mod preview_fade;
+mod queue;
 mod repeats;
 mod revert;
 mod rng;
@@ -46,7 +47,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 
 pub use audition::is_audition_run;
 pub use event::PlayheadMove;
@@ -57,6 +58,7 @@ pub use list_start::MAX_CART_LOADS;
 pub use list_target::{ListAct, ListActCame};
 pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
+pub use queue::{CALL_WORK, CHAIN_WORK, FEW_TURNS};
 pub use tails::TAIL_LIMIT_SECONDS;
 pub use time::*;
 pub use timers::{Timer, TimerProgress};
@@ -72,18 +74,6 @@ use playhead::Playhead;
 use preview::{PanickedPreview, Preview};
 use rng::SplitMix64;
 use run::{Exit, GroupRun, Loaded, Phase, Run, Slot, Voice};
-
-/// Cue starts allowed per call on top of the workspace's cue count. Without trigger cycles a call
-/// starts each cue at most once, but for cues that others share: a chain may start one a hundred times.
-pub const CHAIN_MARGIN: usize = 1000;
-
-/// Starts and loads of whole lists by cues at one sample, on top of the number of lists.
-pub const LIST_MARGIN: usize = 64;
-
-/// Cue starts of a call that a playlist leaves alone for what follows it: its own children stop
-/// starting when this few are left, so a looping playlist of zero-length children (a cycle that
-/// would otherwise spend the whole call) still lets the cue after the group start.
-pub(super) const PLAYLIST_RESERVE: usize = 8;
 
 /// Runtime state of every cue and playhead of one workspace.
 #[derive(Clone, Debug)]
@@ -121,7 +111,7 @@ pub struct CueEngine {
     /// (`event.rs`).
     event: Option<BTreeSet<CueId>>,
     /// Cues the last start of a cart left unloaded for want of room.
-    cart_left: usize,
+    cart_left: Option<(CueListId, usize)>,
     /// Those of cue lists started by a trigger, over the other lists (`list_start.rs`).
     list_ducks: BTreeMap<CueListId, others::Duck>,
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
@@ -157,7 +147,7 @@ pub struct CueEngine {
     /// The panic fade under way: the sample it came on and the one it ends on.
     panic: Option<(SampleTime, SampleTime)>,
     /// `model_changed` was called (or the engine is new) since the last call: the next call
-    /// follows the edits (stops deleted cues, moves playheads) and recounts the chain limit.
+    /// follows the edits (stops deleted cues, moves playheads).
     /// Without it those passes are skipped unless the outline changed: see `model_changed`.
     model_dirty: bool,
     /// What each Fade cue's last run changed, for Revert Fade Action (`revert.rs`).
@@ -182,8 +172,6 @@ pub struct CueEngine {
     /// What ended runs' effects still sound, by the run (`tails.rs`).
     tails: BTreeMap<RunId, tails::Tail>,
     next_preview: u64,
-    /// `chain_limit` of the workspace as of the last such pass.
-    limit: usize,
     /// Nominal action lengths of Audio cues, from the binary (`Input::CueLengths`); a cue not
     /// here has none known.
     lengths: BTreeMap<CueId, SampleTime>,
@@ -201,16 +189,26 @@ pub struct CueEngine {
     /// Walks of the whole workspace made to follow edits (a cost measure, see
     /// `whole_show_passes`).
     whole_show_passes: u64,
-    /// The `now` of the last call and the cue starts made by the calls at that `now` so far.
-    /// The chain budget is per sample, not per call: mixer feedback dated on the sample it is
-    /// handled at (a zero-length voice ends on its start sample) could otherwise carry a cycle
-    /// into call after call at one `now`, each with a fresh budget.
-    spent: (SampleTime, usize),
+    /// What waits for its turn (`queue.rs`).
+    waiting: VecDeque<queue::Waiting>,
+    /// The last call left something for the next.
+    behind: bool,
+    /// This one has done its share and leaves the rest.
+    short: bool,
+    /// This one has an input: what an earlier one left waits for a `Tick`.
+    only_takes: bool,
+    /// How much a call does, and what the last one did.
+    call_work: usize,
+    last_work: usize,
+    /// The work done since the engine was last up to date.
+    chain_work: usize,
+    /// When what is carried out from what waited was asked for.
+    pressed: Option<SampleTime>,
+    /// A person at another computer sent the input.
+    guest: bool,
     /// Whose starts come round again at one sample, and what has been done there (`repeats.rs`).
     repeats: repeats::Repeats,
-    /// The same for the starts and loads of whole lists by cues (`list_target.rs`).
-    list_starts: (SampleTime, usize),
-    /// What those of the last call came to, for the show log.
+    /// What the starts and loads of whole lists by cues of the last call came to, for the show log.
     list_acts: Vec<ListAct>,
     /// How many cues a cart may load, and as an audition (`set_cart_room`).
     cart_room: list_target::CartRoom,
@@ -237,11 +235,6 @@ struct Ctx<'w> {
     now: SampleTime,
     /// Deadlines up to here are carried out in this call.
     horizon: SampleTime,
-    /// Cue starts left at this `now` (what earlier calls at the same `now` left).
-    budget: usize,
-    limit: usize,
-    /// The limit was recounted this call (see `CueEngine::budget_left`).
-    limit_verified: bool,
     out: Vec<Action>,
     /// Runtimes that ended since groups last looked: `(the group the run started in, at, how)`.
     vacated: Vec<(Option<CueId>, SampleTime, Exit)>,
@@ -254,9 +247,6 @@ impl<'w> Ctx<'w> {
             ws,
             now,
             horizon: now,
-            budget: 0,
-            limit: 0,
-            limit_verified: false,
             out: Vec::new(),
             vacated: Vec::new(),
         }
@@ -264,11 +254,6 @@ impl<'w> Ctx<'w> {
 
     fn warn(&mut self, warning: EngineWarning) {
         self.out.push(Action::Warning(warning));
-    }
-
-    /// Says that a chain of cues is cut at `cue`, after `limit`.
-    fn warn_cut(&mut self, cue: CueId, limit: usize) {
-        self.warn(EngineWarning::ChainLimit { cue, limit });
     }
 
     fn secs(&self, seconds: f64, config: &EngineConfig) -> SampleTime {
@@ -295,7 +280,7 @@ impl CueEngine {
             ducks: BTreeMap::new(),
             moved_by: BTreeMap::new(),
             event: None,
-            cart_left: 0,
+            cart_left: None,
             list_ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
@@ -304,7 +289,6 @@ impl CueEngine {
             continued: BTreeSet::new(),
             armed: BTreeMap::new(),
             armed_lists: BTreeMap::new(),
-            list_starts: (0, 0),
             list_acts: Vec::new(),
             cart_room: list_target::CartRoom::default(),
             audition_cart_room: MAX_CART_LOADS,
@@ -324,7 +308,6 @@ impl CueEngine {
             batch_panicked: BTreeSet::new(),
             tails: BTreeMap::new(),
             next_preview: 0,
-            limit: 0,
             last_now: 0,
             limits: LevelLimits::default(),
             lengths: BTreeMap::new(),
@@ -333,7 +316,15 @@ impl CueEngine {
             pass_lengths: BTreeMap::new(),
             model_syncs: 0,
             whole_show_passes: 0,
-            spent: (0, 0),
+            waiting: VecDeque::new(),
+            behind: false,
+            short: false,
+            only_takes: false,
+            call_work: CALL_WORK,
+            last_work: 0,
+            chain_work: 0,
+            pressed: None,
+            guest: false,
             repeats: repeats::Repeats::default(),
             shape: shape::Shape::default(),
             // Debug builds count the edits nobody signalled, so tests find a missed signal; the
@@ -377,13 +368,13 @@ impl CueEngine {
 
     /// Tells the engine the workspace changed (any edit, undo or redo, relink, an applied
     /// `SetArmed`, a newly opened workspace): the next `handle` call follows the edits (stops
-    /// deleted cues, moves playheads, recounts the chain limit) and rebuilds the static problems.
+    /// deleted cues, moves playheads) and rebuilds the static problems.
     /// The binary calls it after every change (by construction: a doc's workspace is written
     /// only through a guard that signals, its `control/model.rs`). Every other call skips those
     /// whole-workspace passes unless the workspace's outline changed (`shape.rs`: then the miss is counted and
     /// the passes run), so a missed signal inside a cue or group leaves them out of date until
     /// the next signal; what could then refuse or drop a cue is guarded where it happens (a cue
-    /// about to be refused for its problems is rechecked, a spent chain budget is recounted, a
+    /// about to be refused for its problems is rechecked, a
     /// GO whose playhead cue is gone resyncs that list) and counted in
     /// [`Self::unsignalled_model_changes`]. Debug and release builds act alike; the edit
     /// cross-check (debug builds) only counts any other miss.
@@ -429,6 +420,7 @@ impl CueEngine {
     /// Applies one input at scheduling time `now` (the earliest sample a command can still hit).
     /// `ws` is the current workspace; edits since the last call are taken into account first.
     pub fn handle(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
+        self.begin_input(&input);
         if self.needs_auditions(&input) {
             self.handle_both(ws, input, now)
         } else {
@@ -440,16 +432,18 @@ impl CueEngine {
     fn run(&mut self, ws: &Workspace, input: Input, now: SampleTime) -> Vec<Action> {
         self.started.clear();
         self.faded.clear();
-        self.repeats.new_call(now == self.last_now);
-        self.slots.forget_changes();
+        self.begin_call(now);
+        self.repeats.new_call();
+        self.slots.new_call();
         if now < self.last_now {
             self.clock_went_back(now);
         }
         self.last_now = now;
         self.moved_by.clear();
         self.list_acts.clear();
+        self.cart_left = None;
         self.ended_ahead.retain(|_, (end, _)| *end > now);
-        // Whole-tree passes (the chain limit, following edits) only after `model_changed`, so a
+        // Whole-tree passes (following edits) only after `model_changed`, so a
         // Tick on a big show costs nothing extra. Without the signal the workspace's outline is
         // compared and, if it changed, the change is counted and followed as if signalled. The
         // same in every build: the edit cross-check (debug builds) only counts.
@@ -466,19 +460,10 @@ impl CueEngine {
         if signalled {
             self.model_syncs = self.model_syncs.saturating_add(1);
         }
-        let spent = match self.spent {
-            (at, starts) if at == now => starts,
-            _ => 0,
-        };
-        // The budget is set once the problems (and the cue index with them) follow the edits:
-        // nothing before that starts a cue.
         let mut cx = Ctx {
             ws,
             now,
             horizon: self.config.horizon(now),
-            budget: 0,
-            limit: self.limit,
-            limit_verified: follow_edits,
             out: Vec::new(),
             vacated: Vec::new(),
         };
@@ -505,11 +490,6 @@ impl CueEngine {
         // `model_changed`.
         self.sync_problems(&mut cx);
         if follow_edits {
-            self.limit = self.counted_chain_limit(ws);
-        }
-        cx.limit = self.limit;
-        cx.budget = self.limit.saturating_sub(spent);
-        if follow_edits {
             self.sync_model(&mut cx);
             if self.side.is_none() {
                 self.sync_playheads(&mut cx);
@@ -531,9 +511,10 @@ impl CueEngine {
         if let Some(begin) = self.side.as_mut().and_then(|s| s.begin.take()) {
             self.begin(begin, &mut cx);
         }
-        self.apply(input, &mut cx);
-        self.drain(&mut cx);
+        self.take(input, &mut cx);
+        self.see_what_is_left(&cx);
         self.advance(&mut cx);
+        self.take_waiting(&mut cx);
         self.settle_groups(&mut cx);
         self.sync_ducks(&mut cx);
         if self.side.is_none() {
@@ -546,9 +527,7 @@ impl CueEngine {
         }
         // Last: whatever this call went on to do, its protection is judged on the call's horizon.
         self.end_go_protection(&mut cx);
-        // `limit - budget` is what this call and the earlier ones at `now` started (a raised
-        // limit raises the budget by as much, see `budget_left`).
-        self.spent = (now, cx.limit.saturating_sub(cx.budget));
+        self.end_call(&cx);
         self.slots.settle();
         let out = cx.out;
         self.cross_check_edits(ws, signalled, counted_at_start);
@@ -572,6 +551,7 @@ impl CueEngine {
                 level.start = level.start.min(now);
             }
         }
+        self.waiting_clock_went_back(now);
         for point in self.preview_points.values_mut() {
             point.next = point.next.min(now);
         }
@@ -584,11 +564,10 @@ impl CueEngine {
     }
 
     /// Safety net: ends groups left running with no busy child (see `sweep_groups`) and carries
-    /// out what that triggers. Each round ends at least one group's action and starts only within
-    /// the call's budget, so this ends; the guard is a second line of defence.
+    /// out what that triggers. Each round ends at least one group's action, so this ends; the guard is a second line of defence.
     fn settle_groups(&mut self, cx: &mut Ctx) {
         let mut guard = self.slots.len().saturating_add(1);
-        while guard > 0 && self.sweep_groups(cx) {
+        while guard > 0 && !self.short && self.sweep_groups(cx) {
             guard -= 1;
             self.drain(cx);
             self.advance(cx);
@@ -603,8 +582,9 @@ impl CueEngine {
     /// The earliest sample the control loop must wake for: [`CueEngine::next_deadline`] or the end
     /// of double-GO protection (which no cue owns).
     pub fn next_wake(&self) -> Option<SampleTime> {
-        self.next_deadline()
-            .into_iter()
+        let behind = self.is_behind().then_some(self.last_now);
+        (self.next_deadline().into_iter())
+            .chain(behind)
             .chain(self.go_protect_until)
             .min()
     }
@@ -800,40 +780,18 @@ impl CueEngine {
             .unwrap_or_default()
     }
 
-    /// [`Self::chain_limit`] from the cue index's count, which is in step with `ws` once the
-    /// problems follow the edits; counted from `ws` when the index has duplicate ids (it counts
-    /// each id once).
-    fn counted_chain_limit(&mut self, ws: &Workspace) -> usize {
-        let tree = self.problems.tree();
-        if tree.has_duplicates() {
-            self.whole_show_passes = self.whole_show_passes.saturating_add(1);
-            Self::chain_limit(ws)
-        } else {
-            tree.len().saturating_add(CHAIN_MARGIN)
-        }
-    }
-
-    /// Most cue starts one call carries out: the workspace's cue count plus [`CHAIN_MARGIN`].
-    pub fn chain_limit(ws: &Workspace) -> usize {
-        ws.cue_lists
-            .iter()
-            .map(|l| count_cues(&l.cues))
-            .sum::<usize>()
-            .saturating_add(CHAIN_MARGIN)
-    }
-
     fn apply(&mut self, input: Input, cx: &mut Ctx) {
         // Some inputs change lengths and problems.
         self.repeats.forget_loads();
         match input {
             Input::Tick => {}
             Input::Go { list } => {
-                self.moved_by.insert(list, PlayheadMove::Operator);
+                self.moved_by.insert(list, self.mover());
                 self.go(list, Route::Show, cx);
             }
             Input::GoFrom { list, cue } => self.go_from(list, cue, Route::Show, cx),
             Input::AuditionGo { list } => {
-                self.moved_by.insert(list, PlayheadMove::Operator);
+                self.moved_by.insert(list, self.mover());
                 self.go(list, Route::Audition(cx.ws.settings.audition), cx);
             }
             Input::AuditionGoFrom { list, cue } => {
@@ -1038,8 +996,4 @@ pub(super) fn starts_next_on_devamp(cue: &Cue, armed: bool) -> bool {
 
 fn collect_ids(cues: &[Cue], ids: &mut HashSet<CueId>) {
     ids.extend(crate::tree::descendants(cues).map(|c| c.id));
-}
-
-fn count_cues(cues: &[Cue]) -> usize {
-    crate::tree::descendants(cues).count()
 }

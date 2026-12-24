@@ -273,8 +273,8 @@ impl CueEngine {
     }
 
     /// Starts the list's playhead cue on `at` and moves the playhead past its continue chain.
-    /// Does nothing and says why if the playhead stands on no cue, or if the call's chain budget
-    /// is spent (a trigger cycle earlier in the call): the start would be dropped, and the
+    /// Does nothing and says why if the playhead stands on no cue, or if
+    /// the cue is cut (`queue.rs`): the start would be dropped, and the
     /// playhead must not move past a cue that never started.
     ///
     /// `route`: an audition's GO moves this playhead as any GO does, and its cue starts among the
@@ -327,13 +327,14 @@ impl CueEngine {
             }
             return Ok(());
         }
-        let room = match route {
-            Route::Show => self.budget_left(cx),
-            Route::Audition(_) => self.auditions_have_room(cx.now),
+        let cut = match route {
+            Route::Show => self.is_cut(cue, cx),
+            Route::Audition(_) => self.awake_mut().is_some_and(|a| a.is_cut(cue, cx)),
         };
-        if !room {
+        if cut {
             return Err(GoIgnoredReason::ChainLimit);
         }
+        self.look_at_list(list, ws);
         match route {
             Route::Show => self.start(cue.id, at, route, cx),
             // Started among the auditions once this engine is done with the call.
