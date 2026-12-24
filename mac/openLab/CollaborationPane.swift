@@ -350,7 +350,7 @@ final class CollaborationPane: NSObject, SettingsPane {
             if case .failure(let e) = result {
                 clicks.removeAll { $0.id == click }
                 refusals += 1
-                messageLabel.stringValue = e.detailText
+                messageLabel.stringValue = RemoteText.guestUnchanged(e)
                 show(store.collaboration)
             } else {
                 messageLabel.stringValue = ""

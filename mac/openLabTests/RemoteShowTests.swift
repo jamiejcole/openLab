@@ -229,9 +229,9 @@ final class RemoteShowTests: XCTestCase {
         return store.collaboration?.guests.first?.rights
     }
 
-    /// Tells `store`, as its engine would, that `guest` is the one computer known, with its rights.
-    private func tell(_ store: WorkspaceStore, _ guest: GuestEntry) throws {
-        let r = guest.rights
+    /// Tells `store`, as its engine would, that `guest` is the one computer known, with its rights or `rights`.
+    private func tell(_ store: WorkspaceStore, _ guest: GuestEntry, rights: CollabRights? = nil) throws {
+        let r = rights ?? guest.rights
         try receive(
             store,
             """
@@ -276,7 +276,7 @@ final class RemoteShowTests: XCTestCase {
     }
 
     /// Without View nothing is left, and Edit clicked then ticks View too. A right the engine refuses, of a
-    /// computer just forgotten, goes from its box; so does a click with no word after its answer.
+    /// computer just forgotten or whose View was just taken away, goes from its box, and the page says why; so does a click with no word after its answer.
     func testViewGoesWithTheRestAndARefusedRightGoesFromItsBox() async throws {
         let (host, _) = try await joined(edit: true, control: true)
         let store = host.store
@@ -286,6 +286,14 @@ final class RemoteShowTests: XCTestCase {
         var now = await held(store)
         XCTAssertEqual(now, CollabRights(view: false, edit: false, control: false))
         await assertEventually { self.boxes(pane) == [false, false, false] && self.laptop.app.allWindows.isEmpty }
+        // The page still shows View, as with the word on its way.
+        let gone = try XCTUnwrap(store.collaboration?.guests.first)
+        try tell(store, gone, rights: CollabRights(view: true, edit: false, control: false))
+        pane.editBoxes[0].performClick(nil)
+        await pane.answered()
+        XCTAssertEqual(pane.messageLabel.stringValue, loc("settings.collab.refused.needsView"))
+        now = await held(store)
+        XCTAssertEqual(now, CollabRights(view: false, edit: false, control: false))
         pane.editBoxes[0].performClick(nil)
         await pane.answered()
         now = await held(store)
@@ -299,7 +307,8 @@ final class RemoteShowTests: XCTestCase {
         pane.controlBoxes[0].performClick(nil)
         XCTAssertEqual(boxes(pane), [true, true, true])
         await pane.answered()
-        XCTAssertEqual(pane.refusals, 1)
+        XCTAssertEqual(pane.refusals, 2)
+        XCTAssertEqual(pane.messageLabel.stringValue, loc("settings.collab.refused.forgotten"))
         XCTAssertEqual(boxes(pane), [true, true, false])
     }
 

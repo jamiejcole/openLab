@@ -687,14 +687,30 @@ fn a_computer_forgotten_after_two_ticks_joins_again_with_view_alone() {
 }
 
 /// Without View nothing is left, and Edit ticked then ticks View too. A right the engine refuses, of
-/// a computer just forgotten, goes from its box at once.
+/// a computer just forgotten or whose View was just taken away, goes from its box at once, and the
+/// page says why.
 #[test]
 fn view_goes_with_the_rest_and_a_refused_right_goes_from_its_box() {
     let mut pair = Pair::joined(true, true);
     page(&mut pair);
     let s = &mut pair.booth;
+    // The page as with a word still on its way.
+    let shown = |s: &mut Screen, state| {
+        let key = s.window().key;
+        let client = &mut s.h.state_mut().client;
+        client.doc_mut(key).unwrap().store.set_collaboration(state);
+        s.frame();
+    };
+    let mut older = s.store().collaboration.clone().unwrap();
+    older.guests[0].rights.edit = false;
     tick(s, words::VIEW);
     s.settle();
+    assert_eq!(held(s), [false, false, false]);
+    shown(s, older);
+    tick(s, words::EDIT);
+    s.settle();
+    let said = s.window().settings.problem.clone();
+    assert_eq!(said.as_deref(), Some(words::NEEDS_VIEW));
     assert_eq!(held(s), [false, false, false]);
     tick(s, words::EDIT);
     s.settle();
@@ -708,17 +724,14 @@ fn view_goes_with_the_rest_and_a_refused_right_goes_from_its_box() {
     s.until("it is forgotten", |s| {
         s.store().collaboration.as_ref().unwrap().guests.is_empty()
     });
-    // The page still has it, as with a word on its way.
-    let key = s.window().key;
-    let client = &mut s.h.state_mut().client;
-    client.doc_mut(key).unwrap().store.set_collaboration(still);
-    s.frame();
+    shown(s, still);
     let paused = s.pause_engine();
     tick(s, words::CONTROL);
     assert_eq!(ticked(s), [true, true, true]);
     drop(paused);
     s.settle();
-    assert!(s.window().settings.problem.is_some(), "it is said");
+    let said = s.window().settings.problem.clone();
+    assert_eq!(said.as_deref(), Some(words::FORGOTTEN));
     assert_eq!(ticked(s), [true, true, false]);
 }
 

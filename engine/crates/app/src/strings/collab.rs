@@ -6,6 +6,8 @@
 use openlab_core::CollabCode;
 use openlab_core::protocol::{ErrorBody, ErrorCode, RemoteEnd, RemoteLink, RemoteShowState};
 
+use crate::client::Failure;
+
 // Connect to Show
 pub const CONNECT_TITLE: &str = "Connect to Show";
 pub const CONNECT_MENU: &str = "Connect to Show\u{2026}";
@@ -101,6 +103,19 @@ pub fn rights(state: Option<&RemoteShowState>, show_mode: bool) -> &'static str 
         (_, true, false) => "View and edit",
         (_, false, true) => "View and control",
         (_, true, true) => "View, edit and control",
+    }
+}
+
+pub const FORGOTTEN: &str =
+    "Not changed: that computer has been forgotten here. It can join again with a new code.";
+pub const NEEDS_VIEW: &str = "Not changed: View was taken away meanwhile, and Edit and Control need it. Click again to give both.";
+
+/// Why a computer's rights were not changed, or it was not forgotten.
+pub fn guest_unchanged(failure: &Failure) -> String {
+    match failure.code() {
+        Some(ErrorCode::NotFound) => FORGOTTEN.to_owned(),
+        Some(ErrorCode::BadRequest) => NEEDS_VIEW.to_owned(),
+        _ => super::failure(failure),
     }
 }
 

@@ -299,7 +299,7 @@ fn ask(view: &mut View<'_>, request: Request) {
         request,
         Box::new(|app, key, answer| {
             if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
-                window.settings.say(strings::failure(&why));
+                window.settings.say(words::guest_unchanged(&why));
             }
         }),
     ));
@@ -371,7 +371,7 @@ fn change(view: &mut View<'_>, key: CollabKey, change: RightsChange) {
                 }
                 Err(why) => {
                     ticked.retain(|t| t.ticket != ticket);
-                    window.settings.say(strings::failure(&why));
+                    window.settings.say(words::guest_unchanged(&why));
                 }
             }
         }),

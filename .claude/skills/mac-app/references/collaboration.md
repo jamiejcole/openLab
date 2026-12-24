@@ -35,5 +35,5 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 
 ## Tests and shots
 `RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store) and the `connect` and `remote-ended` focuses.
-- A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three.
+- A click on a computer's right sends that right alone (`RightsChange`), never the three the page shows, which can be old. View is named too when Edit or Control is given with the View box off; View taken away names all three. Refused, the page says why in its own words (`RemoteText.guestUnchanged`): forgotten here, or View gone meanwhile.
   The boxes show a click until it is answered and the engine's next word has come, or one second after the answer (`CollaborationPane.clicks`): for show alone. A refused click goes at once.
