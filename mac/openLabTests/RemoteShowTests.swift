@@ -219,6 +219,25 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertFalse(booth.engine.logText.contains("can join on port"), "nothing listens")
     }
 
+    /// Edit is taken away and Control given, and between the two clicks comes the engine's word from before the
+    /// first: each click changes its own right alone.
+    func testTwoRightsClickedBeforeTheFirstIsHeardOfAreBothChanged() async throws {
+        let (host, remote) = try await joined(edit: true)
+        let pane = host.settingsWindow.collaborationPane
+        let before = try XCTUnwrap(host.store.collaboration)
+        XCTAssertEqual(before.guests.first?.rights, CollabRights(view: true, edit: true, control: false))
+        pane.editBoxes[0].performClick(nil)
+        _ = host.store.receive(.collaboration(before))
+        XCTAssertEqual(pane.editBoxes[0].state, .off, "the box stays as clicked")
+        pane.controlBoxes[0].performClick(nil)
+        await pane.answered()
+        let wanted = CollabRights(view: true, edit: false, control: true)
+        await assertEventually("both are changed") { host.store.collaboration?.guests.first?.rights == wanted }
+        XCTAssertEqual(
+            [pane.viewBoxes[0].state, pane.editBoxes[0].state, pane.controlBoxes[0].state], [.on, .off, .on])
+        await assertEventually("the rights arrive") { remote.store.remote?.rights == wanted }
+    }
+
     func testTypingTheAddressAndCodeOpensTheShowMarkedRemoteWithViewOnlyInItsFooter() async throws {
         let (host, remote) = try await joined()
         XCTAssertFalse(remote.remoteStrip.isHidden)

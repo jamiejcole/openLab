@@ -35,3 +35,4 @@ Words here: **ours** is a show open on this Mac's engine; **remote** is one join
 
 ## Tests and shots
 `RemoteShowTests` runs the app on two real engines over the loopback, a test for each flow named by what the operator does. Scenarios `remote-show*`, `settings-collaboration*`, `connect-to-show*` use the `receive` step (an engine message given to the store) and the `connect` and `remote-ended` focuses.
+- The rights boxes of a computer show the rights last given here until the engine has told of them (10 s at most): a tick sends all three rights, and the word on an earlier one can come late (`CollaborationPane.given`).

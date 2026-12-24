@@ -46,6 +46,18 @@ final class CollaborationPane: NSObject, SettingsPane {
     private(set) var pending: Task<Void, Never>?
     private(set) var refusals = 0
     func answered() async { await waitForLast { pending } }
+    /// Rights given to a computer that the engine has not told of yet, oldest first. A click sends all three,
+    /// and the engine's word on an earlier change can come between two clicks, so the boxes show the last given.
+    private struct Given {
+        let id: Int
+        let key: String
+        let rights: CollabRights
+        /// When its word is waited for no longer, on `now`'s clock.
+        let until: TimeInterval
+    }
+    private var given: [Given] = []
+    private var givenCount = 0
+    private static let givenWait: TimeInterval = 10
     private var subs: [AnyCancellable] = []
     /// When the code shown stops being good, on `now`'s clock.
     private var codeEnds: TimeInterval?
@@ -215,6 +227,7 @@ final class CollaborationPane: NSObject, SettingsPane {
         // the moment in which one code is replaced by the next.
         codeTitle.isHidden = state?.code == nil
         howTo.row(at: 1).isHidden = state?.code == nil && state?.error != nil
+        if fresh { heard(state?.guests ?? []) }
         if fresh { codeEnds = state?.code.map { now() + TimeInterval($0.expiresIn) } }
         showTime()
         let problem = (sharing ? state?.error : nil).map(Self.problem)
@@ -249,6 +262,15 @@ final class CollaborationPane: NSObject, SettingsPane {
         ticker = timer
     }
 
+    /// The engine tells of each change in the order given.
+    private func heard(_ guests: [GuestEntry]) {
+        given.removeAll { $0.until <= now() }
+        for guest in guests {
+            guard let first = given.firstIndex(where: { $0.key == guest.key }) else { continue }
+            if given[first].rights == guest.rights { given.remove(at: first) }
+        }
+    }
+
     private func showGuests(_ guests: [GuestEntry]) {
         if guests.map(\.key) != shownKeys { buildRows(guests) }
         shownKeys = guests.map(\.key)
@@ -259,9 +281,10 @@ final class CollaborationPane: NSObject, SettingsPane {
             placeLabels[i].stringValue = guest.address ?? loc("settings.collab.away")
             placeLabels[i].toolTip = guest.address
             placeLabels[i].textColor = guest.address == nil ? .secondaryLabelColor : .labelColor
-            viewBoxes[i].state = guest.rights.view ? .on : .off
-            editBoxes[i].state = guest.rights.edit ? .on : .off
-            controlBoxes[i].state = guest.rights.control ? .on : .off
+            let rights = given.last { $0.key == guest.key }?.rights ?? guest.rights
+            viewBoxes[i].state = rights.view ? .on : .off
+            editBoxes[i].state = rights.edit ? .on : .off
+            controlBoxes[i].state = rights.control ? .on : .off
         }
         fitNames()
     }
@@ -313,13 +336,17 @@ final class CollaborationPane: NSObject, SettingsPane {
     // MARK: Actions
 
     /// Sends one change after those before it; refused, the page goes back to what the engine has.
-    private func ask(_ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>) {
+    /// `giving`: the entry of `given` it is.
+    private func ask(
+        giving: Int? = nil, _ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>
+    ) {
         let previous = pending
         pending = Task { [weak self, store] in
             await previous?.value
             let result = await request(store)
             guard let self else { return }
             if case .failure(let e) = result {
+                given.removeAll { $0.id == giving }
                 refusals += 1
                 messageLabel.stringValue = e.detailText
                 show(store.collaboration)
@@ -350,7 +377,9 @@ final class CollaborationPane: NSObject, SettingsPane {
         viewBoxes[row].state = rights.view ? .on : .off
         editBoxes[row].state = rights.edit ? .on : .off
         controlBoxes[row].state = rights.control ? .on : .off
-        ask { await $0.setGuestRights(key, rights) }
+        givenCount += 1
+        given.append(Given(id: givenCount, key: key, rights: rights, until: now() + Self.givenWait))
+        ask(giving: givenCount) { await $0.setGuestRights(key, rights) }
     }
 
     @objc func forgetClicked(_ sender: NSButton) {
