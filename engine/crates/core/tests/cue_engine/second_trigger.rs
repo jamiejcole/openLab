@@ -1356,6 +1356,7 @@ fn start_list(rig: &mut Rig, now: SampleTime) -> Vec<Action> {
         Input::StartList {
             list: second(),
             room: MAX_CART_LOADS - rig.engine.loaded_count(),
+            stood_by: None,
         },
     )
 }

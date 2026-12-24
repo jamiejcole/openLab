@@ -821,7 +821,11 @@ impl CueEngine {
             }
             Input::EventBegins => self.event = Some(BTreeSet::new()),
             Input::EventEnds => self.event = None,
-            Input::StartList { list, room } => self.start_list(list, room, cx),
+            Input::StartList {
+                list,
+                room,
+                stood_by,
+            } => self.start_list(list, room, stood_by, cx),
             Input::ListTriggerReleased { list } => self.list_trigger_released(list, cx),
             Input::Stop { cue, fade_out } => {
                 if self.known(cue, cx) {

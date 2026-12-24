@@ -2685,6 +2685,19 @@ fn lock_2_it_needs_control_rests_in_show_mode_and_ends_with_the_right_or_the_lin
     given(&mut pair, false);
     given(&mut pair, true);
     assert!(!pair.laptop.doc().locks_playhead(), "it is chosen anew");
+    // Taken away and given back in Show Mode, where the rights in force do not change.
+    pair.laptop.menu(menu::VIEW, words::FOLLOW);
+    set_show_mode(&mut pair, true);
+    for control in [false, true] {
+        give(&mut pair, rights(control));
+        pair.until("what is given", |_, l| {
+            let state = l.doc().store.remote.as_ref().unwrap();
+            state.given.unwrap_or(state.rights).control == control
+        });
+    }
+    set_show_mode(&mut pair, false);
+    pair.until("Control", |_, l| l.doc().control_refusal().is_none());
+    assert!(!pair.laptop.doc().locks_playhead(), "also in Show Mode");
     pair.laptop.menu(menu::VIEW, words::FOLLOW);
     assert!(pair.laptop.doc().locks_playhead());
     link(&mut pair.laptop, RemoteLink::Retrying);
@@ -2727,11 +2740,85 @@ fn lock_3_go_starts_the_cue_the_operator_saw_standing_by() {
     assert_eq!(state(&pair.booth, first), WireCueState::Idle);
     // The playhead goes on from the cue that started.
     assert_ne!(pair.booth.store().playhead(list), Some(first));
+    // With no device time gone by, as with no output device.
     go_to(&mut pair, first);
-    pair.booth.advance(0.5);
     pair.booth.h.run_steps(30);
     pair.booth.key(NONE, Key::Space);
     pair.booth.until("the cue it sees now", |b| {
         state(b, first) == WireCueState::Running
     });
+}
+
+impl Pair {
+    /// Laptop's selection moves the playhead; both show five cues of 30 seconds.
+    fn following() -> Self {
+        let mut pair = Self::joined(false, true);
+        pair.booth.add_waits(&[30.0; 3]);
+        pair.until("five cues", |_, l| l.store().index().len() == 5);
+        pair.laptop.menu(menu::VIEW, words::FOLLOW);
+        pair
+    }
+
+    fn head_from_laptop(&mut self, n: u128) {
+        let row = self.laptop.row(&format!("{n} \u{b7} cue {n}")).center();
+        self.laptop.click_at(row, NONE);
+        self.until("the move", |b, _| head(b) == Some(cue_id(n)));
+    }
+
+    fn plays(&self) -> Vec<u128> {
+        let state = |n: &u128| self.booth.state_of(*n) == WireCueState::Running;
+        (1..=5).filter(state).collect()
+    }
+
+    fn until_plays(&mut self, cues: &[u128]) {
+        for _ in 0..300 {
+            if self.plays() == cues {
+                break;
+            }
+            self.booth.wait();
+            self.booth.frame();
+        }
+        self.booth.settle();
+        assert_eq!(self.plays(), cues);
+    }
+}
+
+/// GO twice, fast, as another computer moves the playhead → the cue seen standing by and the one
+/// after it, whichever came first, the news of the move or the key; and with nobody else there.
+#[test]
+fn lock_4_go_twice_starts_two_cues_whatever_moved_the_playhead() {
+    let mut pair = Pair::following();
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[1, 2]);
+    pair.booth.key(NONE, Key::Escape);
+    pair.booth.advance(5.0);
+    pair.until_plays(&[]);
+    // The playhead goes one down: the second GO is for that cue.
+    let row = pair.booth.row(ONE).center();
+    pair.booth.click_at(row, NONE);
+    pair.until("back at the top", |b, l| {
+        head(b) == Some(cue_id(1)) && head(l) == Some(cue_id(1))
+    });
+    pair.head_from_laptop(2);
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.booth.key_unanswered(NONE, Key::Space);
+    pair.until_plays(&[1, 2]);
+}
+
+/// Another computer moves the playhead, and the operator clicks the cue it is on now, or it is
+/// long seen → GO starts that cue, in Show Mode too.
+#[test]
+fn lock_5_go_starts_the_cue_the_operator_clicked_or_has_seen() {
+    let mut pair = Pair::following();
+    pair.head_from_laptop(5);
+    let row = pair.booth.row("5 \u{b7} cue 5").center();
+    pair.booth.click_at(row, NONE);
+    pair.booth.key(NONE, Key::Space);
+    pair.until_plays(&[5]);
+    pair.head_from_laptop(3);
+    pair.booth.h.run_steps(30);
+    set_show_mode(&mut pair, true);
+    pair.booth.key(NONE, Key::Space);
+    pair.until_plays(&[3, 5]);
 }

@@ -58,8 +58,8 @@ impl Doc {
     }
 
     /// What a refusal can rest on: compared before and after a message.
-    pub(crate) fn standing(&self) -> (bool, bool, Option<CollabRights>) {
-        let rights = self.store.remote.as_ref().map(|r| r.rights);
+    pub(crate) fn standing(&self) -> (bool, bool, Option<(CollabRights, Option<CollabRights>)>) {
+        let rights = self.store.remote.as_ref().map(|r| (r.rights, r.given));
         (self.show_mode(), self.link_down(), rights)
     }
 

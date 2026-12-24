@@ -1115,9 +1115,15 @@ final class RemoteShowTests: XCTestCase {
         // A moment later the new one is seen, and GO is for that.
         remote.cueList.selectAsUser([intro])
         await assertEventually { host.store.engineHeads[self.list] == self.intro }
-        XCTAssertNotNil(host.store.seenHead(list))
+        XCTAssertNotEqual(host.store.seenHead(list)?.from, intro)
         clock += 0.4
-        XCTAssertNil(host.store.seenHead(list))
+        XCTAssertEqual(host.store.seenHead(list)?.from, intro)
+        // Two GOs at once: the first names the cue seen, the second is for whatever comes after it.
+        booth.wire.forgetSent()
+        try booth.pressSpace()
+        try booth.pressSpace()
+        await assertEventually("both sent") { self.booth.transports.count == 2 }
+        XCTAssertEqual(booth.transports, [.goFrom(list: list, cue: intro), .go(list: list)])
     }
 
     // MARK: Losing and ending

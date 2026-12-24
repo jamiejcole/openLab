@@ -449,8 +449,11 @@ impl App {
         });
         self.leave_list(key);
         // The operator is on the list they choose in, the cue standing by already or not.
-        if let Some((list, _)) = to {
+        if let Some((list, move_to)) = to {
             self.go_to(key, list);
+            if let Some(doc) = self.client.doc_mut(key).filter(|_| move_to.is_none()) {
+                doc.store.head_chosen(list);
+            }
         }
         self.playhead(key, to.and_then(|(_, to)| to));
     }

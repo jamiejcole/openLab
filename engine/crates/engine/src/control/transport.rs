@@ -97,6 +97,17 @@ impl DocCx<'_> {
             }
             action => action,
         };
+        let stood_by = self.stood_by_before(&action);
+        let action = match (action, stood_by) {
+            (TransportAction::Go { list, audition }, Some(Some(cue))) => TransportAction::GoFrom {
+                list,
+                cue,
+                audition,
+            },
+            // Nothing stood by, so nothing is meant to start.
+            (TransportAction::Go { .. }, Some(None)) => return,
+            (action, _) => action,
+        };
         let scope = orphan_scope(&action);
         let panic = matches!(action, TransportAction::Panic);
         let cuts = matches!(
@@ -104,9 +115,6 @@ impl DocCx<'_> {
             TransportAction::HardStopAll | TransportAction::ResetAll
         );
         self.observe_transport(&action);
-        if press == Press::Operator {
-            self.before_unseen_moves(&action, now);
-        }
         let moving = self.guest_move_begins(&action);
         let started = match &action {
             TransportAction::StartList { list } => Some(*list),
@@ -117,13 +125,14 @@ impl DocCx<'_> {
                 Input::StartList { list, .. } => Input::StartList {
                     list,
                     room: self.eng.cart_room(),
+                    stood_by,
                 },
                 input if press == Press::Timecode => Input::InShow(Box::new(input)),
                 input => input,
             };
             self.feed(input, now);
         }
-        self.guest_move_ends(moving, now);
+        self.guest_move_ends(moving);
         if let Some(list) = started {
             self.observe_cart_load(list);
         }
@@ -370,7 +379,11 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         TransportAction::RevertFade { cue } => Input::RevertFade { cue },
         TransportAction::TriggerReleased { cue } => Input::TriggerReleased { cue },
         // `transport_one` gives the room there is.
-        TransportAction::StartList { list } => Input::StartList { list, room: 0 },
+        TransportAction::StartList { list } => Input::StartList {
+            list,
+            room: 0,
+            stood_by: None,
+        },
         TransportAction::ListTriggerReleased { list } => Input::ListTriggerReleased { list },
         TransportAction::Preview { cue, .. } => Input::Preview { cue },
         TransportAction::StopPreview { cue } => Input::StopPreview { cue },

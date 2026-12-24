@@ -640,11 +640,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         unseenHeads[list] = moves
     }
 
-    /// The cue the operator last saw standing by in `list`, when another computer has moved the playhead
-    /// since: a GO is meant for it.
+    /// The cue the operator last saw standing by in `list`, when another computer moved the playhead last: a
+    /// GO names it, so that the engine need not guess.
     func seenHead(_ list: ModelID) -> UnseenHead? {
         let now = uptime()
-        return unseenHeads[list]?.first { now < $0.until }
+        guard let moves = unseenHeads[list] else { return nil }
+        return moves.first { now < $0.until } ?? UnseenHead(from: playheads[list], until: now)
     }
 
     /// The operator moves a playhead, or goes, themselves: the next GO is not meant for what stood by before.

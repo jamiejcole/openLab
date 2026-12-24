@@ -740,22 +740,32 @@ impl Store {
         }
     }
 
+    /// The operator chose the cue `list` stands on, wherever another computer put the playhead.
+    pub(crate) fn head_chosen(&mut self, list: CueListId) {
+        for head in self.unseen_heads.get_mut(&list).into_iter().flatten() {
+            head.until = Some(0.0);
+        }
+    }
+
     /// The window was drawn at `now`: a moved playhead is seen a moment after.
     pub(crate) fn heads_drawn(&mut self, now: f64) {
         for head in self.unseen_heads.values_mut().flatten() {
             head.until.get_or_insert(now + HEAD_SEEN_AFTER);
         }
-        self.unseen_heads.retain(|_, moves| {
-            moves.retain(|head| head.until.is_none_or(|until| now < until));
-            !moves.is_empty()
-        });
+        for moves in self.unseen_heads.values_mut() {
+            // The last stays, to say that another computer put the playhead where it is.
+            let seen = |head: &UnseenHead| head.until.is_some_and(|until| until <= now);
+            let first = moves.iter().position(|head| !seen(head));
+            moves.drain(..first.unwrap_or(moves.len().saturating_sub(1)));
+        }
     }
 
-    /// The cue the operator last saw standing by in `list`, when another computer has moved the
-    /// playhead since: a GO is meant for it. `Some(None)`: none stood by.
+    /// The cue the operator last saw standing by in `list`, when another computer moved the
+    /// playhead last: a GO names it, so that the engine need not guess. `Some(None)`: none stood by.
     pub fn seen_head(&self, list: CueListId, now: f64) -> Option<Option<CueId>> {
         let mut moves = self.unseen_heads.get(&list)?.iter();
-        (moves.find(|head| head.until.is_none_or(|until| now < until))).map(|head| head.from)
+        let unseen = moves.find(|head| head.until.is_none_or(|until| now < until));
+        Some(unseen.map_or_else(|| self.playhead(list), |head| head.from))
     }
 
     fn model_changed(&mut self, revision: u64, upserts: &[Upsert], deletes: &[Delete]) -> Applied {

@@ -142,10 +142,12 @@ pub enum Input {
     /// Start a cue list or cart itself, by its trigger or name (`list_start.rs`): a GO on a list,
     /// a load of a cart's cues, with the options the list keeps beside its triggers.
     /// `room`: the most cues a cart may load now (`MAX_CART_LOADS` for all open shows
-    /// together, which only the binary can count).
+    /// together, which only the binary can count). `stood_by`: a list starts from this cue (`None`
+    /// in it: from none, which starts nothing) and not from where its playhead is.
     StartList {
         list: CueListId,
         room: usize,
+        stood_by: Option<Option<CueId>>,
     },
     /// The starts from here to `EventEnds` come of one incoming event (`event.rs`).
     EventBegins,

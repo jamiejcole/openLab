@@ -384,6 +384,7 @@ impl Control {
                 .filter(|cue| !engine.state(*cue).is_active())
                 .collect();
             cx.doc.guest_acts = Some(guest);
+            cx.doc.heads.sent_ago = (age_ms != u64::MAX).then(|| Duration::from_millis(age_ms));
             cx.client(Some(guest), message, to);
             cx.doc.guest_acts = None;
             let model = &cx.doc.model;
