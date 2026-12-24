@@ -3,13 +3,15 @@
 //! The child each Playlist group plays next (QLab 5.5 marks it in the cue list), kept for the
 //! client and reported as it changes (`Action::PlaylistNextChanged`).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
 
 use crate::cue::{Cue, CueKind, GroupMode, SecondTrigger};
 use crate::model::{CueId, Workspace};
 
 use super::operations::StartPath;
-use super::run::{Phase, Run, Slot, Voice};
+use super::run::{Phase, Slot};
+use super::slot_index::SlotFacts;
 use super::time::SampleTime;
 use super::{Action, Ctx, CueEngine};
 
@@ -17,6 +19,60 @@ use super::{Action, Ctx, CueEngine};
 pub(super) enum MarksEdit {
     All,
     Cues(BTreeSet<CueId>),
+}
+
+/// The Playlist groups whose mark can change though nothing of them does, so they are looked at on
+/// every call, by the cue that is why:
+/// - one broken or left paused by a lost device is why for itself and the group it is in: whether a
+///   start plays it can change with no state change (its device comes back; a broken run settles into
+///   a break, or its frozen timers end);
+/// - one whose voice's start, or a command for it, is still ahead is why for every group around it,
+///   until then: whether a panic fades it out or stops it at once depends on `now`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct MarksNear {
+    /// Until when each cue is why (a failed one: always), and for which playlists.
+    why: BTreeMap<CueId, (SampleTime, Vec<CueId>)>,
+    /// The same by time, the first over first.
+    ends: BTreeSet<(SampleTime, CueId)>,
+    /// How many cues are why for each playlist.
+    playlists: BTreeMap<CueId, usize>,
+}
+
+impl MarksNear {
+    fn add(&mut self, cue: CueId, until: SampleTime, playlists: Vec<CueId>) {
+        if playlists.is_empty() {
+            return;
+        }
+        for playlist in &playlists {
+            *self.playlists.entry(*playlist).or_default() += 1;
+        }
+        self.ends.insert((until, cue));
+        self.why.insert(cue, (until, playlists));
+    }
+
+    fn remove(&mut self, cue: CueId) {
+        let Some((until, playlists)) = self.why.remove(&cue) else {
+            return;
+        };
+        self.ends.remove(&(until, cue));
+        for playlist in playlists {
+            if let Entry::Occupied(mut count) = self.playlists.entry(playlist) {
+                *count.get_mut() -= 1;
+                if *count.get() == 0 {
+                    count.remove();
+                }
+            }
+        }
+    }
+
+    /// Lets go of the cues that are why no longer on `now`.
+    fn pass(&mut self, now: SampleTime) {
+        while let Some((until, cue)) = self.ends.first().copied()
+            && until <= now
+        {
+            self.remove(cue);
+        }
+    }
 }
 
 impl CueEngine {
@@ -60,15 +116,16 @@ impl CueEngine {
     /// Brings the marks up to date at the end of a call and reports each that changed, in group id
     /// order. Looked at: every group after an edit with no footprint; else the cues an edit touched,
     /// the groups they were and are in, and the groups inside a touched group (an added subtree);
-    /// the groups that had a mark (one may be gone); every group with a run; each lost or broken
-    /// cue, with its group; the groups around a run whose voice start or a committed command is
-    /// still ahead; each cue loaded in this call; and each cue whose state, arming or length
+    /// the groups that had a mark (one may be gone); every group with a run; those in
+    /// [`MarksNear`]; each cue loaded in this call; and each cue whose state, arming or length
     /// changed in this call, with the groups around it. So a call costs what it touched (and how
     /// deep it is nested).
     pub(super) fn sync_playlist_marks(&mut self, edit: Option<MarksEdit>, cx: &mut Ctx) {
         let ws = cx.ws;
+        self.follow_marks_near(edit.is_some(), cx);
+        let mut look: BTreeSet<CueId> = self.slots.groups().collect();
+        look.extend(self.marks_near.playlists.keys());
         let tree = self.problems.tree();
-        let mut look: BTreeSet<CueId> = BTreeSet::new();
         match edit {
             None => {}
             Some(MarksEdit::All) => {
@@ -87,31 +144,6 @@ impl CueEngine {
                     }
                 }
                 look.extend(self.playlist_marks.keys().copied());
-            }
-        }
-        for (id, slot) in self.slots.iter() {
-            match slot {
-                Slot::Active(Run { group: Some(_), .. }) => {
-                    look.insert(*id);
-                }
-                // Whether a start plays it can change with no state change (its device comes
-                // back; a broken run settles into a break, or its frozen timers end): its group
-                // (or it, a group) looks again on every call while it is lost or broken.
-                Slot::Lost(_) | Slot::Broken(_) => {
-                    look.insert(*id);
-                    look.extend(tree.parent(*id));
-                }
-                Slot::Active(r) if r.is_broken() => {
-                    look.insert(*id);
-                    look.extend(tree.parent(*id));
-                }
-                // Whether a panic fades a voice out or stops it at once depends on `now` while
-                // the voice's start or a command for it is still ahead: the playlists around it
-                // look again on every call until then.
-                Slot::Active(r) if r.committed > cx.now || voice_starts_after(r, cx.now) => {
-                    look.extend(tree.ancestors(*id));
-                }
-                _ => {}
             }
         }
         // A length that arrived, or a cue that broke or was disarmed, may put every playlist
@@ -145,6 +177,42 @@ impl CueEngine {
             };
             cx.out.push(Action::PlaylistNextChanged { group, next });
         }
+    }
+
+    /// Brings [`MarksNear`] up to date from the runs that changed in this call; after an edit, which
+    /// can move cues and make a group a playlist, from all runs.
+    fn follow_marks_near(&mut self, edited: bool, cx: &Ctx) {
+        let mut changed = self.slots.take_news();
+        if edited {
+            self.marks_near = MarksNear::default();
+            let news = |slot| SlotFacts::of(Some(slot)).is_news();
+            changed = (self.slots.iter())
+                .filter(|(_, slot)| news(*slot))
+                .map(|(id, _)| *id)
+                .collect();
+        }
+        self.marks_near.pass(cx.now);
+        let tree = self.problems.tree();
+        let playlist = |id: &CueId| tree.locate(cx.ws, *id).is_some_and(is_playlist);
+        for id in changed {
+            self.marks_near.remove(id);
+            let facts = SlotFacts::of(self.slots.get(&id));
+            if facts.failed {
+                let around = [Some(id), tree.parent(id)].into_iter().flatten();
+                let around = around.filter(playlist).collect();
+                self.marks_near.add(id, SampleTime::MAX, around);
+            } else if facts.ahead > cx.now {
+                let around = tree.ancestors(id).filter(playlist).collect();
+                self.marks_near.add(id, facts.ahead, around);
+            }
+        }
+    }
+
+    /// The runs that changed are only of use to the marks, which are the show's.
+    pub(super) fn skip_marks(&mut self) {
+        self.lengths_changed.clear();
+        self.loaded_now.clear();
+        self.slots.take_news();
     }
 
     /// [`Self::next_in_playlist`] worked out from the group's run and children now.
@@ -225,20 +293,18 @@ impl CueEngine {
             } else {
                 p.pos
             };
-            // By id, so a long pass of children passed over costs one lookup each.
-            let by_id: HashMap<CueId, &Cue> = children.iter().map(|c| (c.id, c)).collect();
             return p
                 .order
                 .iter()
                 .skip(from)
-                .filter_map(|id| by_id.get(id).copied())
+                .filter_map(|id| children.get(self.position_in(children, *id)?))
                 .find(|c| self.child_meets(c, false, now, ws) == Meet::Plays)
                 .map(|c| c.id);
         }
         // As the group stands now: after the current child, or the one that took its place.
         let from = p
             .current
-            .and_then(|(c, _)| children.iter().position(|k| k.id == c))
+            .and_then(|(c, _)| self.position_in(children, c))
             .map_or(p.index, |i| i.saturating_add(1));
         walk(from, p.current.map(|(c, _)| c), false)
     }
@@ -292,10 +358,6 @@ enum Meet {
         started: bool,
         ended: bool,
     },
-}
-
-fn voice_starts_after(run: &Run, now: SampleTime) -> bool {
-    matches!(run.voice, Voice::Started { at, .. } if at > now)
 }
 
 fn is_playlist(cue: &Cue) -> bool {

@@ -1523,6 +1523,13 @@ fn end_ramp_run(
 }
 
 impl Doc {
+    /// The cue `id`, by the catalog's index: what is done for each of very many cues must not search
+    /// the whole show.
+    fn cue(&self, id: CueId) -> Option<&openlab_core::Cue> {
+        let ws = self.model.ws();
+        (self.media.index().locate(ws, id)).or_else(|| ws.find_cue(id))
+    }
+
     /// A doc around a workspace, its cue engine and its catalog, before anything is sent for it.
     fn new(
         eng: &Engine,

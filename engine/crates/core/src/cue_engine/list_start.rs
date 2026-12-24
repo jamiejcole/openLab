@@ -258,10 +258,7 @@ impl CueEngine {
 
     /// How many cues stand loaded.
     pub fn loaded_count(&self) -> usize {
-        self.slots
-            .values()
-            .filter(|s| matches!(s, Slot::Loaded(_)))
-            .count()
+        self.slots.loaded_count()
     }
 
     fn loadable<'a>(

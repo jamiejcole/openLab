@@ -106,7 +106,7 @@ impl CueEngine {
     /// paused cue the option applies (a press resumes it, QLab check S5; the release, with
     /// `stop`, stops it).
     pub(super) fn trigger_released(&mut self, cue: CueId, cx: &mut Ctx) {
-        let Some(model) = cx.ws.find_cue(cue) else {
+        let Some(model) = self.cue_in(cx.ws, cue) else {
             return;
         };
         if !model.second_trigger_on_release {

@@ -44,7 +44,7 @@ impl CueEngine {
             effects,
             picture_effects,
             ..
-        }) = ws.find_cue(cue).map(|c| &c.kind)
+        }) = self.cue_in(ws, cue).map(|c| &c.kind)
         else {
             return;
         };
@@ -87,8 +87,8 @@ impl CueEngine {
             };
         }
         // Aimed at an output patch: its levels move, no cue's.
-        if ws
-            .find_cue(cue)
+        if self
+            .cue_in(ws, cue)
             .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
         {
             // Told to leave the patches alone, an audition runs out its time and moves none.
@@ -119,7 +119,7 @@ impl CueEngine {
         let Some(target) = *target else {
             return cx.warn(EngineWarning::NoTarget { cue });
         };
-        let Some(target_model) = ws.find_cue(target) else {
+        let Some(target_model) = self.cue_in(ws, target) else {
             return cx.warn(EngineWarning::TargetMissing { cue, target });
         };
         let left_alone = self.warn_in_show(cue, target_model, cx);
@@ -139,7 +139,7 @@ impl CueEngine {
             // A group fades the cues with sound inside it (any depth) that are playing now.
             CueKind::Group { .. } => group::descendants(target_model)
                 .into_iter()
-                .filter_map(|id| ws.find_cue(id))
+                .filter_map(|id| self.cue_in(ws, id))
                 .filter(|c| c.kind.levels().is_some())
                 .collect(),
             _ => return cx.warn(EngineWarning::TargetWrongKind { cue, target }),
