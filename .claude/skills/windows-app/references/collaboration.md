@@ -27,6 +27,7 @@ As the macOS app's (skill `mac-app`, `references/collaboration.md`): the same su
   - Its table is Find Missing Files' (`missing_files::table_ground`, `cell_text`), only the rows in view made. Each asking has a number (`State::asked`), so an answer for a window closed or asked anew meanwhile is dropped; a list that could not be used for a while (`stale`) is read again before it can be.
 - `ui/leave.rs`: a remote window closes with no question once the last edit is answered (3 s at most); a quit waits as long. `Kind::DeleteForGood` and `DeleteList { last }` are the questions before a final delete; `App::take_in` takes them away when the show locks.
 - Why a show ended is a card like the alarm's, which takes no keys (`App::remote_ended`); with a show of this computer in Show Mode it is a footer line.
+- A click on that page stands (`Asked`) over what the engine last said until it is refused, or `collaboration` has been asked again after its answer: an answer can overtake the news, and a rights click sends the whole row. A new box there does the same.
 - `ui/settings/collaboration.rs`: each tick and Forget has an id of its computer's key. By egui's own count they change as the code's time goes or a computer joins, and a click under way is lost or lands on another computer.
 
 ## Network

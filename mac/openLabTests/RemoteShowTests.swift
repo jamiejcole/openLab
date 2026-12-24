@@ -299,6 +299,80 @@ final class RemoteShowTests: XCTestCase {
         XCTAssertEqual(name(intro, again), "Intro")
     }
 
+    // MARK: Rights ticked one after another
+
+    /// What Booth's engine could have said of who may join: one computer with these rights.
+    private func tellJoiners(
+        _ host: WorkspaceWindowController, key: String, edit: Bool, control: Bool, sharing: Bool = true,
+        askFirst: Bool = false
+    ) throws {
+        try receive(
+            host.store,
+            """
+            {"type": "collaboration", "state": {"sharing": \(sharing), "ask_first": \(askFirst), "guests": [
+            {"key": "\(key)", "name": "Laptop", "address": "127.0.0.1",
+            "rights": {"view": true, "edit": \(edit), "control": \(control)}}]}}
+            """)
+    }
+
+    /// Two clicks one after the other, with old news between them: the second leaves the first as it was asked,
+    /// on the page meanwhile too, and what is said elsewhere counts after them.
+    func testATickIsKeptByTheNextOneWithOldNewsBetweenThem() async throws {
+        let (host, _) = try await joined()
+        let pane = host.settingsWindow.collaborationPane
+        await assertEventually("the computer is listed") { pane.nameLabels.count == 1 }
+        let key = try XCTUnwrap(host.store.collaboration?.guests.first?.key)
+        func ticks() -> [Bool] { [pane.editBoxes[0], pane.controlBoxes[0]].map { $0.state == .on } }
+        // Both ticked; then both taken away; then Control, and Edit.
+        let rounds: [(clicks: [Int], want: Bool)] = [([0, 1], true), ([0, 1], false), ([1, 0], true)]
+        for (clicks, want) in rounds {
+            let old = ticks()
+            var shown = old
+            for i in clicks {
+                [pane.editBoxes[0], pane.controlBoxes[0]][i].performClick(nil)
+                shown[i].toggle()
+                try tellJoiners(host, key: key, edit: old[0], control: old[1])
+                XCTAssertEqual(ticks(), shown, "as clicked, whatever comes between")
+            }
+            await pane.answered()
+            XCTAssertEqual(
+                host.store.collaboration?.guests.first?.rights,
+                CollabRights(view: true, edit: want, control: want), "the engine has both")
+            XCTAssertEqual(ticks(), [want, want])
+        }
+        // Taken away elsewhere: nothing asked here holds against it.
+        try tellJoiners(host, key: key, edit: false, control: true)
+        XCTAssertEqual(ticks(), [false, true])
+        // One the engine does not know is refused: its box goes back and the reason is said.
+        let unknown = String(repeating: "a", count: 64)
+        try tellJoiners(host, key: unknown, edit: false, control: false)
+        pane.editBoxes[0].performClick(nil)
+        XCTAssertEqual(ticks(), [true, false])
+        await pane.answered()
+        XCTAssertEqual(ticks(), [false, false])
+        XCTAssertNotEqual(pane.messageLabel.stringValue, "")
+    }
+
+    /// The two boxes above the list stay as they were clicked when old news comes before the engine has it.
+    func testSharingAndAskingFirstStayAsClickedWithOldNewsBefore() async throws {
+        let (host, _) = try await joined()
+        let pane = host.settingsWindow.collaborationPane
+        let key = try XCTUnwrap(host.store.collaboration?.guests.first?.key)
+        XCTAssertEqual([pane.askCheck.state, pane.shareCheck.state], [.off, .on])
+        pane.askCheck.performClick(nil)
+        try tellJoiners(host, key: key, edit: false, control: false)
+        XCTAssertEqual(pane.askCheck.state, .on)
+        await pane.answered()
+        XCTAssertEqual(pane.askCheck.state, .on)
+        XCTAssertEqual(host.store.collaboration?.askFirst, true)
+        pane.shareCheck.performClick(nil)
+        try tellJoiners(host, key: key, edit: false, control: false, askFirst: true)
+        XCTAssertEqual(pane.shareCheck.state, .off)
+        await pane.answered()
+        XCTAssertEqual(pane.shareCheck.state, .off)
+        XCTAssertEqual(host.store.collaboration?.sharing, false)
+    }
+
     // MARK: Asking before a new computer joins
 
     /// Booth asks first, as from the start; Laptop has typed the right code and waits.

@@ -5,15 +5,17 @@
 //! computer; and every computer that has joined a show of this one, with what it may do and a
 //! button that forgets it. The list and the switch are this computer's, never the show's, so the
 //! page works in Show Mode too: letting someone go must not wait. It is drawn from what the
-//! engine last said, and nothing here ever comes up by itself.
+//! engine last said, with what was asked since over it (`Asked`), and nothing here ever comes up
+//! by itself.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use eframe::egui::{
     Align, FontId, Layout, Rect, Role, ScrollArea, Sense, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
-use openlab_core::CollabRights;
 use openlab_core::protocol::{CollaborationState, ErrorCode, GuestEntry, Request};
+use openlab_core::{CollabKey, CollabRights};
 
 use super::Form;
 use crate::strings::{self, collab as words};
@@ -35,6 +37,73 @@ const COLUMNS: [f32; 6] = [170.0, 150.0, 46.0, 46.0, 56.0, 76.0];
 const COLUMN_GAP: f32 = 10.0;
 const LIST_LEAST: f32 = 180.0;
 
+/// What each click asked for, until the engine refuses it or has been read again after doing it.
+/// An answer can come before the news of the change, and older news after a click: a box drawn from
+/// that would go back, and the next click on its row, which sends all the rights, would undo the
+/// first. The reading is always answered or fails with the link, so nothing stays here.
+#[derive(Default)]
+pub(super) struct Asked {
+    count: u64,
+    /// The last click on each thing, by its number.
+    open: BTreeMap<What, (u64, Request)>,
+}
+
+/// What a click is about.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum What {
+    Sharing,
+    AskFirst,
+    Rights(CollabKey),
+}
+
+impl Asked {
+    /// `None`: a request that no box shows.
+    fn note(&mut self, request: &Request) -> Option<(What, u64)> {
+        let what = match request {
+            Request::SetSharing { .. } => What::Sharing,
+            Request::SetAskFirst { .. } => What::AskFirst,
+            Request::SetGuestRights { key, .. } => What::Rights(key.clone()),
+            _ => return None,
+        };
+        self.count += 1;
+        self.open
+            .insert(what.clone(), (self.count, request.clone()));
+        Some((what, self.count))
+    }
+
+    /// Whether nothing was clicked on the same thing since.
+    fn is_last(&self, (what, number): &(What, u64)) -> bool {
+        self.open.get(what).is_some_and(|(n, _)| n == number)
+    }
+
+    fn done(&mut self, click: &(What, u64)) {
+        if self.is_last(click) {
+            self.open.remove(&click.0);
+        }
+    }
+
+    fn sharing(&self) -> Option<bool> {
+        match self.open.get(&What::Sharing) {
+            Some((_, Request::SetSharing { on })) => Some(*on),
+            _ => None,
+        }
+    }
+
+    fn ask_first(&self) -> Option<bool> {
+        match self.open.get(&What::AskFirst) {
+            Some((_, Request::SetAskFirst { on })) => Some(*on),
+            _ => None,
+        }
+    }
+
+    fn rights(&self, key: &CollabKey) -> Option<CollabRights> {
+        match self.open.get(&What::Rights(key.clone())) {
+            Some((_, Request::SetGuestRights { rights, .. })) => Some(*rights),
+            _ => None,
+        }
+    }
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let look = view.look;
     let state = view.doc.store.collaboration.clone();
@@ -46,7 +115,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
 
     let height = Size::Regular.height();
     let mut cell = form.cell(ui, 0.0, width, height);
-    let mut on = sharing;
+    let mut on = view.win.settings.collab_asked.sharing().unwrap_or(sharing);
     cell.add_enabled_ui(known && state.is_some(), |ui| {
         if controls::checkbox(ui, &mut on, words::SHARE).clicked() {
             ask(view, Request::SetSharing { on });
@@ -57,7 +126,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let note = words::SHARE_NOTE;
     form.y += form.words(ui, 0.0, width, note, small.clone(), look.label_dim) + GAP;
 
-    let mut ask_first = state.as_ref().is_none_or(|s| s.ask_first);
+    let mut ask_first = (view.win.settings.collab_asked.ask_first())
+        .unwrap_or_else(|| state.as_ref().is_none_or(|s| s.ask_first));
     let mut cell = form.cell(ui, 0.0, width, height);
     cell.add_enabled_ui(known && state.is_some(), |ui| {
         if controls::checkbox(ui, &mut ask_first, words::ASK_FIRST).clicked() {
@@ -238,7 +308,8 @@ fn table(ui: &mut Ui, view: &mut View<'_>, look: &Look, guests: &[GuestEntry]) {
             look.label_dim
         };
         words_in(ui, cell(1, y, LINE), place, place, font, ink);
-        let now = guest.rights;
+        let asked = view.win.settings.collab_asked.rights(&guest.key);
+        let now = asked.unwrap_or(guest.rights);
         let boxes = [
             (words::VIEW, words::VIEW_TIP, now.view),
             (words::EDIT, words::EDIT_TIP, now.edit),
@@ -316,15 +387,33 @@ fn words_in(ui: &Ui, rect: Rect, text: &str, said: &str, font: FontId, ink: efra
     }
 }
 
-/// One change; a refusal is said at the window's foot. What is shown follows what the engine says.
+/// One change, shown at once; a refusal puts it back and is said at the window's foot.
 fn ask(view: &mut View<'_>, request: Request) {
     view.win.settings.problem = None;
+    let click = view.win.settings.collab_asked.note(&request);
     view.out.push(Do::Ask(
         request,
-        Box::new(|app, key, answer| {
-            if let (Err(why), Some(window)) = (answer, app.window_mut(key)) {
+        Box::new(move |app, key, answer| {
+            let Some(window) = app.window_mut(key) else {
+                return;
+            };
+            if let Err(why) = answer {
                 window.settings.say(strings::failure(&why));
+                if let Some(click) = click {
+                    window.settings.collab_asked.done(&click);
+                }
+                return;
             }
+            let Some(click) = click.filter(|c| window.settings.collab_asked.is_last(c)) else {
+                return;
+            };
+            // What is there after it: the client keeps the answer in the store.
+            let call = app.client.request(key, Request::Collaboration);
+            app.then(call, move |app, _| {
+                if let Some(window) = app.window_mut(key) {
+                    window.settings.collab_asked.done(&click);
+                }
+            });
         }),
     ));
 }

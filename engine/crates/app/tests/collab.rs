@@ -692,6 +692,97 @@ fn the_versions_of_both_computers_are_named_when_they_differ() {
 
 // Rights
 
+/// What is said of who may join, as Booth's window has it.
+fn joiners(s: &Screen) -> openlab_core::protocol::CollaborationState {
+    s.store().collaboration.clone().unwrap()
+}
+
+fn is_ticked(s: &Screen, name: &str) -> bool {
+    let node = s.h.get_by_role_and_label(Role::CheckBox, name);
+    node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+}
+
+/// Two clicks one after the other, with old news between them: the second leaves the first as it
+/// was asked, on the page meanwhile too, and what is said elsewhere counts after them.
+#[test]
+fn a_tick_is_kept_by_the_next_one_with_old_news_between_them() {
+    let mut pair = Pair::joined(false, false);
+    let s = &mut pair.booth;
+    s.key(CTRL, Key::Comma);
+    s.settle();
+    let key = s.window().key;
+    let names = [words::EDIT, words::CONTROL].map(|r| words::of_computer(r, "Laptop"));
+    let rights = |edit, control| CollabRights {
+        view: true,
+        edit,
+        control,
+    };
+    let tell = |s: &mut Screen, state| {
+        let client = &mut s.h.state_mut().client;
+        client.doc_mut(key).unwrap().store.set_collaboration(state);
+    };
+    // Both ticked; then Edit taken away and Control too; then Edit, and Control again.
+    for (clicks, want) in [
+        ([0, 1], rights(true, true)),
+        ([0, 1], rights(false, false)),
+        ([1, 0], rights(true, true)),
+    ] {
+        let old = joiners(s);
+        let mut shown = names.each_ref().map(|n| is_ticked(s, n));
+        // Nothing is answered before both are clicked.
+        let paused = s.pause_engine();
+        for i in clicks {
+            let at = s.by_role(Role::CheckBox, &names[i]).unwrap();
+            s.click_at(at, NONE);
+            shown[i] = !shown[i];
+            tell(s, old.clone());
+            s.frame();
+            assert_eq!(names.each_ref().map(|n| is_ticked(s, n)), shown);
+        }
+        drop(paused);
+        s.until("the engine has both", |s| {
+            joiners(s).guests[0].rights == want && s.h.state().client.waiting() == 0
+        });
+        s.settle();
+        assert_eq!(
+            names.each_ref().map(|n| is_ticked(s, n)),
+            [want.edit, want.control]
+        );
+    }
+    // Taken away elsewhere: nothing asked here holds against it.
+    let mut other = joiners(s);
+    other.guests[0].rights = rights(false, true);
+    tell(s, other.clone());
+    s.frame();
+    assert_eq!(names.each_ref().map(|n| is_ticked(s, n)), [false, true]);
+    // The two boxes above: as they were clicked, whatever comes between.
+    for name in [words::SHARE, words::ASK_FIRST] {
+        let was = is_ticked(s, name);
+        let old = joiners(s);
+        let at = s.by_role(Role::CheckBox, name).unwrap();
+        let paused = s.pause_engine();
+        s.click_at(at, NONE);
+        tell(s, old);
+        s.frame();
+        assert_eq!(is_ticked(s, name), !was, "{name}");
+        drop(paused);
+        s.settle();
+        s.until("it is done", |s| s.h.state().client.waiting() == 0);
+        assert_eq!(is_ticked(s, name), !was, "{name}");
+    }
+    // One the engine does not know is refused: its box goes back and the reason is said.
+    let mut other = joiners(s);
+    other.guests[0].key = serde_json::from_value(serde_json::json!("a".repeat(64))).unwrap();
+    other.guests[0].rights = rights(false, false);
+    tell(s, other);
+    s.frame();
+    let at = s.by_role(Role::CheckBox, &names[0]).unwrap();
+    s.click_at(at, NONE);
+    s.until("the refusal", |s| s.window().settings.problem.is_some());
+    s.frame();
+    assert!(!is_ticked(s, &names[0]));
+}
+
 /// The page changes by itself: a tick being clicked is still that computer's.
 #[test]
 fn a_right_clicked_while_the_code_is_replaced_is_given_and_never_to_a_computer_that_just_joined() {

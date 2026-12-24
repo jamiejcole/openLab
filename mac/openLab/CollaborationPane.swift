@@ -8,7 +8,8 @@ import Combine
 /// what to type on one that joins, the addresses and a code good for one computer; and every computer that
 /// has joined a show of this Mac, with what it may do and a button that forgets it. The list and the switch
 /// are this Mac's, never the show's, so the page works in Show Mode too: letting someone go must not wait.
-/// Drawn from what the engine last said; nothing here ever comes up by itself.
+/// Drawn from what the engine last said, with what was asked since over it (`asked`); nothing here ever comes up
+/// by itself.
 @MainActor
 final class CollaborationPane: NSObject, SettingsPane {
     static let id = "settings-collab"
@@ -48,6 +49,23 @@ final class CollaborationPane: NSObject, SettingsPane {
     private var unavailable: String?
     /// What was asked and not answered yet, one after another.
     private(set) var pending: Task<Void, Never>?
+    /// What a click is about.
+    private enum Item: Hashable {
+        case sharing, askFirst
+        case rights(String)
+    }
+    /// The last click on something: its number, and what it asked for (`rights` of a computer, else `on`).
+    private struct Asked {
+        var number = 0
+        var on = false
+        var rights: CollabRights?
+    }
+    /// What each click asked for, until the engine refuses it or has been read again after doing it. An answer
+    /// can come before the news of the change, and older news after a click: a box drawn from that would go
+    /// back, and the next click on its row, which sends all the rights, would undo the first. The reading is
+    /// always answered or fails, so nothing stays here.
+    private var asked: [Item: Asked] = [:]
+    private var clicks = 0
     private(set) var refusals = 0
     func answered() async { await waitForLast { pending } }
     private var subs: [AnyCancellable] = []
@@ -220,9 +238,9 @@ final class CollaborationPane: NSObject, SettingsPane {
     /// `fresh`: just said by the engine, so its code's time counts from now.
     private func show(_ state: CollaborationState?, fresh: Bool = false) {
         shareCheck.isEnabled = state != nil && unavailable == nil && !store.isRemote
-        shareCheck.state = state?.sharing == true ? .on : .off
+        shareCheck.state = asked[.sharing]?.on ?? (state?.sharing == true) ? .on : .off
         askCheck.isEnabled = shareCheck.isEnabled
-        askCheck.state = state?.askFirst == false ? .off : .on
+        askCheck.state = asked[.askFirst]?.on ?? (state?.askFirst != false) ? .on : .off
         askStrip.show(state?.asking ?? [])
         let sharing = state?.sharing == true
         howTo.isHidden = !sharing
@@ -277,9 +295,10 @@ final class CollaborationPane: NSObject, SettingsPane {
             placeLabels[i].stringValue = guest.address ?? loc("settings.collab.away")
             placeLabels[i].toolTip = guest.address
             placeLabels[i].textColor = guest.address == nil ? .secondaryLabelColor : .labelColor
-            viewBoxes[i].state = guest.rights.view ? .on : .off
-            editBoxes[i].state = guest.rights.edit ? .on : .off
-            controlBoxes[i].state = guest.rights.control ? .on : .off
+            let rights = asked[.rights(guest.key)]?.rights ?? guest.rights
+            viewBoxes[i].state = rights.view ? .on : .off
+            editBoxes[i].state = rights.edit ? .on : .off
+            controlBoxes[i].state = rights.control ? .on : .off
         }
         fitNames()
     }
@@ -330,9 +349,26 @@ final class CollaborationPane: NSObject, SettingsPane {
 
     // MARK: Actions
 
+    /// Shows what a click asked for, and sends it.
+    private func ask(
+        _ item: Item, _ what: Asked,
+        _ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>
+    ) {
+        clicks += 1
+        var click = what
+        click.number = clicks
+        asked[item] = click
+        show(store.collaboration)
+        ask(about: item, request)
+    }
+
     /// Sends one change after those before it; refused, the page goes back to what the engine has.
-    private func ask(_ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>) {
+    private func ask(
+        about item: Item? = nil,
+        _ request: @escaping @MainActor (WorkspaceStore) async -> Result<OkBody, EngineError>
+    ) {
         let previous = pending
+        let number = clicks
         pending = Task { [weak self, store] in
             await previous?.value
             let result = await request(store)
@@ -340,40 +376,42 @@ final class CollaborationPane: NSObject, SettingsPane {
             if case .failure(let e) = result {
                 refusals += 1
                 messageLabel.stringValue = e.detailText
-                show(store.collaboration)
             } else {
                 messageLabel.stringValue = ""
+                // What is there after it, unless a later click on the same asks for that.
+                if let item, asked[item]?.number == number { _ = await store.refreshCollaboration() }
             }
+            if let item, asked[item]?.number == number { asked[item] = nil }
+            show(store.collaboration)
         }
     }
 
     @objc func shareClicked() {
         let on = shareCheck.state == .on
-        ask { await $0.setSharing(on) }
+        ask(.sharing, Asked(on: on)) { await $0.setSharing(on) }
     }
 
     @objc func askFirstClicked() {
         let on = askCheck.state == .on
-        ask { await $0.setAskFirst(on) }
+        ask(.askFirst, Asked(on: on)) { await $0.setAskFirst(on) }
     }
 
     /// Edit and Control need View: ticking one ticks View, and without View nothing is left.
     @objc func rightsClicked(_ sender: NSButton) {
-        guard let key = sender.identifier?.rawValue,
-            let row = store.collaboration?.guests.firstIndex(where: { $0.key == key }), row < viewBoxes.count
+        guard let key = sender.identifier?.rawValue, let guests = store.collaboration?.guests,
+            let row = guests.firstIndex(where: { $0.key == key }), row < viewBoxes.count
         else { return show(store.collaboration) }
-        var rights = CollabRights(
-            view: viewBoxes[row].state == .on, edit: editBoxes[row].state == .on,
-            control: controlBoxes[row].state == .on)
-        if sender === viewBoxes[row], !rights.view {
-            rights = CollabRights(view: false, edit: false, control: false)
-        } else if rights.edit || rights.control {
-            rights.view = true
+        let on = sender.state == .on
+        var rights = asked[.rights(key)]?.rights ?? guests[row].rights
+        if sender === viewBoxes[row] {
+            rights = on ? rights : CollabRights(view: false, edit: false, control: false)
+        } else if sender === editBoxes[row] {
+            rights.edit = on
+        } else {
+            rights.control = on
         }
-        viewBoxes[row].state = rights.view ? .on : .off
-        editBoxes[row].state = rights.edit ? .on : .off
-        controlBoxes[row].state = rights.control ? .on : .off
-        ask { await $0.setGuestRights(key, rights) }
+        rights.view = sender !== viewBoxes[row] || on
+        ask(.rights(key), Asked(rights: rights)) { await $0.setGuestRights(key, rights) }
     }
 
     @objc func forgetClicked(_ sender: NSButton) {

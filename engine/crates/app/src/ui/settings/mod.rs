@@ -333,6 +333,8 @@ pub struct State {
     pub overrides_open: bool,
     /// Why the engine gives no answer about who may join (it was started without that).
     collab_unavailable: Option<String>,
+    /// What was asked of that page and is not known to be in what is shown yet.
+    collab_asked: collaboration::Asked,
 }
 
 /// The app preferences this computer keeps: autosave interval, log level, repeated-OSC window.
