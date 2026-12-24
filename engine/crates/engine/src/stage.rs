@@ -221,11 +221,13 @@ impl StageHostConfig {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StageEvent {
     /// A stage host answered `hello`. `video` is false where it has no video output.
-    /// `effects`: it draws blend modes and effects, and is sent them.
+    /// `effects`: it draws blend modes and effects, and is sent them. `memory`: the bytes of
+    /// graphics memory it may use, where it could tell.
     Started {
         pid: u32,
         video: bool,
         effects: bool,
+        memory: Option<u64>,
     },
     /// Whether blend modes and effects are drawn now: of every picture (`picture` `None`), or
     /// of one.
@@ -1016,6 +1018,7 @@ impl Supervisor {
                 pid,
                 video,
                 effects,
+                memory,
             } => {
                 if version != LINK_VERSION {
                     self.incompatible = true;
@@ -1030,6 +1033,7 @@ impl Supervisor {
                     pid,
                     video,
                     effects,
+                    memory,
                 });
                 if let Some(app) = self.app.clone() {
                     self.write(&app);

@@ -1558,7 +1558,7 @@ fn the_import_sheet_is_worked_with_the_keys_alone() {
     );
     s.key(NONE, Key::A);
     // Every group but the network's and the video's, which the defaults have none of.
-    assert_eq!(ticked(&s), Some((1, 6)));
+    assert_eq!(ticked(&s), Some((1, 7)));
     s.key(NONE, Key::N);
     s.key(NONE, Key::ArrowUp);
     s.key(NONE, Key::ArrowUp);
@@ -1813,6 +1813,66 @@ fn an_older_settings_file_without_the_audition_keys_still_brings_its_keys() {
     assert_eq!(keys.pause_all, default.audition_preview);
     assert_eq!(keys.audition_preview, None);
     assert_eq!(serde_json::to_value(keys.audition_go).unwrap(), go);
+}
+
+/// The Audition page goes to a settings file and comes back as one step, its defaults too. A row
+/// that names a patch the workspace does not have goes nowhere, never to the show's output, and the
+/// window says so; with the Audio group ticked the patch comes along and the row keeps it.
+#[test]
+fn audition_outputs_come_from_a_file_and_one_whose_patch_is_not_here_goes_nowhere() {
+    use openlab_core::{AuditionOutput, AuditionOutputs, AuditionRow, AuditionVideo};
+    let mut s = settings(words::PAGE_AUDIO);
+    let row = |row| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::Audition { row },
+    };
+    let mut far = s.store().workspace().patches[0].clone();
+    far.id = openlab_core::PatchId(uuid::Uuid::from_u128(0xFA2));
+    far.name = "Phones".into();
+    let chosen = AuditionOutput::Patch(far.id);
+    s.edit(Command::AddPatch {
+        index: 1,
+        patch: far.clone(),
+    });
+    s.edit(row(AuditionRow::Audio { value: chosen }));
+    s.edit(row(AuditionRow::Video {
+        value: AuditionVideo::None,
+    }));
+    let exported = s.store().workspace().settings.audition;
+    let file = self::exported(&mut s, "audition");
+
+    s.edit(Command::RemovePatch {
+        id: far.id,
+        even_if_used: false,
+    });
+    let network = AuditionOutput::Unchanged;
+    s.edit(row(AuditionRow::Network { value: network }));
+    let audition = |s: &Screen| s.store().workspace().settings.audition;
+    let before = audition(&s);
+    let import = |s: &mut Screen, groups: &[Group]| {
+        offered(s, file.clone());
+        for group in groups {
+            // The last of them are below the rows in view.
+            let name = words::group(*group);
+            (s.h.get_by_role_and_label(Role::CheckBox, name)).scroll_to_me();
+            s.settle();
+            tick(s, *group);
+        }
+        s.click(words::IMPORT_GO);
+        s.settle();
+    };
+    import(&mut s, &[Group::Audition]);
+    let silent = AuditionOutputs {
+        audio: AuditionOutput::None,
+        ..exported
+    };
+    assert_eq!(audition(&s), silent);
+    assert_eq!(said(&s), words::auditions_silenced(1));
+    s.key(CTRL, Key::Z);
+    assert_eq!(audition(&s), before, "one step");
+
+    import(&mut s, &[Group::Audio, Group::Audition]);
+    assert_eq!(audition(&s), exported);
+    assert!(s.store().workspace().patches.iter().any(|p| p.id == far.id));
 }
 
 /// Both controls pages have a row for each audition action, beside the action it is like.

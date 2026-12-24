@@ -42,7 +42,10 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT,
     DXGI_SAMPLE_DESC,
 };
-use windows::core::{BOOL, PCSTR, s};
+use windows::Win32::Graphics::Dxgi::{
+    DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIDevice,
+};
+use windows::core::{BOOL, Interface, PCSTR, s};
 
 use crate::effects::{self, AreaBytes, ChainBytes};
 use crate::host::{EffectsEvent, Guide, Layer};
@@ -145,6 +148,23 @@ impl Device {
 
     pub fn d3d(&self) -> &ID3D11Device {
         &self.d3d
+    }
+
+    /// How many bytes of the card's own memory (an integrated one's: of the computer's) this
+    /// process may use now; `None` where Microsoft's software renderer stands in for a card.
+    pub fn memory(&self) -> Option<u64> {
+        let mut now = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        // SAFETY: plain calls on live COM objects; `now` is alive for the last.
+        unsafe {
+            let card = self.d3d.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?;
+            if card.GetDesc().ok()?.VendorId == 0x1414 {
+                return None;
+            }
+            (card.cast::<IDXGIAdapter3>().ok()?)
+                .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut now)
+                .ok()?;
+        }
+        Some(now.Budget).filter(|bytes| *bytes > 0)
     }
 
     /// Why the graphics card was lost (its driver restarted or was updated, or the card was

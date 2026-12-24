@@ -14,7 +14,7 @@ use openlab_core::{
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::file::{File, Group, parsed, port};
+use super::file::{File, Group, audition_row, parsed, port};
 use crate::strings::settings as words;
 
 #[derive(Default)]
@@ -63,6 +63,10 @@ impl Plan {
         }
         if ticked.contains(&Group::Video) {
             plan.video(workspace, file, &used);
+        }
+        // Last: its rows name the patches and stages brought in above.
+        if ticked.contains(&Group::Audition) {
+            plan.audition(workspace, file);
         }
         plan
     }
@@ -141,7 +145,7 @@ impl Plan {
                     });
                 }
             }
-            "osc_port" | "osc_text_port" => {}
+            "osc_port" | "osc_text_port" | "audition" => {}
             _ => {
                 let setting = parsed(&serde_json::json!({ "type": key, "value": value }));
                 self.commands.extend(setting.map(put));
@@ -162,6 +166,39 @@ impl Plan {
             ports.reverse();
         }
         self.commands.extend(ports.into_iter().flatten());
+    }
+
+    /// The audition rows become the file's, after the patches and stages this plan brings and takes
+    /// away. A row that names one the workspace will not have goes nowhere, never to the show's
+    /// output, as when a show without that patch is opened.
+    fn audition(&mut self, workspace: &Workspace, file: &File) {
+        let rows = file.settings.get("audition").and_then(Value::as_object);
+        let mut then = workspace.clone();
+        for command in &self.commands {
+            match command {
+                Command::AddPatch { patch, .. } => then.patches.push(patch.clone()),
+                Command::RemovePatch { id, .. } => then.patches.retain(|p| p.id != *id),
+                Command::AddNetworkPatch { patch, .. } => then.network_patches.push(patch.clone()),
+                Command::RemoveNetworkPatch { id, .. } => {
+                    then.network_patches.retain(|p| p.id != *id);
+                }
+                Command::AddStage { stage, .. } => then.stages.push(stage.clone()),
+                Command::RemoveStage { id } => then.stages.retain(|s| s.id != *id),
+                _ => {}
+            }
+        }
+        let mut missing = 0;
+        for (name, value) in rows.into_iter().flatten() {
+            let Some(mut row) = audition_row(name, value) else {
+                continue;
+            };
+            if row.check(&then).is_err() {
+                row = row.silenced();
+                missing += 1;
+            }
+            self.commands.push(put(WorkspaceSetting::Audition { row }));
+        }
+        self.note(missing, words::auditions_silenced);
     }
 
     /// Routes, then the stages, whose regions name routes.

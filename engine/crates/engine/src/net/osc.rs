@@ -1584,7 +1584,7 @@ impl Actor {
         // The active list is the operator's place, not part of the workspace: a replacement of
         // the copy (save as, a resync, a snapshot broadcast) keeps it while its list exists.
         if let Some(old) = &copy.mirror {
-            new.inherit_active(old);
+            new.inherit(old);
         }
         let (updates, reset, end) = match &copy.mirror {
             Some(old) => (
@@ -1662,6 +1662,9 @@ impl Actor {
             } => mirror.model_changed(*revision, upserts, deletes),
             ServerMessage::Runtime { seq, changes } => mirror.runtime(*seq, changes),
             ServerMessage::Document { document } => mirror.document(document),
+            ServerMessage::VideoOutputs { video, stages, .. } => {
+                mirror.video_outputs(*video, stages)
+            }
             _ => return true,
         };
         // A settings edit that changed the passcode table ends the doc's sessions, as a snapshot
@@ -2498,6 +2501,14 @@ fn update_message(workspace: &str, update: &Update) -> OscMessage {
         },
         Update::LiveFadePreview => OscMessage {
             addr: format!("{base}/liveFadePreview"),
+            args: Vec::new(),
+        },
+        Update::AlwaysAudition => OscMessage {
+            addr: format!("{base}/alwaysAudition"),
+            args: Vec::new(),
+        },
+        Update::AuditionMonitors => OscMessage {
+            addr: format!("{base}/auditionMonitors"),
             args: Vec::new(),
         },
     }

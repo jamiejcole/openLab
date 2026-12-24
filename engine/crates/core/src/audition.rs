@@ -220,7 +220,7 @@ impl AuditionRow {
     }
 
     /// The row sent nowhere.
-    fn silenced(self) -> Self {
+    pub fn silenced(self) -> Self {
         match self {
             Self::Audio { .. } => Self::Audio {
                 value: AuditionOutput::None,
@@ -244,7 +244,7 @@ impl AuditionRow {
     }
 
     /// The refusal of a row naming a patch or stage `ws` does not have.
-    pub(crate) fn check(self, ws: &Workspace) -> Result<(), CommandError> {
+    pub fn check(self, ws: &Workspace) -> Result<(), CommandError> {
         match self {
             Self::Audio { value } | Self::Timecode { value } => match value.patch() {
                 Some(id) if !ws.patches.iter().any(|p| p.id == id) => {

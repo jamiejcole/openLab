@@ -56,7 +56,7 @@ HAP, HAP Alpha and HAP Q movies play (below). Monitor windows are built (below).
 - Load: a size of 0 or above 16384 is clamped (`StageSize` warning), a layer from 1001 to 65535 too (`StageLayer`); a negative, fractional or out-of-type number refuses the file as a wrong type; stages past 64 are dropped (`TooManyStages`), two with one id refuse the file (`DuplicateStageId`), odd names warn (`stages.name`).
 
 ## The link (`openlab-core` `stage_link.rs`; contract `docs/protocol.md` "Stage host link")
-- One JSON object per line; `LINK_VERSION` 31 (what each version added is listed once, in the contract under "Version": a new one goes there and changes the number here);
+- One JSON object per line; `LINK_VERSION` 32 (what each version added is listed once, in the contract under "Version": a new one goes there and changes the number here);
   lines at most `MAX_LINE_BYTES` (12 MiB: a full `MAX_LINK_STAGES` set of 16 regions each with the longest monitor titles, `MAX_LINK_ROUTES` routes with the longest display ids and guide names and `MAX_LINK_WARP_POINTS` (320000, eight workspaces' `MAX_WARP_POINTS`) warp points fits; tested).
 - `read_line` (both ends) reads again after a read a signal interrupted (`ErrorKind::Interrupted`): only the end of input or a real error ends the link.
 - Engine to stage host (`ToStage`): `hello`, `stages { stages, routes }` (the full set, replacing the last).

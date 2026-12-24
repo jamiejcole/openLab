@@ -926,6 +926,7 @@ pub fn group(group: Group) -> &'static str {
         Group::Network => "Network destinations",
         Group::Video => "Video outputs",
         Group::Osc => "OSC access",
+        Group::Audition => "Audition",
     }
 }
 
@@ -1415,6 +1416,13 @@ pub fn audition_edit_tip(stage: bool, on: bool) -> &'static str {
         (false, true) => "Edit the chosen patch",
         (false, false) => "Choose a patch first",
     }
+}
+
+/// Said after audition outputs came in that name a patch or stage the workspace does not have.
+pub fn auditions_silenced(count: usize) -> String {
+    format!(
+        "Audition outputs whose patch or stage is not in this workspace were set to no output ({count})."
+    )
 }
 
 /// Said after a key map came in that left actions without a key.

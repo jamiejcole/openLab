@@ -72,6 +72,7 @@ impl Control {
             self.reprime();
         }
         self.eng.picture_clock(false);
+        self.open_ahead_for_auditions();
         self.eng.audition_pictures_tick();
         self.eng.flush_report_lines();
         self.push_video_outputs();
@@ -494,6 +495,8 @@ impl DocCx<'_> {
         if self.doc.primes_dirty {
             self.doc.primes_dirty = false;
             self.prime(now);
+            // What stands by for the show may be another cue's now, and so for an audition.
+            self.eng.audition_ahead_due();
         }
         self.reports();
         if self.doc.warnings_dirty {

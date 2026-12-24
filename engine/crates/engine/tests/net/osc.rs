@@ -25,6 +25,7 @@ use openlab_core::protocol::{
     ClientMessage, DocumentState, OkBody, Outcome, Request, RequestId, RuntimeChange,
     ServerMessage, Snapshot, TransportAction, Upsert, WireCueState,
 };
+use openlab_core::stage_link::{FromStage, LINK_VERSION, encode};
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
     Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
@@ -35,6 +36,7 @@ use openlab_engine::net::{
     OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
 use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
+use openlab_engine::stage::StageHostConfig;
 use rosc::{OscMessage, OscType};
 use serde_json::{Value, json};
 use tokio::net::{TcpStream, UdpSocket};
@@ -1845,6 +1847,15 @@ impl RealLoop {
 
     /// As [`RealLoop::start`], with an application folder in `dir` (what Save As and Open need).
     async fn start_in(ws: Workspace, dir: Option<&std::path::Path>) -> Self {
+        Self::start_on(ws, dir, None).await
+    }
+
+    /// As [`RealLoop::start_in`], with `stage` for the show's stage host and the auditions'.
+    async fn start_on(
+        ws: Workspace,
+        dir: Option<&std::path::Path>,
+        stage: Option<StageHostConfig>,
+    ) -> Self {
         let (ctl, mixer) = Mixer::new(show::mixer_config()).unwrap();
         let (inbox_tx, inbox) = crossbeam_channel::unbounded();
         let (out_tx, outbound) = outbound_channel(OUTBOUND_CAPACITY);
@@ -1869,6 +1880,7 @@ impl RealLoop {
         config.app_dirs = dir.map(|d| openlab_engine::persist::AppDirs::new(d.join("support")));
         // As the engine does: the control loop opens the workspaces' own ports.
         config.osc = server.osc_server();
+        config.stage_host = stage;
         let control = Control::new(
             ws.clone(),
             ctl,
@@ -2224,6 +2236,162 @@ async fn a_custom_audition_go_address_auditions_over_the_wire() {
     assert_eq!(seen.auditioning[0], first);
     assert!(seen.played.is_empty(), "started in the show");
     real.stop();
+}
+
+/// Flow 15, "Always audition ... OSC `/go` plays in the house", in the real control loop: a remote
+/// turns always audition on, is told and reads it back, and its `/go` still starts the cue in the
+/// show; `/auditionGo` tries the next one beside it, which `isAuditioning` says of the cue, and
+/// `isChildAuditioning` of its group and list.
+#[tokio::test]
+async fn always_audition_over_osc_leaves_go_in_the_show_and_audition_go_tries_a_cue() {
+    let wait = |n| cue(n, CueKind::Wait { duration: 600.0 });
+    let group = CueKind::Group {
+        mode: GroupMode::StartFirstAndEnter,
+        children: vec![wait(23)],
+    };
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues = vec![wait(21), wait(22), cue(30, group)];
+    let list = ws.cue_lists[0].id;
+    let ws_id = ws.id.to_string().to_uppercase();
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/alwaysAudition", vec![])).await;
+    let read = real.recv_at("/reply/alwaysAudition").await;
+    assert_eq!(body(&read)["data"], false);
+    real.send(msg("/alwaysAudition", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/alwaysAudition"))
+        .await;
+    assert!(real.snapshot().await.document.always_audition);
+
+    real.send(msg("/go", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(21)))
+        .await;
+    let seen = real.snapshot().await;
+    assert!(seen.auditioning.is_empty(), "OSC GO auditioned");
+    assert_eq!(seen.played, [id(21)]);
+
+    real.send(msg("/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(22)))
+        .await;
+    let seen = real.snapshot().await;
+    assert_eq!(seen.auditioning, [id(22)]);
+    assert_eq!(seen.played, [id(21)], "the audition ran in the show");
+    assert_eq!(real.read("21", "isAuditioning").await["data"], false);
+    assert_eq!(real.read("22", "isAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], false);
+
+    // A cue inside a group: started where it is, the playhead stays.
+    real.send(msg("/cue/23/auditionGo", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("30", "isChildAuditioning").await["data"], true);
+    assert_eq!(real.read("30", "isAuditioning").await["data"], false);
+    assert_eq!(
+        real.read("21", "isChildAuditioning").await["status"],
+        "error"
+    );
+    let of_list = format!(
+        "/cue_id/{}/isChildAuditioning",
+        list.to_string().to_uppercase()
+    );
+    real.send(msg(&of_list, vec![])).await;
+    let read = real.recv_at(&format!("/reply{of_list}")).await;
+    assert_eq!(body(&read)["data"], true);
+    // Stopped, it is over for OSC too.
+    real.send(msg("/stop", vec![])).await;
+    real.recv_at(&format!("/update/workspace/{ws_id}/cue_id/{}", id(23)))
+        .await;
+    assert_eq!(real.read("23", "isAuditioning").await["data"], false);
+    real.stop();
+}
+
+/// A stand-in stage host that says whether it has video output and answers pings.
+fn stage_host(video: bool) -> StageHostConfig {
+    let hello = encode(&FromStage::Hello {
+        version: LINK_VERSION,
+        pid: 7,
+        video,
+        effects: false,
+        memory: None,
+    })
+    .unwrap();
+    let script = r#"
+while IFS= read -r line; do
+  case "$line" in
+    '{"type":"hello"'*) printf '%s\n' "$1" ;;
+    '{"type":"ping"'*) seq=${line#*'"seq":'}; printf '{"type":"pong","seq":%s\n' "$seq" ;;
+    '{"type":"quit"'*) exit 0 ;;
+  esac
+done
+"#;
+    let mut host = StageHostConfig::new(crate::show::process::shell());
+    host.args = ["-c", script, "sh", hello.trim_end()]
+        .map(str::to_owned)
+        .to_vec();
+    host
+}
+
+/// The audition windows over OSC, from the control loop through the OSC side's own feed: a toggle
+/// opens the window of every stage, which a listener is told and a read says, and the next closes
+/// them; an app that closes them is heard of too. With no video output, or no stage host at all, a
+/// remote is told why nothing opens.
+#[tokio::test]
+async fn the_audition_windows_are_read_and_switched_over_the_wire() {
+    let mut ws = test_workspace();
+    ws.stages = [0xF1, 0xF2]
+        .map(|n| {
+            let id = openlab_core::StageId(uuid::Uuid::from_u128(n));
+            openlab_core::Stage::new(id, "Stage", 640, 360)
+        })
+        .to_vec();
+    let ws_id = ws.id.to_string().to_uppercase();
+    let changed = format!("/update/workspace/{ws_id}/auditionMonitors");
+    let real = RealLoop::start_on(ws.clone(), None, Some(stage_host(true))).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let read = async || {
+        real.send(msg("/auditionMonitors", vec![])).await;
+        body(&real.recv_at("/reply/auditionMonitors").await)["data"].clone()
+    };
+    assert_eq!(read().await, false);
+    // Refused until the stage host has said that it has video output; a refusal may be lost to the
+    // peer's reply budget, so the message is sent again after a while.
+    guard("the windows to open", async {
+        loop {
+            real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+                .await;
+            let told = real.recv_at(&changed);
+            if (tokio::time::timeout(Duration::from_millis(200), told).await).is_ok() {
+                return;
+            }
+        }
+    })
+    .await;
+    assert_eq!(read().await, true);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.send(msg("/toggleAuditionMonitors", vec![])).await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, true);
+    real.ask(Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    })
+    .await;
+    real.recv_at(&changed).await;
+    assert_eq!(read().await, false);
+    real.stop();
+
+    for stage in [Some(stage_host(false)), None] {
+        let real = RealLoop::start_on(ws.clone(), None, stage).await;
+        real.send(msg("/auditionMonitors", vec![OscType::Int(1)]))
+            .await;
+        let reply = body(&real.recv_at("/reply/auditionMonitors").await);
+        assert_eq!(reply["status"], "error");
+        assert!(reply["warning"].as_str().unwrap().contains("no video"));
+        real.stop();
+    }
 }
 
 /// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read

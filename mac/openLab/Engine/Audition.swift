@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Foundation
+
 /// Where auditioned cues go (PB-09; Rust: openlab-core `audition.rs`).
 
 /// A row of `settings.audition`, in the settings page's order.
@@ -15,6 +17,16 @@ enum AuditionRow: String, CaseIterable, Hashable, Sendable {
         case .audio: return .unchanged
         case .video: return .window
         case .midi, .timecode, .network, .patchCues: return .none
+        }
+    }
+
+    /// Whether `value` is one the row can have.
+    func takes(_ value: AuditionValue) -> Bool {
+        switch value {
+        case .unchanged, .none: return true
+        case .window: return self == .video
+        case .stage(let id): return self == .video && UUID(uuidString: id.raw) != nil
+        case .patch(let id): return self != .video && self != .patchCues && UUID(uuidString: id.raw) != nil
         }
     }
 }

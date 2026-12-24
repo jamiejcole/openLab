@@ -863,6 +863,39 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(model.oscControls, [.pauseAll: "/desk/go", .panicAll: "/desk/panic"], "one undo step")
     }
 
+    /// The Audition page comes in as the file has it, the defaults too; a row that names a patch this
+    /// workspace does not have goes nowhere, never to the show's output, and the footer says so.
+    func testAuditionOutputsComeInAndOneWhosePatchIsNotHereGoesNowhere() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        let far = try XCTUnwrap(a.store.model?.patches.first?.id)
+        try await send(a, .setAudition(.audio, .patch(far)))
+        try await send(a, .setAudition(.video, .none))
+        try await send(b, .setAudition(.midi, .unchanged))
+        let url = try await export(wcA)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        sheet.toggle(row: try XCTUnwrap(sheet.groups.firstIndex(of: .audition)))
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        let now = AuditionOutputs(json: b.store.model?.settings["audition"])
+        XCTAssertEqual(now[.audio], AuditionValue.none)
+        XCTAssertEqual(now[.video], AuditionValue.none)
+        XCTAssertEqual(now[.midi], AuditionValue.none, "the file's default replaces it")
+        XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.auditionsSilenced"), 1))
+        guard case .success = await b.store.undo() else { return XCTFail("undo") }
+        XCTAssertEqual(AuditionOutputs(json: b.store.model?.settings["audition"])[.midi], .unchanged, "one step")
+
+        // With the Audio group its patch comes along, so the row keeps it.
+        let both = try await importFile(url, into: sc)
+        for group in [SettingsGroup.audio, .audition] {
+            both.toggle(row: try XCTUnwrap(both.groups.firstIndex(of: group)))
+        }
+        both.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(AuditionOutputs(json: b.store.model?.settings["audition"])[.audio], .patch(far))
+    }
+
     /// The cue templates come in as the file has them; a type the file has none of goes back to the
     /// built-in default.
     func testCueTemplatesComeInAndATypeTheFileLacksGoesBackToTheBuiltInDefault() async throws {

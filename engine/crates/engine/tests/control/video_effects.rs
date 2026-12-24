@@ -186,6 +186,7 @@ fn staged(
         pid: 7,
         video: true,
         effects: draws,
+        memory: Some(8 << 30),
     });
     std::fs::write(dir.join("hello"), hello + more).unwrap();
     let mut ws = workspace(cues);

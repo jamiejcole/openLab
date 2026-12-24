@@ -32,8 +32,8 @@ pub use dispatch::{
     Address, CUE_VERBS, CueField, CueRef, DocShow, MAX_ADDRESS_BYTES, MAX_ADDRESS_PARTS,
     MAX_MATCHES, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Named, OscInput, OscShow,
     OverrideSwitch, Parsed, PlayheadTarget, Query, Reply, Resolved, SHAPES, STATUS_DENIED,
-    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_heavy_query,
-    override_message, parse_address, reply_message, required_right, resolve, upper,
+    STATUS_ERROR, STATUS_OK, Scope, ServerInfo, Target, Verb, WORDS, find_doc, is_allowed,
+    is_heavy_query, override_message, parse_address, reply_message, resolve, upper,
 };
 pub use pattern::{
     BudgetSpent, CuePattern, MATCH_BUDGET, MAX_ALTERNATIVES, MAX_MATCH_CHARS, PatternError,
@@ -1050,7 +1050,7 @@ impl Osc {
             }
             None => (parsed, &message.args[..]),
         };
-        if required_right(&parsed.address, args).is_some_and(|r| !rights.allows(r)) {
+        if !is_allowed(rights, &parsed.address, args) {
             self.stats.denied += 1;
             self.push_reply(&ask, &Reply::denied(), out);
             return false;

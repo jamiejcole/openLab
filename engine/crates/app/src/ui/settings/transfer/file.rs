@@ -7,12 +7,12 @@ use std::collections::{BTreeMap, HashSet};
 
 use openlab_core::protocol::PatchMappingEntry;
 use openlab_core::{
-    BlendGamma, Cue, CueKind, CueListId, DisplayChoice, Hotkey, MAX_REGIONS, MAX_STAGE_LAYER,
-    NetworkPatch, NetworkPatchId, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscAccess,
-    OscAddressProblem, OscControlAction, OscPasscode, OscRights, OutputPatch, OutputRoute, PatchId,
-    PatchMapping, Region, RowSize, Stage, TransportHotkeys, Workspace, WorkspaceId,
-    WorkspaceSettings, is_absolute, is_valid_new_passcode, osc_address_problem, rotation_ok,
-    route_side_ok, side_ok,
+    AuditionRow, BlendGamma, Cue, CueKind, CueListId, DisplayChoice, Hotkey, MAX_REGIONS,
+    MAX_STAGE_LAYER, NetworkPatch, NetworkPatchId, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE,
+    OscAccess, OscAddressProblem, OscControlAction, OscPasscode, OscRights, OutputPatch,
+    OutputRoute, PatchId, PatchMapping, Region, RowSize, Stage, TransportHotkeys, Workspace,
+    WorkspaceId, WorkspaceSettings, is_absolute, is_valid_new_passcode, osc_address_problem,
+    rotation_ok, route_side_ok, side_ok,
 };
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -41,10 +41,11 @@ pub enum Group {
     Network,
     Video,
     Osc,
+    Audition,
 }
 
 impl Group {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
@@ -53,6 +54,7 @@ impl Group {
         Self::Network,
         Self::Video,
         Self::Osc,
+        Self::Audition,
     ];
 
     /// The `settings` entries of the group: the one list to extend.
@@ -81,6 +83,7 @@ impl Group {
             Self::Audio => &["output_max_db", "output_min_db"],
             Self::Network | Self::Video => &[],
             Self::Osc => &["osc_enabled", "osc_port", "osc_text_port", "osc_access"],
+            Self::Audition => &["audition"],
         }
     }
 }
@@ -154,6 +157,7 @@ impl File {
             "osc_controls" => return self.check_addresses(value),
             "cue_templates" => return self.check_templates(value),
             "osc_access" => return self.check_access(value),
+            "audition" => return self.check_audition(value),
             key => Group::ALL.iter().any(|g| g.keys().contains(&key)) && value.is_boolean(),
         };
         if fits {
@@ -279,6 +283,24 @@ impl File {
         self.keep("osc_access", value_of(&access));
     }
 
+    /// The audition rows openLab has, each with a value it can take.
+    fn check_audition(&mut self, value: &Value) {
+        let Some(given) = value.as_object() else {
+            return self.drop("audition");
+        };
+        let mut kept = Map::new();
+        for (name, value) in given {
+            if audition_row(name, value).is_some() {
+                kept.insert(name.clone(), value.clone());
+            } else {
+                self.drop(&format!("audition.{name}"));
+            }
+        }
+        if !kept.is_empty() {
+            self.keep("audition", Value::Object(kept));
+        }
+    }
+
     /// The rows of the table `key` that `take` accepts, each id once. A table that is no list is
     /// left out whole: read as an empty one it would take every row away.
     fn rows<T>(
@@ -382,7 +404,7 @@ pub fn of(
 }
 
 /// The entries of `settings` the file holds. The addresses and the templates are written also when
-/// there are none, so that an import replaces them.
+/// there are none, and every audition row, the defaults too, so that an import replaces them.
 fn entries(settings: &WorkspaceSettings) -> Map<String, Value> {
     let all = value_of(settings);
     let mut out = Map::new();
@@ -393,6 +415,7 @@ fn entries(settings: &WorkspaceSettings) -> Map<String, Value> {
             out.insert((*key).to_owned(), value);
         }
     }
+    out.insert("audition".to_owned(), value_of(&settings.audition));
     out
 }
 
@@ -536,6 +559,11 @@ fn display_ok(choice: &DisplayChoice) -> bool {
         && choice.partial.is_none_or(|p| p.problem().is_none())
 }
 
+/// The audition row `name` with `value`, or `None` when it is of the wrong form.
+pub fn audition_row(name: &str, value: &Value) -> Option<AuditionRow> {
+    parsed(&serde_json::json!({ "type": name, "value": value }))
+}
+
 pub fn port(value: &Value) -> Option<u16> {
     let port = value.as_f64().filter(|p| p.fract() == 0.0)?;
     ((1.0..=65535.0).contains(&port)).then_some(port as u16)
@@ -586,6 +614,7 @@ mod tests {
                     { "passcode": "12", "rights": rights }, { "passcode": "x", "rights": rights },
                 ] },
                 "cue_templates": { "memo": 3 },
+                "audition": { "midi": "loud", "smell": "none", "video": "window" },
             },
             "network_patches": [{ "bad": true }],
             "stages": [{ "id": stage, "name": "S", "width": 100, "height": 100,
@@ -604,6 +633,8 @@ mod tests {
             "osc_controls.reset_all",
             "osc_access.passcodes[1]",
             "cue_templates.memo",
+            "audition.midi",
+            "audition.smell",
             "network_patches[0]",
             "stages[0].regions[1]",
             "stages[0].regions[0].route",
@@ -614,6 +645,7 @@ mod tests {
         assert_eq!(left, wanted);
         assert_eq!(file.settings["cart_tile_size"], "large");
         assert_eq!(file.settings["osc_controls"], json!({ "go": "/a" }));
+        assert_eq!(file.settings["audition"], json!({ "video": "window" }));
         assert_eq!(file.network_patches.as_ref().map(Vec::len), Some(0));
         assert_eq!(file.stages.unwrap()[0].regions.len(), 1);
     }

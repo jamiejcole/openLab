@@ -1050,7 +1050,10 @@ fn flow_13_a_picture_auditions_in_a_window_and_the_audition_pages_button_opens_i
     in_time(&mut s, "its window opens by itself", open);
     assert!(s.store().auditioning.contains(&made));
     let key = s.window().key;
-    let close = Request::SetAuditionWindows { open: false };
+    let close = Request::SetAuditionWindows {
+        open: false,
+        every: false,
+    };
     s.h.state_mut().client.tell(key, close);
     in_time(&mut s, "closed", |s| !open(s));
     assert!(s.store().auditioning.contains(&made), "the cue runs on");

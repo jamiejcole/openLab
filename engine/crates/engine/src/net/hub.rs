@@ -242,7 +242,7 @@ fn encode(message: &ServerMessage) -> Option<Arc<str>> {
 /// A second consumer of the control thread's broadcasts: the OSC side, which keeps a copy of
 /// every open doc's workspace from them. Only
 /// the messages that change a copy are forwarded, with their doc: each doc's `model_changed`,
-/// `runtime`, `document`, `snapshot` and `closed`, and the `workspaces` list (which docs are
+/// `runtime`, `document`, `video_outputs`, `snapshot` and `closed`, and the `workspaces` list (which docs are
 /// open, in open order).
 pub struct Tap {
     pub tx: mpsc::Sender<Outgoing>,
@@ -266,6 +266,8 @@ impl Tap {
                 ServerMessage::ModelChanged { .. }
                 | ServerMessage::Runtime { .. }
                 | ServerMessage::Document { .. }
+                // Which audition windows are open, and whether there is video output.
+                | ServerMessage::VideoOutputs { .. }
                 // Its media references were re-spelled (a save-as to another folder).
                 | ServerMessage::Snapshot { .. }
                 | ServerMessage::Closed { .. },

@@ -427,6 +427,12 @@ impl Control {
         self.eng.primes_up()
     }
 
+    /// Pictures opened ahead for auditions on their stage host, and of those the ones it has open
+    /// (tests).
+    pub fn audition_pictures_primed(&self) -> (usize, usize) {
+        self.eng.audition_primes_up()
+    }
+
     /// Pictures being tried alone after stage host crashes, every doc's.
     pub fn picture_trials(&self) -> usize {
         self.eng.picture_trials()

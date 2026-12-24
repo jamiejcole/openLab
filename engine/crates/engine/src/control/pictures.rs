@@ -451,6 +451,18 @@ impl Live {
     }
 }
 
+/// About how many bytes a picture of `file` (none: a Text cue's) takes on a stage host while it is
+/// up: a still's pixels and its texture, a movie's six frames.
+fn picture_bytes(file: Option<&Arc<PictureReady>>) -> u64 {
+    let (width, height, frames) = match file.map(|f| &f.report) {
+        Some(ProbeReport::Video { width, height, .. }) => (*width, *height, 6),
+        Some(ProbeReport::Still { width, height, .. }) => (*width, *height, 2),
+        // A text as large as a stage often is.
+        _ => (1920, 1080, 2),
+    };
+    u64::from(width) * u64::from(height) * 4 * frames
+}
+
 /// The stage a Video or Text cue shows its picture on.
 pub(super) fn cue_stage(kind: &CueKind) -> Option<StageId> {
     match kind {
@@ -627,6 +639,18 @@ impl Pictures {
     pub(super) fn may_crash(&self) -> bool {
         let runs = |l: &Live| decoding(l) && !l.held_back;
         self.let_go || self.primes.opening() || self.live.values().any(runs)
+    }
+
+    /// No picture of a run is opening, on trial or waiting for its file's probe.
+    pub(super) fn settled(&self) -> bool {
+        let settled = |l: &Live| l.opened && !l.held_back && l.trial.is_none();
+        self.held.is_empty() && self.live.values().all(settled)
+    }
+
+    /// About how many bytes these take, those opened ahead too.
+    pub(super) fn bytes(&self) -> u64 {
+        let live = (self.live.values()).map(|l| picture_bytes(l.file.as_ref()));
+        live.chain(self.primes.bytes()).sum()
     }
 
     /// Whether one of these may be why their stage host stopped: by a decoder, or by the blend modes
