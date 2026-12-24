@@ -9,7 +9,8 @@
 //! Messages that arrive together leave the show as the same messages do one at a time, each with its
 //! ticks before the next, at the same time: through the device loop, from the app, OSC and MIDI, with
 //! edits and undo among them. A stop of everything is besides heard as it arrives, which changes
-//! nothing of what each tick finds.
+//! nothing of what each tick finds; and a stop goes ahead of others' edits of cues, which leaves the
+//! same show.
 
 use std::time::Duration;
 
@@ -18,9 +19,9 @@ use crate::show::*;
 use crate::video_effects::{stage_id, text_cue};
 use openlab_core::protocol::{ClientMessage, Request, RequestId, ServerMessage, TransportAction};
 use openlab_core::{
-    ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueState,
-    FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand, MidiControl, MidiTrigger,
-    OscControlAction, PictureLook, SecondTrigger, Stage, TriggerChannel, Workspace,
+    ByteMatch, CollabKey, CollabRights, Command, ContinueMode, Cue, CueId, CueKind, CueProperty,
+    CueState, FadeCueCurve, FadeCurve, FadeLevels, GroupMode, MidiCommand, MidiControl,
+    MidiTrigger, OscControlAction, PictureLook, SecondTrigger, Stage, TriggerChannel, Workspace,
     WorkspaceSetting,
 };
 use openlab_engine::control::guests::{
@@ -40,6 +41,9 @@ enum Msg {
     Note(u8),
     NoteOff(u8),
     Delete(u128),
+    /// Given another name, from the app; and over OSC.
+    Rename(u128),
+    OscRename(u128),
     /// The workspace takes no MIDI controls any more.
     Unmap,
     ShowMode(bool),
@@ -53,7 +57,10 @@ enum Msg {
     Undo,
     Redo,
 }
-use Msg::{Delete, Do, Guest, Later, MayRun, Note, NoteOff, Osc, Redo, ShowMode, Undo, Unmap};
+use Msg::{
+    Delete, Do, Guest, Later, MayRun, Note, NoteOff, Osc, OscRename, Redo, Rename, ShowMode, Undo,
+    Unmap,
+};
 
 const GO: u8 = 100;
 const PANIC: u8 = 101;
@@ -290,6 +297,25 @@ fn perceived(
     let send = |from: &Msg, desk: &Option<(GuestLine, GuestFeed)>| {
         let id = RequestId(1);
         let request = |request| ClientMessage::Request { id, request };
+        let rename = |n: u128| ClientMessage::Command {
+            id,
+            command: Box::new(Command::SetCueProperty {
+                id: self::id(n),
+                property: CueProperty::Name {
+                    value: "other".into(),
+                },
+            }),
+            coalesce: None,
+        };
+        let over_osc = |message| {
+            let reply = reply.clone();
+            let osc = Inbox::Osc {
+                doc,
+                message,
+                reply,
+            };
+            inbox_tx.send(osc).unwrap();
+        };
         let message = match from {
             Guest(action) => {
                 let (line, _) = desk.as_ref().unwrap();
@@ -299,19 +325,13 @@ fn perceived(
                     .unwrap();
             }
             Osc(action) => {
-                let message = ClientMessage::Transport {
+                return over_osc(ClientMessage::Transport {
                     id,
                     action: action.clone(),
-                };
-                let reply = reply.clone();
-                return inbox_tx
-                    .send(Inbox::Osc {
-                        doc,
-                        message,
-                        reply,
-                    })
-                    .unwrap();
+                });
             }
+            OscRename(n) => return over_osc(rename(*n)),
+            Rename(n) => rename(*n),
             ShowMode(on) => request(Request::SetShowMode { on: *on }),
             MayRun(may) => request(Request::SetGuestRights {
                 key: guest(),
@@ -622,6 +642,65 @@ fn a_second_stop_silences_what_started_since_the_first() {
     assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
 }
 
+/// A stop from OSC, MIDI or a guest does not wait for the edits of cues of another sender; it waits
+/// for anything else, and for its own sender's.
+#[test]
+fn a_stop_goes_ahead_of_others_edits() {
+    let osc_stop = Osc(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    let osc = |action| Osc(action);
+    let edits = |edit: Msg| vec![edit; 500];
+    let silent_from = |script: Vec<Msg>| {
+        let (_, levels) = heard(&[start(1)], &script);
+        levels.iter().position(|x| *x < 0.4).unwrap()
+    };
+    let behind = |mut before: Vec<Msg>, stop: &Msg| {
+        before.push(stop.clone());
+        silent_from(before)
+    };
+    let others = [
+        osc_stop.clone(),
+        osc(TransportAction::StopAll),
+        osc(TransportAction::HardStopAll),
+        osc(TransportAction::Panic),
+        osc(TransportAction::PauseAll),
+        Guest(TransportAction::StopAll),
+        Guest(TransportAction::Panic),
+        Note(PANIC),
+    ];
+    // Five messages a wake, so in its turn it comes some 100 blocks on.
+    for stop in &others {
+        let at = behind(edits(Rename(4)), stop);
+        assert!(at < 10, "{stop:?} {at}");
+    }
+    let pause_all = Do(TransportAction::PauseAll);
+    let at = behind(edits(OscRename(4)), &pause_all);
+    assert!(at < 10, "{at}");
+    for (before, stop) in [
+        (edits(Rename(4)), &pause_all),
+        (edits(OscRename(4)), &osc_stop),
+        ([edits(Rename(4)), vec![OscRename(4)]].concat(), &osc_stop),
+        (edits(Rename(4)), &osc(TransportAction::ResetAll)),
+        ([edits(Rename(4)), vec![next()]].concat(), &osc_stop),
+        ([edits(Rename(4)), vec![Undo]].concat(), &osc_stop),
+        ([edits(Rename(4)), vec![resume(4)]].concat(), &Note(PANIC)),
+    ] {
+        let last = before.last().cloned();
+        let at = behind(before, stop);
+        assert!((90..115).contains(&at), "{last:?} {stop:?} {at}");
+    }
+    // It passes no stop: the second Escape cuts what the first fades, and each has one answer.
+    let fade = [
+        edits(Rename(4)),
+        vec![Note(PANIC), osc(TransportAction::Panic)],
+    ]
+    .concat();
+    let (_, levels) = heard(&[start(1)], &fade);
+    assert!(levels[10..].iter().all(|x| *x == 0.0), "{levels:?}");
+}
+
 fn messages() -> impl Strategy<Value = Msg> {
     let cue = || prop::sample::select(&CUES[..]);
     prop_oneof![
@@ -644,7 +723,16 @@ fn messages() -> impl Strategy<Value = Msg> {
         ]).prop_map(Do),
         5 => prop::sample::select(vec![1, 4, 5, 10, GO, PANIC, NEXT]).prop_map(Note),
         1 => Just(NoteOff(5)),
-        2 => cue().prop_map(Delete),
+        3 => cue().prop_map(Delete),
+        3 => cue().prop_map(Rename),
+        2 => cue().prop_map(OscRename),
+        1 => cue().prop_map(|n| Osc(TransportAction::Stop { cue: id(n), fade_out: None })),
+        2 => prop::sample::select(vec![
+            TransportAction::Panic,
+            TransportAction::HardStopAll,
+            TransportAction::PauseAll,
+            TransportAction::ResetAll,
+        ]).prop_map(Osc),
         2 => Just(Undo),
         1 => Just(Redo),
         1 => Just(Unmap),
