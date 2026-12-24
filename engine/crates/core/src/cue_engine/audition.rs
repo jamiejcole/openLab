@@ -723,10 +723,18 @@ impl CueEngine {
             return shown;
         };
         let mut out = Vec::with_capacity(shown.len().saturating_add(heard.len()));
-        out.extend(shown.into_iter().filter(|action| match action {
-            Action::PreviewChanged { cue, active, .. } => *active || !side.shows_preview(*cue),
-            Action::TailChanged { cue, .. } => !side.own_tailing(*cue),
-            _ => true,
+        // One engine's preview of a cue is over and the other's still shows: nothing is told while that
+        // one plays, and that it fades out when only a panic's fade is left of it.
+        let left =
+            |cue, at| (!self.is_previewing(cue)).then_some(Action::PreviewFading { cue, at });
+        out.extend(shown.into_iter().filter_map(|action| match action {
+            Action::PreviewChanged {
+                cue,
+                active: false,
+                at,
+            } if side.shows_preview(cue) => left(cue, at),
+            Action::TailChanged { cue, .. } if side.own_tailing(cue) => None,
+            _ => Some(action),
         }));
         let auditioning = side.own_auditioning();
         let changed = |cues: Vec<CueId>, active| {
@@ -746,8 +754,10 @@ impl CueEngine {
                     out.push(Action::AuditionStateChanged { cue, state, at });
                 }
                 Action::PreviewChanged {
-                    cue, active: false, ..
-                } if self.shows_preview(cue) => {}
+                    cue,
+                    active: false,
+                    at,
+                } if self.shows_preview(cue) => out.extend(left(cue, at)),
                 Action::TailChanged { cue, .. } if self.own_tailing(cue) => {}
                 Action::LoadVoice { cue, run, .. }
                 | Action::LoadVoiceAt { cue, run, .. }
