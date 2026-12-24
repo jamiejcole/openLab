@@ -213,6 +213,8 @@ pub struct CueEngine {
     /// The deadline the last tick went through, and when.
     gone_through: Option<(SampleTime, SampleTime)>,
     how: queue::How,
+    /// A stop comes right after what is worked on: the GOs auditions ask for wait for it.
+    stop_comes: bool,
     /// The input is a stop that has acted already.
     again: bool,
     /// The edits playlist marks have still to follow.
@@ -361,6 +363,7 @@ impl CueEngine {
             gone_through: None,
             how: queue::How::Moment,
             again: false,
+            stop_comes: false,
             marks_edit: None,
             reported: BTreeSet::new(),
             guest_input: false,

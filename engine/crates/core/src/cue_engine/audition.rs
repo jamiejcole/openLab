@@ -318,6 +318,7 @@ impl CueEngine {
         let mut cx = Ctx::bare(ws, now);
         while !self.short
             && self.how != How::Aside
+            && !self.stop_comes
             && self.awake().is_some_and(|a| !a.short)
             && self.spent < self.call_work
         {

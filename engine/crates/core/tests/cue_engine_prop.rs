@@ -101,6 +101,7 @@
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::*;
 use openlab_core::*;
@@ -4301,6 +4302,17 @@ effects: Default::default(),
         slow in (1usize..60, 1u64..8, 0u64..12),
     ) {
         queued_or_at_once(&cues, &inputs, slow)?;
+        let (cut, cases) = (CUT.load(Ordering::Relaxed), CASES.load(Ordering::Relaxed));
+        prop_assert!(cut < 20 + cases / 8, "{} of {} cases had a cycle cut", cut, cases);
+    }
+
+    #[test]
+    fn nothing_sounds_on_after_a_stop_or_a_delete(
+        cues in prop::collection::vec((any::<u8>(), 0u8..12, 0u8..6, any::<u8>(), prop::bool::weighted(0.2)), 4..40),
+        inputs in prop::collection::vec((any::<u8>(), any::<u8>(), any::<u8>()), 1..12),
+        slow in (1usize..60, 1u64..8, 0u64..12),
+    ) {
+        stopped_and_deleted(&cues, &inputs, slow)?;
     }
 
     #[test]
@@ -4331,6 +4343,8 @@ struct Answered {
     ws: Workspace,
     engine: CueEngine,
     did: Vec<Action>,
+    /// How much longer than a few samples each sound is.
+    longer: u64,
 }
 
 impl Answered {
@@ -4341,7 +4355,7 @@ impl Answered {
             follow_arms(&mut self.engine, &mut self.ws, &out);
             for action in &out {
                 if let Action::StartVoice { cue, run, .. } = *action {
-                    let frames = 5 + (cue.0.as_u128() * 7 % 50) as u64;
+                    let frames = self.frames(cue);
                     inputs.push_back(Input::ActionLength { cue, run, frames });
                 }
             }
@@ -4349,10 +4363,135 @@ impl Answered {
         }
     }
 
+    fn frames(&self, cue: CueId) -> u64 {
+        self.longer + 5 + (cue.0.as_u128() * 7 % 50) as u64
+    }
+
     fn cuts(&self) -> bool {
         let cut = |w: &EngineWarning| matches!(w, EngineWarning::ChainLimit { .. });
         warnings(&self.did).iter().any(cut)
     }
+}
+
+/// How many cases of the property below had a cycle cut, of how many.
+static CUT: AtomicUsize = AtomicUsize::new(0);
+static CASES: AtomicUsize = AtomicUsize::new(0);
+
+impl Answered {
+    /// The runs that sound at `now` by what the engine has told: started or resumed, and neither
+    /// stopped, paused nor over.
+    fn sounding(&self, now: SampleTime) -> BTreeMap<RunId, CueId> {
+        let mut runs = BTreeMap::new();
+        for action in &self.did {
+            match *action {
+                Action::StartVoice {
+                    cue,
+                    run,
+                    at,
+                    offset,
+                }
+                | Action::ResumeVoice {
+                    cue,
+                    run,
+                    at,
+                    offset,
+                    ..
+                } => {
+                    runs.insert(run, (cue, (at + self.frames(cue)).saturating_sub(offset)));
+                }
+                Action::StopVoice { run, .. } | Action::PauseVoice { run, .. } => {
+                    runs.remove(&run);
+                }
+                _ => {}
+            }
+        }
+        let sounds = runs.into_iter().filter(|(_, (_, end))| *end > now);
+        sounds.map(|(run, (cue, _))| (run, cue)).collect()
+    }
+}
+
+/// Stops, pauses and deletes among the starts, to an engine that does `work` a call: what stops
+/// everything, or one cue, silences what sounds in its own call, and once nothing waits no cue sounds
+/// that is not there or that the engine does not hold.
+fn stopped_and_deleted(
+    cues: &[Aimed],
+    inputs: &[(u8, u8, u8)],
+    (work, busy, lookahead): (usize, u64, u64),
+) -> Check {
+    let ws = aimed_lists(cues);
+    let all: Vec<CueId> = ws.cues().map(|c| c.id).collect();
+    let engine = CueEngine::new(EngineConfig::new(RATE, lookahead, 1).unwrap());
+    let mut show = Answered {
+        ws,
+        engine,
+        did: Vec::new(),
+        longer: 200,
+    };
+    show.handle(Input::Tick, 0);
+    show.engine.set_call_work(work);
+    let mut now = 1;
+    for &(what, which, after) in inputs.iter().chain(inputs).chain(inputs) {
+        let list = list_id(u128::from(which % 3) + 1);
+        let cue = all[usize::from(which) % all.len()];
+        let mut one = None;
+        match what % 16 {
+            0..=3 => show.handle(Input::Go { list }, now),
+            4..=7 => show.handle(Input::Start { cue }, now),
+            8 | 9 => {
+                for list in &mut show.ws.cue_lists {
+                    take(&mut list.cues, cue);
+                }
+                show.engine.model_changed();
+                show.handle(Input::Tick, now);
+            }
+            10 | 11 => {
+                let fade_out = None;
+                one = Some(cue);
+                show.handle(
+                    match which % 3 {
+                        0 => Input::Stop { cue, fade_out },
+                        1 => Input::HardStop { cue },
+                        _ => Input::Pause { cue },
+                    },
+                    now,
+                );
+            }
+            what => {
+                let input = match what {
+                    12 => Input::StopAll,
+                    13 => Input::HardStopAll,
+                    14 => Input::PauseAll,
+                    _ => Input::ResetAll,
+                };
+                show.handle(input.clone(), now);
+                let sounding = show.sounding(now + lookahead);
+                prop_assert!(sounding.is_empty(), "{:?} after {:?}", sounding, input);
+            }
+        }
+        if let Some(cue) = one {
+            // One whose voice has not been told of yet is stopped with its moment.
+            let sounding = show.sounding(now + lookahead);
+            prop_assert!(!sounding.values().any(|c| *c == cue), "{} sounds", cue);
+        }
+        for _ in 0..after % 12 {
+            now += busy;
+            show.handle(Input::Tick, now);
+        }
+        if after % 3 == 0 {
+            while show.engine.is_behind() {
+                show.handle(Input::Tick, now);
+            }
+            for (run, cue) in show.sounding(now + lookahead) {
+                prop_assert!(
+                    show.ws.find_cue(cue).is_some(),
+                    "{} is gone and sounds",
+                    cue
+                );
+                prop_assert_eq!(show.engine.run_of(cue), Some(run), "{} sounds", cue);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The same inputs at the same moments to an engine that does all at once and to one that does `work` a
@@ -4377,13 +4516,21 @@ fn queued_or_at_once(
     let all: Vec<CueId> = ws.cues().map(|c| c.id).collect();
     let engine = CueEngine::new(EngineConfig::new(RATE, lookahead, 1).unwrap());
     let did = Vec::new();
-    let mut whole = Answered { ws, engine, did };
+    let longer = 0;
+    let mut whole = Answered {
+        ws,
+        engine,
+        did,
+        longer,
+    };
     whole.handle(Input::Tick, 0);
     let mut parts = Answered {
         ws: whole.ws.clone(),
         engine: whole.engine.clone(),
         did: whole.did.clone(),
+        longer,
     };
+    CASES.fetch_add(1, Ordering::Relaxed);
     whole.engine.set_call_work(usize::MAX);
     parts.engine.set_call_work(work);
     let mut inputs = inputs.iter().peekable();
@@ -4418,6 +4565,8 @@ fn queued_or_at_once(
             parts.handle(Input::Tick, now);
         }
         if whole.cuts() || parts.cuts() {
+            // How many laps it had is not compared: what was looked at again counts as work.
+            CUT.fetch_add(1, Ordering::Relaxed);
             return Ok(());
         }
     }
