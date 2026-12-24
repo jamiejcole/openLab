@@ -378,6 +378,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// The link went before the engine answered a move sent for `list`: it may have been made. The head shown
+    /// ahead stays, so an engine that is gone has the next one stand on the cue chosen last (`keepStandby`);
+    /// one that is still there says in its snapshot where the list stands, which settles it.
+    func playheadUnheard(list: ModelID) {
+        guard let open = movesInFlight[list] else { return }
+        movesInFlight[list] = open > 1 ? open - 1 : nil
+        if open <= 1 { answeredSeq[list] = nil }
+    }
+
     /// The head shown goes back to the engine's; the rows that change, or nil if it already is.
     private func reconcilePlayhead(list: ModelID) -> Set<ModelID>? {
         guard playheads[list] != engineHeads[list] else { return nil }

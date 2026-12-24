@@ -1327,6 +1327,42 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertFalse(store.played.contains(first), "GO did not start the show from its top")
     }
 
+    /// The engine dies after it took a click and before the app heard anything of it: the next one stands by on
+    /// the cue clicked, and GO fires that one.
+    func testACueClickedAsTheEngineDiesStandsByInTheNextOne() async throws {
+        try await launch()
+        try await openShows()
+        let store = try XCTUnwrap(hamletStore)
+        let wc = try XCTUnwrap(app.allWindows.first { $0.store === store })
+        let list = TestSnapshots.mainList
+        let stood = try XCTUnwrap(store.engineHeads[list])
+        let clicked = TestSnapshots.group
+        XCTAssertNotEqual(stood, clicked)
+        await assertEventually { !store.isAwaitingTransport }
+
+        tap.holdResults = true
+        tap.holdRuntime = true
+        wc.cueList.selectAsUser([clicked])
+        await assertEventually("the engine took the click") {
+            self.tap.heldResults { if case .transport(_, .setPlayhead) = $0 { return true } else { return false } } == 1
+        }
+        XCTAssertEqual(store.engineHeads[list], stood, "not heard yet")
+        try await crash()
+        await assertEventually { store.connectionState != .connected && !store.isAwaitingTransport }
+        tap.holdResults = false
+        tap.holdRuntime = false
+        let back = await pump {
+            self.presenter.detail.contains(loc("engine.alarm.back")) && store.connectionState == .connected
+        }
+        XCTAssertTrue(back)
+        await assertEventually { store.engineHeads[list] == clicked }
+        XCTAssertEqual(store.playheads[list], clicked)
+        guard case .success = await store.go(list: list) else { return XCTFail("go") }
+        try await advance(0.1)
+        await assertEventually { store.cueStates[clicked]?.state.isActive == true }
+        XCTAssertNotEqual(store.cueStates[stood]?.state, .running, "the cue before did not go")
+    }
+
     /// The second engine goes as soon as it has opened the show, before the window is connected to it or just
     /// after: the third has the lists where they stood all the same.
     func testTheListsStandWhereTheyStoodAfterTwoEnginesGoOneAfterTheOther() async throws {
